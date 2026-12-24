@@ -40,8 +40,11 @@ import { ManagedLaunchNotice } from "./RoleTabHeader";
 import { usePlanMode } from "../accounts/AccountPlanStatus";
 import {
   accountName,
-  changedAccount,
+  accountOptions,
+  accountsOf,
+  changedOn,
   createLaunchPreview,
+  createNamedModel,
   createUnnamedPress,
   isPaused,
   planClient,
@@ -112,12 +115,10 @@ export function CoreRoleForm(props: {
   const planPickId = createUniqueId();
   const confirmStopHintId = createUniqueId();
   const warningId = createUniqueId();
-  const [client, setClient] = createSignal<Common_AccountClient>(
-    props.defaults?.client ?? "claude_code",
-  );
+  /** ADE-620: the client the person picked. Without a pick a plan gives the client. */
+  const [picked, setPicked] = createSignal<Common_AccountClient>();
+  const ownClient = () => picked() ?? props.defaults?.client ?? "claude_code";
   const [account, setAccount] = createSignal(props.defaults?.account_id ?? "");
-  const [model, setModel] = createSignal(props.defaults?.model ?? "");
-  const [effort, setEffort] = createSignal(props.defaults?.effort ?? "");
   const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
   const [language, setLanguage] = createSignal<RoleLanguage>();
   const [permission, setPermission] = createSignal<Common_RolePermission>();
@@ -152,12 +153,6 @@ export function CoreRoleForm(props: {
     if (resume()) return startsFresh() ? live.startNew : live.resumeAsRole;
   };
   const [confirmed, setConfirmed] = createSignal(false);
-  const accounts = () =>
-    (props.controls.accounts()?.list() ?? []).filter(
-      (entry) => entry.client === client(),
-    );
-  const selectedAccount = (listed = accounts()) =>
-    listed.find((entry) => entry.id === account())?.id ?? "";
   const busy = () => props.controls.busy();
   // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
   const [asked, setAsked] = createSignal(0);
@@ -167,11 +162,28 @@ export function CoreRoleForm(props: {
     asked,
   });
   const planned = () => planMode() === "managed";
+  const planGivesClient = () => planned() && !resume() && !picked();
+  const accounts = () =>
+    accountsOf(
+      props.controls.accounts()?.list(),
+      planGivesClient() ? clients : [ownClient()],
+    );
+  const pickedAccount = (listed = accounts()) =>
+    listed.find((entry) => entry.id === account());
+  const selectedAccount = (listed = accounts()) =>
+    pickedAccount(listed)?.id ?? "";
+  /** The client of the form's own fields: an account picked by name brings its client. */
+  const client = () => pickedAccount()?.client ?? ownClient();
+  const named = createNamedModel(client, props.defaults);
   const launch = createLaunchPreview({
     actions: props.controls.accounts,
     args: () =>
       planned() && !resume()
-        ? { project_id: props.controls.projectId(), target: "new_agent" }
+        ? {
+            project_id: props.controls.projectId(),
+            target: "new_agent",
+            ...(picked() ? { client: picked() } : {}),
+          }
         : undefined,
     version: () => [
       props.controls.accounts()?.list(),
@@ -186,14 +198,19 @@ export function CoreRoleForm(props: {
     !selectedAccount() &&
     (planMode() === "loading" || launch.loading());
   /** The core's own answer to the last press is newer than the list's. */
-  const changed = () => changedAccount(props.controls.operationError());
+  const changed = () =>
+    changedOn(
+      picked(),
+      props.controls.operationError(),
+      props.controls.attemptedLaunch(),
+    );
   const nameOf = (id: string) => accountName(props.controls.accounts(), id);
   const firstAccount = () => {
     if (!planned()) return text.launchOrder;
     const now = changed();
     return now
       ? strings.core.launchAccount.byPlan(nameOf(now))
-      : planItem(launch.preview(), nameOf);
+      : planItem(launch.preview(), nameOf, picked());
   };
   /** The account the plan's item names. */
   const planAccount = () =>
@@ -212,14 +229,15 @@ export function CoreRoleForm(props: {
   );
   const unnamedWhy = press.hold(() =>
     unnamed.waiting() && !naming()
-      ? unnamedReason(launch.preview())
+      ? unnamedReason(launch.preview(), picked())
       : undefined,
   );
-  /** On the plan's item the plan sets the client, the model and the effort. */
+  /** On the plan's item the plan sets the model, the effort and a client that nobody picked. */
   const byPlan = press.hold(() => planned() && !resume() && !selectedAccount());
   /** The client a press starts, which the rest of the form follows. */
   const startClient = press.hold(
     () =>
+      picked() ||
       (byPlan() &&
         planClient(
           launch.preview()?.next,
@@ -278,6 +296,7 @@ export function CoreRoleForm(props: {
           launch.preview()?.next,
           planAccount(),
           options.options()?.models,
+          picked(),
         )
       : undefined,
   );
@@ -333,8 +352,8 @@ export function CoreRoleForm(props: {
             unnamed.made();
             return;
           }
-          const chosenModel = byPlan() ? "" : model().trim();
-          const chosenEffort = byPlan() ? "" : effort();
+          const chosenModel = byPlan() ? "" : named.model().trim();
+          const chosenEffort = byPlan() ? "" : named.effort();
           pressed = true;
           props.controls.mutateRole(
             "agent.start",
@@ -342,6 +361,9 @@ export function CoreRoleForm(props: {
               project_id: props.controls.projectId(),
               role: { key: props.single ? "agent" : key, title: name },
               client: startClient(),
+              ...(picked() && planMode() !== "none"
+                ? { client_chosen: true }
+                : {}),
               ...(sandbox() ? { sandbox: mode() } : {}),
               ...profilePatch(startClient(), saved(), {
                 language: language(),
@@ -412,18 +434,23 @@ export function CoreRoleForm(props: {
               <Dropdown
                 id={clientId}
                 label={text.client}
-                value={client()}
+                value={planGivesClient() && !selectedAccount() ? "" : client()}
                 disabled={busy()}
-                options={clients.map((value) => ({
-                  value,
-                  label: clientNames[value],
-                  icon: () => <ClientMark client={value} />,
-                }))}
+                options={[
+                  ...(planned()
+                    ? [{ value: "" as const, label: text.clientByPlan }]
+                    : []),
+                  ...clients.map((value) => ({
+                    value,
+                    label: clientNames[value],
+                    icon: () => <ClientMark client={value} />,
+                  })),
+                ]}
                 onChange={(value) => {
-                  setClient(value);
+                  setPicked(value || undefined);
+                  unnamed.forget();
                   setAccount("");
-                  setModel("");
-                  setEffort("");
+                  named.clear();
                 }}
               />
             </div>
@@ -437,10 +464,7 @@ export function CoreRoleForm(props: {
                 disabled={busy()}
                 options={[
                   { value: "", label: firstAccount() },
-                  ...accounts().map((entry) => ({
-                    value: entry.id,
-                    label: entry.label,
-                  })),
+                  ...accountOptions(accounts(), planGivesClient()),
                 ]}
                 onChange={setAccount}
               />
@@ -460,15 +484,12 @@ export function CoreRoleForm(props: {
             </div>
             <ModelPicker
               live={options}
-              model={model()}
-              effort={effort()}
+              model={named.model()}
+              effort={named.effort()}
               disabled={busy()}
               planned={byPlan()}
-              onModel={(value) => {
-                setModel(value);
-                setEffort("");
-              }}
-              onEffort={setEffort}
+              onModel={named.setModel}
+              onEffort={named.setEffort}
             />
           </Show>
           <HooksQuestion live={options} />

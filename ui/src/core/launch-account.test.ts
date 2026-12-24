@@ -1,16 +1,29 @@
+import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import { CoreError } from "../ipc/client";
+import type {
+  Common_Account,
+  Common_AccountClient,
+} from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
+  accountOptions,
+  accountsOf,
+  askedClient,
   changedAccount,
+  changedOn,
   choiceReason,
+  createNamedModel,
   launchErrorText,
   launchLine,
   newSessionPair,
   planItem,
+  planPick,
   refusedBeforePress,
   shownAccount,
   shownArgs,
+  unnamedReason,
+  type AttemptedLaunch,
   type LaunchPreview,
 } from "./launch-account";
 
@@ -197,4 +210,108 @@ test("a new session runs the plan's client and model, or the chosen account's cl
   });
   const other = { ...preview("a", { applies: false }), next } as LaunchPreview;
   expect(newSessionPair(other, role)).toEqual(next);
+});
+
+// ADE-620 (pick.md, "A start on a chosen client").
+test("the plan's item says what the plan lacks for a picked client", () => {
+  const without = (reason: string, retry_at?: string) =>
+    ({ next: null, reason, retry_at: retry_at ?? null }) as LaunchPreview;
+  const { chosenClient } = text;
+  const cases: [LaunchPreview, string, string][] = [
+    [
+      without("vendor_limit_reached", until),
+      text.byPlanNone,
+      chosenClient.noRoom("Codex", until),
+    ],
+    [
+      without("no_account_in_plan"),
+      text.byPlanNoAccountOf("Codex"),
+      chosenClient.noAccount("Codex"),
+    ],
+    // The form locks the model there, so its line does not offer to choose one.
+    [
+      without("client_not_in_table"),
+      text.byPlanNoModelFor("Codex"),
+      chosenClient.noModelLocked("Codex"),
+    ],
+  ];
+  for (const [shown, item, line] of cases) {
+    expect(planItem(shown, name, "codex")).toBe(item);
+    expect(unnamedReason(shown, "codex")).toBe(line);
+    // Nobody picked a client: as before.
+    expect(planItem(shown, name)).toBe(text.byPlanNone);
+    expect(unnamedReason(shown)).toBe(text.byPlanNone);
+  }
+  // A pause is of the whole project, whatever client is picked.
+  const paused = without("project_paused");
+  expect(unnamedReason(paused, "codex")).toBe(unnamedReason(paused));
+});
+
+test("the plan gives the model alone when the person picked the client", () => {
+  const next = {
+    account_id: "a",
+    client: "codex",
+    model: "gpt-5.6",
+  } as NonNullable<LaunchPreview["next"]>;
+  expect(planPick(next, "a", undefined)).toBe(
+    text.planPick("Codex", "GPT-5.6"),
+  );
+  expect(planPick(next, "a", undefined, "codex")).toBe(
+    text.planModel("GPT-5.6"),
+  );
+  expect(planPick(next, "b", undefined, "codex")).toBeUndefined();
+});
+
+test("an account that changed counts only for the client its start was made on", () => {
+  const error = refusal({ reason: "account_changed", account_id: "b" });
+  const start = (args: object) =>
+    ({ op: "agent.start", args }) as unknown as AttemptedLaunch;
+  const chosen = start({ client: "codex", client_chosen: true });
+  const given = start({ client: "codex" });
+  expect(changedOn("codex", error, chosen)).toBe("b");
+  expect(changedOn("claude_code", error, chosen)).toBeUndefined();
+  expect(changedOn(undefined, error, chosen)).toBeUndefined();
+  expect(changedOn(undefined, error, given)).toBe("b");
+  expect(changedOn("codex", error, given)).toBeUndefined();
+  // The preview behind «Начать по плану» asks for the same start.
+  const args = (attempted: AttemptedLaunch) =>
+    attempted.op === "agent.start" ? askedClient(attempted.args) : undefined;
+  expect(args(chosen)).toEqual({ client: "codex" });
+  expect(args(given)).toEqual({});
+});
+
+test("the accounts of every client stand under its name, one client after another", () => {
+  const account = (id: string, client: Common_AccountClient) =>
+    ({ id, client, label: id.toUpperCase() }) as Common_Account;
+  const listed = [
+    account("a", "codex"),
+    account("b", "claude_code"),
+    account("c", "codex"),
+  ];
+  const all = accountsOf(listed, ["claude_code", "codex"]);
+  expect(accountOptions(all, true)).toEqual([
+    { value: "b", label: "B", group: "Claude Code" },
+    { value: "a", label: "A", group: "Codex" },
+    { value: "c", label: "C", group: "Codex" },
+  ]);
+  expect(accountOptions(accountsOf(listed, ["claude_code"]), false)).toEqual([
+    { value: "b", label: "B" },
+  ]);
+});
+
+test("a named model holds on the client it was named on", () => {
+  let client: Common_AccountClient = "claude_code";
+  const named = createNamedModel(() => client);
+  named.setModel("claude-opus-5-5");
+  flush();
+  named.setEffort("high");
+  flush();
+  expect([named.model(), named.effort()]).toEqual(["claude-opus-5-5", "high"]);
+  client = "codex";
+  expect([named.model(), named.effort()]).toEqual(["", ""]);
+  client = "claude_code";
+  expect(named.model()).toBe("claude-opus-5-5");
+  named.clear();
+  flush();
+  expect(named.model()).toBe("");
 });

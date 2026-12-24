@@ -853,6 +853,11 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      /** ADE-620: the person picked the client, and the plan cannot start it. */
+      byPlanNoAccountOf: (client: string) =>
+        `По плану проекта: нет аккаунта ${client}`,
+      byPlanNoModelFor: (client: string) =>
+        `По плану проекта: нет модели для ${client}`,
       byPlanOverloaded:
         "По плану проекта: модель сейчас перегружена у поставщика",
       byPlanOverloadedLine: (until?: string) =>
@@ -902,6 +907,20 @@ export const ru: typeof en = {
       planNoRoom: "По плану сейчас тоже нет аккаунта с запасом.",
       planOverloaded: (until?: string) =>
         `По плану сейчас тоже не запустить: модель перегружена у поставщика.${again(until)}`,
+      /** ADE-620: a start on the chosen client that the plan refuses. */
+      chosenClient: {
+        noRoom: (client: string, until?: string) =>
+          `В плане проекта сейчас нет аккаунта ${client} с запасом.${again(until)}`,
+        held: (client: string, until: string) =>
+          `В плане проекта нет свободного аккаунта ${client}: подходящий на паузе до ${moment(until)}.`,
+        noAccount: (client: string) =>
+          `В плане проекта нет аккаунта ${client}. Выберите аккаунт или другого клиента.`,
+        noModel: (client: string) =>
+          `В плане проекта нет модели для ${client}. Выберите модель или аккаунт.`,
+        /** Where the plan sets the model and the form locks it. */
+        noModelLocked: (client: string) =>
+          `В плане проекта нет модели для ${client}. Выберите аккаунт.`,
+      },
       chooseAnother: "Выбрать другой аккаунт",
       changed: (from: string, to: string) =>
         `Агент не запущен: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
@@ -1745,6 +1764,8 @@ export const ru: typeof en = {
       account: "Аккаунт",
       model: "Модель",
       modelDefault: "Модель по умолчанию",
+      /** ADE-620: nobody picked the client, so the project's plan gives it. */
+      clientByPlan: "По плану",
       noAdapter: (client: string) => `${client}: пока не поддерживается`,
       launchOrder: "По порядку запуска",
       launchOrderAccount: (label: string) => `По порядку запуска: «${label}»`,

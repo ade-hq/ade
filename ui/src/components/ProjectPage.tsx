@@ -159,6 +159,7 @@ export function ProjectPage(props: {
         single() &&
         ((overviewOpen() && !singleTerminal()) ||
           (terminalsOpen() && canStartFromTerminals())),
+      chosenSingleClient,
     );
   const roleAdoption = terminals && createRoleAdoption(terminals, single);
   const roster =
@@ -500,6 +501,7 @@ export function ProjectPage(props: {
                       open={overviewOpen()}
                       terminal={singleTerminal()}
                       startClient={singleClient()}
+                      pickedClient={chosenSingleClient()}
                       startSelection={singleStart?.()}
                       onStartClient={setSingleClient}
                       adoption={roleAdoption}
@@ -601,6 +603,7 @@ export function ProjectPage(props: {
                       controls={terminalControls()}
                       open={terminalsOpen()}
                       client={singleClient()}
+                      picked={chosenSingleClient()}
                       selection={singleStart?.()}
                       onClient={setSingleClient}
                       compact

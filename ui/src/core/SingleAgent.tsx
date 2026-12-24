@@ -35,6 +35,7 @@ import {
   heldModelOptions,
 } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
+import { modelName } from "../clients/model-name";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import type {
   Common_AccountClient,
@@ -75,11 +76,15 @@ import {
 } from "./ApprovalRows";
 import {
   accountName,
-  changedAccount,
+  accountOptions,
+  accountsOf,
+  changedOn,
+  createNamedModel,
   createUnnamedPress,
   planClient,
   planItem,
   planPick,
+  type LaunchPair,
   type LaunchPreview,
   unnamedReason,
 } from "./launch-account";
@@ -117,8 +122,10 @@ export function SingleAgent(props: {
   open: boolean;
   terminal?: Common_Terminal;
   startClient: Common_AccountClient;
+  /** The client the person picked for the start; `undefined`: nobody did. */
+  pickedClient: Common_AccountClient | undefined;
   startSelection?: StartSelection;
-  onStartClient: (client: Common_AccountClient) => void;
+  onStartClient: (client: Common_AccountClient | undefined) => void;
   adoption: RoleAdoption;
   modeHref: string;
   onMode: () => void;
@@ -218,6 +225,7 @@ export function SingleAgent(props: {
                         controls={props.controls}
                         open={props.open}
                         client={props.startClient}
+                        picked={props.pickedClient}
                         selection={props.startSelection}
                         onClient={props.onStartClient}
                         onTerminals={props.onTerminals}
@@ -415,27 +423,49 @@ export function AgentIdle(props: {
   controls: ProjectTerminalActions;
   open: boolean;
   client: Common_AccountClient;
+  /** The client the person picked; `undefined`: nobody did. */
+  picked: Common_AccountClient | undefined;
   selection?: StartSelection;
-  onClient: (client: Common_AccountClient) => void;
+  onClient: (client: Common_AccountClient | undefined) => void;
   onTerminals?: () => void;
   compact?: boolean;
 }) {
   const formId = createUniqueId();
+  /** What a press would start: a plan gives the client that nobody picked, and the model. */
+  const pair = (): LaunchPair | undefined => {
+    if (!props.selection?.managed) return { client: props.client, model: null };
+    const next = props.selection.preview?.next;
+    if (next) return { client: next.client, model: next.model };
+    return props.picked && { client: props.picked, model: null };
+  };
   const [shown, setShown] = createSignal(false);
   let box: HTMLDivElement | undefined;
   return (
     <div class="single-agent-idle" ref={(element) => (box = element)}>
       <div class="single-agent-row">
         <Show when={!props.compact}>
-          <span class="role-tab-tile" aria-hidden="true">
-            <ClientMark client={props.client} />
-          </span>
+          <Show when={pair()}>
+            {(start) => (
+              <span class="role-tab-tile" aria-hidden="true">
+                <ClientMark client={start().client} />
+              </span>
+            )}
+          </Show>
           <div class="single-agent-row-who">
             <span class="single-agent-row-client">
-              <ClientName client={props.client}>
-                {strings.accounts.clients[props.client]}
-              </ClientName>
-              <span class="muted"> · {text.modelDefault}</span>
+              <Show when={pair()} fallback={text.clientByPlan}>
+                {(start) => (
+                  <>
+                    <ClientName client={start().client}>
+                      {strings.accounts.clients[start().client]}
+                    </ClientName>
+                    <span class="muted">
+                      {" "}
+                      · {modelName(start().model ?? "") || text.modelDefault}
+                    </span>
+                  </>
+                )}
+              </Show>
             </span>
             <span class="single-agent-idle-state">{text.idle}</span>
           </div>
@@ -473,7 +503,8 @@ export function AgentIdle(props: {
           controls={props.controls}
           open={props.open}
           onTerminals={props.onTerminals}
-          selectedClient={props.client}
+          defaultClient={props.client}
+          pickedClient={props.picked}
           selection={props.selection}
           onClient={props.onClient}
           id={formId}
@@ -576,7 +607,7 @@ function HandAgent(props: {
               <StartForm
                 controls={props.controls}
                 open={props.open}
-                initialClient={defaults().client}
+                defaultClient={defaults().client}
                 onTerminals={props.onOpen}
               />
             }
@@ -764,6 +795,8 @@ export function createSingleStartSelection(
   controls: ProjectTerminalActions,
   startClient: () => Common_AccountClient,
   open: () => boolean,
+  /** The client the person picked; without one the plan gives it. */
+  picked: () => Common_AccountClient | undefined,
 ) {
   const [selection, setSelection] = createSignal<StartSelection>();
   const [asked, setAsked] = createSignal(0);
@@ -771,21 +804,28 @@ export function createSingleStartSelection(
   const { accounts, projectId } = controls;
   let previousActions: AccountActions | null = null;
   let previousClient: Common_AccountClient | undefined;
+  let previousPick: Common_AccountClient | undefined;
   createEffect(
     () => ({
       actions: open() ? accounts() : null,
       client: startClient(),
+      chosen: picked(),
       version: accounts()?.projectRevision(projectId()),
       accounts: accounts()?.list(),
       refusal: controls.operationError(),
       asked: asked(),
     }),
-    ({ actions, client }) => {
+    ({ actions, client, chosen }) => {
       // Account and plan events refresh the selection without clearing the rings.
-      if (actions !== previousActions || client !== previousClient)
+      if (
+        actions !== previousActions ||
+        client !== previousClient ||
+        chosen !== previousPick
+      )
         setSelection(undefined);
       previousActions = actions;
       previousClient = client;
+      previousPick = chosen;
       if (!actions) return;
       let active = true;
       async function select() {
@@ -799,6 +839,7 @@ export function createSingleStartSelection(
               const preview = await actions.previewPlan({
                 project_id,
                 target: "new_agent",
+                ...(chosen ? { client: chosen } : {}),
               });
               if (active) {
                 setSelection({
@@ -959,10 +1000,11 @@ export function StartForm(props: {
   onTerminals?: () => void;
   /** After the start is sent, as a team moves to «Терминалы». */
   onStarted?: () => void;
-  /** The client chosen, for the row the form opened from. */
-  onClient?: (client: Common_AccountClient) => void;
-  selectedClient?: Common_AccountClient;
-  initialClient?: Common_AccountClient;
+  /** Where the client picked is kept outside the form, for the row it opened from. */
+  onClient?: (client: Common_AccountClient | undefined) => void;
+  pickedClient?: Common_AccountClient;
+  /** The client while nobody picked one. A project with a plan starts the plan's instead. */
+  defaultClient?: Common_AccountClient;
   selection?: StartSelection;
   /** The form's id, for the button that opens it. */
   id?: string;
@@ -972,15 +1014,19 @@ export function StartForm(props: {
    */
   collapsed?: boolean;
 }) {
-  const [ownClient, setClient] = createSignal<Common_AccountClient>(
-    props.initialClient ?? "claude_code",
-  );
-  const client = () => props.selectedClient ?? ownClient();
+  const [ownPick, setOwnPick] = createSignal<Common_AccountClient>();
+  /** ADE-620: the client the person picked. Without a pick a plan gives the client. */
+  const pickedClient = () => (props.onClient ? props.pickedClient : ownPick());
+  const ownClient = () =>
+    pickedClient() ?? props.defaultClient ?? "claude_code";
+  /** The person went back to the plan, which picks for a new session only. */
+  const [planAsked, setPlanAsked] = createSignal(false);
   const press = createPress();
   const past = createPastSessions(
     props.controls,
-    () => (props.open && !props.collapsed ? client() : undefined),
+    () => (props.open && !props.collapsed ? ownClient() : undefined),
     press.hold,
+    planAsked,
   );
   /** Read here where the page around the form does not show the selection itself. */
   const ownSelection =
@@ -988,8 +1034,9 @@ export function StartForm(props: {
       ? undefined
       : createSingleStartSelection(
           props.controls,
-          client,
+          ownClient,
           () => props.open && !props.collapsed,
+          pickedClient,
         );
   const selection = () => props.selection ?? ownSelection?.();
   const [managed, setManaged] = createSignal(false);
@@ -1026,10 +1073,6 @@ export function StartForm(props: {
   );
   const resolved = () =>
     starts.starts()?.find((entry) => entry.client === client())?.start;
-  const accounts = (selected: Common_AccountClient) =>
-    (props.controls.accounts()?.list() ?? []).filter(
-      (account) => account.client === selected,
-    );
   const [asked, setAsked] = createSignal(0);
   const planMode = usePlanMode({
     actions: props.controls.accounts,
@@ -1040,22 +1083,38 @@ export function StartForm(props: {
   const naming = () =>
     planMode() === "loading" ||
     (planMode() === "managed" && selection() === undefined);
+  /**
+   * The selection reads the plan apart from the mode, so it decides where the mode's own read
+   * failed.
+   */
+  const planned = () =>
+    planMode() === "managed" ||
+    (planMode() === "unknown" && Boolean(selection()?.managed));
   /** ADE-485: the plan's account; the core's answer to the last press is the newer one. */
   const plannedAccount = () =>
     selection()?.managed
-      ? (changedAccount(props.controls.operationError()) ?? selection()?.id)
+      ? (changedOn(
+          pickedClient(),
+          props.controls.operationError(),
+          props.controls.attemptedLaunch(),
+        ) ?? selection()?.id)
       : undefined;
   // The press sends the account the form showed; the core refuses a changed one.
   const shownPlanned = press.hold(plannedAccount);
-  /** The account picked by name, which the field's client keeps to itself. */
-  const [picked, setPicked] = createSignal<{
-    client: Common_AccountClient;
-    id: string;
-  }>();
-  const account = () => {
-    const choice = picked();
-    return choice?.client === client() ? choice.id : "";
-  };
+  const planGivesClient = () => planned() && !pickedClient();
+  const accounts = () =>
+    accountsOf(
+      props.controls.accounts()?.list(),
+      planGivesClient() ? supported : [ownClient()],
+    );
+  const [accountId, setAccountId] = createSignal("");
+  /** The account picked by name, of those the field offers. */
+  const pickedAccount = () =>
+    accounts().find((entry) => entry.id === accountId());
+  const account = () => pickedAccount()?.id ?? "";
+  /** The client of the form's own fields: an account picked by name brings its client. */
+  const client = () =>
+    (past.selected() ? undefined : pickedAccount()?.client) ?? ownClient();
   const unnamed = createUnnamedPress(
     () =>
       planMode() !== "none" &&
@@ -1065,23 +1124,15 @@ export function StartForm(props: {
   );
   const unnamedWhy = press.hold(() =>
     unnamed.waiting() && !naming()
-      ? unnamedReason(selection()?.preview)
+      ? unnamedReason(selection()?.preview, pickedClient())
       : undefined,
   );
-  /**
-   * On the plan's item the plan sets the client, the model and the effort. The selection reads the
-   * plan apart from the mode, so it decides where the mode's own read failed.
-   */
-  const byPlan = press.hold(
-    () =>
-      (planMode() === "managed" ||
-        (planMode() === "unknown" && Boolean(selection()?.managed))) &&
-      !past.selected() &&
-      !account(),
-  );
+  /** On the plan's item the plan sets the model, the effort and a client that nobody picked. */
+  const byPlan = press.hold(() => planned() && !past.selected() && !account());
   /** The client a press starts, which the rest of the form follows. */
   const startClient = press.hold(
     () =>
+      pickedClient() ||
       (byPlan() &&
         planClient(
           selection()?.preview?.next,
@@ -1122,7 +1173,7 @@ export function StartForm(props: {
       const id = plannedAccount();
       return id
         ? strings.core.launchAccount.byPlan(nameOf(id))
-        : planItem(selection()?.preview, nameOf);
+        : planItem(selection()?.preview, nameOf, pickedClient());
     }
     const start = resolved();
     return start?.kind === "account"
@@ -1135,16 +1186,12 @@ export function StartForm(props: {
     const start = resolved();
     if (start?.kind === "notInstalled") {
       if (client() === "claude_code" && managed())
-        return !past.selected() && accounts(client()).length === 0
+        return !past.selected() && accounts().length === 0
           ? text.noAccount
           : undefined;
       return text.notInstalled;
     }
-    if (
-      !past.selected() &&
-      start?.kind === "none" &&
-      accounts(client()).length === 0
-    )
+    if (!past.selected() && start?.kind === "none" && accounts().length === 0)
       return text.noAccount;
     return undefined;
   };
@@ -1198,6 +1245,9 @@ export function StartForm(props: {
                     : strings.terminal.role.title,
               },
               client: selected,
+              ...(pickedClient() && !resume && planMode() !== "none"
+                ? { client_chosen: true }
+                : {}),
               ...(sandbox() ? { sandbox: mode() } : {}),
               ...profilePatch(selected, saved(), {
                 language: language(),
@@ -1246,30 +1296,42 @@ export function StartForm(props: {
                 id={ids.client}
                 label={text.client}
                 name="client"
-                value={client()}
+                value={
+                  planGivesClient() && !past.selected() && !account()
+                    ? ""
+                    : client()
+                }
                 disabled={busy()}
-                options={offered.map((each) => ({
-                  value: each,
-                  label: strings.accounts.clients[each],
-                  disabled: !supported.includes(each),
-                  hint: supported.includes(each)
-                    ? undefined
-                    : text.noAdapter(strings.accounts.clients[each]),
-                  icon: () => <ClientMark client={each} />,
-                }))}
-                onChange={(selected) => {
-                  if (!supported.includes(selected)) return;
-                  setClient(selected);
-                  setPicked(undefined);
-                  props.onClient?.(selected);
+                options={[
+                  ...(planned()
+                    ? [{ value: "" as const, label: text.clientByPlan }]
+                    : []),
+                  ...offered.map((each) => ({
+                    value: each,
+                    label: strings.accounts.clients[each],
+                    disabled: !supported.includes(each),
+                    hint: supported.includes(each)
+                      ? undefined
+                      : text.noAdapter(strings.accounts.clients[each]),
+                    icon: () => <ClientMark client={each} />,
+                  })),
+                ]}
+                onChange={(value) => {
+                  if (value && !supported.includes(value)) return;
+                  const pick = value || undefined;
+                  setAccountId("");
+                  if (props.onClient) props.onClient(pick);
+                  else setOwnPick(pick);
+                  setPlanAsked(!pick);
+                  if (!pick) past.setFresh(true);
+                  unnamed.forget();
                 }}
               />
             </div>
           </div>
-          <Show when={client()} keyed>
-            {(selected) => {
-              const [model, setModel] = createSignal("");
-              const [effort, setEffort] = createSignal("");
+          <Show when={ownClient()} keyed>
+            {(_anew) => {
+              const named = createNamedModel(client);
               const options = heldModelOptions(
                 createModelOptions(props.controls.accounts, () =>
                   props.open && !props.collapsed
@@ -1280,7 +1342,7 @@ export function StartForm(props: {
                               account_id: shownPlanned(),
                             }
                           : {
-                              client: selected,
+                              client: client(),
                               account_id: past.selected()
                                 ? (past.destination() ??
                                   past.selected()?.account_id ??
@@ -1299,6 +1361,7 @@ export function StartForm(props: {
                       selection()?.preview?.next,
                       plannedAccount(),
                       options.options()?.models,
+                      pickedClient(),
                     )
                   : undefined,
               );
@@ -1317,12 +1380,9 @@ export function StartForm(props: {
                         disabled={busy()}
                         options={[
                           { value: "", label: launchOrder() },
-                          ...accounts(selected).map((entry) => ({
-                            value: entry.id,
-                            label: entry.label,
-                          })),
+                          ...accountOptions(accounts(), planGivesClient()),
                         ]}
-                        onChange={(id) => setPicked({ client: selected, id })}
+                        onChange={setAccountId}
                       />
                       <Show when={planLine()}>
                         {(line) => (
@@ -1335,13 +1395,10 @@ export function StartForm(props: {
                   </Show>
                   <ModelPicker
                     live={options}
-                    model={model()}
-                    effort={effort()}
-                    onModel={(value) => {
-                      setModel(value);
-                      setEffort("");
-                    }}
-                    onEffort={setEffort}
+                    model={named.model()}
+                    effort={named.effort()}
+                    onModel={named.setModel}
+                    onEffort={named.setEffort}
                     modelName="model"
                     effortName="effort"
                     disabled={busy()}

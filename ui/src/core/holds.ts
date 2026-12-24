@@ -1,11 +1,14 @@
-// An account on hold and an overloaded model (docs/contracts/pick.md): how
-// every screen that meets one says until when, and where the hold is lifted.
+// An account on hold, an overloaded model and a chosen client that the plan
+// cannot start (docs/contracts/pick.md): how every screen that meets one says
+// until when, and where the hold is lifted.
 import { modelName } from "../clients/model-name";
 import { settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
+import { clientNames } from "../terminal/agents";
 import { pickPolicySetting } from "./settings-registry";
 
 const text = strings.core.held;
+const chosenWords = strings.core.launchAccount.chosenClient;
 
 /** «Аккаунты на паузе», where a hold is lifted. */
 export const holdsHref = () => settingsHref(pickPolicySetting);
@@ -38,6 +41,47 @@ function passing(candidates: unknown): Passing | undefined {
     .sort((a, b) => a.until.localeCompare(b.until))[0];
 }
 
+/** The client that somebody chose, which the plan's refusal names. */
+const chosenClient = (details: Record<string, unknown>) =>
+  Array.isArray(details.candidates)
+    ? Object.entries(clientNames).find(([key]) => key === details.client)?.[1]
+    : undefined;
+
+/** Why the plan starts nothing on the chosen client. */
+export function chosenClientLine(
+  client: string,
+  reason: unknown,
+  until: string | undefined,
+  /** Said when the plan has no model of the client, as the screen lets one be chosen. */
+  noModel: (client: string) => string = chosenWords.noModel,
+): string {
+  switch (reason) {
+    case "client_not_in_table":
+      return noModel(client);
+    case "no_account_in_plan":
+      return chosenWords.noAccount(client);
+    default:
+      return chosenWords.noRoom(client, until);
+  }
+}
+
+/** The line of a start on a chosen client that has no room; a hold and an overload say more. */
+export function chosenClientText(
+  code: string,
+  details: Record<string, unknown>,
+): string | undefined {
+  const client = code === "no_account" ? chosenClient(details) : undefined;
+  const { reason, retry_at } = details;
+  return (
+    client &&
+    chosenClientLine(
+      client,
+      reason,
+      typeof retry_at === "string" ? retry_at : undefined,
+    )
+  );
+}
+
 /** The line of a start that a hold refused; undefined for every other error. */
 export function heldText(
   code: string,
@@ -45,9 +89,11 @@ export function heldText(
 ): string | undefined {
   if (code === "no_account") {
     const first = passing(details.candidates);
-    return first?.reason === "account_held"
-      ? text.noneFree(first.until)
-      : undefined;
+    if (first?.reason !== "account_held") return undefined;
+    const client = chosenClient(details);
+    return client
+      ? chosenWords.held(client, first.until)
+      : text.noneFree(first.until);
   }
   if (typeof details.until !== "string") return undefined;
   if (code === "account_unusable" && details.reason === "account_held")

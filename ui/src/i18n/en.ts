@@ -852,6 +852,10 @@ export const en = {
     launchAccount: {
       byPlan: (account: string) => `By the project plan: “${account}”`,
       byPlanNone: "By the project plan: no account has room now",
+      byPlanNoAccountOf: (client: string) =>
+        `By the project plan: no ${client} account`,
+      byPlanNoModelFor: (client: string) =>
+        `By the project plan: no model for ${client}`,
       byPlanOverloaded:
         "By the project plan: the provider's model is overloaded right now",
       byPlanOverloadedLine: (until?: string) =>
@@ -901,6 +905,18 @@ export const en = {
       planNoRoom: "The plan has no account with room now either.",
       planOverloaded: (until?: string) =>
         `The plan cannot start it now either: the provider's model is overloaded.${again(until)}`,
+      chosenClient: {
+        noRoom: (client: string, until?: string) =>
+          `The project's plan has no ${client} account with room now.${again(until)}`,
+        held: (client: string, until: string) =>
+          `The project's plan has no free ${client} account: a suitable one is on hold until ${moment(until)}.`,
+        noAccount: (client: string) =>
+          `The project's plan has no ${client} account. Choose an account or another client.`,
+        noModel: (client: string) =>
+          `The project's plan has no model for ${client}. Choose a model or an account.`,
+        noModelLocked: (client: string) =>
+          `The project's plan has no model for ${client}. Choose an account.`,
+      },
       chooseAnother: "Choose another account",
       changed: (from: string, to: string) =>
         `The agent did not start: while the form was open, the account changed from “${from}” to “${to}”. Press again to start on “${to}”.`,
@@ -1749,6 +1765,7 @@ export const en = {
       account: "Account",
       model: "Model",
       modelDefault: "The agent's default model",
+      clientByPlan: "By the plan",
       noAdapter: (client: string) => `${client}: not supported yet`,
       launchOrder: "By launch order",
       launchOrderAccount: (label: string) => `By launch order: “${label}”`,

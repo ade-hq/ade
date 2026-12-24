@@ -12,6 +12,7 @@ import type {
   Common_AdapterRole,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { chosenClientLine } from "./holds";
 
 const text = strings.core.launchAccount;
 const paused = strings.core.paused;
@@ -109,25 +110,50 @@ export function shownArgs(preview: LaunchPreview | undefined) {
   return account ? { expect_account_id: account } : {};
 }
 
-/** The first item of an account list: the plan and the account it gives now. */
-export function planItem(preview: LaunchPreview | undefined, name: Name) {
+/**
+ * The first item of an account list: the plan and the account it gives now. `chosen`: the client
+ * that the person picked, which the plan was asked for.
+ */
+export function planItem(
+  preview: LaunchPreview | undefined,
+  name: Name,
+  chosen?: Common_AccountClient,
+) {
   if (!preview) return strings.accounts.plan.title;
   const next = preview.next;
-  return next ? text.byPlan(name(next.account_id)) : noAccount(preview);
+  return next ? text.byPlan(name(next.account_id)) : noAccount(preview, chosen);
 }
 
-const noAccount = (preview: LaunchPreview) =>
-  isPaused(preview)
-    ? paused.planItem
-    : isOverloaded(preview)
-      ? text.byPlanOverloaded
-      : text.byPlanNone;
+function noAccount(
+  preview: LaunchPreview,
+  chosen?: Common_AccountClient,
+): string {
+  if (isPaused(preview)) return paused.planItem;
+  if (isOverloaded(preview)) return text.byPlanOverloaded;
+  const client = chosen && strings.accounts.clients[chosen];
+  if (client && preview.reason === "no_account_in_plan")
+    return text.byPlanNoAccountOf(client);
+  if (client && preview.reason === "client_not_in_table")
+    return text.byPlanNoModelFor(client);
+  return text.byPlanNone;
+}
 
 /** The same on a line of its own, with the time of the next try. */
-const noAccountLine = (preview: LaunchPreview) =>
-  isOverloaded(preview)
-    ? text.byPlanOverloadedLine(preview.retry_at ?? undefined)
-    : noAccount(preview);
+function noAccountLine(
+  preview: LaunchPreview,
+  chosen?: Common_AccountClient,
+): string {
+  const until = preview.retry_at ?? undefined;
+  if (isOverloaded(preview)) return text.byPlanOverloadedLine(until);
+  if (!chosen || isPaused(preview)) return noAccount(preview);
+  // The plan's item locks the model, so only an account can be chosen beside it.
+  return chosenClientLine(
+    strings.accounts.clients[chosen],
+    preview.reason,
+    until,
+    text.chosenClient.noModelLocked,
+  );
+}
 
 /**
  * A press while the plan's item names no account starts nothing, it asks the plan again.
@@ -138,12 +164,22 @@ export function createUnnamedPress(unnamed: () => boolean) {
   createEffect(unnamed, (still) => {
     if (!still) setWaiting(false);
   });
-  return { waiting, made: () => setWaiting(unnamed()) };
+  return {
+    waiting,
+    made: () => setWaiting(unnamed()),
+    /** Another client was picked, and no press asked about it yet. */
+    forget: () => setWaiting(false),
+  };
 }
 
 /** Why such a press started nothing; without a preview the core gave no answer. */
-export const unnamedReason = (preview: LaunchPreview | undefined) =>
-  preview ? noAccountLine(preview) : strings.terminal.single.limitsUnavailable;
+export const unnamedReason = (
+  preview: LaunchPreview | undefined,
+  chosen?: Common_AccountClient,
+) =>
+  preview
+    ? noAccountLine(preview, chosen)
+    : strings.terminal.single.limitsUnavailable;
 
 /** `models`: the list of the account the plan names. It names a model better than its id does. */
 const givenModel = (
@@ -158,21 +194,67 @@ export const planModel = (
 ) => (next ? text.planModel(givenModel(next, models)) : undefined);
 
 /**
- * What a new agent on the plan's item starts with, whatever client the form is on: the plan sets
- * the client, the model and the effort. `named`: the account the item names, which the core's last
- * refusal can change before the next preview is in.
+ * What a new agent on the plan's item starts with: the plan sets the model and the effort, and the
+ * client unless the person picked it (`chosen`). `named`: the account the item names, which the
+ * core's last refusal can change before the next preview is in.
  */
 export function planPick(
   next: LaunchPreview["next"] | undefined,
   named: string | undefined,
   models: readonly Common_AccountModelOption[] | undefined,
+  chosen?: Common_AccountClient,
 ): string | undefined {
   if (!next || next.account_id !== named) return undefined;
+  if (chosen) return planModel(next, models);
   return text.planPick(
     strings.accounts.clients[next.client],
     givenModel(next, models),
   );
 }
+
+/**
+ * The accounts that a start form offers: the picked client's own, or those of every client under
+ * its name while the plan gives the client.
+ */
+export const accountOptions = (
+  listed: readonly Common_Account[],
+  everyClient: boolean,
+) =>
+  listed.map(({ id, label, client }) => ({
+    value: id,
+    label,
+    ...(everyClient ? { group: strings.accounts.clients[client] } : {}),
+  }));
+
+/**
+ * The model and the effort named in a start form. Each holds only on the client it was named on,
+ * since an account picked by name can bring another client.
+ */
+export function createNamedModel(
+  client: () => Common_AccountClient,
+  initial?: { client: Common_AccountClient; model?: string; effort?: string },
+) {
+  const [named, setNamed] = createSignal(initial);
+  const own = () => (named()?.client === client() ? named() : undefined);
+  const model = () => own()?.model ?? "";
+  return {
+    model,
+    effort: () => own()?.effort ?? "",
+    setModel: (value: string) => setNamed({ client: client(), model: value }),
+    setEffort: (value: string) =>
+      setNamed({ client: client(), model: model(), effort: value }),
+    clear: () => setNamed(undefined),
+  };
+}
+
+/** Accounts of these clients, one client after another. */
+export const accountsOf = (
+  listed: readonly Common_Account[] | undefined,
+  clients: readonly Common_AccountClient[],
+) =>
+  clients.flatMap((client) =>
+    (listed ?? []).filter((account) => account.client === client),
+  );
 
 /** A client and its model; without a model it starts on its own default. */
 export type LaunchPair = Pick<Common_AdapterRole, "client" | "model">;
@@ -339,6 +421,23 @@ export function changedAccount(error: unknown): string | undefined {
   return reason === "account_changed" && typeof account_id === "string"
     ? account_id
     : undefined;
+}
+
+/** The client of a start that somebody chose, for the plan's preview of the same start. */
+export const askedClient = (args: Args<"agent.start">) =>
+  args.client_chosen && args.client ? { client: args.client } : {};
+
+/** `changedAccount` for a form on `chosen`: a refusal of a start on another choice says nothing. */
+export function changedOn(
+  chosen: Common_AccountClient | undefined,
+  error: unknown,
+  attempted: AttemptedLaunch | undefined,
+): string | undefined {
+  const asked =
+    attempted?.op === "agent.start"
+      ? askedClient(attempted.args).client
+      : undefined;
+  return asked === chosen ? changedAccount(error) : undefined;
 }
 
 /**

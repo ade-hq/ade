@@ -1648,6 +1648,43 @@ test("a managed account plan supplies the first-start limits", async ({
   ).toContainText(accounts[1]!.label);
 });
 
+// ADE-620: the row above the form says what the plan starts, and the page around both keeps the
+// client that the person picks.
+test("the project agent's start keeps the client picked beside the plan", async ({
+  page,
+}) => {
+  await openProject(page, "en", { single: true, singleOverview: "plan" });
+  await expect(page.locator(".single-agent-row-client")).toHaveText(
+    "Claude Code · Claude Opus 5.5",
+  );
+  await page
+    .getByRole("button", { name: "Start the agent", exact: true })
+    .click();
+  const form = page.locator(".single-agent-start");
+  const client = form.getByRole("combobox", { name: "Client", exact: true });
+  await expect(client).toHaveText("By the plan");
+  await client.click();
+  await page.getByRole("option", { name: "Claude Code", exact: true }).click();
+  await expect(client).toHaveText("Claude Code");
+  await expect(
+    form.getByText("The plan picks the model: Claude Opus 5.5.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await form.locator('button[type="submit"]').click();
+  await expect.poll(() => requests(page)).toHaveLength(1);
+  expect(await requests(page)).toMatchObject([
+    {
+      op: "agent.start",
+      args: {
+        client: "claude_code",
+        client_chosen: true,
+        expect_account_id: accounts[1]!.id,
+      },
+    },
+  ]);
+});
+
 for (const width of [390, 1024, 1200, 1440]) {
   for (const language of ["ru", "en"] as const) {
     test(`single-agent terminal entry points at ${width}px in ${language}`, async ({
