@@ -17,6 +17,7 @@ import {
 } from "solid-js";
 import type { CoreClient } from "../ipc/client";
 import { utf8 } from "../ipc/wire";
+import type { Common_Waits } from "../ipc/wire.generated";
 import { OutputActions } from "../output/OutputActions";
 import type { OutputAction } from "../output/detect";
 import { ListIcon, UnplugIcon } from "../shell/icons";
@@ -26,10 +27,18 @@ import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
 import { copyText, copyUnasked, programCopy } from "./clipboard";
 import { adoptRefusedStyles } from "./dom-styles";
-import { agentPaste, terminalKey } from "./keys";
+import {
+  agentPaste,
+  asksInTerminal,
+  questionKeyData,
+  questionTaps,
+  terminalKey,
+  type QuestionKey,
+} from "./keys";
 import { LinkActions } from "./LinkActions";
 import { terminalOutput, type TerminalOutputAction } from "./output";
 import { optionAsMeta, screenReaderMode } from "./preferences";
+import { QuestionKeys } from "./QuestionKeys";
 import { suppressTerminalReplies } from "./queries";
 import { noteSubmitted } from "./submitted";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
@@ -79,6 +88,8 @@ export function TerminalView(props: {
   role?: boolean;
   /** An agent, not a shell or another program, reads the keys now. */
   agentRuns?: boolean;
+  /** What the tab waits for the person with. */
+  waits?: Common_Waits;
   client: CoreClient;
   label: string;
   focusRequested?: boolean;
@@ -621,6 +632,23 @@ export function TerminalView(props: {
     };
   }
 
+  /** Whether typing goes in now, by `disableStdin` and `send` above. */
+  const takesKeys = () =>
+    mounted() !== undefined &&
+    !ended() &&
+    (status() === "attached" || status() === "attaching");
+
+  const taps = questionTaps();
+  /** ADE-722: a key of the phone's row goes the way of a typed one. */
+  function pressKey(key: QuestionKey, at: number) {
+    if (!taps.goesOut(key, props.waits?.id, at)) return;
+    const terminal = mounted()?.terminal;
+    terminal?.input(
+      questionKeyData(key, terminal.modes.applicationCursorKeysMode),
+      true,
+    );
+  }
+
   /** Says the size a key chose, for a moment. */
   function tellSize(percent: number) {
     clearTimeout(sizeTimer);
@@ -989,6 +1017,13 @@ export function TerminalView(props: {
           </aside>
         </Show>
       </div>
+      <Show when={asksInTerminal(props.waits)}>
+        <QuestionKeys
+          disabled={!takesKeys()}
+          begin={(key) => taps.begin(key, props.waits?.id)}
+          press={pressKey}
+        />
+      </Show>
       {inputError() && !ended() && (
         <p role="alert" class="terminal-error">
           {strings.terminal.inputError}

@@ -1,4 +1,4 @@
-//! Whether a lead or PM in Claude Code's terminal has its wait open (docs/contracts/tasks.md 3.3):
+//! Whether a team's role in Claude Code's terminal has its wait open (docs/contracts/tasks.md 3.3):
 //! what its `Stop` is answered without one, and the mark of a role that stands without one.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -7,7 +7,7 @@ use super::{Manager, Running, Session, State};
 use crate::{
     agents::open_wait,
     claude::Generation,
-    store::Store,
+    store::{Store, StoreError},
     supervisor::{Service, now},
     wire::agents::{
         AdapterNote, AdapterReportSource, AdapterState, AdapterVerification, PromptContextArgs,
@@ -51,20 +51,42 @@ fn stands(adapter: &Generation) -> bool {
         )
 }
 
+/// The core wakes a dialogue itself.
+fn managed(adapter: &Generation) -> bool {
+    let notes = &adapter.binding.notes;
+    notes.contains(&AdapterNote::ManagedDialogue)
+}
+
 /// Notes at a `Stop` the wait that the core itself has open. The client's list names only the
-/// exact command, so a wait that the agent wrapped in another one is not seen there.
-pub(super) fn note_wait(service: &Service, adapter: &mut Generation, report: &ReportArgs) {
-    if report.source == AdapterReportSource::ClaudeHook
-        && report.event.as_deref() == Some("Stop")
-        && adapter.binding.session.verification == AdapterVerification::Verified
-        && service.mail.waits.takes_mail_now(
-            &adapter.binding.role_id,
-            &report.terminal_id,
-            report.generation,
-        )
+/// exact command, so a wait that the agent wrapped in another one is not seen there. A wait that
+/// the list does name is no work only for a role that keeps one open (tasks.md 2.4, point 4).
+pub(super) fn note_wait(
+    service: &Service,
+    store: &Store,
+    adapter: &mut Generation,
+    report: &ReportArgs,
+) -> Result<(), StoreError> {
+    if report.source != AdapterReportSource::ClaudeHook
+        || report.event.as_deref() != Some("Stop")
+        || adapter.binding.session.verification != AdapterVerification::Verified
     {
+        return Ok(());
+    }
+    if service.mail.waits.takes_mail_now(
+        &adapter.binding.role_id,
+        &report.terminal_id,
+        report.generation,
+    ) {
         adapter.turn.kept_wait = true;
     }
+    if adapter.turn.listens()
+        && !store
+            .role(&adapter.binding.role_id)?
+            .is_some_and(|role| open_wait::keeps(&role, managed(adapter)))
+    {
+        adapter.turn.count_waits();
+    }
+    Ok(())
 }
 
 impl Running {
@@ -79,7 +101,7 @@ impl Manager {
         &self,
         service: &Service,
         args: &PromptContextArgs,
-    ) -> Option<&'static str> {
+    ) -> Option<String> {
         // Before any lock: a hook that waited too long for them has reported its `Stop` since.
         self.stop_request_of(service, args, now())
     }
@@ -89,7 +111,7 @@ impl Manager {
         service: &Service,
         args: &PromptContextArgs,
         received: i64,
-    ) -> Option<&'static str> {
+    ) -> Option<String> {
         let session = self.get(&args.terminal_id)?;
         let _lifecycle = session.lifecycle.lock().ok()?;
         let process = session
@@ -115,7 +137,6 @@ impl Manager {
             || !adapter.profile.current()
             || adapter.last_stop.is_some_and(|stop| stop >= received)
             || !self.keeps_wait(&store, &adapter, &row.id)
-            || store.return_stop(&row.id, row.generation).ok()?.is_some()
             || store
                 .unfinished_handover(&adapter.binding.role_id)
                 .ok()?
@@ -142,14 +163,12 @@ impl Manager {
             process.adapter_dirty.store(true, Ordering::Release);
         }
         process.last_task_report.store(now(), Ordering::Release);
-        Some(open_wait::REQUEST)
+        let unread = crate::tasks::mail::role_unread(service, &store, &adapter.binding.role_id);
+        Some(open_wait::request(unread.unwrap_or_default()))
     }
 
+    /// One that the core stops after its accepted return has nothing left to hear.
     fn keeps_wait(&self, store: &Store, adapter: &Generation, terminal: &str) -> bool {
-        let managed = adapter
-            .binding
-            .notes
-            .contains(&AdapterNote::ManagedDialogue);
         store
             .role(&adapter.binding.role_id)
             .ok()
@@ -157,8 +176,11 @@ impl Manager {
             .is_some_and(|role| {
                 role.removed_at.is_none()
                     && role.terminal_id.as_deref() == Some(terminal)
-                    && open_wait::keeps(&role, managed)
+                    && open_wait::keeps(&role, managed(adapter))
             })
+            && store
+                .return_stop(terminal, adapter.generation)
+                .is_ok_and(|stop| stop.is_none())
     }
 
     /// Looks whether the role stands without its wait, and says whether that has changed. The

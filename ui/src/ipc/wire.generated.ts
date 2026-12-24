@@ -5150,6 +5150,7 @@ export type Common_GeneratorTarget = {
   current_hash: string | null;
   generated_hash: string | null;
   blocked: boolean;
+  chosen?: boolean;
 };
 
 export type Common_GeneratorLayerItem = {
@@ -7425,6 +7426,7 @@ export type Common_AccountProjectionReason =
   | "guard"
   | "rulesync"
   | "source"
+  | "source_changed"
   | "io";
 
 export type Common_AccountProjectionPause = {

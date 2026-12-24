@@ -1658,7 +1658,7 @@ export const en = {
       stopNow: "Stop now",
       returnStopPending: "Stop pending",
       returnStopWarning: "Stopping now can discard a draft or a queued prompt.",
-      /** A lead or PM without an open wait (docs/contracts/tasks.md 9.2). */
+      /** A role that should hear the team and has no open wait (docs/contracts/tasks.md 9.2). */
       deaf: "does not hear messages",
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `The role is not waiting for team messages. Write to it in the terminal: after its answer ${appName} reminds it to listen.`,
@@ -2208,6 +2208,8 @@ export const en = {
       },
     },
     inputError: "The terminal rejected input or a resize.",
+    /** ADE-722: a phone's keys under a question; all three for screen readers. */
+    keys: { title: "Keys", up: "Up arrow", down: "Down arrow" },
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
       size: (percent: number) => `Text ${percent}%`,
@@ -4907,7 +4909,7 @@ export const en = {
       ready: "Ready to start",
       running: "Running",
       crashed: "Ollama exited unexpectedly",
-      starting: "Starting Ollama…",
+      starting: "Starting Ollama… The first start can take a minute",
       stopping: "Stopping Ollama…",
       rolling_back: "Starting the previous version…",
       install: (size: string) => `Install Ollama · ${size}`,
@@ -6337,8 +6339,10 @@ export const en = {
           rulesync: `${appName} could not prepare the skills and rules for this folder. If Node and Rulesync were being downloaded, check the connection.`,
           io: `${appName} could not write the skills and rules into this folder. Check that it can be written to and that the disk has room.`,
           link: `${appName} did not write the skills and rules: a link stands in place of a file or folder, and ${appName} does not write through links. Remove it and try again.`,
+          source_changed: `Your Rulesync source changed after you reviewed the files, so ${appName} wrote nothing into this folder. Review the files again and hand them over.`,
           other: `${appName} did not write the skills and rules into this folder.`,
         },
+        reviewAgain: "Review files again",
         changed: `The files that ${appName} updates were changed by something else. ${appName} has stopped writing there so as not to erase those changes.`,
       },
       working: "Reading the setup…",

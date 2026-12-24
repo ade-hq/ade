@@ -49,7 +49,7 @@ export function createHandoverLine(
 export type HandoverTrouble = {
   line: string;
   /** The way on that the person has; without one the core goes on by itself. */
-  fix: "retry" | "restore" | null;
+  fix: "retry" | "restore" | "review" | null;
   /** What the line is about, where the person has to look at it. */
   paths: readonly string[];
 };
@@ -81,6 +81,9 @@ export function handoverTrouble(
           }
         : null;
     case "failed":
+      // Another try would find the same change; the person looks at the files anew.
+      if (now.reason === "source_changed")
+        return { line: failed.source_changed, fix: "review", paths: [] };
       return {
         line:
           now.reason === "rulesync" ||

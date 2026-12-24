@@ -36,6 +36,7 @@ use crate::{
 
 mod account_plan;
 mod cleanup_settings;
+mod failed_read;
 mod introduction;
 mod matrix;
 mod open_wait;
