@@ -26,8 +26,11 @@ const widths = [390, 1024, 1200, 1440] as const;
 const words = {
   ru: {
     noAnswer: "Лид: нет ответа уже 9 ч",
+    noAnswerMinutes: "Лид: нет ответа уже 20 мин",
     noAnswerOfBoth: "Лид и ПМ: нет ответа",
     unread: "Не читают сообщения",
+    unreadFailed: "Не удалось проверить, кто не читает сообщения в проекте",
+    retry: "Повторить",
     worker: "Разработчик 2 не читает сообщения о своих задачах: 3",
     lead: "Лид не читает сообщения о своих задачах: 2",
     night: "night-review не читает сообщения о своих задачах: 1",
@@ -59,15 +62,16 @@ async function open(
     language = "ru",
     url = "/?section=overview",
     failing = [],
+    setup = nobodyAnswers(),
   }: {
     width?: number;
     language?: keyof typeof words;
     url?: string;
     failing?: string[];
+    setup?: ReturnType<typeof nobodyAnswers>;
   } = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-  const setup = nobodyAnswers();
   setup.waiting.failing = failing;
   await addControlCore(page, {
     available: true,
@@ -212,6 +216,41 @@ for (const width of [390, 1440]) {
       reply_to: leadSilent,
       text: "Да, проверяем до отправки.",
     });
+  });
+}
+
+for (const width of [390, 1440]) {
+  test(`who does not read could not be checked, and is asked again, ${String(width)}`, async ({
+    page,
+  }, info) => {
+    const setup = nobodyAnswers();
+    const asked = setup.waiting.questions.find(({ id }) => id === leadSilent)!;
+    // From now: `ago` counts from the worker's start, and these are minutes.
+    const before = (minutes: number) =>
+      new Date(Date.now() - minutes * 60_000).toISOString();
+    asked.sent_at = before(20);
+    asked.raised = { to: "owner", at: before(5) };
+    await open(page, {
+      width,
+      setup,
+      failing: [`mail.list.unread:${teamId}`],
+    });
+    const group = page.locator('.waiting-kind[data-kind="unread"]');
+    const failed = group.getByRole("alert");
+    await expect(failed).toContainText(ru.unreadFailed);
+    // What the other project and the other lists said stands beside it.
+    await expect(unreadRows(page)).toHaveCount(1);
+    await expect(opener(page, leadSilent)).toContainText(ru.noAnswerMinutes);
+    expect(await damaged(page.locator(".waiting-page"))).toEqual([]);
+    await shot(page, {
+      path: info.outputPath(`ade-523-failed-ru-${String(width)}.png`),
+      animations: "disabled",
+      fullPage: true,
+    });
+    await waitingCore(page, "recover");
+    await failed.getByRole("button", { name: ru.retry }).click();
+    await expect(failed).toHaveCount(0);
+    await expect(unreadRows(page)).toHaveCount(3);
   });
 }
 

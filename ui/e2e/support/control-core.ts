@@ -1023,7 +1023,13 @@ function controlBridge(setup: BridgeSetup) {
     if (!waiting) return undefined;
     const ofProject = <T extends { project_id: string }>(rows: T[]) =>
       rows.filter((row) => row.project_id === args.project_id);
-    if (waiting.failing.has(`${op}:${String(args.project_id)}`))
+    // `mail.list.unread` refuses that one list and leaves the other mail.
+    const list = args.unread_raised === true ? `${op}.unread` : op;
+    if (
+      [op, list].some((name) =>
+        waiting.failing.has(`${name}:${String(args.project_id)}`),
+      )
+    )
       return () => refuse(id, "unavailable");
     switch (op) {
       case "proposal.list":
