@@ -62,6 +62,16 @@ pub(crate) enum Attempt {
 }
 
 impl Attempt {
+    /// Something was slow or busy and passes.
+    fn busy(account: &str) -> Self {
+        Self::Wait {
+            reason: "busy",
+            until: None,
+            evidence: false,
+            account: Some(account.to_owned()),
+        }
+    }
+
     fn overloaded(until: i64, account: &str) -> Self {
         Self::Wait {
             reason: OVERLOADED,
@@ -728,6 +738,7 @@ impl Manager {
                 prompt: line.as_deref(),
                 resume: Some(binding),
                 gated: true,
+                codex_rights: None,
             },
         ) {
             Ok(launch) => launch,
@@ -868,6 +879,7 @@ impl Manager {
             let request = managed_plan::successor(&db, &exact.role, kind, &exact.source)?;
             (asked, request)
         };
+        let mut unanswered = false;
         loop {
             let pick = match managed_plan::choose(
                 service,
@@ -888,6 +900,10 @@ impl Manager {
                         .filter_map(|skip| parse_limit_timestamp(skip.until.as_deref()?))
                         .min();
                     self.recovery_waits_for_hold(service, store, episode, skipped)?;
+                    // An account was left out only because its Codex said nothing this time.
+                    if unanswered {
+                        return Ok(Some(Attempt::busy(&exact.source)));
+                    }
                     return Ok(free.map(|until| Attempt::overloaded(until, &exact.source)));
                 }
                 Err(cause) => return Err(cause),
@@ -980,6 +996,7 @@ impl Manager {
             if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
                 return Ok(Some(Attempt::Cancel("superseded")));
             }
+            unanswered |= codex_rights::unanswered(&cause);
             // One held since the choice stays in the plan, so the next choice names its hold.
             if !managed_plan::held_since_choice(&cause) {
                 excluded.insert(account.account.id);
@@ -1053,6 +1070,7 @@ impl Manager {
                 prompt: line.as_deref(),
                 resume: Some(&exact.binding),
                 gated: true,
+                codex_rights: None,
             },
         ) {
             Ok(launch) => launch,

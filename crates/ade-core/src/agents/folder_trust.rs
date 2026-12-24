@@ -64,7 +64,11 @@ fn configured_path(spec: &LaunchSpec, name: &str) -> Option<PathBuf> {
         .map(|path| spec.cwd.join(path))
 }
 
-fn trust_codex(spec: &mut LaunchSpec, owner_home: &Path, project: &Path) -> io::Result<()> {
+pub(crate) fn trust_codex(
+    spec: &mut LaunchSpec,
+    owner_home: &Path,
+    project: &Path,
+) -> io::Result<()> {
     let home = configured_path(spec, "CODEX_HOME").unwrap_or_else(|| owner_home.join(".codex"));
     let config = match fs::read_to_string(home.join("config.toml")) {
         Ok(text) => toml::from_str::<toml::Table>(&text).map_err(|_| invalid_config())?,

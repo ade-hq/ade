@@ -1229,7 +1229,6 @@ export function StartForm(props: {
   const clientPrompts = press.hold(
     createClientPrompts({
       client: props.controls.client,
-      resumes: () => Boolean(past.selected()),
       args: () => {
         if (!props.open || props.collapsed || naming()) return undefined;
         const source = past.selected();

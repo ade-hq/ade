@@ -108,7 +108,9 @@ export function reasonText(
       ? strings.rolePermission.blocked
       : details.what === "permission_profile_launcher"
         ? strings.rolePermission.launcher
-        : undefined)
+        : details.what === "permission_resume_unread"
+          ? strings.rolePermission.resumeUnread
+          : undefined)
   );
 }
 
