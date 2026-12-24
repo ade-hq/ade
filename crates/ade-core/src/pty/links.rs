@@ -86,7 +86,10 @@ impl Links {
 
     fn open(&mut self, address: &[u8]) -> Option<String> {
         let address = std::str::from_utf8(address).ok()?;
-        if address.len() > LONGEST || address.contains(char::is_control) {
+        // A mark in an address would leave the core with it.
+        if address.len() > LONGEST
+            || address.contains(|sign: char| is_mark(sign) || sign.is_control())
+        {
             return None;
         }
         let number = match self.numbers.get(address) {
@@ -135,12 +138,22 @@ impl Links {
     }
 
     /// Text and sequences that draw cells, with the links the marks stand for.
-    /// None is open at the end.
-    pub fn write<'a>(&self, drawn: &'a str) -> Cow<'a, str> {
+    /// None is open at the end. Nothing if that takes more than `room` bytes:
+    /// cells that go back and forth between two long addresses would take
+    /// hundreds of megabytes.
+    pub fn write<'a>(&self, drawn: &'a str, room: usize) -> Option<Cow<'a, str>> {
         if self.addresses.is_empty() {
-            return drawn.into();
+            return (drawn.len() <= room).then_some(Cow::Borrowed(drawn));
         }
-        let mut output = String::with_capacity(drawn.len());
+        let mut output = String::with_capacity(drawn.len().min(room));
+        let whole = self.write_to(&mut output, drawn, room);
+        #[cfg(test)]
+        tests::WRITTEN.set(tests::WRITTEN.get() + output.len());
+        whole.then_some(Cow::Owned(output))
+    }
+
+    /// Whether all of it had room.
+    fn write_to(&self, output: &mut String, drawn: &str, room: usize) -> bool {
         let mut boundary = Boundary::Ground;
         let mut shown = None;
         let mut rest = drawn;
@@ -154,10 +167,12 @@ impl Links {
                     .sum::<usize>();
                 let link = self.of(&rest[..length]);
                 if link.map(|(number, _)| number) != shown {
-                    match link {
-                        Some((_, address)) => open(address, &mut output),
-                        None => output.push_str(CLOSE),
+                    // Without an address this closes the one before.
+                    let address = link.map_or("", |(_, address)| address);
+                    if output.len() + address.len() + CLOSE.len() > room {
+                        return false;
                     }
+                    open(address, output);
                     shown = link.map(|(number, _)| number);
                 }
                 output.extend(rest[..length].chars().filter(|sign| !is_mark(*sign)));
@@ -167,12 +182,15 @@ impl Links {
                     .fold(boundary, |boundary, byte| boundary.advance(*byte));
                 output.push(sign);
             }
+            if output.len() > room {
+                return false;
+            }
             rest = &rest[length..];
         }
         if shown.is_some() {
             output.push_str(CLOSE);
         }
-        output.into()
+        output.len() <= room
     }
 
     /// Opens the link again that the program has open.
@@ -209,8 +227,15 @@ pub(super) fn bare(text: String) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::{super::screen::Screen, *};
     use crate::wire::common::Size;
+
+    thread_local! {
+        /// The bytes that `Links::write` has written, also in vain.
+        pub(super) static WRITTEN: Cell<usize> = const { Cell::new(0) };
+    }
 
     const SIZE: Size = Size { cols: 24, rows: 4 };
     const REPORT: &str = "https://example.com/builds/2041/report.html?view=full;page=2#top";
@@ -397,6 +422,44 @@ mod tests {
             assert_eq!(screen.plain_lines(10).1, ["one", "ab"]);
             assert_eq!(links(&snapshot(&screen)), [(REPORT, "one".to_owned())]);
         }
+    }
+
+    #[test]
+    fn an_address_with_a_mark_in_it_is_no_link() {
+        for mark in ['\u{e0200}', '\u{e0fff}'] {
+            let output = label(NOTES, "old") + &label(&format!("{REPORT}{mark}"), "new");
+            let mut screen = printed(&output);
+            assert_eq!(links(&snapshot(&screen)), [(NOTES, "old".to_owned())]);
+            assert_eq!(screen.plain_lines(10).1, ["oldnew"]);
+        }
+    }
+
+    #[test]
+    fn a_snapshot_stops_writing_addresses_at_its_limit() {
+        const LIMIT: usize = 100_000;
+        // Every cell has another address than the ones beside it. The rows on
+        // the screen would take 600 KB with them, and one of the history 200.
+        let [one, other] =
+            ["a", "b"].map(|name| format!("https://example.com/{}", name.repeat(8_000)));
+        let row =
+            label(&one, &"a".repeat(24)) + "\r" + &label(&other, &"\x1b[Cb".repeat(12)) + "\r\n";
+        let screen = printed(&row.repeat(8));
+        WRITTEN.set(0);
+        let plain = String::from_utf8(screen.snapshot(1_000, LIMIT)).unwrap();
+        let written = WRITTEN.get();
+        assert!(
+            (LIMIT / 2..=2 * LIMIT).contains(&written),
+            "{written} bytes written"
+        );
+        assert!(links(&plain).is_empty());
+        assert_eq!(text(&plain), "ab".repeat(3 * 12));
+
+        // What just fits comes back whole.
+        let screen = printed(&label(REPORT, "the full report"));
+        let whole = screen.snapshot(1_000, LIMIT);
+        assert_eq!(screen.snapshot(1_000, whole.len()), whole);
+        let less = String::from_utf8(screen.snapshot(1_000, whole.len() - 1)).unwrap();
+        assert!(links(&less).is_empty());
     }
 
     #[test]

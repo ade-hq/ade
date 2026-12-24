@@ -374,12 +374,14 @@ impl Screen {
         } else {
             active_state
         };
-        let mut viewport = self.links.write(&drawn).into_owned();
-        self.links.write_open(&mut viewport);
-        let plain_viewport = viewport.len() > limit;
-        if plain_viewport {
-            viewport = links::bare(active.contents());
-        }
+        let linked = self.links.write(&drawn, limit).map(|drawn| {
+            let mut linked = drawn.into_owned();
+            self.links.write_open(&mut linked);
+            linked
+        });
+        let linked = linked.filter(|linked| linked.len() <= limit);
+        let plain_viewport = linked.is_none();
+        let mut viewport = linked.unwrap_or_else(|| links::bare(active.contents()));
         if viewport.len() > limit {
             // Extremely dense styled screens can exceed the wire limit even
             // without history. Keep the newest complete UTF-8 text that fits.
@@ -403,8 +405,10 @@ impl Screen {
             history.set_scrollback(newest_offset + count);
             for index in (0..rows.get()).take(count).rev() {
                 let mut row = HistoryRow::read(history, index, cols.get());
-                if let Cow::Owned(text) = self.links.write(&row.text) {
-                    row.text = text;
+                match self.links.write(&row.text, budget) {
+                    Some(Cow::Owned(text)) => row.text = text,
+                    Some(Cow::Borrowed(_)) => {}
+                    None => break 'history,
                 }
                 // The oldest rows give way: every row that stays has its colours.
                 let end = if row.background { LINE_END } else { "\r\n" };
