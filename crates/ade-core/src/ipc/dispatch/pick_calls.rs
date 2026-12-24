@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use std::fs;
-use std::{collections::BTreeSet, sync::Mutex};
+use std::{collections::BTreeSet, io, path::Path, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -19,7 +19,7 @@ use crate::{
     wire::{
         JsonObject,
         accounts::parse_limit_timestamp,
-        common::{Error, ErrorCode},
+        common::{Error, ErrorCode, Principal, PrincipalKind},
         pick::{ExceptionArgs, ExceptionRecord, HoldLiftArgs, HoldRecord, HoldSetArgs, Lifted},
         requests::Request,
         terminals::Survivors,
@@ -501,15 +501,57 @@ pub(super) fn check_raw_policy(frame: &str) -> std::result::Result<(), (String, 
 }
 
 fn policy_get(paths: &dyn ade_platform::Paths, store: &Store) -> Result<JsonObject> {
-    let state = pick::for_edit(&paths.dirs().config, store).map_err(|_| policy_io())?;
+    let config = &paths.dirs().config;
+    let file = config.join(pick::POLICY_FILE);
+    let state = pick::for_edit(config, store).map_err(|cause| policy_unreadable(&file, &cause))?;
     match state {
         Ok(policy) => Ok(object(json!({
             "policy": &*policy,
             "revision": policy.revision(),
             "release_kinds": ActivePolicy::release().kinds,
         }))),
-        Err((diagnostic, revision)) => Err(policy_error(diagnostic, Some(&revision))),
+        Err(damaged) => {
+            let mut refusal = policy_error(damaged.problem, Some(&damaged.revision));
+            refusal
+                .details
+                .insert("path".into(), file.to_string_lossy().into());
+            if let Some(text) = damaged.text {
+                refusal.details.insert("text".into(), text.into());
+            }
+            Err(refusal)
+        }
     }
+}
+
+/// The path and the text of a file on this computer are for the person who sits at it, and not
+/// for a phone.
+pub(super) fn for_principal(
+    mut refusal: Error<ErrorCode>,
+    principal: &Principal,
+) -> Error<ErrorCode> {
+    if principal.kind != PrincipalKind::Owner {
+        for field in ["path", "text", "system"] {
+            refusal.details.remove(field);
+        }
+    }
+    refusal
+}
+
+/// Why the system does not give the file, for the person who has to correct it.
+fn policy_unreadable(file: &Path, cause: &io::Error) -> Error<ErrorCode> {
+    let mut refusal = policy_io();
+    let details = &mut refusal.details;
+    details.insert("path".into(), file.to_string_lossy().into());
+    let reason = if file.is_dir() {
+        "is_folder"
+    } else if cause.kind() == io::ErrorKind::PermissionDenied {
+        "no_access"
+    } else {
+        details.insert("system".into(), cause.to_string().into());
+        "system"
+    };
+    details.insert("reason".into(), reason.into());
+    refusal
 }
 
 /// The rules in force, none for a damaged file, and the revision to replace.
@@ -523,7 +565,7 @@ fn in_force(
             let revision = policy.revision().clone();
             (Some(policy), revision)
         }
-        Err((_, revision)) => (None, revision),
+        Err(damaged) => (None, damaged.revision),
     })
 }
 
@@ -546,6 +588,15 @@ fn policy_io() -> Error<ErrorCode> {
         "Could not read or publish the pick policy file",
         true,
         json!({}),
+    )
+}
+
+fn copy_failed() -> Error<ErrorCode> {
+    error(
+        ErrorCode::OsError,
+        "Could not keep a copy of the damaged pick policy file",
+        true,
+        json!({"reason":"copy_failed"}),
     )
 }
 
@@ -621,21 +672,33 @@ fn apply_replacement(
     let bytes = serde_json::to_vec(&replacement.policy).map_err(|_| internal())?;
     let policy = ActivePolicy::parse(&bytes).map_err(|problem| policy_error(problem, None))?;
     let (current, revision) = in_force(paths, store)?;
+    let damaged = current.is_none();
     // Two files can give the same rules and differ in what is the owner's.
     let written = current.is_some_and(|current| current.document() == policy.document())
         && paths.dirs().config.join(pick::POLICY_FILE).is_file();
-    if !written {
+    let copy = if written {
+        pick::damaged_copy(paths, &replacement.expected)
+    } else {
         if revision != replacement.expected {
             return Err(stale(&revision));
         }
+        let copy = damaged
+            .then(|| pick::keep_damaged(paths, &revision))
+            .transpose()
+            .map_err(|_| copy_failed())?;
         pick::stage(paths, &policy)
             .and_then(|staged| staged.publish(paths, store, &replacement.expected))
             .map_err(|problem| match problem {
                 pick::PublishError::Io => policy_io(),
                 pick::PublishError::Changed(current) => stale(&current),
             })?;
+        copy
+    };
+    let mut reply = object(json!({"revision":replacement.revision}));
+    if let Some(copy) = copy {
+        reply.insert("damaged_copy".into(), copy.to_string_lossy().into());
     }
-    Ok(object(json!({"revision":replacement.revision})))
+    Ok(reply)
 }
 
 pub(crate) fn recover_policy(
@@ -852,6 +915,17 @@ mod tests {
         .unwrap()
     }
 
+    /// The core has stored the plan of a save and ends. The next start finishes it.
+    fn finished_at_start(service: &Service, store: &mut Store, plan: JsonObject) -> JsonObject {
+        let receipt = replacement_receipt(&plan);
+        let admitted = receipt.admit(store, &progress(Some(plan)), &[]);
+        assert!(admitted.unwrap().is_none());
+        let mut operations = store.operations_for_recovery().unwrap().into_iter();
+        let unfinished = operations.find(|operation| operation.finished.is_none());
+        recover_policy(service, store, unfinished.unwrap()).unwrap();
+        receipt.check(&*store).unwrap().unwrap()
+    }
+
     fn policy_file(paths: &dyn ade_platform::Paths) -> serde_json::Value {
         let bytes = fs::read(paths.dirs().config.join(pick::POLICY_FILE)).unwrap();
         serde_json::from_slice(&bytes).unwrap()
@@ -900,17 +974,167 @@ mod tests {
         let plan = object(json!({
             "expected": shown["revision"], "policy": whole, "revision": next.revision(),
         }));
-        let receipt = replacement_receipt(&plan);
-        let admitted = receipt.admit(&mut store, &progress(Some(plan)), &[]);
-        assert!(admitted.unwrap().is_none());
-        let mut operations = store.operations_for_recovery().unwrap().into_iter();
-        let unfinished = operations.find(|operation| operation.finished.is_none());
-        recover_policy(&fixture.service, &mut store, unfinished.unwrap()).unwrap();
-        let reply = receipt.check(&*store).unwrap().unwrap();
-        assert_eq!(reply["revision"], json!(next.revision()));
+        let reply = finished_at_start(&fixture.service, &mut store, plan);
+        assert_eq!(reply, object(json!({"revision": next.revision()})));
         let written = policy_file(paths);
         assert_eq!(written["projects"][PROJECT]["paused"], true);
         assert!(written.get("kinds").is_none(), "{written}");
+    }
+
+    /// An edit by hand left a comma after the last field.
+    const DAMAGED: &str = r#"{"version": 2, "projects": {"0198c000-0000-7000-8000-0000000000a1": {"paused": true}},}"#;
+
+    fn damage(paths: &dyn ade_platform::Paths, bytes: &[u8]) {
+        let config = &paths.dirs().config;
+        fs::create_dir_all(config).unwrap();
+        fs::write(config.join(pick::POLICY_FILE), bytes).unwrap();
+    }
+
+    /// What the page does with a damaged file: it sends rules for the revision it was shown.
+    fn repair(
+        paths: &dyn ade_platform::Paths,
+        store: &mut Store,
+        policy: serde_json::Value,
+    ) -> Result<JsonObject> {
+        let refusal = policy_get(paths, store).unwrap_err();
+        let args = ReplaceArgs {
+            policy,
+            expected_revision: serde_json::from_value(refusal.details["revision"].clone()).unwrap(),
+        };
+        replace(paths, store, &replacement_receipt(&object(&args)), &args)
+    }
+
+    #[test]
+    fn a_damaged_file_is_shown_to_the_person_at_this_computer() {
+        let fixture = crate::usage::fixture::Fixture::new();
+        let paths = fixture.service.platform.paths.as_ref();
+        let handle = fixture.service.store_handle().unwrap();
+        let store = handle.lock().unwrap();
+        damage(paths, DAMAGED.as_bytes());
+        let refusal = policy_get(paths, &store).unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::InvalidPickPolicy);
+        assert_eq!(refusal.details["reason"], "malformed_json");
+        assert_eq!(refusal.details["text"], DAMAGED);
+        let file = paths.dirs().config.join(pick::POLICY_FILE);
+        assert_eq!(refusal.details["path"], json!(file.to_string_lossy()));
+
+        let owner = crate::ipc::owner_principal(AuthScheme::Peer);
+        let phone = Principal {
+            kind: PrincipalKind::Phone,
+            via: AuthScheme::PhoneSession,
+            ..owner.clone()
+        };
+        assert_eq!(for_principal(refusal.clone(), &owner), refusal);
+        let on_a_phone = for_principal(refusal, &phone);
+        let fields: Vec<_> = on_a_phone.details.keys().collect();
+        assert_eq!(fields, ["pointer", "reason", "revision"]);
+
+        // Too large for a policy, and no text.
+        for bytes in [vec![b' '; pick::MAX_POLICY_BYTES + 1], vec![b'{', 0xff]] {
+            damage(paths, &bytes);
+            let refusal = policy_get(paths, &store).unwrap_err();
+            assert!(refusal.details.contains_key("path"));
+            assert!(!refusal.details.contains_key("text"));
+        }
+    }
+
+    #[test]
+    fn a_policy_file_that_cannot_be_read_says_why() {
+        let fixture = crate::usage::fixture::Fixture::new();
+        let paths = fixture.service.platform.paths.as_ref();
+        let handle = fixture.service.store_handle().unwrap();
+        let store = handle.lock().unwrap();
+        let file = paths.dirs().config.join(pick::POLICY_FILE);
+        fs::create_dir_all(&file).unwrap();
+        let refusal = policy_get(paths, &store).unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::OsError);
+        assert_eq!(
+            refusal.details,
+            object(json!({"path": file.to_string_lossy(), "reason": "is_folder"}))
+        );
+        // Root reads every file, so the system's answers are given here.
+        let file = paths.dirs().config.join("no-such-file");
+        let refused = policy_unreadable(&file, &io::ErrorKind::PermissionDenied.into());
+        assert_eq!(refused.details["reason"], "no_access");
+        assert!(!refused.details.contains_key("system"));
+        let refused = policy_unreadable(&file, &io::Error::other("the disk is gone"));
+        assert_eq!(refused.details["reason"], "system");
+        assert_eq!(refused.details["system"], "the disk is gone");
+    }
+
+    /// Event: the owner takes other rules and needs the pauses of the damaged file back.
+    #[test]
+    fn a_damaged_file_is_kept_beside_the_one_that_replaces_it() {
+        let fixture = crate::usage::fixture::Fixture::new();
+        fixture.project(PROJECT, 0, false);
+        let paths = fixture.service.platform.paths.as_ref();
+        let handle = fixture.service.store_handle().unwrap();
+        let mut store = handle.lock().unwrap();
+        let repaired: serde_json::Value =
+            serde_json::from_str(&DAMAGED.replace(",}", "}")).unwrap();
+        let mut replaced = || {
+            damage(paths, DAMAGED.as_bytes());
+            let reply = repair(paths, &mut store, repaired.clone()).unwrap();
+            assert_eq!(policy_file(paths), repaired);
+            let copy = std::path::PathBuf::from(reply["damaged_copy"].as_str().unwrap());
+            assert_eq!(fs::read_to_string(&copy).unwrap(), DAMAGED);
+            assert_eq!(copy.parent(), Some(paths.dirs().config.as_path()));
+            copy
+        };
+        let first = replaced();
+        assert_eq!(replaced(), first);
+        // They have repaired the copy by hand meanwhile.
+        fs::write(&first, "{}").unwrap();
+        assert_ne!(replaced(), first);
+        assert_eq!(fs::read_to_string(&first).unwrap(), "{}");
+    }
+
+    #[test]
+    fn a_damaged_file_that_cannot_be_copied_stays() {
+        let fixture = crate::usage::fixture::Fixture::new();
+        let paths = fixture.service.platform.paths.as_ref();
+        let handle = fixture.service.store_handle().unwrap();
+        let mut store = handle.lock().unwrap();
+        damage(paths, DAMAGED.as_bytes());
+        let refusal = policy_get(paths, &store).unwrap_err();
+        let digest = refusal.details["revision"]["policy"].as_str().unwrap();
+        let config = &paths.dirs().config;
+        for part in [&digest[..8], digest] {
+            fs::create_dir(config.join(format!("pick-policy.damaged-{part}.json"))).unwrap();
+        }
+        let refusal = repair(paths, &mut store, json!({"version": 2})).unwrap_err();
+        assert_eq!(refusal.details["reason"], "copy_failed");
+        let file = fs::read_to_string(config.join(pick::POLICY_FILE)).unwrap();
+        assert_eq!(file, DAMAGED);
+    }
+
+    /// The core ended after the copy, or after the new file was in place but before the answer.
+    #[test]
+    fn a_repair_that_was_cut_short_names_its_copy() {
+        for published in [false, true] {
+            let fixture = crate::usage::fixture::Fixture::new();
+            let paths = fixture.service.platform.paths.as_ref();
+            let handle = fixture.service.store_handle().unwrap();
+            let mut store = handle.lock().unwrap();
+            damage(paths, DAMAGED.as_bytes());
+            let refusal = policy_get(paths, &store).unwrap_err();
+            let damaged: Revision =
+                serde_json::from_value(refusal.details["revision"].clone()).unwrap();
+            let next = json!({"version": 2, "owner": {"allow_fable": true}});
+            let policy = ActivePolicy::parse(next.to_string().as_bytes()).unwrap();
+            let copy = pick::keep_damaged(paths, &damaged).ok().unwrap();
+            if published {
+                let put = pick::stage(paths, &policy)
+                    .and_then(|staged| staged.publish(paths, &store, &damaged));
+                assert!(put.is_ok());
+            }
+            let plan = object(json!({
+                "expected": damaged, "policy": next, "revision": policy.revision(),
+            }));
+            let reply = finished_at_start(&fixture.service, &mut store, plan);
+            assert_eq!(reply["damaged_copy"], json!(copy.to_string_lossy()));
+            assert_eq!(policy_file(paths), next);
+        }
     }
 
     #[test]

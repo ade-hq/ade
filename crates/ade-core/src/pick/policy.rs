@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt, fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::LazyLock,
 };
@@ -673,11 +673,17 @@ fn diagnostic(mut error: &ValidationError<'_, '_>) -> PolicyError {
     PolicyError::new(decoder::failed_field(error), reason)
 }
 
-/// The editor can repair an invalid file only with the digest of the bytes it saw.
-pub(crate) fn for_edit(
-    config: &Path,
-    store: &Store,
-) -> io::Result<Result<ActivePolicy, (PolicyError, Revision)>> {
+/// A policy file that cannot be used, as the editor needs it for a repair.
+pub(crate) struct Damaged {
+    pub problem: PolicyError,
+    /// The digest of the file's bytes. Only who saw these bytes can replace them.
+    pub revision: Revision,
+    /// What the file holds. `None` when it is larger than a policy may be or is not text.
+    pub text: Option<String>,
+}
+
+/// The rules in force, or the damaged file.
+pub(crate) fn for_edit(config: &Path, store: &Store) -> io::Result<Result<ActivePolicy, Damaged>> {
     use sha2::{Digest, Sha256};
 
     let mut file = match fs::File::open(config.join(POLICY_FILE)) {
@@ -696,7 +702,7 @@ pub(crate) fn for_edit(
         Ok(policy)
     }) {
         Ok(policy) => Ok(Ok(policy)),
-        Err(error) => {
+        Err(problem) => {
             let mut hash = Sha256::new();
             hash.update(&bytes);
             // Only an oversized file can have unread bytes here.
@@ -708,17 +714,20 @@ pub(crate) fn for_edit(
                 }
                 hash.update(&buffer[..len]);
             }
-            Ok(Err((
-                error,
-                Revision {
-                    policy: hash
-                        .finalize()
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect(),
-                    engine: ENGINE_VERSION,
-                },
-            )))
+            let revision = Revision {
+                policy: hash
+                    .finalize()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect(),
+                engine: ENGINE_VERSION,
+            };
+            let whole = bytes.len() <= MAX_POLICY_BYTES;
+            Ok(Err(Damaged {
+                problem,
+                revision,
+                text: String::from_utf8(bytes).ok().filter(|_| whole),
+            }))
         }
     }
 }
@@ -737,6 +746,14 @@ pub(crate) fn stage(
     paths: &dyn ade_platform::Paths,
     policy: &ActivePolicy,
 ) -> Result<StagedPolicy, PublishError> {
+    let bytes = serde_json::to_vec_pretty(&policy.document()).map_err(|_| PublishError::Io)?;
+    stage_bytes(paths, &bytes)
+}
+
+fn stage_bytes(
+    paths: &dyn ade_platform::Paths,
+    bytes: &[u8],
+) -> Result<StagedPolicy, PublishError> {
     let dir = &paths.dirs().config;
     paths
         .ensure_private_dir(dir)
@@ -745,9 +762,45 @@ pub(crate) fn stage(
     let mut file = paths
         .create_private_file(&staged.0)
         .map_err(|_| PublishError::Io)?;
-    serde_json::to_writer_pretty(&mut file, &policy.document()).map_err(|_| PublishError::Io)?;
+    file.write_all(bytes).map_err(|_| PublishError::Io)?;
     paths.sync_file(&file).map_err(|_| PublishError::Io)?;
     Ok(staged)
+}
+
+/// The names that a damaged file's copy can have, by the file's digest. The long one is for the
+/// case that the person has edited the copy under the short one.
+fn damaged_names(config: &Path, damaged: &Revision) -> [PathBuf; 2] {
+    let digest = damaged.policy.as_str();
+    [&digest[..8], digest].map(|part| config.join(format!("pick-policy.damaged-{part}.json")))
+}
+
+/// Keep the damaged file's bytes beside it, before other rules take its place: the pauses and
+/// bans in it are the owner's, and nothing else has them.
+pub(crate) fn keep_damaged(
+    paths: &dyn ade_platform::Paths,
+    damaged: &Revision,
+) -> Result<PathBuf, PublishError> {
+    let config = &paths.dirs().config;
+    let bytes = fs::read(config.join(POLICY_FILE)).map_err(|_| PublishError::Io)?;
+    for copy in damaged_names(config, damaged) {
+        match fs::read(&copy) {
+            Ok(kept) if kept == bytes => return Ok(copy),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let staged = stage_bytes(paths, &bytes)?;
+                fs::rename(&staged.0, &copy).map_err(|_| PublishError::Io)?;
+                let _ = paths.sync_dir(config);
+                return Ok(copy);
+            }
+            _ => {}
+        }
+    }
+    Err(PublishError::Io)
+}
+
+/// The copy that a save cut short has made already.
+pub(crate) fn damaged_copy(paths: &dyn ade_platform::Paths, damaged: &Revision) -> Option<PathBuf> {
+    let [short, long] = damaged_names(&paths.dirs().config, damaged);
+    [long, short].into_iter().find(|copy| copy.is_file())
 }
 
 impl StagedPolicy {
@@ -761,7 +814,7 @@ impl StagedPolicy {
         let config = &paths.dirs().config;
         let current = match for_edit(config, store).map_err(|_| PublishError::Io)? {
             Ok(policy) => policy.revision,
-            Err((_, revision)) => revision,
+            Err(damaged) => damaged.revision,
         };
         if current != *expected {
             return Err(PublishError::Changed(current));

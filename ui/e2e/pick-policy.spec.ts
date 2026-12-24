@@ -70,6 +70,10 @@ const labels = {
     returnToForm: "Close the JSON view to return to the form.",
     ownList: "Your list. adehq will not add new models to it.",
     releaseList: "Use adehq's list",
+    damaged:
+      "The rules file is damaged. Its text is below. Correct the error and save: the pauses and bans in the file stay.",
+    takeRelease: "Take adehq's rules",
+    cancel: "Cancel",
   },
   ru: {
     heading: "Выбор моделей",
@@ -106,9 +110,15 @@ const labels = {
     returnToForm: "Закройте JSON, чтобы вернуться к форме.",
     ownList: "Ваш список. Новые модели adehq сюда сам не добавит.",
     releaseList: "Вернуть список adehq",
+    damaged:
+      "Файл правил повреждён. Ниже его текст. Исправьте ошибку и сохраните: паузы и запреты из файла останутся.",
+    takeRelease: "Взять правила adehq",
+    cancel: "Отмена",
   },
 } as const;
 
+const policyPath = "/config/ade/pick-policy.json";
+const policyCopy = "/config/ade/pick-policy.damaged-1f0c9a72.json";
 const primaryAccount = accounts[0]!;
 const pausedAccount = accounts[1]!;
 
@@ -122,6 +132,11 @@ type Setup = FixtureBuild & {
   inspectInvalidDraft?: boolean;
   trackPolicyRequests?: boolean;
   releaseKinds?: Pick_policy_policy["kinds"];
+  /** What the core says of a damaged file, and of its copy after a save. */
+  damaged?: { path: string; pointer: string; reason: string; text?: string };
+  damagedCopy?: string;
+  /** Why the system does not give the file. */
+  unreadable?: { path: string; reason: string };
   catalogMode?:
     "legacy" | "bundled" | "unavailable" | "switch" | "fixed" | "passive";
 };
@@ -431,12 +446,13 @@ function bridge(setup: Setup) {
         }
         if (failLoad) {
           failLoad = false;
-          return refuse("os_error");
+          return refuse("os_error", setup.unreadable);
         }
         return invalid
           ? refuse("invalid_pick_policy", {
               pointer: "/version",
               reason: "unknown_version",
+              ...setup.damaged,
               revision,
             })
           : reply({
@@ -453,6 +469,7 @@ function bridge(setup: Setup) {
         const expected = args.expected_revision as typeof revision;
         if (collide) {
           collide = false;
+          invalid = !!setup.damaged;
           revision = { ...revision, policy: "2".repeat(64) };
           policy = {
             ...setup.policy,
@@ -472,6 +489,14 @@ function bridge(setup: Setup) {
             reason: "unknown_field",
           });
         }
+        Object.assign(window, { pickPolicySent: args.policy });
+        // Version 2 holds only the changes, and the core answers with the whole rules.
+        if ((args.policy as { version?: unknown } | undefined)?.version === 2)
+          args.policy = {
+            ...setup.policy,
+            ...(args.policy as object),
+            version: 1,
+          };
         if (!args.policy || !(args.policy as { kinds?: unknown }).kinds)
           return refuse("invalid_pick_policy", {
             pointer: "/kinds",
@@ -488,10 +513,11 @@ function bridge(setup: Setup) {
               reason: "invalid_format",
             });
         }
+        const copy = invalid ? setup.damagedCopy : undefined;
         invalid = false;
         policy = args.policy as object;
         revision = { ...revision, policy: "3".repeat(64) };
-        return reply({ revision });
+        return reply({ revision, ...(copy && { damaged_copy: copy }) });
       }
       case "pick.hold.list":
         return reply({ holds });
@@ -606,6 +632,9 @@ async function open(
     | "catalogMode"
     | "trackPolicyRequests"
     | "releaseKinds"
+    | "damaged"
+    | "damagedCopy"
+    | "unreadable"
   >,
 ) {
   await addCoreBridge<Setup>(page, bridge, {
@@ -1766,7 +1795,7 @@ test("saves one policy with edits from both the form and JSON", async ({
   await expect(json).toHaveValue(JSON.stringify(edited, null, 2));
 });
 
-for (const width of [390, 1440]) {
+for (const width of [390, 1024, 1200, 1440]) {
   test(`a changed list says so and can be given back at ${width}px`, async ({
     page,
   }, info) => {
@@ -1780,7 +1809,6 @@ for (const width of [390, 1440]) {
     });
     const html = page.locator("html");
     const own = editor.getByText(text.ownList, { exact: true });
-    const giveBack = editor.getByRole("button", { name: text.releaseList });
     const save = editor.getByRole("button", { name: text.save });
     const standing = editor.locator('[data-pick-kind="standing"]');
     const efforts = standing.getByRole("combobox", { name: text.effort });
@@ -1795,17 +1823,28 @@ for (const width of [390, 1440]) {
     // One line, under the list that was changed.
     await expect(own).toHaveCount(1);
     await expect(standing.getByText(text.ownList)).toBeVisible();
+    // An edit of another list has nothing to do with the button of this one.
+    const review = editor.locator('[data-pick-kind="review"]');
+    if (!(await review.evaluate((kind: HTMLDetailsElement) => kind.open)))
+      await review.locator("summary").click();
+    await review
+      .getByRole("group", { name: `${text.row} 1`, exact: true })
+      .getByRole("button", { name: text.moveDown, exact: true })
+      .click();
+    await expect(own).toHaveCount(2);
+    const giveBack = standing.getByRole("button", { name: text.releaseList });
     await capture(page, info, `ru-${width}-own-list`, giveBack);
     await save.click();
     await expect(
       editor.getByText(text.repaired, { exact: true }),
     ).toBeVisible();
-    await expect(own).toHaveCount(1);
+    await expect(own).toHaveCount(2);
     await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
 
     // The button changes the draft, and only the save counts.
     await giveBack.click();
-    await expect(own).toHaveCount(0);
+    await expect(standing.getByText(text.ownList)).toHaveCount(0);
+    await expect(review.getByText(text.ownList)).toBeVisible();
     expect(await efforts.allTextContents()).toEqual(before);
     await expect(save).toBeEnabled();
     await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
@@ -1814,10 +1853,16 @@ for (const width of [390, 1440]) {
     await expect(
       editor.getByText(text.repaired, { exact: true }),
     ).toBeVisible();
+    await expect(review.getByText(text.ownList)).toBeVisible();
+    const [first, second, ...rest] = defaultPolicy.kinds.review!;
+    const saved = {
+      ...defaultPolicy,
+      kinds: { ...defaultPolicy.kinds, review: [second!, first!, ...rest] },
+    };
     const advanced = await openAdvanced(editor, text);
     await expect(
       advanced.getByRole("textbox", { name: text.document }),
-    ).toHaveValue(JSON.stringify(defaultPolicy, null, 2));
+    ).toHaveValue(JSON.stringify(saved, null, 2));
   });
 }
 
@@ -1956,7 +2001,15 @@ test("repairs an invalid file with its repair revision", async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const editor = await open(page, "en", "invalid");
+  const editor = await open(page, "en", "invalid", {
+    policy: defaultPolicy,
+    damaged: {
+      path: policyPath,
+      pointer: "/version",
+      reason: "unknown_version",
+      text: JSON.stringify({ ...defaultPolicy, version: 7 }, null, 2),
+    },
+  });
   const text = labels.en;
   const disclosure = editor.locator(".pick-policy-advanced");
   const notice = editor.locator("div:has(+ .pick-policy-advanced)");
@@ -1965,11 +2018,341 @@ test("repairs an invalid file with its repair revision", async ({
     "/version · This policy version is not supported.",
   );
   const document = editor.getByRole("textbox", { name: text.document });
-  await expect(document).toHaveValue(/"version": 1/);
+  // The file's own text, and not adehq's rules.
+  await expect(document).toHaveValue(/"version": 7/);
   await capture(page, info, "en-1440-invalid-file", notice);
+  await document.fill(JSON.stringify(defaultPolicy, null, 2));
   await editor.getByRole("button", { name: text.repair }).click();
   await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
   await expect(editor.getByRole("alert")).toHaveCount(0);
+});
+
+/** Every kind of rule that a person can lose, with a comma too many at the end. */
+const damagedLines = `{
+  "version": 2,
+  "owner": {"allow_fable": true},
+  "fallback_kind": "design",
+  "claude_reserve": {"weekly_floor_pct": 65},
+  "paused_models": [{"client": "codex", "model": "gpt-6.2-sol", "since": "2026-12-20T10:00:00Z", "reason_code": "operator_hold"}],
+  "account_rules": {"${primaryAccount.id}": {"reserve_pct": 10}},
+  "kinds": {"review": [{"client": "codex", "model": "gpt-6.2-sol", "tier": 4, "effort": "high"}]},
+  "projects": {
+    "${teamProject.id}": {"paused": true},
+    "${singleProject.id}": {"paused_models": [{"client": "codex", "model": "gpt-6.2-sol", "since": "2026-12-20T10:00:00Z", "reason_code": "operator_hold"}]}
+  },
+}`;
+const corrected = damagedLines.replace(/,\n}$/, "\n}");
+const sentPolicy = (page: Page) =>
+  page.evaluate(() => Reflect.get(window, "pickPolicySent") as unknown);
+
+/** The mark behind the text and the part of the text that is in sight. */
+const markInSight = (field: Locator) =>
+  field.evaluate((element: HTMLTextAreaElement) => {
+    const [left = 0, top = 0] = getComputedStyle(element)
+      .backgroundPosition.split(" ")
+      .map(Number.parseFloat);
+    const { scrollLeft, scrollTop, clientWidth, clientHeight } = element;
+    return {
+      selected: element.value.slice(
+        element.selectionStart,
+        element.selectionEnd,
+      ),
+      scrolled: scrollLeft > 0,
+      inSight:
+        left >= scrollLeft &&
+        left < scrollLeft + clientWidth &&
+        top >= scrollTop &&
+        top < scrollTop + clientHeight,
+    };
+  });
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`a damaged file is corrected in its own text at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const text = labels.ru;
+    const editor = await open(page, "ru", "invalid", {
+      policy: defaultPolicy,
+      damaged: {
+        path: policyPath,
+        pointer: "",
+        reason: "malformed_json",
+        text: damagedLines,
+      },
+      damagedCopy: policyCopy,
+    });
+    const notice = editor.locator("div:has(+ .pick-policy-advanced)");
+    await expect(notice.getByText(text.damaged, { exact: true })).toBeVisible();
+    await expect(notice.getByRole("alert")).toHaveText(
+      "Ошибка в записи JSON: лишняя или пропущенная запятая, кавычка или скобка.",
+    );
+    await expect(notice.getByText(`Файл: ${policyPath}`)).toBeVisible();
+    await expect(notice.getByText("Строка 12, символ 4:")).toBeVisible();
+    await expect(notice.locator("mark")).toHaveText(",");
+    const document = editor.getByRole("textbox", { name: text.document });
+    await expect(document).toHaveValue(damagedLines);
+    await expect
+      .poll(() => markInSight(document))
+      .toMatchObject({ selected: ",", inSight: true });
+    await expect(
+      editor.getByText("Перед заменой adehq сохранит копию файла рядом с ним."),
+    ).toBeVisible();
+    await capture(page, info, `ru-${width}-damaged-file`, notice);
+
+    // Nothing goes to the core before the text can be read.
+    const repair = editor.getByRole("button", {
+      name: "Сохранить исправление",
+    });
+    await repair.click();
+    await expect(editor.getByText("Исправьте синтаксис JSON.")).toBeVisible();
+    expect(await sentPolicy(page)).toBeUndefined();
+    await document.fill(corrected);
+    await expect(document).not.toHaveAttribute("data-place");
+    await repair.click();
+    await expect(
+      editor.getByText(
+        `Правила сохранены. Копия повреждённого файла: ${policyCopy}`,
+        { exact: true },
+      ),
+    ).toBeVisible();
+    expect(await sentPolicy(page)).toEqual(JSON.parse(corrected));
+    await expect(notice.getByRole("alert")).toHaveCount(0);
+  });
+}
+
+for (const width of [390, 1440]) {
+  test(`adehq's rules are taken after the losses are named at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const text = labels.ru;
+    const editor = await open(page, "ru", "invalid", {
+      policy: defaultPolicy,
+      damaged: {
+        path: policyPath,
+        pointer: "",
+        reason: "malformed_json",
+        text: damagedLines,
+      },
+      damagedCopy: policyCopy,
+    });
+    const take = editor.getByRole("button", { name: text.takeRelease });
+    const confirm = editor.getByRole("group", { name: text.takeRelease });
+    const cancel = confirm.getByRole("button", { name: text.cancel });
+    // A text that cannot be read names nothing.
+    await take.click();
+    await expect(
+      confirm.getByText(/^Все ваши правила из файла пропадут: паузы проектов,/),
+    ).toBeVisible();
+    await expect(confirm.getByRole("listitem")).toHaveCount(0);
+    await cancel.click();
+    await expect(confirm).toHaveCount(0);
+
+    const document = editor.getByRole("textbox", { name: text.document });
+    await document.fill(corrected);
+    await take.click();
+    await expect(confirm.getByRole("listitem")).toHaveText([
+      `Паузы проектов: ${teamProject.name}. adehq снова будет запускать там агентов.`,
+      "Запреты моделей: GPT-6.2 Sol",
+      "Пределы усилия и правило для Fable",
+      `Правила аккаунтов: ${primaryAccount.label}`,
+      "Резерв Claude",
+      "Запасной тип задач",
+      /^Ваши списки моделей: \S/,
+      `Другие правила проектов: ${singleProject.name}`,
+    ]);
+    await capture(page, info, `ru-${width}-take-release`, confirm);
+    await cancel.click();
+    expect(await sentPolicy(page)).toBeUndefined();
+    await expect(document).toHaveValue(corrected);
+
+    await take.click();
+    await confirm.getByRole("button", { name: text.takeRelease }).click();
+    await expect(
+      editor.getByText(
+        `Правила сохранены. Копия повреждённого файла: ${policyCopy}`,
+        { exact: true },
+      ),
+    ).toBeVisible();
+    expect(await sentPolicy(page)).toEqual({ version: 2 });
+    await expect(take).toHaveCount(0);
+  });
+
+  test(`a file without access says why and where at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const editor = await open(page, "ru", "unavailable", {
+      policy: defaultPolicy,
+      unreadable: { path: policyPath, reason: "no_access" },
+    });
+    const notice = editor.locator("div:has(+ .pick-policy-advanced)");
+    await expect(notice.getByRole("alert")).toHaveText(
+      "У adehq нет доступа к файлу. Исправьте это и загрузите правила заново.",
+    );
+    await expect(notice.getByText(`Файл: ${policyPath}`)).toBeVisible();
+    await expect(
+      editor.getByRole("textbox", { name: labels.ru.document }),
+    ).toHaveCount(0);
+    await capture(page, info, `ru-${width}-no-access`, notice);
+    await editor
+      .getByRole("button", { name: "Загрузить правила заново" })
+      .click();
+    await expect(editor.getByText(/^У adehq нет доступа/)).toHaveCount(0);
+    await expect(
+      editor.getByRole("textbox", { name: labels.ru.document }),
+    ).toBeVisible();
+  });
+}
+
+test("a file in one long line is scrolled to its error", async ({ page }) => {
+  const rules = Object.fromEntries(
+    Array.from({ length: 40 }, (_, index) => [
+      `01a254bc-f780-7001-8001-5eed000001${String(index).padStart(2, "0")}`,
+      { reserve_pct: 5 },
+    ]),
+  );
+  const line = JSON.stringify({ version: 2, account_rules: rules });
+  const editor = await open(page, "en", "invalid", {
+    policy: defaultPolicy,
+    damaged: {
+      path: policyPath,
+      pointer: "",
+      reason: "malformed_json",
+      text: `${line.slice(0, -1)},}`,
+    },
+  });
+  const document = editor.getByRole("textbox", { name: labels.en.document });
+  await expect
+    .poll(() => markInSight(document))
+    .toEqual({ selected: ",", scrolled: true, inSight: true });
+  // The page does not take the focus for it.
+  await expect(document).not.toBeFocused();
+  await expect(
+    editor.getByText(`Line 1, character ${String(line.length)}:`),
+  ).toBeVisible();
+});
+
+test("a damaged file that is no text leaves adehq's rules", async ({
+  page,
+}) => {
+  const editor = await open(page, "en", "invalid", {
+    policy: defaultPolicy,
+    damaged: { path: policyPath, pointer: "", reason: "malformed_json" },
+  });
+  const text = labels.en;
+  await expect(
+    editor.getByText(/^The rules file is damaged and cannot be shown:/),
+  ).toBeVisible();
+  await expect(editor.getByText(`File: ${policyPath}`)).toBeVisible();
+  await expect(
+    editor.getByRole("textbox", { name: text.document }),
+  ).toHaveCount(0);
+  await expect(editor.getByRole("button", { name: text.repair })).toHaveCount(
+    0,
+  );
+  await editor.getByRole("button", { name: text.takeRelease }).click();
+  await editor
+    .getByRole("group", { name: text.takeRelease })
+    .getByRole("button", { name: text.takeRelease })
+    .click();
+  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
+  expect(await sentPolicy(page)).toEqual({ version: 2 });
+});
+
+test("a draft kept over a damaged file is not called the file's text", async ({
+  page,
+}) => {
+  const text = labels.en;
+  const editor = await open(page, "en", "valid", {
+    policy: defaultPolicy,
+    collide: true,
+    damaged: {
+      path: policyPath,
+      pointer: "",
+      reason: "malformed_json",
+      text: damagedLines,
+    },
+  });
+  await editor
+    .locator('[data-pick-kind="standing"]')
+    .getByRole("button", { name: text.moveDown, exact: true })
+    .first()
+    .click();
+  await editor.getByRole("button", { name: text.save }).click();
+  await editor.getByRole("button", { name: "Rebase draft" }).click();
+  await expect(
+    editor.getByText(
+      "The rules file is damaged. The editor holds your draft, not the file's text. Saving the draft replaces the file.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(editor.getByText(text.damaged, { exact: true })).toHaveCount(0);
+  const [first, second, ...rest] = defaultPolicy.kinds.standing!;
+  const draft = {
+    ...defaultPolicy,
+    kinds: { ...defaultPolicy.kinds, standing: [second!, first!, ...rest] },
+  };
+  await expect(
+    editor.getByRole("textbox", { name: text.document }),
+  ).toHaveValue(JSON.stringify(draft, null, 2));
+  const file = editor.getByRole("textbox", {
+    name: "Text of the damaged file",
+  });
+  await expect(file).toHaveValue(damagedLines);
+  await expect(file).toHaveJSProperty("readOnly", true);
+  await editor.getByRole("button", { name: text.repair }).click();
+  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
+  expect(await sentPolicy(page)).toEqual(draft);
+  await expect(file).toHaveCount(0);
+});
+
+/** Event: the person brings rules back from the copy of a damaged file. */
+test("changes pasted over a file in force leave its other rules", async ({
+  page,
+}) => {
+  const text = labels.en;
+  // A pause that is in force and that the pasted text does not name.
+  const inForce = {
+    ...defaultPolicy,
+    projects: { [teamProject.id]: { paused: true } },
+  } as unknown as Pick_policy_policy;
+  const pasted = JSON.stringify({
+    version: 2,
+    owner: { allow_fable: true },
+    projects: { [singleProject.id]: { paused: true } },
+  });
+  const whole = {
+    ...inForce,
+    owner: { ...inForce.owner, allow_fable: true },
+    projects: {
+      [teamProject.id]: { paused: true },
+      [singleProject.id]: { paused: true },
+    },
+  };
+  const editor = await open(page, "en", "valid", {
+    policy: inForce,
+    collide: false,
+  });
+  const disclosure = await openAdvanced(editor, text);
+  const document = disclosure.getByRole("textbox", { name: text.document });
+  const shown = async () => JSON.parse(await document.inputValue()) as unknown;
+  // Once more, when the draft has the result already.
+  for (let paste = 0; paste < 2; paste += 1) {
+    await document.fill(pasted);
+    await expect.poll(shown).toEqual(whole);
+  }
+  await disclosure.locator("summary").click();
+  await expect(
+    editor
+      .locator('[data-pick-kind="standing"]')
+      .getByRole("combobox", { name: text.effort }),
+  ).toHaveCount(defaultPolicy.kinds.standing!.length);
+  expect(await sentPolicy(page)).toBeUndefined();
+  await editor.getByRole("button", { name: text.save }).click();
+  await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
+  expect(await sentPolicy(page)).toEqual(whole);
 });
 
 test("shows a failed policy load and opens the editor for retry", async ({

@@ -278,3 +278,49 @@ async fn a_recovery_waits_for_a_damaged_policy_to_be_repaired() {
     sessions.sort();
     assert_eq!(resumed.as_slice(), sessions);
 }
+
+/// Event: an edit by hand left a comma too many in the policy file, the computer restarted, and
+/// the owner corrects the file's own text on the page. The pause in it holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_repaired_on_the_page_keeps_its_pause() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        RECOVERY,
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let first = &pair.first;
+    let [paused, open] = [pair.project.clone(), core.project("open")];
+    let mut sessions = Vec::new();
+    for project in [&paused, &open] {
+        let role = Working::start(&core, &mut owner, project, Some(first), first).await;
+        reboot_policy(&mut owner, &role.started).await;
+        sessions.push(role.launch.session.clone());
+    }
+    let damaged = format!(r#"{{"version": 2, "projects": {{"{paused}": {{"paused": true}}}},}}"#);
+    core.write_pick_policy(&damaged);
+    drop(owner);
+    core.restart();
+
+    let mut owner = core.owner().await;
+    for project in [&paused, &open] {
+        recovery_waits(&mut owner, project, "invalid_pick_policy").await;
+    }
+    let refused = owner.req("pick.policy.get", json!({})).await;
+    let shown = &refused["error"]["details"];
+    assert_eq!(shown["text"], json!(damaged), "{refused}");
+    let corrected = shown["text"].as_str().unwrap().replace(",}", "}");
+    let policy: Value = serde_json::from_str(&corrected).unwrap();
+    let args = json!({"policy":policy, "expected_revision":shown["revision"]});
+    ok(&owner
+        .mutation("pick.policy.replace", args, Uuid::now_v7())
+        .await);
+    // The next look is a minute away.
+    core.db()
+        .execute("UPDATE recovery_episodes SET due_at = 0", [])
+        .unwrap();
+    assert_eq!(last_launch(&core).session, sessions[1]);
+    recovery_waits(&mut owner, &paused, "project_paused").await;
+    assert_no_launch(&core);
+}

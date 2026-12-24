@@ -8,6 +8,46 @@
   resize: vertical;
 }
 
+/* The place of the error moves with the text. It is drawn behind it, since a
+   text field shows its selection only while it has the focus. */
+.core-form .pick-document[data-place] {
+  background-image: linear-gradient(var(--pick-mark), var(--pick-mark));
+  background-repeat: no-repeat;
+  background-attachment: local;
+  background-size: calc(var(--place-length) * 1ch) 1lh;
+  background-position: calc(var(--space-3) + var(--place-column) * 1ch)
+    calc(var(--space-2) + var(--place-line) * 1lh);
+}
+
+.pick-document,
+.pick-damaged {
+  --pick-mark: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+
+.pick-damaged {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.pick-damaged p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pick-damaged mark {
+  background: var(--pick-mark);
+  color: inherit;
+}
+
+.pick-losses ul {
+  flex: 1 1 100%;
+  margin: 0;
+  padding-inline-start: var(--space-4);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 .pick-rule-form,
 .pick-rule-list {
   display: grid;

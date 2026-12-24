@@ -29,7 +29,9 @@ models, and the other tables still follow the release.
 
 - **What a save keeps.** From a whole policy the core keeps what was already the owner's and what
   differs from the rules in force. A field that the owner set stays theirs when they set it back to
-  the default. A version 2 document, which a command can send, is taken as written.
+  the default. A version 2 document, which a command can send, is taken as written. The page sends one
+  only in place of a damaged file. Over a file in force it lays such a text over the rules in force at
+  once: what the text does not name stays, and the owner sees the whole result before the save.
 - **A table equal to the running release's is never stored**, whichever version was sent. That is how
   a table is given back to the release. It also means that today's table cannot be pinned by sending
   it unchanged: it goes on following the release.
@@ -39,6 +41,17 @@ models, and the other tables still follow the release.
   table equal to the one that those releases shipped (`pick/version-1-tables.json`) is the release's.
   Everything else, a limit equal to the default included, stays the owner's. Reading does not rewrite
   the file. The next save writes version 2.
+
+**A damaged file.** The owner repairs the file's own text, since the pauses and bans in it are theirs
+and nothing else has them. At the owner's computer the refusal of `pick.policy.get` also carries the
+file's `path` and, up to 256 KiB and when it is UTF-8, its `text`. A phone gets neither. The page
+marks the place of the error in the text. Before any other document takes the place of a damaged file,
+the core copies the file's bytes to `pick-policy.damaged-<first 8 characters of its digest>.json`
+beside it and answers with the path. A copy that a person has edited is not overwritten: the next one
+gets the whole digest as its name. Without a copy the file is not replaced (`os_error` with the reason
+`copy_failed`). To take the release's rules, the page sends `{"version": 2}`, which holds no change.
+When the system does not give the file, `os_error` carries the `path` and a `reason`: `no_access`,
+`is_folder`, or `system` with the system's own words in `system`.
 
 | Field | Meaning |
 | --- | --- |
@@ -496,8 +509,8 @@ an identical resend. A replacement sends a revision object with the policy diges
 
 | Operation | Arguments and result | PM grant |
 | --- | --- | --- |
-| `pick.policy.get` | Read the rules in force as a whole policy and their revision. `release_kinds` has the running release's own tables: a table of the policy that differs is the owner's. An older core does not send it. An invalid file returns its field diagnostic and the current file digest as the repair revision. | None. |
-| `pick.policy.replace` | `{policy, expected_revision}`. `policy` is a whole policy or the owner's changes ([Policy file](#policy-file-r4)). Validate it, compare the revision from `get`, then publish atomically and return the new revision. A stale revision returns `conflict` with the current revision. | None. |
+| `pick.policy.get` | Read the rules in force as a whole policy and their revision. `release_kinds` has the running release's own tables: a table of the policy that differs is the owner's. An older core does not send it. An invalid file returns its field diagnostic, the current file digest as the repair revision and, at the owner's computer, its path and text. | None. |
+| `pick.policy.replace` | `{policy, expected_revision}`. `policy` is a whole policy or the owner's changes ([Policy file](#policy-file-r4)). Validate it, compare the revision from `get`, then publish atomically and return the new revision and, for a damaged file, the path of its copy as `damaged_copy`. A stale revision returns `conflict` with the current revision. | None. |
 | `pick.hold.list` | Optional `project_id` for the owner, required for a PM. Return active holds with ID, account, reason and expiry. The project filter covers primary and approved overflow accounts. | P. |
 | `pick.hold.set` | `{project_id, account_id, until, why, confirm_impact?}`. Store one active account-wide hold with issuer, reason, expiry and a new hold ID. Require a future expiry at most 30 days from admission. | P, for an account in the effective plan or its approved overflow. |
 | `pick.hold.lift` | `{project_id, account_id, hold_id}`. Lift that hold and record who lifted it and when. A stale ID conflicts if another hold replaced it. Repeating a lift of the same expired or lifted hold has no further effect. | P, for an account in the effective plan or its approved overflow. |
