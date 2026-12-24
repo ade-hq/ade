@@ -655,6 +655,15 @@ export interface AccountActions {
   previewPlan(
     args: Args<"account.plan.preview">,
   ): Promise<Result<"account.plan.preview">>;
+  /**
+   * The same for what a page reads by itself, never for a press. On a return to
+   * the same core these go out with the subscription, and what they bring
+   * counts once that is accepted (ADE-661).
+   */
+  pageReads: Pick<AccountActions, "getPlan" | "previewPlan" | "resolve"> & {
+    /** The connection they go to; the next one asks anew. */
+    from(): CoreClient | undefined;
+  };
   projectRevision(projectId: string): number | undefined;
   /** The role's move that ended last, as the core's events tell it, in whatever window it began. */
   lastMoveEnd(roleId: string): string | undefined;

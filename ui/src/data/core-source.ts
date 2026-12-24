@@ -349,10 +349,60 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
    * whatever is asked of it is refused at once.
    */
   const [shown, setShown] = createSignal<CoreClient | undefined>(undefined);
+  /** The connection the pages' own reads go to; on a return, before it is shown. */
+  const [asked, setAsked] = createSignal<CoreClient | undefined>(undefined);
   let held: ReturnType<typeof setTimeout> | undefined;
   function show(connected: CoreClient | undefined) {
     clearTimeout(held);
     setShown(() => connected);
+    setAsked(() => connected);
+  }
+  /** The core of the last live connection. */
+  let known: string | undefined;
+  /**
+   * What a return to that core asks right behind its status (ADE-661). It
+   * counts only if the status says ready and the subscription is accepted;
+   * otherwise everything goes on as if it had not been asked.
+   */
+  let ahead:
+    | {
+        client: CoreClient;
+        subscription: ReturnType<typeof store.connect>;
+        /** Whether the subscription was accepted. */
+        accepted: Promise<boolean>;
+        settle: (accepted: boolean) => void;
+      }
+    | undefined;
+  function askAhead(connected: CoreClient) {
+    let settle!: (accepted: boolean) => void;
+    const accepted = new Promise<boolean>((resolve) => {
+      settle = resolve;
+    });
+    ahead = {
+      client: connected,
+      subscription: store.connect(connected),
+      accepted,
+      settle,
+    };
+    setAsked(() => connected);
+  }
+  function dropAhead() {
+    if (!ahead) return;
+    ahead.settle(false);
+    ahead = undefined;
+    store.disconnect();
+    setAsked(() => untrack(shown));
+  }
+  async function pageRead<T>(
+    read: (connected: CoreClient) => Promise<T>,
+  ): Promise<T> {
+    const early = ahead;
+    if (!early) return read(live());
+    const answer = read(early.client);
+    // Its refusal, too, waits for the subscription.
+    answer.catch(() => undefined);
+    if (!(await early.accepted)) throw new CoreNotReady("disconnected");
+    return answer;
   }
   let started = false;
   let stopped = false;
@@ -379,6 +429,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         connected.request("core.status", {}),
       );
       requireCurrent(connected);
+      if (status.core.state !== "ready") dropAhead();
       setStartupStore(readStoreStartup(status));
       // A core of another build may still answer: that is not the replacement.
       if (
@@ -443,7 +494,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         const build = connected.welcome.core.build ?? null;
         setCoreBuild(build);
         setRoleControl(offersControl(connected));
-        const status = await readStartup(connected);
+        const startup = readStartup(connected);
+        const { instance_id, state } = connected.welcome.core;
+        if (instance_id === known && state === "ready") askAhead(connected);
+        const status = await startup;
         requireCurrent(connected);
         // A degraded replacement can serve its startup status. Project topics
         // and live actions have to wait for a ready core.
@@ -455,7 +509,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           const subscription = await answered(
             "events.subscribe",
             SNAPSHOT_BOUND_MS,
-            store.connect(connected),
+            ahead?.subscription ?? store.connect(connected),
           );
           requireCurrent(connected);
           if (!subscription.ok)
@@ -466,8 +520,11 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           setSnapshotKnown(true);
           last = null;
           liveSince = Date.now();
+          known = instance_id;
           show(connected);
           setConnection({ state: "live" });
+          ahead?.settle(true);
+          ahead = undefined;
           // A later healthy connection can supersede a completed restart's failure.
           if (
             !replacement &&
@@ -499,6 +556,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
             ? ended
             : problem;
         connected?.close();
+        dropAhead();
         if (client === connected) client = undefined;
         // The replacement did start, and then it failed: that is a window
         // without a core, whose own reason and tries say more.
@@ -735,6 +793,22 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       ),
     savePlan: (args) => live().request("account.plan.set", args),
     previewPlan: (args) => live().request("account.plan.preview", args),
+    pageReads: {
+      from: asked,
+      getPlan: (project_id) =>
+        pageRead((connected) =>
+          connected.request(
+            "account.plan.get",
+            project_id ? { project_id } : {},
+          ),
+        ),
+      previewPlan: (args) =>
+        pageRead((connected) =>
+          connected.request("account.plan.preview", args),
+        ),
+      resolve: (args) =>
+        pageRead((connected) => connected.request("account.resolve", args)),
+    },
     projectRevision: (projectId) =>
       store.projectAccountChanges().get(projectId),
     lastMoveEnd: (roleId) => store.moveEnds().get(roleId),

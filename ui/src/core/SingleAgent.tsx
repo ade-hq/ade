@@ -14,6 +14,7 @@ import {
 } from "./RoleControl";
 import { shownLanguage, type RoleLanguage } from "./answer-language";
 import { profilePatch, shownPermission } from "./role-permission";
+import { createStartReads } from "./start-reads";
 import {
   For,
   Loading,
@@ -854,13 +855,17 @@ export function createSingleStartSelection(
   const [selection, setSelection] = createSignal<StartSelection>();
   const [asked, setAsked] = createSignal(0);
   const again = () => setAsked((times) => times + 1);
-  const { accounts, projectId } = controls;
+  const { projectId } = controls;
+  // The same through every connection: `pageReads.from` tells the next one.
+  const accounts = createMemo(controls.accounts);
+  const read = createStartReads();
   let previousActions: AccountActions | null = null;
   let previousClient: Common_AccountClient | undefined;
   let previousPick: Common_AccountClient | undefined;
   createEffect(
     () => ({
       actions: open() ? accounts() : null,
+      from: accounts()?.pageReads.from(),
       client: startClient(),
       chosen: picked(),
       version: accounts()?.projectRevision(projectId()),
@@ -885,35 +890,28 @@ export function createSingleStartSelection(
       async function select() {
         if (!actions) return;
         try {
-          const project_id = projectId();
-          if (actions.planAvailable()) {
-            const saved = await actions.getPlan(project_id);
-            if (!active) return;
-            if (saved.mode === "managed") {
-              const preview = await actions.previewPlan({
-                project_id,
-                target: "new_agent",
-                ...(chosen ? { client: chosen } : {}),
-              });
-              if (active) {
-                setSelection({
-                  again,
-                  managed: true,
-                  id: preview.next?.account_id,
-                  preview,
-                  reason: preview.reason
-                    ? planReason(
-                        preview.reason,
-                        reasonClient(preview, actions.list()),
-                      )
-                    : undefined,
-                });
-              }
-              return;
-            }
+          const input = { project_id: projectId(), client };
+          const answer = actions.planAvailable()
+            ? await read(actions.pageReads, input, chosen, () => active)
+            : await actions.pageReads.resolve(input);
+          if (!active || !answer) return;
+          if ("account" in answer) {
+            setSelection({ again, id: answer.account.id });
+            return;
           }
-          const { account } = await actions.resolve({ project_id, client });
-          if (active) setSelection({ again, id: account.id });
+          const { preview } = answer;
+          setSelection({
+            again,
+            managed: true,
+            id: preview.next?.account_id,
+            preview,
+            reason: preview.reason
+              ? planReason(
+                  preview.reason,
+                  reasonClient(preview, actions.list()),
+                )
+              : undefined,
+          });
         } catch (error) {
           // Without a core there is no answer; the next connection asks again.
           if (!active || notConnected(error)) return;
