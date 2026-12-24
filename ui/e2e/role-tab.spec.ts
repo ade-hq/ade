@@ -2816,14 +2816,13 @@ test.describe("limit gates", () => {
           path: info.outputPath(`${name}-header-${state}.png`),
           animations: "disabled",
         });
-        const boxes = await page.evaluate(() => {
+        const boxes = await header.evaluate((section) => {
           const box = (element: Element) => {
             const { x, y, width, height } = element.getBoundingClientRect();
             return [x, y, width, height].map(
               (value) => Math.round(value * 100) / 100,
             );
           };
-          const section = document.querySelector(".role-tab-header")!;
           const head = section.closest(".terminal-head") ?? section;
           const gate = section.querySelector(".role-tab-gate");
           return {
@@ -2850,6 +2849,9 @@ test.describe("limit gates", () => {
             },
           };
         });
+        // Zeros would say that nothing moved.
+        expect(boxes.header[2]).toBeGreaterThan(0);
+        expect(boxes.buttons.length).toBeGreaterThan(3);
         measured.push({ width, state, ...boxes });
         console.log(`ADE-710 ${JSON.stringify(measured.at(-1))}`);
       }
