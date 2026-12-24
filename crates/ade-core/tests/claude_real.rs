@@ -18,6 +18,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Arc, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
@@ -62,6 +63,7 @@ fn stand_in() -> &'static StandIn {
     STARTED.get_or_init(|| {
         let files = PathBuf::from(std::env::var("ADE_STAND_IN").expect("set by claude-real.yml"));
         let read = |name: &str| fs::read(files.join(name)).unwrap();
+        #[expect(deprecated, reason = "the provider that ADE itself is built with")]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -187,6 +189,22 @@ impl StandIn {
                 });
                 answer("200 OK", &[], "application/json", &body.to_string())
             }
+            "/api/hello" => answer("200 OK", &[], "application/json", "{}"),
+            "/api/oauth/profile" => {
+                let body = json!({
+                    "account": {"uuid": "00000000-0000-4000-8000-000000000001",
+                        "full_name": "Stand-in", "display_name": "Stand-in",
+                        "email": "owner@example.invalid",
+                        "has_claude_max": true, "has_claude_pro": false,
+                        "created_at": "2026-01-01T00:00:00Z"},
+                    "organization": {"uuid": "00000000-0000-4000-8000-000000000002",
+                        "name": "Stand-in", "organization_type": "claude_max",
+                        "billing_type": "stripe_subscription",
+                        "rate_limit_tier": "default_claude_max_5x",
+                        "has_extra_usage_enabled": false, "subscription_status": "active"},
+                });
+                answer("200 OK", &[], "application/json", &body.to_string())
+            }
             "/v1/messages/count_tokens" => {
                 answer("200 OK", &[], "application/json", r#"{"input_tokens":1}"#)
             }
@@ -276,6 +294,54 @@ impl StandIn {
     }
 }
 
+/// The core's own reason for a missing reading, and the client's words when it is asked as the core
+/// asks it (`accounts/claude_usage.rs`).
+fn explain(core: &mut Core, home: &Path) {
+    println!("LIMITS {:#}", core.read("usage.limits", json!({})));
+    let folder = core.root.join("empty");
+    fs::create_dir_all(&folder).unwrap();
+    let print = "--safe-mode --setting-sources= --strict-mcp-config --tools= --print \
+                 --output-format stream-json --verbose --no-session-persistence";
+    let control = json!({"type": "control_request", "request_id": "ade-usage",
+        "request": {"subtype": "get_usage", "skip_behaviors": true}});
+    for (args, input) in [
+        ("--safe-mode auth status".to_owned(), String::new()),
+        (
+            format!("{print} --input-format stream-json"),
+            format!("{control}\n"),
+        ),
+        (format!("{print} /usage"), String::new()),
+    ] {
+        let mut child = Command::new("timeout")
+            .arg("20")
+            .arg(core.root.join("bin/claude"))
+            .args(args.split_whitespace())
+            .current_dir(&folder)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", core.root.join("home"))
+            .env("LANG", "C.UTF-8")
+            .env("CI", "1")
+            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+            .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
+            .env("CLAUDE_CONFIG_DIR", home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A client that ends before it reads has said why in its output.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let output = child.wait_with_output().unwrap();
+        println!(
+            "CLIENT {args}: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 /// An account that the core made and that signs in with `word`.
 fn account(core: &mut Core, word: &str) -> Value {
     let args = json!({"client": "claude_code", "label": word, "kind": "subscription",
@@ -296,7 +362,10 @@ fn account(core: &mut Core, word: &str) -> Value {
     assert_eq!(checked["sign_in"]["state"], "signed_in", "{checked}");
     assert_eq!(checked["sign_in"]["method"], "claude.ai", "{checked}");
     let read = core.read("account.read_limits", args);
-    assert_eq!(read["reading"]["verdict"], "room", "{word}: {read}");
+    if read["reading"]["verdict"] != "room" {
+        explain(core, &home);
+        panic!("{word}: the core has no reading with room: {read}");
+    }
     account["id"].clone()
 }
 
