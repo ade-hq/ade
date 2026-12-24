@@ -40,7 +40,7 @@ test("a terminal font is taken only where it is seen and even", async ({
 
   await field.fill("Liberation Mono");
   await apply.click();
-  await expect(row.getByRole("alert")).toBeEmpty();
+  await expect(row.getByRole("alert")).toHaveCount(0);
   expect(await saved()).toBe("Liberation Mono");
   await page.reload();
   await expect(list).toHaveText("Liberation Mono");
