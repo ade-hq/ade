@@ -22,6 +22,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
+    io::{self, Write},
     net::{TcpListener, TcpStream},
     num::NonZero,
     path::{Path, PathBuf},
@@ -59,8 +60,12 @@ const LOG: &str = "core.log";
 const TYPED: &str = "made-up-words-of-no-provider";
 /// How the account's settings name the real model.
 const REAL_MODEL: &str = "local/small";
-/// A hosted runner's processor reads 9000 tokens, about what the client sends, in 100 s.
-const REAL_TURN: Duration = Duration::from_secs(10 * 60);
+/// A hosted runner's processor reads 9000 tokens, about what the client sends, in 100 s, and writes
+/// the 1024 tokens that the server allows one answer in less than a minute.
+const REAL_TURN: Duration = Duration::from_secs(6 * 60);
+/// The server takes one request at a time, and the client asks for the conversation's title beside
+/// the turn. By now the turn has had to begin.
+const TURN_BEGINS: Duration = Duration::from_secs(2 * 60);
 /// What this file asks the core for. `control` is not among it: the core grants it only inside a
 /// delegated unit, and the first case also runs outside of one.
 const FEATURES: [&str; 3] = ["agents", "accounts", "usage"];
@@ -1297,11 +1302,14 @@ fn start_model() -> (Provider, String) {
         .unwrap()
         .port()
         .to_string();
+    // The flags are those that the workflow has shown to hold on the server alone.
     let server = Command::new(required("ADE_MODEL_SERVER"))
+        .args(required("ADE_MODEL_SERVER_FLAGS").split_whitespace())
         .args(["--host", "127.0.0.1", "--port", &port, "--alias", "small"])
-        .args(["--ctx-size", "32768", "--parallel", "1", "--device", "none"])
-        .args(["--no-webui", "--metrics", "--offline", "--model"])
+        .arg("--model")
         .arg(required("ADE_MODEL_FILE"))
+        // `/slots` then has the text of a request, by which the case names it.
+        .env("LLAMA_SERVER_SLOTS_DEBUG", "1")
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
@@ -1318,16 +1326,76 @@ fn start_model() -> (Provider, String) {
     (server, url)
 }
 
-/// What a server on loopback answers, once it answers without an error.
+/// What a server on loopback answers, once it answers without an error. The model's server first
+/// ends the part of a prompt that it is reading, which takes it 20 s.
 fn fetched(url: &str) -> Option<String> {
     let output = Command::new("curl")
-        .args(["--silent", "--fail", "--max-time", "10", url])
+        .args(["--silent", "--fail", "--max-time", "30", url])
         .output()
         .unwrap();
     output
         .status
         .success()
         .then(|| String::from_utf8(output.stdout).unwrap())
+}
+
+/// The requests that the model's server has worked on, by its own numbers for them.
+#[derive(Default)]
+struct Served(BTreeMap<u64, String>);
+
+impl Served {
+    /// Looks at the server's one slot, which keeps its last request until the next one begins.
+    fn look(&mut self, url: &str) {
+        let slots = fetched(&format!("{url}/slots")).unwrap_or_default();
+        let slots: Value = serde_json::from_str(&slots).unwrap_or_default();
+        for slot in slots.as_array().into_iter().flatten() {
+            let Some(id) = slot["id_task"].as_u64() else {
+                continue;
+            };
+            let prompt = slot["prompt"].as_str().unwrap_or_default();
+            let name = if prompt.contains("You name conversations") {
+                "the title"
+            } else {
+                "the turn"
+            };
+            let limit = match slot["params"]["n_predict"].as_i64() {
+                Some(limit) if limit >= 0 => format!("a limit of {limit}"),
+                _ => "no limit".to_owned(),
+            };
+            let written = &slot["next_token"][0]["n_decoded"];
+            let line = format!("{name}, sent with {limit}, {written} tokens written");
+            if !self.0.contains_key(&id) {
+                tell(&format!("the server begins request {id}: {line}"));
+            }
+            self.0.insert(id, line);
+        }
+    }
+
+    fn turn_began(&self) -> bool {
+        self.0.values().any(|line| line.starts_with("the turn"))
+    }
+
+    fn list(&self) -> String {
+        let line = |(id, line): (&u64, &String)| format!("request {id}: {line}");
+        self.0.iter().map(line).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// Prints a line. `eprintln!` panics when the pipe is full for a moment and does not block, and a
+/// panic of its own hides what the case has to say.
+fn tell(line: &str) {
+    let line = format!("{line}\n");
+    let mut rest = line.as_bytes();
+    let deadline = Instant::now() + SETTLED;
+    while !rest.is_empty() && Instant::now() < deadline {
+        match io::stderr().write(rest) {
+            Ok(count) => rest = &rest[count..],
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -2257,25 +2325,35 @@ fn a_real_model_answers_a_turn_that_ends_and_is_counted_once() {
     bench.until("the model works on the turn", |bench| {
         bench.state(&project) == "running"
     });
+    let mut served = Served::default();
     loop {
+        served.look(&url);
         let agent = bench.tab(&project)["agent"].clone();
         if agent["state"] == "waiting_input" && agent["idle_confirmed_at"].is_string() {
             break;
         }
         // Nobody knows what such a model asks for. The person says yes to it.
         if agent["state"] == "waiting_approval" {
-            eprintln!("the model's turn waits for the person, who says yes");
+            tell("the model's turn waits for the person, who says yes");
             bench.confirms(&project);
         }
         assert!(
+            served.turn_began() || started.elapsed() < TURN_BEGINS,
+            "the server has not begun the turn, another request holds it:\n{}\n{}",
+            served.list(),
+            bench.picture()
+        );
+        assert!(
             started.elapsed() < REAL_TURN,
-            "the turn does not end: {}",
+            "the turn does not end:\n{}\n{}",
+            served.list(),
             bench.picture()
         );
         thread::sleep(Duration::from_millis(500));
     }
-    eprintln!("the turn took {:?}", started.elapsed());
-    eprintln!("{}", bench.picture());
+    tell(&format!("the turn took {:?}", started.elapsed()));
+    tell(&served.list());
+    tell(&bench.picture());
 
     let tab = bench.tab(&project);
     assert_eq!(tab["agent"]["last_error"], Value::Null, "{tab}");
@@ -2302,13 +2380,14 @@ fn a_real_model_answers_a_turn_that_ends_and_is_counted_once() {
         for part in message["content"].as_array().unwrap() {
             if part["type"] == "tool" {
                 let (name, state) = (&part["name"], &part["state"]);
-                eprintln!("tool call: {name} {} {}", state["status"], state["input"]);
+                let (status, input) = (&state["status"], &state["input"]);
+                tell(&format!("tool call: {name} {status} {input}"));
             } else if part["type"] == "text" {
                 answer += part["text"].as_str().unwrap();
             }
         }
     }
-    eprintln!("the answer: {answer:?}, tokens {expected:?}");
+    tell(&format!("the answer: {answer:?}, tokens {expected:?}"));
     assert!(!answer.trim().is_empty(), "the turn ends with an answer");
     // The person sees it in the tab: a word of its last line that they did not write themselves.
     let line = answer.trim().lines().last().unwrap();
@@ -2318,7 +2397,7 @@ fn a_real_model_answers_a_turn_that_ends_and_is_counted_once() {
         Some(word) => bench.until("the answer is on the screen", |bench| {
             bench.shown(&project, word) > 0
         }),
-        None => eprintln!("every word of the last line is the person's: read the screen above"),
+        None => tell("every word of the last line is the person's: read the screen above"),
     }
 
     // The client's own text is long, and the server wrote at least what is counted.
