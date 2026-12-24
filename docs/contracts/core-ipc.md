@@ -1182,7 +1182,7 @@ A press goes either to ADE or to the program, never to both. That is decided whe
 - Opening at once is for a link whose text is its address. When an OSC 8 link shows other text, the menu with the whole address comes instead. Event: a program prints "Guide" over an address that the person has not seen.
 - Only the primary button opens a link, and only when it comes up on the link where it went down. A press that moved is a selection, and a second click of a double click selects a word.
 - A tap of a finger on an address is ADE's in every program, because a phone has no Shift. The program does not hear of that tap. Any other tap is the program's.
-- Codex opens a link itself on a plain press. Claude Code in full screen opens one with Ctrl, or ⌘ on a Mac. Both stay theirs.
+- Codex opens a link itself on a plain press and on no other ([its source at 0.180.0](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/transcript_view/input.rs)). Claude Code in full screen opens one with Ctrl, or ⌘ on a Mac, but leaves it to a terminal it takes for xterm.js ([its documentation](https://code.claude.com/docs/en/fullscreen)). ADE calls itself `ADE` and does not answer the query for its version (5.5), so Claude Code has no sign of xterm.js from it. Both presses stay theirs either way, and Shift, or ⌥, brings the menu.
 
 ### 4.6 Settling operations left running at start-up
 
