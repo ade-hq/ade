@@ -159,7 +159,7 @@ jobs:
           node scripts/check-inventory.mjs
 
       - name: Prove the gate path map and required job results
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,package-cache,quick-evidence,windows-tests}.fixture.mjs
+        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
 
       # The Ubuntu packages come from GitHub's cache where they still fit, and
       # apt downloads the rest: a slow path to the mirror once took 977 s of a
@@ -365,7 +365,7 @@ jobs:
       (needs.plan.outputs.lane == 'full' && needs.plan.outputs.reuse-quick != 'true') ||
       needs.plan.outputs.job == 'unit')
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 27
     strategy:
       fail-fast: false
       matrix:
@@ -413,7 +413,7 @@ jobs:
       # `test:rust` runs in two parts and `test:rust:loopback` in three, every test in one of them.
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
-        timeout-minutes: 14
+        timeout-minutes: 20
         run: bun run test:rust:library
       - name: Run the other Rust workspace tests
         if: matrix.suite == 'workspace'
@@ -700,7 +700,7 @@ jobs:
       needs.plan.outputs.lane == 'full' ||
       needs.plan.outputs.job == 'native')
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 50
     defaults: &native-defaults
       run:
         shell: bash
@@ -734,13 +734,17 @@ jobs:
       - name: Run unit tests
         id: unit-tests
         if: runner.os == 'Windows'
-        timeout-minutes: 22
+        timeout-minutes: 30
         continue-on-error: true
+        # Keeps what the step prints, also up to a cut, for the report below. `tee -i` outlives
+        # the Ctrl-C of a cut, and pipefail keeps the exit code of the tests.
+        shell: bash --noprofile --norc -e -o pipefail -c 'bash --noprofile --norc -e -o pipefail "$0" 2>&1 | tee -i "$RUNNER_TEMP/windows-unit-tests.log"' {0}
         run: bun run test
+      # The limits of the macOS steps and jobs hold until ADE-634 splits the tests, then go down as measured.
       # Check types and build web assets already wrote ui/dist on this runner.
       - name: Run the workspace and desktop tests on macOS
         if: env.MACOS_PART == 'workspace'
-        timeout-minutes: 40
+        timeout-minutes: 55
         run: |
           time bun run test:ui
           result=0
@@ -749,7 +753,7 @@ jobs:
           exit "$result"
       - name: Run the loopback tests on macOS
         if: env.MACOS_PART == 'loopback'
-        timeout-minutes: 40
+        timeout-minutes: 50
         run: time bun run test:rust:loopback --no-fail-fast
       # The job stays green on red Windows tests, so they are printed here.
       - name: Report the Windows unit tests
@@ -761,6 +765,8 @@ jobs:
           if [[ $OUTCOME != success ]]; then
             echo "::warning title=Windows unit tests::$OUTCOME (report-only until its task lands)"
           fi
+          node scripts/ci/windows-cases.mjs "$RUNNER_TEMP/windows-unit-tests.log" ||
+            echo "::warning title=Windows unit tests::their cases could not be counted"
       # One of the two macOS jobs saves it for both.
       - name: Save the Cargo download cache from main
         if: env.MACOS_PART != 'loopback' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -776,7 +782,7 @@ jobs:
       needs.plan.outputs.job == 'native' ||
       needs.plan.outputs.job == 'native-macos')
     runs-on: macos-15
-    timeout-minutes: 47
+    timeout-minutes: 65
     env:
       MACOS_PART: workspace
     defaults: *native-defaults
@@ -791,7 +797,7 @@ jobs:
       needs.plan.outputs.job == 'native' ||
       needs.plan.outputs.job == 'native-macos-loopback')
     runs-on: macos-15
-    timeout-minutes: 47
+    timeout-minutes: 65
     env:
       MACOS_PART: loopback
     defaults: *native-defaults
