@@ -1156,7 +1156,9 @@ impl Manager {
         else {
             return stop(Attempt::Cancel("policy_removed"));
         };
-        if policy.writer() != Some(writer) || policy.revision != episode.revision {
+        if (policy.writer() != Some(writer) && !crate::probe("writer-launches"))
+            || policy.revision != episode.revision
+        {
             return stop(Attempt::Cancel("authority_changed"));
         }
         if !policy.switch(episode.cause) {

@@ -204,7 +204,11 @@ impl Manager {
             let outcome = self.tell(service, store, role, reset)?;
             if outcome.is_some() {
                 self.with_standing(role, |one| {
-                    one.outcome = outcome;
+                    one.outcome = if crate::probe("line-again") {
+                        None
+                    } else {
+                        outcome
+                    };
                     one.submissions = role.submissions;
                 });
                 self.wait_changed(&role.terminal, role.generation);
@@ -251,6 +255,10 @@ impl Manager {
             None => {
                 let store = store.lock().expect("store poisoned");
                 self.find_obstacle(service, &store, target, reset, &role.account)?
+                    .filter(|found| {
+                        !crate::probe("restart-anyway")
+                            || self.with_standing(role, |one| one.obstacle) != Some(*found)
+                    })
             }
         };
         let read = self.with_standing(role, |one| {
@@ -277,7 +285,11 @@ impl Manager {
                     let Some(obstacle) = refused_for(&refusal) else {
                         return Ok(false);
                     };
-                    retry_at = Some(at.saturating_add(RETRY_MS));
+                    retry_at = Some(at.saturating_add(if crate::probe("retry-at-once") {
+                        0
+                    } else {
+                        RETRY_MS
+                    }));
                     obstacle
                 }
             },
@@ -537,7 +549,7 @@ impl Manager {
             .map_err(store_failure)?
             .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset));
         let told = guard.told_reset(&binding.role_id).map_err(store_failure)?;
-        let kept = if !allowed {
+        let kept = if !allowed && !crate::probe("line-unasked") {
             Some("policy")
         } else if told.is_some_and(|told| told >= resets_at) {
             Some("already_sent")
@@ -762,7 +774,8 @@ fn restarted(
         return false;
     };
     let session = &adapter.binding.session;
-    if session.verification == AdapterVerification::Pending
+    if !crate::probe("confirm-from-sent")
+        && session.verification == AdapterVerification::Pending
         && at.saturating_sub(line.sent.at) < PROOF_BOUND
     {
         line.until = at.saturating_add(service.recovery.confirm_ms);
@@ -886,6 +899,7 @@ impl Manager {
             }
             let target = (terminal, generation);
             if core
+                && !crate::probe("restart-anyway")
                 && let Some(obstacle) =
                     self.find_obstacle(service, store, target, reset, account)?
             {

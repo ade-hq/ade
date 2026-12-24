@@ -363,8 +363,8 @@ impl Before {
 fn carried(received: Option<bool>, choice: Choice) -> Choice {
     match received {
         Some(true) => Choice::AlreadySent,
-        Some(false) => Choice::Unconfirmed,
-        None => choice,
+        Some(false) if !crate::probe("sent-again") => Choice::Unconfirmed,
+        _ => choice,
     }
 }
 

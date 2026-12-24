@@ -241,7 +241,7 @@ impl Agent {
             let mut activity = self.activity.lock().expect("agent activity poisoned");
             activity.told.insert(wait.id.clone())
         };
-        if new {
+        if new || crate::probe("notice-again") {
             service.notifications.wait_began(
                 service,
                 wait,

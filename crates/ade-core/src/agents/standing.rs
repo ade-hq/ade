@@ -255,7 +255,9 @@ impl Standing {
             .and_then(|reading| Some((reading, parse_limit_timestamp(&reading.read_at)?)))
             .filter(|(_, read_at)| *read_at >= self.since);
         if let Some((reading, read_at)) = known {
-            if self.awaited.as_ref().is_some_and(|one| one.over(reading)) {
+            if self.awaited.as_ref().is_some_and(|one| {
+                one.over(reading) || (crate::probe("old-proof") && at >= one.resets_at)
+            }) {
                 self.proved_at = Some(read_at);
                 return false;
             }
@@ -309,19 +311,32 @@ impl Standing {
         let delay = PROBE_DELAYS_MS[self.asked.min(PROBE_DELAYS_MS.len() - 1)];
         self.asked_since.get_or_insert(at);
         self.asked += 1;
-        self.due = at.saturating_add(delay.max(min_interval));
+        self.due = if crate::probe("asks-again") {
+            at
+        } else {
+            at.saturating_add(delay.max(min_interval))
+        };
     }
 
     /// The reset, once the client has had its time to go on by itself.
     pub(crate) fn over(&self, at: i64) -> Option<i64> {
         let proved_at = self.proved_at?;
-        (at.saturating_sub(proved_at) >= GOES_ON_BOUND).then_some(self.awaited.as_ref()?.resets_at)
+        (at.saturating_sub(proved_at)
+            >= if crate::probe("no-minute") {
+                0
+            } else {
+                GOES_ON_BOUND
+            })
+        .then_some(self.awaited.as_ref()?.resets_at)
     }
 
     /// The second look: whether the role is found standing for the first time. `busy` says that a
     /// move or a handover has it now.
     pub(crate) fn still_stands(&mut self, busy: bool, at: i64) -> bool {
-        if self.stands_at.is_some() || busy || self.over(at).is_none() {
+        if (self.stands_at.is_some() && !crate::probe("stands-again"))
+            || busy
+            || self.over(at).is_none()
+        {
             return false;
         }
         self.stands_at = Some(at);
