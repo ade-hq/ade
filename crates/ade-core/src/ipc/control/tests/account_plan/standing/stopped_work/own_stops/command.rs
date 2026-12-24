@@ -6,6 +6,14 @@ use super::*;
 /// What Claude Code begins a turn with when a background command of the agent has ended.
 const COMMAND_ENDED: &str = "<task-notification>\n<status>completed</status>\n</task-notification>";
 
+/// What the person reads of a command that nothing waited for, in English and in Russian.
+const CUT_AT_COST: [&str; 2] = [
+    ". Its background command had not finished and was ended: one more turn on this account could \
+     cost money. ",
+    ". Его фоновая команда не успела закончиться и прервана: ещё один ход на этом аккаунте может \
+     стоить денег. ",
+];
+
 /// The end of a turn that leaves a command running.
 fn leaves_a_command() -> Value {
     let task = json!({"id": "b1", "type": "shell", "status": "running", "command": "gh run watch"});
@@ -156,6 +164,7 @@ async fn nothing_waits_for_a_command_where_one_more_turn_can_cost_money() {
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let worker = beside_a_command(&core, &mut owner, &pair).await;
+        hear_notices(&core);
         let paid = format!("UPDATE accounts SET {column} = ?1 WHERE id = ?2");
         let paid = core.db().execute(&paid, params![value, pair.first.id]);
         assert_eq!(paid.unwrap(), 1);
@@ -167,7 +176,34 @@ async fn nothing_waits_for_a_command_where_one_more_turn_can_cost_money() {
         }
         check_gates(&core, &pair.project);
         stopped(&core, &worker.terminal).await;
+        // Money is no reason where the person took the account out of the plan.
+        let told = stop_notice(&core).await;
+        let cut = match column {
+            "kind" => ". Its background command had not finished and was ended. ",
+            _ => CUT_AT_COST[0],
+        };
+        assert!(told.contains(cut), "{told}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_notice_of_an_account_out_of_the_plan_names_no_command_where_none_ran() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut worker = Worker::verified(&core, &mut owner, &pair).await;
+    nowhere_to_go(&core, &pair, false, None);
+    let count = json!({"prompt": "Count the rows"});
+    worker.reports("UserPromptSubmit", count).await;
+    let nothing_left = json!({"background_tasks": [], "session_crons": []});
+    worker.reports("Stop", nothing_left).await;
+    let worker = worker.stands(&core).await;
+    hear_notices(&core);
+    plan(&core, &pair.project, &[(&pair.second, None)], &[], false);
+    check_gates(&core, &pair.project);
+    stopped(&core, &worker.terminal).await;
+    let told = stop_notice(&core).await;
+    assert!(!told.contains("command"), "{told}");
 }
 
 /// Nobody asked for the return, and the agent's next turn is on the account it runs on now.
@@ -333,4 +369,80 @@ async fn a_ceiling_waits_for_the_process_that_a_codex_agent_left_running() {
     two_looks(&core).await;
     check_gates(&core, &project);
     stopped(&core, terminal).await;
+}
+
+/// A Codex agent reaches a ceiling at the end of its turn, on an account where one more turn can cost
+/// money. What the person reads of the stop in this language; a build that the turn left has ended.
+async fn stopped_at_cost(language: &str, builds: bool) -> String {
+    let core = looks_often("");
+    let (building, launches) = Building::install(&core);
+    let ended = Arc::new(AtomicBool::default());
+    let (build, end) = (building.clone(), ended.clone());
+    // This one never ends by itself.
+    core.machine.register_program(
+        "build",
+        Arc::new(move |ctx: ProcCtx, _| {
+            build.runs.store(true, Ordering::Release);
+            while ctx.sleep(Duration::from_millis(20)).is_ok() {}
+            end.store(true, Ordering::Release);
+        }),
+    );
+    core.service().pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let terminal = &started["terminal"];
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    prove_codex(&core, terminal, &launch, false).await;
+    if builds {
+        building.asked.store(true, Ordering::Release);
+        wait("the build", || {
+            building.runs.load(Ordering::Acquire).then_some(())
+        })
+        .await;
+    }
+    hear_notices(&core);
+    let service = core.service();
+    let settings = service.platform.paths.dirs().state.join("ui-settings.json");
+    fs::write(settings, json!({"language": language}).to_string()).unwrap();
+    let paid = "UPDATE accounts SET overage = 'possible' WHERE id = ?1";
+    assert_eq!(core.db().execute(paid, [&account.id]).unwrap(), 1);
+    codex_notify(&mut owner, terminal, &launch.session).await;
+    ceiling(&core, &account, 50);
+    account.reading(&core, 60, now() + 60 * MINUTE);
+    check_gates(&core, &project);
+    stopped(&core, terminal).await;
+    if builds {
+        wait("the end of the build", || {
+            ended.load(Ordering::Acquire).then_some(())
+        })
+        .await;
+    }
+    let stop = || {
+        let mut shown = service.notifications.test_shown().into_iter();
+        shown.find(|text| text.starts_with("Stopped") || text.starts_with("Остановлен"))
+    };
+    wait("the person's notice", stop).await
+}
+
+/// Event: an agent has pushed and waits for its checks when its account reaches the ceiling, and
+/// spending past the plan is on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_notice_says_that_a_command_was_ended_where_waiting_could_cost_money() {
+    for (language, cut) in ["en", "ru"].into_iter().zip(CUT_AT_COST) {
+        let told = stopped_at_cost(language, true).await;
+        assert!(told.contains(cut), "{told}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_notice_names_no_command_where_none_ran_at_a_stop_that_could_cost_money() {
+    let told = stopped_at_cost("en", false).await;
+    assert!(
+        told.starts_with("Stopped at the end of its turn: codex-one reached"),
+        "{told}"
+    );
+    assert!(!told.contains("command"), "{told}");
 }
