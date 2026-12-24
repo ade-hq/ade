@@ -866,6 +866,11 @@ test.describe("the keys under a question on a phone", () => {
       const line = page.locator(".terminal-answer-line");
       const button = (name: string | RegExp) =>
         strip.getByRole("button", { name });
+      /** A press of its own, not the second tap of the one before it. */
+      const press = async (name: string | RegExp) => {
+        await page.waitForTimeout(600);
+        await button(name).tap();
+      };
       const answers = () =>
         page.evaluate(
           () =>
@@ -904,7 +909,7 @@ test.describe("the keys under a question on a phone", () => {
       await expect(keys).toBeInViewport({ ratio: 1 });
       await expect(button("Показать целиком")).toHaveCount(0);
       await frame("one-request");
-      await button("Разрешить один раз").tap();
+      await press("Разрешить один раз");
       await expect(line).toHaveText("Ответ отправлен");
       await publish(page, works);
       await expect(keys).toHaveCount(0);
@@ -916,16 +921,14 @@ test.describe("the keys under a question on a phone", () => {
       await expect(strip).toContainText("Отказ закроет и другие запросы: 2");
       await expect(button("Показать целиком")).toBeVisible();
       await frame("long-command");
-      await button("Разрешить один раз").tap();
+      await press("Разрешить один раз");
       await expect(strip.getByRole("alert")).toHaveText(
         "Чтобы разрешить запрос, сначала откройте его целиком.",
       );
       expect(await answers()).toHaveLength(1);
-      await button("Показать целиком").tap();
+      await press("Показать целиком");
       await expect(button("Показать целиком")).toHaveCount(0);
-      // Deny needs no opening. Half a second parts it from the tap before.
-      await page.waitForTimeout(600);
-      await button("Отклонить").tap();
+      await press("Отклонить");
       await expect(line).toHaveText(
         "Отказ отправлен, агент остановился. В терминале мог остаться закрытый вопрос: нажмите Enter ниже, потом пишите.",
       );
@@ -952,13 +955,12 @@ test.describe("the keys under a question on a phone", () => {
       await asks(colour);
       await expect(strip).toHaveAccessibleName("Агент задаёт вопрос");
       await frame("question");
-      await button(/Зелёный/).tap();
+      await press(/Зелёный/);
       await expect(line).toHaveText("Ответ отправлен");
       await publish(page, works);
 
       await asks({ ...permission, id: "permission:1:four" });
-      await page.waitForTimeout(600);
-      await button("Отклонить").tap();
+      await press("Отклонить");
       const refused =
         "Отказ отправлен. Агент остановился, напишите ему, что делать дальше.";
       await expect(line).toHaveText(refused);
@@ -977,8 +979,7 @@ test.describe("the keys under a question on a phone", () => {
           window as unknown as { ADE_FOCUS_FIXTURE: Fixture }
         ).ADE_FOCUS_FIXTURE.question = null;
       });
-      await page.waitForTimeout(600);
-      await button("Разрешить один раз").tap();
+      await press("Разрешить один раз");
       await expect(line).toHaveText("На этот вопрос уже ответили");
       await expect(strip).toHaveCount(0);
       expect(await answers()).toEqual([
