@@ -1094,25 +1094,25 @@ export function CorePlanStep(props: {
 
   const answers = () =>
     draftArgs(draft(), props.creation.roleControl(), props.accounts?.list());
+  // A memo, since an effect runs again for an equal value too: an account's
+  // update or an opened panel changes no answer, and asks for no plan.
+  const planRequest = createMemo(() => {
+    const shown = review();
+    if (shown.kind === "new")
+      return bound() ? null : JSON.stringify({ args: answers() });
+    return JSON.stringify(
+      shown.kind === "choose" && shown.accountId
+        ? {
+            continue: shown.creationId,
+            choose: { key: shown.key, account_id: shown.accountId },
+          }
+        : { continue: shown.creationId },
+    );
+  });
   // The plan follows the answers, or the continue under review.
-  createEffect(
-    () => {
-      const shown = review();
-      if (shown.kind === "new")
-        return bound() ? null : JSON.stringify({ args: answers() });
-      return JSON.stringify(
-        shown.kind === "choose" && shown.accountId
-          ? {
-              continue: shown.creationId,
-              choose: { key: shown.key, account_id: shown.accountId },
-            }
-          : { continue: shown.creationId },
-      );
-    },
-    (request) => {
-      if (request) void loadPlan(JSON.parse(request) as Args<"project.plan">);
-    },
-  );
+  createEffect(planRequest, (request) => {
+    if (request) void loadPlan(JSON.parse(request) as Args<"project.plan">);
+  });
 
   let finished = false;
   function finish(creation: Common_ProjectCreation | null) {
