@@ -310,9 +310,13 @@ export function ProjectRunButton(props: {
   const showAskAgent = () => unbound() && props.run.canAskAgent();
   const [confirmation, setConfirmation] = createSignal<Binding>();
   const [hint, setHint] = createSignal(false);
-  // A refusal opens the hint, which lies over the page: a press elsewhere or
-  // Escape puts it away, and pointing at the button shows it again.
+  // A press or a refusal opens the hint, which lies over the page: it closes
+  // when the mouse leaves it and the button, on a press elsewhere and on
+  // Escape. Pointing at the button shows it again.
   const [putAway, setPutAway] = createSignal<unknown>(null);
+  // Escape hides it under a mouse or a focus that stays there too, until
+  // either comes back to the button or another refusal arrives.
+  const [escaped, setEscaped] = createSignal(false);
   const refusalOpen = () => {
     const error = props.run.action.error();
     return Boolean(error) && error !== putAway();
@@ -320,6 +324,17 @@ export function ProjectRunButton(props: {
   const closeHint = () => {
     setHint(false);
     setPutAway(() => props.run.action.error());
+  };
+  /** A finger leaves with every tap, so only a pointer that hovers counts. */
+  const leave = (event: PointerEvent) => {
+    const to = event.relatedTarget;
+    if (
+      event.pointerType === "touch" ||
+      (to instanceof Node &&
+        (runButton?.contains(to) || hintPanel?.contains(to)))
+    )
+      return;
+    closeHint();
   };
   const [pointerFocus, setPointerFocus] = createSignal(false);
   const titleId = createUniqueId();
@@ -332,12 +347,34 @@ export function ProjectRunButton(props: {
   createEffect(unbound, () => {
     setHint(false);
   });
+  createEffect(
+    () => props.run.action.error(),
+    () => {
+      setEscaped(false);
+    },
+  );
+  // A request to the agent that failed opens the hint again, as a refusal of
+  // the start does: the mouse may have left it before the answer came.
+  createEffect(
+    () =>
+      props.run.bindAction.error() || props.run.bindFeedback() === "no_agent",
+    (failed) => {
+      if (!failed) return;
+      setHint(true);
+      setEscaped(false);
+    },
+  );
 
   // WebKit can match :focus-visible after a click or dialog focus restoration.
   onSettled(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Tab") setPointerFocus(false);
-      else if (event.key === "Escape") closeHint();
+      else if (event.key === "Escape") {
+        closeHint();
+        // Hidden, the hint's own button cannot keep the focus.
+        if (hintPanel?.contains(document.activeElement)) runButton?.focus();
+        setEscaped(true);
+      }
     };
     const onPointerDown = (event: PointerEvent) => {
       if (
@@ -430,6 +467,7 @@ export function ProjectRunButton(props: {
    * opens.
    */
   function press(intent?: RunIntent): boolean {
+    setEscaped(false);
     if (props.run.action.running()) return false;
     if (intent && !offers(intent)) {
       runButton?.focus();
@@ -494,6 +532,9 @@ export function ProjectRunButton(props: {
           }
           ref={(element) => (runButton = element)}
           onPointerDown={() => setPointerFocus(true)}
+          onPointerEnter={() => setEscaped(false)}
+          onPointerLeave={leave}
+          onFocus={() => setEscaped(false)}
           onClick={() => press()}
         >
           <Show when={!live()}>
@@ -573,7 +614,10 @@ export function ProjectRunButton(props: {
         class="run-tooltip"
         data-unbound={unbound() ? "" : undefined}
         data-open={(unbound() && hint()) || refusalOpen() ? "true" : "false"}
+        data-hidden={escaped() ? "" : undefined}
         ref={(element) => (hintPanel = element)}
+        onPointerDown={() => setPointerFocus(true)}
+        onPointerLeave={leave}
       >
         <span id={hintId} role={showAskAgent() ? undefined : "tooltip"}>
           {binding()?.command ?? text.unbound}

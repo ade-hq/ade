@@ -862,6 +862,75 @@ for (const locale of ["ru", "en"] as const) {
       },
     );
 
+  // At 1440 the hint covers the tabs; when it closes is behaviour, not looks.
+  if (ru)
+    test(
+      "the hint of an unbound Run closes as the mouse leaves it (ADE-720)",
+      { tag: "@chromium" },
+      async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await addCoreBridge<Setup>(page, bridge, {
+          project,
+          binding,
+          locale,
+          roles,
+          terminalIds,
+        });
+        await page.goto(`/?project=${projectId}`);
+        const unbound = page
+          .locator(".run-control")
+          .getByRole("button", { name: run });
+        const tooltip = page.locator(".project-head-main .run-tooltip");
+        const words = tooltip.getByText(unboundHint, { exact: true });
+        const askAgent = tooltip.getByRole("button", { name: ask });
+        const code = page.getByRole("tab", { name: "Код", exact: true });
+        const textLeft = (part: Locator) =>
+          part.evaluate((element) => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            return range.getBoundingClientRect().left;
+          });
+        const covered = async () => {
+          const { x, y, width, height } = (await code.boundingBox())!;
+          return tooltip.evaluate(
+            (hint, [left, top]) =>
+              hint.contains(document.elementFromPoint(left!, top!)),
+            [x + width / 2, y + height / 2],
+          );
+        };
+
+        await unbound.hover();
+        await expect(tooltip).toBeVisible();
+        expect(await textLeft(askAgent)).toBeCloseTo(await textLeft(words), 1);
+
+        // A press opens it for longer than the mouse stays; over the strip to
+        // the hint, a pixel at a time, it holds.
+        await page.mouse.down();
+        await page.mouse.up();
+        const from = (await unbound.boundingBox())!;
+        const hint = (await tooltip.boundingBox())!;
+        await page.mouse.move(from.x + from.width / 2, hint.y + 8, {
+          steps: 40,
+        });
+        await expect(tooltip).toBeVisible();
+        expect(await covered()).toBe(true);
+
+        // Read once, without waiting: it closes at once.
+        await page.locator("#project-title").hover();
+        expect(await tooltip.isVisible()).toBe(false);
+        await code.click();
+        await expect(code).toHaveAttribute("aria-selected", "true");
+
+        await unbound.hover();
+        await expect(tooltip).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(tooltip).toBeHidden();
+        expect(
+          await unbound.evaluate((button) => button.matches(":hover")),
+        ).toBe(true);
+      },
+    );
+
   test.describe(`project Run touch in ${locale}`, () => {
     test.use({
       viewport: { width: 390, height: 844 },
