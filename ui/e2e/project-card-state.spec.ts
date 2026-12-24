@@ -1,8 +1,5 @@
 // ADE-622: a project's card in the list of projects shows what its agent does
 // whole, in every state and in both languages, and the branch gives way to it.
-// As in roster-states.spec.ts the words are measured letter by letter, here
-// against every box that clips them: a box that cuts its last letter still has
-// its text.
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type {
   Common_AccountMoveSkip,
@@ -22,6 +19,7 @@ import {
   terminals,
 } from "./support/control-core";
 import { shot } from "./support/core-build";
+import { drawnCards } from "./support/project-cards";
 import { nothingWaits } from "./support/waiting-core";
 
 const catalogs = { ru, en };
@@ -178,90 +176,8 @@ async function open(
   return all.map(({ words }) => words);
 }
 
-/**
- * Each card's state and branch, as they are drawn. WebKit gives a word behind
- * an ellipsis the box of what is left of it, which leaves nothing, so the words
- * are measured without the ellipsis: it changes no size.
- */
-function cards(page: Page) {
-  return page.locator("#projects .project-item").evaluateAll((items) =>
-    items.map((item) => {
-      const line = item.querySelector<HTMLElement>(".project-item-line")!;
-      const state = line.querySelector<HTMLElement>(".project-item-state")!;
-      const branch = line.querySelector<HTMLElement>(".project-item-branch")!;
-      const clipping: HTMLElement[] = [];
-      for (
-        let box: HTMLElement | null = state;
-        box && item.contains(box);
-        box = box.parentElement
-      )
-        if (getComputedStyle(box).overflowX !== "visible") clipping.push(box);
-      for (const box of clipping) box.style.textOverflow = "clip";
-      const clips = clipping.map((box) => box.getBoundingClientRect());
-      let words = "";
-      /** What leaves a box that clips it, and what is broken inside a word. */
-      const cut: string[] = [];
-      let left = Infinity;
-      let right = -Infinity;
-      const walker = document.createTreeWalker(state, NodeFilter.SHOW_TEXT);
-      while (walker.nextNode()) {
-        const node = walker.currentNode;
-        // The client shows as its mark, and its name is only read.
-        if (node.parentElement?.closest(".visually-hidden")) continue;
-        words += node.textContent ?? "";
-        for (const word of (node.textContent ?? "").matchAll(/\p{L}+/gu)) {
-          const range = new Range();
-          range.setStart(node, word.index);
-          range.setEnd(node, word.index + word[0].length);
-          const parts = [...range.getClientRects()];
-          if (parts.length !== 1) cut.push(`broken: ${word[0]}`);
-          for (const part of parts) {
-            left = Math.min(left, part.left);
-            right = Math.max(right, part.right);
-            for (const clip of clips)
-              if (
-                part.left < clip.left - 0.5 ||
-                part.right > clip.right + 0.5 ||
-                part.top < clip.top - 0.5 ||
-                part.bottom > clip.bottom + 0.5
-              )
-                cut.push(
-                  `${word[0]}: ${part.right.toFixed(1)} of ${clip.right.toFixed(1)}`,
-                );
-          }
-        }
-      }
-      for (const box of clipping) box.style.removeProperty("text-overflow");
-      const lineBox = line.getBoundingClientRect();
-      const branchBox = branch.getBoundingClientRect();
-      const inLine = (box: DOMRect) =>
-        box.top >= lineBox.top - 0.5 && box.bottom <= lineBox.bottom + 0.5;
-      return {
-        words: words.trim(),
-        cut,
-        lines: Math.round(
-          lineBox.height / parseFloat(getComputedStyle(line).lineHeight),
-        ),
-        /** Whether the state is longer than the whole line, mark and all. */
-        tooLong:
-          right -
-            left +
-            (state.getBoundingClientRect().left -
-              state.parentElement!.getBoundingClientRect().left) >
-          lineBox.width,
-        branch: {
-          /** `false`: it left the line. Nothing between the two is right. */
-          shown: inLine(branchBox)
-            ? true
-            : branchBox.top >= lineBox.bottom - 0.5
-              ? false
-              : "in part",
-          whole: branch.scrollWidth <= branch.clientWidth,
-        },
-      };
-    }),
-  );
-}
+const cards = (page: Page) =>
+  drawnCards(page.locator("#projects .project-item"));
 
 async function frame(page: Page, info: TestInfo, name: string) {
   await expectColumns(page);
@@ -274,6 +190,7 @@ async function frame(page: Page, info: TestInfo, name: string) {
 const views: [number, Theme][] = [
   [390, "dark"],
   [390, "light"],
+  [768, "dark"],
   [1024, "dark"],
   [1200, "dark"],
   [1440, "dark"],
@@ -289,7 +206,7 @@ for (const language of ["ru", "en"] as const) {
     }, info) => {
       const { running } = catalogs[language].shell.card.agentState;
       // Beside the project the branch has a line of its own (ADE-206).
-      const ownLine = width === 1024 || width === 1200;
+      const ownLine = width >= 768 && width < 1440;
       const height = width === 390 ? 844 : 900;
       for (const branch of ["main", longBranch]) {
         await open(page, language, theme, { width, height: 4200 }, branch);
@@ -315,20 +232,4 @@ for (const language of ["ru", "en"] as const) {
       }
     });
   }
-
-  // From 704 to 1023 px the column has 140 px for this line, less than the
-  // longest states, and shell.spec.ts holds every card there to one line.
-  test(`a card of the narrowest column cuts only a state longer than its line, ${language}-768`, async ({
-    page,
-  }, info) => {
-    await open(page, language, "dark", { width: 768, height: 4200 }, "main");
-    const all = await cards(page);
-    expect(all.filter(({ lines }) => lines !== 1)).toEqual([]);
-    expect(all.filter(({ cut, tooLong }) => cut.length && !tooLong)).toEqual(
-      [],
-    );
-    await frame(page, info, `every-state-cards-${language}-768-dark`);
-    await page.setViewportSize({ width: 768, height: 900 });
-    await frame(page, info, `cards-${language}-768-dark`);
-  });
 }
