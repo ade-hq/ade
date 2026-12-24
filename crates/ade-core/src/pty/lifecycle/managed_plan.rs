@@ -1686,7 +1686,7 @@ pub(crate) fn preview(
         }
         active
     });
-    let slowed = decision.slowed_from.as_ref().filter(|_| next.is_none());
+    let slowed = decision.slowed_from.as_ref().filter(|_| next.is_some());
     let slowed = slowed.map(slowed_from);
     let mut answer = crate::ipc::object(json!({
         "outcome": outcome,

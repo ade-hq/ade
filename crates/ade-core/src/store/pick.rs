@@ -167,7 +167,7 @@ impl Store {
                  )
                  SELECT left_at, launched_at,
                         (SELECT decision FROM launches
-                         WHERE n > left_at AND decision IS NOT NULL ORDER BY n DESC LIMIT 1)
+                         WHERE n > left_at AND decision IS NOT NULL AND (SELECT decision FROM launches WHERE n = ?2) IS NOT NULL ORDER BY n ASC LIMIT 1)
                  FROM stay",
                 params![terminal, sqlite_integer(generation)?],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

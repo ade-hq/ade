@@ -1419,7 +1419,6 @@ export function RoleTabHeader(props: {
    */
   const slowdownSaid = () =>
     startAccount() !== undefined &&
-    saysSlowdown(launchPreviews[startSession()].preview()) &&
     accountPlan.preview.result()?.slowed_from !== undefined;
   /**
    * One press has one answer. While the line above names the account «Запустить» starts on, or is
@@ -1431,7 +1430,7 @@ export function RoleTabHeader(props: {
     if (naming(startSession())) return true;
     const shown = launchPreviews[startSession()].preview();
     const cannotStart = shown?.choice?.applies && shown.choice.reason;
-    return shownAccount(shown) !== undefined && !cannotStart;
+    return shownAccount(shown) !== undefined && !!cannotStart;
   };
   /** Why «Запустить» cannot start now. */
   const startReason = () =>

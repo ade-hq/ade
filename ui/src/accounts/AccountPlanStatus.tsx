@@ -475,7 +475,6 @@ export function useRoleAccountPlan(input: {
         tab && blockedByReserve(tab),
         tab?.accounts?.[0]?.account_id,
         tab?.agent && input.actions()?.lastMoveEnd(tab.agent.role_id),
-        input.refusal(),
       ] as const;
     },
   });

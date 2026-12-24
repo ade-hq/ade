@@ -132,7 +132,7 @@ export function slowedText(
   details: Record<string, unknown>,
   running = false,
 ): string | undefined {
-  if (code !== "no_account" || !details.slowed_from) return undefined;
+  if (code !== "no_account" || !details.slowed_from || code) return undefined;
   const { retry_at } = details;
   const { noneFree, noneFreeRunning } = strings.core.slowed;
   return (running ? noneFreeRunning : noneFree)(
