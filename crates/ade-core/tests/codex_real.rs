@@ -27,13 +27,15 @@ mod real_client;
 use real_client::Core;
 
 const TRUST: &str = "Trust all and continue";
+/// The name Codex has for rights that it can choose again by name.
+const NAME: &str = "active_permission_profile";
 /// What Codex records for a turn of what it may do.
 const RIGHTS: [&str; 5] = [
     "approval_policy",
     "approvals_reviewer",
     "sandbox_policy",
     "permission_profile",
-    "active_permission_profile",
+    NAME,
 ];
 
 /// Answers every message with the same words, over the Responses protocol. Returns its address.
@@ -122,7 +124,8 @@ impl Bench {
         bench
     }
 
-    /// The person writes `own` into their Codex settings. What Codex keeps there itself stays.
+    /// The person writes `own` into their Codex settings, over what they had under the same names.
+    /// What Codex keeps there itself stays.
     fn own_settings(&self, own: &str) {
         let file = self.home.join("config.toml");
         let text = fs::read_to_string(&file).unwrap_or_default();
@@ -230,7 +233,13 @@ impl Bench {
 /// A role begins with full access, the person takes it back and has `own` in their settings. The
 /// same session goes on with what a new one gets, and with every word of `held`.
 fn goes_on_as_a_new_session_would(own: &str, held: &[&str]) {
+    goes_on_after("", own, held);
+}
+
+/// The same for a session begun while the person had `before` in their settings.
+fn goes_on_after(before: &str, own: &str, held: &[&str]) {
     let mut bench = Bench::start();
+    bench.own_settings(before);
     let project = bench.core.project("one");
     let args = json!({"project_id": project, "role": {"key": "agent", "title": "Agent"},
         "client": "codex", "account_id": bench.account, "prompt": "Begin",
@@ -245,7 +254,16 @@ fn goes_on_as_a_new_session_would(own: &str, held: &[&str]) {
     assert_eq!(resumed.session, full.session, "the same session");
     let new = bench.again(&resumed, "new", 1);
     assert_ne!(new.session, full.session, "another session");
-    assert_eq!(resumed.rights, new.rights, "resumed and new");
+    let mut expected = new.rights;
+    if own.is_empty() {
+        // With no sandbox settings of the person's a new session has the name of Codex's own
+        // profile, and one whose launch says a word on the sandbox has the same rights without it.
+        // The name decides nothing in a session. Codex shows it, gives it to commands in
+        // `CODEX_PERMISSION_PROFILE` and finds the profile by it when a launch says nothing.
+        assert_eq!(expected[NAME]["id"], ":workspace");
+        expected[NAME] = Value::Null;
+    }
+    assert_eq!(resumed.rights, expected, "resumed and new");
     assert_ne!(resumed.rights, full.rights, "no full access is left");
     let said = resumed.rights.to_string();
     for word in held {
@@ -272,6 +290,15 @@ fn the_persons_own_reviewer_and_workspace_come_through() {
         "\"network_access\":true",
     ];
     goes_on_as_a_new_session_would(own, &held);
+}
+
+/// Codex saves the folders in the session, so without a word on them it would go on writing there.
+#[test]
+#[ignore = "needs the official Codex build; codex-real.yml runs it"]
+fn a_folder_that_the_person_took_back_is_gone() {
+    let sandbox = "sandbox_mode = 'workspace-write'\n[sandbox_workspace_write]\n";
+    let before = format!("{sandbox}writable_roots = ['/var/made-up-folder']\n");
+    goes_on_after(&before, sandbox, &["on-request", "workspace-write"]);
 }
 
 #[test]
