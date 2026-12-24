@@ -1992,7 +1992,11 @@ mod tests {
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
         let paths = platform.paths.as_ref();
         let old = {
-            let connection = populated_profile_store(paths, 34);
+            // The rows of the fixture fit up to v32.
+            let connection = populated_profile_store(paths, 32);
+            install_v33(&connection).unwrap();
+            install_v34(&connection).unwrap();
+            connection.pragma_update(None, "user_version", 34).unwrap();
             connection
                 .execute_batch(
                     "INSERT INTO tasks (id,project_id,key,title,kind,body,words,state,last_step,
