@@ -6,6 +6,20 @@ const USAGE: &[u8] = include_bytes!(concat!(
     "/tests/fixtures/antigravity/usage/recorded.json"
 ));
 
+/// The recorded answer, with 60% of each limit used and an hour until its reset. The core can ask
+/// for it again before a check, so nothing else may stand in its place.
+fn usage() -> Vec<u8> {
+    let mut usage: Value = serde_json::from_slice(USAGE).unwrap();
+    let groups = usage["command"]["data"]["groups"].as_array_mut().unwrap();
+    for group in groups {
+        for bucket in group["buckets"].as_array_mut().unwrap() {
+            bucket["remaining_fraction"] = json!(0.4);
+            bucket["reset_time"] = json!(timestamp(now() + 60 * MINUTE));
+        }
+    }
+    usage.to_string().into_bytes()
+}
+
 /// An agent on a Google subscription, in its first turn.
 struct Agy {
     project: String,
@@ -24,7 +38,7 @@ impl Agy {
                 if args == ["--version"] {
                     ctx.write_out(b"1.5.32\n").unwrap();
                 } else if args == ["usage", "--json"] {
-                    ctx.write_out(USAGE).unwrap();
+                    ctx.write_out(&usage()).unwrap();
                 } else {
                     while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
                         ctx.next_event(true, BOUND)
@@ -97,7 +111,6 @@ impl Agy {
 
     fn over_its_ceiling(&self, core: &Core) {
         ceiling(core, &self.account, 50);
-        self.account.reading(core, 60, now() + 60 * MINUTE);
     }
 
     /// A check finds the bound reached and lets the agent run.

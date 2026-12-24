@@ -637,7 +637,7 @@ impl Generation {
 
 impl Generation {
     /// What a `Stop` says of the turn's end (https://antigravity.google/docs/hooks). `fullyIdle:
-    /// false` names no task, and was never recorded.
+    /// false` comes beside a command and beside a subagent, and names neither.
     fn antigravity_stop(&mut self, body: &JsonObject, now: i64) {
         let error = field(body, "error").as_str().unwrap_or_default();
         let (outcome, code) = match field(body, "terminationReason").as_str() {
