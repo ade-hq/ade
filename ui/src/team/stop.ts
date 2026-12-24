@@ -39,6 +39,22 @@ export function stopTone(why: HolderStop | null): "warn" | "danger" {
   return why?.goes_on || silent(why) ? "warn" : "danger";
 }
 
+/** The bound that adehq stopped the agent at, and what follows. */
+function boundWords(why: HolderStop, until: string | null): string {
+  const words = strings.team.stop;
+  const bounds: Partial<Record<string, string>> = {
+    ceiling: words.ceiling,
+    project_share: words.share,
+    five_hour_share: words.share,
+    overflow_maximum: words.overflow,
+  };
+  const bound = bounds[why.gate ?? ""];
+  // A newer core can name a bound that this window does not know.
+  if (!bound) return words.unknown;
+  if (why.goes_on) return words.goesOnAfter(bound, until);
+  return until ? words.resetsAt(bound, until) : bound;
+}
+
 /** `review`: said on the task whose review the holder did not finish. */
 export function stopWords(
   why: HolderStop | null,
@@ -65,12 +81,18 @@ export function stopWords(
     case "needs_approval":
       return words.needsApproval;
     case "at_limit":
-      if (!until) return words.limit;
-      return why.goes_on ? words.limitGoesOn(until) : words.limitUntil(until);
+      if (why.goes_on) return words.goesOnAfter(words.limit, until);
+      return until ? words.limitUntil(until) : words.limit;
     case "limit_reset":
       return words.limitReset;
     case "no_account":
+      if (why.goes_on) return words.noAccountGoesOn(until);
+      if (why.wait_over) return words.waitOver;
       return until ? words.noAccountUntil(until) : words.noAccount;
+    case "gate_stop":
+      return boundWords(why, until);
+    case "account_removed":
+      return words.accountRemoved;
     case "resumed_idle":
       return words.resumedIdle;
     case "start_unconfirmed":

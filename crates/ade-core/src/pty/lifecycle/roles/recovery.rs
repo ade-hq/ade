@@ -1597,14 +1597,21 @@ impl Manager {
                 .map_err(store_failure)?
                 .is_none()
         {
-            store
-                .apply(&[Change::PutRecovery(RecoveryWrite {
-                    policy: Some(&next),
-                    episode: episode.as_ref().filter(|_| cancel.is_some()),
-                    history: &history,
-                    mail: None,
-                })])
-                .map_err(store_failure)?;
+            let cancelled = episode.as_ref().filter(|_| cancel.is_some());
+            let write = Change::PutRecovery(RecoveryWrite {
+                policy: Some(&next),
+                episode: cancelled,
+                history: &history,
+                mail: None,
+            });
+            if let Some(episode) = cancelled {
+                store
+                    .apply(&[write, Change::WaitsNoMore(&episode.role_id)])
+                    .map_err(store_failure)?;
+                crate::supervisor::duty::called_off(service, &mut store, episode);
+            } else {
+                store.apply(&[write]).map_err(store_failure)?;
+            }
             role = live_role(&store, &role.id)?;
             role.updated_at = timestamp(at);
             self.live_role_view(&store, &mut role);

@@ -399,6 +399,7 @@ pub(super) fn apply_changes(
             Change::StaysStopped { role, at } => {
                 super::tasks::stays_stopped(connection, role, *at)?;
             }
+            Change::WaitsNoMore(role) => super::tasks::waits_no_more(connection, role)?,
             Change::RepeatNotices { role, within } => {
                 super::tasks::repeat_notices(connection, role, *within)?;
             }

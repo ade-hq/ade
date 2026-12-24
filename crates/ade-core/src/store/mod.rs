@@ -419,6 +419,8 @@ pub enum Change<'a> {
         role: &'a str,
         at: Millis,
     },
+    /// The role's recovery was called off: its open work no longer waits for it.
+    WaitsNoMore(&'a str),
     /// The role starts with a fresh session (tasks.md 3.2).
     RepeatNotices {
         role: &'a str,

@@ -223,6 +223,10 @@ pub struct Generation {
     /// A managed limit stop's one pending failback under the departure plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failback_plan: Option<crate::store::account_plan::AccountPlanRevision>,
+    /// The core stopped this generation because its account had left the project's plan. Its other
+    /// stops at the end of a turn have a gate, in `binding.gate_stop`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) removed_from_plan: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) compaction_hooks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -350,11 +354,17 @@ fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
 }
 
 impl Generation {
+    /// The check of the project's plan stopped this generation at the end of a turn.
+    pub(crate) fn stopped_by_plan(&self) -> bool {
+        self.binding.gate_stop.is_some() || self.removed_from_plan
+    }
+
     pub(crate) fn new_unbound(binding: AdapterBinding, generation: u64, home: PathBuf) -> Self {
         Self {
             binding,
             generation,
             failback_plan: None,
+            removed_from_plan: false,
             confirmation: None,
             compaction_hooks: false,
             compaction_observed_at: None,

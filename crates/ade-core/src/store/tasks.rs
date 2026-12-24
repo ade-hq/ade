@@ -31,7 +31,7 @@ pub use journal::TaskMutation;
 pub(crate) use journal::{Notice, TaskWrite, millis};
 pub(super) use journal::{
     apply as apply_mutation, end_generation, move_mail, observe_head, observe_vendor,
-    observe_worktree, remove_holders, stays_stopped,
+    observe_worktree, remove_holders, stays_stopped, waits_no_more,
 };
 pub(crate) use mail::Inbox;
 pub use mail::NewMail;
@@ -893,6 +893,23 @@ impl Store {
              WHERE a.role_id = ?1 AND a.ended_at IS NULL
              GROUP BY t.id ORDER BY max(a.purpose IN ('work','review')) DESC, t.id DESC",
             [role],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    /// The tabs that still hold open work after the core stopped their agent at a bound of its
+    /// account, or because the account had left the plan.
+    pub(crate) fn own_stops_with_work(&self) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT DISTINCT term.id FROM terminals term
+             JOIN task_assignments a ON a.role_id = term.role_id
+             JOIN generations g ON g.terminal_id = term.id AND g.n = term.generation
+             WHERE term.closed_at IS NULL AND a.ended_at IS NULL AND a.purpose IN ('work','review')
+               AND g.ended_at IS NOT NULL
+               AND (json_extract(g.launch, '$.adapter.binding.gate_stop') IS NOT NULL
+                 OR json_extract(g.launch, '$.adapter.removed_from_plan'))",
+            [],
             |row| Ok(row.get(0)?),
         )
     }

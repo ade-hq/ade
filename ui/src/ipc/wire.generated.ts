@@ -7919,7 +7919,9 @@ export type Common_TaskWorkerEnded = {
     | "start_unconfirmed"
     | "signed_out"
     | "turn_failed"
-    | "refused";
+    | "refused"
+    | "gate_stop"
+    | "account_removed";
   evidence:
     | "confirmed_idle"
     | "turn_report"
@@ -7931,7 +7933,9 @@ export type Common_TaskWorkerEnded = {
   since?: Common_Timestamp;
   wait?: string;
   until?: Common_Timestamp;
+  gate?: "ceiling" | "project_share" | "five_hour_share" | "overflow_maximum";
   goes_on?: boolean;
+  wait_over?: boolean;
   error?: string;
 };
 

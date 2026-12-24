@@ -723,7 +723,7 @@ pub(super) fn wait_for_hold(
 /// model. The block keeps its id, because the person has been told of this wait.
 fn look_again(
     service: &Service,
-    store: &Store,
+    store: &mut Store,
     row: TerminalRecord,
     mut block: AccountMoveBlocked,
     skipped: Vec<AccountMoveSkip>,
@@ -746,6 +746,7 @@ fn look_again(
     store
         .update_move_block_skips(&block)
         .map_err(store_failure)?;
+    crate::tasks::ended::account_follows(service, store, &row.id);
     service.pty.publish_updated(service, store, row)
 }
 
@@ -753,7 +754,7 @@ fn look_again(
 /// one is recorded. `false`: no such try was due.
 pub(super) fn still_blocked(
     service: &Service,
-    store: &Store,
+    store: &mut Store,
     row: &TerminalRecord,
     skipped: &[AccountMoveSkip],
 ) -> Result<bool> {
@@ -780,17 +781,21 @@ pub(crate) fn follow_overloads(service: &std::sync::Arc<Service>) {
     if service.pty.check_stopping().is_err() {
         return;
     }
-    let ended = ended_overloads(service, &shared.lock().expect("store poisoned"));
+    let ended = ended_overloads(service, &mut shared.lock().expect("store poisoned"));
     let Ok(ended) = ended else {
         service.trace("account.overload_follow_failed");
         return;
     };
     for row in ended {
-        service.pty.move_after_overload(service, &shared, &row);
+        if service.pty.move_after_overload(service, &shared, &row) {
+            continue;
+        }
+        let mut store = shared.lock().expect("store poisoned");
+        crate::tasks::ended::account_follows(service, &mut store, &row.id);
     }
 }
 
-fn ended_overloads(service: &Service, store: &Store) -> Result<Vec<TerminalRecord>> {
+fn ended_overloads(service: &Service, store: &mut Store) -> Result<Vec<TerminalRecord>> {
     let at = now();
     let mut ended = Vec::new();
     let blocks = store.move_blocks_naming(MoveSkipReason::ModelOverloaded);
@@ -813,6 +818,11 @@ fn ended_overloads(service: &Service, store: &Store) -> Result<Vec<TerminalRecor
             let row = super::terminal(store, &block.terminal_id)?;
             service.pty.publish_updated(service, store, row.clone())?;
             ended.push(row);
+        } else if (block.skipped.iter())
+            .any(|skip| skip.reason == MoveSkipReason::ModelOverloaded && skip.until.is_some())
+        {
+            // The project can stop moving its agents while this one waits.
+            crate::tasks::ended::account_follows(service, store, &block.terminal_id);
         }
     }
     Ok(ended)
@@ -835,13 +845,13 @@ pub(crate) fn follow_holds(service: &Service) {
     if service.pty.check_stopping().is_err() {
         return;
     }
-    let store = store.lock().expect("store poisoned");
-    if follow_holds_in(service, &store).is_err() {
+    let mut store = store.lock().expect("store poisoned");
+    if follow_holds_in(service, &mut store).is_err() {
         service.trace("account.hold_follow_failed");
     }
 }
 
-fn follow_holds_in(service: &Service, store: &Store) -> Result<()> {
+fn follow_holds_in(service: &Service, store: &mut Store) -> Result<()> {
     let blocks = store
         .move_blocks_naming(MoveSkipReason::AccountHeld)
         .map_err(store_failure)?;
@@ -866,6 +876,7 @@ fn follow_holds_in(service: &Service, store: &Store) -> Result<()> {
             store
                 .update_move_block_skips(&block)
                 .map_err(store_failure)?;
+            crate::tasks::ended::account_follows(service, store, &block.terminal_id);
             let row = super::terminal(store, &block.terminal_id)?;
             service.pty.publish_updated(service, store, row)?;
         }

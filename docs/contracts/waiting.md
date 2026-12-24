@@ -98,7 +98,7 @@ Contract of ADE-492. The two rows at the end are not built yet (ADE-523). When t
 | `question` | `needs_answer` | 60 s after it began |
 | `permission`, `hooks_question` | `needs_approval` | 60 s after it began |
 | `limit_reset`, `resumed_idle`, `start_unconfirmed` | the same names | when it begins |
-| `move_blocked` | `no_account`, with the end of the hold when it is one | when it begins |
+| `move_blocked` | `no_account`, with the end of the hold or of the overload when it is one, and whether adehq tries again by itself (tasks.md 2.4) | when it begins |
 | `limit` | none of its own: the lead heard `at_limit` when the limit came. A short rate limit without a reached window is `turn_failed` | |
 
 The person's row and notice stay as they are, at once and for every role: in a raw terminal and in a dialogue only the person can answer. The lead can do other things about it, such as sending the answer as a message, taking the task back or starting the role afresh.

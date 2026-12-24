@@ -6,9 +6,12 @@ use chrono::{DateTime, Local, TimeZone};
 
 use crate::{
     store::{Millis, tasks::millis},
-    wire::tasks::{
-        TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedEvidence,
-        TaskWorkerEndedReason,
+    wire::{
+        accounts::LimitGateKind,
+        tasks::{
+            TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedEvidence,
+            TaskWorkerEndedReason,
+        },
     },
 };
 
@@ -20,6 +23,8 @@ pub(crate) struct StopText<'a> {
     pub(crate) since: Millis,
     /// `worker_ended_quiet_ms`, for a stop that nothing proves.
     pub(crate) quiet_ms: Millis,
+    /// `no_account`: a model without capacity keeps the accounts away, and no hold does.
+    pub(crate) overloaded: bool,
     /// The round and the subject, when the stopped work is a review.
     pub(crate) review: Option<(u64, Option<&'a TaskSubject>)>,
 }
@@ -98,6 +103,15 @@ impl StopText<'_> {
             }
             Reason::AtLimit => "Its usage limit is used up.".into(),
             Reason::LimitReset => "Its limit has reset, but it did not go on.".into(),
+            Reason::NoAccount if self.overloaded && goes_on => {
+                "The provider's model is overloaded. adehq will try again by itself.".into()
+            }
+            Reason::NoAccount if self.overloaded => {
+                "The provider's model is overloaded and no other account can take it.".into()
+            }
+            Reason::NoAccount if goes_on => {
+                "No account is free. adehq will try again by itself.".into()
+            }
             Reason::NoAccount if self.ended.until.is_some() => "No account is free.".into(),
             Reason::NoAccount => "Its limit is used up and no other account has room.".into(),
             Reason::ResumedIdle => "Its session was resumed, but it did not go on.".into(),
@@ -110,6 +124,28 @@ impl StopText<'_> {
             Reason::TurnFailed => format!("Its answer broke off with an error{code}."),
             Reason::Refused => {
                 format!("The model's provider refused the request because of its content{code}.")
+            }
+            Reason::GateStop => {
+                let bound = match self.ended.gate {
+                    Some(LimitGateKind::ProjectShare | LimitGateKind::FiveHourShare) => {
+                        "the project used up its share of the account"
+                    }
+                    Some(LimitGateKind::OverflowMaximum) => {
+                        "its overflow account is over the maximum set in the project's plan"
+                    }
+                    _ => "its account reached the ceiling that the person set",
+                };
+                let next = if goes_on {
+                    " It goes on by itself after the reset."
+                } else {
+                    ""
+                };
+                format!("adehq stopped it: {bound}.{next}")
+            }
+            Reason::AccountRemoved => {
+                "adehq stopped it: its account was taken out of the project's plan. \
+                 It does not go on by itself."
+                    .into()
             }
         }
     }

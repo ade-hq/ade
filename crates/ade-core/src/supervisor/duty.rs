@@ -28,6 +28,7 @@ use crate::{
         AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord, HistoryRow,
         RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
+    tasks::ended::account_follows,
     wire::{
         JsonObject,
         agents::{
@@ -345,15 +346,7 @@ pub(crate) fn after_exit(
                 adapter.profile.current() && crate::store::held_limit(&adapter).is_some()
             });
     if let Some(episode) = store.open_episode(&role)? {
-        let same = episode.target_generation == Some(generation.n)
-            && match episode.state {
-                EpisodeState::Starting | EpisodeState::Verifying => true,
-                EpisodeState::Watching => {
-                    ends_again(store, &episode, generation, drains, at_limit)?
-                }
-                _ => false,
-            };
-        return Ok(if same {
+        return Ok(if keeps(store, &episode, generation, drains, at_limit)? {
             AfterExit::SameStop
         } else {
             AfterExit::Stays
@@ -368,6 +361,54 @@ pub(crate) fn after_exit(
     Ok(match opens(store, &policy, generation, drains, at_limit)? {
         Some(cause) if !given_up(store, &role, cause, now())? => AfterExit::GoesOn,
         _ => AfterExit::Stays,
+    })
+}
+
+/// Whether the open episode made this ended generation and goes on after it.
+fn keeps(
+    store: &Store,
+    episode: &Episode,
+    generation: &GenerationRecord,
+    drains: &HashMap<(String, u64), bool>,
+    at_limit: bool,
+) -> Result<bool> {
+    if episode.target_generation != Some(generation.n) {
+        return Ok(false);
+    }
+    match episode.state {
+        EpisodeState::Starting | EpisodeState::Verifying => Ok(true),
+        EpisodeState::Watching => ends_again(store, episode, generation, drains, at_limit),
+        _ => Ok(false),
+    }
+}
+
+/// Whether the core itself goes on with an agent that it has stopped, by the episode that is open
+/// for this stop or that the next pass opens. An integrated duty decides for itself, so its
+/// episode promises nothing (tasks.md 2.4).
+pub(crate) fn brings_back(
+    store: &Store,
+    role: &str,
+    generation: &GenerationRecord,
+) -> Result<bool> {
+    let Some(policy) = store
+        .recovery_policy(role)?
+        .filter(|policy| policy.authority == RecoveryAuthority::Ade)
+    else {
+        return Ok(false);
+    };
+    let drains = HashMap::new();
+    if let Some(episode) = store.open_episode(role)? {
+        let begins = episode.current_generation == generation.n
+            && matches!(
+                episode.state,
+                EpisodeState::Waiting | EpisodeState::Starting
+            );
+        return Ok(episode.revision == policy.revision
+            && (begins || keeps(store, &episode, generation, &drains, false)?));
+    }
+    Ok(match opens(store, &policy, generation, &drains, false)? {
+        Some(cause) => !given_up(store, role, cause, now())?,
+        None => false,
     })
 }
 
@@ -887,7 +928,9 @@ fn schedule_wait(
     } else {
         Vec::new()
     };
-    write(store, &episode, history)
+    write(store, &episode, history)?;
+    account_follows(service, store, &episode.terminal_id);
+    Ok(())
 }
 
 /// The admitted attempt failed: retry after its delay while the budget lasts.
@@ -910,7 +953,9 @@ fn attempt_failed(
     episode.target_generation = None;
     episode.confirmed_at = None;
     episode.due_at = Some(at.saturating_add(service.recovery.retry_delay(episode.attempts)));
-    write(store, &episode, vec![row])
+    write(store, &episode, vec![row])?;
+    account_follows(service, store, &episode.terminal_id);
+    Ok(())
 }
 
 /// What the attempted generation proved about its session.
@@ -1262,6 +1307,8 @@ fn finish_failed(
         at,
     });
     store.apply(&changes)?;
+    // A hold that stands without the recovery still has its end.
+    account_follows(service, store, &episode.terminal_id);
     if let Some((task, _)) = work {
         crate::tasks::ended::show(service, store, &task);
     }
@@ -1301,7 +1348,26 @@ pub(crate) fn finish_cancelled(
     let mut row = HistoryRow::of(episode, RecoveryHistoryKind::Cancelled, at);
     row.reason = Some(reason.into());
     service.trace("recovery.cancelled");
-    write(store, episode, vec![row])
+    store.apply(&[
+        Change::PutRecovery(RecoveryWrite {
+            policy: None,
+            episode: Some(episode),
+            history: &[row],
+            mail: None,
+        }),
+        Change::WaitsNoMore(&episode.role_id),
+    ])?;
+    called_off(service, store, episode);
+    Ok(())
+}
+
+/// Shows the work whose record changed with the end of this episode. A hold that stands without
+/// the recovery still has its end.
+pub(crate) fn called_off(service: &Service, store: &mut Store, episode: &Episode) {
+    account_follows(service, store, &episode.terminal_id);
+    if let Ok(Some((task, _))) = open_work(store, &episode.role_id) {
+        crate::tasks::ended::show(service, store, &task);
+    }
 }
 
 /// The PM role mailbox's notice, or a history row naming the missing recipient.

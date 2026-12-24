@@ -258,7 +258,7 @@ function pattern(words: string, time = false): RegExp {
   return new RegExp(`^${text}${ends}$`);
 }
 
-function world(language: Language) {
+function world(language: Language, list: readonly Stop[] = stops) {
   const text = labels[language];
   const setup = nothingWaits();
   const lead = roles.find((role) => role.id === leadRole)!;
@@ -267,7 +267,7 @@ function world(language: Language) {
   const titleOf = (stop: Stop, n: number) =>
     stop.role?.[language] ?? text.role(n + 1);
 
-  setup.waiting.terminals = stops.map((stop, n): Common_Terminal => {
+  setup.waiting.terminals = list.map((stop, n): Common_Terminal => {
     const state = stop.state ?? "waiting_input";
     return {
       ...tab,
@@ -316,7 +316,7 @@ function world(language: Language) {
     data,
   });
   setup.waiting.events = {};
-  setup.waiting.tasks = stops.map((stop, n): Common_TaskDetail => {
+  setup.waiting.tasks = list.map((stop, n): Common_TaskDetail => {
     const holder = { kind: "role", role_id: roleId(n) } as const;
     const purpose = stop.review ? "review" : "work";
     const assignmentId = id(15, n);
@@ -404,7 +404,7 @@ function world(language: Language) {
 
   const listed: Common_AdapterRole[] = [
     { ...lead, title: text.lead },
-    ...stops.map((stop, n) => ({
+    ...list.map((stop, n) => ({
       ...worker,
       id: roleId(n),
       key: `dev-${String(n + 1)}`,
@@ -423,13 +423,14 @@ async function open(
   width: number,
   height: number,
   tab: string,
+  list: readonly Stop[] = stops,
 ) {
   await page.setViewportSize({ width, height });
   await page.addInitScript(
     (value) => localStorage.setItem("ade.ui.language.v1", value),
     language,
   );
-  const { setup, listed } = world(language);
+  const { setup, listed } = world(language, list);
   await addControlCore(page, {
     available: true,
     sessions: [],
@@ -803,4 +804,108 @@ for (const theme of ["dark", "light"] as const) {
       }
     });
   }
+}
+
+// ADE-603, ADE-617: the stops that adehq makes itself, and what follows a stop
+// without a free account.
+const ownStops: Stop[] = [
+  {
+    reason: "gate_stop",
+    record: { evidence: "adapter_state", gate: "ceiling" },
+    state: "ended",
+    words: {
+      ru: "достигнут потолок подписки",
+      en: "subscription ceiling reached",
+    },
+  },
+  {
+    reason: "gate_stop",
+    record: {
+      evidence: "adapter_state",
+      gate: "overflow_maximum",
+      until: ahead(150),
+    },
+    state: "ended",
+    words: {
+      ru: "превышен порог резервного аккаунта, сброс в {time}",
+      en: "overflow account over its maximum, resets at {time}",
+    },
+  },
+  {
+    reason: "gate_stop",
+    record: {
+      evidence: "adapter_state",
+      gate: "project_share",
+      until: ahead(4 * 24 * 60),
+      goes_on: true,
+    },
+    state: "ended",
+    words: {
+      ru: "проект израсходовал свою долю аккаунта, продолжит сам после {time}",
+      en: "the project used up its share of the account, goes on by itself after {time}",
+    },
+  },
+  {
+    reason: "account_removed",
+    record: { evidence: "adapter_state" },
+    state: "ended",
+    words: {
+      ru: "аккаунт убран из плана проекта",
+      en: "its account was taken out of the project's plan",
+    },
+  },
+  {
+    reason: "no_account",
+    record: { evidence: "adapter_state", until: ahead(90), goes_on: true },
+    state: "ended",
+    words: {
+      ru: "нет свободного аккаунта, adehq попробует снова после {time}",
+      en: "no free account, adehq will try again after {time}",
+    },
+  },
+  {
+    reason: "no_account",
+    record: { evidence: "adapter_state", wait_over: true },
+    state: "ended",
+    words: {
+      ru: "пауза закончилась, запустите агента снова",
+      en: "the wait is over, start the agent again",
+    },
+  },
+];
+
+for (const [language, width] of [
+  ["ru", 390],
+  ["ru", 1024],
+  ["ru", 1200],
+  ["ru", 1440],
+  ["en", 390],
+] as const) {
+  const at = `${language}-${String(width)}`;
+
+  test(`a stop that adehq made says why and what follows, ${at}`, async ({
+    page,
+  }, info) => {
+    const height = width === 390 ? 2600 : 1500;
+    await open(page, language, width, height, "agents", ownStops);
+    for (const [n, stop] of ownStops.entries()) {
+      const line = rosterLine(page, n);
+      await expect(line).toHaveText(pattern(stop.words[language], true));
+      await expect(line).toBeInViewport({ ratio: 0.9 });
+      await expect
+        .poll(() => tonesSeen(line), stop.words.ru)
+        .toEqual([stop.record.goes_on ? "warn" : "danger"]);
+    }
+    await expectWholeWords(page.locator(".roster-task-ended"));
+    await frame(page, info, `603-roster-${at}`);
+
+    await page.goto(`/?project=${teamId}&tab=tasks`);
+    for (const [n, stop] of ownStops.entries())
+      await expect(
+        page.locator(`[data-board-card="${key(n)}"] .board-chips`),
+      ).toHaveText(pattern(stop.words[language]));
+    await expectWholeWords(page.locator(".board-chips .team-badge"));
+    await expectInsideCard(page.locator(".board-card .team-badge"));
+    await frame(page, info, `603-board-${at}`);
+  });
 }

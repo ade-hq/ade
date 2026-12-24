@@ -511,6 +511,7 @@ impl LaunchPlan {
                 },
                 generation,
                 failback_plan: None,
+                removed_from_plan: false,
                 compaction_hooks: false,
                 compaction_observed_at: None,
                 compaction_reread: None,
