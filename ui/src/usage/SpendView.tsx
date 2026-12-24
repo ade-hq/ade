@@ -656,13 +656,27 @@ export function SpendView(props: {
     const result = watch.problem() ? undefined : watch.result();
     return listView() && result && hasRows(result) ? result : undefined;
   };
+  // Whether the list's last answer drew a total. Without spend there is none,
+  // and a stand-in for it would push the switch down for as long as the next
+  // answer takes: a press that lasts until it lands loses its click.
+  const [drewTotal, setDrewTotal] = createSignal(true);
+  createEffect(
+    () => (listView() && !watch.problem() ? watch.result() : undefined),
+    (result) => {
+      if (result) setDrewTotal(hasRows(result));
+    },
+  );
   return (
     <>
       <Show
         when={spent()}
         fallback={
           // The switch below keeps its place while the answer is on its way.
-          <Show when={listView() && !watch.problem() && !watch.result()}>
+          <Show
+            when={
+              drewTotal() && listView() && !watch.problem() && !watch.result()
+            }
+          >
             <div class="usage-total-wait" />
           </Show>
         }
