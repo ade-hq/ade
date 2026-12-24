@@ -4670,7 +4670,7 @@ test.describe("the client a person chose", () => {
     const submit = form.locator('button[type="submit"]');
     await page.getByRole("button", { name: start, exact: true }).click();
     await field.click();
-    await page.getByRole("option", { name: chosen.label }).click();
+    await page.getByRole("option", { name: chosen.label, exact: true }).click();
     await expect(field).toContainText(chosen.label);
     await expect(submit).toBeEnabled();
 
@@ -4704,7 +4704,7 @@ test.describe("the client a person chose", () => {
     await expect(field).toContainText(chosen.label);
     await expect(submit).toBeDisabled();
     await field.click();
-    await page.getByRole("option", { name: claude.label }).click();
+    await page.getByRole("option", { name: claude.label, exact: true }).click();
     await expect(field).toHaveAccessibleDescription("");
     await expect(submit).toBeEnabled();
   });
