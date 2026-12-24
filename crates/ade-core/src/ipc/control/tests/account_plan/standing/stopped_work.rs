@@ -41,7 +41,11 @@ async fn an_agent_that_stands_after_its_reset_or_after_its_restart_is_told_each_
     if !has_a_probe() {
         return;
     }
-    let core = looks_often("recovery_confirm_ms = 1000\n");
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 1000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
     let (core, _vendor, mut owner, pair) = with_pair(core).await;
     let mut lead = lead(&core, &mut owner, &pair, "lead").await;
     let (started, launch) = core

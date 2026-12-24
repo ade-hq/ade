@@ -220,6 +220,9 @@ fn untyped(role: &Role) {
 
 /// A core that looks at the standing roles twenty times a second instead of once. What a look
 /// decides is the same: it is counted when it is over.
+///
+/// Not for a case that waits for something no look counts, such as the tab's own look once a second
+/// or the time a confirmation takes: there it ends before a mistake shows.
 fn looks_often(config: &str) -> Core {
     Core::start_fixture(
         FakeContainment::Cgroup,
@@ -685,7 +688,8 @@ async fn a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_sa
     if !has_a_probe() {
         return;
     }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let (core, _vendor, mut owner, pair) = with_pair(core).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
     let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
@@ -810,7 +814,11 @@ async fn the_line_of_a_restart_that_shows_up_nowhere_becomes_a_wait_of_its_own()
     if !has_a_probe() {
         return;
     }
-    let core = looks_often("recovery_confirm_ms = 1000\n");
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 1000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
     let (core, _vendor, mut owner, pair) = with_pair(core).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;

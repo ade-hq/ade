@@ -202,7 +202,7 @@ async fn an_agent_that_somebody_stopped_or_started_again_is_not_told_as_stopped(
 /// The core answers its own stop with a start on the other account: nobody has to do anything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_the_core_moves_on_is_not_told_as_stopped() {
-    let core = looks_often("");
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
