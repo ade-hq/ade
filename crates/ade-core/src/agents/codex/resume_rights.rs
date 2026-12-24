@@ -28,10 +28,12 @@ pub(crate) fn resume_rights(settings: &Value, start: &Start<'_>) -> Option<Resum
     };
     let reviewer = match &settings["approvals_reviewer"] {
         Value::Null => match answer(AccountClient::Codex, start) {
-            ClientPrompts::Asks => Some("user".into()),
+            // Where adehq cannot tell, the person reviews: that never gives more than a new session
+            // has, and the session's own reviewer may be one the person has taken back.
+            ClientPrompts::Asks | ClientPrompts::Unknown => Some("user".into()),
             ClientPrompts::Reviews => Some("auto_review".into()),
-            // Nothing is reviewed, or adehq cannot tell: the reviewer of the session stays.
-            ClientPrompts::DoesNotAsk | ClientPrompts::Unknown => None,
+            // Nothing is reviewed: the reviewer of the session stays.
+            ClientPrompts::DoesNotAsk => None,
         },
         set => Some(value(set)?),
     };

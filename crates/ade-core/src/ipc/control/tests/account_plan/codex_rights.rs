@@ -6,8 +6,9 @@ const FULL: [&str; 2] = [
     "approval_policy=\"never\"",
     "sandbox_mode=\"danger-full-access\"",
 ];
-const NOTHING_SET: [&str; 2] = [
+const NOTHING_SET: [&str; 3] = [
     "approval_policy=on-request",
+    "approvals_reviewer=user",
     "sandbox_workspace_write.writable_roots=[]",
 ];
 const REFUSED: &str = "adehq could not read the permissions in Codex's settings, so the session \
@@ -26,14 +27,17 @@ fn rights(launch: &Launch) -> Vec<&str> {
         .collect()
 }
 
-/// How often Codex was asked for its settings.
-fn counted(core: &Core) -> (mpsc::Receiver<Launch>, Arc<AtomicUsize>) {
+/// How often Codex was asked for its settings. `answers` runs before each answer.
+fn counted(
+    core: &Core,
+    answers: impl Fn(usize) + Send + Sync + 'static,
+) -> (mpsc::Receiver<Launch>, Arc<AtomicUsize>) {
     let asked = Arc::new(AtomicUsize::new(0));
     let launches = fake_codex_with_requests(core, {
         let asked = asked.clone();
         move |_, method| {
             if method == "config/read" {
-                asked.fetch_add(1, Ordering::AcqRel);
+                answers(asked.fetch_add(1, Ordering::AcqRel) + 1);
             }
         }
     });
@@ -80,7 +84,7 @@ async fn proven(core: &Core, account: &Account, started: &Value, launch: &Launch
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_resumed_codex_session_gets_the_rights_the_role_has_now() {
     let core = Core::start(FakeContainment::Cgroup);
-    let (launches, asked) = counted(&core);
+    let (launches, asked) = counted(&core, |_| {});
     let mut owner = core.owner().await;
     let project = core.project("team");
     let account = Account::create_codex(&mut owner, "codex-one").await;
@@ -293,7 +297,18 @@ async fn a_queued_task_waits_for_a_codex_that_says_nothing_about_its_settings() 
             "recovery_retry_ms = 10\n",
             Some(SAFE_CLAUDE_MANAGED_SETTINGS),
         );
-        let (launches, asked) = counted(&core);
+        // Ten tries take about five seconds here, so the second answer waits until the case has
+        // looked at the queue.
+        let held = Arc::new(AtomicBool::new(answers_later));
+        let (launches, asked) = counted(&core, {
+            let held = held.clone();
+            move |times| {
+                let end = Instant::now() + BOUND;
+                while times >= 2 && held.load(Ordering::Acquire) && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        });
         let mut owner = core.owner().await;
         let project = core.project("team");
         let account = Account::create_codex(&mut owner, "codex-one").await;
@@ -351,6 +366,7 @@ async fn a_queued_task_waits_for_a_codex_that_says_nothing_about_its_settings() 
         if answers_later {
             assert_eq!(entry(), ("queued".into(), None));
             fs::remove_file(silent).unwrap();
+            held.store(false, Ordering::Release);
             let resumed = launches.recv_timeout(BOUND).unwrap();
             assert_eq!(resumed.session, launch.session);
             assert_eq!(rights(&resumed), NOTHING_SET);
