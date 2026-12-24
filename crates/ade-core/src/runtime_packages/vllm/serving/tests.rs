@@ -831,13 +831,21 @@ async fn a_launch_that_fails_removes_its_socket_folder() {
 #[ignore = "the upstream vLLM CPU smoke job supplies vLLM and the tiny model"]
 async fn a_real_vllm_on_the_cpu_answers_once_through_the_adapter_and_stops() {
     let variable = |name: &str| std::env::var(name).expect(name);
+    let quoted = |text: &str| text.replace('\'', "'\\''");
     let mut fixture = Fixture::new();
+    // Core starts the server without its output, so the launcher keeps it in the case's own
+    // folder, with the launch's key beside it for the case to cut out.
+    let output = fixture.root.path().join("vllm-output.log");
+    let key_file = fixture.root.path().join("vllm-key");
     // The CPU build's own variables belong to this launcher, not to the adapter.
     let script = format!(
         "#!/bin/sh\n\
          export VLLM_CPU_KVCACHE_SPACE=1 VLLM_CPU_OMP_THREADS_BIND=auto\n\
-         exec '{}' \"$@\"\n",
-        variable("ADE_VLLM_COMMAND").replace('\'', "'\\''")
+         (umask 077 && printf '%s' \"$VLLM_API_KEY\" > '{key}')\n\
+         exec '{command}' \"$@\" > '{output}' 2>&1\n",
+        key = quoted(key_file.to_str().expect("a UTF-8 case folder")),
+        command = quoted(&variable("ADE_VLLM_COMMAND")),
+        output = quoted(output.to_str().expect("a UTF-8 case folder")),
     );
     fixture
         .install_launcher(FIRST, ("bin/ade-vllm", script))
@@ -845,7 +853,19 @@ async fn a_real_vllm_on_the_cpu_answers_once_through_the_adapter_and_stops() {
     let mut settings = fixture.settings("model", &json!({}));
     settings.model = "ade-cpu-smoke".into();
     settings.model_directory = variable("ADE_VLLM_MODEL").into();
-    fixture.serving.start(&settings).await.unwrap();
+    let started = fixture.serving.start(&settings).await;
+    if started.is_err() {
+        // The server's own last words say why it ended, without the key.
+        let text = String::from_utf8_lossy(&fs::read(&output).unwrap_or_default()).into_owned();
+        let lines: Vec<&str> = text.lines().collect();
+        let mut tail = lines[lines.len().saturating_sub(200)..].join("\n");
+        let key = fs::read_to_string(&key_file).unwrap_or_default();
+        if !key.is_empty() {
+            tail = tail.replace(&key, "[key]");
+        }
+        eprintln!("The last 200 lines of the vLLM output:\n{tail}");
+    }
+    started.unwrap();
     let sockets = fixture.serving.launch.as_ref().unwrap().sockets.clone();
     fixture
         .serving
