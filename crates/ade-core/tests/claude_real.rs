@@ -715,6 +715,73 @@ fn run_out(core: &mut Core) {
     }
 }
 
+/// A project of a team, which may use these accounts and moves nobody by itself unless told to.
+fn team(core: &mut Core, name: &str, accounts: &[&Value], auto_move: bool) -> Value {
+    let project = core.project(name);
+    let args = json!({"project_id": project, "mode": "team"});
+    let changed = core.read("project.set_agent_mode", args);
+    assert_eq!(changed["project"]["agent_mode"], "team", "{changed}");
+    let allowed: Vec<_> = accounts
+        .iter()
+        .map(|id| json!({"account_id": id, "spend_cap": null}))
+        .collect();
+    let args = json!({"project_id": project, "auto_move": auto_move, "allowed": allowed});
+    core.read("account.project.set", args);
+    project
+}
+
+/// ADE-721: a role starts in a folder where the client is still renewing the sign-in for a look at
+/// the limits. In another folder the renewal never comes, which shows when the client gives it up.
+fn meanwhile(core: &mut Core) {
+    let service = stand_in();
+    let root = core.root.clone();
+    let after = |seconds| Manner {
+        renewal_waits: Duration::from_secs(seconds),
+        ..WELL
+    };
+    let gone_by = TimeDelta::days(-1);
+    let (id, home) = create(core, "start");
+    let project = team(core, "meanwhile", &[&id], false);
+    // The core has just checked the sign-in and read the limits, so the start asks for neither.
+    let soon = Duration::from_secs(20);
+    look(&root, "start-first", &home, &SINGLE, Way::Control, soon);
+    checked(core, &id);
+    let read = core.read("account.read_limits", json!({"account_id": id}));
+    assert_eq!(read["reading"]["verdict"], "room", "{read}");
+    sign_in(&home, "start", gone_by);
+    service.treat("start", after(25));
+    let silent = root.join("silent");
+    sign_in(&silent, "silent", gone_by);
+    service.treat("silent", after(400));
+    thread::scope(|scope| {
+        let (root, home, silent) = (&root, &home, &silent);
+        let far = Duration::from_secs(240);
+        scope.spawn(move || look(root, "silent", silent, &SINGLE, Way::Control, far));
+        scope.spawn(move || look(root, "start-asked", home, &SINGLE, Way::Control, far));
+        thread::sleep(Duration::from_secs(2));
+        let args = json!({"project_id": project, "role": {"key": "worker", "title": "Worker"},
+            "client": "claude_code", "account_id": id, "cwd": {"kind": "project"},
+            "control": {"set": "worker"}, "prompt": "Say hello"});
+        let started = core.write("agent.start", args);
+        let terminal = started["terminal"]["id"].clone();
+        println!("ROLE started, {}", service.holds(home, "start"));
+        let since = Instant::now();
+        let mut last = Value::Null;
+        while since.elapsed() < Duration::from_secs(60) {
+            let tab = core.tab(&terminal);
+            let now = json!([tab["state"], tab["agent"]["state"]]);
+            if now != last {
+                println!("ROLE after {:?}: {now}", since.elapsed());
+                last = now;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+        println!("ROLE'S SCREEN\n{}", core.screen(&terminal));
+        println!("SIGN-IN start: {}", service.holds(home, "start"));
+    });
+    println!("SIGN-IN silent: {}", service.holds(&silent, "silent"));
+}
+
 /// ADE-721: what the client says when the server does not give the limits.
 fn refused(root: &Path) {
     let service = stand_in();
@@ -801,18 +868,13 @@ fn a_worker_at_its_limit_goes_on_with_the_second_account() {
     let vendor = std::env::var("ADE_CLAUDE").expect("ADE_CLAUDE is set by claude-real.yml");
     let service = stand_in();
     let mut core = Core::start("claude", Path::new(&vendor));
+    meanwhile(&mut core);
     run_out(&mut core);
     refused(&core.root);
     println!("TRIALS OVER");
     let first = account(&mut core, "worker-first");
     let second = account(&mut core, "worker-second");
-    let project = core.project("one");
-    let args = json!({"project_id": project, "mode": "team"});
-    let changed = core.read("project.set_agent_mode", args);
-    assert_eq!(changed["project"]["agent_mode"], "team", "{changed}");
-    let allowed = [&first, &second].map(|id| json!({"account_id": id, "spend_cap": null}));
-    let args = json!({"project_id": project, "auto_move": true, "allowed": allowed});
-    core.read("account.project.set", args);
+    let project = team(&mut core, "one", &[&first, &second], true);
 
     let args = json!({"project_id": project, "role": {"key": "worker", "title": "Worker"},
         "client": "claude_code", "account_id": first, "cwd": {"kind": "project"},
