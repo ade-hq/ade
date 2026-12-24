@@ -1,7 +1,7 @@
 import { flush } from "solid-js";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type { CoreClient } from "../ipc/client";
-import { catalogs, language, setLanguage, type Language } from "../strings";
+import { language, setLanguage, type Language } from "../strings";
 import {
   closedAt,
   freedBy,
@@ -198,12 +198,21 @@ test("the plan is read page by page, and named folders in parts of twenty", asyn
       ...folder(reason),
       worktree_id: id,
     });
+    // Named folders are answered by name, and the last of them is pinned.
+    if (Array.isArray(args.worktree_ids))
+      return Promise.resolve({
+        ...plan,
+        folders: args.worktree_ids.map((id: string) =>
+          item(id, id === "20" ? "pinned" : null),
+        ),
+        next: null,
+      });
     return Promise.resolve({
       ...plan,
       folders: after
         ? [item("b", null)]
         : [item("main", "main_folder"), item("a", null)],
-      next: after || args.worktree_ids ? null : "a",
+      next: after ? null : "a",
     });
   };
   const client = { request } as unknown as Pick<CoreClient, "request">;
@@ -215,11 +224,17 @@ test("the plan is read page by page, and named folders in parts of twenty", asyn
 
   asked.length = 0;
   const ids = Array.from({ length: 21 }, (_, at) => String(at));
-  await readPlan(client, "p", ids);
+  const named = await readPlan(client, "p", ids);
   expect(asked.map((args) => args.worktree_ids)).toEqual([
     ids.slice(0, 20),
     ["20"],
   ]);
+  expect([...named.folders.keys()]).toEqual(ids);
+  expect(named.folders.get("19")).toMatchObject({ reason: null, holds: null });
+  expect(named.folders.get("20")).toMatchObject({
+    reason: "pinned",
+    holds: "all",
+  });
 });
 
 test("the freed space counts these removals or is not named", () => {
@@ -247,9 +262,12 @@ test("the history says who removed a folder and what is left of it", () => {
   const row = (more: object) =>
     ({ ...entry, ...more }) as unknown as Parameters<typeof outcomeLine>[0];
   expect(removedBy(row({}).by)).toBe("lead");
-  expect(removedBy(row({ by: { kind: "role", key: null } }).by)).toBe(
-    catalogs.en.core.worktrees.cleanup.by.role,
-  );
+  const unknown = row({ by: { kind: "role", key: null } }).by;
+  expect(removedBy(unknown)).toBe("by an agent");
+  use("ru");
+  const inRussian = removedBy(unknown);
+  use("en");
+  expect(inRussian).toBe("агентом");
   expect(removedBy(row({ by: { kind: "owner" } }).by)).toBe("by you");
   expect(outcomeLine(row({}))).toBeNull();
   expect(

@@ -172,10 +172,10 @@ impl<'a> Case<'a> {
     }
 
     /// The same, for a removal that the owner has to allow.
-    fn allowed(&mut self, mut command: Command, reason: &str) {
+    fn allowed(&mut self, mut command: Command, reasons: &[&str]) {
         let child = command.spawn().unwrap();
         let card = pending(&mut self.window, &self.project);
-        assert_eq!(card["reasons"], json!([reason]));
+        assert_eq!(card["reasons"], json!(reasons));
         decision(&mut self.window, &card["id"], "approve");
         let output = child.wait_with_output().unwrap();
         assert!(
@@ -309,7 +309,7 @@ fn a_command_that_the_list_prints_works_as_it_is_printed() {
     let external = "It is outside the projects folder. Remove it with: ";
     assert!(text.contains("Nothing to remove yet"), "{text}");
     let command = case.printed(&text, external);
-    case.allowed(command, "external_worktree");
+    case.allowed(command, &["external_worktree"]);
     assert!(!outside.exists());
 
     let own = case.with_task("own-key", true);
@@ -327,7 +327,7 @@ fn a_command_that_the_list_prints_works_as_it_is_printed() {
     fs::remove_file(own.path.join(".env.local")).unwrap();
     let text = case.told(&["worktree", "cleanup"], 0);
     let command = case.printed(&text, ignored);
-    case.allowed(command, "ignored_files");
+    case.allowed(command, &["ignored_files"]);
     assert!(!own.path.exists());
 
     let done = case.with_task("done", true);
@@ -338,6 +338,35 @@ fn a_command_that_the_list_prints_works_as_it_is_printed() {
         format!("Removed {} (merged)\n", done.path.display())
     );
     assert!(!done.path.exists());
+}
+
+/// The list says only where the folder is. Its ignored files come up at the removal.
+#[test]
+fn an_outside_folder_with_ignored_files_goes_by_two_printed_commands() {
+    if !waiting::in_delegated_scope(
+        "cleanup::an_outside_folder_with_ignored_files_goes_by_two_printed_commands",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let mut case = Case::start(&root);
+    let outside = root.temp.path().join("outside");
+    git(
+        &case.repo,
+        &["worktree", "add", "--detach", outside.to_str().unwrap()],
+    );
+    fs::write(outside.join(".env"), "KEY=mine\n").unwrap();
+    let text = case.told(&["worktree", "cleanup"], 0);
+    let external = "It is outside the projects folder. Remove it with: ";
+    let refused = result(&mut case.printed(&text, external), 1);
+    let told = String::from_utf8(refused.stderr).unwrap();
+    assert!(told.contains("  '.env'\t1\n"), "{told}");
+    for file in [".env", "tracked.txt", ".git"] {
+        assert!(outside.join(file).is_file(), "{file}");
+    }
+    let command = case.printed(&told.replace("\nade ", "\nNext: ade "), "Next: ");
+    case.allowed(command, &["external_worktree", "ignored_files"]);
+    assert!(!outside.exists());
 }
 
 /// More names than a sentence holds are counted, so nobody accepts a file unseen and uncounted.
@@ -563,7 +592,7 @@ fn a_cut_off_removal_with_ignored_files_is_confirmed_in_two_printed_commands() {
     let told = String::from_utf8(refused.stderr).unwrap();
     assert!(told.contains("  '.env'\t1\n"), "{told}");
     let command = case.printed(&told.replace("\nade ", "\nNext: ade "), "Next: ");
-    case.allowed(command, "ignored_files");
+    case.allowed(command, &["ignored_files"]);
     assert!(!half.path.exists());
     assert!(case.has_branch("half"));
 }
