@@ -85,7 +85,7 @@ test("a compaction that brought every file back has no line", async ({
     reread: "prepared",
   });
   await expect(
-    headerOf(page).getByText("Контекст 37 %", { exact: true }),
+    headerOf(page).getByText("Контекст 37%", { exact: true }),
   ).toBeVisible();
   await expect(lineOf(page)).toHaveCount(0);
 });

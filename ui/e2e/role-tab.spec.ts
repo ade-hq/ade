@@ -1417,6 +1417,10 @@ test(
     // Enter saves without leaving the field, which groups before the answer.
     await amount.focus();
     await expect(amount).toHaveValue("1250,50");
+    await shot(page, {
+      path: info.outputPath("amount-field-edited-ru-390.png"),
+      animations: "disabled",
+    });
     await amount.evaluate((field: HTMLInputElement) => {
       const state = window as unknown as {
         ADE_PROJECT_SETS: Common_AccountProjectSettings[];
