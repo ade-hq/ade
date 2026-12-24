@@ -754,3 +754,25 @@ fn where_the_system_cannot_tell_the_programs_the_pass_removes_nothing() {
     drop(program);
     case.goes(&folder);
 }
+
+/// Red proof only. It wants its case to fail while the check is switched off.
+mod red {
+    #[test]
+    fn late_program() {
+        use super::super::super::super::super::cleanup::OFF;
+        use std::io::Write;
+        OFF.set("LateProgram");
+        let red = std::panic::catch_unwind(
+            super::a_program_that_starts_during_a_removal_keeps_the_folder,
+        );
+        OFF.set("");
+        let said = red.err().map(|said| {
+            said.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| said.downcast_ref::<&str>().map(|said| (*said).to_owned()))
+        });
+        let line = format!("RED-PROOF LateProgram: {said:?}\n");
+        std::io::stderr().write_all(line.as_bytes()).unwrap();
+        assert!(said.is_some(), "still green without LateProgram");
+    }
+}

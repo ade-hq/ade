@@ -48,6 +48,20 @@ use super::{
 pub(super) use pass::check_pass;
 pub(crate) use pass::{Watch, cleanup_pass};
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static OFF: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+/// Red proof only: whether this check is switched off on this thread.
+fn off(_name: &str) -> bool {
+    #[cfg(test)]
+    let off = OFF.get() == _name;
+    #[cfg(not(test))]
+    let off = false;
+    off
+}
+
 const PAGE: usize = 20;
 const PAGE_TIME: Duration = Duration::from_secs(10);
 const PROGRAMS: usize = 5;
@@ -721,6 +735,9 @@ pub(super) fn check_programs(
     row: &WorktreeRecord,
     by_pass: bool,
 ) -> Result<(), Error> {
+    if off("LateProgram") {
+        return Ok(());
+    }
     match outside_program(context, row) {
         Ok(true) if by_pass => Err(unread_by_pass(FolderReason::OutsideProgram)),
         Ok(_) => Ok(()),
