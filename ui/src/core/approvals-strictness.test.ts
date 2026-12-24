@@ -1,0 +1,71 @@
+// The card of a proposed step (strictness.md 4). One press on it lets agents
+// touch money and data in a branch without a question, so it has to name the
+// branch and say where that is.
+import { describe, expect, test } from "vitest";
+import type {
+  Common_ControlApproval,
+  Common_StrictnessStep,
+} from "../ipc/wire.generated";
+import { strings } from "../strings";
+import { approvalWhat, approvalWhy, proposedStep } from "./approvals";
+
+const text = strings.control.waiting;
+type Step = Common_StrictnessStep | null;
+
+const proposal = (from: Step, step: Step): Common_ControlApproval => ({
+  id: "01a254bc-f780-7006-8006-5eed00000010",
+  project_id: "01a254bc-f780-7006-8006-5eed00000001",
+  requester: {
+    kind: "role",
+    role_id: "01a254bc-f780-7006-8006-5eed00000004",
+    key: "pm",
+    title: "PM",
+  },
+  op: "strictness.set",
+  reasons: ["strictness"],
+  subject: {
+    terms: { strictness: { branch: "try", from, step } },
+    branch: "try",
+    text: "On the test server just do it.",
+    text_truncated: false,
+  },
+  state: "pending",
+  created_at: "2026-12-12T08:25:00.000Z",
+  expires_at: "2026-12-12T20:25:00.000Z",
+  decided_at: null,
+});
+
+describe("a proposed step", () => {
+  test("the row names the branch and the step", () => {
+    const said = approvalWhat(proposal("usual", "draft"));
+    expect(said).toBe(text.strictness.what("try", text.strictness.steps.draft));
+    expect(said).toContain("try");
+    expect(approvalWhy(proposal("usual", "draft")).toLocaleLowerCase()).toBe(
+      text.reasons.strictness.toLocaleLowerCase(),
+    );
+  });
+
+  test("a place without a step and a step taken away have words", () => {
+    const { steps, none, asProject } = text.strictness;
+    expect(proposedStep(proposal(null, "careful"))).toMatchObject({
+      now: none,
+      next: steps.careful,
+    });
+    expect(proposedStep(proposal("fast", null))).toMatchObject({
+      now: steps.fast,
+      next: asProject,
+    });
+  });
+
+  test("only a loose step warns about money and data", () => {
+    const loose = (["draft", "fast", "usual", "careful", null] as const).filter(
+      (step) => proposedStep(proposal("usual", step))?.loose,
+    );
+    expect(loose).toEqual(["draft", "fast"]);
+  });
+
+  test("another request proposes no step", () => {
+    const other = proposal("usual", "draft");
+    expect(proposedStep({ ...other, subject: { terms: {} } })).toBeNull();
+  });
+});

@@ -56,9 +56,31 @@ export function approvalWho(approval: Common_ControlApproval): string {
   return requester.session ? text.session(requester.session) : text.cli;
 }
 
+/** The step a PM proposes for a branch, in words (strictness.md 4). */
+export function proposedStep(approval: Common_ControlApproval): {
+  branch: string;
+  now: string;
+  next: string;
+  /** Agents there stop asking about money and data. */
+  loose: boolean;
+} | null {
+  const proposed = approval.subject.terms.strictness;
+  if (!proposed) return null;
+  const { steps, none, asProject } = text.strictness;
+  const { branch, from, step } = proposed;
+  return {
+    branch,
+    now: from ? steps[from] : none,
+    next: step ? steps[step] : asProject,
+    loose: step === "draft" || step === "fast",
+  };
+}
+
 /** What for, in the owner's words; an operation without words keeps its name. */
 export function approvalWhat(approval: Common_ControlApproval): string {
   const { subject } = approval;
+  const proposed = proposedStep(approval);
+  if (proposed) return text.strictness.what(proposed.branch, proposed.next);
   const role = subject.role_title ?? subject.role_key ?? text.agent;
   return text.what[approval.op]?.(role) ?? approval.op;
 }

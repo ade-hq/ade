@@ -206,7 +206,8 @@
   color: var(--warn);
 }
 
-.approval-changed {
+.approval-changed,
+.approval-loose {
   font-size: var(--text-sm);
 }
 

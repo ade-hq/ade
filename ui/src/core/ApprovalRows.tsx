@@ -43,6 +43,7 @@ import {
   changedAccount,
   minutesSince,
   overageConsent,
+  proposedStep,
 } from "./approvals";
 import { ErrorMessage, createAnswerView } from "./parts";
 import "./control.css";
@@ -346,6 +347,14 @@ function ApprovalFacts(props: {
           </Fact>
         )}
       </Show>
+      <Show when={proposedStep(props.approval)}>
+        {(proposed) => (
+          <>
+            <Fact label={facts.strictnessNow}>{proposed().now}</Fact>
+            <Fact label={facts.strictnessNext}>{proposed().next}</Fact>
+          </>
+        )}
+      </Show>
       <Show when={ignored()}>
         {(said) => <Fact label={facts.ignored}>{said()}</Fact>}
       </Show>
@@ -380,14 +389,18 @@ function ApprovalFacts(props: {
 }
 
 /** The first lines of a brief or a message; the rest one press away. */
-function ApprovalText(props: { text: string; truncated: boolean }) {
+function ApprovalText(props: {
+  title: string;
+  text: string;
+  truncated: boolean;
+}) {
   const id = createUniqueId();
   const [whole, setWhole] = createSignal(false);
   const long = () =>
     props.text.split("\n").length > 4 || props.text.length > 320;
   return (
     <div class="approval-text">
-      <p class="approval-text-title">{text.text}</p>
+      <p class="approval-text-title">{props.title}</p>
       <div class="approval-text-box">
         <p
           id={id}
@@ -589,10 +602,16 @@ function ApprovalRow(props: {
         <Show when={props.approval.subject.text}>
           {(said) => (
             <ApprovalText
+              title={
+                proposedStep(props.approval) ? text.strictness.words : text.text
+              }
               text={said()}
               truncated={props.approval.subject.text_truncated === true}
             />
           )}
+        </Show>
+        <Show when={proposedStep(props.approval)?.loose}>
+          <p class="approval-loose">{text.strictness.loose}</p>
         </Show>
         <p class="muted approval-expires">
           {text.expires(props.approval.expires_at)}
