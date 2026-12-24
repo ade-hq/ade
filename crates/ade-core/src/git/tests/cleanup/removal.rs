@@ -702,8 +702,7 @@ fn a_renumbered_disk_changes_no_answer(fails: impl Fn(&Case, &Folder)) {
             let file = folder.path.join(file);
             write(&file, text);
             let refused = case.remove(&folder).unwrap_err();
-            assert!(!refused.admitted, "{refused:?}");
-            said.push(json!([refused.code, refused.details]));
+            said.push(json!([refused.code, refused.admitted, refused.details]));
             assert_eq!(fs::read_to_string(&file).unwrap(), text);
             if file.ends_with("tracked.txt") {
                 write(&file, "one\n");
@@ -717,12 +716,18 @@ fn a_renumbered_disk_changes_no_answer(fails: impl Fn(&Case, &Folder)) {
         assert!(case.row(&folder).is_none());
         said
     });
-    let codes: Vec<_> = answers[1][1..].iter().map(|said| &said[0]).collect();
-    assert_eq!(
-        codes,
-        ["worktree_dirty", "worktree_dirty", "worktree_has_ignored"]
-    );
     assert_eq!(answers[0], answers[1]);
+    // Ignored files are looked for last, after the admission.
+    let refused: Vec<_> = answers[1][1..]
+        .iter()
+        .map(|said| json!([said[0], said[1]]))
+        .collect();
+    let expected = [
+        json!(["worktree_dirty", false]),
+        json!(["worktree_dirty", false]),
+        json!(["worktree_has_ignored", true]),
+    ];
+    assert_eq!(refused, expected);
 }
 
 #[test]

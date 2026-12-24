@@ -137,7 +137,8 @@ impl SandboxCore {
         rusqlite::Connection::open(state.join("ade.sqlite3")).unwrap()
     }
 
-    /// The core stops, and starts again after `meanwhile` has had its database.
+    /// The computer restarts: the core stops, and starts again under another boot id after
+    /// `meanwhile` has had its database. Only a restart proves that nothing of the old tabs runs.
     fn restart(&mut self, meanwhile: impl FnOnce(&rusqlite::Connection)) {
         let _ = self.platform.lifetime.stop(Duration::from_secs(8));
         self.until("the core's end", |core| {
@@ -145,7 +146,15 @@ impl SandboxCore {
         });
         let root = self._scratch.path().canonicalize().unwrap();
         let _ = fs::remove_file(root.join("port.json"));
-        meanwhile(&self.database());
+        let db = self.database();
+        meanwhile(&db);
+        let boot = Uuid::now_v7().to_string();
+        assert!(
+            db.execute("UPDATE generations SET boot = ?1", [boot])
+                .unwrap()
+                > 0
+        );
+        drop(db);
         let (program, suffix) = &self.launch;
         self.child = spawn(program, &root, suffix);
         self.stream = connect(&self.runtime, &self.platform, &mut self.child);
