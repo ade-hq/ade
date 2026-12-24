@@ -299,12 +299,15 @@ impl ActivePolicy {
     /// Validate a document: a whole policy, or the owner's changes to the release's. References
     /// to accounts, projects and overflow entries need the store: see [`Self::resolve`].
     pub fn parse(bytes: &[u8]) -> Result<Self, PolicyError> {
+        if parse_any(bytes).is_ok_and(|document| holds_changes(&document)) {
+            return Err(PolicyError::new("/version", "unknown_version"));
+        }
         Self::over(&RELEASE, bytes)
     }
 
     /// `parse` over the rules of the given release.
     pub(super) fn over(release: &Policy, bytes: &[u8]) -> Result<Self, PolicyError> {
-        Self::laid(release, bytes, &STORED_WHOLE)
+        Self::laid(release, bytes, &Tables::new())
     }
 
     /// Lay a document over the release's rules. In a whole one, a table equal to that of
@@ -372,7 +375,7 @@ impl ActivePolicy {
         // The page sends the tables in force, so one of an earlier release is a choice there. In a
         // repaired file it is what that release stored.
         let untouched = match current {
-            Some(_) => &release.kinds,
+            Some(_) => &*STORED_WHOLE,
             None => &*STORED_WHOLE,
         };
         let bytes = serde_json::to_vec(document).map_err(invalid)?;
@@ -399,9 +402,7 @@ impl ActivePolicy {
 
     /// The owner's file: what they changed, without the release's own rules.
     pub(crate) fn document(&self) -> Value {
-        let mut document = self.own.clone();
-        document.insert("version".into(), CHANGES.into());
-        Value::Object(document)
+        serde_json::to_value(&self.policy).expect("a policy serializes")
     }
 
     pub fn revision(&self) -> &Revision {

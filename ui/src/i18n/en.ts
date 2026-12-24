@@ -5713,6 +5713,7 @@ export const en = {
         paused: "paused",
         active: "active",
         pauseHelp: `While paused, ${appName} starts no agents by the plan.`,
+        createsFile: `The current list of models per kind of work is saved with the rules. New versions of ${appName} will not change it.`,
         damaged:
           "The selection rules file is damaged, so rules cannot be imported. Fix it in Settings.",
         saved: (count: number) => `Selection rules saved: ${count}.`,

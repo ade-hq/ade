@@ -545,10 +545,8 @@ function RuleKind(props: {
   const malformed = () =>
     props.rows !== undefined && !Array.isArray(props.rows);
   const releaseRows = () =>
-    Array.isArray(props.release) &&
-    Array.isArray(props.rows) &&
-    !sameValue(props.rows, props.release)
-      ? (props.release as unknown[])
+    !props.release && Array.isArray(props.rows)
+      ? (props.rows as unknown[])
       : undefined;
   let details: HTMLDetailsElement | undefined;
   let list: HTMLOListElement | undefined;
