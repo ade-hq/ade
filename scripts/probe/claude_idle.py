@@ -11,11 +11,12 @@ from pathlib import Path
 CLAUDE = sys.argv[1]
 WORD = "made-up-word"
 WATCH = 150
-SCENES = ["0-nothing", "1-wait", "2-shell", "3-wait-again"]
+SCENES = ["0-nothing", "1-wait", "2-shell", "3-wait-letter",
+          "4-limit", "5-limit-wait", "6-limit-wait-continue", "7-limit-wait-letter"]
 
 if len(sys.argv) == 2:
     children, results, deadline = [], [], time.monotonic() + 740
-    for scene in SCENES:
+    for scene in SCENES[4:]:  # 0 to 3 were recorded by the run before this one
         out = tempfile.TemporaryFile("w+")
         children.append((scene, out, subprocess.Popen(
             [sys.executable, "-u", __file__, CLAUDE, scene], stdout=out, stderr=out,
@@ -31,14 +32,16 @@ if len(sys.argv) == 2:
         results += [line for line in text.splitlines() if line.startswith("RESULT")]
         print(f"=== SCENE {scene} exit {child.poll()}\n{text}", flush=True)
     print("=== RESULTS", *results, sep="\n", flush=True)
-    # Without the notice in the control the run proves nothing.
-    sys.exit(0 if any("0-nothing" in line and "idle_prompt after" in line for line in results) else 1)
+    # Red: the client did not take the refusal for a plan limit, or the control has no notice.
+    sys.exit(max(abs(child.poll() or 0) for _, _, child in children))
 
 SCENE = sys.argv[2]
 START = time.monotonic()
 lock = threading.Lock()
 SESSION = f"00000000-0000-4000-8000-{SCENES.index(SCENE) + 1:012d}"
-WAITS = "wait" in SCENE
+WAITS, LIMIT, LETTER = "wait" in SCENE, "limit" in SCENE, "letter" in SCENE
+limited = threading.Event()
+RESET = int(time.time()) + 3 * 3600
 COMMAND = "ade event wait"
 # The words of ADE's own hook at a `Stop` without an open wait.
 REQUEST = ("You have no open wait, so you will not hear your messages. "
@@ -51,6 +54,17 @@ def say(*words):
     line = " ".join(map(str, words)).replace(str(work), "/work/recording").replace(str(root), "/work")
     with lock:
         print(line, flush=True)
+
+
+def plan(status):
+    """What the service says about a subscription's windows, in the scenes at the limit."""
+    said = {"status": status, "reset": RESET, "representative-claim": "five_hour",
+            "5h-status": status, "5h-reset": RESET,
+            "5h-utilization": "1.0" if status == "rejected" else "0.5",
+            "7d-status": "allowed", "7d-reset": RESET + 5 * 86400, "7d-utilization": "0.3",
+            "fallback-percentage": "0.5", "overage-status": "rejected",
+            "overage-disabled-reason": "org_level_disabled"}
+    return {f"anthropic-ratelimit-unified-{key}": str(value) for key, value in said.items()} if LIMIT else {}
 
 
 def now():
@@ -95,7 +109,14 @@ class Model(http.server.BaseHTTPRequestHandler):
         model, stream = request.get("model"), bool(request.get("stream"))
         say("REQUEST", json.dumps({"at": now(), "model": model, "stream": stream,
                                    "tools": len(tools), "messages": len(messages),
-                                   "answer": command or "ok", "news": news[-240:]}))
+                                   "answer": "429" if limited.is_set() else command or "ok",
+                                   "news": news[-240:]}))
+        if limited.is_set():
+            return self.reply(429, json.dumps({
+                "type": "error", "error": {"type": "rate_limit_error", "message":
+                    "This request would exceed your account's rate limit. Please try again later."},
+                "request_id": "req_recording"}).encode(), **plan("rejected"),
+                retry_after=str(RESET - int(time.time())), request_id="req_recording")
         usage = {"input_tokens": 1, "output_tokens": 1}
         stop = "tool_use" if command else "end_turn"
         call = {"command": command, "description": "Background command", "run_in_background": True}
@@ -105,9 +126,12 @@ class Model(http.server.BaseHTTPRequestHandler):
                    "model": model, "stop_sequence": None, "usage": usage}
         if not stream:
             return self.reply(200, json.dumps({**message, "stop_reason": stop, "content": [
-                {**block, **({"input": call} if command else {"text": "ok"})}]}).encode())
+                {**block, **({"input": call} if command else {"text": "ok"})}]}).encode(),
+                **plan("allowed"))
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
+        for key, value in plan("allowed").items():
+            self.send_header(key, value)
         self.end_headers()
         for event in [
             {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}},
@@ -136,6 +160,14 @@ log.touch()
 (home / ".claude.json").write_text(json.dumps({
     "hasCompletedOnboarding": True, "theme": "dark",
     "projects": {str(work): {"hasTrustDialogAccepted": True}}}))
+if LIMIT:
+    # The client waits for a reset only with a saved sign-in. This one is made up too.
+    (home / ".claude").mkdir()
+    (home / ".claude" / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": WORD, "refreshToken": WORD, "expiresAt": (RESET + 86400) * 1000,
+        "scopes": ["user:inference", "user:profile"], "subscriptionType": "max",
+        "rateLimitTier": "default_claude_max_5x"}}))
+    (home / ".claude" / ".credentials.json").chmod(0o600)
 for name in (".bashrc", ".bash_profile"):
     (home / name).write_text(f"export PATH='{root / 'bin'}':\"$PATH\"\n")
 NOTE = f"""#!{sys.executable}
@@ -174,6 +206,7 @@ EVENTS = ["SessionStart", "UserPromptSubmit", "PermissionRequest", "PostToolUse"
           "Stop", "StopFailure", "SessionEnd"]
 settings = root / "settings.json"
 settings.write_text(json.dumps({
+    **({"autoContinueAtUsageLimit": False} if LIMIT and "continue" not in SCENE else {}),
     "statusLine": {"type": "command", "command": f"'{hook}' status_line"},
     "hooks": {event: [{"hooks": [{"type": "command", "command": f"'{hook}' {event}"}]}]
               for event in EVENTS}}))
@@ -181,7 +214,7 @@ env = {"HOME": str(home), "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "SHELL
        "TERM": "xterm-256color", "LANG": "C.UTF-8",
        "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}",
        "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-       "CLAUDE_CODE_OAUTH_TOKEN": WORD}
+       **({} if LIMIT else {"CLAUDE_CODE_OAUTH_TOKEN": WORD})}
 ARGS = ["--session-id", SESSION, "--model", "sonnet", "--effort", "high", "--settings",
         str(settings), "--permission-mode", "default", "--allowedTools", "Bash"]
 
@@ -264,14 +297,20 @@ def terminal():
     pump(8)
     send("Say hello", 1)
     say("turn ended:", pump(60, lambda: bool(ends())), now())
-    if SCENE == "3-wait-again" and ends():
-        first = ends()[-1]["at"]
+    if LIMIT:
+        pump(2)
+        limited.set()
+        say("LIMIT", now())
+        send("Go on", len(events("UserPromptSubmit")) + 1)
+        say("turn at the limit ended:", pump(200, lambda: bool(events("StopFailure"))), now())
+    if LETTER and ends():
+        count, first = len(ends()), ends()[-1]["at"]
         say("notice before the letter:", pump(100, lambda: bool(notices(first))), now())
         pump(2)
         show("before the letter")
         letter.write_text("a letter")
         say("LETTER", now())
-        say("turn after the letter ended:", pump(60, lambda: len(ends()) > 1), now())
+        say("turn after the letter ended:", pump(60, lambda: len(ends()) > count), now())
     pump(5)
     show("5 s after the end of the turn")
     pump(WATCH - 5)
@@ -318,9 +357,20 @@ finally:
         until = min([one["at"] for one in events("UserPromptSubmit") if one["at"] > end["at"]]
                     + [finish])
         came = [one["at"] for one in notices(end["at"]) if one["at"] <= until]
-        named = [[task.get(key) for key in ("type", "status", "command")]
-                 for task in end["input"].get("background_tasks") or []]
-        say(f"RESULT {SCENE}: turn {number + 1}, {end['event']} at {end['at']} s,",
+        named = end["input"].get("background_tasks")
+        named = named and [[task.get(key) for key in ("type", "status", "command")] for task in named]
+        say(f"RESULT {SCENE}: turn {number + 1}, {end['event']}",
+            *([end["input"].get("error")] if "error" in end["input"] else []), f"at {end['at']} s,",
             f"background_tasks {json.dumps(named)}:",
             "idle_prompt after " + ", ".join(f"{at - end['at']:.1f} s" for at in came) if came
             else f"no idle_prompt in {until - end['at']:.0f} s")
+    others = [[one["at"], one["input"].get("notification_type")] for one in events("Notification")]
+    say(f"RESULT {SCENE}: all notices {json.dumps(others)}, last rate_limits",
+        json.dumps(last.get("rate_limits")))
+
+window = (last.get("rate_limits") or {}).get("five_hour") or {}
+if LIMIT and not (window.get("used_percentage") == 100 and window.get("resets_at")):
+    say(f"RESULT {SCENE}: limit: not recorded")
+    sys.exit(1)
+if SCENE == "0-nothing" and not notices():
+    sys.exit(1)
