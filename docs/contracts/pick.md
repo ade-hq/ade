@@ -790,6 +790,29 @@ No task waits for the end of a slowdown: a dispatch that finds no account is ref
 and a queued one goes on with the session's own account. The words are in
 [Usage §2.8](usage.md#28-pace-near-the-limit).
 
+### What a refusal says
+
+Event: a project's accounts are at their limits, a person starts an agent and reads that the client
+has no registered account. The accounts are there, and the person has to wait for the reset.
+
+Every refusal by a plan has `details.reason`; one without a plan has it only as `no_default`
+([Accounts §3.1](accounts.md#31-launch-account-order)). For a plan's refusal the window names
+the first cause that holds:
+
+1. A pause of the project, a hold, an overload, a slowdown or a chosen client, as described above.
+2. A limit: an account that needs nothing but time is out for its limit, a ceiling, a share or a
+   reserve. The project's plan has no account with room in its limits.
+3. A limit that was not read, of an account that needs nothing else.
+4. A missing sign-in, unless another account comes back by itself.
+5. The plan has no account of the only client that was weighed.
+6. Otherwise the plan could not choose an account.
+
+An account that also needs a person, for a sign-in for example, is not out for its limit: the reset
+would not help it. `retry_at` leaves it out in the same way, so the time never contradicts the cause.
+The time follows whenever `retry_at` is there, also before the press, where the preview names no
+account. At a stopped agent the plan's row then gives way to that line, which has the same time.
+"No registered account" stays for a start without a plan whose client has none.
+
 ### Who chose the account of a running agent
 
 Event: an agent runs on an account that somebody named, or on the one a person once chose for its

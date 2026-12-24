@@ -3464,6 +3464,186 @@ test.describe("accounts that slow down near their limits", () => {
   });
 });
 
+// ADE-631 (pick.md, "What a refusal says"): the plan has accounts, and none of them can start. The
+// window said that the client has no registered account, and the person went to look for one.
+const refusedByPlan = (reasons: string[], retry_at?: string): Refusal => ({
+  code: "no_account",
+  details: {
+    reason: "no_eligible_option",
+    ...(retry_at ? { retry_at } : {}),
+    candidates: [own, planned].map(({ id }) => ({
+      account_id: id,
+      client: "codex",
+      model: sol,
+      effort: "high",
+      reasons,
+    })),
+  },
+});
+const allSpent: Previews = {
+  new: { ...preview(null, "start"), retry_at: today.next },
+  resume: { ...preview(null, "resume"), retry_at: today.next },
+};
+
+test.describe("a plan whose accounts cannot start", () => {
+  test.use({ timezoneId: "UTC" });
+  test.beforeEach(({ page }) => page.clock.setFixedTime(today.now));
+
+  const startForm = async (page: Page, language: Language) => {
+    const { roleForm: form, roster } = catalogs[language].team;
+    await page.getByRole("button", { name: roster.add, exact: true }).click();
+    const opened = page.getByRole("form", { name: form.title });
+    await opened
+      .getByRole("radio", { name: form.areas.design, exact: true })
+      .check();
+    return {
+      account: opened.getByRole("combobox", {
+        name: catalogs[language].terminal.single.account,
+        exact: true,
+      }),
+      start: opened.getByRole("button", {
+        name: roster.live.startShort,
+        exact: true,
+      }),
+    };
+  };
+  const picture = async (page: Page, info: TestInfo, name: string) => {
+    const [seen, width] = await page.evaluate(() => [
+      document.documentElement.scrollWidth,
+      window.innerWidth,
+    ]);
+    expect(seen).toBeLessThanOrEqual(width!);
+    await shot(page, { path: info.outputPath(`ade-631-${name}.png`) });
+  };
+
+  for (const language of ["ru", "en"] as const)
+    for (const width of [390, 1440]) {
+      const words = catalogs[language].core;
+      const at = `${language}-${width}`;
+      const spent = refusedByPlan(["vendor_limit_reached"], today.next);
+      const noRoomNow = `${words.launchAccount.byPlanNone}.${startable[language]}`;
+
+      test(`A first start with every limit used says so and when, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        const scene = {
+          previews: byPlan,
+          refusals: [spent],
+          after: allSpent,
+        };
+        const view = await open(page, language, width, scene, "agents");
+        const { account, start } = await startForm(page, language);
+        await expect(account).toContainText(view.words.byPlan(planned.label));
+        await start.click();
+        const refusal = page.getByRole("alert");
+        await expect(refusal.locator("p").first()).toHaveText(
+          words.planRefused.limits(false) + startable[language],
+        );
+        await expect(account).toContainText(view.words.byPlanNone);
+        await refusal.scrollIntoViewIfNeeded();
+        await picture(page, info, `start-refused-${at}`);
+
+        // The line of a press that starts nothing stands in the same place, as far from the buttons.
+        const button = await start.elementHandle();
+        const gap = (line: Locator) =>
+          line.evaluate(
+            (element, above) =>
+              Math.round(
+                element.getBoundingClientRect().top -
+                  above!.getBoundingClientRect().bottom,
+              ),
+            button,
+          );
+        const refused = await gap(refusal);
+        await start.click();
+        const said = page.getByRole("status").filter({ hasText: noRoomNow });
+        await expect(said).toBeInViewport();
+        expect(refused).toBeGreaterThan(0);
+        expect(refused).toBe(await gap(said));
+      });
+
+      test(`A restart with every limit used leaves the agent running, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        const scene = {
+          previews: byPlan,
+          refusals: [spent],
+          after: allSpent,
+        };
+        const view = await open(page, language, width, scene);
+        await view.openMenu();
+        await view.press(view.role.newSession);
+        const refusal = page.getByRole("alert");
+        await expect(refusal.locator("p").first()).toHaveText(
+          words.planRefused.limits(true) + startable[language],
+        );
+        await refusal.scrollIntoViewIfNeeded();
+        await picture(page, info, `restart-refused-${at}`);
+      });
+
+      test(`A stopped agent with every limit used has the time once, ${language} ${width}`, async ({
+        page,
+      }, info) => {
+        const scene = { previews: allSpent };
+        await open(page, language, width, scene, "terminals", false);
+        await expect(page.locator("[data-launch-account]")).toHaveText(
+          noRoomNow,
+        );
+        // The plan's own row would stand once the header's question, of no session, is answered.
+        await expect
+          .poll(() =>
+            page.evaluate(() =>
+              (
+                window as unknown as {
+                  ADE_PREVIEWED: () => { role_id?: string; session?: string }[];
+                }
+              )
+                .ADE_PREVIEWED()
+                .some(({ role_id, session }) => role_id && !session),
+            ),
+          )
+          .toBe(true);
+        await picture(page, info, `stopped-${at}`);
+        const status = page.locator(".account-plan-status");
+        await expect(status).toBeAttached();
+        await expect(status.locator("p")).toHaveCount(0);
+      });
+    }
+
+  const { planRefused, noDefaultAccount } = catalogs.ru.core;
+  for (const [name, refusal, line, unplanned] of [
+    [
+      "sign-in",
+      refusedByPlan(["signed_out", "limits_unknown"]),
+      planRefused.signIn(false),
+      undefined,
+    ],
+    [
+      "no-default",
+      {
+        code: "no_account",
+        details: { client: "codex", reason: "no_default" },
+      },
+      noDefaultAccount,
+      true,
+    ],
+  ] as const)
+    test(`A refused start says what to do, ${name}`, async ({ page }, info) => {
+      const scene = {
+        previews: byPlan,
+        refusals: [refusal],
+        ...(unplanned ? { unplanned } : {}),
+      };
+      await open(page, "ru", 390, scene, "agents");
+      const { start } = await startForm(page, "ru");
+      await start.click();
+      const said = page.getByRole("alert");
+      await expect(said.locator("p").first()).toHaveText(line);
+      await said.scrollIntoViewIfNeeded();
+      await picture(page, info, `${name}-ru-390`);
+    });
+});
+
 // ADE-620 (pick.md, "A start on a chosen client"): a person picked Claude Code, left the account to
 // the plan, and Codex started. The client field says that the plan gives the client until a person
 // picks one; the picked client holds, and what cannot start on it is refused by its name.

@@ -9,6 +9,7 @@ import {
   chosenClientText,
   heldText,
   overloadedText,
+  planRefusalText,
   slowedText,
 } from "./holds";
 
@@ -101,6 +102,10 @@ export function reasonText(
     overloadedText(code, details) ??
     slowedText(code, details) ??
     chosenClientText(code, details) ??
+    planRefusalText(code, details) ??
+    (code === "no_account" && details.reason === "no_default"
+      ? text.noDefaultAccount
+      : undefined) ??
     unusableText(code, details) ??
     openCodeModelText(details) ??
     conversationOpenText(details) ??

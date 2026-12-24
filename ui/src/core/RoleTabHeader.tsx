@@ -57,6 +57,7 @@ import {
   useRoleSets,
 } from "./RoleControl";
 import { RecoveryForm } from "./RoleRecovery";
+import { endsWithReset } from "./holds";
 import { hookStatus } from "./hook-status";
 import { modelChangeText } from "./opencode-model";
 import {
@@ -90,7 +91,7 @@ import {
   launchLine,
   newSessionPair,
   refusedBeforePress,
-  saysSlowdown,
+  saysNoRoom,
   shownAccount,
   shownArgs,
   type LaunchSession,
@@ -1417,10 +1418,15 @@ export function RoleTabHeader(props: {
    * The line of the next start says it, so the plan's own row about no account does not. Beside a
    * line about the chosen account's limit the row stays: only it names the reset.
    */
-  const slowdownSaid = () =>
-    startAccount() !== undefined &&
-    saysSlowdown(launchPreviews[startSession()].preview()) &&
-    accountPlan.preview.result()?.slowed_from !== undefined;
+  const noRoomSaid = () => {
+    const plan = accountPlan.preview.result();
+    return (
+      startAccount() !== undefined &&
+      saysNoRoom(launchPreviews[startSession()].preview()) &&
+      !!plan &&
+      (plan.slowed_from !== undefined || endsWithReset(plan))
+    );
+  };
   /**
    * One press has one answer. While the line above names the account «Запустить» starts on, or is
    * about to, the plan's row of the next account is left out, whichever it names. When the chosen
@@ -2501,7 +2507,7 @@ export function RoleTabHeader(props: {
           editHref={planHref()}
           nextSaid={nextSaid()}
           showBlocked={
-            !slowdownSaid() &&
+            !noRoomSaid() &&
             ((props.terminal.state !== "running" &&
               props.terminal.state !== "starting") ||
               !!(
