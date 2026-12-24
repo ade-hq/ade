@@ -68,7 +68,7 @@ const REAL_TURN: Duration = Duration::from_secs(8 * 60);
 const TURN_BEGINS: Duration = Duration::from_secs(2 * 60);
 /// What this file asks the core for. `control` is not among it: the core grants it only inside a
 /// delegated unit, and the first case also runs outside of one.
-const FEATURES: [&str; 3] = ["agents", "accounts", "usage"];
+const FEATURES: [&str; 4] = ["agents", "accounts", "usage", "create_project"];
 
 /// The core's own reading of requests.
 static DECODER: LazyLock<RequestDecoder> = LazyLock::new(|| RequestDecoder::new().unwrap());
@@ -154,6 +154,10 @@ struct Link {
 
 impl Link {
     fn open(platform: &Platform) -> Result<Self, String> {
+        Self::open_with(platform, &FEATURES)
+    }
+
+    fn open_with(platform: &Platform, features: &[&str]) -> Result<Self, String> {
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
         let connection = runtime
             .block_on(platform.ipc.connect(IPC_BOUND))
@@ -166,11 +170,11 @@ impl Link {
         let welcome = link.exchange(&json!({
             "t": "hello", "protocol": {"versions": [1]},
             "client": {"name": "opencode-real", "version": "1"},
-            "features": FEATURES,
+            "features": features,
         }));
         assert_eq!(welcome["t"], "welcome", "{welcome}");
         link.granted = serde_json::from_value(welcome["features"].clone()).unwrap();
-        for asked in FEATURES {
+        for asked in features {
             assert!(
                 link.has(asked),
                 "the core does not grant {asked}: {welcome}"
@@ -216,9 +220,9 @@ impl Link {
             frame.clone(),
             self.has("agents"),
             self.has("accounts"),
-            false,
+            self.has("create_project"),
             self.has("usage"),
-            (false, false),
+            (self.has("control"), false),
         );
         if let Err(error) = read {
             panic!("{op} is not sent: {error:?}\n{frame:#}");
@@ -337,6 +341,26 @@ fn resume_args(role: &Value, generation: &Value, prompt: &str, more: Value) -> V
         "session": "resume", "prompt": prompt,
     });
     with(args, more)
+}
+
+/// The resume of a session that gets no message with it.
+fn reopen_args(role: &Value, generation: &Value) -> Value {
+    let mut args = resume_args(role, generation, "", json!({}));
+    args.as_object_mut().unwrap().remove("prompt");
+    args
+}
+
+/// A project in a folder that is there already, with one agent that has an introduction and no
+/// first message, as the wizard sends it.
+fn create_args(path: &Path, account: &Value, introduction: &str) -> Value {
+    json!({
+        "name": "Alone", "key": "alone", "code": {"kind": "folder", "path": path},
+        "agent_mode": "single",
+        "roles": [{
+            "key": "agent", "title": "Agent", "client": "open_code2", "account_id": account,
+            "start": "now", "introduction": introduction,
+        }],
+    })
 }
 
 /// Sets the permission of new roles and puts it on the roles that exist, as the window does.
@@ -693,6 +717,54 @@ impl Bench {
     fn resume(&mut self, project: &Project, prompt: &str, more: Value) {
         let args = self.resume_args(project, prompt, more);
         self.link.write("agent.relaunch", args);
+    }
+
+    /// Makes a project with one agent from a folder of the person's and starts the agent.
+    fn introduced(&mut self, path: PathBuf, introduction: &str) -> Project {
+        let args = create_args(&path, &self.account, introduction);
+        let planned = self.link.read("project.plan", json!({"args": args}));
+        assert_eq!(planned["plan"]["problems"], json!([]), "{planned}");
+        let request = json!({"args": args, "plan_hash": planned["plan_hash"]});
+        let made = self.link.write("project.create", request);
+        assert_eq!(made["creation"]["state"], "done", "{made}");
+        Project {
+            id: made["project"]["id"].clone(),
+            path,
+        }
+    }
+
+    /// Ends the agent and starts its session again without a message.
+    fn reopens(&mut self, project: &Project) {
+        self.stop(project);
+        let (role, tab, sent) = (self.role(project), self.tab(project), self.sent().len());
+        let args = reopen_args(&role["id"], &tab["generation"]);
+        self.link.write("agent.relaunch", args);
+        self.waits_unasked(project, sent);
+    }
+
+    /// The agent is up and waits for the person, and the model gets nothing beyond what it had.
+    fn waits_unasked(&mut self, project: &Project, sent: usize) {
+        self.until("the agent waits for the person", |bench| {
+            bench.state(project) == "waiting_input"
+        });
+        thread::sleep(SETTLED);
+        assert_eq!(self.sent().len(), sent, "a request before the person wrote");
+    }
+
+    /// The person makes the project one of a team, in its settings.
+    fn becomes_a_team(&mut self, project: &Project) {
+        let features = [&FEATURES[..], &["control"]].concat();
+        let mut owner = Link::open_with(&self.core.platform, &features).unwrap();
+        let args = json!({"project_id": project.id, "mode": "team"});
+        let changed = owner.call("project.set_agent_mode", args, None);
+        assert_eq!(changed["project"]["agent_mode"], "team", "{changed}");
+    }
+
+    /// Where ADE keeps a rule of the tab for all its launches: beside their folders.
+    fn rule(&mut self, project: &Project, name: &str) -> String {
+        let settings = PathBuf::from(self.environment(project, "OPENCODE_CONFIG"));
+        let folder = settings.ancestors().nth(2).unwrap();
+        folder.join(name).to_str().unwrap().to_owned()
     }
 
     fn stop(&mut self, project: &Project) {
@@ -1473,6 +1545,13 @@ fn names_a_conversation(body: &Value) -> bool {
         .contains("You name conversations")
 }
 
+/// How often the model got this text in one request.
+fn times(request: &Value, text: &str) -> usize {
+    let text = json!(text).to_string();
+    let messages = request["messages"].to_string();
+    messages.matches(text.trim_matches('"')).count()
+}
+
 fn add(left: Tokens, right: Tokens) -> Tokens {
     std::array::from_fn(|at| left[at] + right[at])
 }
@@ -1507,6 +1586,9 @@ fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
         "profile": {"permission": "full", "answer_language": "ru"},
     });
     link.request("account.read_limits", limits_args(&id), None);
+    let create = create_args(&root.join("projects/two"), &id, "ALPHA");
+    link.request("project.plan", json!({"args": create}), None);
+    let create = json!({"args": create, "plan_hash": "0".repeat(64)});
     for (op, args) in [
         ("account.create", account_args()),
         ("account.create", key_account_args()),
@@ -1516,7 +1598,9 @@ fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
             "agent.relaunch",
             resume_args(&id, &generation, "BRAVO", more),
         ),
+        ("agent.relaunch", reopen_args(&id, &generation)),
         ("agent.stop", stop_args(&id, &generation)),
+        ("project.create", create),
     ] {
         link.request(op, args, Some(Uuid::now_v7()));
     }
@@ -1935,6 +2019,120 @@ fn the_answer_language_reaches_the_model_on_a_start_and_on_a_resume() {
     bench.finished(&project, "CHARLIE", 1);
     let request = bench.newest_request("CHARLIE");
     assert!(request.contains("Always answer in English."), "{request}");
+}
+
+/// Event: a role with an answer language is started again and again, and then gets another one.
+/// OpenCode keeps what it told a session, so a rule that moved would be told again each time.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn the_answer_language_is_told_once_and_a_new_one_takes_its_place() {
+    const RUSSIAN: &str = "Always answer in Russian.";
+    let prompts = ["ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO"];
+    let answers = prompts.map(|prompt| says(prompt, "an answer", FEW));
+    let mut bench = Bench::start(answers.to_vec());
+    let project = bench.project("one");
+    let language = |name: &str| json!({"profile": {"answer_language": name}});
+    bench.launch(&project, "ALPHA begin", language("ru"));
+    bench.finished(&project, "ALPHA", 1);
+    for prompt in ["BRAVO", "CHARLIE"] {
+        bench.stop(&project);
+        bench.resume(&project, &format!("{prompt} go on"), json!({}));
+        bench.finished(&project, prompt, 1);
+        let request = bench.requests(prompt).pop().unwrap();
+        assert_eq!(times(&request, RUSSIAN), 1, "{prompt}: {request}");
+    }
+
+    let rule = bench.rule(&project, "opencode-language.md");
+    let changed =
+        format!("The instructions changed:\nInstructions from: {rule}\nAlways answer in English.");
+    for (prompt, more) in [("DELTA", language("en")), ("ECHO", json!({}))] {
+        bench.stop(&project);
+        bench.resume(&project, &format!("{prompt} go on"), more);
+        bench.finished(&project, prompt, 1);
+        let request = bench.requests(prompt).pop().unwrap();
+        // What was told before stays in the session, and the new rule says that it changed.
+        assert_eq!(times(&request, RUSSIAN), 1, "{prompt}: {request}");
+        assert_eq!(times(&request, &changed), 1, "{prompt}: {request}");
+        assert_eq!(times(&request, "Always answer in"), 2, "{prompt}");
+    }
+}
+
+/// Event: a person makes a project with one agent on OpenCode and writes it an introduction. It
+/// costs no turn. The model has it once at every launch and in every session of the tab, and no
+/// other tab has it. What the person tells OpenCode themselves stays. Once the project is a
+/// team's, the introduction does not apply.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn the_one_agent_reads_its_introduction_once_at_every_launch_and_without_a_turn() {
+    const TEXT: &str = "You are the only agent here.\nAsk before you paint the fence.";
+    const AGENTS: &str = "Keep answers short.";
+    const RULES: &str = "Name the day first.";
+    let prompts = ["ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT"];
+    let answers = prompts.map(|prompt| says(prompt, "an answer", FEW));
+    let mut bench = Bench::start(answers.to_vec());
+    let neighbour = bench.project("one");
+    let path = bench.root.join("projects/two");
+    let cloned = Command::new("git")
+        .args(["clone", "--quiet"])
+        .args([&neighbour.path, &path])
+        .status()
+        .unwrap();
+    assert!(cloned.success());
+    fs::write(path.join("AGENTS.md"), AGENTS).unwrap();
+    let rules = bench.home.join("rules.md");
+    fs::write(&rules, RULES).unwrap();
+    bench.settings(|settings| settings["instructions"] = json!([rules]));
+
+    let project = bench.introduced(path, TEXT);
+    bench.waits_unasked(&project, 0);
+    let reads = |bench: &mut Bench, prompt: &str| {
+        bench.sends(&project, &format!("{prompt} go on"));
+        bench.finished(&project, prompt, 1);
+        let request = bench.requests(prompt).pop().unwrap();
+        for text in [TEXT, AGENTS, RULES] {
+            assert_eq!(times(&request, text), 1, "{prompt}: {text} in {request}");
+        }
+        request
+    };
+    reads(&mut bench, "ALPHA");
+    let first = bench.session(&project);
+    for prompt in ["BRAVO", "CHARLIE"] {
+        bench.reopens(&project);
+        let request = reads(&mut bench, prompt);
+        assert_eq!(times(&request, "ALPHA go on"), 1, "the same session");
+        assert_eq!(times(&request, "no longer apply"), 0, "{prompt}: {request}");
+    }
+
+    // A session that the person begins inside the client.
+    bench.presses(&project, "\x18n", "Ask anything");
+    let request = reads(&mut bench, "DELTA");
+    assert_eq!(times(&request, "ALPHA go on"), 0, "a new session");
+    bench.until("the tab is on the new session", |bench| {
+        bench.session(&project) != first
+    });
+
+    // Another tab on the same account, while this one runs.
+    bench.launch(&neighbour, "FOXTROT begin", json!({}));
+    bench.finished(&neighbour, "FOXTROT", 1);
+    let request = bench.requests("FOXTROT").pop().unwrap();
+    assert_eq!(times(&request, TEXT), 0, "{request}");
+    assert_eq!(times(&request, RULES), 1, "{request}");
+    // Nothing that a plain terminal reads has it either.
+    let found = Command::new("grep")
+        .args(["--recursive", "--files-with-matches", "paint the fence"])
+        .args([&project.path, &neighbour.path, &bench.home])
+        .arg(bench.account_home.join("config"))
+        .output()
+        .unwrap();
+    assert_eq!(found.status.code(), Some(1), "{found:?}");
+
+    // OpenCode keeps what it told the session, and takes it back in its own words.
+    let rule = bench.rule(&project, "opencode-introduction.md");
+    bench.becomes_a_team(&project);
+    bench.reopens(&project);
+    let request = reads(&mut bench, "ECHO");
+    let ended = format!("The instructions from {rule} no longer apply.");
+    assert_eq!(times(&request, &ended), 1, "{request}");
 }
 
 /// A launch is refused as early as it can be: without a model before anything starts, and a
