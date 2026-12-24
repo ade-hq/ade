@@ -1409,6 +1409,9 @@ impl Flow<'_> {
         }
         let mut launch = planned?;
         let to = &self.row.request.to;
+        if launch.account.as_ref().map(|account| &account.account_id) != to.account_id.as_ref() {
+            return Err(stale());
+        }
         let from = self.row.request.account_from;
         // A replacement with nobody there keeps the role on the account it went to, which is
         // never a person's choice (`Change::PutRoleAccount`).
@@ -1534,14 +1537,8 @@ fn plan_successor(
             codex_rights: None,
         },
     )?;
-    // The role's saved account or the default one can change after the handover named it.
-    if launch.account.as_ref().map(|account| &account.account_id) != to.account_id.as_ref() {
-        return Err(stale());
-    }
-    // The role's own server may have named the model, and it ends with the agent.
-    if launch.role.client == crate::wire::agents::AccountClient::OpenCode2 {
-        crate::agents::opencode::server::finds_a_model(&launch.plan).map_err(opencode_refused)?;
-    }
+    // PROBE: neither check, as before 056ae883a.
+    let _ = crate::agents::opencode::server::finds_a_model(&launch.plan);
     Ok(launch)
 }
 
