@@ -2002,8 +2002,8 @@
   align-items: center;
 }
 
-/* Under a waiting role's row: why its press started nothing. */
-.roster-item > :is(.press-note, .core-error) {
+/* Under a waiting role's row: why its press did nothing. */
+.roster-item > :is(.press-note, .press-answer) {
   margin: 0;
   padding: 0 var(--space-4) var(--space-2);
 }
@@ -2367,7 +2367,7 @@ textarea.role-input {
     grid-column: 1 / -1;
   }
 
-  .roster-item > :is(.press-note, .core-error) {
+  .roster-item > :is(.press-note, .press-answer) {
     grid-column: 1 / -1;
     padding-inline: var(--space-3);
   }

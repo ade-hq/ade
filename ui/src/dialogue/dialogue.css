@@ -93,6 +93,34 @@
   margin-block: auto;
 }
 
+.stopped-answer {
+  min-inline-size: 0;
+}
+
+/* ADE-515: the card keeps the middle of the pane, and the refusal takes the room below it. */
+.role-view-terminal:has(> .stopped-answer):not(:has(> .transcript-drawer)) {
+  display: flex;
+  flex-direction: column;
+}
+
+.role-view-terminal:has(> .stopped-answer):not(
+    :has(> .transcript-drawer)
+  )::before {
+  content: "";
+  flex: 1 1 0;
+}
+
+.role-view-terminal:has(> .stopped-answer):not(:has(> .transcript-drawer))
+  > .stopped-role {
+  margin-block: 0;
+}
+
+.role-view-terminal:not(:has(> .transcript-drawer)) > .stopped-answer {
+  flex: 1 1 0;
+  align-self: center;
+  max-inline-size: min(100%, 36rem);
+}
+
 .terminal-transcript {
   min-inline-size: 0;
   color: var(--text-muted);

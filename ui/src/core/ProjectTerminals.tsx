@@ -54,7 +54,7 @@ import {
   newRoleProfile as newRoleValues,
   type RoleProfileValues,
 } from "./role-permission";
-import { Progress, createAction } from "./parts";
+import { createAction, createAnswerView, Progress } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
 import {
@@ -271,6 +271,12 @@ export function createProjectTerminals(
   // ADE-582: the refusal of a role's start, shown under its row.
   const [startRefused, setStartRefused] = createSignal<{
     key: string;
+    error: unknown;
+  }>();
+  // ADE-515: the refusal of a role's restart or removal, shown where the role is.
+  const [roleRefused, setRoleRefused] = createSignal<{
+    op: "agent.relaunch" | "role.remove";
+    roleId: string;
     error: unknown;
   }>();
   // ADE-506: only the starts a person makes here set it. Recovery, a move, a
@@ -506,6 +512,11 @@ export function createProjectTerminals(
               setGoOnRefused({ roleId: args.role_id, error });
             if (op === "agent.start" && "role" in args)
               setStartRefused({ key: args.role.key, error });
+            if (
+              (op === "agent.relaunch" || op === "role.remove") &&
+              "role_id" in args
+            )
+              setRoleRefused({ op, roleId: args.role_id, error });
             throw error;
           });
         if ("terminal" in result) {
@@ -762,6 +773,15 @@ export function createProjectTerminals(
         ? refused.error
         : undefined;
     },
+    /** Why the role's last restart or removal was refused, until another operation ends. */
+    roleRefusal(op: "agent.relaunch" | "role.remove", roleId: string) {
+      const refused = roleRefused();
+      return refused?.op === op &&
+        refused.roleId === roleId &&
+        action.error() === refused.error
+        ? refused.error
+        : undefined;
+    },
     activity,
     attemptedAgent,
     attemptedLaunch,
@@ -779,6 +799,7 @@ export function createProjectTerminals(
       setAttemptedAgent(undefined);
       setManagedLaunch(undefined);
       setAttemptedLaunch(attempted);
+      setRoleRefused({ op: "agent.relaunch", roleId, error });
       void action.run(() => Promise.reject(error));
     },
     /** The role whose account its person wants to choose; its header opens the list. */
@@ -1250,6 +1271,20 @@ export function ProjectTerminals(props: {
     transcriptButton?.focus();
   };
   const [stoppedStart, setStoppedStart] = createSignal<HTMLDivElement>();
+  /**
+   * The refused start of the stopped role on the screen. It stands under the role's card: above
+   * the tabs it would push the pressed button off a phone's screen.
+   */
+  const stoppedRefusal = () => {
+    const roleId =
+      stoppedRole() && terminalShown() ? terminal()?.agent?.role_id : undefined;
+    return roleId && props.controls.operationError()
+      ? props.controls.roleRefusal("agent.relaunch", roleId)
+      : undefined;
+  };
+  const stoppedAnswer = createAnswerView(stoppedRefusal, () =>
+    action.running(),
+  );
   const stoppedCard = () => (
     <Show when={!managed() && stoppedRole() ? terminal() : undefined}>
       {(current) => (
@@ -1677,7 +1712,7 @@ export function ProjectTerminals(props: {
       <Show when={!props.controls.managedPreparing()}>
         <Progress action={action} what={text[props.controls.activity()]} />
       </Show>
-      {operationError()}
+      <Show when={!stoppedRefusal()}>{operationError()}</Show>
       <Show
         when={props.sandbox}
         fallback={
@@ -1788,6 +1823,20 @@ export function ProjectTerminals(props: {
             ref={(element) => (screenRegion = element)}
           >
             {stoppedCard()}
+            <Show when={stoppedRefusal()}>
+              {(error) => (
+                <div
+                  class="stopped-answer press-answer"
+                  ref={stoppedAnswer.place}
+                >
+                  <StartError
+                    controls={props.controls}
+                    error={error()}
+                    texts={moveErrorText}
+                  />
+                </div>
+              )}
+            </Show>
             <Show when={transcriptShown()} keyed>
               {(connected) => {
                 const ended = terminal()!;
