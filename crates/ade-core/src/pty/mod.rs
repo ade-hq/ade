@@ -1864,8 +1864,12 @@ pub(crate) mod tests_hook {
     use std::sync::{Arc, Condvar, Mutex};
 
     use ade_platform::ProcessTree;
+    use serde_json::Value;
 
-    use crate::{agents::opencode::server::Lease, wire::common::Size};
+    use crate::{
+        agents::opencode::{monitor::Monitor, server::Lease},
+        wire::common::Size,
+    };
 
     #[derive(Default)]
     pub(crate) struct Gate {
@@ -1922,6 +1926,21 @@ pub(crate) mod tests_hook {
         let process = running(manager, terminal);
         *process.server.lock().expect("OpenCode server poisoned") = Some(server);
         process.tree.clone()
+    }
+
+    /// What a look at an OpenCode server finds open. Only an OpenCode launch starts a monitor, so
+    /// a running tab of another client gets one here.
+    pub(crate) fn finds_open(
+        manager: &super::Manager,
+        terminal: &str,
+        permissions: &[Value],
+        forms: &[Value],
+    ) {
+        let process = running(manager, terminal);
+        let mut monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+        monitor
+            .get_or_insert_with(Monitor::alone)
+            .finds(permissions, forms);
     }
 
     /// The processes of a running tab, to end them as its program itself would.

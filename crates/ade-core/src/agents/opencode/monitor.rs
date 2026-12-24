@@ -29,6 +29,8 @@ use super::{
 const MAX_EVENT_BYTES: usize = 256 * 1024;
 const MAX_MESSAGE_PAGES: usize = 40;
 const MAX_RECORDS: usize = 2_000;
+/// A plugin can name its form itself, and the id of a wait has a bound on the wire.
+const MAX_REQUEST_ID: usize = 150;
 const RECONCILE_EVERY: Duration = Duration::from_secs(4);
 const CONNECT_BOUND: Duration = Duration::from_secs(8);
 const DRAIN_BOUND: Duration = Duration::from_secs(3);
@@ -43,9 +45,31 @@ enum Turn {
     Interrupted,
 }
 
+/// What the client keeps open until the person answers it there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unanswered {
+    pub id: Option<String>,
+    /// A form, and not a request for permission.
+    pub question: bool,
+}
+
+impl Unanswered {
+    fn read(request: &Value, question: bool) -> Self {
+        let id = request["id"].as_str();
+        Self {
+            id: id
+                .filter(|id| id.len() <= MAX_REQUEST_ID)
+                .map(str::to_owned),
+            question,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Snapshot {
     state: Option<AdapterState>,
+    /// What the state waits for, as the last look found it.
+    unanswered: Option<Unanswered>,
     confirmed: bool,
     /// The end of a turn as its event told it, until a look finds nothing left open.
     heard: Option<(Turn, i64)>,
@@ -90,21 +114,42 @@ struct Left {
 }
 
 impl Snapshot {
-    /// Whether something stays open until the person answers it. A form always does. `--auto`
-    /// answers a permission request within moments, except one an organization policy marks.
-    fn waits_for_person(&mut self, permissions: &[Value], forms: &[Value], at: Instant) -> bool {
-        let mut waits = !forms.is_empty();
+    /// What stays open until the person answers it, a permission request before a form. A form
+    /// always does. `--auto` answers a permission request within moments, except one an
+    /// organization policy marks.
+    fn waits_for_person(
+        &mut self,
+        permissions: &[Value],
+        forms: &[Value],
+        at: Instant,
+    ) -> Option<Unanswered> {
+        let mut waits = None;
         let mut asked = BTreeMap::new();
         for request in permissions {
             let id = request["id"].as_str().unwrap_or_default();
             let since = self.asked.get(id).copied().unwrap_or(at);
-            waits |= !self.auto
+            if !self.auto
                 || request["metadata"]["required"] == true
-                || at.duration_since(since) >= AUTO_REPLY;
+                || at.duration_since(since) >= AUTO_REPLY
+            {
+                waits.get_or_insert_with(|| Unanswered::read(request, false));
+            }
             asked.insert(id.to_owned(), since);
         }
         self.asked = asked;
-        waits
+        waits.or_else(|| forms.first().map(|form| Unanswered::read(form, true)))
+    }
+
+    /// Take in what a look found open, and whether a session of the tab works.
+    fn stands(&mut self, permissions: &[Value], forms: &[Value], works: bool) {
+        self.unanswered = self.waits_for_person(permissions, forms, Instant::now());
+        self.state = Some(if self.unanswered.is_some() {
+            AdapterState::WaitingApproval
+        } else if works {
+            AdapterState::Running
+        } else {
+            AdapterState::WaitingInput
+        });
     }
 
     fn shown<'a>(&'a self, launch: &'a str) -> &'a str {
@@ -313,6 +358,31 @@ impl Monitor {
         snapshot.apply(&self.session, generation, |records| {
             store.write_opencode_usage(terminal, number, &shown, records)
         })
+    }
+
+    /// What the person has to answer in the client, while the state waits for that.
+    pub(crate) fn unanswered(&self) -> Option<Unanswered> {
+        let snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        snapshot.unanswered.clone()
+    }
+
+    /// A monitor with no server, for a running tab of another client.
+    #[cfg(test)]
+    pub(crate) fn alone() -> Self {
+        Self {
+            session: "ses_fixture".into(),
+            snapshot: Arc::default(),
+            stop: None,
+            drain: tokio::sync::mpsc::unbounded_channel().0,
+            first: tokio::sync::mpsc::unbounded_channel().0,
+            endpoint: Endpoint::fixture("http://127.0.0.1:9", std::path::PathBuf::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finds(&self, permissions: &[Value], forms: &[Value]) {
+        let mut snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        snapshot.stands(permissions, forms, true);
     }
 
     /// Ask for a look without waiting for it.
@@ -800,7 +870,6 @@ async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>
             forms["data"].as_array(),
         )
     {
-        let waits = snapshot.waits_for_person(permissions, forms, Instant::now());
         let runs = active.contains_key(id);
         let mut open = !permissions.is_empty() || !forms.is_empty();
         let mut goes_on = false;
@@ -820,13 +889,7 @@ async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>
                 }
             }
         }
-        snapshot.state = Some(if waits {
-            AdapterState::WaitingApproval
-        } else if runs || goes_on {
-            AdapterState::Running
-        } else {
-            AdapterState::WaitingInput
-        });
+        snapshot.stands(permissions, forms, runs || goes_on);
         // A subagent or an MCP server can still ask after the session's own turn has ended.
         if !runs && !open && snapshot.heard.is_some() {
             snapshot.finished = snapshot.heard.take();
@@ -1391,18 +1454,24 @@ mod tests {
             ["question", "search", "elicitation", "read", "required"]
                 .map(|name| json!([records[name]]));
         let none = json!([]);
-        for (auto, permissions, forms, expected) in [
-            (false, &none, &none, AdapterState::Running),
-            (false, &none, &question, AdapterState::WaitingApproval),
-            (true, &none, &question, AdapterState::WaitingApproval),
-            (false, &none, &search, AdapterState::WaitingApproval),
+        let waits = AdapterState::WaitingApproval;
+        // The last column is what the person has to answer, and whether it is a question.
+        for (auto, permissions, forms, expected, open) in [
+            (false, &none, &none, AdapterState::Running, None),
+            (false, &none, &question, waits, Some((&question, true))),
+            (true, &none, &question, waits, Some((&question, true))),
+            (false, &none, &search, waits, Some((&search, true))),
             // Full access does not answer it.
-            (true, &none, &search, AdapterState::WaitingApproval),
-            (true, &none, &elicitation, AdapterState::WaitingApproval),
-            (false, &read, &none, AdapterState::WaitingApproval),
-            (true, &read, &none, AdapterState::Running),
-            (true, &required, &none, AdapterState::WaitingApproval),
-            (false, &none, &Value::Null, AdapterState::Unknown),
+            (true, &none, &search, waits, Some((&search, true))),
+            (true, &none, &elicitation, waits, Some((&elicitation, true))),
+            (false, &read, &none, waits, Some((&read, false))),
+            (true, &read, &none, AdapterState::Running, None),
+            (true, &required, &none, waits, Some((&required, false))),
+            // Permission comes before a question, unless full access is about to give it.
+            (false, &read, &search, waits, Some((&read, false))),
+            (true, &required, &search, waits, Some((&required, false))),
+            (true, &read, &search, waits, Some((&search, true))),
+            (false, &none, &Value::Null, AdapterState::Unknown, None),
         ] {
             let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
                 .await
@@ -1429,6 +1498,10 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(snapshot.lock().unwrap().state, Some(expected), "{auto}");
+            assert_eq!(
+                snapshot.lock().unwrap().unanswered,
+                open.map(|(request, question)| Unanswered::read(&request[0], question))
+            );
             assert_eq!(
                 snapshot.lock().unwrap().model,
                 Model::picked(Some("standin/chosen"), Some("deep")).unwrap()
@@ -1485,12 +1558,24 @@ mod tests {
             ..Snapshot::default()
         };
         let first = Instant::now();
-        assert!(!snapshot.waits_for_person(&read, &[], first));
+        assert_eq!(snapshot.waits_for_person(&read, &[], first), None);
         // Another request starts its own time, and an answered one is forgotten.
-        assert!(!snapshot.waits_for_person(&other, &[], first + AUTO_REPLY));
-        assert!(!snapshot.waits_for_person(&read, &[], first + AUTO_REPLY));
-        assert!(snapshot.waits_for_person(&read, &[], first + AUTO_REPLY * 2));
-        assert!(!snapshot.waits_for_person(&[], &[], first + AUTO_REPLY * 3));
+        assert_eq!(
+            snapshot.waits_for_person(&other, &[], first + AUTO_REPLY),
+            None
+        );
+        assert_eq!(
+            snapshot.waits_for_person(&read, &[], first + AUTO_REPLY),
+            None
+        );
+        assert_eq!(
+            snapshot.waits_for_person(&read, &[], first + AUTO_REPLY * 2),
+            Some(Unanswered::read(&read[0], false))
+        );
+        assert_eq!(
+            snapshot.waits_for_person(&[], &[], first + AUTO_REPLY * 3),
+            None
+        );
     }
 
     #[test]

@@ -164,6 +164,49 @@ async fn a_team_tells_each_request_once_and_only_the_pms_answers_to_the_person()
     assert_eq!(told(&core, TURN_ENDED), 1);
 }
 
+/// Event: a role on OpenCode searches the web for the first time. Its client asks for permission
+/// and then which service to use, and the person answers the one while the other comes up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_form_of_opencode_is_a_question_and_a_permission_request_comes_first() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = core.account(&mut owner).await;
+    let worker = Agent::start(&core, &mut owner, &project, &account, "worker").await;
+    let records: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/opencode/v2/pending.json"
+    ))
+    .unwrap();
+    let [search, read, required] =
+        ["search", "read", "required"].map(|name| vec![records[name].clone()]);
+    let none = vec![];
+
+    for (permissions, forms, reason, word, questions, requests) in [
+        (&none, &search, WaitReason::Question, "question", 1, 0),
+        (&read, &search, WaitReason::Permission, "permission", 1, 1),
+        // The permission is given, and the question still stands.
+        (&none, &search, WaitReason::Question, "question", 1, 1),
+        (&required, &none, WaitReason::Permission, "permission", 1, 2),
+    ] {
+        crate::pty::tests_hook::finds_open(
+            &core.service().pty,
+            &worker.terminal,
+            permissions,
+            forms,
+        );
+        wait_until_told(&core, QUESTION, questions).await;
+        wait_until_told(&core, PERMISSION, requests).await;
+        let asks = (AdapterState::WaitingApproval, Some(reason));
+        assert_eq!(worker.state(&core), asks);
+        let tabs = owner
+            .req("terminal.list", json!({"project_id": project}))
+            .await;
+        let tab = ok(&tabs)["terminals"][0].clone();
+        assert_eq!(tab["id"], worker.terminal.as_str(), "{tab}");
+        assert_eq!(tab["waits"]["reason"], word, "{tab}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_single_agent_tells_its_answer_and_a_limit_claude_does_not_leave_itself() {
     let core = Core::start(FakeContainment::Cgroup);
