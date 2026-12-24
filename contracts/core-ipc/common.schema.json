@@ -1569,7 +1569,7 @@
                 "required": ["reason"],
                 "properties": {
                   "reason": {
-                    "enum": ["pending", "unverified", "missing", "lease_held"]
+                    "enum": ["pending", "unverified", "missing", "lease_held", "client_too_old"]
                   },
                   "terminal": {
                     "description": "lease_held: the plain terminal that has the conversation open, when it is one that holds it (adapters.md I4). Its tab is named after the client and its place.",

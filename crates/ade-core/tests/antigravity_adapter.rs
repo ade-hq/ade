@@ -165,7 +165,7 @@ impl Run {
         let root = tempfile::tempdir().unwrap();
         let plan = plan(
             root.path(),
-            Some("1.5.28"),
+            Some("1.5.32"),
             AccountKind::Subscription,
             None,
             None,
@@ -183,7 +183,7 @@ impl Run {
         let session = verified(id);
         let plan = plan(
             root.path(),
-            Some("1.5.28"),
+            Some("1.5.32"),
             AccountKind::Subscription,
             Some(&session),
             Some("continue"),
@@ -247,7 +247,7 @@ fn launch_adds_the_settings_file_and_the_plugin_folder_and_no_session_id() {
     let root = tempfile::tempdir().unwrap();
     let plan = plan(
         root.path(),
-        Some("1.5.28"),
+        Some("1.5.32"),
         AccountKind::Subscription,
         None,
         Some("--starts with dashes"),
@@ -354,7 +354,7 @@ fn assert_routes(env: &Environment, present: bool) {
 fn an_api_key_account_keeps_the_owners_provider_and_environment() {
     let root = tempfile::tempdir().unwrap();
     for kind in [AccountKind::ApiKey, AccountKind::Prepaid] {
-        let plan = plan(root.path(), Some("1.5.28"), kind, None, None).unwrap();
+        let plan = plan(root.path(), Some("1.5.32"), kind, None, None).unwrap();
         assert_routes(&plan.spec.env, true);
         let settings = plan.settings.unwrap();
         assert!(settings.get("modelProvider").is_none(), "{kind:?}");
@@ -367,7 +367,7 @@ fn an_api_key_account_keeps_the_owners_provider_and_environment() {
 #[test]
 fn a_subscription_launch_removes_the_key_and_adc_routes_on_every_version() {
     let root = tempfile::tempdir().unwrap();
-    for version in [Some("1.5.28"), Some("1.6.0"), Some("1.5.27"), None] {
+    for version in [Some("1.5.32"), Some("1.6.0"), Some("1.5.27"), None] {
         let plan = plan(root.path(), version, AccountKind::Subscription, None, None).unwrap();
         assert_routes(&plan.spec.env, false);
         let names = plan.recorded["env_names"].as_array().unwrap();
@@ -416,8 +416,8 @@ fn an_old_or_unknown_version_refuses_a_subscription_the_owners_files_could_route
                 assert_routes(&plan.spec.env, true);
             }
         }
-        // 1.5.28 passes its own settings, which outrank the file's provider: no refusal.
-        let plan = plan(root.path(), Some("1.5.28"), subscription, None, None).unwrap();
+        // 1.5.32 passes its own settings, which outrank the file's provider: no refusal.
+        let plan = plan(root.path(), Some("1.5.32"), subscription, None, None).unwrap();
         assert_eq!(plan.settings.unwrap()["modelProvider"], "");
         assert_routes(&plan.spec.env, false);
     }
@@ -454,7 +454,7 @@ fn the_owners_status_line_is_chained_and_keeps_its_layout() {
     .unwrap();
     let plan = plan(
         root.path(),
-        Some("1.5.28"),
+        Some("1.5.32"),
         AccountKind::Subscription,
         None,
         None,
@@ -476,7 +476,7 @@ fn the_owners_status_line_is_chained_and_keeps_its_layout() {
     .unwrap();
     let plan = self::plan(
         root.path(),
-        Some("1.5.28"),
+        Some("1.5.32"),
         AccountKind::Subscription,
         None,
         None,
@@ -498,7 +498,7 @@ fn resume_needs_a_verified_conversation_of_this_client_and_passes_its_id() {
     for refused in [&other, &unverified, &text] {
         let error = plan(
             root.path(),
-            Some("1.5.28"),
+            Some("1.5.32"),
             subscription,
             Some(refused),
             None,
@@ -509,7 +509,7 @@ fn resume_needs_a_verified_conversation_of_this_client_and_passes_its_id() {
     let session = verified(OTHER);
     let plan = plan(
         root.path(),
-        Some("1.5.28"),
+        Some("1.5.32"),
         subscription,
         Some(&session),
         None,
@@ -1104,7 +1104,7 @@ fn the_registered_commands_run_as_the_cli_runs_them_and_the_status_line_prints_t
     let root = tempfile::tempdir().unwrap();
     let plan = plan(
         root.path(),
-        Some("1.5.28"),
+        Some("1.5.32"),
         AccountKind::Subscription,
         None,
         None,

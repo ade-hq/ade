@@ -29,8 +29,9 @@ use crate::{
     },
 };
 
-/// The version the recordings come from (adapters.md 4.5 "Version").
-pub(crate) const MIN_VERSION: (u32, u32, u32) = (1, 5, 28);
+/// The first version that runs an agent's commands in its project and not in `WORKSPACE_DIR`, which
+/// is gone after the launch, so that every command of a resumed session failed (ADE-644).
+const MIN_VERSION: (u32, u32, u32) = (1, 5, 32);
 /// The per-launch settings file, passed with `--settings`.
 pub(crate) const SETTINGS_FILE: &str = "agy-settings.json";
 /// The folder passed with `--add-dir`: a workspace that holds ADE's hooks plugin.
@@ -109,6 +110,12 @@ pub(crate) fn generated_dirs() -> [PathBuf; 5] {
     ]
 }
 
+/// Whether this version of the client works with ADE's settings and resumes a session
+/// (adapters.md 4.5 "Version").
+pub(crate) fn supported(version: Option<&str>) -> bool {
+    version.is_some_and(|version| version_at_least(version, MIN_VERSION))
+}
+
 pub(crate) fn launch(
     request: LaunchRequest<'_>,
     mut env: Environment,
@@ -149,10 +156,7 @@ pub(crate) fn launch(
         }
         None => (AdapterSessionMode::New, None),
     };
-    let supported = account
-        .client_version
-        .as_deref()
-        .is_some_and(|version| version_at_least(version, MIN_VERSION));
+    let supported = supported(account.client_version.as_deref());
     if resume.is_some() && !supported {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -165,14 +169,14 @@ pub(crate) fn launch(
         for name in KEY_AND_ADC_VARIABLES {
             env.remove(std::ffi::OsStr::new(name));
         }
-        // Without the per-launch override (before 1.5.28, or a version that could not be read)
+        // Without the per-launch override (before `MIN_VERSION`, or a version that could not be read)
         // the owner's own files could still route the launch to a key or to Cloud credentials.
         if !supported && let Some(route) = owner_route(&home, owner_home) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 format!(
                     "Antigravity subscription launch refused: the owner's settings set {route}, \
-                     and this agy version cannot override it; update agy to 1.5.28 or later, or \
+                     and this agy version cannot override it; update agy to 1.5.32 or later, or \
                      remove the setting"
                 ),
             ));

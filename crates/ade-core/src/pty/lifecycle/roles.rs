@@ -20,7 +20,7 @@ use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
     agents::{
-        codex::resume_rights::ResumeRights, continuation, opencode::server::Refusal,
+        antigravity, codex::resume_rights::ResumeRights, continuation, opencode::server::Refusal,
         role_profile::check_permission, standing::Line,
     },
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
@@ -3297,6 +3297,13 @@ fn plan_start(
         forwarder: &forwarder,
         generation_dir: &generation_directory(service, &row),
     };
+    if options.resume.is_some()
+        && scenario.is_none()
+        && role.client == AccountClient::Antigravity
+        && !antigravity::supported(account.client_version.as_deref())
+    {
+        return Err(client_too_old(role.client));
+    }
     let mut plan = match &scenario {
         Some(scenario) => LaunchPlan::build_replay(request, env, row.updated_at, scenario),
         None => client.adapter.launch(request, env, row.updated_at),
@@ -3940,6 +3947,18 @@ pub(super) fn not_resumable(reason: &str) -> Failure {
         "The current session cannot be resumed",
         false,
         json!({"reason": reason}),
+    )
+}
+
+/// An older Antigravity loses the folder of its commands with the launch that began the session, and
+/// an update does not bring it back, so only a new session helps (adapters.md 4.5 "Version").
+fn client_too_old(client: AccountClient) -> Failure {
+    error(
+        ErrorCode::NotResumable,
+        "The session was not resumed: the Antigravity version is too old or unknown. Update \
+         Antigravity and start a new session.",
+        false,
+        json!({"reason": "client_too_old", "client": client}),
     )
 }
 
