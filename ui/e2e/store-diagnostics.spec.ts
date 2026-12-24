@@ -495,6 +495,47 @@ test(
   },
 );
 
+test(
+  "a held store's card leaves out the backup and the schema version",
+  {
+    tag: "@webkit",
+    annotation: [
+      { type: "why-widths", description: "frames of the card" },
+      { type: "why-languages", description: "each language has its own lines" },
+    ],
+  },
+  async ({ page }, info) => {
+    const english = await page.context().newPage();
+    for (const [view, lang, widths] of [
+      [page, "ru", [390, 1440]],
+      [english, "en", [390]],
+    ] as const) {
+      await openStore(view, { initial: "locked", lang });
+      const card = view.locator('[data-store-state="locked"]');
+      await expect(card.getByRole("heading")).toHaveText(
+        lang === "ru" ? "База данных занята" : "The database is in use",
+      );
+      await expect(card).not.toContainText(
+        lang === "ru" ? "копии базы" : "database backup",
+      );
+      await expect(card).not.toContainText(
+        lang === "ru" ? "Версия схемы" : "schema version",
+      );
+      for (const width of widths) {
+        await view.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await view.evaluate(() => document.fonts.ready);
+        await shot(view, {
+          path: info.outputPath(`store-held-${lang}-${width}.png`),
+          animations: "disabled",
+        });
+      }
+    }
+  },
+);
+
 for (const chooseProject of [true, false]) {
   test(`a degraded desktop upgrade has one recovery and returns to ${chooseProject ? "the selected project" : "Settings"}`, async ({
     page,

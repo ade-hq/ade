@@ -6425,7 +6425,7 @@ export const ru: typeof en = {
       order: `${appName} при запуске из проекта выбирает первый аккаунт каждого клиента в списке.`,
       autoMove: "Автоматически переносить сессии",
       autoMoveNote:
-        "При подтверждённом лимите переносит сессию на другую подписку из списка выше без доплат.",
+        "При подтверждённом лимите переносит сессию на другую подписку из аккаунтов проекта без доплат.",
       share: "Доля проекта",
       shareChanged: (share: string) => `Доля проекта: ${share}.`,
       preferred: "Предпочтительные аккаунты",
@@ -6449,12 +6449,23 @@ export const ru: typeof en = {
       downAccount: (name: string) => `Опустить ${name} в списке`,
       removeAccount: (name: string) => `Убрать ${name} из проекта`,
       cap: "Предел расходов",
-      amount: "Сумма в младших единицах",
+      amount: "Сумма",
+      amountProblem: {
+        format: (example: string) =>
+          `Введите сумму цифрами без пробелов, например ${example}.`,
+        zero: "Сумма должна быть больше нуля.",
+        digits: (currency: string, digits: number) =>
+          digits === 0
+            ? `Для ${currency} введите целую сумму, без дробной части.`
+            : `Для ${currency} введите не больше ${digits} знаков после запятой.`,
+        large: (largest: string) =>
+          `Слишком большая сумма. Введите не больше ${largest}.`,
+      },
       currency: "Код валюты",
       period: "Период",
       periods: { day: "в день", week: "в неделю", month: "в месяц" },
-      capSummary: (amount: number, currency: string, period: string) =>
-        `Предел расходов · ${amount} в младших единицах ${currency} ${period}`,
+      capSummary: (amount: string, currency: string, period: string) =>
+        `Предел расходов · ${amount}\u00a0${currency} ${period}`,
       capNote: `${appName} сохраняет пределы расходов. Контроль расходов появится позже.`,
       changed:
         "Настройки аккаунтов изменились. Отмените правку и откройте её снова, чтобы загрузить новые настройки.",

@@ -593,6 +593,31 @@
   display: flex;
 }
 
+/* A refused amount says why under its own field; the fields beside it keep
+   their line, so the names of all three have one size and one gap. */
+.project-account-list > li > .project-account-cap {
+  align-items: start;
+}
+
+.project-account-list > li > .project-account-cap label {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+}
+
+.project-account-list
+  > li
+  > .project-account-cap
+  > .project-account-field
+  > span {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.project-account-cap .core-error {
+  margin: 0;
+}
+
 .project-account-cap :is(select, input),
 .project-account-fields label > input {
   width: 100%;
