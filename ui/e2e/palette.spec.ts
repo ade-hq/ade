@@ -2011,8 +2011,12 @@ type Arrival = {
   refused?: string;
 };
 
-/** How far parts.tsx keeps what it brings into view from the screen's edge. */
-const clearOfEdge = 12;
+/**
+ * How far above the screen's edge a refusal in a role's row ends: the page
+ * brings the box around it into view, which has 8px under the refusal
+ * (team.css) and keeps 12px clear of the edge (core.css, `.press-answer`).
+ */
+const clearOfEdge = 8 + 12;
 
 /**
  * The refusal under `pressed` and `pressed` itself are whole on the screen,
@@ -2021,7 +2025,7 @@ const clearOfEdge = 12;
 async function movedForRefusal(page: Page, pressed: Locator, stood: Layout) {
   const refusal = page
     .locator(".roster-item", { has: pressed })
-    .locator(".press-answer");
+    .getByRole("alert");
   await expect(refusal).toBeInViewport({ ratio: 1 });
   await expect(pressed).toBeInViewport({ ratio: 1 });
   await frames(page);
@@ -2033,7 +2037,7 @@ async function movedForRefusal(page: Page, pressed: Locator, stood: Layout) {
     const edge =
       area === document.scrollingElement
         ? innerHeight
-        : area.getBoundingClientRect().top + area.clientHeight;
+        : area.getBoundingClientRect().top + area.clientTop + area.clientHeight;
     return element.getBoundingClientRect().bottom - edge;
   });
   // How far past the edge the refusal would end, had the page not moved. A
