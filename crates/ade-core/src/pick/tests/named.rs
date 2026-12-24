@@ -176,3 +176,21 @@ fn a_short_claude_name_is_paused_with_its_family() {
         assert_eq!(paused(&setup, claude, "opus"), stops, "{project}");
     }
 }
+
+/// Event: the owner pauses a model, and a lead names an alias that can start it.
+#[test]
+fn an_alias_is_paused_with_every_family_it_can_start() {
+    for (model, stopped) in [
+        (OPUS, &["best", "default", "opusplan", "opusplan[1m]"][..]),
+        ("claude-sonnet-5-5", &["opusplan", "opusplan[1m]"][..]),
+        ("claude-haiku-5-5", &[][..]),
+    ] {
+        let mut setup = Setup::new(Kind::Implementation);
+        setup.pause("claude_code", model);
+        let policy = ActivePolicy::parse(setup.policy.to_string().as_bytes()).unwrap();
+        for name in ["best", "default", "opusplan", "opusplan[1m]"] {
+            let paused = policy.model_paused(PROJECT, AccountClient::ClaudeCode, name);
+            assert_eq!(paused, stopped.contains(&name), "{name} beside {model}");
+        }
+    }
+}

@@ -837,3 +837,48 @@ async fn a_replacement_that_never_started_does_not_hide_the_agents_own_pair() {
     assert_saved(&core, &away.agent.started, [CLAUDE, OPUS, "medium"]).await;
     assert_no_launch(&core);
 }
+
+/// Event: a replacement that waits for its person was stored at `ultracode`, as the client names
+/// it. The confirmed start weighs it again and runs at that level, not at the table's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirmed_replacement_at_ultracode_keeps_its_level() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let two = Pair::claude(&core, &mut owner, false).await;
+    // Nothing moves on its own here: the press does it.
+    let accounts = [(&two.first, None), (&two.second, None)];
+    plan(&core, &two.project, &accounts, &[], false);
+    policy(&core, |policy| {
+        policy["owner"]["effort_ceiling"] = json!("max");
+    });
+    let agent = Named::start(&core, &mut owner, &two.project, &two.first, [OPUS, "high"]).await;
+    two.first.reading(&core, 100, now() + HOUR);
+    let args = json!({"role_id":agent.started["role"]["id"], "expect_generation":1, "grace_ms":0,
+        "session":"new", "by_plan":true, "model":OPUS,
+        "handover":{"note":"skip", "confirm":true}});
+    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let handover = ok(&response)["handover"].clone();
+    assert_eq!(handover["phase"], "confirming", "{response}");
+    let changed = core
+        .db()
+        .execute(
+            "UPDATE role_handovers SET request = json_set(request, '$.to.effort', 'ultracode')
+             WHERE id = ?1 AND json_extract(request, '$.to.model') = ?2",
+            params![handover["id"].as_str(), OPUS],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+
+    let confirm = json!({"role_id":agent.started["role"]["id"], "handover_id":handover["id"],
+        "action":"start", "pack_sha256":handover["pack_sha256"]});
+    let confirming = tokio::spawn(async move {
+        let id = Uuid::now_v7();
+        owner.mutation("agent.handover_confirm", confirm, id).await
+    });
+    let launch = last_launch(&core);
+    assert_home(&launch, &two.second);
+    assert_started_on(&launch, [OPUS, "max"]);
+    let _proof = verified_claude(&core, &agent.terminal(2), &launch, false).await;
+    ok(&confirming.await.unwrap());
+}
