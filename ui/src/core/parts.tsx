@@ -5,6 +5,7 @@ import {
   Show,
   createEffect,
   createSignal,
+  onCleanup,
   useContext,
   type Accessor,
 } from "solid-js";
@@ -180,6 +181,22 @@ const bringIntoView = (element: HTMLElement | undefined) =>
 
 const settleMs = 5_000;
 
+/** Runs `then` at the person's next move; the returned function stops waiting for it. */
+function onNextMove(then: () => void) {
+  const moves = new AbortController();
+  const moved = () => {
+    moves.abort();
+    then();
+  };
+  for (const move of ["pointerdown", "wheel", "touchmove", "keydown"])
+    document.addEventListener(move, moved, {
+      capture: true,
+      passive: true,
+      signal: moves.signal,
+    });
+  return () => moves.abort();
+}
+
 /**
  * Brings the answer into view and holds it there while the page settles: a button of the answer
  * can load after its words, and a list above it can be read again. The person's next move ends it.
@@ -193,52 +210,68 @@ function keepInView(element: HTMLElement) {
     frame = requestAnimationFrame(show);
   };
   show();
-  const moves = new AbortController();
   const stop = () => {
     cancelAnimationFrame(frame);
     clearTimeout(timer);
-    moves.abort();
+    forget();
   };
   const timer = setTimeout(stop, settleMs);
-  for (const move of ["pointerdown", "wheel", "touchmove", "keydown"])
-    document.addEventListener(move, stop, {
-      capture: true,
-      passive: true,
-      signal: moves.signal,
-    });
+  const forget = onNextMove(stop);
   return stop;
 }
 
 /**
  * The answer to a press comes into view when it is drawn: past a phone's edge it would be missed,
  * and the app would seem to hang. The focus stays where it is. An answer that nobody pressed for
- * here moves nothing, nor does one that already stood on the page.
+ * here moves nothing, nor does one that already stood on the page. A person who has moved on
+ * since the press is brought to the answer once and is not held there.
  *
  * `running` is for a place that answers every run of an action: each run then counts as a press.
+ * The answer stands right under what was pressed. Where several controls share one, `pressed`
+ * takes the name of the control, and the place that draws the answer asks `at` for it.
  */
 export function createAnswerView(
   answer: () => unknown,
   running: () => boolean = () => false,
 ) {
-  let pressed = false;
+  /** The press that has no answer yet. */
+  let press: { moved: boolean } | undefined;
+  let forget = () => {};
   let place: HTMLElement | undefined;
+  const [control, setControl] = createSignal<string>();
+  const listen = () => {
+    forget();
+    const made = { moved: false };
+    press = made;
+    forget = onNextMove(() => {
+      made.moved = true;
+    });
+  };
+  onCleanup(() => forget());
   createEffect(running, (now) => {
-    if (now) pressed = true;
+    if (now) listen();
   });
   createEffect(answer, (shown) => {
-    if (!shown || !pressed) return;
-    pressed = false;
-    if (place) return keepInView(place);
+    if (!shown || !press) return;
+    const { moved } = press;
+    press = undefined;
+    forget();
+    if (!place) return;
+    if (!moved) return keepInView(place);
+    bringIntoView(place);
   });
   return {
-    /** Call it when the form is sent. */
-    pressed: () => {
-      pressed = true;
+    /** Call it when the form is sent, or the control `name` is pressed. */
+    pressed: (name?: string) => {
+      listen();
+      setControl(name);
     },
+    /** Whether the last press was of the control `name`; without one, of an unnamed control. */
+    at: (name?: string) => control() === name,
     /** The `onClick` of that box: its buttons send the form again, its links do not. */
     again: (event: MouseEvent) => {
       if (event.target instanceof Element && event.target.closest("button"))
-        pressed = true;
+        listen();
     },
     /** The `ref` of the box that draws the answer; its class is `press-answer`. */
     place: (element: HTMLElement) => {
