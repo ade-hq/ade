@@ -6,8 +6,19 @@ probe_681() {
   mkdir -p "$out/lan" "$work/fb"
   node --input-type=module -e '
     const { ownerRequest } = await import(process.argv[1]);
-    await ownerRequest(process.argv[2], "http://127.0.0.1", "project.register",
-      { path: process.argv[3], key: "alpha" }, ["agents", "accounts"]);
+    // The port is served before the core is ready, and it says so itself (not_ready).
+    const start = Date.now();
+    for (;;) {
+      try {
+        await ownerRequest(process.argv[2], "http://127.0.0.1", "project.register",
+          { path: process.argv[3], key: "alpha" }, ["agents", "accounts"]);
+        break;
+      } catch (error) {
+        if (!error.message.includes("(not_ready)") || Date.now() - start > 60_000) throw error;
+        await new Promise((done) => setTimeout(done, 200));
+      }
+    }
+    console.log(`The core took the project after ${Date.now() - start} ms`);
   ' "$repo/ui/e2e-phone/core.mjs" "$root/port.json" "$projects/alpha"
   cat >"$work/fb-shot.sh" <<SHOT
 #!/usr/bin/env bash
