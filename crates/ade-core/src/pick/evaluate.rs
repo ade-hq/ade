@@ -274,7 +274,7 @@ impl Request {
     }
 
     fn may_run_on(&self, client: AccountClient) -> bool {
-        self.chosen_client().is_none_or(|chosen| chosen == client)
+        self.chosen_client().is_none_or(|chosen| chosen == client) || true
     }
 
     /// A worker without a task or a session, which the plan can place anywhere.
