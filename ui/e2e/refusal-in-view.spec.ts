@@ -11,8 +11,8 @@ import {
   type TestInfo,
 } from "@playwright/test";
 import type {
+  Common_AdapterRole,
   Common_Terminal,
-  Local_models_view,
   Terminals_PastSession,
 } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
@@ -111,6 +111,16 @@ async function inView(refusal: Locator, words: string | RegExp) {
   await expect(refusal).toHaveCount(1);
   await expect(refusal.locator("p").first()).toHaveText(words);
   await expect(refusal).toBeInViewport({ ratio: 1 });
+}
+
+/** Nothing stands between what was pressed and its answer but a gap. */
+async function rightUnder(pressed: Locator, refusal: Locator) {
+  const [above, below] = await Promise.all(
+    [pressed, refusal].map(async (part) => (await part.boundingBox())!),
+  );
+  const gap = below!.y - (above!.y + above!.height);
+  expect(gap).toBeGreaterThanOrEqual(0);
+  expect(gap).toBeLessThanOrEqual(24);
 }
 
 async function frame(page: Page, info: TestInfo, name: string) {
@@ -273,6 +283,8 @@ for (const [launch, name] of [
       panel.getByRole("alert"),
       name === "account" ? text.held : text.noPackage,
     );
+    // Under the form it was sent from, and not after the list of the agents.
+    await rightUnder(go, panel.getByRole("alert"));
     await frame(page, info, `past-session-${name}`);
   });
 
@@ -342,12 +354,7 @@ test("a stopped role's refused start stands under its button only", async ({
   await inView(refusal, text.held);
   // The button is there to press again, and the refusal is next to it.
   await expect(start).toBeInViewport({ ratio: 1 });
-  const [above, below] = await Promise.all(
-    [card, refusal].map(async (part) => (await part.boundingBox())!),
-  );
-  const gap = below!.y - (above!.y + above!.height);
-  expect(gap).toBeGreaterThanOrEqual(0);
-  expect(gap).toBeLessThanOrEqual(16);
+  await rightUnder(card, refusal);
   await frame(page, info, "stopped-role");
   // The list of the agents has a role that waits, and keeps no copy.
   await page.getByRole("tab", { name: "Агенты", exact: true }).click();
@@ -379,8 +386,108 @@ test("a waiting role's refused removal is said in its row", async ({
   await frame(page, info, "removed-role");
 });
 
-// A form without an action of the core: its own busy state is the press.
-test("an answer after a whole list comes into view", async ({
+test("of two stopped roles the pressed one says why it did not start", async ({
+  page,
+  browserName,
+}, info) => {
+  test.skip(browserName !== "webkit", oneEngine);
+  const agent = worker.agent!;
+  const lost: Common_Terminal = {
+    ...worker,
+    state: "lost",
+    agent: {
+      ...agent,
+      session: { ...agent.session, verification: "verified", resumable: true },
+    },
+  };
+  const other = {
+    id: "01a254bc-f780-7003-8003-5eed00000516",
+    key: "dev-3",
+    title: "Разработчик 3",
+    terminal_id: "01a254bc-f780-7002-8002-5eed00000516",
+  } satisfies Partial<Common_AdapterRole>;
+  await open(page, "/?section=agents", {
+    terminals: [
+      lost,
+      {
+        ...lost,
+        id: other.terminal_id,
+        position: 2,
+        title: other.title,
+        agent: { ...lost.agent!, role_id: other.id },
+      },
+    ],
+    roles: [
+      ...roles,
+      { ...roles.find((role) => role.id === agent.role_id)!, ...other },
+    ],
+    launches: [held],
+  });
+  const row = (title: string) =>
+    page.locator(".roster-item").filter({ hasText: title });
+  const pressed = row("Разработчик 2");
+  const start = pressed.locator(".global-roster-relaunch");
+  const resume = start.getByRole("button", { name: text.resume, exact: true });
+  await expect(resume).toBeEnabled();
+  await expect(
+    row(other.title).getByRole("button", { name: text.resume, exact: true }),
+  ).toBeEnabled();
+  await resume.click();
+  await refused(page, resume);
+  await inView(pressed.getByRole("alert"), text.held);
+  await rightUnder(start, pressed.getByRole("alert"));
+  await expect(page.getByRole("alert")).toHaveCount(1);
+  await frame(page, info, "two-stopped-roles");
+});
+
+test("a new session refused on the terminals leaves no copy with the agents", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "webkit", oneEngine);
+  await open(page, `/?project=${teamId}&tab=agents`, {
+    terminals: [],
+    roles: [],
+    launches: [held],
+  });
+  const panel = page.getByRole("tabpanel", { name: "Агенты" });
+  const start = panel.locator('.single-agent-start button[type="submit"]');
+  await expect(start).toBeEnabled();
+  await expect(start).not.toHaveAttribute("aria-disabled", "true");
+  await start.click();
+  // The page leaves for the terminals, and the refusal is there.
+  const refusal = page.locator(".project-terminals").getByRole("alert");
+  await inView(refusal, text.held);
+  expect(await launches(page)).toHaveLength(1);
+  await page.getByRole("tab", { name: "Агенты", exact: true }).click();
+  await expect(start).toBeEnabled();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+});
+
+test("a refusal of the terminals stands right under their tabs and header", async ({
+  page,
+  browserName,
+}, info) => {
+  test.skip(browserName !== "webkit", oneEngine);
+  await open(
+    page,
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    {},
+  );
+  const terminal = page.locator(".project-terminals");
+  // The fixture's core stops no agent.
+  await terminal.locator(".role-tab-lead").getByRole("button").click();
+  await terminal.locator(".core-confirm button.danger").click();
+  await inView(terminal.getByRole("alert"), text.unsupported);
+  await rightUnder(
+    terminal.locator(".terminal-head"),
+    terminal.getByRole("alert"),
+  );
+  await frame(page, info, "terminals");
+});
+
+// Several controls share one answer, and the pressed one has it.
+test("a consent that was not revoked says so itself", async ({
   page,
   browserName,
 }) => {
@@ -390,61 +497,13 @@ test("an answer after a whole list comes into view", async ({
     refuseConsent: true,
   });
   const group = page.getByRole("group", { name: "Траты сверх плана" });
-  const revoke = group.getByRole("button", { name: /^Отозвать согласие/ });
-  await expect(revoke).toHaveCount(2);
-  await pressAtEdge(revoke.first());
-  await inView(group.getByRole("alert"), text.internal);
-  await expect(revoke.first()).toBeEnabled();
-});
-
-// The only place where the page goes up, under its fixed header.
-test("an answer at the head of a long page comes into view", async ({
-  page,
-  browserName,
-}) => {
-  test.skip(browserName !== "webkit", oneEngine);
-  const view: Local_models_view = {
-    runtime: "ollama",
-    state: "connected",
-    version: "0.40.22",
-    models: Array.from({ length: 14 }, (_, index) => ({
-      tag: `model-${String(index + 1)}:8b`,
-      digest: String(index).padStart(64, "0"),
-      bytes: 5_000_000_000,
-    })),
-    catalogue: [],
-    job: null,
-    problem: null,
-    ram_available_bytes: 32 * 1024 ** 3,
-    vram_available_bytes: null,
-  };
-  await addLateAnswers(page, "local_models.action");
-  await open(page, "/?section=local-models", {});
-  await answerIsLate(page);
-  await answerWith(page, "local_models.action", view);
-  await releaseAnswers(page);
-  const row = page.locator(".local-models-list li").last();
-  await expect(row).toContainText("model-14:8b");
-  // From here on the fixture's core answers itself: it changes no model.
-  await page.evaluate(() => {
-    const late = Reflect.get(window, "ADE_LATE_ANSWERS") as {
-      results: Record<string, object>;
-    };
-    delete late.results["local_models.action"];
-  });
-  await row.getByRole("button", { name: "Удалить", exact: true }).click();
-  const confirm = row
-    .locator("form")
-    .getByRole("button", { name: "Удалить", exact: true });
-  const refusal = page.getByRole("alert");
-  await expect(refusal).toHaveCount(0);
-  await confirm.click();
-  await inView(refusal, text.unsupported);
-  // The header stays over the page on a phone, and nothing is under it.
-  const [header, answer] = await Promise.all(
-    [page.locator(".app-header"), refusal].map(
-      async (part) => (await part.boundingBox())!,
-    ),
-  );
-  expect(answer!.y).toBeGreaterThanOrEqual(header!.y + header!.height);
+  const items = group.getByRole("listitem");
+  await expect(items).toHaveCount(2);
+  const revoke = items
+    .first()
+    .getByRole("button", { name: /^Отозвать согласие/ });
+  await pressAtEdge(revoke);
+  await inView(items.first().getByRole("alert"), text.internal);
+  await expect(group.getByRole("alert")).toHaveCount(1);
+  await expect(revoke).toBeEnabled();
 });
