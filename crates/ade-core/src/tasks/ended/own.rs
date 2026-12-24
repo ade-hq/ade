@@ -84,11 +84,7 @@ impl OwnStop {
                 (Reason::Exited, ProcessExit, None, None)
             }
             // The person's close of the window leaves no intent.
-            None if ended.end_reason == Some(EndReason::CoreStop)
-                && store
-                    .drains()?
-                    .contains_key(&(terminal.to_owned(), ended.n)) =>
-            {
+            None if ended.end_reason == Some(EndReason::CoreStop) => {
                 with_core = true;
                 (Reason::Exited, ProcessExit, None, None)
             }
@@ -172,17 +168,20 @@ pub(crate) fn own_stop(
                 .worker_ended
                 .as_ref()
                 .is_some_and(|previous| previous.goes_on == Some(true));
-        match &assignment.worker_ended {
+        let intent = (own.terminal.clone(), own.ended.n);
+        let again = store
+            .drains()
+            .map_err(|_| internal())?
+            .contains_key(&intent);
+        let known = assignment.worker_ended.as_ref();
+        match known.filter(|previous| !(again && previous.reason == Reason::Exited)) {
             Some(previous) if previous.reason == Reason::Exited => {}
             // Its turn had ended before the core did.
             Some(previous)
                 if own.with_core
                     && matches!(
                         previous.reason,
-                        Reason::TurnEnded
-                            | Reason::TurnFailed
-                            | Reason::SignedOut
-                            | Reason::Refused
+                        Reason::TurnEnded | Reason::SignedOut | Reason::Refused
                     ) => {}
             Some(previous) if previous.reason == Reason::NoAccount && !left => {
                 account_follows(service, store, terminal);
@@ -203,7 +202,7 @@ pub(crate) fn own_stop(
                 let recovery = own.recovery(store).map_err(|_| internal())?;
                 stop.goes_on |= recovery.is_some();
                 // An attempt of a recovery that is still open: its stop has been told.
-                if recovery.is_some_and(|episode| episode.generation != own.ended.n) {
+                if recovery.is_some_and(|episode| episode.generation > own.ended.n) {
                     write(service, store, &task, assignment, Some(stop.record(at)))?;
                 } else {
                     tell(service, store, task, &assignments, assignment, &stop, at)?;
@@ -295,12 +294,10 @@ fn lost_in_a_move(store: &Store, terminal: &str) -> Result<bool, StoreError> {
         began <= ended && over.is_some_and(|over| ended <= over)
     };
     let moved = store.latest_account_move(terminal)?.is_some_and(|one| {
-        one.op_id.is_none()
-            && one.state == MoveState::Failed
-            && within(one.created_at, one.finished_at)
+        one.state == MoveState::Failed && within(one.created_at, one.finished_at)
     });
     let handed_over = store.latest_handover(&role)?.is_some_and(|one| {
-        one.op_id == one.id
+        one.op_id != one.id
             && one.phase == AdapterHandoverPhase::Failed
             && one.terminal_id == terminal
             && within(one.created_at, one.ended_at)
