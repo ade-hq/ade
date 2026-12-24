@@ -190,7 +190,7 @@ impl Before {
                 AccountClient::Codex => codex_binding::last_turn_done(state),
                 _ if state.last_turn().is_some()
                     && !(state.ended_in == Some(AdapterState::WaitingInput)
-                        && state.last_stop >= state.last_prompt_submit) =>
+                        && state.last_stop > state.last_prompt_submit) =>
                 {
                     Some(false)
                 }
@@ -198,7 +198,7 @@ impl Before {
                 // that the client began itself: the work before it can still stand.
                 _ => state.last_own_turn().map(|_| {
                     let (prompt, stop) = state.own_turn();
-                    stop >= prompt
+                    stop > prompt
                 }),
             };
             if let Some(ended) = ended {
@@ -648,6 +648,39 @@ mod tests {
             Some(equal),
             WaitingInput
         ));
+    }
+
+    /// Probe only: each place by itself, and the order that must stay an open turn.
+    fn probe(last: (i64, i64), own: Option<(i64, i64)>, ended_in: AdapterState) -> bool {
+        let home = tempfile::tempdir().unwrap();
+        let some = |(prompt, stop)| (Some(prompt), Some(stop));
+        let mut one = past(AccountClient::ClaudeCode, home.path(), 1);
+        (one.state.last_prompt_submit, one.state.last_stop) = some(last);
+        one.state.before_notice = own.map(some);
+        one.state.ended_in = Some(ended_in);
+        let generations = vec![one];
+        Before {
+            generations,
+            carried: None,
+        }
+        .terminal_turn_ended()
+    }
+
+    #[test]
+    fn probe_627_the_first_place_alone() {
+        let own = Some((AT, AT + 1));
+        assert!(probe((AT + 5, AT + 5), own, AdapterState::WaitingInput));
+    }
+
+    #[test]
+    fn probe_627_the_second_place_alone() {
+        let own = Some((AT, AT));
+        assert!(probe((AT + 5, AT + 6), own, AdapterState::WaitingInput));
+    }
+
+    #[test]
+    fn probe_627_a_prompt_that_came_last_stays_open() {
+        assert!(!probe((AT, AT), None, AdapterState::Running));
     }
 
     /// Codex keeps one rollout for the session, whichever generation wrote to it.
