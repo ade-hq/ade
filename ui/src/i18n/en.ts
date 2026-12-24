@@ -1930,6 +1930,17 @@ export const en = {
       taskOpen: "Not done",
       image: "Image",
     },
+    links: {
+      address: "Link actions",
+      file: "File actions",
+      openLine: (line: number) => `Open in IDE at line ${line}`,
+      noLine:
+        "Opens at the start of the file: this editor does not take a line number",
+      showFolder: "Show the file's folder",
+      outside: "This file is not in the project's folders",
+      openFailed: "Could not open the file. Check Settings → General → Editor.",
+      hint: (key: string) => `${key}+click: link actions`,
+    },
     screenReader: "Terminal screen reader",
     attach: "Attach",
     detach: "Detach",
