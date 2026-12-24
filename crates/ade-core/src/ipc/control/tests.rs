@@ -124,6 +124,9 @@ struct Core {
     owner_pid: u32,
 }
 
+/// The probe: the folders whose client has no answer yet.
+static HELD_ANSWERS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 impl Core {
     fn start(containment: FakeContainment) -> Self {
         Self::start_with_config(containment, "")
@@ -214,6 +217,13 @@ impl Core {
                     return;
                 }
                 if claude_answers::asked(&args) {
+                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    let home = home.map(std::path::PathBuf::from).unwrap_or_default();
+                    while HELD_ANSWERS.lock().unwrap().contains(&home) {
+                        if ctx.sleep(Duration::from_millis(10)).is_err() {
+                            return;
+                        }
+                    }
                     claude_answers::answer(&ctx);
                     return;
                 }

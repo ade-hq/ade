@@ -131,6 +131,7 @@ async fn an_agent_that_the_core_stops_with_every_account_used_up_is_told_before_
     let core = looks_often("");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    HELD_ANSWERS.lock().unwrap().push(pair.first.home.clone());
     let mut lead = lead(&core, &mut owner, &pair, "lead").await;
     let (started, launch) = core
         .launch(
@@ -171,6 +172,28 @@ async fn an_agent_that_the_core_stops_with_every_account_used_up_is_told_before_
         used.is_some_and(|used| used >= 100.0).then_some(())
     })
     .await;
+    let stored = || -> String {
+        let reading = "SELECT reading FROM account_readings WHERE account_id = ?1";
+        core.db()
+            .query_row(reading, [&pair.first.id], |row| row.get(0))
+            .unwrap()
+    };
+    println!("PROBE while the answer is held: {}", stored());
+    HELD_ANSWERS.lock().unwrap().clear();
+    let released = Instant::now();
+    wait("PROBE the recorded numbers in its place", || {
+        (!stored().contains("claude_statusline")).then_some(())
+    })
+    .await;
+    panic!(
+        "PROBE {:?} after the release: {}",
+        released.elapsed(),
+        stored()
+    );
+}
+
+#[cfg(any())]
+async fn the_rest_of_the_case() {
     pair.second.reading(&core, 100, reset * 1000);
     // A full reading of its own account would stop it the other way, in the next case.
     pair.first.reading(&core, 20, reset * 1000);
