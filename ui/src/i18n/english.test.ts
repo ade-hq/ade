@@ -4,10 +4,11 @@ import { flush } from "solid-js";
 import { beforeAll, expect, test } from "vitest";
 import type {
   Common_RestartObstacle,
+  Common_Terminal,
   Common_Waits,
 } from "../ipc/wire.generated";
 import { catalogs, setLanguage } from "../strings";
-import { restartObstacle } from "../waiting/agent-wait";
+import { restartObstacle, waitTitle } from "../waiting/agent-wait";
 
 beforeAll(() => {
   setLanguage("en");
@@ -21,6 +22,10 @@ const wait = (reason: Common_Waits["reason"]): Common_Waits => ({
   reason,
   since: "2026-12-24T09:00:00.000Z",
 });
+
+/** The words of a row in «Overview» about a tab that waits with this. */
+const title = (reason: Common_Waits["reason"]) =>
+  waitTitle({ title: "Developer" } as Common_Terminal, wait(reason));
 
 test("limit-reset: the state of a role at its limit", () => {
   expect(en.terminal.role.limitWasReset).toBe("Limit reset");
@@ -57,4 +62,10 @@ test("self-restart: each reason why adehq did not restart a role", () => {
     ).toBe(reason);
   // Without an obstacle none is made up.
   expect(restartObstacle(wait("limit_reset"))).toBeUndefined();
+});
+
+test("account-hooks: the row of a role whose client asks about the hooks", () => {
+  expect(title("hooks_question")).toBe(
+    "Developer: Codex asks about adehq's hooks",
+  );
 });
