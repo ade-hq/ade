@@ -3604,9 +3604,14 @@ test.describe("the client a person chose", () => {
       ],
     },
   };
+  /** The plan has no room, and the account the person chose is the agent's own. */
+  const onSpent = (of: Preview): Preview => ({
+    ...of,
+    choice: { ...of.choice!, account_id: spent.id, client: spent.client },
+  });
   /** The agent waits on Claude Code, whose account is at its limit. */
   const waits = (chosen_client?: Common_AccountClient) => ({
-    previews: noRoom,
+    previews: { new: onSpent(noRoom.new), resume: onSpent(noRoom.resume) },
     accounts: [spent, planned],
     roles: [
       {
