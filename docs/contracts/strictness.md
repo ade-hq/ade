@@ -219,15 +219,14 @@ Two features, both requiring `tasks`. `not_done` adds the field to `task.return`
 | Operation | Args |
 | --- | --- |
 | `task.not_done.seen` | `task_id`, and `at` of the list that was on the screen |
-| `strictness.get` | `project_id`; gives all steps, with who chose each and when, the makers, and the conflicts |
-| `strictness.set` | `project_id`, one of `branch` and `task_id` or neither, `step` (null takes it away), `own?`, `why?` |
+| `strictness.get` | `project_id`; gives the step of the project and of each branch, with who chose it and when and whether it is `one_maker`, and the makers; the conflicts later |
+| `strictness.set` | `project_id`, `branch?`, `step` (null takes it away), `own?` (all five values, only with the step `own`; those of a named step are stored as that step). `why?` comes with the PM's proposal, `task_id?` with a task's own step. |
 | `strictness.conflict` | `setting`, `source` |
 
-Who may call them, with the letters and columns of tasks 7.3, where `task.not_done.seen` stands. A row moves there together with its code, since the core's cases compare that table with the core's own.
+Who may call them, with the letters and columns of tasks 7.3, where `task.not_done.seen` and `strictness.get` stand. A row moves there together with its code, since the core's cases compare that table with the core's own. `strictness.set` stands there with `no` for every role until a PM's proposal is built.
 
 | Operation | `pm` | `lead` | `duty` | `worker` | `reviewer` | `agent` | outside |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `strictness.get` | P | P | P | P | P | P | all |
 | `strictness.set` | P | no | no | no | no | no | no |
 | `strictness.conflict` | P | P | P | P | P | P | no |
 

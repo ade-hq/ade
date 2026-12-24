@@ -6,7 +6,7 @@ use super::{
     control,
     envelope::{Approval, RequestTag},
     lan, local_models, meetings, owner_pages, pick, projects, remote, search, session, settings,
-    sprints, tasks, telemetry, terminals, usage, worktrees,
+    sprints, strictness, tasks, telemetry, terminals, usage, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +180,8 @@ requests! {
     TaskNotDoneSeen(IdempotentCall<tasks::TaskNotDoneSeenArgs>) => "task.not_done.seen", "tasks", "task_not_done_seen_request";
     TaskPolicyGet(Call<tasks::TaskPolicyGetArgs>) => "task.policy.get", "tasks", "task_policy_get_request";
     TaskPolicySet(Call<tasks::TaskPolicySetArgs>) => "task.policy.set", "tasks", "task_policy_set_request";
+    StrictnessGet(Call<strictness::StrictnessGetArgs>) => "strictness.get", "tasks", "strictness_get_request";
+    StrictnessSet(IdempotentCall<strictness::StrictnessSetArgs>) => "strictness.set", "tasks", "strictness_set_request";
     MailSend(IdempotentCall<tasks::MailSendArgs>) => "mail.send", "tasks", "mail_send_request";
     MailInbox(Call<tasks::MailInboxArgs>) => "mail.inbox", "tasks", "mail_inbox_request";
     MailAck(Call<tasks::MailAckArgs>) => "mail.ack", "tasks", "mail_ack_request";

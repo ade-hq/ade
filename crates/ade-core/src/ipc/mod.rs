@@ -385,6 +385,7 @@ struct Features {
     tasks: bool,
     task_diff: bool,
     not_done: bool,
+    strictness: bool,
     window_close: bool,
     project_run: bool,
     owner_pages: bool,
@@ -414,6 +415,7 @@ impl Features {
             tasks: has(crate::wire::tasks::FEATURE),
             task_diff: has(crate::wire::tasks::DIFF_FEATURE),
             not_done: has(crate::wire::tasks::NOT_DONE_FEATURE),
+            strictness: has(crate::wire::strictness::FEATURE),
             window_close: has(crate::wire::session::WINDOW_CLOSE_FEATURE),
             project_run: has(crate::wire::project_run::FEATURE),
             owner_pages: has("owner_pages"),
@@ -440,6 +442,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         tasks,
         task_diff,
         not_done,
+        strictness,
         control,
         window_close,
         project_run,
@@ -515,6 +518,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                 task_phone_op(op)
                     && (task_diff || **op != crate::wire::tasks::DIFF_OP)
                     && (not_done || **op != crate::wire::tasks::NOT_DONE_OP)
+                    && (strictness || !crate::wire::strictness::OPS.contains(op))
             }))
             .chain(
                 (control && principal.kind == PrincipalKind::Phone)
@@ -572,6 +576,8 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let tasks = requested.tasks && agents;
     let task_diff = tasks && requested.task_diff;
     let not_done = tasks && requested.not_done;
+    // Not offered before the proposal of a PM and the command line are built (strictness.md 8).
+    let strictness = false;
     let window_close = requested.window_close && owner;
     let project_run = requested.project_run;
     let worktree_cleanup = requested.worktree_cleanup && extension_caller;
@@ -644,6 +650,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 tasks,
                 task_diff,
                 not_done,
+                strictness,
                 control,
                 window_close,
                 project_run,

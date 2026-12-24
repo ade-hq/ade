@@ -1207,6 +1207,16 @@ export type Wire = {
       result: Common_task_policy_result;
       idempotent: false;
     };
+    "strictness.get": {
+      args: Common_strictness_get_args;
+      result: Common_strictness_get_result;
+      idempotent: false;
+    };
+    "strictness.set": {
+      args: Common_strictness_set_args;
+      result: Common_strictness_set_result;
+      idempotent: true;
+    };
     "mail.send": {
       args: Common_mail_send_args;
       result: Common_mail_result;
@@ -3500,6 +3510,26 @@ export type Common_task_policy_set_args = {
   policy: Common_TaskPolicy;
 };
 
+export type Common_strictness_get_args = {
+  project_id: Common_Uuid7;
+};
+
+export type Common_strictness_get_result = {
+  places: Common_StrictnessPlace[];
+  makers: Common_TaskVendor[];
+};
+
+export type Common_strictness_set_args = {
+  project_id: Common_Uuid7;
+  branch?: Common_BranchName;
+  step: Common_StrictnessStep | null;
+  own?: Common_StrictnessValues;
+};
+
+export type Common_strictness_set_result = {
+  strictness: Common_Strictness | null;
+};
+
 export type Common_mail_send_args = {
   project_id: Common_Uuid7;
   to: Common_TaskMailTo;
@@ -4043,6 +4073,7 @@ export type Events_subscription_event =
   | Events_task_updated
   | Events_sprint_changed
   | Events_sprint_membership_changed
+  | Events_strictness_updated
   | Events_mail_updated
   | Events_account_added
   | Events_account_updated
@@ -6045,6 +6076,39 @@ export type Common_TaskPolicy = {
   require_files_named: boolean;
 };
 
+export type Common_StrictnessPlace = {
+  branch: Common_BranchName | null;
+  strictness: Common_Strictness;
+  one_maker: boolean;
+};
+
+export type Common_TaskVendor =
+  | "anthropic"
+  | "openai"
+  | "google"
+  | "alibaba"
+  | "deepseek"
+  | "zhipu"
+  | "unknown";
+
+export type Common_StrictnessStep =
+  "draft" | "fast" | "usual" | "careful" | "maximum" | "own";
+
+export type Common_StrictnessValues = {
+  tests: "none" | "write" | "own_change" | "all" | "first";
+  review: "none" | "session" | "vendor" | "several";
+  rounds: number;
+  care: "go" | "look" | "ask" | "plan" | "full";
+  ci: "skip" | "project" | "all";
+};
+
+export type Common_Strictness = {
+  step: Common_StrictnessStep;
+  own?: Common_StrictnessValues;
+  by: Common_TaskActor;
+  at: Common_Timestamp;
+};
+
 export type Common_TaskMailTo =
   | {
       kind: "role";
@@ -6694,6 +6758,13 @@ export type Events_sprint_changed = Envelope_sub_event_base & {
 
 export type Events_sprint_membership_changed = Envelope_sub_event_base & {
   name?: "sprint.membership_changed";
+  data?: {
+    project_id: Common_Uuid7;
+  };
+};
+
+export type Events_strictness_updated = Envelope_sub_event_base & {
+  name?: "strictness.updated";
   data?: {
     project_id: Common_Uuid7;
   };
@@ -8289,15 +8360,6 @@ export type Pick_candidate = {
   };
 };
 
-export type Common_TaskVendor =
-  | "anthropic"
-  | "openai"
-  | "google"
-  | "alibaba"
-  | "deepseek"
-  | "zhipu"
-  | "unknown";
-
 export type Common_Scope =
   | {
       kind: "all";
@@ -8655,17 +8717,6 @@ export type Common_ControlIgnored = {
   truncated: boolean;
 };
 
-export type Common_StrictnessStep =
-  "draft" | "fast" | "usual" | "careful" | "maximum" | "own";
-
-export type Common_StrictnessValues = {
-  tests: "none" | "write" | "own_change" | "all" | "first";
-  review: "none" | "session" | "vendor" | "several";
-  rounds: number;
-  care: "go" | "look" | "ask" | "plan" | "full";
-  ci: "skip" | "project" | "all";
-};
-
 export type Common_TaskSubject =
   | {
       kind: "commit";
@@ -8970,13 +9021,6 @@ export type Common_ControlApprovalInvalidReason =
 
 export type Common_ControlNotIdleReason =
   "working" | "draft_possible" | "needs_owner" | "no_source";
-
-export type Common_Strictness = {
-  step: Common_StrictnessStep;
-  own?: Common_StrictnessValues;
-  by: Common_TaskActor;
-  at: Common_Timestamp;
-};
 
 export type Common_TaskErrorCode =
   | "future_time"

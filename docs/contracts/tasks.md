@@ -1251,6 +1251,8 @@ The optional `task_diff` feature requires `tasks` and `agents`. Without negotiat
 
 The optional `not_done` feature requires `tasks`. It adds `not_done` to `task.return`, `task.list` and `TaskSummary`, and `task.not_done.seen`. Without it these arguments are refused, the operation is `unknown_op`, and `task.return` passes as before ([strictness.md](strictness.md) 6).
 
+The `strictness` feature requires `tasks` too. It has `strictness.get` and `strictness.set`, which are `unknown_op` without it ([strictness.md](strictness.md) 8). The core does not offer it yet.
+
 ### 7.2 Operations
 
 Columns as in core-ipc 4.1. The wrapper names follow the operation, such as `task_create_request`. The [built-in board contract](task-board.md) defines sprint operations in the same `tasks` family.
@@ -1275,6 +1277,8 @@ Columns as in core-ipc 4.1. The wrapper names follow the operation, such as `tas
 | `task.policy.get` | read | project | none needed | `task_policy_get_args` / `task_policy_result` |
 | `task.not_done.seen` | write | task | by value | `task_not_done_seen_args` / `task_result` |
 | `task.policy.set` | write | project | by value | `task_policy_set_args` / `task_policy_result` |
+| `strictness.get` | read | project | none needed | `strictness_get_args` / `strictness_get_result` |
+| `strictness.set` | write | project | `op_id` | `strictness_set_args` / `strictness_set_result` |
 | `mail.send` | write | project, task | `op_id` | `mail_send_args` / `mail_result` |
 | `mail.inbox` | write | the caller's mailbox | by value (reading again returns the same) | `mail_inbox_args` / `mail_inbox_result` |
 | `mail.ack` | write | messages | by value | `mail_ack_args` / `mail_ack_result` |
@@ -1298,7 +1302,7 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 
 | Operation | `pm` | `lead` | `duty` | `worker` | `reviewer` | `agent` | outside |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `task.list`, `task.get`, `task.diff`, `task.events`, `task.report`, `task.policy.get`, `mail.list`, `merge.check` | P | P | P | P | P | P | all |
+| `task.list`, `task.get`, `task.diff`, `task.events`, `task.report`, `task.policy.get`, `strictness.get`, `mail.list`, `merge.check` | P | P | P | P | P | P | all |
 | `task.create`, `task.comment`, `task.archive` | P | P | no | no | no | no | no |
 | `sprint.list`, `sprint.get` | P | P | P | P | P | P | all |
 | `sprint.create`, `sprint.update`, `sprint.start`, `sprint.preview`, `sprint.complete` | P | P | no | no | no | no | no |
@@ -1310,7 +1314,7 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 | `event.wait` | P | P | P | P | P | P | no |
 | `review.submit` | O | O | no | O | O | no | no |
 | `review.resolve`, `review.verify_fix`, `review.allow_same_maker`, `merge.approve`, `merge.record` | H | H | no | no | no | no | no |
-| `task.policy.set`, `task.not_done.seen` | no | no | no | no | no | no | no |
+| `task.policy.set`, `task.not_done.seen`, `strictness.set` | no | no | no | no | no | no | no |
 
 In single-agent projects, the mailbox operations reach project-run failure messages only, and waits accept the mailbox condition only.
 
@@ -1331,8 +1335,9 @@ Topic `tasks` (`TaskTopic`), added to `Topic` and to the topics that `events.sub
 | --- | --- | --- |
 | `task.updated` | `task_updated_data`: the `TaskSummary` and the journal row, which is null when only a computed field changed (`status`, `ci`, the branch's tip). A merge of several tasks sends one per task. | after each commit that changes a task. Changes that come only from an agent's state are coalesced to at most one per second per task. |
 | `mail.updated` | `task_mail_updated_data`: the message as it is now | on sending and on each change of its delivery |
+| `strictness.updated` | `project_id` | after `strictness.set`. The step of every task of the project may be another one now, and no `task.updated` is sent for them: a view reads anew. |
 
-Both carry whole entities (core-ipc 7.1). The topic has no snapshot, as `roles` has none: a view subscribes, then calls `task.list`. `events.subscribe` with `tasks` on a connection without the feature fails as for `roles`.
+The first two carry whole entities (core-ipc 7.1). The topic has no snapshot, as `roles` has none: a view subscribes, then calls `task.list`. `events.subscribe` with `tasks` on a connection without the feature fails as for `roles`.
 
 The topic is for the window and the phone. Roles have no `events.subscribe` (control 4.4); they use `event.wait`.
 

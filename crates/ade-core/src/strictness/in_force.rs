@@ -251,7 +251,7 @@ pub(crate) fn risk(kind: TaskKind, step: StrictnessStep) -> Option<Risk> {
 }
 
 /// The table of strictness.md 2. None for `own`, which holds its values itself.
-fn values(step: StrictnessStep) -> Option<StrictnessValues> {
+pub(super) fn values(step: StrictnessStep) -> Option<StrictnessValues> {
     use StrictnessStep::{Careful, Draft, Fast, Maximum, Own, Usual};
     use {
         StrictnessCare as Care, StrictnessCi as Ci, StrictnessReview as Review,
@@ -274,7 +274,7 @@ fn values(step: StrictnessStep) -> Option<StrictnessValues> {
     })
 }
 
-fn named(given: &StrictnessValues) -> StrictnessStep {
+pub(super) fn named(given: &StrictnessValues) -> StrictnessStep {
     use StrictnessStep::{Careful, Draft, Fast, Maximum, Own, Usual};
     [Draft, Fast, Usual, Careful, Maximum]
         .into_iter()
@@ -282,13 +282,17 @@ fn named(given: &StrictnessValues) -> StrictnessStep {
         .unwrap_or(Own)
 }
 
+pub(super) fn held_values(held: &Strictness) -> Result<StrictnessValues, StoreError> {
+    values(held.step)
+        .or(held.own)
+        .ok_or(StoreError::InvalidData("a step of its own without values"))
+}
+
 fn counted(held: &Strictness, source: StrictnessSource) -> Result<StrictnessInForce, StoreError> {
     Ok(StrictnessInForce {
         step: held.step,
         source,
-        values: values(held.step)
-            .or(held.own)
-            .ok_or(StoreError::InvalidData("a step of its own without values"))?,
+        values: held_values(held)?,
         by: held.by.clone(),
         at: held.at.clone(),
     })

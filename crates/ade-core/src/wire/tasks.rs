@@ -43,6 +43,8 @@ pub const OPS: &[&str] = &[
     NOT_DONE_OP,
     "task.policy.get",
     "task.policy.set",
+    super::strictness::GET_OP,
+    super::strictness::SET_OP,
     "mail.send",
     "mail.inbox",
     "mail.ack",

@@ -124,6 +124,8 @@ pub(crate) fn project(
                     | "task.comment"
                     | "task.archive"
                     | "task.not_done.seen"
+                    | "strictness.get"
+                    | "strictness.set"
                     | "sprint.list"
                     | "sprint.get"
                     | "sprint.create"

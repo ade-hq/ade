@@ -1,0 +1,179 @@
+//! The steps that the person sets for a project and its branches (strictness.md 2 to 4).
+
+use super::*;
+use crate::{tasks::TaskFault, wire::common::Principal};
+
+struct Shop<'a> {
+    core: &'a Core,
+    principal: Principal,
+    project: String,
+    owner: Client,
+}
+
+impl<'a> Shop<'a> {
+    async fn new(core: &'a Core) -> Self {
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        Self {
+            core,
+            principal: serde_json::from_value(owner.welcome["principal"].clone()).unwrap(),
+            project: core.seed_project("shop"),
+            owner,
+        }
+    }
+
+    fn send(&self, caller: &Caller, message: Value) -> Result<Value, TaskFault> {
+        let service = &self.core.service;
+        service
+            .dispatch_task_on(caller, &self.principal, message, true)
+            .map(Value::Object)
+    }
+
+    /// Sets the step of the project, or of the branch that `more` names.
+    fn set(&self, caller: &Caller, step: Value, more: Value) -> Result<Value, TaskFault> {
+        let mut args = json!({"project_id":self.project,"step":step});
+        for (name, value) in more.as_object().unwrap() {
+            args[name] = value.clone();
+        }
+        let id = Uuid::now_v7();
+        self.send(
+            caller,
+            json!({"t":"req","id":1,"op":"strictness.set","op_id":id,"args":args}),
+        )
+    }
+
+    /// The places that hold a step, with its name and whether a second maker is missing.
+    fn places(&self, caller: &Caller) -> Vec<(Value, String, bool)> {
+        let args = json!({"project_id":self.project});
+        let held = self
+            .send(
+                caller,
+                json!({"t":"req","id":1,"op":"strictness.get","args":args}),
+            )
+            .unwrap();
+        let places = held["places"].as_array().unwrap().iter();
+        places
+            .map(|place| {
+                assert_eq!(place["strictness"]["by"], json!({"kind":"owner"}));
+                (
+                    place["branch"].clone(),
+                    place["strictness"]["step"].as_str().unwrap().into(),
+                    place["one_maker"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn the_person_sets_a_step_and_takes_it_away() {
+    run(async {
+        let core = Core::start();
+        let mut shop = Shop::new(&core).await;
+        let created = shop.owner.create(&shop.project, None).await;
+        let task = result(&created)["task"]["id"].clone();
+        let topics = json!({"topics":["tasks"],"project_id":shop.project});
+        result(&shop.owner.request("events.subscribe", topics, None).await);
+        let owner = Caller::Owner;
+        assert!(shop.places(&owner).is_empty());
+
+        let set = shop.set(&owner, json!("usual"), json!({})).unwrap();
+        assert_eq!(set["strictness"]["step"], "usual");
+        let updated = shop.owner.read().await;
+        assert_eq!(updated["name"], "strictness.updated");
+        assert_eq!(updated["data"], json!({"project_id":shop.project}));
+        let read = shop
+            .owner
+            .request("task.get", json!({"task":{"task_id":task}}), None);
+        let shown = result(&read.await)["task"]["strictness"].clone();
+        assert_eq!(
+            (&shown["step"], &shown["source"]),
+            (&json!("usual"), &json!("project"))
+        );
+
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &shop.project, "planner", "pm");
+        let branch = json!({"branch":"try"});
+        shop.set(&owner, json!("draft"), branch.clone()).unwrap();
+        let project = (Value::Null, "usual".to_owned(), false);
+        let both = [project.clone(), (json!("try"), "draft".into(), false)];
+        assert_eq!(shop.places(&pm), both);
+        for step in [json!("fast"), Value::Null] {
+            let refused = shop.set(&pm, step, branch.clone()).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::PermissionDenied);
+            assert_eq!(refused.details["reason"], "owner_only");
+        }
+        assert_eq!(shop.places(&pm), both);
+
+        let gone = shop.set(&owner, Value::Null, branch).unwrap();
+        assert_eq!(gone["strictness"], Value::Null);
+        assert_eq!(shop.places(&owner), [project]);
+    });
+}
+
+#[test]
+fn a_step_that_would_stop_every_merge_is_refused() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        let owner = Caller::Owner;
+        let maker = |id: &str, client: &str, position| {
+            add_account(&core.database(), &shop.project, id, client, position);
+        };
+        maker("0198c000-0000-7000-8000-0000000000c1", "claude_code", 0);
+        maker("0198c000-0000-7000-8000-0000000000c2", "claude_code", 1);
+        let own = |review: &str| json!({"own":{"tests":"write","review":review,"rounds":3,"care":"ask","ci":"project"}});
+        for (step, more) in [("careful", json!({})), ("own", own("vendor"))] {
+            let refused = shop.set(&owner, json!(step), more).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Conflict, "{step}");
+            assert_eq!(refused.details["reason"], "one_maker", "{step}");
+            assert_eq!(refused.details["makers"], json!(["anthropic"]), "{step}");
+        }
+        assert!(shop.places(&owner).is_empty());
+
+        let second = "0198c000-0000-7000-8000-0000000000c3";
+        maker(second, "codex", 2);
+        shop.set(&owner, json!("careful"), json!({})).unwrap();
+        for (step, more) in [("maximum", json!({})), ("own", own("several"))] {
+            let refused = shop.set(&owner, json!(step), more).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Unsupported, "{step}");
+            assert_eq!(refused.details["what"], "two_reviews", "{step}");
+        }
+        let careful = |one_maker| [(Value::Null, "careful".to_owned(), one_maker)];
+        assert_eq!(shop.places(&owner), careful(false));
+
+        // The step stays when the second maker goes, and the person is told.
+        let db = Connection::open(core.database()).unwrap();
+        db.execute("UPDATE accounts SET removed_at = 1 WHERE id = ?1", [second])
+            .unwrap();
+        assert_eq!(shop.places(&owner), careful(true));
+        shop.set(&owner, json!("usual"), json!({})).unwrap();
+        assert_eq!(
+            shop.places(&owner),
+            [(Value::Null, "usual".to_owned(), false)]
+        );
+    });
+}
+
+#[test]
+fn values_of_a_named_step_are_that_step() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        let own = |rounds: u64| {
+            json!({"own":{"tests":"none","review":"session","rounds":rounds,"care":"look",
+                "ci":"skip"}})
+        };
+        let set = |rounds| {
+            let set = shop.set(&Caller::Owner, json!("own"), own(rounds)).unwrap();
+            set["strictness"].clone()
+        };
+        let changed = set(3);
+        assert_eq!(
+            (&changed["step"], &changed["own"]),
+            (&json!("own"), &own(3)["own"])
+        );
+        let fast = set(1);
+        assert_eq!((&fast["step"], fast.get("own")), (&json!("fast"), None));
+    });
+}

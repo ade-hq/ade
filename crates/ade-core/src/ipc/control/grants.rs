@@ -119,6 +119,7 @@ const TABLE: &[Row] = &[
             "task.events",
             "task.report",
             "task.policy.get",
+            "strictness.get",
             "sprint.list",
             "sprint.get",
             "mail.list",
@@ -180,7 +181,7 @@ const TABLE: &[Row] = &[
         cells: b"OO-OO--",
     },
     Row {
-        ops: &["task.policy.set", "task.not_done.seen"],
+        ops: &["task.policy.set", "task.not_done.seen", "strictness.set"],
         cells: b"-------",
     },
 ];
@@ -315,7 +316,10 @@ pub(in crate::ipc) fn coarse(
         None => Err(denied(caller.seat(), op, "owner_only")),
         Some(b'-')
             if caller.seat().is_none()
-                || matches!(op, "task.policy.set" | "task.not_done.seen") =>
+                || matches!(
+                    op,
+                    "task.policy.set" | "task.not_done.seen" | "strictness.set"
+                ) =>
         {
             Err(denied(caller.seat(), op, "owner_only"))
         }
@@ -915,6 +919,7 @@ pub(in crate::ipc) fn scope(
         | Request::SprintPreview(_)
         | Request::SprintComplete(_)
         | Request::TaskPolicyGet(_)
+        | Request::StrictnessGet(_)
         | Request::MailList(_) => is_project(field("project_id")),
         _ if crate::wire::tasks::OPS.contains(&op) => return Err(crate::tasks::unsupported()),
         _ => false,
@@ -1068,6 +1073,7 @@ fn feature_enabled(features: Features, op: &str) -> bool {
         && (!crate::wire::tasks::OPS.contains(&op) || features.tasks)
         && (op != crate::wire::tasks::DIFF_OP || features.task_diff)
         && (op != crate::wire::tasks::NOT_DONE_OP || features.not_done)
+        && (!crate::wire::strictness::OPS.contains(&op) || features.strictness)
         && (op != "agent.start with task" || features.tasks)
         && (!crate::wire::worktrees::CLEANUP_OPS.contains(&op) || features.worktree_cleanup)
         && (op != crate::wire::worktrees::CHANGES_OP || features.worktree_changes)
@@ -1312,6 +1318,7 @@ pub(in crate::ipc) fn context(
                     | "task.events"
                     | "task.report"
                     | "task.policy.get"
+                    | "strictness.get"
                     | "task.create"
                     | "task.update"
                     | "task.comment"

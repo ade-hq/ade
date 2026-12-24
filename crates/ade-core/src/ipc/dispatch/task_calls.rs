@@ -5,13 +5,17 @@ use crate::{
     events::Written,
     store::tasks::{TaskMutation, TaskRecord},
     store::{Change, Completion, OperationProgress, OperationTarget, Store},
+    strictness,
     supervisor::now,
     tasks::{
         self, TaskFault, board, chain, close,
         independence::{Authors, Pool},
         mail, not_done, policy, record, returns, reviews,
     },
-    wire::{JsonObject, common::Principal, requests::Request, tasks::*, terminals::Survivors},
+    wire::{
+        JsonObject, common::Principal, events::SubscriptionData, requests::Request,
+        strictness::StrictnessSetResult, tasks::*, terminals::Survivors,
+    },
 };
 
 mod merge_calls;
@@ -43,6 +47,7 @@ impl Service {
             agents: true,
             tasks: true,
             not_done,
+            strictness: true,
             ..super::Features::default()
         };
         let call = self.decode_call(message, features, false).unwrap();
@@ -120,6 +125,7 @@ impl Service {
                     | Request::TaskEvents(_)
                     | Request::TaskReport(_)
                     | Request::TaskPolicyGet(_)
+                    | Request::StrictnessGet(_)
                     | Request::MailList(_)
                     | Request::MergeCheck(_)
             )
@@ -248,6 +254,8 @@ impl Service {
             Request::TaskList(_)
             | Request::TaskGet(_)
             | Request::TaskNotDoneSeen(_)
+            | Request::StrictnessGet(_)
+            | Request::StrictnessSet(_)
             | Request::SprintList(_)
             | Request::SprintGet(_)
             | Request::TaskEvents(_)
@@ -407,6 +415,31 @@ impl Service {
                     .pass(principal)
                     .map_err(|_| Fault::CapabilityRevoked.into_error())?;
                 policy::set(&mut store, caller, &request.args).map(object)
+            }
+            Request::StrictnessGet(request) => {
+                let project = tasks::project(&store, caller, op, &request.args.project_id)?;
+                strictness::get(&store, &project.id)
+                    .map(object)
+                    .map_err(|_| internal())
+            }
+            Request::StrictnessSet(request) => {
+                let mut receipt = receipt.ok_or_else(internal)?;
+                let args = &request.args;
+                let strictness = strictness::set(&store, caller, args, now())?;
+                receipt.request.scope.project_id = Some(args.project_id.clone());
+                receipt.request.target = Some(OperationTarget {
+                    kind: "project".into(),
+                    id: args.project_id.clone(),
+                });
+                let change = Change::SetStrictness {
+                    project: &args.project_id,
+                    branch: args.branch.as_deref(),
+                    strictness: strictness.as_ref(),
+                };
+                let result = object(StrictnessSetResult {
+                    strictness: strictness.clone(),
+                });
+                self.complete_journal(&mut store, receipt, result, &[change])
             }
             Request::TaskCreate(request) => {
                 let receipt = receipt.ok_or_else(internal)?;
@@ -673,6 +706,13 @@ impl Service {
         }
         tasks::publish(self, store, since);
         tasks::sprints::publish_changes(self, changes);
+        for change in changes {
+            if let Change::SetStrictness { project, .. } = change {
+                let project_id = (*project).to_owned();
+                let updated = SubscriptionData::StrictnessUpdated { project_id };
+                self.hub.publish(updated, None);
+            }
+        }
         crate::projects::create::publish_operation(self, store, op_id);
         Ok(response)
     }
