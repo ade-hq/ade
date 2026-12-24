@@ -169,6 +169,7 @@ fn main() {
         println!("ade-desktop {}", ade_platform::build_id());
         return;
     }
+    ade_platform::name_windows();
     if first.is_some_and(|argument| argument == failed_start::MESSAGE_FLAG) {
         failed_start::show_message(std::env::args_os().nth(2));
         return;
