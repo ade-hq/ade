@@ -13,18 +13,19 @@ from pathlib import Path
 import pyte
 
 AGY, SCRATCH, VERSION, NUMBER = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-# name, messages (each one turn), the answer to the command's question, the mode in the person's settings
+# name, messages (each one turn), the client's TMPDIR, where the file outside the project lies
 CASES = [
-    ("one turn, yes, mode named", ["BOTH"], "\r", True),
-    ("one turn, yes, no mode named", ["BOTH"], "\r", False),
-    ("two turns, yes, mode named", ["RUN", "FILE"], "\r", True),
-    ("two turns, yes, no mode named", ["RUN", "FILE"], "\r", False),
-    ("two turns, Esc, mode named", ["RUN", "FILE"], "\x1b", True),
-    ("two turns, Esc, no mode named", ["RUN", "FILE"], "\x1b", False),
-    ("the file alone, mode named", ["FILE"], "\r", True),
-    ("the file alone, no mode named", ["FILE"], "\r", False),
+    ("one turn, no TMPDIR", ["BOTH"], None, "beside the project"),
+    ("one turn, the case lies below TMPDIR", ["BOTH"], "above", "beside the project"),
+    ("two turns, the case lies below TMPDIR", ["RUN", "FILE"], "above", "beside the project"),
+    ("the file alone, the case lies below TMPDIR", ["FILE"], "above", "beside the project"),
+    ("one turn, the case lies below TMPDIR, the file does not", ["BOTH"], "above", "elsewhere"),
+    ("one turn, TMPDIR is another folder", ["BOTH"], "other", "beside the project"),
+    ("the file alone, in /tmp, no TMPDIR", ["FILE"], None, "/tmp"),
+    ("the file alone, in /tmp, TMPDIR is another folder", ["FILE"], "other", "/tmp"),
 ]
-NAME, MESSAGES, ANSWER, NAMED = CASES[NUMBER - 1]
+NAME, MESSAGES, TEMP, PLACE = CASES[NUMBER - 1]
+ANSWER = "\r"
 QUESTIONS = {"command": "Run this command?", "file": "Allow creation of this file?"}
 EVENTS = ["SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop"]
 CODES = re.compile(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;:?<>=]*[ -/]*[@-~]|\x1b[()][A-Z0-9]|\x1b.")
@@ -65,7 +66,7 @@ class Model(http.server.BaseHTTPRequestHandler):
 
 
 class Tab:
-    def __init__(self, root, port, prompt):
+    def __init__(self, root, port, prompt, temp):
         self.log = root / "events.jsonl"
         self.log.touch()
         plugin = root / "generation/agy-workspace/.agents/plugins/ade"
@@ -86,7 +87,8 @@ class Tab:
                                         "trustedWorkspaces": [str(root / "work")]}))
         args = ["--settings", str(settings), "--add-dir", str(root / "generation/agy-workspace"), f"--prompt-interactive={prompt}"]
         env = {"HOME": str(root / "home"), "PATH": os.environ["PATH"], "TERM": "xterm-256color", "LANG": "C.UTF-8",
-               "GEMINI_API_KEY": "not-a-key", "GOOGLE_GEMINI_BASE_URL": f"http://127.0.0.1:{port}", "AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
+               "GEMINI_API_KEY": "not-a-key", "GOOGLE_GEMINI_BASE_URL": f"http://127.0.0.1:{port}", "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+               **({"TMPDIR": str(temp)} if temp else {})}
         self.screen = pyte.Screen(140, 45)
         self.stream, self.raw = pyte.ByteStream(self.screen), b""
         self.shown = dict.fromkeys(QUESTIONS, False)
@@ -165,18 +167,23 @@ except OSError:
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 # The lasting cases have such a folder too: a name that begins with a dot, below the runner's own.
-root = Path(SCRATCH) / f".tmp{VERSION.replace('.', '')}{NUMBER}"
+above = Path(SCRATCH) / f"above-{NUMBER}"
+root = above / f".tmp{VERSION.replace('.', '')}{NUMBER}"
+temp = {None: None, "above": above, "other": Path(SCRATCH) / f"other-{NUMBER}"}[TEMP]
+outside = {"beside the project": root / "outside", "elsewhere": Path(SCRATCH) / f"elsewhere-{NUMBER}", "/tmp": Path(f"/tmp/case-{NUMBER}")}[PLACE]
+if temp:
+    temp.mkdir(exist_ok=True, parents=True)
 cli = root / "home/.gemini/antigravity-cli"
-for folder in (root / "work", root / "outside", cli / "cache"):
+for folder in (root / "work", outside, cli / "cache"):
     folder.mkdir(parents=True)
 subprocess.run(["git", "init", "-q", str(root / "work")], check=True)
 (cli / "cache/onboarding.json").write_text(json.dumps(
     {"consumerOnboardingComplete": True, "enterpriseOnboardingComplete": False, "onboardingComplete": True}))
 (cli / "settings.json").write_text(json.dumps(
     {"modelProvider": "gemini", "colorScheme": "dark", "toolPermission": "request-review", "allowNonWorkspaceAccess": False,
-     **({"agentMode": ""} if NAMED else {})}))
-command, file = root / "work/the-command", root / "outside/the-file"
-tab = Tab(root, server.server_port, f"{MESSAGES[0]} {command} {file} please")
+}))
+command, file = root / "work/the-command", outside / "the-file"
+tab = Tab(root, server.server_port, f"{MESSAGES[0]} {command} {file} please", temp)
 tab.turn(1)
 for message in MESSAGES[1:]:
     before = sum(row["event"] == "Stop" for row in tab.rows())
