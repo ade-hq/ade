@@ -26,9 +26,10 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
     [--client CLIENT] [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] [--sandbox off|worktree]
     [--dialogue] [--brief FILE]
     [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY]]
-    The project's account plan chooses the client, the account and the model. Give --client only
-    in a project without a plan, or when a person named the client: the role then starts on it or
-    is refused. --account and --model need --client.
+    The project's account plan gives the client, the account and the model. Add --client in a
+    project without a plan, when a person named the client, and always beside --account or --model:
+    the role then starts on it or is refused. Without --client an agent's start stays on the client
+    that a person chose for the role.
     --model and --effort count in a project with an account plan too: the plan picks the account
     for them, or the start is refused with the reason.
     --dialogue opens the role in Write in Dialogue: a team message wakes it while it runs and
