@@ -40,6 +40,12 @@ export function useCore(): CoreActions | undefined {
   return useContext(ProjectsSourceContext).core;
 }
 
+/** The connection was cut, or never came, and the cause is known. */
+export function useCut(): () => boolean {
+  const core = useCore();
+  return () => Boolean(core && connectionProblem(core.connection()));
+}
+
 /**
  * No core answers (ADE-549): what runs and who does what is unknown. That holds
  * too while a page that was connected connects anew without a cause, as a
@@ -48,14 +54,13 @@ export function useCore(): CoreActions | undefined {
  */
 export function useAway(): () => boolean {
   const core = useCore();
-  return () => {
-    if (!core) return false;
-    const connection = core.connection();
-    return (
-      connectionProblem(connection) !== null ||
-      (connection.state === "connecting" && core.cachedProjects() !== null)
+  const cut = useCut();
+  return () =>
+    cut() ||
+    Boolean(
+      core?.connection().state === "connecting" &&
+      core.cachedProjects() !== null,
     );
-  };
 }
 
 export interface Action {

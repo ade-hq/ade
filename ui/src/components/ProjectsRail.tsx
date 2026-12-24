@@ -2,7 +2,7 @@ import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { FirstRun } from "../core/FirstRun";
 import { NewProjectButton } from "../core/NewProject";
-import { useAway, useCore } from "../core/parts";
+import { useAway, useCore, useCut } from "../core/parts";
 import {
   leadingAgent,
   longestWaiting,
@@ -28,12 +28,13 @@ const cardText = strings.shell.card;
  * the row and the agent's own tab agree; the demo keeps its summary. Without a
  * connection the terminals it holds may be old, and the number is null.
  */
-export function useRunning(): (project: Project) => number | null {
+export function useRunning(
+  unknown: () => boolean = useAway(),
+): (project: Project) => number | null {
   const core = useCore();
-  const away = useAway();
   return (project) => {
     if (!core) return project.summary.terminals.running;
-    if (away()) return null;
+    if (unknown()) return null;
     return core
       .terminals(project.id)
       .filter((terminal) => terminal.state === "running").length;
@@ -348,15 +349,18 @@ export function ProjectsRail(props: {
   sandboxAction?: JSX.Element;
 }) {
   const core = useCore();
-  const away = useAway();
-  const running = useRunning();
+  // ADE-651: a phone's page connects anew many times a day. The rows and the
+  // choice stay as they were read last, so the list does not move under the
+  // finger; only a cut takes them away.
+  const cut = useCut();
+  const running = useRunning(cut);
   const creationsId = createUniqueId();
   // Creations not done (projects.md 2.6), until the owner dismisses them.
   const creations = () =>
     (core?.creation()?.list() ?? []).filter((item) => item.state !== "done");
   const [chosen, setFilter] = createSignal<ProjectFilter>("all");
-  /** Which projects are active is unknown without a connection: all are shown. */
-  const filter = () => (chosen() === "active" && away() ? "all" : chosen());
+  /** Which projects are active is unknown after a cut: all are shown. */
+  const filter = () => (chosen() === "active" && cut() ? "all" : chosen());
   const counts = createMemo((): Record<ProjectFilter, number> => ({
     all: props.projects.length,
     active: props.projects.filter((project) =>
@@ -458,13 +462,13 @@ export function ProjectsRail(props: {
               <button
                 type="button"
                 aria-pressed={filter() === name ? "true" : "false"}
-                disabled={name === "active" && away()}
+                disabled={name === "active" && cut()}
                 onClick={() => setFilter(name)}
               >
                 {filterText[name]}{" "}
                 {/* As in the references, only «Активные» shows its figure;
                     every filter still says it to a screen reader. */}
-                <Show when={name !== "active" || !away()}>
+                <Show when={name !== "active" || !cut()}>
                   <span class={name === "active" ? "count" : "visually-hidden"}>
                     {strings.number(counts()[name])}
                   </span>
