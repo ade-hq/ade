@@ -17,7 +17,7 @@ import type { CoreActions, Project, Repository } from "../data/projects-source";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import {
-  ErrorMessage,
+  ActionError,
   PathSegments,
   Progress,
   createAction,
@@ -60,9 +60,7 @@ function Candidate(props: { core: CoreActions; repository: Repository }) {
         {text.add}
       </button>
       <Progress action={action} what={text.adding} />
-      <Show when={action.error()}>
-        {(error) => <ErrorMessage error={error()} />}
-      </Show>
+      <ActionError action={action} />
     </li>
   );
 }

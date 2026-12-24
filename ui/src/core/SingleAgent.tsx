@@ -103,7 +103,7 @@ import { createClientPrompts } from "./client-prompts";
 import { StartError } from "./StartError";
 import {
   createAction,
-  ErrorMessage,
+  ActionError,
   PressNote,
   Progress,
   useAway,
@@ -410,9 +410,7 @@ function OwnerTeamSwitch(props: { client: CoreClient; projectId: string }) {
           >
             {strings.terminal.role.cancel}
           </button>
-          <Show when={action.error()}>
-            {(error) => <ErrorMessage error={error()} plain />}
-          </Show>
+          <ActionError action={action} plain />
         </div>
       </Show>
     </>

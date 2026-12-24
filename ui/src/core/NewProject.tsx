@@ -6,7 +6,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import type { CoreActions } from "../data/projects-source";
 import { PlusIcon } from "../shell/icons";
 import { strings } from "../strings";
-import { ErrorMessage, Progress, createAction, useCore } from "./parts";
+import { ActionError, Progress, createAction, useCore } from "./parts";
 
 const text = strings.core.newProject;
 
@@ -93,9 +93,7 @@ function NewProjectDialog(props: { core: CoreActions }) {
             )}
           </Show>
           <Progress action={action} what={text.adding} />
-          <Show when={action.error()}>
-            {(error) => <ErrorMessage error={error()} />}
-          </Show>
+          <ActionError action={action} />
           <div class="core-form-actions">
             <button type="submit" class="primary" disabled={action.running()}>
               {text.submit}

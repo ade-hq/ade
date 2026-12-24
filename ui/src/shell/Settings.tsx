@@ -24,7 +24,7 @@ import { EditorSetting } from "../core/Editor";
 import { NewRolesPermission } from "../core/NewRolesPermission";
 import { NotificationSettings } from "../core/NotificationSettings";
 import { PickPolicySettings } from "../core/PickPolicySettings";
-import { createAction, ErrorMessage, useCore } from "../core/parts";
+import { createAction, ActionError, useCore } from "../core/parts";
 import {
   pickPolicySetting,
   settingText,
@@ -187,9 +187,7 @@ function FolderTrust(props: { core: CoreActions }) {
             void action.run(() => props.core.setFolderTrust(checked))
           }
         />
-        <Show when={action.error()}>
-          {(error) => <ErrorMessage error={error()} plain />}
-        </Show>
+        <ActionError action={action} plain />
       </div>
     </Show>
   );
@@ -329,9 +327,7 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
         >
           {(setting) => rows[setting.id]?.()}
         </For>
-        <Show when={action.error()}>
-          {(error) => <ErrorMessage error={error()} plain />}
-        </Show>
+        <ActionError action={action} plain />
       </div>
       <Show
         when={core && core.closeBehavior() !== undefined ? core : undefined}

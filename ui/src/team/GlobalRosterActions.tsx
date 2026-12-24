@@ -17,7 +17,7 @@ import { StartForm } from "../core/SingleAgent";
 import {
   createAction,
   createAnswerView,
-  ErrorMessage,
+  ActionError,
   Progress,
 } from "../core/parts";
 import {
@@ -272,9 +272,7 @@ export function ProjectWithoutRoles(props: {
           />
         </div>
       </Show>
-      <Show when={mode.error()}>
-        {(error) => <ErrorMessage error={error()} />}
-      </Show>
+      <ActionError action={mode} />
       <Show when={props.hand.length}>
         <StandaloneAgents
           controls={controls}

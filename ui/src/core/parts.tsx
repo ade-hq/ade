@@ -130,10 +130,16 @@ export function ErrorMessage(props: {
   lineOnly?: boolean;
   /** What the refusal left as it was, on a line of its own. */
   note?: string;
+  /** Where the answer to a press stands: `place` of its createAnswerView. */
+  place?: AnswerView["place"];
 }) {
   const described = () => describeError(props.error, props.plain, props.texts);
   return (
-    <div class="core-error" role="alert">
+    <div
+      class="core-error press-answer"
+      role="alert"
+      ref={(element) => props.place?.(element)}
+    >
       <p>{described().text}</p>
       <Show when={refusedByHold(props.error)}>
         <p>
@@ -242,6 +248,35 @@ export function createAnswerView(
 }
 
 export type AnswerView = ReturnType<typeof createAnswerView>;
+
+/**
+ * The error of an action that only presses run, as the answer to the last of them. An action that
+ * also reads by itself takes createAnswerView, and says which runs were pressed for.
+ */
+export function ActionError(props: {
+  action: Action;
+  plain?: boolean;
+  texts?: ErrorTexts;
+  lineOnly?: boolean;
+}) {
+  const answer = createAnswerView(
+    () => props.action.error(),
+    () => props.action.running(),
+  );
+  return (
+    <Show when={props.action.error()}>
+      {(error) => (
+        <ErrorMessage
+          error={error()}
+          plain={props.plain}
+          texts={props.texts}
+          lineOnly={props.lineOnly}
+          place={answer.place}
+        />
+      )}
+    </Show>
+  );
+}
 
 /**
  * Below the button: why its press started nothing. It comes into view at each such press

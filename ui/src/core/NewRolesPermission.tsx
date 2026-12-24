@@ -12,7 +12,7 @@ import type { Result } from "../ipc/wire";
 import type { Common_RolePermission } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
-import { createAction, ErrorMessage } from "./parts";
+import { createAction, ActionError } from "./parts";
 import { permissionName } from "./role-permission";
 import { settingText } from "./settings-registry";
 
@@ -129,9 +129,7 @@ export function NewRolesPermission(props: { core: CoreActions }) {
               {text.apply}
             </button>
           </div>
-          <Show when={action.error()}>
-            {(error) => <ErrorMessage error={error()} plain />}
-          </Show>
+          <ActionError action={action} plain />
           <dialog
             ref={(element) => (dialog = element)}
             class="core-dialog"

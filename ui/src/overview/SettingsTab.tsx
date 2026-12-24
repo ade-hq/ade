@@ -6,7 +6,7 @@ import { AccountPlanEditor } from "../accounts/AccountPlanEditor";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
 import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
 import { ProjectCleanupSettings } from "../core/CleanupSettings";
-import { createAction, ErrorMessage } from "../core/parts";
+import { createAction, ActionError } from "../core/parts";
 import { useControlActions } from "../core/ApprovalRows";
 import {
   ProjectCompaction,
@@ -136,9 +136,7 @@ export function SettingsTab(props: {
               {text.resetLayout}
             </button>
           </div>
-          <Show when={action.error()}>
-            {(error) => <ErrorMessage error={error()} plain />}
-          </Show>
+          <ActionError action={action} plain />
         </div>
       </section>
       {/* ADE-193: on a core that keeps the history per project. */}

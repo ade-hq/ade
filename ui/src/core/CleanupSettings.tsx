@@ -14,7 +14,7 @@ import { CoreError, type CoreClient } from "../ipc/client";
 import type { Worktrees_CleanupMode } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { language, strings } from "../strings";
-import { createAction, ErrorMessage } from "./parts";
+import { createAction, ActionError } from "./parts";
 import {
   cleanupElsewhere,
   settingText,
@@ -249,9 +249,7 @@ export function CleanupSettings(props: { core: CoreActions }) {
               </Show>
             </form>
           </Show>
-          <Show when={action.error()}>
-            {(error) => <ErrorMessage error={error()} plain />}
-          </Show>
+          <ActionError action={action} plain />
         </div>
       )}
     </Show>
@@ -334,9 +332,7 @@ export function ProjectCleanupSettings(props: {
                 <output aria-labelledby={daysId}>{days()}</output>
               </div>
             </Show>
-            <Show when={action.error()}>
-              {(error) => <ErrorMessage error={error()} plain />}
-            </Show>
+            <ActionError action={action} plain />
           </div>
         </section>
       )}
