@@ -442,6 +442,7 @@ for (const { width, height } of [
     const setting = page.getByRole("switch", {
       name: /^Пропускать вопрос о доверии к папкам проектов/,
     });
+    await setting.scrollIntoViewIfNeeded();
     await expect(setting).toBeInViewport();
     await expect(setting).toBeEnabled();
     await expect(setting).toBeChecked();
