@@ -45,7 +45,7 @@ export function createPlanCheck(props: {
   createEffect(
     () => {
       const plan = props.asking() ? null : props.plan();
-      return plan && clientsToSetUp(plan).length > 0 ? stamp() : null;
+      return plan && clientsToSetUp(plan).length >= 0 ? stamp() : null;
     },
     (now) => {
       // Also for what changed while the last answer was on its way.
