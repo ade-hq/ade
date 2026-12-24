@@ -413,6 +413,7 @@ session or an `ade` caller is refused with `owner_only`.
 | `cli_write` | every "ask" of 4.3 | The caller is outside and has no session. |
 | `cli_session` | `control.session.open` | Always. |
 | `strictness` | `strictness.set` of a PM | Always. Event: the person says in the chat that the test server may break, and the PM names the wrong branch. |
+| `strictness` | `task.dispatch` and `agent.start` with `same_maker`, `review.allow_same_maker` | The step that counts for the task asks for a reviewer of another maker, and the core found no usable account of one (tasks 5.2). Event: the only other subscription is at its limit until morning, and at night the lead lets the maker of a payment change review it. |
 
 The owner's window and phone are never asked. Two refusals come before any question, and no approval lifts them: an account gate (accounts 4.4), such as a reached ceiling, and the rules of a move. A relaunch that resumes a session under another account is a move (accounts 5.1), and a metered target is refused there with `metered_target`.
 
@@ -448,7 +449,7 @@ A queued `task.dispatch` applies this flow before resume admission. The core use
 `subject` has two parts, and the core logs neither.
 
 - `terms`, which bind (5.2): `set`, `client`, `managed` (true when the role opens in Write in Dialogue), `account_id`, `account_kind`, `overage`, `model`, `effort`, `worktree_id`, `ignored_digest`, `session_name`, `strictness` (the branch, the step that counts there now and the proposed one), as far as they apply. A field the caller left out holds what the core resolved, by accounts 3.1 for the account and by the role's record for the model and the effort; `model` and `effort` are null where the client's own default decides, and the card says so.
-- What only explains: `role_key`, `role_title`, `account_label`, `worktree_path`, `branch`, `ignored` (the count and the groups of core-ipc 4.4.5), `session_expires_at`, `replaces` (when the session of that name was opened, and how many open tasks it holds in the project), and `text`, the first 2,000 characters of a brief, of a message or of the person's words for a step, with `text_truncated`. The arguments' hash covers the whole text.
+- What only explains: `role_key`, `role_title`, `account_label`, `worktree_path`, `branch`, `ignored` (the count and the groups of core-ipc 4.4.5), `session_expires_at`, `replaces` (when the session of that name was opened, and how many open tasks it holds in the project), `same_maker` (the task's id, key and title, the makers of the reviewer's model, and the first 2,000 characters of the reason), and `text`, the first 2,000 characters of a brief, of a message or of the person's words for a step, with `text_truncated`. The arguments' hash covers the whole text.
 
 ### 5.4 Consent to spending past a plan
 

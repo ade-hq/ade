@@ -206,7 +206,7 @@ impl Manager {
                 .then(|| Authors::new(&list).vendors)
             };
             let pool = authors
-                .map(|authors| Pool::read(service, &entry.principal, &project_id, &authors))
+                .map(|authors| Pool::read(service, &entry.principal, &task, &authors))
                 .transpose()?;
             (subject, pool)
         } else {

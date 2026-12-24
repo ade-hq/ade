@@ -81,12 +81,21 @@ export function approvalWhat(approval: Common_ControlApproval): string {
   const { subject } = approval;
   const proposed = proposedStep(approval);
   if (proposed) return text.strictness.what(proposed.branch, proposed.next);
+  // A start keeps its own words: the press starts an agent too.
+  if (subject.same_maker && approval.op !== "agent.start")
+    return text.sameMaker.what(subject.same_maker.key);
   const role = subject.role_title ?? subject.role_key ?? text.agent;
   return text.what[approval.op]?.(role) ?? approval.op;
 }
 
 export function approvalWhy(approval: Common_ControlApproval): string {
-  return text.why(approval.reasons.map((reason) => text.reasons[reason]));
+  return text.why(
+    approval.reasons.map((reason) =>
+      reason === "strictness" && approval.subject.same_maker
+        ? text.sameMaker.why
+        : text.reasons[reason],
+    ),
+  );
 }
 
 /** The reasons in the closed row: short, since the opened row says them whole. */

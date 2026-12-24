@@ -5,7 +5,7 @@ use crate::{
     control::approvals::{self, Terms},
     events::Written,
     git,
-    store::tasks::{TaskMutation, TaskRecord},
+    store::tasks::{TaskMutation, TaskRecord, TaskWrite},
     store::{Change, Completion, OperationProgress, OperationTarget, Store},
     strictness::{self, Proposal},
     supervisor::now,
@@ -15,8 +15,15 @@ use crate::{
         mail, not_done, policy, record, returns, reviews, target,
     },
     wire::{
-        JsonObject, common::Principal, control::ControlApprovalReason, events::SubscriptionData,
-        requests::Request, strictness::StrictnessSetResult, tasks::*, terminals::Survivors,
+        JsonObject,
+        agents::AdapterRole,
+        common::Principal,
+        control::{ControlApprovalReason, ControlApprovalSubject},
+        events::SubscriptionData,
+        requests::Request,
+        strictness::StrictnessSetResult,
+        tasks::*,
+        terminals::Survivors,
     },
 };
 
@@ -800,7 +807,7 @@ impl Service {
 
 impl Service {
     fn dispatch_journal(
-        &self,
+        self: &Arc<Self>,
         shared: &std::sync::Mutex<Store>,
         caller: &Caller,
         op: &str,
@@ -1012,12 +1019,8 @@ impl Service {
                     let authors = Authors::new(&list);
                     let event = store.latest_task_event(task_id).map_err(|_| internal())?;
                     drop(store);
-                    let pool = Pool::read(
-                        self,
-                        &receipt.request.principal,
-                        &task.summary.project_id,
-                        &authors.vendors,
-                    )?;
+                    let pool =
+                        Pool::read(self, &receipt.request.principal, &task, &authors.vendors)?;
                     store = shared.lock().expect("store poisoned");
                     if let Some(result) = receipt.check(&*store)? {
                         return Ok(result);
@@ -1031,6 +1034,7 @@ impl Service {
                 }
             }
             let at = now();
+            let mut allowed = None;
             let (mutation, assignment) = match request {
                 Request::TaskDispatch(call) => {
                     let args = &call.args;
@@ -1110,6 +1114,14 @@ impl Service {
                         },
                     )?;
                     tasks::dispatch_queue::supersede(&store, &mut task, &mut plan.mutation, at)?;
+                    allowed = self.same_maker_allowed(
+                        &store,
+                        &receipt,
+                        request.approval_id(),
+                        &task,
+                        role.as_ref(),
+                        &plan.mutation,
+                    )?;
                     (plan.mutation, Some(plan.id))
                 }
                 Request::TaskReturn(call) => {
@@ -1167,6 +1179,9 @@ impl Service {
                 &record::result(&task, assignment),
                 changes,
             )?;
+            if let Some(allowed) = &allowed {
+                self.approvals.consume(self, allowed);
+            }
             if matches!(request, Request::TaskClose(_)) && !changes.is_empty() {
                 effects.closed_tasks.push(task.summary);
             }
@@ -1305,7 +1320,7 @@ impl Service {
     }
 
     fn dispatch_review(
-        &self,
+        self: &Arc<Self>,
         shared: &std::sync::Mutex<Store>,
         caller: &Caller,
         op: &str,
@@ -1387,12 +1402,8 @@ impl Service {
                     let authors = Authors::new(&list);
                     reviews::exception_review(&task, &journal, &authors, &policy, &call.args)?;
                     drop(store);
-                    let pool = Pool::read(
-                        self,
-                        &receipt.request.principal,
-                        &task.summary.project_id,
-                        &authors.vendors,
-                    );
+                    let pool =
+                        Pool::read(self, &receipt.request.principal, &task, &authors.vendors);
                     store = shared.lock().expect("store poisoned");
                     pool.map(ReviewObservation::SameMaker)
                 }
@@ -1423,6 +1434,7 @@ impl Service {
             {
                 continue;
             }
+            let mut allowed = None;
             let (mutation, result) = match (request, planned?) {
                 (Request::ReviewSubmit(call), ReviewObservation::Submission(files, covers)) => {
                     let list = chain::assignments(&store, &task)?;
@@ -1445,7 +1457,7 @@ impl Service {
                 }
                 (Request::ReviewAllowSameMaker(call), ReviewObservation::SameMaker(pool)) => {
                     let list = chain::assignments(&store, &task)?;
-                    reviews::allow_same_maker(
+                    let (mutation, result) = reviews::allow_same_maker(
                         &store,
                         caller,
                         &mut task,
@@ -1453,17 +1465,66 @@ impl Service {
                         &list,
                         &pool,
                         now(),
-                    )?
+                    )?;
+                    allowed = self.same_maker_allowed(
+                        &store,
+                        &receipt,
+                        request.approval_id(),
+                        &task,
+                        None,
+                        &mutation,
+                    )?;
+                    (mutation, result)
                 }
                 _ => return Err(internal()),
             };
-            return self.complete_task(
+            let result = self.complete_task(
                 &mut store,
                 receipt,
                 &result,
                 &[Change::MutateTask(&task, &mutation)],
-            );
+            )?;
+            if let Some(allowed) = &allowed {
+                self.approvals.consume(self, allowed);
+            }
+            return Ok(result);
         }
         Err(chain::conflict("changed"))
+    }
+
+    /// The person's yes to an exception that a role asks for. None: the step asks nobody, or the
+    /// change makes no exception.
+    fn same_maker_allowed(
+        self: &Arc<Self>,
+        store: &Store,
+        receipt: &receipts::Receipt,
+        approval: Option<&str>,
+        task: &TaskRecord,
+        reviewer: Option<&AdapterRole>,
+        mutation: &TaskMutation,
+    ) -> Result<Option<approvals::Checked>, TaskFault> {
+        let exception = mutation.writes.iter().find_map(|write| match write {
+            TaskWrite::SameMaker(exception, _) => Some(exception),
+            _ => None,
+        });
+        let Some(exception) = exception else {
+            return Ok(None);
+        };
+        let vendors = &exception.reviewer_vendors;
+        let Some(asked) = strictness::same_maker(store, task, vendors, &exception.why)? else {
+            return Ok(None);
+        };
+        let terms = Terms {
+            project: task.summary.project_id.clone(),
+            subject: ControlApprovalSubject {
+                role_key: reviewer.map(|role| role.key.clone()),
+                role_title: reviewer.map(|role| role.title.clone()),
+                same_maker: Some(asked),
+                ..ControlApprovalSubject::default()
+            },
+            reasons: vec![ControlApprovalReason::Strictness],
+        };
+        let request = approvals::Request::for_receipt(&receipt.request, approval);
+        self.approvals.check(self, store, &request, terms).map(Some)
     }
 }

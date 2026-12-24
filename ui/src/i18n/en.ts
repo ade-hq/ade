@@ -7202,6 +7202,13 @@ export const en = {
         replaces: "Replaces",
         strictnessNow: "Now",
         strictnessNext: "Becomes",
+        task: "Task",
+        reviewerMaker: "Reviewed by a model of",
+      },
+      sameMaker: {
+        what: (key: string) => `Review of ${key} by a model of the same maker`,
+        why: "the strictness asks for a model of another maker, and no account with one is free",
+        words: "Why not wait, as the agent says",
       },
       strictness: {
         what: (branch: string, step: string) =>

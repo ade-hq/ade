@@ -7857,6 +7857,7 @@ export type Common_ControlApprovalSubject = {
     created_at: Common_Timestamp;
     open_tasks: number;
   };
+  same_maker?: Common_ControlSameMaker;
   text?: string;
   text_truncated?: boolean;
 };
@@ -8728,6 +8729,14 @@ export type Common_ControlIgnored = {
     files: number;
   }[];
   truncated: boolean;
+};
+
+export type Common_ControlSameMaker = {
+  task_id: Common_Uuid7;
+  key: Common_TaskKey;
+  title: string;
+  vendors: Common_TaskVendor[];
+  why: string;
 };
 
 export type Common_TaskSubject =

@@ -955,6 +955,8 @@ impl Service {
                     | Request::WorktreeCreate(_)
                     | Request::WorktreeRemove(_)
                     | Request::ControlSessionOpen(_)
+                    | Request::TaskDispatch(_)
+                    | Request::ReviewAllowSameMaker(_)
             )
         {
             return Err(unsupported(op));

@@ -355,6 +355,20 @@ function ApprovalFacts(props: {
           </>
         )}
       </Show>
+      <Show when={props.approval.subject.same_maker}>
+        {(asked) => (
+          <>
+            <Fact label={facts.task}>
+              <KeyText text={`${asked().key} · ${asked().title}`} />
+            </Fact>
+            <Fact label={facts.reviewerMaker}>
+              {asked()
+                .vendors.map((vendor) => strings.team.task.maker[vendor])
+                .join(", ")}
+            </Fact>
+          </>
+        )}
+      </Show>
       <Show when={ignored()}>
         {(said) => <Fact label={facts.ignored}>{said()}</Fact>}
       </Show>
@@ -599,6 +613,15 @@ function ApprovalRow(props: {
       </button>
       <div id={panelId} class="approval-panel" hidden={!open()}>
         <ApprovalFacts approval={props.approval} actions={props.actions} />
+        <Show when={props.approval.subject.same_maker}>
+          {(asked) => (
+            <ApprovalText
+              title={text.sameMaker.words}
+              text={asked().why}
+              truncated={false}
+            />
+          )}
+        </Show>
         <Show when={props.approval.subject.text}>
           {(said) => (
             <ApprovalText

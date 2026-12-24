@@ -516,3 +516,87 @@ fn a_press_on_an_older_card_does_not_undo_a_later_choice() {
         );
     });
 }
+
+#[test]
+fn the_person_is_asked_before_a_role_gets_a_review_by_the_same_maker() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &shop.project, "planner", "pm");
+        let author = running_role(&db, &shop.project, "builder", "worker");
+        let reviewer = running_role(&db, &shop.project, "reader", "reviewer");
+        let to = |role: &Caller| json!(super::super::caller_holder(role));
+        let write = |by: &Caller, op: &str, args: &Value, card: Option<&str>| {
+            let id = Uuid::now_v7();
+            let mut message = json!({"t":"req","id":1,"op":op,"op_id":id,"args":args});
+            if let Some(card) = card {
+                message["approval"] = json!({"approval_id":card});
+            }
+            shop.send_as(by, &super::mail::principal(&core, by), message)
+        };
+        let handed_in = || {
+            let args = json!({"project_id":shop.project,"kind":"research","title":"Report"});
+            let task = write(&pm, "task.create", &args, None).unwrap()["task"]["id"].clone();
+            let args = json!({"task_id":task,"to":to(&author),"purpose":"work"});
+            write(&pm, "task.dispatch", &args, None).unwrap();
+            let args = json!({"task_id":task,"result":"ready","summary":"Done","report":"Text",
+                "not_done":[]});
+            let returned = write(&author, "task.return", &args, None).unwrap();
+            (task, returned["task"]["report_id"].clone())
+        };
+        let step = |name: &str| {
+            let step = json!({"step":name,"by":{"kind":"owner"},"at":"2026-01-02T03:04:05.000Z"});
+            db.execute("UPDATE projects SET strictness = ?1", [step.to_string()])
+                .unwrap();
+        };
+        let exceptions = || -> i64 {
+            let count = "SELECT count(*) FROM review_same_maker";
+            db.query_row(count, [], |row| row.get(0)).unwrap()
+        };
+        // Without the yes nothing is written, and with it the same request goes through.
+        let asks = |op: &str, args: &Value| {
+            let before = exceptions();
+            let asked = write(&pm, op, args, None).unwrap_err();
+            assert_eq!(asked.code, ErrorCode::ApprovalRequired, "{op}: {asked:?}");
+            assert_eq!(asked.details["reasons"], json!(["strictness"]), "{op}");
+            assert_eq!(exceptions(), before, "{op}");
+            let card = asked.details["approval_id"].as_str().unwrap().to_owned();
+            let early = write(&pm, op, args, Some(&card)).unwrap_err();
+            assert_eq!(early.details["reason"], "pending", "{op}: {early:?}");
+            let shown = shop.answer(&card, "approve").unwrap();
+            assert_eq!(shown["state"], "approved", "{op}");
+            let asked = &shown["subject"]["same_maker"];
+            assert_eq!(asked["task_id"], args["task_id"], "{op}");
+            assert_eq!(asked["vendors"], json!(["openai"]), "{op}");
+            assert_eq!(asked["why"], "It is urgent", "{op}");
+            write(&pm, op, args, Some(&card)).unwrap();
+            assert_eq!(exceptions(), before + 1, "{op}");
+        };
+
+        // The review was given while another session was enough.
+        step("usual");
+        let (task, report) = handed_in();
+        let args = json!({"task_id":task,"to":to(&reviewer),"purpose":"review"});
+        write(&pm, "task.dispatch", &args, None).unwrap();
+        let args = json!({"task_id":task,"of":{"kind":"report","report_id":report},
+            "verdict":"approve","findings":[],"report":"Approved"});
+        let review = write(&reviewer, "review.submit", &args, None).unwrap()["receipt_id"].clone();
+        step("careful");
+        let args = json!({"task_id":task,"review_id":review,"why":"It is urgent"});
+        asks("review.allow_same_maker", &args);
+
+        let (task, _) = handed_in();
+        let args = json!({"task_id":task,"to":to(&reviewer),"purpose":"review",
+            "same_maker":{"why":"It is urgent"}});
+        asks("task.dispatch", &args);
+
+        // The person's own exception asks nobody.
+        let (task, _) = handed_in();
+        let second = running_role(&db, &shop.project, "second-reader", "reviewer");
+        let args = json!({"task_id":task,"to":to(&second),"purpose":"review",
+            "same_maker":{"why":"It is urgent"}});
+        write(&Caller::Owner, "task.dispatch", &args, None).unwrap();
+        assert_eq!(exceptions(), 3);
+    });
+}

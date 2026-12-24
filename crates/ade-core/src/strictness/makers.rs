@@ -14,22 +14,35 @@ use crate::{
 /// are now, and a maker that nobody can tell from the model's name does not count.
 pub(crate) fn makers(store: &Store, project: &str) -> Result<BTreeSet<TaskVendor>, StoreError> {
     let accounts = independence::accounts(store, project)?;
-    let mut makers: BTreeSet<_> = accounts.iter().flat_map(of_account).collect();
+    let makers = by_account(store, project, &accounts);
+    Ok(makers.into_iter().flatten().collect())
+}
+
+/// The known makers of each of these accounts of the project.
+pub(crate) fn by_account(
+    store: &Store,
+    project: &str,
+    accounts: &[AccountRecord],
+) -> Vec<BTreeSet<TaskVendor>> {
     let by_name = |client| matches!(client, AccountClient::QwenCode | AccountClient::OpenCode2);
-    if accounts.iter().any(|row| by_name(row.account.client))
-        && let Some(config) = store.config_dir()
-    {
-        // A local model counts when the person named it for this project's reviews.
-        for named in named_reviewers(config, project) {
-            if by_name(named.client)
-                && (accounts.iter()).any(|row| row.account.client == named.client)
-            {
-                makers.insert(vendor(named.client, Some(&named.model)));
-            }
-        }
-    }
-    makers.remove(&TaskVendor::Unknown);
-    Ok(makers)
+    // A local model counts when the person named it for this project's reviews.
+    let named = if accounts.iter().any(|row| by_name(row.account.client)) {
+        (store.config_dir()).map_or_else(Vec::new, |config| named_reviewers(config, project))
+    } else {
+        Vec::new()
+    };
+    let of = |row: &AccountRecord| {
+        let client = row.account.client;
+        let mut makers: BTreeSet<_> = of_account(row).into_iter().collect();
+        makers.extend(
+            (named.iter())
+                .filter(|named| by_name(client) && named.client == client)
+                .map(|named| vendor(client, Some(&named.model))),
+        );
+        makers.remove(&TaskVendor::Unknown);
+        makers
+    };
+    accounts.iter().map(of).collect()
 }
 
 fn of_account(row: &AccountRecord) -> Vec<TaskVendor> {

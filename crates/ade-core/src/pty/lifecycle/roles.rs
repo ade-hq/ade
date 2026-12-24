@@ -178,6 +178,10 @@ impl RoleLaunch {
             new_role: !registered_role,
             managed: super::super::managed::writes_in_dialogue(&self.plan.generation),
             prompt,
+            same_maker: self.task_start.as_ref().and_then(|start| {
+                let asked = start.args.same_maker.as_ref()?;
+                Some((start.args.task_id.clone(), asked.why.clone()))
+            }),
             checked: None,
         }
     }
@@ -1492,7 +1496,7 @@ impl Manager {
                                 crate::tasks::independence::Pool::read(
                                     service,
                                     &receipt.request.principal,
-                                    &task.summary.project_id,
+                                    &task,
                                     &authors,
                                 )
                             })

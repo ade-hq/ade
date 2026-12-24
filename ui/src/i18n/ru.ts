@@ -7241,6 +7241,13 @@ export const ru: typeof en = {
         replaces: "Заменяет",
         strictnessNow: "Сейчас",
         strictnessNext: "Станет",
+        task: "Задача",
+        reviewerMaker: "Проверит модель",
+      },
+      sameMaker: {
+        what: (key: string) => `Проверка ${key} моделью того же производителя`,
+        why: "строгость просит проверку моделью другого производителя, а свободного аккаунта с ней нет",
+        words: "Почему не подождать, со слов агента",
       },
       strictness: {
         what: (branch: string, step: string) =>

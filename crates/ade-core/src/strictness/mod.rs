@@ -4,6 +4,7 @@ mod chosen;
 mod commits;
 mod in_force;
 mod makers;
+mod same_maker;
 pub(crate) mod text;
 
 pub(crate) use chosen::{
@@ -11,4 +12,5 @@ pub(crate) use chosen::{
 };
 pub(crate) use commits::{Commits, Offer, folder_target, strictest};
 pub(crate) use in_force::{InForce, Link, Steps, in_force, judge, merge_checks, risk, show};
-pub(crate) use makers::makers;
+pub(crate) use makers::{by_account, makers};
+pub(crate) use same_maker::{another_maker, same_maker};

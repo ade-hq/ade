@@ -70,7 +70,7 @@ That choice is the rows of `projects.<id>.kinds.review` in the pick policy, whic
 
 The count is stored nowhere, and an account counts whatever its limits or sign-in are now. After the choice the step is never lowered by itself:
 
-- **The other maker's limit is used up.** The review waits for the reset. A role's exception for the same maker (tasks 5.2) asks the person first, by an approval of control 5 with the new reason `strictness`, and only after the core found no usable account. Before the yes nothing is recorded and no review starts.
+- **The other maker's limit is used up.** The review waits for the reset. A role's exception for the same maker (tasks 5.2) asks the person first, by an approval of control 5 with the new reason `strictness`, and only after the core found no usable account. Before the yes nothing is recorded and no review starts. A start with `agent.start` puts this into the same question as the account and the new role; a dispatch that waits for the reviewer's running turn asks when its turn comes (control 5.2). The person's own exception asks nobody.
 - **The other maker's account is removed, or the project no longer allows it.** Where the step asks for another maker by itself (`vendor`, `several`), the lock stays, so a review by the same maker is refused. `strictness.get` marks the step `one_maker`; the project's page and Overview say so and offer `usual` or another account.
 - **`usual` with one maker** is always open: another session of the same model reviews money, and the step's description says so. For `usual` the makers are counted at each check, so this also holds when the second account goes while such a task is under way.
 

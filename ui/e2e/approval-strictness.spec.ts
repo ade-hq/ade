@@ -59,6 +59,30 @@ const strict = proposal(
   "Форму карты проверяйте как следует.",
 );
 
+const sameMaker: Common_ControlApproval = {
+  ...strict,
+  id: "01a254bc-f780-7005-8005-000000000693",
+  requester: {
+    kind: "role",
+    role_id: "01a254bc-f780-7002-8002-000000000692",
+    key: "lead",
+    title: "Лид",
+  },
+  op: "task.dispatch",
+  subject: {
+    terms: {},
+    role_key: "review",
+    role_title: "Ревьюер",
+    same_maker: {
+      task_id: "01a254bc-f780-7006-8006-000000000693",
+      key: "F-412",
+      title: "Возврат оплаты по карте",
+      vendors: ["anthropic"],
+      why: "У второго аккаунта лимит до утра, а возврат нужен сегодня.",
+    },
+  },
+};
+
 for (const width of [390, 1440])
   test(
     `a proposed step is read, allowed and declined at ${String(width)}px`,
@@ -74,7 +98,7 @@ for (const width of [390, 1440])
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await addControlCore(page, {
         available: true,
-        approvals: [loose, strict],
+        approvals: [loose, strict, sameMaker],
         sessions: [],
         consents: [],
       });
@@ -128,6 +152,22 @@ for (const width of [390, 1440])
       });
       await card(strict).getByRole("button", { name: "Отклонить" }).click();
       await expect(card(strict)).toHaveCount(0);
+
+      // A review by the maker of the work stands on the same card.
+      await expect(card(sameMaker).locator(".approval-what")).toHaveText(
+        "Проверка F-412 моделью того же производителя",
+      );
+      await card(sameMaker).locator(".approval-row").click();
+      await expect(facts(sameMaker)).toContainText("Возврат оплаты по карте");
+      await expect(facts(sameMaker)).toContainText("Anthropic");
+      await expect(card(sameMaker)).toContainText("лимит до утра");
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(card(sameMaker), {
+        path: info.outputPath(`same-maker-${String(width)}.png`),
+        animations: "disabled",
+      });
 
       expect(
         (await controlRequests(page)).filter(({ op }) => !op.endsWith(".list")),

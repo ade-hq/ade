@@ -10,6 +10,7 @@ use super::{
     common::{Error, Principal, Seq, Timestamp, Uuid7},
     projects::Project,
     strictness::StrictnessStep,
+    tasks::TaskVendor,
     terminals::{State, Terminal},
 };
 
@@ -285,6 +286,14 @@ pub struct ControlStrictness {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub step: Option<StrictnessStep>,
 }
+// A review by the maker of the work, where the step asks for another maker (strictness.md 2).
+wire_struct!(ControlSameMaker {
+    task_id: Uuid7,
+    key: String,
+    title: String,
+    vendors: Vec<TaskVendor>,
+    why: String
+});
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlTerms {
@@ -355,6 +364,8 @@ pub struct ControlApprovalSubject {
     pub session_expires_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaces: Option<ControlReplaces>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same_maker: Option<ControlSameMaker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

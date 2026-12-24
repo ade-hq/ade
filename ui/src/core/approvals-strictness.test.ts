@@ -64,6 +64,33 @@ describe("a proposed step", () => {
     expect(loose).toEqual(["draft", "fast"]);
   });
 
+  test("a review by the same maker names the task and why it is asked", () => {
+    const start = proposal("usual", "draft");
+    const asked: Common_ControlApproval = {
+      ...start,
+      op: "task.dispatch",
+      subject: {
+        terms: {},
+        role_title: "Reviewer",
+        same_maker: {
+          task_id: "01a254bc-f780-7006-8006-5eed00000006",
+          key: "SHOP-12",
+          title: "Refund a payment",
+          vendors: ["anthropic"],
+          why: "The other account is at its limit until tomorrow.",
+        },
+      },
+    };
+    expect(proposedStep(asked)).toBeNull();
+    expect(approvalWhat(asked)).toBe(text.sameMaker.what("SHOP-12"));
+    expect(approvalWhy(asked).toLocaleLowerCase()).toBe(
+      text.sameMaker.why.toLocaleLowerCase(),
+    );
+    // The press on a start starts an agent, and its row says so.
+    const both = approvalWhat({ ...asked, op: "agent.start" });
+    expect(both).toBe(text.what["agent.start"]!("Reviewer"));
+  });
+
   test("another request proposes no step", () => {
     const other = proposal("usual", "draft");
     expect(proposedStep({ ...other, subject: { terms: {} } })).toBeNull();

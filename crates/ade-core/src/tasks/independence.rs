@@ -6,6 +6,7 @@ use crate::{
     control::consent,
     ipc::{Caller, error, internal},
     store::{AccountRecord, Millis, Store, StoreError, tasks::TaskRecord},
+    strictness,
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{AccountClient, ResolveArgs, parse_limit_timestamp},
@@ -124,20 +125,29 @@ pub(crate) fn accounts(store: &Store, project: &str) -> Result<Vec<AccountRecord
     Ok(accounts)
 }
 
+/// The accounts that give another maker than the authors'. A step goes by the makers of the models
+/// an account gives; without one the client's own maker counts.
 fn candidates(
     store: &Store,
-    project: &str,
+    task: &TaskRecord,
     authors: &[TaskVendor],
 ) -> Result<Vec<Candidate>, TaskFault> {
-    Ok(accounts(store, project)
-        .map_err(|_| internal())?
-        .into_iter()
-        .filter_map(|row| {
-            let account = row.account;
-            let vendor = vendor(account.client, None);
-            (vendor != TaskVendor::Unknown && !authors.contains(&vendor)).then_some(Candidate {
-                id: account.id,
-                client: account.client,
+    let project = &task.summary.project_id;
+    let accounts = accounts(store, project).map_err(|_| internal())?;
+    let makers = if strictness::another_maker(store, task)? {
+        strictness::by_account(store, project, &accounts)
+    } else {
+        (accounts.iter())
+            .map(|row| [vendor(row.account.client, None)].into())
+            .collect()
+    };
+    Ok((accounts.into_iter().zip(makers))
+        .filter_map(|(row, makers)| {
+            let vendor = (makers.into_iter())
+                .find(|maker| *maker != TaskVendor::Unknown && !authors.contains(maker))?;
+            Some(Candidate {
+                id: row.account.id,
+                client: row.account.client,
                 vendor,
                 updated_at: row.updated_at,
             })
@@ -158,11 +168,12 @@ impl Pool {
     pub(crate) fn read(
         service: &Service,
         principal: &Principal,
-        project: &str,
+        task: &TaskRecord,
         authors: &[TaskVendor],
     ) -> Result<Self, TaskFault> {
+        let project = task.summary.project_id.as_str();
         let shared = service.store_handle().ok_or_else(internal)?;
-        let mut observed = candidates(&shared.lock().expect("store poisoned"), project, authors)?;
+        let mut observed = candidates(&shared.lock().expect("store poisoned"), task, authors)?;
         let mut exclusions = Vec::new();
         let mut available = Vec::new();
         for candidate in &mut observed {
@@ -214,7 +225,7 @@ impl Pool {
                 available.push(candidate.vendor);
             }
         }
-        if observed != candidates(&shared.lock().expect("store poisoned"), project, authors)? {
+        if observed != candidates(&shared.lock().expect("store poisoned"), task, authors)? {
             return Err(chain::conflict("changed"));
         }
         Ok(Self {
@@ -244,7 +255,7 @@ impl Pool {
             ));
         }
         let project = &task.summary.project_id;
-        if self.candidates != candidates(store, project, &authors.vendors)? {
+        if self.candidates != candidates(store, task, &authors.vendors)? {
             return Err(chain::conflict("changed"));
         }
         if !self.available.is_empty() {
@@ -382,3 +393,6 @@ fn account_refusal(
             .map(str::to_owned),
     ))
 }
+
+#[cfg(test)]
+mod tests;
