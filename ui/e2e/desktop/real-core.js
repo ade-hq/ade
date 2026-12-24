@@ -1014,7 +1014,10 @@
 
     await enableTerminalScreenReader();
     await openProject("alpha");
-    await press("Новый терминал", terminalPanel());
+    await press(
+      "Новый терминал",
+      await until("the project terminal controls", terminalPanel),
+    );
     command(
       await shellInput(),
       "seq -f 'line %g of the history' 300; printf 'ADE681-%s\\n' end",
