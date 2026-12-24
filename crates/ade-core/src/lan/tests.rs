@@ -2,7 +2,7 @@ use std::{
     io::{Read as _, Write as _},
     net::{Ipv4Addr, SocketAddrV4, TcpStream},
     sync::{
-        Arc, Weak,
+        Arc,
         atomic::{AtomicU32, Ordering},
         mpsc,
     },
@@ -165,7 +165,7 @@ struct Core {
     client: Platform,
     runtime: Runtime,
     task: Option<JoinHandle<Result<(), StartError>>>,
-    service: Weak<Service>,
+    service: Arc<Service>,
 }
 
 impl Core {
@@ -235,21 +235,15 @@ impl Core {
             client,
             runtime: Builder::new_current_thread().enable_all().build().unwrap(),
             task: Some(task),
-            service: Arc::downgrade(&served.recv_timeout(BOUND).expect("the core serves")),
+            service: served.recv_timeout(BOUND).expect("the core serves"),
         }
-    }
-
-    /// The running core. The fixture holds it weakly: `stop` waits until the service is gone.
-    fn service(&self) -> Arc<Service> {
-        self.service.upgrade().expect("the core runs")
     }
 
     /// A registered project with its own repository lane.
     fn seed_project(&self, key: &str) -> (String, CanonicalPath) {
         let path = self.root.path().join(key);
         std::fs::create_dir_all(path.join(".git")).unwrap();
-        let service = self.service();
-        let paths = service.platform.paths.as_ref();
+        let paths = self.service.platform.paths.as_ref();
         let canonical_path = paths.canonicalize(&path).unwrap();
         let common_dir = paths.canonicalize(&path.join(".git")).unwrap();
         let id = uuid::Uuid::now_v7().to_string();
@@ -269,7 +263,7 @@ impl Core {
             updated_at: now(),
             removed_at: None,
         };
-        service
+        self.service
             .store_handle()
             .expect("the store is open")
             .lock()
@@ -281,13 +275,12 @@ impl Core {
 
     /// Waits until `turns` requests hold or wait for the repository lane.
     fn until_queued(&self, common_dir: &CanonicalPath, turns: usize) {
-        let service = self.service();
         let deadline = Instant::now() + BOUND;
-        while service.repositories.queued(common_dir) != turns {
+        while self.service.repositories.queued(common_dir) != turns {
             assert!(
                 Instant::now() < deadline,
                 "{} turns in the lane, not {turns}",
-                service.repositories.queued(common_dir)
+                self.service.repositories.queued(common_dir)
             );
             thread::sleep(Duration::from_millis(5));
         }
@@ -487,7 +480,7 @@ fn git(core: &Core, dir: &std::path::Path, args: &[&str]) {
         .args(args)
         .current_dir(dir)
         .env_clear()
-        .envs(git_environment(&core.service().platform).iter())
+        .envs(git_environment(&core.service.platform).iter())
         .output()
         .unwrap();
     assert!(output.status.success(), "git {args:?}: {output:?}");
@@ -685,8 +678,7 @@ fn a_terminal_the_device_queued_before_its_revoke_is_never_admitted() {
 
     // The test holds the project's repository lane, so the phone's terminal waits in it.
     let (project, common_dir) = core.seed_project("alpha");
-    let service = core.service();
-    let turn = service.repositories.enter(&common_dir).unwrap();
+    let turn = core.service.repositories.enter(&common_dir).unwrap();
     let phone_op = uuid::Uuid::now_v7().to_string();
     send(
         &mut phone,
@@ -789,7 +781,7 @@ fn a_worktree_listing_the_device_queued_before_its_revoke_changes_no_registry() 
     );
     assert_eq!(status["result"]["state"], "listening", "{status}");
 
-    let projects = core.service().platform.paths.projects_root_default();
+    let projects = core.service.platform.paths.projects_root_default();
     let path = projects.join("alpha");
     std::fs::create_dir_all(&path).unwrap();
     git(&core, &path, &["init", "-b", "main"]);
@@ -809,7 +801,7 @@ fn a_worktree_listing_the_device_queued_before_its_revoke_changes_no_registry() 
         .as_str()
         .unwrap()
         .to_owned();
-    let store = core.service().store_handle().expect("the store is open");
+    let store = core.service.store_handle().expect("the store is open");
     let registry = || {
         let mut paths: Vec<_> = store
             .lock()
@@ -847,8 +839,7 @@ fn a_worktree_listing_the_device_queued_before_its_revoke_changes_no_registry() 
         .unwrap()
         .unwrap()
         .common_dir;
-    let service = core.service();
-    let turn = service.repositories.enter(&common_dir).unwrap();
+    let turn = core.service.repositories.enter(&common_dir).unwrap();
     send(
         &mut phone,
         &json!({"t": "req", "id": 1, "op": "worktree.list", "args": {"project_id": project}}),
@@ -908,7 +899,7 @@ fn a_fenced_or_closing_attachment_does_not_inherit_the_terminal_size() {
         .unwrap()
         .to_owned();
 
-    let service = &core.service();
+    let service = &core.service;
     let store = service.store_handle().expect("the store is open");
     let local = Principal {
         kind: PrincipalKind::Owner,
@@ -1023,7 +1014,7 @@ fn a_successor_that_became_fenced_before_its_size_is_applied_is_replaced() {
         .unwrap()
         .to_owned();
 
-    let service = &core.service();
+    let service = &core.service;
     let store = service.store_handle().expect("the store is open");
     let local = Principal {
         kind: PrincipalKind::Owner,
@@ -1144,7 +1135,7 @@ fn a_claim_committed_while_a_successor_is_chosen_is_not_overwritten_by_the_choic
         .unwrap()
         .to_owned();
 
-    let service = &core.service();
+    let service = &core.service;
     let store = service.store_handle().expect("the store is open");
     let local = Principal {
         kind: PrincipalKind::Owner,

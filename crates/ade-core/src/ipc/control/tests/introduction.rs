@@ -30,7 +30,7 @@ fn refusal(result: &Value) -> Option<&str> {
         })
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_plan_takes_an_introduction_for_one_agent_only() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;

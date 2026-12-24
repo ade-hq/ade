@@ -4,7 +4,7 @@
 use std::{
     net::Ipv4Addr,
     str::FromStr,
-    sync::{Arc, Weak, mpsc},
+    sync::{Arc, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -326,7 +326,7 @@ struct Core {
     _root: tempfile::TempDir,
     state: std::path::PathBuf,
     client: Platform,
-    service: Weak<Service>,
+    service: Arc<Service>,
     task: Option<JoinHandle<Result<(), StartError>>>,
 }
 
@@ -362,7 +362,7 @@ impl Core {
                 )
             })
             .unwrap();
-        let service = Arc::downgrade(&served.recv_timeout(BOUND).expect("the core serves"));
+        let service = served.recv_timeout(BOUND).expect("the core serves");
         Self {
             _root: root,
             state,
@@ -370,11 +370,6 @@ impl Core {
             service,
             task: Some(task),
         }
-    }
-
-    /// The running core. The fixture holds it weakly: `stop` waits until the service is gone.
-    fn service(&self) -> Arc<Service> {
-        self.service.upgrade().expect("the core runs")
     }
 
     async fn owner(&self) -> Owner {
@@ -646,7 +641,7 @@ fn a_paired_endpoint_gets_the_core_protocol_and_a_secret_pairs_once() {
         let phone = Phone::new(&url, &endpoint).await;
         let mut pairing = phone.dial().await;
         pairing.hello("remote-pairing").await;
-        core.service().remote.advance_clock(LINK_LIFETIME_MS);
+        core.service.remote.advance_clock(LINK_LIFETIME_MS);
         let expired = pairing
             .call("remote.pair", json!({"secret": stale, "name": "Телефон"}))
             .await;
