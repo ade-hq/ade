@@ -23,6 +23,8 @@ interface Scenario {
   account: boolean;
   /** The client is set up in its usual folder, signed in there this way. */
   found?: "claude.ai" | "api_key";
+  /** Its first two checks fail, or its check waits for `answered`. */
+  checks?: "fail first" | "wait";
 }
 
 type Setup = FixtureBuild & { scenario: Scenario };
@@ -35,6 +37,8 @@ interface Stand {
   installed(): void;
   /** A second folder of the client turns up. */
   foundMore(): void;
+  /** The client answers the check that waits. */
+  answered(): void;
 }
 
 function coreBridge(setup: Setup) {
@@ -78,6 +82,8 @@ function coreBridge(setup: Setup) {
   };
   let installed = setup.scenario.installed;
   const found = setup.scenario.found ? ["/home/owner/.claude"] : [];
+  let checks = 0;
+  let waiting: (() => void) | undefined;
   const accounts: Common_Account[] = [];
   const projects: Common_Project[] = [];
   const calls: Stand["calls"] = [];
@@ -297,6 +303,9 @@ function coreBridge(setup: Setup) {
     foundMore() {
       found.push("/home/owner/work/.claude");
     },
+    answered() {
+      waiting?.();
+    },
   };
 
   function result(
@@ -348,18 +357,24 @@ function coreBridge(setup: Setup) {
         emit("account.added", { account });
         return { account, outcome: "created" };
       }
-      case "account.probe_home":
+      case "account.probe_home": {
+        checks += 1;
+        const failing = setup.scenario.checks === "fail first";
+        // Refused once, then out of time, which the core answers as unknown.
+        if (failing && checks === 1) return null;
+        const silent = failing && checks === 2;
         return {
           sign_in: {
-            state: "signed_in",
-            source: "vendor_status",
-            method: setup.scenario.found ?? null,
+            state: silent ? "unknown" : "signed_in",
+            source: silent ? "none" : "vendor_status",
+            method: silent ? null : (setup.scenario.found ?? null),
             checked_at: at,
             identity: null,
             plan: null,
             expires_at: null,
           },
         };
+      }
       case "account.register": {
         // The check after it finds the sign-in that is in the folder.
         const { label, path, kind } = args as Common_account_register_args;
@@ -434,23 +449,30 @@ function coreBridge(setup: Setup) {
         if (frame.t !== "req") return null;
         calls.push({ op: frame.op, args: frame.args });
         const answer = result(frame.op, frame.op_id ?? "", frame.args);
-        send(
-          answer
-            ? { t: "res", id: frame.id, ev, ok: true, result: answer }
-            : {
-                t: "res",
-                id: frame.id,
-                ev,
-                ok: false,
-                error: {
-                  code: "unsupported",
-                  message: "unsupported",
-                  retryable: false,
-                  admitted: false,
-                  details: {},
+        const reply = () =>
+          send(
+            answer
+              ? { t: "res", id: frame.id, ev, ok: true, result: answer }
+              : {
+                  t: "res",
+                  id: frame.id,
+                  ev,
+                  ok: false,
+                  error: {
+                    code: "unsupported",
+                    message: "unsupported",
+                    retryable: false,
+                    admitted: false,
+                    details: {},
+                  },
                 },
-              },
-        );
+          );
+        if (
+          frame.op === "account.probe_home" &&
+          setup.scenario.checks === "wait"
+        )
+          waiting = reply;
+        else reply();
         return null;
       },
     },
@@ -475,7 +497,10 @@ async function openPlan(page: Page, width: number, scenario: Scenario) {
   return box;
 }
 
-const act = (page: Page, what: "signedIn" | "installed" | "foundMore") =>
+const act = (
+  page: Page,
+  what: "signedIn" | "installed" | "foundMore" | "answered",
+) =>
   page.evaluate(
     (what) => (window as unknown as { ADE_STAND: Stand }).ADE_STAND[what](),
     what,
@@ -667,4 +692,71 @@ test("a found folder on an API key is taken only once the person has seen how it
   expect(await asked(page, "account.register")).toMatchObject([
     { path: "/home/owner/.claude", kind: "api_key" },
   ]);
+});
+
+test("a found folder whose check failed is asked again before it is taken", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "one browser takes the folder");
+  const box = await openPlan(page, 390, {
+    installed: true,
+    account: false,
+    found: "api_key",
+    checks: "fail first",
+  });
+  await act(page, "foundMore");
+  await box.getByRole("button", { name: "Добавить аккаунт" }).click();
+  const accounts = box.getByRole("region", { name: "Аккаунты Claude Code" });
+  const key = accounts.getByRole("radio", {
+    name: "Ключ API, оплата по использованию",
+  });
+  const folders = [
+    { path: "/home/owner/.claude", said: "Не ответил" },
+    { path: "/home/owner/work/.claude", said: "Вход не проверен" },
+  ];
+  for (const { path, said } of folders) {
+    await accounts
+      .getByRole("button", { name: `Проверить вход в папке ${path}` })
+      .click();
+    await expect(accounts.getByText(said, { exact: true })).toBeVisible();
+  }
+  for (const { path } of folders) {
+    await accounts
+      .getByRole("button", { name: `Добавить папку ${path}` })
+      .click();
+    await expect(key).toBeChecked();
+    await accounts.getByRole("button", { name: "Отмена", exact: true }).click();
+    await expect(key).toHaveCount(0);
+  }
+  expect(await asked(page, "account.register")).toEqual([]);
+});
+
+test("a late answer about a found folder leaves the form that was opened since", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "one browser takes the folder");
+  const box = await openPlan(page, 390, {
+    installed: true,
+    account: false,
+    found: "api_key",
+    checks: "wait",
+  });
+  await box.getByRole("button", { name: "Добавить аккаунт" }).click();
+  const accounts = box.getByRole("region", { name: "Аккаунты Claude Code" });
+  await accounts
+    .getByRole("button", { name: "Добавить папку /home/owner/.claude" })
+    .click();
+  await expect(accounts.getByText("Проверяем…", { exact: true })).toBeVisible();
+  await accounts.getByRole("button", { name: "Новый аккаунт" }).click();
+  const name = accounts.getByLabel("Название", { exact: true });
+  await name.fill("Рабочий");
+
+  await act(page, "answered");
+  await expect(
+    accounts.getByText("Вход выполнен", { exact: true }),
+  ).toBeVisible();
+  await expect(name).toHaveValue("Рабочий");
+  expect(await asked(page, "account.register")).toEqual([]);
 });

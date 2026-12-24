@@ -97,6 +97,7 @@ function FoundHome(props: {
   warning: string | undefined;
   /** «Добавить» asks the client first, unless the row has its answer. */
   asks: boolean;
+  forms: () => number;
   onAdd: OnAdd;
 }) {
   const candidate = props.candidate;
@@ -136,15 +137,20 @@ function FoundHome(props: {
   let gone = false;
   onCleanup(() => (gone = true));
   async function add() {
-    const known = who();
-    const answer =
-      props.asks && known === null && probed(candidate.client)
-        ? await check()
-        : typeof known === "string"
-          ? null
-          : known;
-    // Closed while the client was asked: nothing is taken any more.
-    if (!gone) props.onAdd(candidate.path, candidate.generator, answer);
+    const row = who();
+    const known = typeof row === "string" ? null : row;
+    // The core answers a check that ran out of time with `unknown`. The client
+    // can have an answer by now, and it decides how the folder is paid.
+    const ask =
+      props.asks &&
+      probed(candidate.client) &&
+      (known === null || known.state === "unknown");
+    const forms = props.forms();
+    const answer = ask ? await check() : known;
+    // The part was closed or a form opened while the client was asked: the
+    // person has moved on, and the answer only stands on the row.
+    if (gone || props.forms() !== forms) return;
+    props.onAdd(candidate.path, candidate.generator, answer);
   }
   return (
     <li class="candidate" title={`${candidate.path}\n${description()}`}>
@@ -222,6 +228,8 @@ export function FoundHomes(props: {
   disabled: boolean;
   /** In the wizard: unfolded from the start, and «Добавить» asks first. */
   inPlace?: boolean;
+  /** How many forms were opened beside the list so far. */
+  forms: () => number;
   onAdd: OnAdd;
 }) {
   const list = createUniqueId();
@@ -260,6 +268,7 @@ export function FoundHomes(props: {
               disabled={props.disabled}
               warning={warned() ? warning : undefined}
               asks={props.inPlace === true}
+              forms={props.forms}
               onAdd={props.onAdd}
             />
           )}

@@ -61,7 +61,10 @@ export function createAddAccount(props: {
     ),
   );
 
+  // A late answer about a found folder opens nothing over a newer form.
+  let opened = 0;
   function open(mode: AccountFormMode) {
+    opened += 1;
     setNotice(null);
     setForm(mode);
   }
@@ -139,6 +142,7 @@ export function createAddAccount(props: {
     <Show when={found().length > 0}>
       <FoundHomes
         inPlace={inPlace}
+        forms={() => opened}
         actions={props.actions}
         client={props.client}
         homes={found()}
