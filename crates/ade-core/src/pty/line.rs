@@ -2,8 +2,8 @@
 //! person typed and from the client's reports. Where these leave a doubt, a line stands.
 
 use crate::{
-    agents::{client_began, managed::QUESTION_TOOL},
-    wire::agents::ReportArgs,
+    agents::{antigravity, client_began, managed::QUESTION_TOOL},
+    wire::agents::{AdapterReportSource, ReportArgs},
 };
 
 const PASTE_END: &[u8] = b"\x1b[201~";
@@ -21,6 +21,9 @@ pub(super) struct Line {
     /// The agent's own question is on the screen. It can have several parts and a field for text,
     /// so over an empty line every key is for it.
     question: bool,
+    /// Antigravity's status line shows a permission dialog. It says when the dialog is gone, so until
+    /// then every key over an empty line is for it: a digit answers without an Enter.
+    dialog: bool,
     /// Inside a bracketed paste, with this many bytes of its end seen. A long paste comes in
     /// several writes.
     paste: Option<usize>,
@@ -70,6 +73,7 @@ impl Line {
                 // Escape closes the question. Claude Code before 2.1.335 reports nothing then,
                 // and the next key begins a line.
                 _ if self.question && !self.text => self.question = !matches!(key, Key::Escape),
+                _ if self.dialog && !self.text => {}
                 Key::Digit | Key::Enter | Key::Escape if answers => self.requests -= 1,
                 Key::Text | Key::Digit => self.text = true,
                 Key::Enter => self.sent |= std::mem::take(&mut self.text),
@@ -129,6 +133,9 @@ impl Line {
         let tool = report.payload.get("tool_name");
         let question = tool.is_some_and(|tool| tool == QUESTION_TOOL);
         match report.event.as_deref() {
+            Some("statusline") if report.source == AdapterReportSource::AntigravityHook => {
+                self.dialog = antigravity::dialog_open(&report.payload);
+            }
             Some("PermissionRequest") if question => self.question = true,
             Some("PermissionRequest") => self.requests += 1,
             // A cut report does not say whose tool ended.
@@ -151,6 +158,7 @@ impl Line {
             Some("Stop" | "StopFailure" | "Interrupt") => {
                 self.requests = 0;
                 self.question = false;
+                self.dialog = false;
                 self.turn = false;
             }
             _ => {}
@@ -347,6 +355,55 @@ mod tests {
             line.typed(b"1");
             assert!(line.stands(), "{answer:?}");
         }
+    }
+
+    /// Antigravity's own status line, with its permission dialog open or not.
+    fn status(line: &mut Line, open: bool) {
+        let state = if open { "tool_use" } else { "working" };
+        line.report(&ReportArgs {
+            terminal_id: "fixture".into(),
+            generation: 1,
+            source: AdapterReportSource::AntigravityHook,
+            event: Some("statusline".into()),
+            payload: crate::ipc::object(
+                json!({"agent_state": state, "tool_confirmation_pending": open}),
+            ),
+            truncated: false,
+            payload_bytes: 0,
+            host: None,
+        });
+    }
+
+    #[test]
+    fn a_key_at_antigravitys_dialog_is_its_answer() {
+        for answer in [&b"1"[..], b"\x1b[B\r", b"\x1b"] {
+            let mut line = Line::default();
+            status(&mut line, true);
+            line.typed(answer);
+            assert!(!line.stands(), "{answer:?}");
+            status(&mut line, false);
+            assert!(!line.stands(), "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn text_without_an_open_dialog_of_antigravity_is_a_line() {
+        let mut line = Line::default();
+        status(&mut line, false);
+        line.typed(b"1");
+        assert!(line.stands(), "no dialog");
+
+        let mut line = Line::default();
+        status(&mut line, true);
+        status(&mut line, false);
+        line.typed(b"1");
+        assert!(line.stands(), "the dialog is gone");
+
+        let mut line = typed(&[b"And the "]);
+        status(&mut line, true);
+        line.typed(b"1");
+        status(&mut line, false);
+        assert!(line.stands(), "the line was begun before the dialog");
     }
 
     #[test]

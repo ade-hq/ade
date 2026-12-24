@@ -3,6 +3,8 @@
 //! (docs/contracts/accounts.md 4.4).
 use super::*;
 
+mod antigravity;
+
 /// What Claude Code begins a turn with when a background command of the agent has ended.
 const COMMAND_ENDED: &str = "<task-notification>\n<status>completed</status>\n</task-notification>";
 
