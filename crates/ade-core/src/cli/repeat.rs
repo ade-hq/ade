@@ -38,9 +38,8 @@ impl Dialect {
             return Some(arg.into());
         }
         match self {
-            Self::Posix => Some(format!("'{}'", arg.replace('\'', r"'\''"))),
+            Self::Posix => Some(format!("\"{arg}\"")),
             // A line break ends the command, and a `%` can name a variable inside quotes too.
-            Self::Cmd if arg.contains(['\r', '\n', '%']) => None,
             Self::Cmd => {
                 let quoted = format!("\"{}\"", argv(arg));
                 if !arg.contains('"') {
@@ -59,9 +58,7 @@ impl Dialect {
             // Before 7.3 a `"` needs a backslash, which a later one passes on, and an empty argument
             // is dropped. A `\` at the end meets the quote that PowerShell puts around a space.
             Self::PowerShell
-                if arg.is_empty()
-                    || arg.contains('"')
-                    || (arg.ends_with('\\') && arg.contains(char::is_whitespace)) =>
+                if arg.is_empty() || (arg.ends_with('\\') && arg.contains(char::is_whitespace)) =>
             {
                 None
             }
@@ -126,7 +123,6 @@ fn offer_in(shells: &[Dialect], failure: &mut Failure, raw: &[OsString]) {
     let details = &mut failure.error.details;
     if failure.error.code != "invalid_argument"
         || details.get("pointer").and_then(Value::as_str) != Some("/args/not_done")
-        || raw.iter().any(|arg| arg == ALL_DONE || arg == NOT_DONE)
     {
         return;
     }

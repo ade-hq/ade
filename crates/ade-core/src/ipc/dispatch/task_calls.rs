@@ -199,6 +199,7 @@ impl Service {
         }
         if let Request::TaskReturn(request) = request
             && call.features.not_done
+            && request.args.result == TaskReturnResult::Blocked
         {
             not_done::require(&request.args)?;
         }

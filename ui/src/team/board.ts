@@ -154,7 +154,6 @@ export function boardActivityText(event: Common_TaskEvent): string {
     if (fields?.includes("board.archived_at")) label = text.taskArchived;
     else if (fields?.includes("board.status")) label = text.taskMoved;
     else if (fields?.includes("board.position")) label = text.reordered;
-    else if (fields?.includes("not_done.seen_at")) label = text.notDoneSeen;
   }
   if (
     !board ||

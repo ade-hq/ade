@@ -723,7 +723,8 @@ fn install_v34(connection: &Connection) -> Result<(), StoreError> {
 
 /// What the returns of a task left out (strictness.md 6).
 fn install_v35(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch("ALTER TABLE tasks ADD COLUMN not_done TEXT;")?;
+    connection
+        .execute_batch("ALTER TABLE tasks ADD COLUMN not_done TEXT; UPDATE tasks SET body = '';")?;
     Ok(())
 }
 

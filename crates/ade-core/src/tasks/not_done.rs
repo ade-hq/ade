@@ -58,7 +58,7 @@ pub(crate) fn settle(
             Some(answer) => Some(answer.to_vec()),
             // Nobody said that the missing part is there now.
             None if !earlier.is_empty() && seen_at.is_none() => return,
-            None => None,
+            None => Some(Vec::new()),
         },
         // A lead's or PM's return adds and takes nothing away.
         TaskPurpose::Lead | TaskPurpose::Plan => {
@@ -68,10 +68,10 @@ pub(crate) fn settle(
                 .filter(|item| !earlier.contains(item))
                 .cloned()
                 .collect();
-            if stored.is_some() && added.is_empty() {
+            if stored.is_none() && added.is_empty() {
                 return;
             }
-            answer.map(|_| [earlier, added.as_slice()].concat())
+            answer.map(<[String]>::to_vec)
         }
     };
     // The person sees only what is new to them.
@@ -97,7 +97,7 @@ pub(crate) fn seen(
         return Err(denied(caller, NOT_DONE_OP, "owner_only"));
     }
     let Some(listed) = task.summary.not_done.as_mut().filter(|listed| {
-        listed.at == shown
+        !shown.is_empty()
             && listed.seen_at.is_none()
             && listed.items.as_ref().is_some_and(|items| !items.is_empty())
     }) else {

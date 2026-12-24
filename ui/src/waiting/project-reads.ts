@@ -220,24 +220,23 @@ export function openProjectReads(
       )
     : null;
 
-  const notDone =
-    offers.tasks && offers.notDone
-      ? createReader(
-          queues.lists,
-          () =>
-            readPages(async (before?: string) => {
-              const page = await client.request("task.list", {
-                project_id: projectId,
-                state: "all",
-                not_done: true,
-                limit: TASKS,
-                ...(before ? { before } : {}),
-              });
-              return { rows: page.tasks, next: page.next };
-            }),
-          before?.notDone?.latest().rows,
-        )
-      : null;
+  const notDone = offers.tasks
+    ? createReader(
+        queues.lists,
+        () =>
+          readPages(async (before?: string) => {
+            const page = await client.request("task.list", {
+              project_id: projectId,
+              state: "all",
+              not_done: true,
+              limit: TASKS,
+              ...(before ? { before } : {}),
+            });
+            return { rows: page.tasks, next: page.next };
+          }),
+        before?.notDone?.latest().rows,
+      )
+    : null;
 
   // The task's own view asks the same way before its «approve» (tasks.md 5.4).
   const merges = createTaskJournalActions({
@@ -366,7 +365,7 @@ export function openProjectReads(
         )
           reader.refresh();
       const listed = notDone?.latest().rows.find((row) => row.id === task.id);
-      if (leftOut(listed) !== leftOut(task)) notDone?.refresh();
+      if (leftOut(listed) === "none") notDone?.refresh();
       const { rows } = tasks.latest();
       const known = rows.find((row) => row.id === task.id);
       // A task that closed may have moved the branch the others merge into.
