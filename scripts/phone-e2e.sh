@@ -43,5 +43,5 @@ measure() {
   mkdir -p "artifacts/phone/frames-$2" artifacts/phone/load
   find artifacts/phone/load -name '*.png' -exec cp {} "artifacts/phone/frames-$2/" \;
 }
-measure chromium before
-measure chromium after
+measure webkit after
+measure webkit before
