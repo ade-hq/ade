@@ -3,7 +3,14 @@
 // on a Mac, and the bridge notes what it is told; the menu itself is Tauri's
 // part (app/src-tauri/src/app_menu.rs).
 import { expect, test, type Page } from "@playwright/test";
-import { addControlCore, teamProject } from "./support/control-core";
+import type { Common_Terminal } from "../src/ipc/wire.generated";
+import {
+  addControlCore,
+  project,
+  publishProject,
+  teamProject,
+  terminals,
+} from "./support/control-core";
 
 type Told = { newTerminal: string[]; ready: boolean[] };
 
@@ -127,4 +134,136 @@ test("a window without a menu bar tells it nothing", async ({ page }) => {
   await page.goto("/?data=demo&project=demo-lotos");
   await expect(page.locator("#project-title")).toBeVisible();
   expect(await told(page)).toEqual({ newTerminal: [], ready: [] });
+});
+
+/** A project the core does not have yet when the window opens. */
+const added = project(
+  "01a254bc-f780-7001-8001-5eed00000638",
+  "notes",
+  "Заметки",
+  "team",
+);
+const opened: Common_Terminal = {
+  ...terminals[0]!,
+  id: "01a254bc-f780-7002-8002-5eed00000638",
+  project_id: added.id,
+  cwd: added.path,
+  shell: { program: "/bin/bash", args: [] },
+  title: "bash",
+  title_user: null,
+  accounts: undefined,
+  agent: undefined,
+};
+
+/**
+ * The page's core opens a terminal when asked: the shared one refuses
+ * `terminal.create`. The tab is published first, then the refusal becomes the
+ * answer, as the core sends them.
+ */
+async function openTerminals(page: Page, terminal: Common_Terminal) {
+  await page.addInitScript((terminal) => {
+    type Frame = { t: string; id: number; op?: string; args?: unknown };
+    const view = window as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke(command: string, args: unknown): Promise<unknown>;
+        transformCallback(callback: (event: unknown) => void): number;
+      };
+      ADE_CONTROL_TERMINAL(terminal: Common_Terminal): void;
+    };
+    const bridge = view.__TAURI_INTERNALS__;
+    const { invoke, transformCallback } = bridge;
+    const read = (bytes: Uint8Array) =>
+      JSON.parse(new TextDecoder().decode(bytes.subarray(1))) as Frame;
+    const asked: unknown[] = [];
+    const waiting = new Set<number>();
+    bridge.transformCallback = (callback) =>
+      transformCallback((event) => {
+        const { message } = event as { message?: unknown };
+        if (!(message instanceof Uint8Array) || message[0] !== 0)
+          return callback(event);
+        const { t, id, ...frame } = read(message);
+        if (t !== "res" || !waiting.delete(id)) return callback(event);
+        const answer = new TextEncoder().encode(
+          JSON.stringify({
+            ...frame,
+            t,
+            id,
+            ok: true,
+            error: undefined,
+            result: { terminal },
+          }),
+        );
+        const bytes = new Uint8Array(answer.length + 1);
+        bytes.set(answer, 1);
+        callback({ ...(event as object), message: bytes });
+      });
+    bridge.invoke = (command, args) => {
+      if (command === "core_send") {
+        const { id, op, args: request } = read(args as Uint8Array);
+        if (op === "terminal.create") {
+          asked.push(request);
+          waiting.add(id);
+          view.ADE_CONTROL_TERMINAL(terminal);
+        }
+      }
+      return invoke(command, args);
+    };
+    Object.assign(window, { adeTerminalsAsked: asked });
+  }, terminal);
+}
+
+/** Adds the project in the open window and opens it; the palette stays shut. */
+async function openAdded(page: Page) {
+  await page.goto("/");
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+  await expect(
+    page.locator(`[data-project-id="${teamProject.id}"]`),
+  ).toBeVisible();
+  const row = page.locator(`[data-project-id="${added.id}"]`);
+  await expect(row).toHaveCount(0);
+  await publishProject(page, added);
+  await row.click();
+  await expect(page.locator("#project-title")).toHaveText(added.name);
+}
+
+/** One terminal opened, in the added project, and its tab is the chosen one. */
+async function expectOpened(page: Page) {
+  await expect(
+    page.locator(
+      `.project-terminals [role="tab"][data-terminal="${opened.id}"]`,
+    ),
+  ).toHaveAttribute("aria-selected", "true");
+  expect(
+    await page.evaluate(() => Reflect.get(window, "adeTerminalsAsked")),
+  ).toEqual([{ cwd: { kind: "project", project_id: added.id } }]);
+}
+
+const emptyCore = {
+  available: true,
+  approvals: [],
+  sessions: [],
+  consents: [],
+};
+
+test("a project added while the window is open has «New Terminal» and ⌘T (ADE-638)", async ({
+  page,
+}) => {
+  await onMac(page);
+  await addControlCore(page, emptyCore);
+  await noteMenu(page);
+  await openTerminals(page, opened);
+  await openAdded(page);
+  await expect.poll(() => canOpen(page)).toBe(true);
+  await page.keyboard.press("Meta+t");
+  await expectOpened(page);
+});
+
+test("Ctrl+Shift+T opens a terminal in a project added while the window is open (ADE-638)", async ({
+  page,
+}) => {
+  await addControlCore(page, emptyCore);
+  await openTerminals(page, opened);
+  await openAdded(page);
+  await page.keyboard.press("Control+Shift+T");
+  await expectOpened(page);
 });
