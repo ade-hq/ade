@@ -1006,23 +1006,10 @@ test.describe("a finger on a phone", () => {
     await grid(page).scrollIntoViewIfNeeded();
   }
 
-  /** A finger goes over so many rows, down or up, and rests before it lifts. */
-  async function drag(page: Page, rows: number) {
+  /** One finger in the middle of the rows' width. */
+  async function finger(page: Page) {
     const box = (await grid(page).boundingBox())!;
-    const row =
-      box.height /
-      Number(await page.locator(".terminal-screen").getAttribute("data-rows"));
-    const way = Math.sign(rows);
     const x = box.x + box.width / 2;
-    const from = box.y + box.height / 2 - (rows * row) / 2;
-    const end = from + rows * row;
-    const path = [
-      ...Array.from(
-        { length: 11 },
-        (_, step) => from + (rows * row * step) / 10,
-      ),
-      ...[1, 2, 3, 4].map((step) => end + way * step),
-    ];
     // WebKit offers no real drag to a test, so it gets the events alone.
     const cdp =
       page.context().browser()?.browserType().name() === "chromium"
@@ -1042,6 +1029,35 @@ test.describe("a finger on a phone", () => {
         changedTouches: point,
       });
     };
+    return { box, touch };
+  }
+
+  /** The number of the topmost line on the screen, of the numbered ones. */
+  const top = async (page: Page) =>
+    Number(
+      (await page.locator(".xterm-rows > div").first().textContent())?.match(
+        /^line (\d+)/,
+      )?.[1],
+    );
+  const numbered = (count: number) =>
+    Array.from({ length: count }, (_, at) => `line ${at + 1}\r\n`).join("");
+
+  /** A finger goes over so many rows, down or up, and rests before it lifts. */
+  async function drag(page: Page, rows: number) {
+    const { box, touch } = await finger(page);
+    const row =
+      box.height /
+      Number(await page.locator(".terminal-screen").getAttribute("data-rows"));
+    const way = Math.sign(rows);
+    const from = box.y + box.height / 2 - (rows * row) / 2;
+    const end = from + rows * row;
+    const path = [
+      ...Array.from(
+        { length: 11 },
+        (_, step) => from + (rows * row * step) / 10,
+      ),
+      ...[1, 2, 3, 4].map((step) => end + way * step),
+    ];
     for (const [step, y] of path.entries()) {
       await touch(step ? "Move" : "Start", y);
       // Slow at the end: a quick lift would let the rows run on.
@@ -1056,21 +1072,50 @@ test.describe("a finger on a phone", () => {
 
   test("drags the history of a terminal", async ({ page }) => {
     await openPhone(page, shell);
-    const lines = Array.from({ length: 200 }, (_, at) => `line ${at + 1}\r\n`);
-    await outputRead(page, lines.join(""), "mark-1");
-    const top = async () =>
-      Number(
-        (await page.locator(".xterm-rows > div").first().textContent())?.match(
-          /^line (\d+)/,
-        )?.[1],
-      );
-    const newest = await top();
+    await outputRead(page, numbered(200), "mark-1");
+    const newest = await top(page);
     expect(newest).toBeGreaterThan(100);
     await drag(page, 10);
-    await expect.poll(top).toBe(newest - 10);
+    await expect.poll(() => top(page)).toBe(newest - 10);
     await drag(page, -4);
-    await expect.poll(top).toBe(newest - 6);
+    await expect.poll(() => top(page)).toBe(newest - 6);
     expect(await input(page)).toBe("");
+  });
+
+  test("stops rows that run on, which is no tap", async ({ page }) => {
+    await page.clock.install();
+    await openPhone(page, shell);
+    await outputRead(page, numbered(400), "mark-1");
+    await page.evaluate(() =>
+      (document.activeElement as HTMLElement | null)?.blur(),
+    );
+    const field = page.locator(".xterm-helper-textarea");
+    await expect(field).not.toBeFocused();
+    const newest = await top(page);
+    // The page's time stands still between the steps, so that the flick has one
+    // speed on any machine and the finger comes back while the rows run.
+    await page.clock.pauseAt(Date.now() + 1000);
+    const { box, touch } = await finger(page);
+    const from = box.y + box.height / 4;
+    await touch("Start", from);
+    for (const step of [1, 2, 3]) {
+      await page.clock.runFor(10);
+      await touch("Move", from + step * 40);
+    }
+    await touch("End", from + 120);
+    await page.clock.runFor(100);
+    const running = await top(page);
+    expect(running).toBeLessThan(newest - 10);
+
+    const tap = () =>
+      page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await tap();
+    await page.clock.runFor(1000);
+    // Left alone they would go some sixty rows further.
+    expect(await top(page)).toBeGreaterThan(running - 10);
+    await expect(field).not.toBeFocused();
+    await tap();
+    await expect(field).toBeFocused();
   });
 
   test("turns the wheel of a program on the whole screen", async ({ page }) => {
