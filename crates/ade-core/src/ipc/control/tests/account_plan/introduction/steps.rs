@@ -9,6 +9,7 @@ use crate::wire::{
 const ENDS: &str = "\nThe brief of a task names that task's own step, which goes before this one.";
 const USUAL: &str = "\nStrictness usual, for this project since 2026-01-02.\nWrite tests for what you change and run those. ";
 const ON_TRY: &str = "\nStrictness draft, set by the person on 2026-01-02 for the branch try: this place may break and lose its data.\nWrite and run no tests. ";
+const FAST_ON_TRY: &str = "\nStrictness fast, set by the person on 2026-01-02 for the branch try: this place may break and lose its data.\nWrite and run no tests. Go through the main path of the result once, then hand it in. ";
 
 fn set(core: &Core, project: &str, branch: Option<&str>, step: Option<StrictnessStep>) {
     let chosen = step.map(|step| Strictness {
@@ -106,11 +107,62 @@ async fn a_worker_is_told_the_step_of_the_task_it_works_on() {
     let brief = first.args.last().unwrap();
     assert!(brief.contains(ON_TRY), "{brief}");
 
+    // The person sets another step for the branch, and the next launch tells it.
     let _peer = verified_claude(&core, &started["terminal"], &first, false).await;
+    set(&core, &pair.project, branch, Some(StrictnessStep::Fast));
     relaunch(&mut owner, &started, "resume").await;
     let resumed = last_launch(&core);
     assert_resume(&resumed, &pair.first, &first);
-    assert_told(&resumed, &[ON_TRY, ENDS], &["Strictness usual"]);
+    let old = ["Strictness draft", "Strictness usual"];
+    assert_told(&resumed, &[FAST_ON_TRY, ENDS], &old);
+}
+
+/// Git answers as in the fixture, but not where the project's origin is.
+fn git_without_the_origin(core: &Core) {
+    let team = core.root.path().canonicalize().unwrap().join("team");
+    core.machine.register_program(
+        core.root.path().join("bin/git"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            let answer = match args.last().map(String::as_str) {
+                Some("--version") => "git version 2.49.0\n".into(),
+                Some("--show-toplevel") => format!("{}\n", team.display()),
+                Some("--git-common-dir") => format!("{}\n", team.join(".git").display()),
+                _ => {
+                    ctx.exit(1);
+                    return;
+                }
+            };
+            ctx.write_out(answer.as_bytes()).unwrap();
+            ctx.exit(0);
+        }),
+    );
+}
+
+/// Event: Git is slow and does not say in time where the origin of a new project is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_launch_that_cannot_read_the_step_goes_without_it_and_the_trace_says_so() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let unreadable = || {
+        let trace = core.trace.0.lock().unwrap();
+        let stage = Stage::Core("introduction.step_unreadable");
+        trace.iter().filter(|event| event.stage == stage).count()
+    };
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    git_without_the_origin(&core);
+    let started = start_pm(&mut owner, &pair.project, json!({"client":"claude_code"})).await;
+    assert_told(&last_launch(&core), &[], &["Strictness", ENDS]);
+    assert_eq!(unreadable(), 0, "nobody chose a step");
+
+    set(&core, &pair.project, None, Some(StrictnessStep::Usual));
+    let started = relaunch(&mut owner, &started, "new").await;
+    assert_told(&last_launch(&core), &[], &["Strictness", ENDS]);
+    assert_eq!(unreadable(), 1);
+
+    pack_git(&core, true);
+    relaunch(&mut owner, &started, "new").await;
+    assert_told(&last_launch(&core), &[USUAL, ENDS], &[]);
+    assert_eq!(unreadable(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

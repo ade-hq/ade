@@ -79,6 +79,7 @@ fn of_role(
     let (registered, unread) = {
         let store = store.lock().expect("store poisoned");
         let unread = store.task_policy(project).map_err(failed)?.is_none();
+        // Nobody chose a step, so there is nothing to read.
         if unread
             && store.project_strictness(project).map_err(failed)?.is_none()
             && store.strict_branches(project).map_err(failed)?.is_empty()
@@ -94,9 +95,7 @@ fn of_role(
         .flatten();
     let (judged, reader, critical_apart) = {
         let store = store.lock().expect("store poisoned");
-        let Ok((policy, _)) = policy::load(&store, &registered, source.as_ref()) else {
-            return Ok(None);
-        };
+        let (policy, _) = policy::load(&store, &registered, source.as_ref())?;
         let steps = Steps::over(&store, project, policy).map_err(failed)?;
         let work = match set {
             ControlSet::Worker | ControlSet::Reviewer => work(&store, role, starts)?,
