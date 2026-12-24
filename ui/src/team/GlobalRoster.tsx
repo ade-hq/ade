@@ -104,6 +104,8 @@ function RosterRow(props: {
   model: string;
   modelId: string | null;
   account: string;
+  /** What a card says of the account: it has no column names. `alone`: of the model too. */
+  onCard?: { line: string; alone: boolean };
   accountMissing: boolean;
   state: string;
   task: RoleTask | null;
@@ -149,7 +151,11 @@ function RosterRow(props: {
         </Show>
       </AgentRowName>
       <span id={detailsId} class="agent-row-details">
-        <span class="agent-row-model" {...modelIdAttributes(props.modelId)}>
+        <span
+          class="agent-row-model"
+          data-table-only={props.onCard?.alone ? "" : undefined}
+          {...modelIdAttributes(props.modelId)}
+        >
           <Show when={props.client} fallback={props.model}>
             {(client) => (
               <ClientName client={client()}>{props.model}</ClientName>
@@ -160,9 +166,16 @@ function RosterRow(props: {
           class="agent-row-account"
           data-missing={props.accountMissing ? "" : undefined}
           translate="no"
-          title={props.account}
+          title={props.onCard?.line ?? props.account}
         >
-          {props.account}
+          <Show when={props.onCard} fallback={props.account}>
+            {(card) => (
+              <>
+                <span data-card-only="">{card().line}</span>
+                <span data-table-only="">{props.account}</span>
+              </>
+            )}
+          </Show>
         </span>
         <span class="agent-row-state" title={props.state}>
           <span class="agent-state" data-tone={props.tone}>
@@ -359,6 +372,17 @@ function CoreWaitingRow(props: {
     () => props.role,
     props.hold,
   );
+  const words = strings.core.launchAccount;
+  const onCard = () => {
+    const alone = !launch.pair();
+    if (launch.accountByPlan())
+      return {
+        line: alone ? words.planPicksAll : words.planPicksAccount,
+        alone,
+      };
+    // The model's cell says the same words, and once is enough.
+    return alone ? { line: live.accountAtLaunch, alone } : undefined;
+  };
   return (
     <RosterRow
       href={props.href(props.role.id)}
@@ -369,7 +393,8 @@ function CoreWaitingRow(props: {
       client={launch.pair()?.client}
       model={launch.model()}
       modelId={launch.pair()?.model ?? null}
-      account={live.accountAtLaunch}
+      account={launch.accountByPlan() ? words.planPicks : live.accountAtLaunch}
+      onCard={onCard()}
       accountMissing={false}
       state={live.waiting}
       unreadMail={props.role.unread_mail}

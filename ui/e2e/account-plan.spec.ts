@@ -604,7 +604,7 @@ test("An edited share keeps the previous preview rows in place until the reply",
   await preview.locator("summary").click();
   const rows = preview.locator(".account-plan-status p");
   await expect(rows).toHaveCount(2);
-  await expect(rows.last()).toContainText("gpt-5.6");
+  await expect(rows.last()).toContainText("GPT-5.6");
   await page.evaluate(() => document.fonts.ready);
   const readRows = () =>
     rows.evaluateAll((elements) =>

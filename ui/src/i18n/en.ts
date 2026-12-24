@@ -725,6 +725,9 @@ export const en = {
         `The plan picks the client and the model: ${client}, ${model}.`,
       /** ADE-582: the core names nobody, and the plan can give any client. */
       planPicks: "The plan picks",
+      /** ADE-605: the same on a card of the common list, which has no column names. */
+      planPicksAll: "The plan picks the client, the model and the account",
+      planPicksAccount: "The plan picks the account",
       newPair: (pair: string) => `Client and model: ${pair}.`,
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `The plan picks the model: ${model}.`,
