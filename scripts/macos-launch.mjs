@@ -147,7 +147,7 @@ const STOP_BOUND = 40_000;
  * All checks together, out of the 6 minutes of the job's step: the ordered
  * stop, the logs and the last screenshot need the rest.
  */
-const CHECKS_BOUND = 260_000;
+const CHECKS_BOUND = 300_000;
 const CLOSING_BOUND = 60_000;
 /**
  * GitHub interrupts a step with SIGINT, SIGTERM 7.5 s later and SIGKILL after
@@ -806,7 +806,7 @@ async function finderInFront() {
  * One script sees what is in front and clicks, so nothing comes in between.
  * Answers for the log how long after the keys the click came.
  */
-async function clickOnce(pid, { x, y }, switching) {
+async function clickOnce(pid, { x, y }, switching, wait = 0) {
   const script = `
     ObjC.import("CoreGraphics");
     const front = () => Application("System Events")
@@ -835,6 +835,7 @@ async function clickOnce(pid, { x, y }, switching) {
       throw new Error("not Finder but " + before + " is in front");
 
     let released = null;
+    let seen = null;
     if (${switching}) {
       // kCGEventFlagMaskCommand, and the codes of the keys ⌘ and Tab.
       const [command, commandKey, tabKey] = [0x100000, 55, 48];
@@ -856,13 +857,20 @@ async function clickOnce(pid, { x, y }, switching) {
       while (!arrived())
         if (Date.now() - released > ${SWITCH_BOUND})
           throw new Error("⌘Tab did not bring the app to the front");
+      seen = Date.now() - released;
+      if (${wait}) delay(${wait / 1000});
     }
-    const waited = released === null ? null : Date.now() - released;
+    const pressed = Date.now();
+    const waited = released === null ? null : pressed - released;
     mouse($.kCGEventLeftMouseDown);
     delay(0.1);
     mouse($.kCGEventLeftMouseUp);
     delay(0.1);
-    JSON.stringify({ before, waited });`;
+    let after = null;
+    try {
+      after = front().bundleIdentifier();
+    } catch {}
+    JSON.stringify({ before, waited, seen, pressed, after });`;
   try {
     return await automation(script);
   } catch (error) {
@@ -1360,50 +1368,133 @@ try {
     await stillRuns(core, terminal);
   });
 
-  // The page's bar is the header of the window, and the first press on the
-  // window while another app is in front acts as any other (platform.md 8).
-  await step("first click", async () => {
-    // The palette's own title: the bar always has the words of the field.
-    const title = "Command palette";
-    const unopened = [];
-    for (const way of ["finder", "switch"]) {
-      const switching = way === "switch";
-      await finderInFront();
-      const field = await until(
-        "the window does not show the search field with the palette closed",
-        READING_BOUND,
-        async () => {
-          const before = await keepPicture(pid, `click-${way}-before.png`);
-          const shown = await textIn(before);
-          if (shown.some((line) => line.includes(title))) return undefined;
-          return findText(pid, "Search and commands");
-        },
-      );
-      const { before, waited } = await clickOnce(pid, field, switching);
-      say(
-        `one click at ${Math.round(field.x)}, ${Math.round(field.y)} with ${before} in front` +
-          (switching ? ` before ⌘Tab, ${waited} ms after its keys` : ""),
-      );
-      let read = [];
+  // PROBE ADE-199, not for main: measures instead of `first click`. One click
+  // at several times after ⌘Tab, in adehq and in a program of macOS. A lost
+  // click is written down and stops nothing.
+  await step("after keys", async () => {
+    const tryBound = 6_000;
+    const waits = [null, 0, 24, 100, 250, 500];
+    const results = [];
+    const attempt = async (name, action) => {
       try {
-        await until(
-          `one click ${switching ? "right after ⌘Tab" : "with Finder in front"} opened no command palette`,
-          READING_BOUND,
-          async () => {
-            read = await textIn(await keepPicture(pid, `click-${way}.png`));
-            return read.some((line) => line.includes(title));
-          },
-        );
+        results.push(`${name}: ${await action()}`);
       } catch (error) {
-        // The other way is clicked too, so one run tells of both.
-        unopened.push(error.message);
-      } finally {
-        say(`text in the window: ${JSON.stringify(read)}`);
+        results.push(`${name}: not measured, ${error.message}`);
       }
-      await type(pid, "key code 53");
+      say(`probe ${results.at(-1)}`);
+    };
+    const passes = async (probe) => {
+      try {
+        await until("no answer", tryBound, probe);
+        return "PASS";
+      } catch {
+        return "LOST";
+      }
+    };
+    const times = ({ waited, seen }) =>
+      waited === null
+        ? "no keys"
+        : `in front ${seen} ms, pressed ${waited} ms after the keys`;
+
+    const title = "Command palette";
+    const pageLog = join(logs, "desktop.log");
+    /** What the page noted around a press, in ms from the press. */
+    const noted = (pressed) =>
+      (existsSync(pageLog) ? readFileSync(pageLog, "utf8") : "")
+        .split("\n")
+        .map((line) => / probe (\S+) (\d+) (\d+) (\S+)$/.exec(line))
+        .filter((match) => match && Number(match[3]) > pressed - 1_500)
+        .map(
+          ([, type, made, seen, focus]) =>
+            `${type} made ${made - pressed} seen ${seen - pressed}${focus === "true" ? "" : " without focus"}`,
+        )
+        .join(", ") || "nothing";
+    let field;
+    for (const wait of waits)
+      await attempt(`adehq ${wait ?? "no keys"}`, async () => {
+        const name = `keys-adehq-${wait ?? "none"}`;
+        await finderInFront();
+        await until("the palette is not closed", CLOSE_BOUND, async () => {
+          const shown = await textIn(
+            await keepPicture(pid, `${name}-before.png`),
+          );
+          return !shown.some((line) => line.includes(title));
+        });
+        field ??= await until("no search field", READING_BOUND, () =>
+          findText(pid, "Search and commands"),
+        );
+        const click = await clickOnce(pid, field, wait !== null, wait ?? 0);
+        const result = await passes(async () =>
+          (await textIn(await keepPicture(pid, `${name}.png`))).some((line) =>
+            line.includes(title),
+          ),
+        );
+        const page = noted(click.pressed);
+        await type(pid, "key code 53");
+        return `${result}, ${times(click)}, then ${click.after} in front; the page got ${page}`;
+      });
+
+    // The yellow button of a window acts on the first click, also behind
+    // another app, so a click that it does not get was lost on the way.
+    const note = join(work, "control.txt");
+    writeFileSync(note, "control\n");
+    await run("/usr/bin/open", ["-a", "TextEdit", note]);
+    const editor = await until(
+      "TextEdit has no window",
+      WINDOW_BOUND,
+      async () => {
+        const id = await automation(
+          'JSON.stringify(Application("System Events").applicationProcesses.byName("TextEdit").unixId());',
+        );
+        return (await windowsOf(id)).length ? id : undefined;
+      },
+    );
+    const inEditor = (...lines) =>
+      systemEvents('tell process "TextEdit"', ...lines, "end tell");
+    const minimized = () =>
+      automation(`
+        JSON.stringify(Application("System Events").applicationProcesses
+          .byName("TextEdit").windows[0].attributes.byName("AXMinimized").value());`);
+    try {
+      await inEditor(
+        "set position of window 1 to {334, 40}",
+        "set size of window 1 to {600, 400}",
+      );
+      for (const wait of waits)
+        await attempt(`TextEdit ${wait ?? "no keys"}`, async () => {
+          await inEditor("set frontmost to true");
+          await finderInFront();
+          const { position, size } = await automation(`
+            const button = Application("System Events").applicationProcesses
+              .byName("TextEdit").windows[0].buttons
+              .whose({ subrole: "AXMinimizeButton" })[0];
+            JSON.stringify({ position: button.position(), size: button.size() });`);
+          const place = {
+            x: position[0] + size[0] / 2,
+            y: position[1] + size[1] / 2,
+          };
+          const click = await clickOnce(
+            editor,
+            place,
+            wait !== null,
+            wait ?? 0,
+          );
+          const result = await passes(minimized);
+          if (await minimized())
+            await inEditor(
+              'set value of attribute "AXMinimized" of window 1 to false',
+            );
+          await until(
+            "the window did not come back",
+            CLOSE_BOUND,
+            async () => (await windowsOf(editor)).length > 0,
+          );
+          return `${result}, ${times(click)}, then ${click.after} in front, at ${place.x}, ${place.y}`;
+        });
+    } finally {
+      signal(editor, "SIGKILL");
     }
-    if (unopened.length) throw new Error(unopened.join("; "));
-    await stillRuns(core, terminal);
+    say(`probe summary:\n${results.join("\n")}`);
   });
 
   // The rest closes, reopens and quits the app under each choice of «When

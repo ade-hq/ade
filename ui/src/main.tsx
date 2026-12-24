@@ -47,6 +47,38 @@ if (desktopWindow()?.trafficLights) {
 // pairing page until then. The browser stand and the demo switch show the
 // demo datasets.
 const desktop = isTauri();
+
+// PROBE ADE-199, not for main: every press that reaches the page, and when it
+// was made and seen, goes to desktop.log, one line after the other.
+if (desktop) {
+  let written: Promise<unknown> = Promise.resolve();
+  const write = (line: string) => {
+    written = written
+      .then(() => invoke("core_not_reached", { reason: `probe ${line}` }))
+      .catch(() => undefined);
+  };
+  const note = (event: Event) => {
+    const own = event.type === "focus" || event.type === "blur";
+    if (own && event.target !== window) return;
+    const made = Math.round(performance.timeOrigin + event.timeStamp);
+    write(`${event.type} ${made} ${Date.now()} ${document.hasFocus()}`);
+    if (event.type !== "mouseup") return;
+    setTimeout(() => {
+      const open = document.querySelector("dialog.command-palette[open]");
+      const now = Date.now();
+      write(`palette-${open ? "open" : "closed"} ${now} ${now} true`);
+    }, 300);
+  };
+  for (const type of [
+    "focus",
+    "blur",
+    "pointerdown",
+    "mousedown",
+    "mouseup",
+    "click",
+  ])
+    window.addEventListener(type, note, true);
+}
 const lan = !desktop && servedByCore();
 const token = lan ? readDeviceToken() : null;
 const choice = readDataChoice(location.search, desktop || lan);
