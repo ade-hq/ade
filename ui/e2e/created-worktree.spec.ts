@@ -103,7 +103,10 @@ test("the form says a worktree is created only until it is removed", async ({
           state.created.push(asked);
           const path = `/projects/.worktrees/${project.key}/${asked.task}`;
           const worktree: Common_Worktree = {
-            id: createdId,
+            id:
+              state.created.length === 1
+                ? createdId
+                : createdId.slice(0, -1) + String(state.created.length + 1),
             project_id: asked.project_id,
             path,
             canonical_path: path,
@@ -137,7 +140,10 @@ test("the form says a worktree is created only until it is removed", async ({
           return {
             removed_path: gone?.path,
             evidence: { kind: "merged", ref: "main", commit: "a".repeat(40) },
-            branch: { outcome: "deleted" },
+            branch:
+              gone?.task === "invoice-export"
+                ? { outcome: "kept", reason: "not_merged" }
+                : { outcome: "deleted" },
           };
         },
       };
@@ -266,4 +272,53 @@ test("the form says a worktree is created only until it is removed", async ({
   expect(asked.removed.map(({ worktree_id }) => worktree_id)).toEqual([
     createdId,
   ]);
+
+  // ADE-685, a probe that is never merged: the branch that stayed, ru, 390.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const long =
+    "feature/PAY-2417-export-invoices-with-attachments-to-accounting";
+  for (const [task, branch] of [
+    ["fix-refunds", "fix-refunds"],
+    ["invoice-export", long],
+  ] as const) {
+    await form.getByLabel("Папка задачи", { exact: true }).fill(task);
+    await form.getByLabel("Новая ветка", { exact: true }).fill(branch);
+    await form.getByRole("button", { name: "Создать", exact: true }).click();
+    await expect(
+      panel.locator(`li.core-worktree[data-task="${task}"]`),
+    ).toBeVisible();
+  }
+  const leaving = panel.locator('li.core-worktree[data-task="invoice-export"]');
+  await leaving
+    .getByRole("button", { name: "Удалить worktree invoice-export" })
+    .click();
+  await expect(leaving.getByRole("checkbox")).toBeChecked();
+  await leaving
+    .getByRole("button", { name: "Да, удалить", exact: true })
+    .click();
+  await expect(leaving).toHaveCount(0);
+  const line = panel.locator(".wt-branch-kept");
+  await expect(line).toHaveText(
+    `Папка удалена, а ветка ${long} осталась: её коммитов нет в основной ветке.`,
+  );
+  await expect(line).toBeFocused();
+  await expect(line).toBeInViewport({ ratio: 1 });
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await page.evaluate(() => document.fonts.ready);
+  await shot(page, {
+    path: info.outputPath("ade-685-kept-branch-ru-390.png"),
+    animations: "disabled",
+  });
+
+  // The next removal takes the line away, and a deleted branch brings none.
+  const other = panel.locator('li.core-worktree[data-task="fix-refunds"]');
+  await other
+    .getByRole("button", { name: "Удалить worktree fix-refunds" })
+    .click();
+  await expect(line).toBeVisible();
+  await other.getByRole("button", { name: "Да, удалить", exact: true }).click();
+  await expect(other).toHaveCount(0);
+  await expect(line).toHaveCount(0);
 });
