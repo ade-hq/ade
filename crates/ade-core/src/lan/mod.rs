@@ -582,7 +582,16 @@ pub(crate) fn home_addresses(candidates: &[InterfaceAddress]) -> Vec<Ipv4Addr> {
     addresses
 }
 
+/// PROBE ADE-601: the next bind is refused for a reason that is not a busy port.
+#[cfg(test)]
+pub(crate) static PROBE_REFUSES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 fn bind(address: Ipv4Addr, port: u16) -> Result<tokio::net::TcpListener, ListenerFailure> {
+    #[cfg(test)]
+    if PROBE_REFUSES.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return Err(ListenerFailure::OsError);
+    }
     let failure = |error: std::io::Error| {
         if error.kind() == std::io::ErrorKind::AddrInUse {
             ListenerFailure::PortInUse

@@ -539,6 +539,7 @@ impl Client {
             let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             let address = free.local_addr().unwrap();
             drop(free);
+            let _thief = probe_steal(address.port());
             let args = json!({"enabled":true,"port":address.port()});
             let lan = self.req("lan.configure", args).await;
             let status = ok(&lan);
@@ -1482,4 +1483,64 @@ async fn a_paired_phone_can_use_the_sandbox_preference_and_launch_arguments() {
     assert_eq!(ok(&relaunched)["role"]["sandbox"], "off");
     assert_eq!(ok(&relaunched)["terminal"]["generation"], 2);
     assert_eq!(ok(&relaunched)["terminal"]["agent"]["sandbox"], "off");
+}
+
+/// PROBE ADE-601: so many times another socket takes the port before the core does.
+static PROBE_STEALS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn probe_steal(port: u16) -> Option<TcpListener> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let left = PROBE_STEALS.load(SeqCst);
+    (left > 0).then(|| {
+        PROBE_STEALS.store(left - 1, SeqCst);
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap()
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "port_in_use")]
+async fn probe_601_the_old_form_fails_on_a_port_in_use() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    PROBE_STEALS.store(1, std::sync::atomic::Ordering::SeqCst);
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let _thief = probe_steal(port);
+    let lan = owner
+        .req("lan.configure", json!({"enabled":true,"port":port}))
+        .await;
+    assert_eq!(ok(&lan)["state"], "listening", "{lan}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_601_four_ports_taken_then_a_free_one() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    PROBE_STEALS.store(4, std::sync::atomic::Ordering::SeqCst);
+    owner.listen_on_lan().await;
+    assert_eq!(PROBE_STEALS.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "0 tries left")]
+async fn probe_601_five_ports_taken_fail() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    PROBE_STEALS.store(5, std::sync::atomic::Ordering::SeqCst);
+    owner.listen_on_lan().await;
+    assert_eq!(PROBE_STEALS.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "4 tries left")]
+async fn probe_601_another_refusal_fails_at_once() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    PROBE_STEALS.store(0, std::sync::atomic::Ordering::SeqCst);
+    crate::lan::PROBE_REFUSES.store(true, std::sync::atomic::Ordering::SeqCst);
+    owner.listen_on_lan().await;
+    assert_eq!(PROBE_STEALS.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
