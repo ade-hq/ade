@@ -526,7 +526,17 @@ impl Manager {
                         None,
                         skipped,
                     )?;
-                    let _ = (used_up, held);
+                    // Without a hold the stopped agent has no wait that could tell it.
+                    if used_up && !held {
+                        crate::tasks::ended::no_account(
+                            service,
+                            &mut db,
+                            &role.id,
+                            (terminal_id, generation),
+                            None,
+                            now(),
+                        )?;
+                    }
                     return Err(cause);
                 }
             };
@@ -1301,6 +1311,14 @@ impl Manager {
                 store
                     .record_move_block(&block, &role.id, at)
                     .map_err(store_failure)?;
+                crate::tasks::ended::no_account(
+                    service,
+                    &mut store,
+                    &role.id,
+                    (&row.id, generation),
+                    Some(&block),
+                    at,
+                )?;
                 service.hub.publish(
                     SubscriptionData::AccountMoveBlocked {
                         block: block.clone(),

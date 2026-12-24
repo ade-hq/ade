@@ -73,8 +73,7 @@ export function stopWords(
     case "refused":
       return review ? words.refusedReview : words.refused;
     default:
-      // A newer core can name a reason that this window does not know.
-      return words.unknown;
+      return "";
   }
 }
 

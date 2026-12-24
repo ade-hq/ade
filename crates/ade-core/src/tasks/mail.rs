@@ -154,7 +154,7 @@ impl Reader {
             project_id: project_id.ok_or_else(denied)?,
             holder,
             generation,
-            waits: op.is_empty(),
+            waits: op == "event.wait",
         })
     }
 

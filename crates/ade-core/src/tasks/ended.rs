@@ -175,19 +175,19 @@ impl Look<'_> {
         if moving {
             return Ok(None);
         }
+        if let Some(wait) = &self.wait
+            && let Some(stop) = self.waits(store, wait)?
+        {
+            return Ok(Some(stop));
+        }
         match (end, outcome) {
             (Some(end), Some(TurnOutcome::Refused)) => {
                 return Ok(Some(self.broken(Reason::Refused, end)));
             }
             (Some(end), Some(TurnOutcome::SignedOut)) => {
-                return Ok(Some(self.broken(Reason::TurnFailed, end)));
+                return Ok(Some(self.broken(Reason::SignedOut, end)));
             }
             _ => {}
-        }
-        if let Some(wait) = &self.wait
-            && let Some(stop) = self.waits(store, wait)?
-        {
-            return Ok(Some(stop));
         }
         if self.usage_limit() {
             // The person has written to it after the reset: the turn that follows decides.
@@ -535,7 +535,7 @@ fn write(
     store
         .apply(&[Change::MutateTask(task, &mutation)])
         .map_err(|_| internal())?;
-    show(service, store, &task.summary.id);
+    let _ = service;
     Ok(())
 }
 
