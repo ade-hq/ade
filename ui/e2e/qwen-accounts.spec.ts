@@ -667,6 +667,9 @@ for (const width of [390, 1440]) {
     await expect(
       dialog.getByText("Передача сохранена.", { exact: false }),
     ).toBeVisible();
+    await expect(
+      dialog.getByText("QWEN.md holds the Rulesync fence line"),
+    ).toHaveCount(0);
     expect(await calls()).toMatchObject([
       {
         op: "account.generator.layer",
