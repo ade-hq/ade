@@ -12,10 +12,11 @@ use std::{collections::VecDeque, fmt::Write as _, num::NonZeroU16};
 use super::screen::{CONTINUED, Style};
 use crate::wire::common::Size;
 
-/// The most rows of the history one change of size goes through. Past them a
-/// line keeps the rows it is stored in. A screen has at most 500 rows, so it
-/// can always fill up from what was read.
+/// The most rows and cells of the history one change of size goes through, so
+/// that it stays quick after a file without line ends. Past them a line keeps
+/// the rows it is stored in.
 const REACH: usize = 1_000;
+const REACH_CELLS: usize = 64 * 1_024;
 
 pub(super) fn resize<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, size: Size) {
     let (rows, cols) = parser.screen().size();
@@ -41,8 +42,16 @@ pub(super) fn resize<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, size: S
     // wrap mark, so the screen is one column wide while the rows are read.
     parser.set_size(rows, NonZeroU16::MIN);
     let screen = parser.screen_mut();
+    let taller = usize::from(size.rows.saturating_sub(old.rows));
     let history = screen.scrollback_len();
-    let mut rows = line_before(screen, 0, true);
+    let reach = (REACH_CELLS / usize::from(old.cols))
+        .max(2 * usize::from(old.rows.max(size.rows)))
+        .min(REACH)
+        .min(history);
+    // The line that goes on over the top edge. At the same width it stays as
+    // it is, and only the rows that can come down onto the screen are read.
+    let above = if size.cols == old.cols { taller } else { reach };
+    let mut rows = line_before(screen, 0, true, above.min(reach));
     let mut taken = rows.len();
     let edge = rows.len();
     if let Some(first) = shown.rows.first_mut() {
@@ -52,15 +61,14 @@ pub(super) fn resize<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, size: S
 
     // Lines that can come down onto the screen: one row for each that is added
     // to it, and one for each that a wider line gives up.
-    let taller = usize::from(size.rows.saturating_sub(old.rows));
     let wanted = if size.cols > old.cols {
         taller + rows.iter().filter(|row| row.joined).count()
     } else {
-        taller
+        taller.saturating_sub(edge)
     };
     let mut lines = Vec::new();
-    while taken < history.min(REACH) && (taken < taller || lines.len() < wanted) {
-        let line = line_before(screen, taken, false);
+    while taken < reach && lines.len() < wanted {
+        let line = line_before(screen, taken, false, reach);
         taken += line.len();
         drop(lines.splice(0..0, wrap(&cells(&line), width)));
     }
@@ -173,11 +181,12 @@ fn stored(screen: &vt100::Screen, row: u16) -> Vec<vt100::Cell> {
         .collect()
 }
 
-/// The rows of a line that ends in the history `newer` rows before its end. An
-/// `open` line is one that goes on after them; without one there are no rows.
-fn line_before(screen: &mut vt100::Screen, newer: usize, open: bool) -> Vec<Row> {
+/// The rows of a line that ends in the history `newer` rows before its end, none
+/// of them more than `reach` rows before it. An `open` line is one that goes on
+/// after them; without one there are no rows.
+fn line_before(screen: &mut vt100::Screen, newer: usize, open: bool, reach: usize) -> Vec<Row> {
     let mut rows = VecDeque::new();
-    for offset in newer + 1..=screen.scrollback_len().min(REACH) {
+    for offset in newer + 1..=reach {
         screen.set_scrollback(offset);
         if !screen.row_wrapped(0) && (open || !rows.is_empty()) {
             break;

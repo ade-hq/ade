@@ -145,6 +145,11 @@ impl Screen {
         let mut end = 0;
         let mut done = 0;
         for (index, &byte) in bytes.iter().enumerate() {
+            // Most of the output is text, which changes nothing here.
+            if self.boundary == Boundary::Ground && matches!(byte, b' '..=b'~') {
+                end = index + 1;
+                continue;
+            }
             let before = self.boundary;
             self.boundary = before.advance(byte);
             if self.boundary == Boundary::Ground {
