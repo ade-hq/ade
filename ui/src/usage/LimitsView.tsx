@@ -13,8 +13,10 @@ import {
   useContext,
 } from "solid-js";
 import { dynamic } from "@solidjs/web";
+import { accountSettingsId } from "../accounts/AccountPlanStatus";
 import { ClientMark } from "../clients/ClientMark";
 import { Bar, usageTone } from "../overview/parts";
+import { followInApp, settingsHref } from "../shell/section-list";
 import { language, strings } from "../strings";
 import type { Common_AccountSpendCap } from "../ipc/wire.generated";
 import {
@@ -62,9 +64,10 @@ const staleRoom = { bar: 8, reason: 13 };
 
 function needsQwenConsole(account: LimitsAccount): boolean {
   return (
-    account.qwen_console_why !== undefined ||
-    (account.reading.state === "none" &&
-      account.reading.why.startsWith("qwen_console_"))
+    account.home === undefined &&
+    (account.qwen_console_why !== undefined ||
+      (account.reading.state === "none" &&
+        account.reading.why.startsWith("qwen_console_")))
   );
 }
 
@@ -142,20 +145,28 @@ function SlowedChip(props: { account: LimitsAccount }) {
   );
 }
 
+/** A refused folder is named instead: its last sign-in says nothing of it. */
 function signedOut(account: LimitsAccount): boolean {
   return (
-    account.sign_in === "signed_out" ||
-    account.sign_in === "expired" ||
-    (account.reading.state === "none" && account.reading.why === "signed_out")
+    account.home === undefined &&
+    (account.sign_in === "signed_out" ||
+      account.sign_in === "expired" ||
+      (account.reading.state === "none" &&
+        account.reading.why === "signed_out"))
   );
 }
 
 function showApiBudget(account: LimitsAccount): boolean {
-  return account.kind !== "subscription" && !signedOut(account);
+  return (
+    account.kind !== "subscription" &&
+    account.home === undefined &&
+    !signedOut(account)
+  );
 }
 
 function limitStatus(account: LimitsAccount) {
   const { reading } = account;
+  if (account.home) return { text: text.home[account.home], detail: null };
   if (
     showApiBudget(account) &&
     reading.state === "none" &&
@@ -175,7 +186,7 @@ function AccountObservations(props: { account: LimitsAccount }) {
     if (account.kind !== "subscription" && !grant) {
       return [{ label: labels.budget, value: labels.noData }];
     }
-    if (signedOut(account)) return [];
+    if (account.home || signedOut(account)) return [];
     if (showApiBudget(account) && grant) {
       return [
         { label: labels.remaining, value: usd(grant.remaining_usd) },
@@ -309,6 +320,8 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
   const hidden = () => props.account.projects.length - shown().length;
   const busy = () => props.watch.reading(props.account.account_id);
   const bar = () => readBar(props.account);
+  const accountHref = () =>
+    `${settingsHref("accounts")}#${accountSettingsId(props.account.account_id)}`;
   const qwen = () => windows()?.source === "qwen_console";
   const metered = () =>
     props.account.metered ?? props.account.kind !== "subscription";
@@ -328,6 +341,16 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
             </Show>
           </div>
         )}
+      </Show>
+      <Show when={props.account.home}>
+        <p>
+          <a
+            href={accountHref()}
+            onClick={(event) => followInApp(event, accountHref())}
+          >
+            {text.openAccount}
+          </a>
+        </p>
       </Show>
       <Show when={windows()}>
         {(current) => (
@@ -529,7 +552,8 @@ function AccountLine(props: RowProps & { cut: Cut }) {
     return current ? windowView(current) : null;
   };
   const busy = () => props.watch.reading(props.account.account_id);
-  const valued = () => !busy() && view()?.percent !== null && view();
+  const valued = () =>
+    !busy() && !props.account.home && view()?.percent !== null && view();
   const room = () =>
     (props.account.reading.state === "stale" ? staleRoom : labelRoom)[
       valued() ? "bar" : "reason"
@@ -537,7 +561,8 @@ function AccountLine(props: RowProps & { cut: Cut }) {
   const said = () => {
     const current = view();
     const primary = window();
-    if (primary?.name === "month") return windowName(primary);
+    if (primary?.name === "month" && !props.account.home)
+      return windowName(primary);
     const status = limitStatus(props.account)?.text;
     if (status !== undefined) return status;
     const words = strings.usage.list(

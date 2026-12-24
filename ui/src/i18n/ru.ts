@@ -38,6 +38,7 @@ import type {
   Common_AdapterHandoverUnavailable,
   Common_AdapterHandoverWorktreeDetail,
   Common_AccountLimitSource,
+  Common_UsageLimitsAccount,
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
@@ -5188,6 +5189,7 @@ export const ru: typeof en = {
       /** Beside «Обновить» that can bring nothing. */
       readBar: {
         quota_only: "Qwen Code не отдаёт лимит по запросу",
+        home: "Папка аккаунта недоступна",
         signed_out: "Сначала войдите в этот аккаунт",
         probe_blocked: "Сначала запустите сессию на этом аккаунте",
         probe_not_eligible: "Сначала запустите сессию на этом аккаунте",
@@ -5254,6 +5256,15 @@ export const ru: typeof en = {
         qwen_console_sign_in: "Войдите в Qwen",
         qwen_console_unavailable: "Лимит Qwen не прочитан",
       } satisfies Record<Common_UsageNoneWhy, string>,
+      home: {
+        missing: "Папки аккаунта нет: лимиты не читаются",
+        not_a_directory: "Вместо папки аккаунта файл: лимиты не читаются",
+        changed: "Папку аккаунта заменили: лимиты не читаются",
+      } satisfies Record<
+        NonNullable<Common_UsageLimitsAccount["home"]>,
+        string
+      >,
+      openAccount: "Открыть в «Аккаунтах»",
       agyChecked: (time: string) =>
         `Проверка ${moment(time)} через agy usage: окон нет`,
       agyDetail:
@@ -6383,10 +6394,24 @@ export const ru: typeof en = {
     },
     homeState: {
       missing:
-        "Папки нет на диске: новые вкладки откроются без этого аккаунта. Верните её на место или уберите аккаунт из adehq.",
+        "Папки нет на диске: новые вкладки откроются без этого аккаунта. Верните папку на место или уберите эту запись.",
       not_a_directory:
-        "По этому пути теперь файл, а не папка: новые вкладки откроются без этого аккаунта. Верните папку или уберите аккаунт из adehq.",
+        "По этому пути теперь файл, а не папка: новые вкладки откроются без этого аккаунта. Верните папку на место или уберите эту запись.",
+      changed:
+        "По этому пути теперь другая папка: так бывает после переезда на новый диск или восстановления из копии. Агенты на этом аккаунте не запускаются и лимиты не читаются, пока вы не подтвердите, что аккаунт тот же.",
     },
+    /** In the chip's place, so no green sign-in stands beside such a folder. */
+    homeChip: {
+      missing: "Папки нет",
+      not_a_directory: "Вместо папки файл",
+      changed: "Папка заменена",
+    },
+    sameAccount: "Это тот же аккаунт",
+    anotherAccount:
+      "Если аккаунт другой, уберите эту запись и добавьте папку заново.",
+    anotherPerson: (there: string, own: string) =>
+      `Сейчас в папке вошёл ${there}, а аккаунт записан на ${own}.`,
+    checkingFolder: "Проверяем вход в этой папке",
     signIn: {
       signed_in: "Вход выполнен",
       signed_out: "Вход не выполнен",
@@ -6643,6 +6668,8 @@ export const ru: typeof en = {
       install_elevated:
         "adehq запущен с правами администратора и не станет запускать установщик. Запустите adehq от своего пользователя.",
       client_installed: "Клиент уже установлен",
+      profile_retired:
+        "Эту папку уже заняла другая запись аккаунта. Уберите лишнюю запись.",
     } as Partial<Record<string, string>>,
     start: {
       title: "Аккаунты для запуска",
