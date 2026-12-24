@@ -131,3 +131,15 @@ test("folder-commits: the commits took too long to read", () => {
     "The commits could not be read in 10 seconds. Try again.",
   );
 });
+
+test("new-roles-permission: what applying the setting changes", () => {
+  const { newRoles } = en.rolePermission;
+  expect(newRoles.count(3, "As the client")).toBe(
+    "Permissions will change to “As the client” for 3 roles.",
+  );
+  expect(newRoles.count(3, "Full access")).toBe(
+    "Permissions will change to “Full access” for 3 roles.",
+  );
+  expect(newRoles.changed(3)).toBe("Permissions changed for 3 roles.");
+  expect(en.core.errors.conflict).toBe("The state changed. Try again.");
+});
