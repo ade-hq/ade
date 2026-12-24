@@ -239,6 +239,17 @@ impl FileId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether both name the same object when the disk itself may have another number: an ordinary
+    /// restart gives a disk another device number, and the object keeps its own. This is no proof
+    /// across two disks, so a caller also compares the path.
+    pub fn same_object(&self, other: &FileId) -> bool {
+        let object = |id: &FileId| {
+            let (_, object) = id.0.split_once(':')?;
+            (!object.is_empty()).then(|| object.to_owned())
+        };
+        self == other || object(self).is_some_and(|own| object(other) == Some(own))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

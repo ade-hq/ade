@@ -38,6 +38,7 @@ import type {
   Common_AdapterHandoverUnavailable,
   Common_AdapterHandoverWorktreeDetail,
   Common_AccountLimitSource,
+  Common_UsageLimitsAccount,
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
@@ -897,6 +898,8 @@ export const en = {
     unusable: {
       home_missing:
         "The account's folder is missing: it was deleted, moved or is not a folder",
+      home_changed:
+        "Another folder is now in the account's place. Confirm that it is the same account: Settings → Accounts.",
       own_home:
         "adehq does not start roles in your own OpenCode folder. Add a separate OpenCode account for them: Settings → Accounts.",
       client_not_installed: "This account's client is not installed",
@@ -5155,6 +5158,7 @@ export const en = {
       /** Beside "Refresh" that can bring nothing. */
       readBar: {
         quota_only: "Qwen Code does not report its limit on request",
+        home: "The account folder is unavailable",
         signed_out: "Sign in to this account first",
         probe_blocked: "Start a session on this account first",
         probe_not_eligible: "Start a session on this account first",
@@ -5221,6 +5225,16 @@ export const en = {
         qwen_console_sign_in: "Sign in to Qwen",
         qwen_console_unavailable: "Could not read the Qwen limit",
       } satisfies Record<Common_UsageNoneWhy, string>,
+      home: {
+        missing: "The account folder is missing: limits are not read",
+        not_a_directory:
+          "A file is in place of the account folder: limits are not read",
+        changed: "The account folder was replaced: limits are not read",
+      } satisfies Record<
+        NonNullable<Common_UsageLimitsAccount["home"]>,
+        string
+      >,
+      openAccount: "Open in Accounts",
       agyChecked: (time: string) =>
         `Checked ${at(time)} through agy usage: no windows`,
       agyDetail:
@@ -6356,10 +6370,24 @@ export const en = {
     },
     homeState: {
       missing:
-        "The folder is not on disk: new tabs open without this account. Put it back or remove the account from adehq.",
+        "The folder is not on disk: new tabs open without this account. Put the folder back or remove this entry.",
       not_a_directory:
-        "This path is now a file, not a folder: new tabs open without this account. Put the folder back or remove the account from adehq.",
+        "This path is now a file, not a folder: new tabs open without this account. Put the folder back or remove this entry.",
+      changed:
+        "Another folder is now at this path: this happens after a move to a new disk or a restore from a copy. No agent starts on this account and no limits are read until you confirm that it is the same account.",
     },
+    /** In the chip's place, so no green sign-in stands beside such a folder. */
+    homeChip: {
+      missing: "No folder",
+      not_a_directory: "A file, not a folder",
+      changed: "Folder replaced",
+    },
+    sameAccount: "This is the same account",
+    anotherAccount:
+      "If it is another account, remove this entry and add the folder again.",
+    anotherPerson: (there: string, own: string) =>
+      `${there} is signed in to this folder now, but the account was recorded for ${own}.`,
+    checkingFolder: "Checking the sign-in in this folder",
     signIn: {
       signed_in: "Signed in",
       signed_out: "Signed out",
@@ -6621,6 +6649,8 @@ export const en = {
       install_elevated:
         "adehq runs with administrator rights, so it will not run an installer. Start adehq as your own user.",
       client_installed: "This client is already installed",
+      profile_retired:
+        "Another account entry already holds this folder. Remove the extra entry.",
     } as Partial<Record<string, string>>,
     start: {
       title: "Accounts for a start",
@@ -6642,6 +6672,7 @@ export const en = {
       },
       reasons: {
         home_missing: "its folder is missing",
+        home_changed: "its folder was replaced",
         own_home: "it is your own OpenCode folder",
         signed_out: "it is signed out",
         expired: "its sign-in expired",

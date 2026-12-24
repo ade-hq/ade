@@ -1144,7 +1144,7 @@ test("warns on the card when an account's folder is deleted", async ({
   // Review 2, B2.
   await expect(
     item.getByText(
-      "Папки нет на диске: новые вкладки откроются без этого аккаунта. Верните её на место или уберите аккаунт из adehq.",
+      "Папки нет на диске: новые вкладки откроются без этого аккаунта. Верните папку на место или уберите эту запись.",
       { exact: true },
     ),
   ).toBeVisible({ timeout: 20_000 });
@@ -1158,7 +1158,7 @@ test("warns on the card when a file replaces an account's folder", async ({
   const item = await brokenHome(page, request, "file");
   await expect(
     item.getByText(
-      "По этому пути теперь файл, а не папка: новые вкладки откроются без этого аккаунта. Верните папку или уберите аккаунт из adehq.",
+      "По этому пути теперь файл, а не папка: новые вкладки откроются без этого аккаунта. Верните папку на место или уберите эту запись.",
       { exact: true },
     ),
   ).toBeVisible({ timeout: 20_000 });

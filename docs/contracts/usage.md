@@ -47,6 +47,8 @@ The core gives each account one `reading`, from what the store holds at `as_of`:
 | `empty` | A stored reading with no window: a read was tried at `read_at` through `source` and kept no usable window. The readers store one when a Codex app-server read fails or returns a report outside the reader's bounds (more than 32 windows, a name over 64 characters, a window of 0 minutes, so even a reply of 33 valid windows), and when a Claude status line's `rate_limits` holds no window the reader can use (`accounts/limits.rs`, `claude_usage.rs`). The store keeps the source and the time. Codex also returns `why: codex_no_windows`. | «Проверка {время} через {источник}: пригодных окон нет», and in the detail that adehq does not keep why |
 | `none` | No stored reading. `why` says what the store shows of the reason. | the reason text of 6.5, no bar |
 
+A row whose folder no start and no reading can use carries `home` (`missing`, `not_a_directory` or `changed`, accounts 1.3) beside its reading. The page then names the folder instead of the sign-in and the numbers, reads nothing for the account on open (2.6), holds «Обновить» back with that reason, and links to the account's row on «Аккаунты».
+
 `why` for `none`, first match wins. Each case rests on a fact the store or the reader's own check holds at `as_of`:
 
 For a Qwen subscription, the console state of 2.6 supplies `why` when neither the console nor the CLI has a reading. If the row falls back to a stored CLI quota error, the account row carries the same reason in `qwen_console_why` alongside the reading.
@@ -569,6 +571,7 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "kind": { "$ref": "#/$defs/AccountKind" },
       "is_default": { "type": "boolean" },
       "sign_in": { "enum": ["signed_in", "signed_out", "expired", "configured", "unknown"] },
+      "home": { "description": "Why no start and no reading can use the account's folder now (accounts.md 1.3). Omitted when they can, and by an older core.", "enum": ["missing", "not_a_directory", "changed"] },
       "place": { "description": "Present exactly when the request named a project (usage.md 2.4).", "enum": ["allowed", "bound", "saved", "used", "other"] },
       "reading": { "$ref": "#/$defs/UsageLimitsReading" },
       "qwen_console_why": { "description": "Why the console has no monthly reading when the row shows the stored CLI quota error.", "$ref": "common.schema.json#/$defs/UsageNoneWhy" },

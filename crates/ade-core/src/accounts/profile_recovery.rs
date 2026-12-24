@@ -302,7 +302,7 @@ impl Service {
         let paths = self.platform.paths.as_ref();
         let (canonical, file_id) =
             home_binding::inspect(paths, Path::new(path)).map_err(|_| stale())?;
-        if file_id == row.file_id
+        if file_id.same_object(&row.file_id)
             || store
                 .retired_profile_identity(&file_id)
                 .map_err(store_error)?

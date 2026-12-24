@@ -197,7 +197,7 @@ export function createLedgerRule(): EventRule<{
 
 /** Opening the view reads this account's limits (2.6). */
 export function readsOnOpen(account: LimitsAccount): boolean {
-  if (account.client === "qwen_code") return false;
+  if (account.client === "qwen_code" || account.home) return false;
   const { reading } = account;
   switch (reading.state) {
     case "stale":
@@ -211,6 +211,7 @@ export function readsOnOpen(account: LimitsAccount): boolean {
 }
 
 type ReadBar =
+  | "home"
   | "quota_only"
   | "signed_out"
   | "probe_not_eligible"
@@ -222,6 +223,7 @@ type ReadBar =
  * sign-in or eligibility states cannot be refreshed by this button.
  */
 export function readBar(account: LimitsAccount): ReadBar | null {
+  if (account.home) return "home";
   if (account.client === "qwen_code") return "quota_only";
   const { reading } = account;
   if (reading.state !== "none") return null;
