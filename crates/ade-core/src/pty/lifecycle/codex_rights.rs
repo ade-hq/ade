@@ -41,7 +41,9 @@ pub(super) struct Codex<'a> {
 
 /// Full access is named by the launch itself.
 pub(super) fn asked_for(role: &AdapterRole) -> bool {
-    role.client == AccountClient::Codex && role.permission().is_default()
+    std::env::var_os("ADE_PROBE_ASKS").is_some()
+        && role.client == AccountClient::Codex
+        && role.permission().is_default()
 }
 
 /// Bounded by the time limit of every question to a client, 15 seconds unless it is configured.

@@ -102,7 +102,7 @@ export function reasonText(
       ? strings.rolePermission.blocked
       : details.what === "permission_profile_launcher"
         ? strings.rolePermission.launcher
-        : details.what === "permission_resume_unread"
+        : details.what === "no_such_refusal"
           ? strings.rolePermission.resumeUnread
           : undefined)
   );

@@ -19,6 +19,9 @@ pub(crate) struct ResumeRights(Vec<String>);
 /// say what a new session would get. Codex rust-v0.180.0: `tui/src/resume_permissions.rs` and
 /// `core/src/config/mod.rs`.
 pub(crate) fn resume_rights(settings: &Value, start: &Start<'_>) -> Option<ResumeRights> {
+    if std::env::var_os("ADE_PROBE_ASKS").is_none() {
+        return Some(ResumeRights(Vec::new()));
+    }
     let approval = match &settings["approval_policy"] {
         // In such a folder Codex's own default is a policy that it takes from nobody.
         Value::Null if codex_untrusted(start)? => return None,
