@@ -220,8 +220,10 @@ async fn it_stands_again_after_a_minute_of_silence_when_no_turn_comes() {
     lead.begins(&core, 1).await;
     let mut wait = lead.agent.hears(&core).await;
     assert_eq!(lead.stops(&core, 1).await, None);
+    // Read before the letter: a runner that stalls after it must not make the silence longer.
+    let before = now();
     lead.hears_a_letter(&core, &mut wait).await;
-    lead.looks(&core, now() + 59_000);
+    lead.looks(&core, before + 59_000);
     assert_eq!(lead.agent.state(&core), AdapterState::Running);
     lead.looks(&core, now() + SILENCE);
     assert_eq!(lead.agent.state(&core), AdapterState::WaitingInput);
