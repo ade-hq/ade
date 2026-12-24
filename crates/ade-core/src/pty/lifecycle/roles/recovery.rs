@@ -451,7 +451,15 @@ impl Manager {
         duty: Option<(&str, &Receipt)>,
     ) -> (Attempt, Option<i64>) {
         let mut seen = None;
-        let done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+        let mut done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+        // No lock is held while the package is downloaded, so every check is made again.
+        if done.as_ref().is_err_and(managed_package::is_missing)
+            && managed_package::prepare(service).is_ok()
+        {
+            #[cfg(test)]
+            self.pass_gate(&episode.role_id);
+            done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+        }
         let attempt = match done {
             Ok(attempt) => {
                 if let Attempt::Wait {
@@ -481,6 +489,12 @@ impl Manager {
                     account: episode.account_id.clone(),
                 }
             }
+            Err(failure) if managed_package::is_missing(&failure) => Attempt::Wait {
+                reason: "busy",
+                until: None,
+                evidence: false,
+                account: episode.account_id.clone(),
+            },
             Err(failure) => {
                 let reason = failure
                     .details
@@ -747,6 +761,7 @@ impl Manager {
                 drop(turn);
                 return replace(Attempt::GiveUp("not_resumable".into()));
             }
+            Err(failure) if managed_package::is_missing(&failure) => return Err(failure),
             Err(failure) if failure.retryable => return Ok(wait("busy", None, false)),
             Err(failure) => return Err(failure),
         };
@@ -995,6 +1010,13 @@ impl Manager {
             }
             if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
                 return Ok(Some(Attempt::Cancel("superseded")));
+            }
+            drop(db);
+            // The choice is made again once the package is there.
+            if managed_package::is_missing(&cause) && managed_package::prepare(service).is_ok() {
+                #[cfg(test)]
+                self.pass_gate(&episode.role_id);
+                continue;
             }
             unanswered |= codex_rights::unanswered(&cause);
             // One held since the choice stays in the plan, so the next choice names its hold.

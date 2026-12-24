@@ -1,7 +1,7 @@
 //! A role in adehq's dialogue that is down when its Claude Code is not on the computer: an update
 //! of adehq brought another version (docs/contracts/adapters.md 13.6). Nothing else fetches it, so
 //! the start that is due does.
-use super::super::{choice::nearly_used, team_dialogue::dialogue_pin};
+use super::super::{choice::nearly_used, keep_model::window_ends, team_dialogue::dialogue_pin};
 use super::*;
 use crate::{pty::tests_hook::Gate, runtime_packages};
 
@@ -10,10 +10,11 @@ fn installed(core: &Core) -> Option<PathBuf> {
     packages.cached_npm(&dialogue_pin().unwrap()).ok()
 }
 
-/// adehq starts again on a computer that can take a package.
-fn updated(core: &mut Core) {
+/// adehq starts again on a computer that can take a package, and is ready.
+async fn updated(core: &mut Core) {
     core.roomy_disk = true;
     core.restart();
+    core.owner().await;
 }
 
 /// The package is gone, and the registry has it for one download.
@@ -78,7 +79,7 @@ async fn down_at_its_limit() -> Option<Down> {
         peer,
     } = role;
     drop((peer, owner));
-    updated(&mut core);
+    updated(&mut core).await;
     let role = id.as_str().unwrap().to_owned();
     wait("the recovery to wait for the limit", || {
         let reason: Option<String> = core
@@ -137,6 +138,30 @@ async fn a_recovery_on_another_account_fetches_the_claude_that_is_not_there() {
     goes_on(core, &down.dialogue, &pair.second, role).await;
 }
 
+/// An agent in the dialogue on the first account, idle in a verified session, in a project that
+/// moves its agents by itself.
+async fn idle_agent(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    dialogue: &Dialogue,
+) -> (Value, Launch, Client) {
+    core.service().pty.test_queue_turn_gates();
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(core, &pair.project, &accounts, &[], true);
+    let args = json!({
+        "project_id": pair.project, "client": "claude_code", "managed": true,
+        "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
+        "control": {"set": "worker"},
+    });
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let started = ok(&response).clone();
+    let launch = dialogue.launch();
+    let mut peer = verified_claude(core, &started["terminal"], &launch, false).await;
+    idle(core, &mut peer, &started["terminal"], &launch).await;
+    (started, launch, peer)
+}
+
 /// Moves the end of the reserve that the stopped agent's tab waits for. False without such a wait.
 fn reserve_ends(core: &Core, terminal: &Value, from: i64, to: i64) -> bool {
     let changed = core.db().execute(
@@ -155,20 +180,8 @@ async fn a_move_of_a_stopped_agent_fetches_the_claude_that_is_not_there() {
     let Some(dialogue) = Dialogue::install(&core).await else {
         return;
     };
-    core.service().pty.test_queue_turn_gates();
-    let accounts = [(&pair.first, None), (&pair.second, None)];
-    plan(&core, &pair.project, &accounts, &[], true);
-    let args = json!({
-        "project_id": pair.project, "client": "claude_code", "managed": true,
-        "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
-        "control": {"set": "worker"},
-    });
-    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
-    let terminal = ok(&response)["terminal"].clone();
-    let launch = dialogue.launch();
-    let mut peer = verified_claude(&core, &terminal, &launch, false).await;
-    idle(&core, &mut peer, &terminal, &launch).await;
-
+    let (started, launch, peer) = idle_agent(&core, &mut owner, &pair, &dialogue).await;
+    let terminal = started["terminal"].clone();
     let reserved = now() + 120 * MINUTE;
     under_lock(&core, || {
         nearly_used(&core, &pair.second, 94, reserved);
@@ -182,7 +195,7 @@ async fn a_move_of_a_stopped_agent_fetches_the_claude_that_is_not_there() {
     assert!(terminal_generation(&core, &terminal, 1).is_none());
 
     drop((peer, owner));
-    updated(&mut core);
+    updated(&mut core).await;
     package_is_gone(&core).await;
     let id = terminal["id"].as_str().unwrap();
     let start = core.service().pty.park_restart_of(id);
@@ -196,4 +209,47 @@ async fn a_move_of_a_stopped_agent_fetches_the_claude_that_is_not_there() {
         (move_states(&core, &terminal) == ["done"]).then_some(())
     })
     .await;
+}
+
+/// Event: the first account of an idle agent has room again, and npm does not answer. The way back
+/// would stop the agent for a start that cannot come.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_claude_cannot_be_fetched_stays_on_its_other_account() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let (started, launch, _peer) = idle_agent(&core, &mut owner, &pair, &dialogue).await;
+    under_lock(&core, || {
+        pair.first.reading(&core, 100, now() + 60 * MINUTE);
+    });
+    check_gates(&core, &pair.project);
+    let away = dialogue.launch();
+    assert_resume(&away, &pair.second, &launch);
+    let terminal = json!({"id": started["terminal"]["id"], "generation": 2});
+    let mut peer = verified_claude(&core, &terminal, &away, true).await;
+    wait("the move away to settle", || {
+        (move_states(&core, &terminal) == ["done"]).then_some(())
+    })
+    .await;
+    idle(&core, &mut peer, &terminal, &away).await;
+
+    fs::remove_file(installed(&core).unwrap()).unwrap();
+    let npm = TcpListener::bind("127.0.0.1:0").unwrap();
+    let registry = format!("http://{}/", npm.local_addr().unwrap());
+    let registry = registry.parse().unwrap();
+    core.service().claude_test_registry.set(registry).unwrap();
+    let asked = thread::spawn(move || npm.accept().is_ok());
+    under_lock(&core, || {
+        window_ends(&core, &pair.first, &started, 1);
+    });
+    let runs = || terminal_generation(&core, &terminal, 2).is_some();
+    wait("the way back to be tried", || {
+        check_gates(&core, &pair.project);
+        (asked.is_finished() || !runs()).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    assert!(runs(), "the agent was stopped");
+    assert_eq!(move_states(&core, &terminal), ["done"]);
 }

@@ -74,6 +74,26 @@ pub(super) fn prepare_inherited(
     Ok(())
 }
 
+/// The same for a move that adehq makes by itself to an account of this client, before its locks
+/// and before it stops the agent. A package that is there is left alone: another start that looks
+/// at it would make this one fail.
+pub(super) fn fetch_missing(
+    service: &Service,
+    store: &Mutex<Store>,
+    client: AccountClient,
+    (terminal, generation): (&str, u64),
+) -> Result<()> {
+    use crate::claude::managed_package;
+    let managed = client == AccountClient::ClaudeCode
+        && inherited_mode(&store.lock().expect("store poisoned"), terminal, generation)?;
+    if managed && !managed_package::is_there(service) {
+        managed_package::prepare(service)?;
+        #[cfg(test)]
+        service.pty.pass_gate(terminal);
+    }
+    Ok(())
+}
+
 pub(super) fn writes_in_dialogue(generation: &crate::claude::Generation) -> bool {
     generation
         .binding

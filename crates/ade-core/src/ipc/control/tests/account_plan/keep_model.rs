@@ -161,7 +161,7 @@ pub(super) fn policy(core: &Core, change: impl FnOnce(&mut Value)) {
 }
 
 /// The window that the agent left the account on ends now.
-fn window_ends(core: &Core, account: &Account, started: &Value, generation: u64) {
+pub(super) fn window_ends(core: &Core, account: &Account, started: &Value, generation: u64) {
     let reset = now() - 1_000;
     account.reading(core, 20, reset + FIVE_HOURS);
     let db = core.db();

@@ -61,6 +61,17 @@ pub(crate) fn prepare(service: &Service) -> Result<(), Error<ErrorCode>> {
         .map_err(package_error)
 }
 
+/// Whether a launch finds its package without `prepare`.
+pub(crate) fn is_there(service: &Service) -> bool {
+    pin().is_some_and(|pin| Store::new(&service.platform).cached_npm(&pin).is_ok())
+}
+
+/// A launch was refused only because its package is not there, and `prepare` can fetch it.
+pub(crate) fn is_missing(refused: &Error<ErrorCode>) -> bool {
+    let failure = refused.details.get("failure");
+    failure.is_some_and(|failure| failure["code"] == "package_missing")
+}
+
 /// Launch planning can hold project locks, so this only uses a cached package.
 pub(super) fn launch_program(
     service: &Service,

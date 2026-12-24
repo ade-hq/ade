@@ -911,14 +911,14 @@ impl Manager {
     }
 
     /// Holds this core's own restart of the terminal between its last check and its stop, a move
-    /// or a handover of the running agent between its stop and its start, or a person's handover
-    /// between its checks and the plan of the start.
+    /// or a handover of the running agent between its stop and its start, a person's handover
+    /// between its checks and the plan of the start, or a move right after it fetched a package.
     pub(crate) fn park_restart_of(&self, terminal: &str) -> Arc<Gate> {
         self.park(terminal)
     }
 
     /// Holds the role's next recovery attempt between its last look at the account and what is
-    /// written of it.
+    /// written of it, or right after it fetched a package.
     pub(crate) fn park_attempt_of(&self, role: &str) -> Arc<Gate> {
         self.park(role)
     }
