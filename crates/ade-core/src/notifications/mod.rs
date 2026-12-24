@@ -134,6 +134,9 @@ pub(crate) struct Notifications {
     /// A case reads the desktop's notices here, and none reaches the desktop it runs on.
     #[cfg(test)]
     desktop_capture: Option<Mutex<Vec<Shown>>>,
+    /// The same for a core that already runs when the case gets it.
+    #[cfg(test)]
+    running_capture: std::sync::OnceLock<Mutex<Vec<Shown>>>,
     #[cfg(feature = "test-loopback")]
     link_capture: Option<PathBuf>,
 }
@@ -161,6 +164,8 @@ impl Notifications {
             telegram_origin: None,
             #[cfg(test)]
             desktop_capture: None,
+            #[cfg(test)]
+            running_capture: Default::default(),
             #[cfg(feature = "test-loopback")]
             link_capture: None,
         }
@@ -317,12 +322,34 @@ impl Notifications {
 
     #[cfg(test)]
     fn captured(&self, title: &str, text: &str, label: Option<&'static str>) -> bool {
-        let Some(shown) = &self.desktop_capture else {
+        let running = self.running_capture.get();
+        let Some(shown) = self.desktop_capture.as_ref().or(running) else {
             return false;
         };
         let notice = (title.to_owned(), text.to_owned(), label);
         shown.lock().expect("shown notices poisoned").push(notice);
         true
+    }
+
+    /// Switches the desktop's notices on and keeps them for `test_shown`.
+    #[cfg(test)]
+    pub(crate) fn test_capture(&self, service: &Service) {
+        let set = self.running_capture.set(Mutex::default());
+        set.expect("one capture for each core");
+        let channels = Channels {
+            desktop: true,
+            telegram: false,
+        };
+        self.configure(service, channels)
+            .expect("the desktop's notices are on");
+    }
+
+    /// The texts that the desktop was given since `test_capture`.
+    #[cfg(test)]
+    pub(crate) fn test_shown(&self) -> Vec<String> {
+        let shown = self.running_capture.get().expect("a capture");
+        let shown = shown.lock().expect("shown notices poisoned");
+        shown.iter().map(|(_, text, _)| text.clone()).collect()
     }
 
     /// `address` is what a press on the desktop's notice opens in ADE's window.

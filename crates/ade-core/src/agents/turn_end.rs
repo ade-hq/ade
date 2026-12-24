@@ -6,6 +6,15 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+/// How long a command of the agent's own holds a stop back (control.md 7.1). One that never ends,
+/// such as a development server, does not count for longer.
+const HOLDS_FOR: i64 = 60 * 60_000;
+
+/// When a command that has run since `since` holds nothing back any more; `None` once that is past.
+pub(crate) fn holds_until(since: i64, at: i64) -> Option<i64> {
+    Some(since.saturating_add(HOLDS_FOR)).filter(|until| *until > at)
+}
+
 /// How the last turn ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,6 +125,10 @@ pub(crate) struct TurnEnd {
     /// The client's own code of the error, never its message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) code: Option<String>,
+    /// Only the client's display showed it, after Escape in Antigravity. Such a line can come late,
+    /// into the next turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shown: bool,
     /// What the tab's processes say. They are asked only where the client's lists do not answer.
     #[serde(default)]
     pub(crate) processes: OwnWork,
@@ -186,7 +199,15 @@ impl Turn {
     pub(crate) fn over(&mut self, at: i64) {
         if self.end.is_none() {
             self.end_as(at, TurnOutcome::Over, None);
+            if let Some(end) = &mut self.end {
+                end.shown = true;
+            }
         }
+    }
+
+    /// When the client itself reported the end of its turn, and not only its display.
+    pub(crate) fn reported_end(&self) -> Option<i64> {
+        self.end.as_ref().filter(|end| !end.shown).map(|end| end.at)
     }
 
     fn end_as(&mut self, at: i64, outcome: TurnOutcome, code: Option<&str>) {
@@ -194,6 +215,7 @@ impl Turn {
             at,
             outcome,
             code: code.map(str::to_owned),
+            shown: false,
             processes: OwnWork::Unknown,
         });
     }
@@ -234,6 +256,21 @@ impl Turn {
             .filter(|task| task.kind == TaskKind::Command)
             .map(|task| task.since)
             .min()
+    }
+
+    /// Since when a command, a subagent or a monitor of the agent's own goes on after the turn, the
+    /// youngest of several: each has its own hour (control.md 7.1). `left` is what the tab's
+    /// processes say where the client names none; they count from the end of the turn. A wake-up has
+    /// no start and is none.
+    pub(crate) fn work_since(&self, left: OwnWork) -> Option<i64> {
+        let end = self.end.as_ref()?;
+        self.named
+            .tasks
+            .iter()
+            .filter(|task| !task.listens)
+            .map(|task| task.since)
+            .max()
+            .or_else(|| (left == OwnWork::GoesOn).then_some(end.at))
     }
 
     /// When the client wakes itself up after the turn, the first time that it names.

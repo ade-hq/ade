@@ -280,6 +280,34 @@ fn a_stop_of_the_core_says_why() {
     }
 }
 
+#[test]
+fn a_stop_that_ended_a_command_says_so_between_its_reason_and_what_follows() {
+    let core = Core::start(|_| {});
+    let after = AfterStop {
+        no_account: false,
+        goes_on: false,
+        until: None,
+    };
+    let why = Stopped::Gate(LimitGateKind::Ceiling, 90, "Work");
+    let words = [
+        "Stopped at the end of its turn: Work reached its 90% ceiling. Its background command had \
+         not finished and was ended. It does not go on by itself: start it again when there is \
+         room.",
+        "Остановлен в конце хода: на аккаунте Work достигнут потолок 90%. Его фоновая команда не \
+         успела закончиться и прервана. Сам не продолжит: запустите его снова, когда появится \
+         место.",
+    ];
+    core.tab_says(words, |service| {
+        service.notifications.agent_stopped(
+            service,
+            ("Project", "Role"),
+            ("terminal", "project"),
+            &Stopped::WithCommand(&why),
+            &after,
+        );
+    });
+}
+
 fn back(title: &str, account: Option<&str>, outcome: RestoreOutcome) -> RestoreEntry {
     let id = || uuid::Uuid::now_v7().to_string();
     RestoreEntry {

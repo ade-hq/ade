@@ -9,8 +9,10 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{
-    supervisor::timestamp,
+    supervisor::{now, timestamp},
+    tasks::stop_text::clock,
     wire::{
+        accounts::parse_limit_timestamp,
         agents::{AccountClient, SandboxMode},
         control::ControlSet,
     },
@@ -555,6 +557,9 @@ pub(super) async fn execute(
                 }
                 for kept in items(&result, "kept") {
                     println!("Kept {}: {}", field(kept, "key"), field(kept, "reason"));
+                    if let Some(why) = running_command(kept, now()) {
+                        println!("{why}");
+                    }
                     if let Some(error) = kept["error"]["message"].as_str() {
                         eprintln!("ade: {}: {error}", field(&kept["error"], "code"));
                     }
@@ -582,6 +587,24 @@ pub(super) async fn execute(
         println!("{result}");
     }
     Ok(ExitCode::from(exit))
+}
+
+/// What keeps a role whose own command still runs, until when, and the way out (control.md 8).
+fn running_command(kept: &Value, at: i64) -> Option<String> {
+    let time = |name: &str| parse_limit_timestamp(kept[name].as_str()?);
+    let (since, until) = (time("command_since")?, time("until")?);
+    let key = field(kept, "key");
+    let runs = match at.saturating_sub(since) / 60_000 {
+        ..1 => "less than a minute".into(),
+        1 => "1 minute".into(),
+        minutes => format!("{minutes} minutes"),
+    };
+    Some(format!(
+        "One command of {key} has been running for {runs}, and removing the role would end it. \
+         Try again when it has ended, at the latest after {}. \
+         To stop the agent anyway: ade role stop {key}",
+        clock(until, at)
+    ))
 }
 
 fn stop_failure(result: &Value) -> Option<Failure> {
@@ -745,6 +768,31 @@ async fn remove_unheld(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_role_kept_for_its_command_says_since_when_until_when_and_the_way_out() {
+        let since = 1_797_000_000_000;
+        let until = since + 60 * 60_000;
+        let mut kept = json!({"key": "worker-3", "reason": "background",
+            "command_since": timestamp(since), "until": timestamp(until)});
+        for (after, runs) in [
+            (59_999, "less than a minute"),
+            (60_000, "1 minute"),
+            (12 * 60_000 + 30_000, "12 minutes"),
+        ] {
+            let at = since + after;
+            let expected = format!(
+                "One command of worker-3 has been running for {runs}, and removing the role would \
+                 end it. Try again when it has ended, at the latest after {}. To stop the agent \
+                 anyway: ade role stop worker-3",
+                clock(until, at)
+            );
+            assert_eq!(running_command(&kept, at), Some(expected));
+        }
+        // A protected role has an end too, and no command.
+        kept.as_object_mut().unwrap().remove("command_since");
+        assert_eq!(running_command(&kept, since), None);
+    }
 
     #[test]
     fn a_start_takes_dialogue_only_when_asked_and_a_relaunch_never() {

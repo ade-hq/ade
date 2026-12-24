@@ -108,6 +108,20 @@ export function roleGateLine(
   return shown ? gateLine(shown.kind, shown.limit, shown.gate) : null;
 }
 
+/**
+ * The header's line while the stop waits for a command of the agent's own
+ * (accounts.md 4.4): the reason, then when the stop comes at the latest.
+ */
+export function commandWaitLine(
+  reason: string | null,
+  until: string | undefined,
+  now: number,
+): string | null {
+  if (until == null || passed(until, now)) return reason;
+  const waits = text.waitsForCommand(until);
+  return reason ? `${reason}. ${waits}` : waits;
+}
+
 /** When the reason the header shows lifts next, in ms; null when none will. */
 export function nextGateReset(
   stop: Common_AccountGateStop | undefined,

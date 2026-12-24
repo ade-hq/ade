@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{OwnWork, TaskKind, Turn, TurnOutcome, only_event_wait};
+use super::{OwnWork, TaskKind, Turn, TurnOutcome, holds_until, only_event_wait};
 use crate::{
     agents::{
         claude::{Generation, LaunchedGeneration},
@@ -240,6 +240,49 @@ fn a_turn_without_lists_keeps_when_a_task_was_first_named_and_not_the_task() {
         agent.report("Stop", named(&["b1"]), AT + 7);
         assert_eq!(agent.state.turn.named.tasks[0].since, AT + 7, "{event}");
     }
+}
+
+#[test]
+fn each_command_holds_a_stop_for_an_hour_of_its_own_and_a_wait_for_mail_never() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    let wait = shell("w1", "ade event wait");
+    let cron = json!({"id": "c1", "recurring": true, "next_fire_at": AT + 60_000});
+    let (server, checks) = (shell("b1", "npm run dev"), shell("b2", "gh run watch 1"));
+    let watcher = json!({"id": "m1", "type": "monitor", "status": "running"});
+    for (at, tasks, crons, since) in [
+        (1, vec![], vec![], None),
+        (2, vec![wait.clone()], vec![], None),
+        (3, vec![], vec![cron], None),
+        (4, vec![server.clone(), wait], vec![], Some(4)),
+        // The later one has an hour of its own, and without it the first one's goes on.
+        (5, vec![server.clone(), checks], vec![], Some(5)),
+        (6, vec![server], vec![], Some(4)),
+        (7, vec![watcher], vec![], Some(7)),
+    ] {
+        agent.report("UserPromptSubmit", json!({"prompt": "Go on"}), AT + at);
+        let turn = &agent.state.turn;
+        assert_eq!(turn.work_since(OwnWork::GoesOn), None, "a turn runs");
+        let stop = json!({"background_tasks": tasks, "session_crons": crons});
+        agent.report("Stop", stop, AT + at);
+        let since = since.map(|since| AT + since);
+        assert_eq!(agent.state.turn.work_since(OwnWork::Unknown), since, "{at}");
+    }
+
+    // The client names nothing after Escape: the tab's processes count from the end of the turn.
+    agent.report("UserPromptSubmit", json!({"prompt": "Go on"}), AT + 8);
+    agent.report("Interrupt", json!({"source": "user"}), AT + 9);
+    for (left, since) in [
+        (OwnWork::GoesOn, Some(AT + 9)),
+        (OwnWork::Nothing, None),
+        (OwnWork::Unknown, None),
+    ] {
+        assert_eq!(agent.state.turn.work_since(left), since, "{left:?}");
+    }
+
+    let hour = 3_600_000;
+    assert_eq!(holds_until(AT, AT + hour - 1), Some(AT + hour));
+    assert_eq!(holds_until(AT, AT + hour), None);
 }
 
 #[test]

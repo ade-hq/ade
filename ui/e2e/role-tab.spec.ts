@@ -2712,6 +2712,45 @@ test.describe("limit gates", () => {
     },
   ];
 
+  test("a role that a ceiling lets wait for its command says until when", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "webkit", "one engine draws the long line");
+    await page.clock.install({ time: Date.parse("2026-12-10T10:49:30.000Z") });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...terminal,
+        state: "running",
+        exit: null,
+        survivors: "none",
+        agent: { ...terminal.agent!, state: "waiting_input", notes: [] },
+        gate_waits_until: "2026-12-10T10:50:00.000Z",
+      },
+      epoch,
+      at,
+      accounts,
+      projectSettings,
+      shares: underShares,
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    const line = header.locator(".role-tab-gate");
+    await expect(line).toHaveText(
+      "Потолок 90% достигнут, сброс в 14:00. Агент ждёт свою фоновую команду, adehq остановит его не позже 10:50.",
+    );
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(390);
+    // The core has sent nothing new when the time is over.
+    await page.clock.fastForward("01:00");
+    await expect(line).toHaveText("Потолок 90% достигнут, сброс в 14:00");
+  });
+
   for (const width of [390, 1440]) {
     test(`a role stopped at its ceiling says why at ${width}px`, async ({
       page,
