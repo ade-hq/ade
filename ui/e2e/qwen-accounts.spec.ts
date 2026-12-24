@@ -336,7 +336,18 @@ function coreBridge(setup: Setup) {
                 break;
               case "account.generator.get":
                 reply(frame.id, {
-                  evidence: ["QWEN.md holds the Rulesync fence line"],
+                  evidence: [
+                    "Rulesync: /fixture/person/projects/shared-agent-settings/clients/rulesync-for-every-machine",
+                    "QWEN.md holds the Rulesync fence line",
+                  ],
+                  signs: [
+                    {
+                      kind: "source",
+                      folder:
+                        "/fixture/person/projects/shared-agent-settings/clients/rulesync-for-every-machine",
+                    },
+                    { kind: "fence", file: "QWEN.md" },
+                  ],
                   sources: [rulesync],
                   layer: {
                     base: `${rulesync}/rulesync.jsonc`,
