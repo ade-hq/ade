@@ -532,22 +532,24 @@ for (const language of ["ru", "en"] as const) {
       // Its account may be gone, or the project may come from another system.
       if (language === "ru" && width === 390)
         for (const state of ["installed", "off"] as const)
-          test(`a role on OpenCode 2 keeps its client in the replace panel, ${state}`, async ({
-            page,
-          }) => {
-            const form = await replaceForm(page, {
-              ...worker("open_code2"),
-              ...found(state),
-            });
-            await expect.poll(() => detections(page)).toBe(1);
-            const { field, option } = await openList(form, text.client);
-            await expect(field).toHaveText(openCode);
-            await expect(option).toHaveAttribute("aria-selected", "true");
-            await expect(option).not.toHaveAttribute("aria-disabled", "true");
-            await expect(option.locator(".dropdown-option-hint")).toHaveText(
-              labels.ru.now,
-            );
-          });
+          test(
+            `a role on OpenCode 2 keeps its client in the replace panel, ${state}`,
+            { tag: "@nightly-webkit" },
+            async ({ page }) => {
+              const form = await replaceForm(page, {
+                ...worker("open_code2"),
+                ...found(state),
+              });
+              await expect.poll(() => detections(page)).toBe(1);
+              const { field, option } = await openList(form, text.client);
+              await expect(field).toHaveText(openCode);
+              await expect(option).toHaveAttribute("aria-selected", "true");
+              await expect(option).not.toHaveAttribute("aria-disabled", "true");
+              await expect(option.locator(".dropdown-option-hint")).toHaveText(
+                labels.ru.now,
+              );
+            },
+          );
     });
   }
 }
