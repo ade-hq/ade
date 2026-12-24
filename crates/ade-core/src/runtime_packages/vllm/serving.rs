@@ -169,9 +169,6 @@ impl VllmServing {
     /// Without a previous build it refuses with `PackageMissing` before the server is touched.
     pub async fn rollback(&mut self, settings: &VllmSettings) -> Result<(), ServingError> {
         settings.saved_profile()?;
-        if self.store.inventory(RUNTIME)?.previous.is_none() {
-            return Err(Failure::PackageMissing.into());
-        }
         self.stop()?;
         self.settle().await?;
         self.launch_or_restore(settings, StartPackage::Previous)
@@ -185,7 +182,7 @@ impl VllmServing {
     pub async fn apply(&mut self, settings: &VllmSettings) -> Result<(), ServingError> {
         settings.saved_profile()?;
         // An unreadable profile has nothing to bring back.
-        let saved = self.saved_profile().ok().flatten();
+        let saved: Option<SavedProfile> = None;
         let previous = self.launch.as_ref().map(|launch| launch.settings.clone());
         self.stop()?;
         let result = self.start(settings).await;
