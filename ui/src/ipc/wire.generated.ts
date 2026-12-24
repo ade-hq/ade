@@ -5150,6 +5150,7 @@ export type Common_GeneratorTarget = {
   current_hash: string | null;
   generated_hash: string | null;
   blocked: boolean;
+  chosen?: boolean;
 };
 
 export type Common_GeneratorLayerItem = {
@@ -7425,6 +7426,7 @@ export type Common_AccountProjectionReason =
   | "guard"
   | "rulesync"
   | "source"
+  | "source_changed"
   | "io";
 
 export type Common_AccountProjectionPause = {
@@ -7448,6 +7450,7 @@ export type Common_UsageLimitsReading =
       state: "fresh" | "stale";
       source: Common_AccountLimitSource;
       read_at: Common_Timestamp;
+      no_new_data?: boolean;
       completeness: "complete" | "incomplete" | "unknown";
       headline: string | null;
       windows: Common_UsageLimitWindow[];
@@ -7465,6 +7468,7 @@ export type Common_UsageNoneWhy =
   | "claude_plan_unsupported"
   | "claude_output_unrecognised"
   | "claude_probe_failed"
+  | "claude_no_answer"
   | "claude_model_call"
   | "claude_capture_incomplete"
   | "codex_no_windows"

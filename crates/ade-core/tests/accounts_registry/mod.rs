@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::service_helpers::{Core, hello};
 
 mod catalogue_sources;
+mod claude_question;
 mod home_moves;
 mod profile_binding;
 mod profile_recovery_ipc;
@@ -238,6 +239,20 @@ impl Fixture {
                             2
                         };
                         ctx.exit(code);
+                    } else if program == "claude" && crate::claude_answers::asked(&args) {
+                        let config = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                        let default = config
+                            .is_none_or(|config| Path::new(config) == default_claude.as_path());
+                        let signed_out =
+                            matches!(*status_mode.lock().unwrap(), ClaudeStatus::SignedOut);
+                        if claude_sign_in
+                            && !signed_out
+                            && (default || logged_in.load(Ordering::SeqCst))
+                        {
+                            crate::claude_answers::answer(&ctx);
+                        } else {
+                            crate::claude_answers::nobody(&ctx);
+                        }
                     } else if program == "claude" && args == ["auth", "login"] && claude_sign_in {
                         if hold_login {
                             let _ = ctx.next_event(true, std::time::Duration::from_secs(15));

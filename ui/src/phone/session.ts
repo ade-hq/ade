@@ -70,7 +70,8 @@ export interface PhoneAppParts {
   /** The welcome kept last of this core, whichever build's app kept it. */
   lastWelcome(core: RemoteCore): Wire["welcome"] | undefined;
   keepWelcome(core: RemoteCore, welcome: Wire["welcome"]): void;
-  render(root: HTMLElement, source: CoreSource): () => void;
+  /** Draws the app of the build at `path` (`buildPath`). */
+  render(root: HTMLElement, source: CoreSource, path: string): () => void;
   /** Loads the page again for the app of the build the core has now. */
   reopen(core: RemoteCore, build: string | undefined): void;
 }
@@ -145,7 +146,7 @@ export function createPhoneApp({
         shown = true;
         let dispose: () => void;
         try {
-          dispose = render(root, source);
+          dispose = render(root, source, expected);
         } catch (problem) {
           stop();
           throw problem;

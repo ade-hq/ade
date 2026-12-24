@@ -70,6 +70,8 @@ When `CoreLifetime::stop_requested()` resolves (a `CoreLifetime::stop` call, the
 
 Per terminal, step 2 is one `PtyControl::close(grace)`, bounded by `grace + 4 s` including the end of output (platform.md 1.4.3, 4.5.9). Terminals stop in parallel. With up to 1 s for request draining, 1 s for connection draining, 1 s for the remote endpoint to tell its peers and 2 s for the trace flush, the ordered-stop bound for these waits is `stop_grace_ms + 9,000 ms`, at most 19 s. Lead decision 4 has the Linux unit send the stop signal to the core only (`KillMode=mixed`) so the core ends its children in this order. platform.md 3.2 sets `SHUTDOWN_BUDGET` to 35 s and `TimeoutStopSec=45`.
 
+One more wait runs beside these steps. When a Claude Code client of the core still runs in an account's folder, for a reading of the limits or a check of the sign-in, the core exits only after it has ended: cut off, it could lose the account's sign-in ([accounts.md](accounts.md) 1.5). No such client starts after the stop signal. The wait is at most 35 s from that signal, so the 45 s of the service manager hold, and it costs nothing when no client runs. `bye` and the end of the terminals do not wait for it, but the instance lock does, so a new core starts after it. An answer that comes after the store has closed is not stored. After 35 s the core exits all the same and writes `account.client_stop_timeout` to the trace.
+
 ### 1.6 Crash, logout, reboot: what is lost, what is restored
 
 platform.md 3.3 states that a core crash, a logout without lingering and a reboot end every terminal on all three systems, because the core holds the PTYs and the containment units, and that the restarted core has only its records. `ProcessSupervisor::find_survivors` reports processes that escaped, expected only where containment is incomplete (4.5.10).
@@ -266,7 +268,7 @@ Unless the table says otherwise, `admitted` is false.
 | `too_many_requests` | yes | `limit`. |
 | `not_ready` | yes | Core `starting`. `retry_after_ms`. |
 | `shutting_down` | yes | Core `stopping`; reconnect. |
-| `store_unavailable` | no | Core `degraded`. `state` (`store_too_new`, `migration_failed`, `foreign`, `locked`, `unavailable`). |
+| `store_unavailable` | no | Core `degraded`. `state` (`store_too_new`, `migration_failed`, `foreign`, `locked`, `unavailable`). Also in the `bye` of a `ready` core whose read of the caller's role or session failed (control.md 3): `state` is then `locked` or `unavailable`. |
 | `slow_consumer` | yes | Only in `bye`: the connection's outbound queue passed `max_outbound_bytes`. |
 | `response_too_large` | no | A read's response would exceed `max_frame_bytes`; narrow it (7.3). `limit`. |
 | `unauthenticated` | no | `hello.auth` not accepted. |
@@ -1174,7 +1176,9 @@ Everything else is null: a missing file, a folder, a file elsewhere, a terminal 
 
 #### 4.5.15 Links in the rows
 
-The view finds addresses and paths in the rows with the detector of 4.5.13, over a soft wrap too, and takes OSC 8 links as they are. An address or a path that the program itself broke into separate lines is separate text, and so is one in a history without wrap marks. A press on a link opens a small menu: the whole address or path, then open and copy. Opening an address follows [platform.md 8](platform.md#8-webview-differences-the-ui-must-handle). A path opens at the computer only, after `terminal.file` found it; on another device it is copy-only.
+The view finds addresses and paths in the rows with the detector of 4.5.13, over a soft wrap too, and takes OSC 8 links as they are. An address that the program itself broke into separate lines is separate text, and so is an address or a path in a history without wrap marks. A press on a link opens a small menu: the whole address or path, then open and copy. Opening an address follows [platform.md 8](platform.md#8-webview-differences-the-ui-must-handle). A path opens at the computer only, after `terminal.file` found it; on another device it is copy-only.
+
+A path that the program itself broke is joined when a line goes to the last column of its row and the next line is indented, and so on over at most 10 lines, but only when `terminal.file` finds a file at the joined path. Event: Claude Code breaks a long path at the edge and indents the rest by two spaces, or by four in a list. The view asks before it marks the link, so the mark, the menu and the press have the same path on each of its rows. Without that answer, on another device too, the pieces stay separate text.
 
 A press goes either to ADE or to the program, never to both. That is decided when the button goes down and holds until it comes up.
 

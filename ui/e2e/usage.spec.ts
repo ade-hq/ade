@@ -397,7 +397,7 @@ const readings: {
     row: /сброс /,
     detail: [
       /не позже /,
-      "Прочитаны не все окна",
+      "Прочитаны не все лимиты",
       "Неделя (отдельный лимит)",
       "сохранён у роли",
     ],
@@ -422,12 +422,12 @@ const readings: {
   {
     label: "claude-6",
     row: "устарело",
-    detail: [/окно сброшено .+, новых данных нет/],
+    detail: [/лимит сброшен .+, новых данных нет/],
     bars: "some",
   },
   {
     label: "claude-7",
-    row: /окно сброшено .+, новых данных нет/,
+    row: /лимит сброшен .+, новых данных нет/,
     detail: [
       // The limit that was set, not what was used of it.
       /Предел проекта 50\s%: лимит сброшен, новых данных нет/,
@@ -438,9 +438,9 @@ const readings: {
   { label: "codex-2", row: /сброс /, bars: "some" },
   {
     label: "codex-3",
-    row: /Проверка .+ через Codex: пригодных окон нет/,
+    row: /Проверка .+ через Codex: лимиты не получены/,
     detail: [
-      "adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было окон",
+      "adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было лимитов",
     ],
     bars: "none",
   },
@@ -453,8 +453,8 @@ const readings: {
     label: "codex-5",
     row: "исчерпан",
     detail: [
-      /окно закончилось не позже .+, новых данных нет/,
-      /Потолок adehq 90\s%: окно исчерпано, до /,
+      /лимит сброшен не позже .+, новых данных нет/,
+      /Потолок adehq 90\s%: лимит исчерпан, до /,
       /Предел проекта 30\s% исчерпан: засчитано 41\s%/,
     ],
     bars: "some",
@@ -470,7 +470,7 @@ const readings: {
     detail: [
       "Источник: ошибка квоты Qwen Code",
       /Потолок adehq 95\s%: квота исчерпана, время сброса неизвестно/,
-      "доля не считается: у квоты Qwen Code нет начала окна",
+      "расход проекта не посчитать: у квоты Qwen Code неизвестно начало периода",
     ],
     bars: "none",
   },
@@ -479,7 +479,7 @@ const readings: {
     label: "gemini-2",
     row: "Лимитов нет. Проверьте установку agy и вход. Нажмите «Обновить».",
     detail: [
-      /Проверка .+ через agy usage: окон нет/,
+      /Проверка .+ через agy usage: лимиты не получены/,
       "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
     ],
     bars: "none",
@@ -1519,7 +1519,7 @@ for (const viewport of [...sizes, { width: 1980, height: 788 }]) {
       await expect(codex.locator(".ov-limit-window")).toHaveCount(2);
       await expect(codex).toContainText(/5 ч.*42\s%.*сброс/);
       await expect(codex).toContainText(/Неделя.*75\s%.*сброс/);
-      await expect(card).not.toContainText("такого окна нет");
+      await expect(card).not.toContainText("такого лимита нет");
 
       await expect(page.locator(".ov-pm")).toContainText("Остановлен");
       const waiting = page.locator(".ov-waiting");
@@ -2587,7 +2587,7 @@ const parityLabels = {
     grantExpiry: "Credits expire",
     pace: "Daily spend",
     updated: "Updated",
-    other: "Other windows",
+    other: "Other limits",
     projects: "Projects",
     signedOut: "Not signed in: limits will appear after sign-in",
   },
@@ -2603,7 +2603,7 @@ const parityLabels = {
     grantExpiry: "Кредиты действуют до",
     pace: "Расход в день",
     updated: "Обновлено",
-    other: "Другие окна",
+    other: "Другие лимиты",
     projects: "Проекты",
     signedOut: "Аккаунт не вошёл: лимиты появятся после входа",
   },

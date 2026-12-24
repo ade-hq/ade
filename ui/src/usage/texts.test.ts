@@ -5,7 +5,7 @@ import type {
   Common_UsageLimitShare,
   Common_UsageLimitWindow,
 } from "../ipc/wire.generated";
-import { strings } from "../strings";
+import { catalogs, strings } from "../strings";
 import {
   classWindow,
   coverageTexts,
@@ -163,6 +163,34 @@ describe("a limit window", () => {
       `${limits.classes.week} (${limits.mainLimit})`,
       `${limits.classes.week} (Opus)`,
     ]);
+  });
+
+  test("limits of unknown length are numbered, a single one is not", () => {
+    const other = (name: string, model?: string) =>
+      window({
+        name,
+        class: "other",
+        window_minutes: null,
+        ...(model === undefined ? {} : { model }),
+      });
+    const names = (...windows: Common_UsageLimitWindow[]) =>
+      windows.map((item) => windowName(item, windows));
+    const [one, two] = [other("codex.primary"), other("codex_mini.primary")];
+    expect(names(one, two)).toEqual([
+      limits.otherLimit(1),
+      limits.otherLimit(2),
+    ]);
+    expect(names(one)).toEqual([limits.names.other]);
+    expect(names(one, other("codex_opus.primary", "Opus"))).toEqual([
+      limits.names.other,
+      `${limits.names.other} (Opus)`,
+    ]);
+    const said = ({ usage }: typeof catalogs.en) => [
+      usage.limits.names.other,
+      usage.limits.otherLimit(1),
+    ];
+    expect(said(catalogs.ru)).toEqual(["Другой лимит", "Другой лимит 1"]);
+    expect(said(catalogs.en)).toEqual(["Other limit", "Other limit 1"]);
   });
 });
 

@@ -112,6 +112,7 @@ wire_enum!(UsageNoneWhy {
     ClaudePlanUnsupported,
     ClaudeOutputUnrecognised,
     ClaudeProbeFailed,
+    ClaudeNoAnswer,
     ClaudeModelCall,
     ClaudeCaptureIncomplete,
     CodexNoWindows,
@@ -241,6 +242,9 @@ pub struct UsageForecastEstimate {
 pub struct UsageReadingWindows {
     pub source: LimitSource,
     pub read_at: Timestamp,
+    /// The client was asked again after `read_at` and gave nothing newer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_new_data: bool,
     pub completeness: UsageCompleteness,
     pub headline: Option<String>,
     pub windows: Vec<UsageLimitWindow>,

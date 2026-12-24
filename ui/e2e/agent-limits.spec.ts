@@ -22,25 +22,25 @@ const labels = {
   ru: {
     names: ["5 ч", "неделя", "Лимит расходов"],
     groups: ["неделя (Gemini)", "неделя (Claude и GPT)"],
-    reset: "окно сброшено 21 дек., 17:00, новых данных нет",
+    reset: "лимит сброшен 21 дек., 17:00, новых данных нет",
     read: "Прочитано 21 дек., 14:05",
     today: "Прочитано 09:40",
     lengths: ["5 ч", "неделя", "месяц", "Лимит расходов"],
     ended: [
-      "окно закончилось не позже 14 дек., 19:05, новых данных нет",
-      "окно закончилось не позже 21 дек., 14:05, новых данных нет",
+      "лимит сброшен не позже 14 дек., 19:05, новых данных нет",
+      "лимит сброшен не позже 21 дек., 14:05, новых данных нет",
     ],
   },
   en: {
     names: ["5h", "week", "Spend limit"],
     groups: ["week (Gemini)", "week (Claude and GPT)"],
-    reset: "window reset Dec 21, 17:00, no new data",
+    reset: "limit reset Dec 21, 17:00, no new data",
     read: "Read Dec 21, 14:05",
     today: "Read at 09:40",
     lengths: ["5h", "week", "month", "Spend limit"],
     ended: [
-      "window ended by Dec 14, 19:05, no new data",
-      "window ended by Dec 21, 14:05, no new data",
+      "limit reset by Dec 14, 19:05, no new data",
+      "limit reset by Dec 21, 14:05, no new data",
     ],
   },
 } as const;

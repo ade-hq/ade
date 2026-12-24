@@ -2,6 +2,7 @@
 
 mod agy_usage;
 pub(crate) mod billing_route;
+mod claude_question;
 mod claude_usage;
 pub mod codex;
 mod detection;
@@ -35,6 +36,7 @@ use home_binding::HomeBindingError;
 use probe::vendor_output;
 mod sign_in;
 mod versions;
+pub(crate) mod whole_run;
 pub(crate) use sign_in::{SIGN_IN_MARK, is_account_login};
 
 use std::{
@@ -80,6 +82,8 @@ pub(crate) struct Registry {
     pub(crate) moves: moves::Policy,
     // The latest install of each client (accounts.md 2.7), in memory.
     pub(crate) installs: install::Installs,
+    // The folders in which Claude Code runs now for a reading or a check (accounts.md 1.5).
+    pub(crate) folders: Arc<whole_run::Folders>,
     imports: import::Previews,
     profile_reviews: profile_recovery::Reviews,
     homes: home_binding::Homes,
@@ -134,6 +138,7 @@ impl Default for Registry {
             limits: limits::Policy::default(),
             moves: moves::Policy::default(),
             installs: install::Installs::default(),
+            folders: Arc::default(),
             imports: import::Previews::default(),
             profile_reviews: profile_recovery::Reviews::default(),
             homes: home_binding::Homes::default(),
@@ -696,7 +701,8 @@ impl Service {
             if args.projection != Some(Projection::Ade)
                 || args.confirm_sole_writer != Some(true)
                 || row.account.home.origin != HomeOrigin::Adopted
-                || row.account.projection == Projection::Ade
+                || (row.account.projection == Projection::Ade
+                    && self.unwritten_handover(&row)?.is_none())
             {
                 return Err(needs_confirm(json!({"account_id": args.account_id})));
             }
@@ -770,7 +776,11 @@ impl Service {
         if let Some(projection) = args.projection {
             row.account.projection = projection;
         }
-        if row.account != original || row.sole_writer_confirmed_at != confirmation {
+        // A second handover of the same folder changes nothing in the row itself.
+        if row.account != original
+            || row.sole_writer_confirmed_at != confirmation
+            || adoption.is_some()
+        {
             row.sole_writer_confirmed_at = confirmation;
             row.touch(at);
             let _pass = self

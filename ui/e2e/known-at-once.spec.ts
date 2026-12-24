@@ -1124,8 +1124,8 @@ test(
     const tabs = page.getByRole("tablist", { name: "Разделы проекта" });
     const block = page.getByRole("region", { name: "Аккаунты проекта" });
     // ADE-167: the share is a select; its closed list holds the same text.
-    const share = block.getByRole("combobox", { name: "Доля проекта" });
-    await expect(share).toHaveText("Все лимиты");
+    const share = block.getByRole("combobox", { name: "Предел проекта" });
+    await expect(share).toHaveText("Без предела");
     await expect(block.getByRole("button", { name: "Изменить" })).toBeEnabled();
     await tabs.getByRole("tab", { name: "Обзор", exact: true }).click();
     // The next reading is held: the kept policy shows, and cannot be edited.
@@ -1135,7 +1135,7 @@ test(
       ).ADE_BRIDGE.projectGetDelayMs = 2500;
     });
     await tabs.getByRole("tab", { name: "Настройки", exact: true }).click();
-    await expect(share).toHaveText("Все лимиты", { timeout: 1000 });
+    await expect(share).toHaveText("Без предела", { timeout: 1000 });
     await expect(
       block.getByRole("button", { name: "Изменить" }),
     ).toBeDisabled();

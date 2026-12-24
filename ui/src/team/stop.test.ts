@@ -249,15 +249,15 @@ const ownStops = (time: string): [HolderStop, { ru: string; en: string }][] => [
   [
     stop("gate_stop", { gate: "five_hour_share", until, goes_on: true }),
     {
-      ru: `проект израсходовал свою долю аккаунта, продолжит сам после ${time}`,
-      en: `the project used up its share of the account, goes on by itself after ${time}`,
+      ru: `проект исчерпал свой предел на аккаунте, продолжит сам после ${time}`,
+      en: `the project used up its limit on the account, goes on by itself after ${time}`,
     },
   ],
   [
     stop("gate_stop", { gate: "project_share", goes_on: true }),
     {
-      ru: "проект израсходовал свою долю аккаунта, продолжит сам после сброса",
-      en: "the project used up its share of the account, goes on by itself after the reset",
+      ru: "проект исчерпал свой предел на аккаунте, продолжит сам после сброса",
+      en: "the project used up its limit on the account, goes on by itself after the reset",
     },
   ],
   [

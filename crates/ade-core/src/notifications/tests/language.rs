@@ -203,8 +203,8 @@ fn a_stop_of_the_core_says_why() {
         until: None,
     };
     let share = [
-        "Stopped at the end of its turn: the project reached its 30% share of Work",
-        "Остановлен в конце хода: проект израсходовал свою долю 30% аккаунта Work",
+        "Stopped at the end of its turn: the project reached its 30% limit on Work",
+        "Остановлен в конце хода: проект исчерпал свой предел 30% на аккаунте Work",
     ];
     let again = [
         "start it again when there is room",

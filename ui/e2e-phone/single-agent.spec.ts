@@ -213,6 +213,137 @@ test("the agent works, then waits for you, with this run's tokens", async ({
   await expect(roleHeader(agent).getByText(/^1\s234$/)).toBeVisible();
 });
 
+// ADE-701: the page is published apart from the apps, so it can be older than
+// the app it opens. Its rule for the unread mark was still that of a dot, and it
+// squeezed the words of the app's mark out over the state.
+test("an older page's styles do not reach the app, and draw the pairing again", async ({
+  page,
+  request,
+  browserName,
+}, info) => {
+  test.skip(browserName !== "webkit", "looks: the engine of the iPhone");
+  let olderPages = 0;
+  await page.route("**/assets/phone-*.css", async (route) => {
+    const response = await route.fetch();
+    olderPages += 1;
+    await route.fulfill({
+      response,
+      body: `${await response.text()}
+.unread-mail-mark {
+  display: inline-block;
+  flex: none;
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  margin-inline-start: var(--space-1);
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}`,
+    });
+  });
+  // The real core's terminals, each role's with one unread message.
+  await page.route("**/ade_phone.js", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      body: `${await response.text()}
+const receiveFrame = PhoneStream.prototype.receive_frame;
+const decoder = new TextDecoder();
+PhoneStream.prototype.receive_frame = async function (limit) {
+  const body = await receiveFrame.call(this, limit);
+  if (body[0] !== 0) return body;
+  const frame = JSON.parse(decoder.decode(body.subarray(1)), (_key, value) =>
+    value?.agent && value.generation
+      ? { ...value, unread_mail: true, unread_mail_count: 1 }
+      : value,
+  );
+  const payload = new TextEncoder().encode(JSON.stringify(frame));
+  const marked = new Uint8Array(payload.length + 1);
+  marked.set(payload, 1);
+  return marked;
+};`,
+    });
+  });
+  const appStyles: string[] = [];
+  page.on("request", (asked) => {
+    const { pathname } = new URL(asked.url());
+    if (pathname.endsWith("/app.css")) appStyles.push(pathname);
+  });
+  // Fonts are all that the app's stylesheet asks for.
+  const missingFonts: string[] = [];
+  page.on("response", (response) => {
+    const { pathname } = new URL(response.url());
+    if (pathname.endsWith(".woff2") && !response.ok())
+      missingFonts.push(`${response.status()} ${pathname}`);
+  });
+
+  await openAgent(page, request);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("tab", { name: "Терминалы", exact: true }).click();
+  const header = roleHeader(page.locator(".project-terminals"));
+  await expect(
+    header.getByRole("img", { name: "1 непрочитанное сообщение", exact: true }),
+  ).toHaveText("1 непрочитанное");
+  await expect(header.locator(".role-tab-state")).toHaveText("Свободен");
+  // The page's fonts are off with its styles: the app has to bring its own.
+  const faces = await page.evaluate(async () => {
+    const all = [...document.fonts];
+    await Promise.allSettled(all.map((face) => face.load()));
+    const found = all.map(
+      ({ family, status }) => `${family.replaceAll('"', "")}: ${status}`,
+    );
+    return [...new Set(found)].sort();
+  });
+  expect({ faces, missingFonts }, "the app's own fonts").toEqual({
+    faces: [
+      "ADE Terminal Icons: loaded",
+      "ADE Terminal Symbols: loaded",
+      "Inter: loaded",
+      "JetBrains Mono: loaded",
+    ],
+    missingFonts: [],
+  });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.screenshot({
+    path: info.outputPath("ade-701-unread-ru-390.png"),
+    animations: "disabled",
+  });
+  expect(olderPages, "the page came with the older rule").toBe(1);
+  const { spill, gap } = await header.evaluate((element) => {
+    const mark = element.querySelector(".unread-mail-mark")!;
+    const range = document.createRange();
+    range.selectNodeContents(mark);
+    const words = range.getBoundingClientRect();
+    const plate = mark.getBoundingClientRect();
+    const state = element
+      .querySelector(".role-tab-state")!
+      .getBoundingClientRect();
+    return {
+      spill: Math.max(
+        plate.left - words.left,
+        plate.top - words.top,
+        words.right - plate.right,
+        words.bottom - plate.bottom,
+      ),
+      gap: Math.max(
+        state.left - plate.right,
+        plate.left - state.right,
+        state.top - plate.bottom,
+        plate.top - state.bottom,
+      ),
+    };
+  });
+  expect(spill, "the words stay inside their mark").toBeLessThanOrEqual(0.5);
+  expect(gap, "the mark and the state stand apart").toBeGreaterThanOrEqual(0);
+  // A second request would leave the app without styles until its answer.
+  expect(appStyles, "the app's styles are requested once").toHaveLength(1);
+
+  const revoked = await request.post("/_phone-e2e/revoke");
+  expect(revoked.ok()).toBe(true);
+  // Only the page's own styles draw this screen.
+  await expect(page.locator(".pairing-card")).toHaveCSS("display", "grid");
+});
+
 test("a paired phone without role control shows the mode without a team action", async ({
   page,
   request,

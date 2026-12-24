@@ -10,11 +10,14 @@ import { handoverTrouble } from "./handover-state";
 import { PausedCopy, Paths, arriveIn, restoreErrorText } from "./OwnSkills";
 
 const text = strings.accounts.own;
+const { reviewAgain } = strings.accounts.generator.state;
 
 export function HandoverState(props: {
   core: CoreActions;
   actions: AccountActions;
   account: Common_Account;
+  /** The person asks for the files to hand over once more. */
+  onReview: () => void;
   /** The account's row, which takes the keyboard when the line has gone. */
   row: () => HTMLElement | undefined;
 }) {
@@ -66,6 +69,17 @@ export function HandoverState(props: {
                 onClick={() => void retry()}
               >
                 {text.retry}
+              </button>
+            </div>
+          </Show>
+          <Show when={now().fix === "review"}>
+            <div class="account-actions">
+              <button
+                type="button"
+                aria-label={`${reviewAgain}: ${props.account.label}`}
+                onClick={() => props.onReview()}
+              >
+                {reviewAgain}
               </button>
             </div>
           </Show>

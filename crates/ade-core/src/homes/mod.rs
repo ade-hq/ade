@@ -260,6 +260,9 @@ pub enum Reason {
     Rulesync,
     /// The source repository or its Git operation failed.
     Source,
+    /// The owner's tree is not the one they reviewed for a handover, of which nothing is written
+    /// yet (1.5): only a new review goes on.
+    SourceChanged,
     /// A file operation failed.
     Io,
 }
@@ -276,6 +279,7 @@ impl Reason {
             Reason::Guard => "guard",
             Reason::Rulesync => "rulesync",
             Reason::Source => "source",
+            Reason::SourceChanged => "source_changed",
             Reason::Io => "io",
         }
     }

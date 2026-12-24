@@ -1,14 +1,19 @@
 name: real claude
 
-# ADE-715: the official Claude Code builds, started by ADE's own adapter, stopped at a usage limit
-# and moved to the project's second account. The service they talk to is a stand-in inside the case
-# file, `api.anthropic.com` on loopback, and the sign-in is a made-up word, so there is no account,
-# no key and nothing to pay. The certificate is made in the run, trusted by this machine only and
-# kept nowhere. The network is used for the downloads and the build; the cases themselves run in a
-# network namespace that has only loopback, inside a delegated unit of the user's systemd, where the
-# core can prove that a process tree is gone. Not part of the merge gate.
+# ADE-721: the official Claude Code builds, asked by the real core for the limits of an account on
+# which no session runs, to see that no sign-in is lost and that the numbers carry their own time.
+# The service they talk to is a stand-in inside the case file, `api.anthropic.com` on loopback, and
+# the sign-in is a made-up word, so there is no account, no key and nothing to pay. The certificate
+# is made in the run, trusted by this machine only and kept nowhere. The network is used for the
+# downloads and the build; the cases themselves run in a network namespace that has only loopback,
+# inside a delegated unit of the user's systemd, where the core can prove that a process tree is
+# gone. Not part of the merge gate.
 #
-# A PROBE BRANCH, never merged: it shows what the core does today, at the commit it starts from.
+# It must run at each change of what the core asks Claude Code and of the versions below
+# (accounts.md 1.5). Only a push to real/<branch> that changes one of the files below starts it; how
+# to make that push is in codex-real.yml.
+#
+# A PROBE BRANCH, never merged: which of the older versions keep their limits with a time.
 on:
   push:
     branches: ["DXVSI/probe-ade-715-stand"]
@@ -35,10 +40,10 @@ jobs:
       matrix:
         # The digests of linux-x64 in the manifest.json of the vendor's own release.
         include:
-          - version: "2.1.357"
-            sha256: 13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62
-          - version: "2.1.358"
-            sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+          - version: "2.1.318"
+            sha256: 708c77b204db30086ff6f1ed34577bda03e1be74ced80557cbf7b54249ebf0bd
+          - version: "2.1.341"
+            sha256: 7ed575937424744e244f16560d71438c1f4e77f3d1487b24d153d2750eb4baaa
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
@@ -169,7 +174,7 @@ jobs:
           cd crates/ade-core
           # A case that is not built or not marked any more must not pass for one that ran.
           found=$("$CASES" --ignored --list | grep -c ': test$') || true
-          [[ $found == 1 ]] || { echo "::error title=Wrong cases::$found cases found, 1 belongs here"; exit 1; }
+          [[ $found == 5 ]] || { echo "::error title=Wrong cases::$found cases found, 5 belong here"; exit 1; }
           "$CASES" --ignored --nocapture --test-threads=1
           EOS
           runtime="/run/user/$(id -u)"

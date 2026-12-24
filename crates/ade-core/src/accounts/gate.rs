@@ -85,12 +85,12 @@ impl Check {
                 "ceiling_unknown" => {
                     "The account's limits are unknown, so its ceiling cannot be checked"
                 }
-                "share_reached" => "The project reached its share of this subscription",
+                "share_reached" => "The project reached its limit on this subscription",
                 "overflow_maximum_exceeded" => "The account exceeded the plan's overflow maximum",
-                "overflow_maximum_unknown" => "The account's overflow window is unavailable",
+                "overflow_maximum_unknown" => "The account's usage in the chosen period is unknown",
                 "vendor_limit_reached" => "The account reached its vendor limit",
                 "vendor_limit_unknown" => "The account's current vendor limit is unknown",
-                _ => "The account's limits are unknown, so the project's share cannot be checked",
+                _ => "The account's limits are unknown, so the project's limit cannot be checked",
             },
             false,
             details,

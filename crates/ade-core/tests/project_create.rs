@@ -23,6 +23,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[path = "fixtures/claude/question.rs"]
+mod claude_answers;
 #[path = "fixtures/project_clone_https.rs"]
 mod project_clone_https;
 #[path = "fixtures/task_store.rs"]
@@ -349,10 +351,12 @@ impl Core {
                  \x20 printf '{{\"configDirectory\":\"%s\",\"authMethod\":\"claude.ai\"}}' \"$CLAUDE_CONFIG_DIR\"\n\
                  \x20 exit 0\n\
                  fi\n\
+                 {question}\
                  printf '%s\\n' \"$@\" >> \"$state/arguments\"\n\
                  echo launched >> \"$state/launches\"\n\
                  exec sleep 600\n",
-                state = state.display()
+                state = state.display(),
+                question = claude_answers::script()
             ),
             0o755,
         )

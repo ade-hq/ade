@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { KeyLike } from "../actions/keys";
-import { terminalKey } from "./keys";
+import type { Common_Waits } from "../ipc/wire.generated";
+import {
+  asksInTerminal,
+  questionKeyData,
+  questionKeys,
+  questionTaps,
+  terminalKey,
+  type QuestionKey,
+} from "./keys";
 
 /** «ctrl+shift» with the key, the physical letter and the engine's key code. */
 function press(
@@ -101,5 +109,82 @@ describe("the clipboard keys", () => {
         kind: "copy",
       });
     }
+  });
+});
+
+describe("the keys under an agent's question (ADE-722)", () => {
+  it("send what the keyboard's own keys send", () => {
+    const sent = (applicationCursor: boolean) =>
+      questionKeys.map((key) => questionKeyData(key, applicationCursor));
+    const before = ["1", "2", "3", "4", "\x1b"];
+    expect(sent(false)).toEqual([...before, "\x1b[A", "\x1b[B", "\r"]);
+    // A program that asked for application cursor keys (DECCKM).
+    expect(sent(true)).toEqual([...before, "\x1bOA", "\x1bOB", "\r"]);
+  });
+
+  it("stand only while the client asks in its terminal", () => {
+    const stands: Record<Common_Waits["reason"], boolean> = {
+      permission: true,
+      question: true,
+      hooks_question: true,
+      limit: false,
+      move_blocked: false,
+      start_unconfirmed: false,
+      resumed_idle: false,
+      limit_reset: false,
+    };
+    for (const [reason, stand] of Object.entries(stands))
+      expect(
+        asksInTerminal({
+          id: "wait",
+          reason: reason as Common_Waits["reason"],
+          since: "2026-12-25T09:00:00.000Z",
+        }),
+        reason,
+      ).toBe(stand);
+    expect(asksInTerminal(undefined)).toBe(false);
+  });
+
+  /** A whole tap that begins at one wait and ends at the same or another. */
+  const taps = () => {
+    const row = questionTaps();
+    return (key: QuestionKey, at: number, from = "first", to = from) => {
+      row.begin(key, from);
+      return row.goesOut(key, to, at);
+    };
+  };
+
+  it("send a double tap once, also when the next question has come", () => {
+    for (const key of ["1", "2", "3", "4", "Esc", "Enter"] as const) {
+      const tap = taps();
+      expect(tap(key, 1_000), key).toBe(true);
+      expect(tap(key, 1_200), key).toBe(false);
+      // Each tap counts from the one before it, sent or not.
+      expect(tap(key, 1_699, "second"), key).toBe(false);
+      expect(tap(key, 2_199, "second"), key).toBe(true);
+    }
+  });
+
+  it("send every tap of an arrow, and another key at once", () => {
+    const tap = taps();
+    for (const at of [1_000, 1_050, 1_100])
+      for (const key of ["↑", "↓"] as const) expect(tap(key, at)).toBe(true);
+    expect(tap("2", 1_110)).toBe(true);
+    expect(tap("Enter", 1_120)).toBe(true);
+  });
+
+  it("keep back a tap that began at another question", () => {
+    for (const key of questionKeys) {
+      const tap = taps();
+      expect(tap(key, 1_000, "first", "second"), key).toBe(false);
+      expect(tap(key, 2_000, "second"), key).toBe(true);
+    }
+  });
+
+  it("send a press without a finger, as a screen reader makes it", () => {
+    const row = questionTaps();
+    row.begin("1", "first");
+    expect(row.goesOut("1", "first", 1_000)).toBe(true);
+    expect(row.goesOut("1", "second", 2_000)).toBe(true);
   });
 });

@@ -56,7 +56,7 @@ Nothing is typed into a terminal (adapters.md 6.6). A generation that saw no tur
 Two cases of Claude Code in a terminal:
 
 - A turn that it began by itself because a background command ended (tasks.md 2.4) settles only itself. When the turn before it was cut, by a limit or an error, the work is still open and the line is sent, although the last turn has ended. Event: a lead is cut at its limit; after the reset a worker hands in, the lead reads that and ends its turn; then the computer restarts. ADE-527.
-- A lead or PM whose own wait was open at its last `Stop` gets the line, although the turn had ended: `background_tasks` named the wait, or the core had it open. The wait ended with the process, and without a turn the session would hear nothing (tasks.md 3.3). It costs one turn per role and restart, and several restarts before that turn has ended give one line. The conditions are those of every line: recovery is on for the role, the account is a subscription without extra charges and has room, and no person has begun to write. With recovery off no line is sent, and the role shows «не слышит сообщения».
+- A role that keeps a wait open (tasks.md 3.3) and had it open at its last `Stop` gets the line, although the turn had ended: `background_tasks` named the wait, or the core had it open. The wait ended with the process, and without a turn the session would hear nothing (tasks.md 3.3). It costs one turn per role and restart, and several restarts before that turn has ended give one line. The conditions are those of every line: recovery is on for the role, the account is a subscription without extra charges and has room, and no person has begun to write. With recovery off no line is sent, and the role shows «не слышит сообщения».
 
 ### Terminal: chosen and recorded before the launch
 
@@ -106,7 +106,7 @@ It is sent in the interface language, by the rule the notifications use. In a di
 - «adehq: сессия прервалась и теперь возобновлена. Причина: {лимит | перезапуск компьютера или adehq | сбой}. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись.»
 - "adehq: the session was interrupted and is now resumed. Cause: {a limit | a restart of the computer or adehq | a crash}. Read your rules again and go on with the task you had begun. If nothing was unfinished, say so and stop."
 
-For a role with the set `pm` or `lead` in Claude Code's terminal the text goes on:
+For a role that keeps a wait open in Claude Code's terminal (tasks.md 3.3) the text goes on:
 
 - «В любом случае держи открытым одно ожидание: запусти в фоне ade event wait, именно эту команду. Когда оно закончится, прочитай, что пришло, и запусти его снова до конца хода.»
 - "In any case keep one wait open: run ade event wait in the background, exactly this command. When it ends, read what it brought, and start it again before you end your turn."
@@ -173,7 +173,7 @@ The core looks at a standing role once a second. It takes the first obstacle tha
 | `background` | a process that the agent's turns started still runs | «работает фоновая команда агента» | "the agent's background command is still running" |
 | `background_unknown` | the list of the tab's processes is not complete | «неизвестно, остались ли фоновые команды» | "it is not known whether background commands are left" |
 | `limit_again` | the last reading shows a window used up whose reset is still to come | «лимит аккаунта снова исчерпан» | "the account's limit is used up again" |
-| `gate` | the ceiling, the project's share or another gate of the plan is reached or unknown | «достигнут потолок аккаунта или доля проекта» | "the account's ceiling or the project's share is reached" |
+| `gate` | the ceiling, the project's share or another gate of the plan is reached or unknown | «достигнут потолок аккаунта или предел проекта» | "the account's ceiling or the project's limit is reached" |
 | `no_reading` | the last reading that showed room is too old to start by | «нет свежих данных о лимите» | "there is no fresh limit reading" |
 | `paused` | the start was refused because the project is paused | «проект на паузе» | "the project is paused" |
 | `refused` | the start was refused for any other reason | «запуск сейчас не разрешён» | "a start is not allowed right now" |

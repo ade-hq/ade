@@ -103,7 +103,7 @@ impl Stopped<'_> {
                 format!("{label} reached its {limit}% ceiling")
             }
             Self::Gate(Gate::ProjectShare | Gate::FiveHourShare, limit, label) => {
-                format!("the project reached its {limit}% share of {label}")
+                format!("the project reached its {limit}% limit on {label}")
             }
             Self::Gate(Gate::OverflowMaximum, limit, label) => {
                 format!("{label} exceeded the {limit}% overflow maximum")
@@ -126,7 +126,7 @@ impl Stopped<'_> {
                 format!("на аккаунте {label} достигнут потолок {limit}%")
             }
             Self::Gate(Gate::ProjectShare | Gate::FiveHourShare, limit, label) => {
-                format!("проект израсходовал свою долю {limit}% аккаунта {label}")
+                format!("проект исчерпал свой предел {limit}% на аккаунте {label}")
             }
             Self::Gate(Gate::OverflowMaximum, limit, label) => {
                 format!("на резервном аккаунте {label} превышен порог {limit}%")

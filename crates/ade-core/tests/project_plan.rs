@@ -31,6 +31,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[path = "fixtures/claude/question.rs"]
+mod claude_answers;
+
 const BOUND: Duration = Duration::from_secs(15);
 const FAILED_ID: &str = "01a254c3-1000-7001-8001-5eed00000c01";
 const BUSY_ID: &str = "01a254c3-1000-7002-8002-5eed00000c02";
@@ -1728,12 +1731,16 @@ fn a_plan_reads_gates_as_stored_and_never_refreshes_a_limit() {
     let bin = core.home.join(".local/bin");
     fs::create_dir_all(&bin).unwrap();
     let marker = bin.join("ran");
+    // Only the check that signs the account in may ask it for more than its sign-in.
+    let signed = bin.join("signed");
     let client = bin.join("claude");
     ade_platform::fixture_fs::write_script(
         &client,
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = auth ]; then\n  printf '{{\"configDirectory\":\"%s\",\"authMethod\":\"claude.ai\"}}' '{home}'\n  exit 0\nfi\n: > '{}'\nexit 1\n",
-            marker.display()
+            "#!/bin/sh\nif [ \"$1\" = auth ]; then\n  : > '{signed}'\n  printf '{{\"configDirectory\":\"%s\",\"authMethod\":\"claude.ai\"}}' '{home}'\n  exit 0\nfi\nif [ ! -e '{signed}' ]; then\nif [ \"$1\" = --version ]; then echo '2.1.341 (Claude Code)'; exit 0; fi\n{question}fi\n: > '{marker}'\nexit 1\n",
+            signed = signed.display(),
+            question = claude_answers::script(),
+            marker = marker.display()
         ),
         0o755,
     )

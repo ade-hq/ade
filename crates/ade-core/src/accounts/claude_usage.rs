@@ -1,22 +1,13 @@
-//! One-shot quota reads from Claude Code's structured usage responses.
+//! One question to Claude Code about the limits of an account, and what its answer tells.
 
-use std::{
-    ffi::OsStr,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{ffi::OsStr, fs::File, io::Read, path::Path, time::Duration};
 
 use ade_platform::{Environment, HostOs, LaunchSpec, Platform, host_os};
 use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::{Number, Value};
 
-use super::{
-    detection, home_state,
-    launch::apply_environment,
-    probe::{capture_vendor_output, capture_with_input},
-    vendor_output,
-};
+use super::{detection, home_state, launch::apply_environment, whole_run::Output};
 use crate::{
     agents::claude::version_at_least,
     store::AccountRecord,
@@ -24,21 +15,24 @@ use crate::{
     wire::{
         accounts::{
             AccountClient, AccountKind, AccountLimitWindow, HomeState, LimitSource, SignInState,
+            parse_limit_timestamp,
         },
         usage::UsageNoneWhy,
     },
 };
 
 const CONTROL_MIN: (u32, u32, u32) = (2, 1, 318);
-const FALLBACK_MIN: (u32, u32, u32) = (2, 1, 341);
 const CONTROL_ID: &str = "ade-usage";
-const CONTROL_REQUEST: &[u8] = concat!(
+pub(super) const CONTROL_REQUEST: &[u8] = concat!(
     r#"{"type":"control_request","request_id":"ade-usage","request":{"subtype":"get_usage","skip_behaviors":true}}"#,
     "\n"
 ).as_bytes();
-const OUTPUT_BYTES: u64 = 1024 * 1024;
-const STATUS_BYTES: u64 = 64 * 1024;
+pub(super) const OUTPUT_BYTES: usize = 1024 * 1024;
+/// Claude Code keeps the state of every project in this file, so it can be long.
+const STATE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_WINDOWS: usize = 32;
+/// Numbers of at most this age prove that the sign-in was good when they were given.
+pub(super) const PROOF_MS: i64 = 60_000;
 
 #[cfg(test)]
 #[path = "claude_model_window_tests.rs"]
@@ -50,7 +44,45 @@ pub(super) enum Outcome {
     Block(UsageNoneWhy),
 }
 
-pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
+/// What the client's answer says of the sign-in in the folder (accounts.md 1.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Said {
+    /// A personal plan, with numbers that the service gave within the last minute.
+    Fresh,
+    /// A personal plan, without such numbers.
+    Named,
+    /// A plan of an organisation, whose policy can run at every start.
+    Organisation,
+    /// Nobody is signed in. No sign-in is left that a renewal could lose.
+    Nobody,
+    /// The service has just refused the saved sign-in, and the client has emptied it. From then on
+    /// it says `Nobody`, so this answer comes once.
+    Refused,
+}
+
+pub(super) struct Answer {
+    pub(super) outcome: Outcome,
+    /// When the service gave the numbers of `outcome`.
+    pub(super) read_at: Option<i64>,
+    pub(super) said: Option<Said>,
+    /// The client's own copy did not say when its numbers were given.
+    pub(super) undated: bool,
+}
+
+impl Answer {
+    /// Nothing was asked, or nothing was said.
+    pub(super) fn none(why: UsageNoneWhy) -> Self {
+        Self {
+            outcome: Outcome::Unavailable(why),
+            read_at: None,
+            said: None,
+            undated: false,
+        }
+    }
+}
+
+/// Why Claude Code is never asked in this folder, whoever is signed in there.
+pub(super) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     let managed = Path::new(match host_os() {
         HostOs::Linux => "/etc/claude-code",
         HostOs::Macos => "/Library/Application Support/ClaudeCode",
@@ -59,9 +91,10 @@ pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
         HostOs::Windows => return Some(UsageNoneWhy::ClaudePlatformUnsupported),
     });
     let home = row.canonical.as_path();
-    let eligible = row.account.kind == AccountKind::Subscription
-        && row.account.sign_in.state == SignInState::SignedIn
-        && row.account.sign_in.method.as_deref() == Some("claude.ai")
+    if let Some((UsageNoneWhy::ClaudePlanUnsupported, _)) = row.limit_failure {
+        return Some(UsageNoneWhy::ClaudePlanUnsupported);
+    }
+    let askable = row.account.kind == AccountKind::Subscription
         && home_state(home) == HomeState::Ok
         // Safe mode and disableAllHooks can leave managed hooks active.
         && [
@@ -79,20 +112,28 @@ pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
                     .try_exists(),
                 Ok(false)
             ));
-    (!eligible).then_some(UsageNoneWhy::ProbeNotEligible)
+    (!askable).then_some(UsageNoneWhy::ProbeNotEligible)
 }
 
-pub(super) struct Probe {
+/// Why the account gets no reading while no session runs on it.
+pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
+    unaskable(row).or_else(|| {
+        let sign_in = &row.account.sign_in;
+        (sign_in.state != SignInState::SignedIn || sign_in.method.as_deref() != Some("claude.ai"))
+            .then_some(UsageNoneWhy::ProbeNotEligible)
+    })
+}
+
+pub(super) struct Question {
     pub(super) version: String,
-    spec: LaunchSpec,
-    until: Instant,
+    pub(super) spec: LaunchSpec,
 }
 
 pub(super) fn prepare(
     platform: &Platform,
     row: &AccountRecord,
     timeout: Duration,
-) -> Result<Probe, UsageNoneWhy> {
+) -> Result<Question, UsageNoneWhy> {
     let unavailable = UsageNoneWhy::ClaudeProbeFailed;
     let base = platform
         .shells
@@ -112,13 +153,20 @@ pub(super) fn prepare(
     env.set("HOME", platform.paths.home().as_os_str());
     env.set("LANG", "C.UTF-8");
     env.set("CI", "1");
-    env.set("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+    // Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: with it the client never asks the service for
+    // the limits, and gives the copy it has kept as if it were new.
+    for switch in [
+        "DISABLE_AUTOUPDATER",
+        "DISABLE_TELEMETRY",
+        "DISABLE_ERROR_REPORTING",
+    ] {
+        env.set(switch, "1");
+    }
     env.set("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
     env.set("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
     apply_environment(&mut env, row);
 
     let cwd = platform.paths.empty_dir().map_err(|_| unavailable)?;
-    let until = Instant::now() + timeout;
     let version =
         detection::version(platform, &env, program.as_path(), timeout).ok_or(unavailable)?;
     if !version_at_least(&version, CONTROL_MIN) {
@@ -126,25 +174,7 @@ pub(super) fn prepare(
     }
     let spec = LaunchSpec {
         program: program.as_path().to_owned(),
-        args: ["--safe-mode", "auth", "status"].map(Into::into).to_vec(),
-        cwd,
-        env,
-        tag: format!("account.claude_usage:{}", uuid::Uuid::now_v7()),
-        sandbox: None,
-    };
-    Ok(Probe {
-        version,
-        spec,
-        until,
-    })
-}
-
-impl Probe {
-    pub(super) fn read(mut self, platform: &Platform, row: &AccountRecord) -> Outcome {
-        if let Err(why) = self.verify_sign_in(platform, row) {
-            return Outcome::Unavailable(why);
-        }
-        self.spec.args = [
+        args: [
             "--safe-mode",
             "--setting-sources",
             "",
@@ -162,87 +192,119 @@ impl Probe {
             "stream-json",
         ]
         .map(Into::into)
-        .to_vec();
-        let can_fallback = version_at_least(&self.version, FALLBACK_MIN);
-        let remaining = self.until.saturating_duration_since(Instant::now());
-        // Leave time for /usage when the control exchange stalls. The control
-        // request carries no prompt, so missing output alone cannot block it.
-        let control_timeout = if can_fallback {
-            remaining / 2
-        } else {
-            remaining
-        };
-        let control = (!control_timeout.is_zero())
-            .then(|| {
-                capture_with_input(
-                    platform,
-                    &self.spec,
-                    control_timeout,
-                    OUTPUT_BYTES,
-                    Some(CONTROL_REQUEST),
-                )
-            })
-            .flatten()
-            .map_or(
-                Outcome::Unavailable(UsageNoneWhy::ClaudeProbeFailed),
-                |(code, bytes)| parse_control(code, &bytes),
-            );
-        if !can_fallback || !matches!(control, Outcome::Unavailable(_)) {
-            return control;
-        }
-        let remaining = self.until.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return control;
-        }
-        self.spec.args.truncate(self.spec.args.len() - 2);
-        self.spec.args.push("/usage".into());
-        capture_vendor_output(platform, &self.spec, remaining, OUTPUT_BYTES)
-            .map_or(control, |(code, bytes)| parse(code, &bytes))
-    }
+        .to_vec(),
+        cwd,
+        env,
+        tag: format!("account.claude_usage:{}", uuid::Uuid::now_v7()),
+        sandbox: None,
+    };
+    Ok(Question { version, spec })
+}
 
-    fn verify_sign_in(&self, platform: &Platform, row: &AccountRecord) -> Result<(), UsageNoneWhy> {
-        let failed = UsageNoneWhy::ClaudeAuthUnverified;
-        // Team and Enterprise policy can load at startup even without a cache.
-        let remaining = self
-            .until
-            .checked_duration_since(Instant::now())
-            .ok_or(failed)?;
-        let (code, bytes) =
-            vendor_output(platform, &self.spec, remaining, STATUS_BYTES).ok_or(failed)?;
-        let status: AuthStatus = serde_json::from_slice(&bytes).map_err(|_| failed)?;
-        if code != 0
-            || status.auth_method != "claude.ai"
-            || platform
-                .paths
-                .canonicalize(Path::new(&status.config_directory))
-                .map_err(|_| failed)?
-                != row.canonical
-        {
-            return Err(failed);
+/// Reads the answer. `state` is the client's own file with the limits it was given last: the
+/// answer does not say when its numbers were given, and only that file tells.
+pub(super) fn answer(output: Option<Output>, state: &Path, at: i64) -> Answer {
+    let Some(Output { code, bytes }) = output else {
+        return Answer::none(UsageNoneWhy::ClaudeProbeFailed);
+    };
+    let mut answer = Answer {
+        outcome: parse_control(code, &bytes),
+        ..Answer::none(UsageNoneWhy::ClaudeProbeFailed)
+    };
+    let report = control_report(&bytes)
+        .filter(|_| code == Some(0) && !matches!(answer.outcome, Outcome::Block(_)));
+    let Some(report) = report else {
+        return answer;
+    };
+    let nothing = |why, said| Answer {
+        said: Some(said),
+        ..Answer::none(why)
+    };
+    match report.subscription_type.as_deref() {
+        // Only a client with a saved sign-in asks the service at all.
+        None if report.rate_limits_available => {
+            return nothing(UsageNoneWhy::ClaudeAuthUnverified, Said::Refused);
         }
-        if !status
-            .subscription_type
-            .as_deref()
-            .is_some_and(personal_plan)
-        {
-            return Err(UsageNoneWhy::ClaudePlanUnsupported);
+        None => return nothing(UsageNoneWhy::ClaudeAuthUnverified, Said::Nobody),
+        Some(plan) if !personal_plan(plan) => {
+            return nothing(UsageNoneWhy::ClaudePlanUnsupported, Said::Organisation);
         }
-        Ok(())
+        // The service gave none, or the client did not wait for them.
+        Some(_) if report.rate_limits.is_none() => {
+            return nothing(UsageNoneWhy::ClaudeProbeFailed, Said::Named);
+        }
+        Some(_) => answer.said = Some(Said::Named),
     }
+    if let Outcome::Reading(_, windows) = &answer.outcome {
+        answer.read_at = given_at(state, windows).filter(|given| *given <= at);
+        match answer.read_at {
+            Some(given) if at - given <= PROOF_MS => answer.said = Some(Said::Fresh),
+            Some(_) => {}
+            None => {
+                answer.outcome = Outcome::Unavailable(UsageNoneWhy::ClaudeOutputUnrecognised);
+                answer.undated = true;
+            }
+        }
+    }
+    answer
+}
+
+/// The one field of the client's file that the core reads, with the numbers beside it.
+#[derive(Deserialize)]
+struct State {
+    #[serde(rename = "cachedUsageUtilization")]
+    kept: Kept,
+}
+
+#[derive(Deserialize)]
+struct Kept {
+    #[serde(rename = "fetchedAtMs")]
+    fetched_at: i64,
+    utilization: KeptLimits,
+}
+
+#[derive(Deserialize)]
+struct KeptLimits {
+    five_hour: Option<ControlWindow>,
+    seven_day: Option<ControlWindow>,
+}
+
+/// When the service gave `windows`, if the client's copy holds the same numbers.
+fn given_at(state: &Path, windows: &[AccountLimitWindow]) -> Option<i64> {
+    let file = File::open(state).ok()?.take(STATE_BYTES);
+    let State { kept } = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
+    [
+        ("five_hour", kept.utilization.five_hour),
+        ("seven_day", kept.utilization.seven_day),
+    ]
+    .into_iter()
+    .all(|(name, kept)| {
+        let answered = windows.iter().find(|window| window.name == name);
+        match (answered, kept) {
+            (None, None) => true,
+            (Some(answered), Some(kept)) => same_window(answered, &kept),
+            _ => false,
+        }
+    })
+    .then_some(kept.fetched_at)
+}
+
+fn same_window(answered: &AccountLimitWindow, kept: &ControlWindow) -> bool {
+    let used = |number: &Option<Number>| number.as_ref().and_then(Number::as_f64);
+    let reset = |time: &Option<String>| time.as_deref().and_then(parse_limit_timestamp);
+    let same_use = match (used(&answered.used_percent), used(&kept.utilization)) {
+        // One of the two can be rounded.
+        (Some(answered), Some(kept)) => (answered - kept).abs() < 1.0,
+        (answered, kept) => answered == kept,
+    };
+    same_use && reset(&answered.resets_at) == reset(&kept.resets_at)
 }
 
 fn personal_plan(plan: &str) -> bool {
     matches!(plan, "pro" | "max" | "ultra")
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AuthStatus {
-    config_directory: String,
-    auth_method: String,
-    subscription_type: Option<String>,
-}
-
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Event {
@@ -261,11 +323,13 @@ enum Event {
     },
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct Assistant {
     model: String,
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct Tokens {
     input_tokens: u64,
@@ -274,6 +338,7 @@ struct Tokens {
     cache_read_input_tokens: u64,
 }
 
+#[cfg(test)]
 impl Tokens {
     fn is_zero(&self) -> bool {
         self.input_tokens == 0
@@ -283,6 +348,7 @@ impl Tokens {
     }
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct UsageReport {
     session: Session,
@@ -295,6 +361,7 @@ struct Session {
     total_api_duration_ms: u64,
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct RateLimits {
     limits: Vec<Window>,
@@ -321,6 +388,8 @@ enum Kind {
 #[derive(Deserialize)]
 struct ControlReport {
     session: ControlSession,
+    /// Null when nobody is signed in. Without the field the answer is not recognised.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     subscription_type: Option<String>,
     rate_limits_available: bool,
     rate_limits: Option<ControlLimits>,
@@ -398,7 +467,7 @@ fn control_model_usage(session: &Value) -> bool {
             .is_some_and(|models| !models.is_empty())
 }
 
-fn control_windows(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
+fn control_report(bytes: &[u8]) -> Option<ControlReport> {
     let mut report = None;
     for line in std::str::from_utf8(bytes)
         .ok()?
@@ -415,7 +484,11 @@ fn control_windows(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
         }
         report = Some(serde_json::from_value::<ControlReport>(response["response"].clone()).ok()?);
     }
-    let report = report?;
+    report
+}
+
+fn control_windows(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
+    let report = control_report(bytes)?;
     if !report.rate_limits_available
         || !report
             .subscription_type
@@ -460,6 +533,7 @@ fn events(bytes: &[u8]) -> impl Iterator<Item = Value> {
         .filter_map(|line| serde_json::from_slice(line).ok())
 }
 
+#[cfg(test)]
 fn parse(code: Option<u32>, bytes: &[u8]) -> Outcome {
     // A failed exit or a malformed neighboring line cannot erase model-call evidence.
     if events(bytes).any(|event| blocks_probe(&event)) {
@@ -518,6 +592,7 @@ fn blocks_probe(event: &Value) -> bool {
     }
 }
 
+#[cfg(test)]
 fn parse_windows(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
     let mut report = None;
     let mut complete = false;
@@ -624,7 +699,7 @@ fn model_name(value: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, UsageNoneWhy, parse};
+    use super::{Outcome, Output, Path, Said, UsageNoneWhy, answer, parse};
 
     const CAPTURE: &str = include_str!("../../tests/fixtures/claude/idle-usage.jsonl");
 
@@ -656,6 +731,36 @@ mod tests {
             windows[2].resets_at.as_deref(),
             Some("2030-01-01T00:00:00.000Z")
         );
+    }
+
+    #[test]
+    fn only_a_null_plan_says_that_nobody_is_signed_in() {
+        const ANSWER: &str = include_str!("../../tests/fixtures/claude/get-usage.jsonl");
+        let said = |output: &str| {
+            let output = Output {
+                code: Some(0),
+                bytes: output.as_bytes().to_vec(),
+            };
+            answer(Some(output), Path::new("/no/state"), 0).said
+        };
+        let plan = r#""subscription_type":"pro""#;
+        assert!(ANSWER.contains(plan));
+        assert_eq!(said(ANSWER), Some(Said::Named));
+        let changed = |to: &str| said(&ANSWER.replace(plan, to));
+        assert_eq!(changed(r#""subscription_type":null"#), Some(Said::Refused));
+        let available = r#""rate_limits_available":true"#;
+        assert!(ANSWER.contains(available));
+        let nobody = ANSWER
+            .replace(plan, r#""subscription_type":null"#)
+            .replace(available, r#""rate_limits_available":false"#);
+        assert_eq!(said(&nobody), Some(Said::Nobody));
+        assert_eq!(
+            changed(r#""subscription_type":"team""#),
+            Some(Said::Organisation)
+        );
+        // A renamed field is no loss of the sign-in.
+        assert_eq!(changed(r#""plan":"pro""#), None);
+        assert_eq!(said(""), None);
     }
 
     #[test]
