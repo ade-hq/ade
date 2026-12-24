@@ -1532,72 +1532,226 @@ try {
     await stillRuns(core, terminal);
   });
 
-  // The page's bar is the header of the window, and the first press on the
-  // window while another app is in front acts as any other (platform.md 8).
-  await step("first click", async () => {
-    // The palette's own title: the bar always has the words of the field.
-    const title = "Command palette";
-    const unopened = [];
-    for (const way of ["finder", "switch"]) {
-      const switching = way === "switch";
-      await finderInFront();
-      const field = await until(
-        "the window does not show the search field with the palette closed",
-        READING_BOUND,
-        async () => {
-          const before = await keepPicture(pid, `click-${way}-before.png`);
-          const shown = await textIn(before);
-          if (shown.some((line) => line.includes(title))) return undefined;
-          return findText(pid, "Search and commands");
+  // PROBE ADE-199, not for main: which bounds a window has after full screen,
+  // after each way that gave it the ones before. A wrong one stops nothing.
+  await step("bounds", async () => {
+    const main = process.env.ADE_PROBE_FRAME === "main";
+    // The system's title bar on main, the empty space of the bar here.
+    const grip = ({ x, y, width }) =>
+      main
+        ? { x: x + width - 120, y: y + 14 }
+        : { x: x + width - 73, y: y + 28 };
+    const drag = (from, way) =>
+      useMouse(pid, [
+        { type: "kCGEventLeftMouseDown", clicks: 1, ...from },
+        ...Array.from({ length: 24 }, (_, i) => ({
+          type: "kCGEventLeftMouseDragged",
+          x: from.x + way.x * ((i + 1) / 24) ** 2,
+          y: from.y + way.y * ((i + 1) / 24) ** 2,
+        })),
+        {
+          type: "kCGEventLeftMouseUp",
+          clicks: 1,
+          x: from.x + way.x,
+          y: from.y + way.y,
         },
+      ]);
+    const doubleClick = (on) =>
+      useMouse(
+        pid,
+        [1, 2].flatMap((clicks) => [
+          { type: "kCGEventLeftMouseDown", clicks, ...grip(on) },
+          { type: "kCGEventLeftMouseUp", clicks, ...grip(on) },
+        ]),
       );
-      const { before, waited } = await clickOnce(pid, field, switching);
-      say(
-        `one click at ${Math.round(field.x)}, ${Math.round(field.y)} with ${before} in front` +
-          (switching ? ` before ⌘Tab, ${waited} ms after its keys` : ""),
+    const zoomAndBack = async () => {
+      const before = await placeWindow(pid, {
+        x: 80,
+        y: 60,
+        width: 640,
+        height: 480,
+      });
+      await doubleClick(before);
+      const zoomed = await settled(
+        pid,
+        "a double-click did not zoom the window",
+        ({ width, height }) => width > 640 && height > 480,
       );
-      let read = [];
-      try {
-        await until(
-          `one click ${switching ? "after ⌘Tab" : "with Finder in front"} opened no command palette`,
-          READING_BOUND,
-          async () => {
-            read = await textIn(await keepPicture(pid, `click-${way}.png`));
-            return read.some((line) => line.includes(title));
-          },
+      await doubleClick(zoomed);
+      return settled(
+        pid,
+        "a second double-click did not bring the window back",
+        (now) => boundsOf(now) === boundsOf(before),
+      );
+    };
+    const free = { x: 12, y: 40, width: 1000, height: 600 };
+    const ways = {
+      "no zoom before, set by a program": () => placeWindow(pid, free),
+      "zoom and back, nothing else": zoomAndBack,
+      "zoom and back, set by a program": async () => {
+        await zoomAndBack();
+        return placeWindow(pid, free);
+      },
+      "zoom and back, edge drawn by the mouse": async () => {
+        const { x, y, width } = await zoomAndBack();
+        await drag({ x: x + width - 1, y: y + 300 }, { x: 200, y: 0 });
+        return settled(
+          pid,
+          "the mouse did not draw the edge",
+          (now) => now.width > width + 100,
         );
+      },
+      "zoom and back, moved by the mouse": async () => {
+        const back = await zoomAndBack();
+        await drag(grip(back), { x: 160, y: 110 });
+        return settled(
+          pid,
+          "the mouse did not move the window",
+          (now) => now.x > back.x + 100,
+        );
+      },
+    };
+    const { screen } = await automation(`
+      ObjC.import("CoreGraphics");
+      const { size } = $.CGDisplayBounds($.CGMainDisplayID());
+      JSON.stringify({ screen: { x: 0, y: 0,
+        width: Number(size.width), height: Number(size.height) } });`);
+    const covers = (now) => boundsOf(now) === boundsOf(screen);
+    /** Every bounds the window has for a while, with the time of each. */
+    const track = () =>
+      automation(`
+        ObjC.import("CoreGraphics");
+        const seen = [];
+        const until = Date.now() + 4000;
+        while (Date.now() < until) {
+          const [now] = ObjC.deepUnwrap(ObjC.castRefToObject(
+            $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)))
+            .filter((each) => each.kCGWindowOwnerPID === ${pid} && each.kCGWindowLayer === 0)
+            .map((each) => each.kCGWindowBounds)
+            .filter(({ Width, Height }) => Width >= 360 && Height >= 320)
+            .sort((a, b) => b.Width * b.Height - a.Width * a.Height)
+            .map(({ X, Y, Width, Height }) => Width + " by " + Height + " at " + X + ", " + Y);
+          if (now !== seen.at(-1)?.now) seen.push({ at: Date.now(), now });
+          delay(0.03);
+        }
+        JSON.stringify(seen);`);
+    const pageLog = join(logs, "desktop.log");
+    const zoomedSince = (time) =>
+      (existsSync(pageLog) ? readFileSync(pageLog, "utf8") : "")
+        .split("\n")
+        .map((line) => / probe (\S+) (\S+) (\d+)$/.exec(line))
+        .filter((match) => match && Number(match[3]) >= time)
+        .map(([, zoomed, size, at]) => `${at - time} ms ${zoomed} ${size}`)
+        .join(", ");
+
+    await type(pid);
+    const results = [];
+    for (const [name, make] of Object.entries(ways)) {
+      let result;
+      try {
+        const before = await make();
+        const entered = Date.now();
+        await toggleFullScreen(pid);
+        await settled(pid, "full screen does not cover the screen", covers);
+        const left = Date.now();
+        await toggleFullScreen(pid);
+        const seen = await track();
+        const after = await settled(
+          pid,
+          "the window stays in full screen",
+          (now) => !covers(now),
+        );
+        const kept = boundsOf(after) === boundsOf(before);
+        result = `${kept ? "KEPT" : "LOST"}, before ${boundsOf(before)}, after ${boundsOf(after)}`;
+        say(
+          `  on the way out: ${seen.map(({ at, now }) => `${at - left} ms ${now}`).join("; ")}`,
+        );
+        say(`  the page, from the way in: ${zoomedSince(entered)}`);
+        say(`  the way out began ${left - entered} ms after the way in`);
       } catch (error) {
-        // The other way is clicked too, so one run tells of both.
-        unopened.push(error.message);
-      } finally {
-        say(`text in the window: ${JSON.stringify(read)}`);
+        result = `not measured, ${error.message}`;
+        const [now] = await windowsOf(pid);
+        if (now && covers(now)) {
+          await toggleFullScreen(pid);
+          await settled(pid, "no way out", (each) => !covers(each));
+        }
       }
-      await type(pid, "key code 53");
+      results.push(`${name}: ${result}`);
+      say(`probe ${results.at(-1)}`);
     }
-    if (unopened.length) throw new Error(unopened.join("; "));
-    await stillRuns(core, terminal);
+    say(`probe summary, ${main ? "main" : "ours"}:\n${results.join("\n")}`);
   });
 
-  // The page moves and zooms the window from the bar's empty space, and the
-  // system draws the traffic lights over it (platform.md 8).
-  await step("header", async () => {
-    const missed = [];
-    // Each part is tried, so one run tells of all.
-    const tried = async (action) => {
-      try {
-        await action();
-      } catch (error) {
-        say(`missed: ${error.message}`);
-        missed.push(error.message);
+  if (!process.env.ADE_PROBE_FRAME) {
+    // The page's bar is the header of the window, and the first press on the
+    // window while another app is in front acts as any other (platform.md 8).
+    await step("first click", async () => {
+      // The palette's own title: the bar always has the words of the field.
+      const title = "Command palette";
+      const unopened = [];
+      for (const way of ["finder", "switch"]) {
+        const switching = way === "switch";
+        await finderInFront();
+        const field = await until(
+          "the window does not show the search field with the palette closed",
+          READING_BOUND,
+          async () => {
+            const before = await keepPicture(pid, `click-${way}-before.png`);
+            const shown = await textIn(before);
+            if (shown.some((line) => line.includes(title))) return undefined;
+            return findText(pid, "Search and commands");
+          },
+        );
+        const { before, waited } = await clickOnce(pid, field, switching);
+        say(
+          `one click at ${Math.round(field.x)}, ${Math.round(field.y)} with ${before} in front` +
+            (switching ? ` before ⌘Tab, ${waited} ms after its keys` : ""),
+        );
+        let read = [];
+        try {
+          await until(
+            `one click ${switching ? "after ⌘Tab" : "with Finder in front"} opened no command palette`,
+            READING_BOUND,
+            async () => {
+              read = await textIn(await keepPicture(pid, `click-${way}.png`));
+              return read.some((line) => line.includes(title));
+            },
+          );
+        } catch (error) {
+          // The other way is clicked too, so one run tells of both.
+          unopened.push(error.message);
+        } finally {
+          say(`text in the window: ${JSON.stringify(read)}`);
+        }
+        await type(pid, "key code 53");
       }
-    };
-    const keepScreen = (name) =>
-      run("/usr/sbin/screencapture", ["-x", join(output, name)]);
-    // Empty in a narrow window, which shows no search field, and in one that
-    // is wider than the field's longest: 13 px before the palette's button.
-    const emptyPlace = ({ x, y, width }) => ({ x: x + width - 73, y: y + 28 });
+      if (unopened.length) throw new Error(unopened.join("; "));
+      await stillRuns(core, terminal);
+    });
 
-    const { setting, screen } = await automation(`
+    // The page moves and zooms the window from the bar's empty space, and the
+    // system draws the traffic lights over it (platform.md 8).
+    await step("header", async () => {
+      const missed = [];
+      // Each part is tried, so one run tells of all.
+      const tried = async (action) => {
+        try {
+          await action();
+        } catch (error) {
+          say(`missed: ${error.message}`);
+          missed.push(error.message);
+        }
+      };
+      const keepScreen = (name) =>
+        run("/usr/sbin/screencapture", ["-x", join(output, name)]);
+      // Empty in a narrow window, which shows no search field, and in one that
+      // is wider than the field's longest: 13 px before the palette's button.
+      const emptyPlace = ({ x, y, width }) => ({
+        x: x + width - 73,
+        y: y + 28,
+      });
+
+      const { setting, screen } = await automation(`
       ObjC.import("CoreGraphics");
       ObjC.import("Foundation");
       const { size } = $.CGDisplayBounds($.CGMainDisplayID());
@@ -1606,248 +1760,251 @@ try {
           .stringForKey("AppleActionOnDoubleClick")) ?? null,
         screen: { x: 0, y: 0, width: Number(size.width), height: Number(size.height) },
       });`);
-    say(
-      `AppleActionOnDoubleClick is ${setting ?? "not set, which means zoom"}, the screen ${boundsOf(screen)}`,
-    );
-
-    await type(pid);
-    const first = await settled(pid, "the window does not rest", () => true);
-    // On the runner the window fills the screen, where macOS has a say in its
-    // size. This one stands free and has every part of the bar.
-    const free = { x: 12, y: 40, width: 1000, height: 600 };
-    await placeWindow(pid, free);
-    const bar = await wholeBar(pid, "header-before.png");
-    say(
-      `the window was ${boundsOf(first)}; at ${boundsOf(free)} its bar is ${JSON.stringify(bar)}`,
-    );
-    // A smaller one has room to move and to zoom.
-    let window = await placeWindow(pid, {
-      x: 80,
-      y: 60,
-      width: 640,
-      height: 480,
-    });
-
-    const way = { x: 160, y: 110 };
-    await tried(async () => {
-      const from = emptyPlace(window);
-      // Slow at first, as a hand is, and then faster.
-      const moves = Array.from({ length: 24 }, (_, i) => {
-        const share = ((i + 1) / 24) ** 2;
-        return {
-          type: "kCGEventLeftMouseDragged",
-          x: from.x + way.x * share,
-          y: from.y + way.y * share,
-        };
-      });
-      await useMouse(pid, [
-        { type: "kCGEventLeftMouseDown", clicks: 1, ...from },
-        ...moves,
-        { ...moves.at(-1), type: "kCGEventLeftMouseUp", clicks: 1 },
-      ]);
-      const near = (moved, wanted) => Math.abs(moved - wanted) <= DRAG_SLACK;
-      const moved = await settled(
-        pid,
-        "a drag of the bar did not move the window along",
-        ({ x, y }) => near(x - window.x, way.x) && near(y - window.y, way.y),
-      );
       say(
-        `a drag by ${way.x}, ${way.y} moved the window by ${moved.x - window.x}, ${moved.y - window.y}: ${boundsOf(moved)}`,
+        `AppleActionOnDoubleClick is ${setting ?? "not set, which means zoom"}, the screen ${boundsOf(screen)}`,
       );
-      if (moved.width !== window.width || moved.height !== window.height)
-        throw new Error("a drag of the bar changed the window's size");
-    });
-    await keepScreen("header-drag.png");
 
-    window = await settled(pid, "the window does not rest", () => true);
-    const doubleClick = (on) =>
-      useMouse(
-        pid,
-        [1, 2].flatMap((clicks) => [
-          { type: "kCGEventLeftMouseDown", clicks, ...emptyPlace(on) },
-          { type: "kCGEventLeftMouseUp", clicks, ...emptyPlace(on) },
-        ]),
-      );
-    await tried(async () => {
-      if (![null, "Maximize", "Fill"].includes(setting))
-        throw new Error(`a zoom is not right where macOS is set to ${setting}`);
-      await doubleClick(window);
-      const zoomed = await settled(
-        pid,
-        "a double-click on the bar did not zoom the window",
-        ({ width, height }) => width > window.width && height > window.height,
-      );
-      say(`a double-click zoomed the window to ${boundsOf(zoomed)}`);
-      await keepScreen("header-zoom.png");
-      await doubleClick(zoomed);
-      await settled(
-        pid,
-        "a second double-click did not bring the window back",
-        (now) => boundsOf(now) === boundsOf(window),
-      );
-      say(`a second one brought it back to ${boundsOf(window)}`);
-    });
-    await keepScreen("header-zoom-back.png");
-
-    await tried(async () => {
+      await type(pid);
+      const first = await settled(pid, "the window does not rest", () => true);
+      // On the runner the window fills the screen, where macOS has a say in its
+      // size. This one stands free and has every part of the bar.
+      const free = { x: 12, y: 40, width: 1000, height: 600 };
       await placeWindow(pid, free);
-      await toggleFullScreen(pid);
-      await settled(
-        pid,
-        "in full screen the window does not cover the screen",
-        (now) => boundsOf(now) === boundsOf(screen),
+      const bar = await wholeBar(pid, "header-before.png");
+      say(
+        `the window was ${boundsOf(first)}; at ${boundsOf(free)} its bar is ${JSON.stringify(bar)}`,
       );
-      // The room for the traffic lights stays empty there; that is known.
-      const full = await barIn(pid, "header-full.png");
-      say(`in full screen the bar is ${JSON.stringify(full)}`);
-      await toggleFullScreen(pid);
-      await settled(
-        pid,
-        "after full screen the window is not where it was",
-        (now) => boundsOf(now) === boundsOf(free),
-      );
-      const back = await wholeBar(pid, "header-full-back.png", bar);
-      say(`after full screen the bar is ${JSON.stringify(back)}`);
+      // A smaller one has room to move and to zoom.
+      let window = await placeWindow(pid, {
+        x: 80,
+        y: 60,
+        width: 640,
+        height: 480,
+      });
+
+      const way = { x: 160, y: 110 };
+      await tried(async () => {
+        const from = emptyPlace(window);
+        // Slow at first, as a hand is, and then faster.
+        const moves = Array.from({ length: 24 }, (_, i) => {
+          const share = ((i + 1) / 24) ** 2;
+          return {
+            type: "kCGEventLeftMouseDragged",
+            x: from.x + way.x * share,
+            y: from.y + way.y * share,
+          };
+        });
+        await useMouse(pid, [
+          { type: "kCGEventLeftMouseDown", clicks: 1, ...from },
+          ...moves,
+          { ...moves.at(-1), type: "kCGEventLeftMouseUp", clicks: 1 },
+        ]);
+        const near = (moved, wanted) => Math.abs(moved - wanted) <= DRAG_SLACK;
+        const moved = await settled(
+          pid,
+          "a drag of the bar did not move the window along",
+          ({ x, y }) => near(x - window.x, way.x) && near(y - window.y, way.y),
+        );
+        say(
+          `a drag by ${way.x}, ${way.y} moved the window by ${moved.x - window.x}, ${moved.y - window.y}: ${boundsOf(moved)}`,
+        );
+        if (moved.width !== window.width || moved.height !== window.height)
+          throw new Error("a drag of the bar changed the window's size");
+      });
+      await keepScreen("header-drag.png");
+
+      window = await settled(pid, "the window does not rest", () => true);
+      const doubleClick = (on) =>
+        useMouse(
+          pid,
+          [1, 2].flatMap((clicks) => [
+            { type: "kCGEventLeftMouseDown", clicks, ...emptyPlace(on) },
+            { type: "kCGEventLeftMouseUp", clicks, ...emptyPlace(on) },
+          ]),
+        );
+      await tried(async () => {
+        if (![null, "Maximize", "Fill"].includes(setting))
+          throw new Error(
+            `a zoom is not right where macOS is set to ${setting}`,
+          );
+        await doubleClick(window);
+        const zoomed = await settled(
+          pid,
+          "a double-click on the bar did not zoom the window",
+          ({ width, height }) => width > window.width && height > window.height,
+        );
+        say(`a double-click zoomed the window to ${boundsOf(zoomed)}`);
+        await keepScreen("header-zoom.png");
+        await doubleClick(zoomed);
+        await settled(
+          pid,
+          "a second double-click did not bring the window back",
+          (now) => boundsOf(now) === boundsOf(window),
+        );
+        say(`a second one brought it back to ${boundsOf(window)}`);
+      });
+      await keepScreen("header-zoom-back.png");
+
+      await tried(async () => {
+        await placeWindow(pid, free);
+        await toggleFullScreen(pid);
+        await settled(
+          pid,
+          "in full screen the window does not cover the screen",
+          (now) => boundsOf(now) === boundsOf(screen),
+        );
+        // The room for the traffic lights stays empty there; that is known.
+        const full = await barIn(pid, "header-full.png");
+        say(`in full screen the bar is ${JSON.stringify(full)}`);
+        await toggleFullScreen(pid);
+        await settled(
+          pid,
+          "after full screen the window is not where it was",
+          (now) => boundsOf(now) === boundsOf(free),
+        );
+        const back = await wholeBar(pid, "header-full-back.png", bar);
+        say(`after full screen the bar is ${JSON.stringify(back)}`);
+      });
+      // For the steps that follow.
+      await tried(() => placeWindow(pid, first, 4));
+      if (missed.length) throw new Error(missed.join("; "));
+      await stillRuns(core, terminal);
     });
-    // For the steps that follow.
-    await tried(() => placeWindow(pid, first, 4));
-    if (missed.length) throw new Error(missed.join("; "));
-    await stillRuns(core, terminal);
-  });
 
-  // The rest closes, reopens and quits the app under each choice of «When
-  // closing the window» (core-ipc 4.10, platform.md 8).
-  await step("keep", async () => {
-    await core.request("core.set_close_behavior", { behavior: "keep" });
-    await pressClose(pid);
-    await closedIntoDock(pid);
-    await stillRuns(core, terminal);
-    await reopen(pid);
-    await sleep(PAGE_READY);
-    await pressQuit(pid);
-    await ended(windowProgram, CLOSE_BOUND);
-    await sleep(WINDOW_STAYS);
-    await stillRuns(core, terminal);
-  });
+    // The rest closes, reopens and quits the app under each choice of «When
+    // closing the window» (core-ipc 4.10, platform.md 8).
+    await step("keep", async () => {
+      await core.request("core.set_close_behavior", { behavior: "keep" });
+      await pressClose(pid);
+      await closedIntoDock(pid);
+      await stillRuns(core, terminal);
+      await reopen(pid);
+      await sleep(PAGE_READY);
+      await pressQuit(pid);
+      await ended(windowProgram, CLOSE_BOUND);
+      await sleep(WINDOW_STAYS);
+      await stillRuns(core, terminal);
+    });
 
-  await step("stopped", async () => {
-    await core.request("core.set_close_behavior", { behavior: "stop" });
-    await open();
-    const { pid } = await openWindow();
-    await sleep(PAGE_READY);
-    await pressClose(pid);
-    await closedIntoDock(pid);
-    await ended(coreProgram, STOP_BOUND);
-    core.close();
-    await reopen(pid);
-    core = await readyCore();
-    await pressQuit(pid);
-    await ended(windowProgram, STOP_BOUND);
-    await ended(coreProgram, STOP_BOUND);
-    core.close();
-  });
+    await step("stopped", async () => {
+      await core.request("core.set_close_behavior", { behavior: "stop" });
+      await open();
+      const { pid } = await openWindow();
+      await sleep(PAGE_READY);
+      await pressClose(pid);
+      await closedIntoDock(pid);
+      await ended(coreProgram, STOP_BOUND);
+      core.close();
+      await reopen(pid);
+      core = await readyCore();
+      await pressQuit(pid);
+      await ended(windowProgram, STOP_BOUND);
+      await ended(coreProgram, STOP_BOUND);
+      core.close();
+    });
 
-  await step("ask", async () => {
-    const [keep, stop] = ["Keep agents running", "Stop all agents"];
-    await open();
-    const { pid } = await openWindow();
-    core = await readyCore();
-    await core.request("core.set_close_behavior", { behavior: "ask" });
-    await pressClose(pid);
-    await clickText(pid, keep);
-    await closedIntoDock(pid);
-    if (!(await processes(coreProgram)).length)
-      throw new Error("the core stopped although the agents were kept");
-    await reopen(pid);
-    await sleep(PAGE_READY);
-    await pressQuit(pid);
-    await until("⌘Q did not ask", READING_BOUND, () => findText(pid, keep));
-    await type(pid, "key code 53");
-    await until(
-      "Escape did not take the question away",
-      CLOSE_BOUND,
-      async () => !(await findText(pid, keep)),
-    );
-    await sleep(WINDOW_STAYS);
-    if (!(await windowsOf(pid)).length)
-      throw new Error("Escape did not keep the window");
-    await pressQuit(pid);
-    await clickText(pid, stop);
-    await ended(windowProgram, STOP_BOUND);
-    await ended(coreProgram, STOP_BOUND);
-  });
+    await step("ask", async () => {
+      const [keep, stop] = ["Keep agents running", "Stop all agents"];
+      await open();
+      const { pid } = await openWindow();
+      core = await readyCore();
+      await core.request("core.set_close_behavior", { behavior: "ask" });
+      await pressClose(pid);
+      await clickText(pid, keep);
+      await closedIntoDock(pid);
+      if (!(await processes(coreProgram)).length)
+        throw new Error("the core stopped although the agents were kept");
+      await reopen(pid);
+      await sleep(PAGE_READY);
+      await pressQuit(pid);
+      await until("⌘Q did not ask", READING_BOUND, () => findText(pid, keep));
+      await type(pid, "key code 53");
+      await until(
+        "Escape did not take the question away",
+        CLOSE_BOUND,
+        async () => !(await findText(pid, keep)),
+      );
+      await sleep(WINDOW_STAYS);
+      if (!(await windowsOf(pid)).length)
+        throw new Error("Escape did not keep the window");
+      await pressQuit(pid);
+      await clickText(pid, stop);
+      await ended(windowProgram, STOP_BOUND);
+      await ended(coreProgram, STOP_BOUND);
+    });
 
-  const keepRunning = "Keep agents running";
-  /** The core outlived the app, as «Keep agents running» wants. */
-  const coreRuns = async () => {
-    if (!(await processes(coreProgram)).length)
-      throw new Error("the core stopped although the agents were kept");
-  };
+    const keepRunning = "Keep agents running";
+    /** The core outlived the app, as «Keep agents running» wants. */
+    const coreRuns = async () => {
+      if (!(await processes(coreProgram)).length)
+        throw new Error("the core stopped although the agents were kept");
+    };
 
-  await step("menu", async () => {
-    await open();
-    const { pid } = await openWindow();
-    core = await readyCore();
-    await core.request("core.set_close_behavior", { behavior: "ask" });
-    await quitFromDock();
-    await until("the Dock's «Quit» did not ask", READING_BOUND, () =>
-      findText(pid, keepRunning),
-    );
-    await clickText(pid, keepRunning);
-    await ended(windowProgram, CLOSE_BOUND);
-    await coreRuns();
-    await open();
-    const reopened = await openWindow();
-    await sleep(PAGE_READY);
-    await core.request("core.set_close_behavior", { behavior: "keep" });
-    await pressClose(reopened.pid);
-    await closedIntoDock(reopened.pid);
-    await quitFromDock();
-    await ended(windowProgram, CLOSE_BOUND);
-    await coreRuns();
-  });
+    await step("menu", async () => {
+      await open();
+      const { pid } = await openWindow();
+      core = await readyCore();
+      await core.request("core.set_close_behavior", { behavior: "ask" });
+      await quitFromDock();
+      await until("the Dock's «Quit» did not ask", READING_BOUND, () =>
+        findText(pid, keepRunning),
+      );
+      await clickText(pid, keepRunning);
+      await ended(windowProgram, CLOSE_BOUND);
+      await coreRuns();
+      await open();
+      const reopened = await openWindow();
+      await sleep(PAGE_READY);
+      await core.request("core.set_close_behavior", { behavior: "keep" });
+      await pressClose(reopened.pid);
+      await closedIntoDock(reopened.pid);
+      await quitFromDock();
+      await ended(windowProgram, CLOSE_BOUND);
+      await coreRuns();
+    });
 
-  await step("again", async () => {
-    await open();
-    const { pid } = await openWindow();
-    await sleep(PAGE_READY);
-    await core.request("core.set_close_behavior", { behavior: "ask" });
-    // Before the page answers, and while its question is on the screen.
-    await pressQuit(pid, 2);
-    await quitFromDock();
-    await until("⌘Q did not ask", READING_BOUND, () =>
-      findText(pid, keepRunning),
-    );
-    await sleep(WINDOW_STAYS);
-    if (!(await windowsOf(pid)).length)
-      throw new Error("a repeated quit closed the window before the answer");
-    if (!(await findText(pid, keepRunning)))
-      throw new Error("a repeated quit took the question away");
-    await type(pid, "key code 53");
-    await until(
-      "Escape did not take the question away",
-      CLOSE_BOUND,
-      async () => !(await findText(pid, keepRunning)),
-    );
-    await pressClose(pid);
-    await clickText(pid, keepRunning);
-    await closedIntoDock(pid);
-    await coreRuns();
-    await reopen(pid);
-    await clickDock();
-    await sleep(WINDOW_STAYS);
-    const windows = (await windowsOf(pid)).length;
-    if (windows !== 1)
-      throw new Error(`the Dock brought back ${windows} windows`);
-    await core.request("core.set_close_behavior", { behavior: "stop" });
-    await sleep(PAGE_READY);
-    await pressQuit(pid, 2);
-    await ended(windowProgram, STOP_BOUND);
-    // With «stop» chosen, the app ends only after its core.
-    if ((await processes(coreProgram)).length)
-      throw new Error("the app ended before its core");
-    core.close();
-  });
+    await step("again", async () => {
+      await open();
+      const { pid } = await openWindow();
+      await sleep(PAGE_READY);
+      await core.request("core.set_close_behavior", { behavior: "ask" });
+      // Before the page answers, and while its question is on the screen.
+      await pressQuit(pid, 2);
+      await quitFromDock();
+      await until("⌘Q did not ask", READING_BOUND, () =>
+        findText(pid, keepRunning),
+      );
+      await sleep(WINDOW_STAYS);
+      if (!(await windowsOf(pid)).length)
+        throw new Error("a repeated quit closed the window before the answer");
+      if (!(await findText(pid, keepRunning)))
+        throw new Error("a repeated quit took the question away");
+      await type(pid, "key code 53");
+      await until(
+        "Escape did not take the question away",
+        CLOSE_BOUND,
+        async () => !(await findText(pid, keepRunning)),
+      );
+      await pressClose(pid);
+      await clickText(pid, keepRunning);
+      await closedIntoDock(pid);
+      await coreRuns();
+      await reopen(pid);
+      await clickDock();
+      await sleep(WINDOW_STAYS);
+      const windows = (await windowsOf(pid)).length;
+      if (windows !== 1)
+        throw new Error(`the Dock brought back ${windows} windows`);
+      await core.request("core.set_close_behavior", { behavior: "stop" });
+      await sleep(PAGE_READY);
+      await pressQuit(pid, 2);
+      await ended(windowProgram, STOP_BOUND);
+      // With «stop» chosen, the app ends only after its core.
+      if ((await processes(coreProgram)).length)
+        throw new Error("the app ended before its core");
+      core.close();
+    });
+  }
 } catch (error) {
   await unlessInterrupted();
   failure = error;
