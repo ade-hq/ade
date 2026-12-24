@@ -1,0 +1,784 @@
+[
+  {
+    "name": "a line on the screen, narrower and wide again",
+    "size": {
+      "cols": 40,
+      "rows": 6
+    },
+    "steps": [
+      {
+        "output": "\u001b[32mbuild\u001b[0m https://example.com/releases/2041/notes.html\r\nnext\r\n$ ",
+        "shows": {
+          "lines": [
+            "build https://example.com/releases/2041/notes.html",
+            "next",
+            "$"
+          ],
+          "screen": [
+            "build https://example.com/releases/2041/",
+            "notes.html",
+            "next",
+            "$",
+            "",
+            ""
+          ],
+          "cursor": [3, 2]
+        }
+      },
+      {
+        "size": {
+          "cols": 20,
+          "rows": 6
+        },
+        "shows": {
+          "lines": [
+            "build https://example.com/releases/2041/notes.html",
+            "next",
+            "$"
+          ],
+          "screen": [
+            "build https://exampl",
+            "e.com/releases/2041/",
+            "notes.html",
+            "next",
+            "$",
+            ""
+          ],
+          "cursor": [4, 2]
+        }
+      },
+      {
+        "size": {
+          "cols": 60,
+          "rows": 6
+        },
+        "shows": {
+          "lines": [
+            "build https://example.com/releases/2041/notes.html",
+            "next",
+            "$"
+          ],
+          "screen": [
+            "build https://example.com/releases/2041/notes.html",
+            "next",
+            "$",
+            "",
+            "",
+            ""
+          ],
+          "cursor": [2, 2]
+        }
+      },
+      {
+        "output": "ls\r\nnotes.html\r\n$ ",
+        "shows": {
+          "lines": [
+            "build https://example.com/releases/2041/notes.html",
+            "next",
+            "$ ls",
+            "notes.html",
+            "$"
+          ],
+          "screen": [
+            "build https://example.com/releases/2041/notes.html",
+            "next",
+            "$ ls",
+            "notes.html",
+            "$",
+            ""
+          ],
+          "cursor": [4, 2]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a line over the top edge",
+    "size": {
+      "cols": 40,
+      "rows": 8
+    },
+    "steps": [
+      {
+        "output": "https://example.com/builds/2041/artifacts/report.html?view=full&kind=warnings&page=2#section-thr\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven",
+        "shows": {
+          "lines": [
+            "https://example.com/builds/2041/artifacts/report.html?view=full&kind=warnings&page=2#section-thr",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven"
+          ],
+          "screen": [
+            "ge=2#section-thr",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven"
+          ],
+          "cursor": [7, 5]
+        }
+      },
+      {
+        "size": {
+          "cols": 80,
+          "rows": 8
+        },
+        "shows": {
+          "lines": [
+            "https://example.com/builds/2041/artifacts/report.html?view=full&kind=warnings&page=2#section-thr",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven"
+          ],
+          "screen": [
+            "ge=2#section-thr",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven"
+          ],
+          "cursor": [7, 5]
+        }
+      },
+      {
+        "size": {
+          "cols": 20,
+          "rows": 8
+        },
+        "shows": {
+          "lines": [
+            "https://example.com/builds/2041/artifacts/report.html?view=full&kind=warnings&page=2#section-thr",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven"
+          ],
+          "screen": [
+            "ge=2#section-thr",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven"
+          ],
+          "cursor": [7, 5]
+        }
+      },
+      {
+        "size": {
+          "cols": 120,
+          "rows": 8
+        },
+        "shows": {
+          "lines": [
+            "https://example.com/builds/2041/artifacts/report.html?view=full&kind=warnings&page=2#section-thr",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven"
+          ],
+          "screen": [
+            "https://example.com/builds/2041/artifacts/report.html?view=full&kind=warnings&page=2#section-thr",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven"
+          ],
+          "cursor": [7, 5]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a line in the history",
+    "size": {
+      "cols": 40,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "build https://example.com/releases/2041/notes.html\r\none\r\ntwo\r\nthree\r\nfour\r\nfive",
+        "shows": {
+          "lines": [
+            "build https://example.com/releases/2041/notes.html",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five"
+          ],
+          "screen": ["two", "three", "four", "five"],
+          "cursor": [3, 4]
+        }
+      },
+      {
+        "size": {
+          "cols": 20,
+          "rows": 4
+        },
+        "shows": {
+          "lines": [
+            "build https://example.com/releases/2041/notes.html",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five"
+          ],
+          "screen": ["two", "three", "four", "five"],
+          "cursor": [3, 4]
+        }
+      },
+      {
+        "size": {
+          "cols": 60,
+          "rows": 4
+        },
+        "shows": {
+          "lines": [
+            "build https://example.com/releases/2041/notes.html",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five"
+          ],
+          "screen": ["two", "three", "four", "five"],
+          "cursor": [3, 4]
+        }
+      }
+    ]
+  },
+  {
+    "name": "under a full-screen program",
+    "size": {
+      "cols": 40,
+      "rows": 6
+    },
+    "steps": [
+      {
+        "output": "\u001b[32mbuild\u001b[0m https://example.com/releases/2041/notes.html\r\nnext\r\n$ \u001b[?1049h\u001b[Hfull screen",
+        "shows": {
+          "lines": ["full screen"],
+          "screen": ["full screen", "", "", "", "", ""],
+          "cursor": [0, 11]
+        }
+      },
+      {
+        "size": {
+          "cols": 20,
+          "rows": 6
+        },
+        "shows": {
+          "lines": ["full screen"],
+          "screen": ["full screen", "", "", "", "", ""],
+          "cursor": [0, 11]
+        }
+      },
+      {
+        "size": {
+          "cols": 60,
+          "rows": 6
+        },
+        "shows": {
+          "lines": ["full screen"],
+          "screen": ["full screen", "", "", "", "", ""],
+          "cursor": [0, 11]
+        }
+      },
+      {
+        "output": "\u001b[?1049l",
+        "shows": {
+          "lines": [
+            "build https://example.com/releases/2041/notes.html",
+            "next",
+            "$"
+          ],
+          "screen": [
+            "build https://example.com/releases/2041/notes.html",
+            "next",
+            "$",
+            "",
+            "",
+            ""
+          ],
+          "cursor": [2, 2]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a program that erases its rows and draws them again",
+    "size": {
+      "cols": 20,
+      "rows": 8
+    },
+    "steps": [
+      {
+        "output": "log one\r\nlog two\r\n--------------------\r\n> type here\r\nready",
+        "shows": {
+          "lines": [
+            "log one",
+            "log two",
+            "--------------------",
+            "> type here",
+            "ready"
+          ],
+          "screen": [
+            "log one",
+            "log two",
+            "--------------------",
+            "> type here",
+            "ready",
+            "",
+            "",
+            ""
+          ],
+          "cursor": [4, 5]
+        }
+      },
+      {
+        "size": {
+          "cols": 12,
+          "rows": 8
+        },
+        "shows": {
+          "lines": [
+            "log one",
+            "log two",
+            "--------------------",
+            "> type here",
+            "ready"
+          ],
+          "screen": [
+            "log one",
+            "log two",
+            "------------",
+            "--------",
+            "> type here",
+            "ready",
+            "",
+            ""
+          ],
+          "cursor": [5, 5]
+        }
+      },
+      {
+        "output": "\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[G------------\r\n> type here\r\nready",
+        "shows": {
+          "lines": [
+            "log one",
+            "log two",
+            "------------",
+            "------------",
+            "> type here",
+            "ready"
+          ],
+          "screen": [
+            "log one",
+            "log two",
+            "------------",
+            "------------",
+            "> type here",
+            "ready",
+            "",
+            ""
+          ],
+          "cursor": [5, 5]
+        }
+      },
+      {
+        "size": {
+          "cols": 20,
+          "rows": 8
+        },
+        "shows": {
+          "lines": [
+            "log one",
+            "log two",
+            "------------",
+            "------------",
+            "> type here",
+            "ready"
+          ],
+          "screen": [
+            "log one",
+            "log two",
+            "------------",
+            "------------",
+            "> type here",
+            "ready",
+            "",
+            ""
+          ],
+          "cursor": [5, 5]
+        }
+      },
+      {
+        "output": "\u001b[2A\r--------------------\r\n> type here\r\nready",
+        "shows": {
+          "lines": [
+            "log one",
+            "log two",
+            "------------",
+            "--------------------",
+            "> type here",
+            "ready"
+          ],
+          "screen": [
+            "log one",
+            "log two",
+            "------------",
+            "--------------------",
+            "> type here",
+            "ready",
+            "",
+            ""
+          ],
+          "cursor": [5, 5]
+        }
+      },
+      {
+        "size": {
+          "cols": 12,
+          "rows": 8
+        },
+        "shows": {
+          "lines": [
+            "log one",
+            "log two",
+            "------------",
+            "--------------------",
+            "> type here",
+            "ready"
+          ],
+          "screen": [
+            "log one",
+            "log two",
+            "------------",
+            "------------",
+            "--------",
+            "> type here",
+            "ready",
+            ""
+          ],
+          "cursor": [6, 5]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a program that writes over its rows",
+    "size": {
+      "cols": 20,
+      "rows": 8
+    },
+    "steps": [
+      {
+        "output": "log one\r\nlog two\r\n--------------------\r\n> type here\r\nready",
+        "shows": {
+          "lines": [
+            "log one",
+            "log two",
+            "--------------------",
+            "> type here",
+            "ready"
+          ],
+          "screen": [
+            "log one",
+            "log two",
+            "--------------------",
+            "> type here",
+            "ready",
+            "",
+            "",
+            ""
+          ],
+          "cursor": [4, 5]
+        }
+      },
+      {
+        "size": {
+          "cols": 12,
+          "rows": 8
+        },
+        "shows": {
+          "lines": [
+            "log one",
+            "log two",
+            "--------------------",
+            "> type here",
+            "ready"
+          ],
+          "screen": [
+            "log one",
+            "log two",
+            "------------",
+            "--------",
+            "> type here",
+            "ready",
+            "",
+            ""
+          ],
+          "cursor": [5, 5]
+        }
+      },
+      {
+        "output": "\u001b[3A\r------------\r\n> type here\u001b[K\r\nready\u001b[K\r\n\u001b[Kdone",
+        "shows": {
+          "lines": [
+            "log one",
+            "log two",
+            "------------",
+            "> type here",
+            "ready",
+            "done"
+          ],
+          "screen": [
+            "log one",
+            "log two",
+            "------------",
+            "> type here",
+            "ready",
+            "done",
+            "",
+            ""
+          ],
+          "cursor": [5, 4]
+        }
+      },
+      {
+        "size": {
+          "cols": 20,
+          "rows": 8
+        },
+        "shows": {
+          "lines": [
+            "log one",
+            "log two",
+            "------------",
+            "> type here",
+            "ready",
+            "done"
+          ],
+          "screen": [
+            "log one",
+            "log two",
+            "------------",
+            "> type here",
+            "ready",
+            "done",
+            "",
+            ""
+          ],
+          "cursor": [5, 4]
+        }
+      }
+    ]
+  },
+  {
+    "name": "the line with the cursor is the program's",
+    "size": {
+      "cols": 20,
+      "rows": 5
+    },
+    "steps": [
+      {
+        "output": "$ echo one two three four",
+        "shows": {
+          "lines": ["$ echo one two three four"],
+          "screen": ["$ echo one two three", " four", "", "", ""],
+          "cursor": [1, 5]
+        }
+      },
+      {
+        "size": {
+          "cols": 12,
+          "rows": 5
+        },
+        "shows": {
+          "lines": ["$ echo one t four"],
+          "screen": ["$ echo one t", " four", "", "", ""],
+          "cursor": [1, 5]
+        }
+      },
+      {
+        "size": {
+          "cols": 30,
+          "rows": 5
+        },
+        "shows": {
+          "lines": ["$ echo one t                   four"],
+          "screen": ["$ echo one t", " four", "", "", ""],
+          "cursor": [1, 5]
+        }
+      },
+      {
+        "output": "\r\ndone",
+        "shows": {
+          "lines": ["$ echo one t                   four", "done"],
+          "screen": ["$ echo one t", " four", "done", "", ""],
+          "cursor": [2, 4]
+        }
+      },
+      {
+        "size": {
+          "cols": 12,
+          "rows": 5
+        },
+        "shows": {
+          "lines": ["$ echo one t                   four", "done"],
+          "screen": ["$ echo one t", "", "       four", "done", ""],
+          "cursor": [3, 4]
+        }
+      }
+    ]
+  },
+  {
+    "name": "rows come and go at the end of the history",
+    "size": {
+      "cols": 20,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix",
+        "shows": {
+          "lines": ["one", "two", "three", "four", "five", "six"],
+          "screen": ["three", "four", "five", "six"],
+          "cursor": [3, 3]
+        }
+      },
+      {
+        "size": {
+          "cols": 20,
+          "rows": 6
+        },
+        "shows": {
+          "lines": ["one", "two", "three", "four", "five", "six"],
+          "screen": ["one", "two", "three", "four", "five", "six"],
+          "cursor": [5, 3]
+        }
+      },
+      {
+        "size": {
+          "cols": 20,
+          "rows": 3
+        },
+        "shows": {
+          "lines": ["one", "two", "three", "four", "five", "six"],
+          "screen": ["four", "five", "six"],
+          "cursor": [2, 3]
+        }
+      },
+      {
+        "output": "\u001b[H\u001b[2J$ ",
+        "shows": {
+          "lines": ["one", "two", "three", "$"],
+          "screen": ["$", "", ""],
+          "cursor": [0, 2]
+        }
+      },
+      {
+        "size": {
+          "cols": 20,
+          "rows": 5
+        },
+        "shows": {
+          "lines": ["one", "two", "three", "$"],
+          "screen": ["$", "", "", "", ""],
+          "cursor": [0, 2]
+        }
+      }
+    ]
+  },
+  {
+    "name": "rows under the cursor",
+    "size": {
+      "cols": 20,
+      "rows": 6
+    },
+    "steps": [
+      {
+        "output": "top\r\nalpha beta gamma del\r\nend\u001b[H",
+        "shows": {
+          "lines": ["top", "alpha beta gamma del", "end"],
+          "screen": ["top", "alpha beta gamma del", "end", "", "", ""],
+          "cursor": [0, 0]
+        }
+      },
+      {
+        "size": {
+          "cols": 10,
+          "rows": 6
+        },
+        "shows": {
+          "lines": ["top", "alpha beta gamma del", "end"],
+          "screen": ["top", "alpha beta", " gamma del", "end", "", ""],
+          "cursor": [1, 0]
+        }
+      }
+    ]
+  },
+  {
+    "name": "the saved cursor",
+    "size": {
+      "cols": 20,
+      "rows": 6
+    },
+    "steps": [
+      {
+        "output": "--------------------\r\nask \u001b7\r\nbelow",
+        "shows": {
+          "lines": ["--------------------", "ask", "below"],
+          "screen": ["--------------------", "ask", "below", "", "", ""],
+          "cursor": [2, 5]
+        }
+      },
+      {
+        "size": {
+          "cols": 10,
+          "rows": 6
+        },
+        "shows": {
+          "lines": ["--------------------", "ask", "below"],
+          "screen": ["----------", "----------", "ask", "below", "", ""],
+          "cursor": [3, 5]
+        }
+      },
+      {
+        "output": "\u001b8yes",
+        "shows": {
+          "lines": ["--------------------", "ask yes", "below"],
+          "screen": ["----------", "----------", "ask yes", "below", "", ""],
+          "cursor": [2, 7]
+        }
+      }
+    ]
+  }
+]
