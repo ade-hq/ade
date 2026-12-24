@@ -210,7 +210,7 @@ impl Service {
             .expect("store poisoned")
             .claude_usage_probe_blocked(&row.account.id, &question.version)
             .map_err(store_error)?;
-        if blocked {
+        if blocked && question.version.is_empty() {
             let why = row
                 .limit_failure
                 .map(|(why, _)| why)
