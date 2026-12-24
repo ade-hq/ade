@@ -1,5 +1,6 @@
 import { For, Show, createSignal, createUniqueId, onCleanup } from "solid-js";
 import { pickFolder, pickOwnerPagesFile } from "../accounts/folderPicker";
+import { createAnswerView } from "../core/parts";
 import { CoreError, prepareOperation, type CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import { strings } from "../strings";
@@ -22,6 +23,8 @@ export function OwnerPagesImport(props: {
   const [summary, setSummary] = createSignal<Receipt>();
   const [busy, setBusy] = createSignal(false);
   const [problem, setProblem] = createSignal("");
+  const answer = createAnswerView(problem, busy);
+  const issues = createAnswerView(() => preview()?.issues.length, busy);
   const [pending, setPending] =
     createSignal<
       ReturnType<typeof prepareOperation<"owner_pages.import_confirm">>
@@ -72,13 +75,16 @@ export function OwnerPagesImport(props: {
       }
       setProblem("");
     } catch {
-      if (active) setProblem(text.pickFailed);
+      if (!active) return;
+      answer.pressed(kind);
+      setProblem(text.pickFailed);
     }
   }
 
   async function inspect() {
     const live = props.client();
     if (!live || busy()) return;
+    answer.pressed();
     clearPreview();
     setSummary(undefined);
     setBusy(true);
@@ -128,6 +134,7 @@ export function OwnerPagesImport(props: {
     const live = props.client();
     const id = preview()?.preview_id;
     if (!live || !id || busy()) return;
+    answer.pressed();
     const operation =
       pending() ??
       prepareOperation("owner_pages.import_confirm", {
@@ -156,6 +163,13 @@ export function OwnerPagesImport(props: {
   }
 
   const hold = () => busy() || Boolean(pending());
+  const refusal = (control?: string) => (
+    <Show when={answer.at(control) && problem()}>
+      <p class="press-answer" role="alert" ref={answer.place}>
+        {problem()}
+      </p>
+    </Show>
+  );
   return (
     <>
       <button
@@ -240,6 +254,7 @@ export function OwnerPagesImport(props: {
                           </button>
                         </Show>
                       </div>
+                      {refusal(kind)}
                       <Show
                         when={path()}
                         fallback={
@@ -298,7 +313,11 @@ export function OwnerPagesImport(props: {
                     </For>
                   </ul>
                   <Show when={data().issues.length > 0}>
-                    <div role="alert" class="owner-pages-stack">
+                    <div
+                      role="alert"
+                      class="owner-pages-stack press-answer"
+                      ref={issues.place}
+                    >
                       <p>{text.importIssues}</p>
                       <ul class="owner-pages-import-list">
                         <For each={data().issues}>
@@ -333,9 +352,6 @@ export function OwnerPagesImport(props: {
                   )}
                 </p>
               )}
-            </Show>
-            <Show when={problem()}>
-              <p role="alert">{problem()}</p>
             </Show>
             <div class="owner-pages-row">
               <button
@@ -377,6 +393,7 @@ export function OwnerPagesImport(props: {
                 </button>
               </Show>
             </div>
+            {refusal()}
           </div>
         </dialog>
       </Show>

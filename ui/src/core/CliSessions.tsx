@@ -22,7 +22,7 @@ import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { settingText } from "./settings-registry";
 import { useControl, useControlActions } from "./ApprovalRows";
-import { ErrorMessage } from "./parts";
+import { ErrorMessage, createAnswerView } from "./parts";
 import "./control.css";
 
 const text = strings.control.sessions;
@@ -55,6 +55,7 @@ function SessionItem(props: {
   const notice = useNotice();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
   const end = async () => {
     setBusy(true);
     setError(null);
@@ -91,7 +92,9 @@ function SessionItem(props: {
         {text.end}
       </button>
       <Show when={error()}>
-        {(failure) => <ErrorMessage error={failure().cause} />}
+        {(failure) => (
+          <ErrorMessage error={failure().cause} place={answer.place} />
+        )}
       </Show>
     </li>
   );

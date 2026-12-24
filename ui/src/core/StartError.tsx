@@ -16,7 +16,7 @@ import {
   namedArgs,
   type AttemptedLaunch,
 } from "./launch-account";
-import { ErrorMessage } from "./parts";
+import { ErrorMessage, type AnswerView } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.core.launchAccount;
@@ -30,6 +30,7 @@ function LaunchRefusal(props: {
   attempted: AttemptedLaunch | undefined;
   /** Sends the request again by the plan, on the account the button names. */
   byPlan: (plan: ByPlan) => void;
+  place?: AnswerView["place"];
   onPlanOffered?: (offered: boolean) => void;
 }) {
   const name = (id: string) => accountName(props.controls.accounts(), id);
@@ -93,7 +94,11 @@ function LaunchRefusal(props: {
       : undefined;
   };
   return (
-    <div class="core-error launch-refusal" role="alert">
+    <div
+      class="core-error launch-refusal press-answer"
+      role="alert"
+      ref={(element) => props.place?.(element)}
+    >
       <p>{props.line}</p>
       <Show
         when={next()}
@@ -159,6 +164,8 @@ export function StartError(props: {
   /** Both for a request that did not go through `mutateRole`, as a replacement does not. */
   attempted?: AttemptedLaunch;
   byPlan?: (plan: ByPlan) => void;
+  /** Where the answer to a press stands: `place` of its createAnswerView. */
+  place?: AnswerView["place"];
   /** Whether the refusal has a button that starts by the plan, for the form around it. */
   onPlanOffered?: (offered: boolean) => void;
 }) {
@@ -221,7 +228,12 @@ export function StartError(props: {
     <Show
       when={line()}
       fallback={
-        <ErrorMessage error={props.error} texts={texts} note={props.note} />
+        <ErrorMessage
+          error={props.error}
+          texts={texts}
+          note={props.note}
+          place={props.place}
+        />
       }
     >
       {(words) => (
@@ -231,6 +243,7 @@ export function StartError(props: {
           line={words()}
           attempted={attempted()}
           byPlan={again}
+          place={props.place}
           onPlanOffered={props.onPlanOffered}
         />
       )}

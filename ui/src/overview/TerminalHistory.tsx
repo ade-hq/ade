@@ -5,7 +5,7 @@
 // phone has no `settings.*` in its grants, so it reads the value without the
 // field (core-ipc 24.1, ADE-193 fix round 3).
 import { Show, createSignal, createUniqueId } from "solid-js";
-import { ErrorMessage } from "../core/parts";
+import { ErrorMessage, createAnswerView } from "../core/parts";
 import { settingText } from "../core/settings-registry";
 import type { CoreActions, Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
@@ -30,6 +30,7 @@ export function TerminalHistorySettings(props: {
   const hintId = createUniqueId();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
   // The guard of the setting is `owner_only` (core-ipc 24.1): a connection
   // that is not the local owner's would only see its save refused.
   const owner = () =>
@@ -122,7 +123,9 @@ export function TerminalHistorySettings(props: {
         </Show>
       </div>
       <Show when={error()}>
-        {(failure) => <ErrorMessage error={failure().cause} />}
+        {(failure) => (
+          <ErrorMessage error={failure().cause} place={answer.place} />
+        )}
       </Show>
     </section>
   );

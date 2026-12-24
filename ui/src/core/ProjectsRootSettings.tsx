@@ -13,7 +13,7 @@ import { strings } from "../strings";
 import { settingText } from "./settings-registry";
 import { RepositoryDiscovery } from "./FirstRun";
 import {
-  ErrorMessage,
+  ActionError,
   PathSegments,
   Progress,
   createAction,
@@ -77,9 +77,6 @@ function RootEditor(props: { core: CoreActions; root: string }) {
             }}
           />
           <Progress action={action} what={text.saving} />
-          <Show when={action.error()}>
-            {(error) => <ErrorMessage error={error()} plain />}
-          </Show>
           <div class="core-form-actions">
             <button
               class="primary"
@@ -102,6 +99,7 @@ function RootEditor(props: { core: CoreActions; root: string }) {
               {text.cancel}
             </button>
           </div>
+          <ActionError action={action} plain />
         </form>
       </Show>
       <Show when={saved()}>

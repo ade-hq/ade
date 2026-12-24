@@ -59,6 +59,7 @@ import { strings } from "../strings";
 import {
   ProjectWithoutRoles,
   RosterOperation,
+  RowRefusal,
   StandaloneAgents,
 } from "./GlobalRosterActions";
 import { ChevronRight } from "./icons";
@@ -358,6 +359,7 @@ function CoreTabRow(props: {
           />
         </div>
       </Show>
+      <RowRefusal controls={props.controls} terminal={props.terminal} />
     </>
   );
 }

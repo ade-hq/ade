@@ -11,7 +11,7 @@ import type {
   Common_AccountKind,
   Common_AccountOverage,
 } from "../ipc/wire.generated";
-import { ErrorMessage, Progress, createAction } from "../core/parts";
+import { ActionError, Progress, createAction } from "../core/parts";
 import { strings } from "../strings";
 import { accountErrorText } from "./errors";
 
@@ -437,9 +437,6 @@ export function AccountForm(props: {
               : form.saving
         }
       />
-      <Show when={action.error()}>
-        {(error) => <ErrorMessage error={error()} texts={accountErrorText} />}
-      </Show>
       <div class="core-form-actions">
         <button class="primary" type="submit" disabled={!ready()}>
           {mode.kind === "register"
@@ -457,6 +454,7 @@ export function AccountForm(props: {
           {text.cancel}
         </button>
       </div>
+      <ActionError action={action} texts={accountErrorText} />
     </form>
   );
 }

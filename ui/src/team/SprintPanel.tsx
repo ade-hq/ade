@@ -19,6 +19,7 @@ import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { boardError } from "./board";
 import { Badge } from "./parts";
+import { createAnswerView } from "../core/parts";
 import {
   calendarDate,
   changedPreview,
@@ -53,6 +54,7 @@ export function SprintEditor(props: {
   });
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<unknown>();
+  const answer = createAnswerView(error, busy);
   const formId = createUniqueId();
   const set = (field: keyof Common_SprintDetails, value: string) =>
     setDraft((old) => ({ ...old, [field]: value }));
@@ -154,13 +156,6 @@ export function SprintEditor(props: {
             />
           </div>
         </fieldset>
-        <Show when={error()}>
-          {(refusal) => (
-            <p class="role-error" role="alert">
-              {boardError(refusal())}
-            </p>
-          )}
-        </Show>
         <div class="approval-actions">
           <button
             type="submit"
@@ -178,6 +173,13 @@ export function SprintEditor(props: {
             {board.cancel}
           </button>
         </div>
+        <Show when={error()}>
+          {(refusal) => (
+            <p class="role-error press-answer" role="alert" ref={answer.place}>
+              {boardError(refusal())}
+            </p>
+          )}
+        </Show>
       </form>
     </section>
   );
@@ -354,6 +356,7 @@ export function SprintCompletion(props: {
   const [changed, setChanged] = createSignal(false);
   const [readFailed, setReadFailed] = createSignal(false);
   const [error, setError] = createSignal<unknown>();
+  const answer = createAnswerView(error, busy);
   const planned = () =>
     props.sprints.list().filter((sprint) => sprint.state === "planned");
   const eligible = () =>
@@ -534,13 +537,6 @@ export function SprintCompletion(props: {
           </div>
         )}
       </Show>
-      <Show when={error()}>
-        {(refusal) => (
-          <p class="role-error" role="alert">
-            {boardError(refusal())}
-          </p>
-        )}
-      </Show>
       <div class="approval-actions">
         <button
           type="button"
@@ -559,6 +555,13 @@ export function SprintCompletion(props: {
           {board.cancel}
         </button>
       </div>
+      <Show when={error()}>
+        {(refusal) => (
+          <p class="role-error press-answer" role="alert" ref={answer.place}>
+            {boardError(refusal())}
+          </p>
+        )}
+      </Show>
     </section>
   );
 }

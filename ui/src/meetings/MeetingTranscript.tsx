@@ -1,4 +1,5 @@
 import { For, Show, createSignal, createUniqueId, onSettled } from "solid-js";
+import { createAnswerView } from "../core/parts";
 import type { Args, Result } from "../ipc/wire";
 import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
@@ -166,6 +167,7 @@ function TranscriptEditor(props: {
   );
   const [saving, setSaving] = createSignal(false);
   const [failure, setFailure] = createSignal<unknown>();
+  const answer = createAnswerView(failure, saving);
   const id = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
   onSettled(() => dialog?.showModal());
@@ -244,9 +246,6 @@ function TranscriptEditor(props: {
             {renamed ? text.refusal.speaker_name : text.refusal.segment_text}
           </p>
         </Show>
-        <Show when={failure()}>
-          {(cause) => <p role="alert">{meetingError(cause())}</p>}
-        </Show>
         <footer>
           <button
             type="button"
@@ -264,6 +263,13 @@ function TranscriptEditor(props: {
             {text.saveEdit}
           </button>
         </footer>
+        <Show when={failure()}>
+          {(cause) => (
+            <p class="press-answer" role="alert" ref={answer.place}>
+              {meetingError(cause())}
+            </p>
+          )}
+        </Show>
       </form>
     </dialog>
   );

@@ -22,7 +22,13 @@ import type {
   Common_AccountClientInfo,
   Common_AccountHomeCandidate,
 } from "../ipc/wire.generated";
-import { ErrorMessage, Progress, createAction, useCore } from "../core/parts";
+import {
+  ErrorMessage,
+  Progress,
+  createAction,
+  createAnswerView,
+  useCore,
+} from "../core/parts";
 import { strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
@@ -358,6 +364,7 @@ function AccountItem(props: {
 }) {
   const account = props.account;
   const action = createAction(props.core);
+  const answer = createAnswerView(action.error, action.running);
   const [confirming, setConfirming] = createSignal(false);
   const [editing, setEditing] = createSignal(false);
   // The folder, billing and the vendor's steps open under the line.
@@ -480,6 +487,7 @@ function AccountItem(props: {
 
   async function remove() {
     setConfirming(false);
+    answer.pressed();
     setActivity("removing");
     if (await action.run((track) => props.actions.remove(account().id, track)))
       props.onChanged();
@@ -537,6 +545,65 @@ function AccountItem(props: {
     accountRow?.focus();
   }
 
+  /** The press of `run`, whose refusal stands at `control`. */
+  const from = (control: string, run: () => unknown) => () => {
+    answer.pressed(control);
+    void run();
+  };
+  const refusal = (control?: string) => (
+    <Show when={answer.at(control) && action.error()}>
+      {(error) => (
+        <>
+          <ErrorMessage
+            error={error()}
+            texts={accountErrorText}
+            place={answer.place}
+          />
+          <Show when={installFix(error(), account().client)}>
+            {(fix) => (
+              <a
+                class="account-fix"
+                href={fix().href}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {fix().label}
+              </a>
+            )}
+          </Show>
+          <Show when={homeMissing(error())}>
+            <div class="account-fix" role="group">
+              <p translate="no">
+                {strings.core.unusableFix.missing(account().home.path)}
+              </p>
+              <p>{strings.core.unusableFix.moved}</p>
+              <button
+                type="button"
+                class="quiet"
+                onClick={() => {
+                  action.clear();
+                  props.onAddHome();
+                }}
+              >
+                {strings.core.unusableFix.addHome}
+              </button>
+              <button
+                type="button"
+                class="quiet"
+                onClick={() => {
+                  action.clear();
+                  askRemoval();
+                }}
+              >
+                {strings.core.unusableFix.removeEntry}
+              </button>
+            </div>
+          </Show>
+        </>
+      )}
+    </Show>
+  );
+
   return (
     <li
       class="account"
@@ -574,7 +641,11 @@ function AccountItem(props: {
               canSignIn() && !replaced() && !showInlineSignIn() && !signInLeft()
             }
           >
-            <button type="button" disabled={action.running()} onClick={signIn}>
+            <button
+              type="button"
+              disabled={action.running()}
+              onClick={from("menu", signIn)}
+            >
               <ClientMark client={account().client} />
               {text.signInButton}
             </button>
@@ -583,7 +654,7 @@ function AccountItem(props: {
             <button
               type="button"
               disabled={action.running()}
-              onClick={checkSignIn}
+              onClick={from("menu", checkSignIn)}
             >
               {text.checkSignIn}
             </button>
@@ -593,7 +664,7 @@ function AccountItem(props: {
               type="button"
               aria-label={text.makeDefaultLabel(account().label)}
               disabled={action.running()}
-              onClick={() => void makeDefault()}
+              onClick={from("menu", makeDefault)}
             >
               {text.makeDefault}
             </button>
@@ -631,6 +702,7 @@ function AccountItem(props: {
           </button>
         </MoreMenu>
       </div>
+      {refusal("menu")}
       <Show when={replaced() ? null : refused()}>
         {(state) => <p class="accounts-warning">{text.homeState[state()]}</p>}
       </Show>
@@ -662,16 +734,19 @@ function AccountItem(props: {
               ref={(element) => (sameButton = element)}
               class={otherPerson() ? "quiet" : "primary"}
               disabled={action.running()}
-              onClick={() => void takeFolder()}
+              onClick={from("folder", takeFolder)}
             >
               {text.sameAccount}
             </button>
           </div>
+          {refusal("folder")}
           <Show when={!otherPerson()}>
             <p class="muted">{text.anotherAccount}</p>
           </Show>
         </div>
       </Show>
+      {/* The folder can change once more under the press, and the note goes. */}
+      <Show when={!replaced()}>{refusal("folder")}</Show>
       <Show when={quota()}>
         <p class="accounts-warning" role="status">
           {text.qwen.quotaUsed}
@@ -692,11 +767,12 @@ function AccountItem(props: {
               type="button"
               class="primary"
               disabled={action.running()}
-              onClick={signIn}
+              onClick={from("note", signIn)}
             >
               {text.signInButton}
             </button>
           </div>
+          {refusal("note")}
         </div>
       </Show>
       <div id={detailsId} class="account-details" hidden={!details()}>
@@ -773,9 +849,14 @@ function AccountItem(props: {
           signInAvailable={canSignIn()}
         />
         <Show when={showInlineSignIn()}>
-          <button type="button" disabled={action.running()} onClick={signIn}>
+          <button
+            type="button"
+            disabled={action.running()}
+            onClick={from("details", signIn)}
+          >
             {text.signInButton}
           </button>
+          {refusal("details")}
         </Show>
         <Show when={canSignIn() && remote() && !signInLeft()}>
           <p class="muted">{text.signInOnHost}</p>
@@ -801,54 +882,7 @@ function AccountItem(props: {
         </div>
       </Show>
       <Progress action={action} what={text[activity()]} />
-      <Show when={action.error()}>
-        {(error) => (
-          <>
-            <ErrorMessage error={error()} texts={accountErrorText} />
-            <Show when={installFix(error(), account().client)}>
-              {(fix) => (
-                <a
-                  class="account-fix"
-                  href={fix().href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {fix().label}
-                </a>
-              )}
-            </Show>
-            <Show when={homeMissing(error())}>
-              <div class="account-fix" role="group">
-                <p translate="no">
-                  {strings.core.unusableFix.missing(account().home.path)}
-                </p>
-                <p>{strings.core.unusableFix.moved}</p>
-                <button
-                  type="button"
-                  class="quiet"
-                  onClick={() => {
-                    action.clear();
-                    props.onAddHome();
-                  }}
-                >
-                  {strings.core.unusableFix.addHome}
-                </button>
-                <button
-                  type="button"
-                  class="quiet"
-                  onClick={() => {
-                    action.clear();
-                    setEditing(false);
-                    setConfirming(true);
-                  }}
-                >
-                  {strings.core.unusableFix.removeEntry}
-                </button>
-              </div>
-            </Show>
-          </>
-        )}
-      </Show>
+      {refusal()}
       <Show when={props.core.terminalClient()} keyed>
         {(connected) => (
           <Show when={view()}>

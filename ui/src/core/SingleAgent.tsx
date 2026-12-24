@@ -103,7 +103,8 @@ import { createClientPrompts } from "./client-prompts";
 import { StartError } from "./StartError";
 import {
   createAction,
-  ErrorMessage,
+  ActionError,
+  createAnswerView,
   PressNote,
   Progress,
   useAway,
@@ -143,6 +144,7 @@ export function SingleAgent(props: {
 }) {
   const heading = createUniqueId();
   const { action, client } = props.controls;
+  const answer = createAnswerView(action.error, action.running);
   const roleTab = () => (props.terminal?.agent ? props.terminal : undefined);
   /** «Диалог» and «Ждёт вас»: the agent's own tab on «Терминалы», dialogue in view. */
   const toDialog = () => {
@@ -268,7 +270,7 @@ export function SingleAgent(props: {
               </Show>
             </Show>
           </Show>
-          <ManagedLaunchNotice controls={props.controls} />
+          <ManagedLaunchNotice controls={props.controls} answer={answer} />
           <Show when={!props.controls.managedPreparing()}>
             <Progress
               action={action}
@@ -277,11 +279,13 @@ export function SingleAgent(props: {
           </Show>
           <Show when={props.controls.pageError()}>
             {(error) => (
-              <StartError
-                controls={props.controls}
-                error={error()}
-                texts={adoptionText}
-              />
+              <div class="press-answer" ref={answer.place}>
+                <StartError
+                  controls={props.controls}
+                  error={error()}
+                  texts={adoptionText}
+                />
+              </div>
             )}
           </Show>
           <div class="role-tab-mode">
@@ -418,9 +422,7 @@ function OwnerTeamSwitch(props: { client: CoreClient; projectId: string }) {
           >
             {strings.terminal.role.cancel}
           </button>
-          <Show when={action.error()}>
-            {(error) => <ErrorMessage error={error()} plain />}
-          </Show>
+          <ActionError action={action} plain />
         </div>
       </Show>
     </>
@@ -1290,6 +1292,16 @@ export function StartForm(props: {
     return undefined;
   };
   const busy = () => props.controls.busy();
+  /**
+   * A team's page stays here for a past session and leaves for «Терминалы» with a new one. Only
+   * the first is answered here.
+   */
+  const [resumed, setResumed] = createSignal(false);
+  const refusal = () =>
+    resumed() ? props.controls.startRefusal("agent") : undefined;
+  const answer = createAnswerView(refusal, () =>
+    props.controls.action.running(),
+  );
 
   return (
     <>
@@ -1327,6 +1339,7 @@ export function StartForm(props: {
             unnamed.made();
             return;
           }
+          setResumed(Boolean(resume && props.onStarted));
           props.controls.mutateRole(
             "agent.start",
             {
@@ -1587,6 +1600,24 @@ export function StartForm(props: {
           </button>
         </div>
       </form>
+      <Show when={refusal()}>
+        {(error) => (
+          <div class="press-answer" ref={answer.place}>
+            <Show
+              when={props.controls.managedLaunchFor()}
+              fallback={
+                <StartError
+                  controls={props.controls}
+                  error={error()}
+                  texts={adoptionText}
+                />
+              }
+            >
+              <ManagedLaunchNotice controls={props.controls} />
+            </Show>
+          </div>
+        )}
+      </Show>
       <Show when={!props.collapsed && blocked()}>
         {(reason) => (
           <Show
