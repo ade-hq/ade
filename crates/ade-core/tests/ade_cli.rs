@@ -706,3 +706,33 @@ mod cleanup;
 
 #[path = "fixtures/cli_strictness.rs"]
 mod strictness;
+
+static PROBE_CORE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[test]
+fn probe_725_a_fails_while_its_core_starts() {
+    let root = Root::new();
+    let core = root.core(Path::new(CORE));
+    PROBE_CORE.store(core.child.id(), std::sync::atomic::Ordering::SeqCst);
+    let record = root.platform.lifetime.running().unwrap();
+    panic!("probe: failed on purpose, record of the core: {record:?}");
+}
+
+#[test]
+fn probe_725_b_the_next_case_runs() {
+    let pid = PROBE_CORE.load(std::sync::atomic::Ordering::SeqCst);
+    assert_ne!(pid, 0, "the first case ran before this one");
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "core {pid} of the failed case is still there"
+    );
+    let root = Root::new();
+    let core = root.core(Path::new(CORE));
+    drop(core.owner());
+    let started = Instant::now();
+    drop(core);
+    println!(
+        "probe: core {pid} is gone, a ready core ended in {:?}",
+        started.elapsed()
+    );
+}
