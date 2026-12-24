@@ -357,82 +357,95 @@ for (const language of ["ru", "en"] as const) {
         await expect(parts(page).row).toHaveCount(0);
       });
 
-      test("equal roles have no mark, on OpenCode either", async ({ page }) => {
-        const { terminals: tabs, roles: listed } = worker("codex", "full");
-        await open(page, workerTab, {
-          newRolesPermission: "full",
-          terminals: tabs,
-          roles: listed,
-        });
-        const header = page.locator(".project-terminals .role-tab-header");
-        const mark = header.locator(".worktree-sandbox-mark");
-        await expect(header).toBeVisible();
-        await expect(mark).toHaveCount(0);
-        // The same tab, launched without it, has the mark, whatever its client.
-        const plain = worker("codex", "default").terminals[0]!;
-        await publishTerminal(page, plain);
-        await expect(mark).toHaveText(text.chip);
-        await publishTerminal(page, worker("open_code2", "full").terminals[0]!);
-        await expect(mark).toHaveCount(0);
-        await publishTerminal(
-          page,
-          worker("open_code2", "default").terminals[0]!,
-        );
-        await expect(mark).toHaveText(text.chip);
-      });
+      test(
+        "equal roles have no mark, on OpenCode either",
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          const { terminals: tabs, roles: listed } = worker("codex", "full");
+          await open(page, workerTab, {
+            newRolesPermission: "full",
+            terminals: tabs,
+            roles: listed,
+          });
+          const header = page.locator(".project-terminals .role-tab-header");
+          const mark = header.locator(".worktree-sandbox-mark");
+          await expect(header).toBeVisible();
+          await expect(mark).toHaveCount(0);
+          // The same tab, launched without it, has the mark, whatever its client.
+          const plain = worker("codex", "default").terminals[0]!;
+          await publishTerminal(page, plain);
+          await expect(mark).toHaveText(text.chip);
+          await publishTerminal(
+            page,
+            worker("open_code2", "full").terminals[0]!,
+          );
+          await expect(mark).toHaveCount(0);
+          await publishTerminal(
+            page,
+            worker("open_code2", "default").terminals[0]!,
+          );
+          await expect(mark).toHaveText(text.chip);
+        },
+      );
 
       // The form does not offer OpenCode; its value is in role-permission.test.ts.
-      test("the form keeps the setting for another client and sends another choice", async ({
-        page,
-      }) => {
-        await open(page, `/?project=${teamId}&tab=agents`, {
-          newRolesPermission: "full",
-          launches: ["started"],
-        });
-        const panel = page.getByRole("tabpanel", { name: text.agents });
-        await panel
-          .getByRole("button", { name: text.add, exact: true })
-          .click();
-        const form = panel.getByRole("form", { name: text.add });
-        await form.getByRole("textbox", { name: text.name }).fill(text.role);
-        const field = form.locator(".role-permission-field");
-        const client = form.getByRole("combobox", {
-          name: text.clientField,
-          exact: true,
-        });
-        await expect(field.getByRole("combobox")).toHaveText(text.full);
-        await client.click();
-        await form.getByRole("option", { name: "Codex", exact: true }).click();
-        await expect(client).toHaveText("Codex");
-        await expect(field.getByRole("combobox")).toHaveText(text.full);
-        await choose(field, text.client);
-        await form
-          .getByRole("button", { name: text.start, exact: true })
-          .click();
-        await expect(form).toBeHidden();
-        expect(await sent(page, "agent.start")).toEqual([
-          expect.objectContaining({
-            client: "codex",
-            profile: { permission: "default" },
-          }),
-        ]);
-      });
+      test(
+        "the form keeps the setting for another client and sends another choice",
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          await open(page, `/?project=${teamId}&tab=agents`, {
+            newRolesPermission: "full",
+            launches: ["started"],
+          });
+          const panel = page.getByRole("tabpanel", { name: text.agents });
+          await panel
+            .getByRole("button", { name: text.add, exact: true })
+            .click();
+          const form = panel.getByRole("form", { name: text.add });
+          await form.getByRole("textbox", { name: text.name }).fill(text.role);
+          const field = form.locator(".role-permission-field");
+          const client = form.getByRole("combobox", {
+            name: text.clientField,
+            exact: true,
+          });
+          await expect(field.getByRole("combobox")).toHaveText(text.full);
+          await client.click();
+          await form
+            .getByRole("option", { name: "Codex", exact: true })
+            .click();
+          await expect(client).toHaveText("Codex");
+          await expect(field.getByRole("combobox")).toHaveText(text.full);
+          await choose(field, text.client);
+          await form
+            .getByRole("button", { name: text.start, exact: true })
+            .click();
+          await expect(form).toBeHidden();
+          expect(await sent(page, "agent.start")).toEqual([
+            expect.objectContaining({
+              client: "codex",
+              profile: { permission: "default" },
+            }),
+          ]);
+        },
+      );
 
-      test("the single agent's form opens on the setting too", async ({
-        page,
-      }) => {
-        await open(page, `/?project=${singleId}`, {
-          newRolesPermission: "full",
-          ...worker("claude_code", "default"),
-        });
-        await page
-          .getByRole("button", { name: labels.ru.openStart, exact: true })
-          .click();
-        const field = page
-          .locator(".single-agent-start:visible")
-          .locator(".role-permission-field");
-        await expect(field.getByRole("combobox")).toHaveText(text.full);
-      });
+      test(
+        "the single agent's form opens on the setting too",
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          await open(page, `/?project=${singleId}`, {
+            newRolesPermission: "full",
+            ...worker("claude_code", "default"),
+          });
+          await page
+            .getByRole("button", { name: labels.ru.openStart, exact: true })
+            .click();
+          const field = page
+            .locator(".single-agent-start:visible")
+            .locator(".role-permission-field");
+          await expect(field.getByRole("combobox")).toHaveText(text.full);
+        },
+      );
     });
 
   if (language === "ru")
