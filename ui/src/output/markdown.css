@@ -124,7 +124,7 @@
   min-inline-size: 0;
   margin: 0;
   padding-inline-start: var(--space-3);
-  border-inline-start: 3px solid var(--border);
+  border-inline-start: 3px solid var(--glass-edge);
   color: var(--text-muted);
 }
 
@@ -132,7 +132,7 @@
   inline-size: 100%;
   margin: 0;
   border: 0;
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .markdown-table {
@@ -141,7 +141,7 @@
   max-inline-size: 100%;
   min-inline-size: 0;
   overflow: hidden;
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: 0.5rem;
 }
 
@@ -222,7 +222,7 @@
 }
 
 .markdown-table tbody tr {
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .markdown-table [data-align="center"] {

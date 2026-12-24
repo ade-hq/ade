@@ -101,7 +101,7 @@
   display: grid;
   gap: var(--space-2);
   padding: var(--space-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: 0.75rem;
   background: var(--glass-sheen), var(--glass-chip);
 }
@@ -135,7 +135,7 @@
 .board-card,
 .board-detail-card {
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: 0.625rem;
   background: var(--surface);
 }
@@ -354,7 +354,7 @@
 
 .board-events li + li {
   padding-block-start: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .board-name-list,

@@ -7,7 +7,9 @@
 // device keeps the last choice it applied in its own storage, so the script
 // `theme-boot.js` in each entry page applies it before the first paint by the
 // same rule, before the core answers; this module takes over once the app
-// loads.
+// loads. A desktop window whose frame the system draws, on Windows and macOS,
+// hears the choice from here, and its frame takes the same theme (ADE-608).
+import { invoke } from "@tauri-apps/api/core";
 import { createSignal } from "solid-js";
 import { desktopWindow, isStatedScheme, type StatedScheme } from "../desktop";
 import "./themes/dark.css";
@@ -90,6 +92,8 @@ function savedChoice(): ThemeChoice | null {
 let choice: ThemeChoice = savedChoice() ?? "system";
 let system = systemTheme();
 let watching = false;
+/** The choice the window's frame has. */
+let framed: ThemeChoice | undefined;
 
 const [themeChoice, selectThemeChoice] = createSignal<ThemeChoice>(choice);
 const [activeTheme, selectActiveTheme] = createSignal<ThemeId>(
@@ -107,6 +111,17 @@ function show(): void {
   setMeta("color-scheme", theme);
   setMeta("theme-color", themeToken("--canvas"));
   selectActiveTheme(theme);
+  frameWindow();
+}
+
+// The core's settings are read again every two seconds, so only a change is
+// told (app/src-tauri/src/window_frame.rs, `window_theme`).
+function frameWindow(): void {
+  if (desktopWindow()?.ownFrame !== false || choice === framed) return;
+  framed = choice;
+  invoke("window_theme", { choice }).catch((error: unknown) =>
+    console.error("window frame theme not set", error),
+  );
 }
 
 function setMeta(name: string, content: string): void {

@@ -44,7 +44,7 @@ label.owner-pages-row {
 .owner-pages-header {
   justify-content: space-between;
   padding-block-end: var(--space-2);
-  border-block-end: 1px solid var(--border);
+  border-block-end: 1px solid var(--glass-edge);
 }
 .owner-pages-nav {
   flex-wrap: nowrap;
@@ -97,7 +97,7 @@ label.owner-pages-row {
 .owner-page-card,
 .owner-pages-history {
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius-card);
   background: var(--surface);
 }
@@ -191,7 +191,7 @@ label.owner-pages-row {
   min-inline-size: 0;
   margin: 0;
   padding: var(--space-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
 }
 .owner-pages-media img,

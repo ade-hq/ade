@@ -269,7 +269,7 @@
 .pipeline {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -284,7 +284,7 @@
 }
 
 .pipeline-step + .pipeline-step {
-  border-inline-start: 1px solid var(--border);
+  border-inline-start: 1px solid var(--glass-edge);
 }
 
 /* A notch on each divider, pointing along the path. */
@@ -295,8 +295,8 @@
   inset-inline-start: -5px;
   inline-size: 8px;
   block-size: 8px;
-  border-block-start: 1px solid var(--border);
-  border-inline-end: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
+  border-inline-end: 1px solid var(--glass-edge);
   background: var(--surface);
   transform: translateY(-50%) rotate(45deg);
 }
@@ -521,6 +521,8 @@
   gap: var(--space-1) var(--space-3);
   inline-size: 100%;
   padding: var(--space-3) var(--space-4);
+  /* A button, but read as a card: it has a card's quiet frame (ADE-608). */
+  border-color: var(--glass-edge);
   font-size: var(--text-md);
   font-weight: 400;
   text-align: start;
@@ -749,7 +751,7 @@
   gap: var(--space-3);
   min-inline-size: 0;
   padding: var(--space-4);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -981,7 +983,7 @@
   display: grid;
   gap: var(--space-1);
   padding-block: var(--space-3);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
   min-inline-size: 0;
 }
@@ -1032,7 +1034,7 @@
   max-block-size: 24rem;
   overflow: auto;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: 0.5rem;
   background: var(--canvas);
 }
@@ -1107,7 +1109,7 @@
   align-items: center;
   gap: var(--space-1) var(--space-2);
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
   min-inline-size: 0;
 }
@@ -1141,7 +1143,7 @@
   display: grid;
   gap: var(--space-1);
   padding-inline-start: var(--space-3);
-  border-inline-start: 3px solid var(--border);
+  border-inline-start: 3px solid var(--glass-edge);
 }
 
 .merge-member-name {
@@ -1271,7 +1273,7 @@
   grid-template-columns: 3rem minmax(0, 1fr);
   gap: var(--space-3);
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
 }
 
@@ -1312,7 +1314,7 @@
   display: grid;
   gap: var(--space-1);
   padding-block: var(--space-3);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .message:first-child {
@@ -1358,7 +1360,7 @@
   display: grid;
   gap: var(--space-1);
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-inline-start: 3px solid var(--text-muted);
   border-radius: 0.5rem;
   background: var(--canvas);
@@ -1395,7 +1397,7 @@
   align-items: center;
   gap: var(--space-1) var(--space-3);
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
 }
 
@@ -1525,7 +1527,7 @@
 
 .replay {
   overflow: hidden;
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--term-bg);
 }
@@ -1536,7 +1538,7 @@
   align-items: center;
   gap: var(--space-1) var(--space-3);
   padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4);
-  border-block-end: 1px solid var(--border);
+  border-block-end: 1px solid var(--glass-edge);
   background: var(--surface);
 }
 
@@ -1660,7 +1662,7 @@
   display: grid;
   gap: var(--space-2);
   padding-block-start: var(--space-4);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .composer-label {
@@ -1961,7 +1963,7 @@
 }
 
 .core-role-form {
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   padding: var(--space-3);
   min-inline-size: 0;
@@ -2023,7 +2025,7 @@
   display: grid;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -2199,7 +2201,7 @@ textarea.role-input {
   gap: var(--space-2);
   min-inline-size: 0;
   padding: var(--space-4);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -2267,7 +2269,7 @@ textarea.role-input {
   inset-block-end: 0;
   margin: 0 calc(-1 * var(--space-6)) calc(-1 * var(--space-6));
   padding: var(--space-3) var(--space-6) var(--space-6);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   background: var(--surface);
 }
 
@@ -2288,7 +2290,7 @@ textarea.role-input {
   .roster-table {
     gap: 0;
     padding: var(--space-1) var(--space-3) var(--space-2);
-    border: 1px solid var(--border);
+    border: 1px solid var(--glass-edge);
     border-radius: var(--radius);
     background: var(--surface);
   }
@@ -2296,7 +2298,7 @@ textarea.role-input {
   .roster-table .roster-columns {
     padding-block: var(--space-2);
     padding-inline: var(--space-3);
-    border-block-end: 1px solid var(--border);
+    border-block-end: 1px solid var(--glass-edge);
   }
 
   .roster-table > .roster {
@@ -2304,7 +2306,7 @@ textarea.role-input {
   }
 
   .roster-table .roster-item + .roster-item {
-    border-block-start: 1px solid var(--border);
+    border-block-start: 1px solid var(--glass-edge);
   }
 
   .roster-table .roster-item {
@@ -2411,7 +2413,7 @@ textarea.role-input {
 @container (width < 52rem) {
   .roster-table[data-live] .roster-item:has(> .roster-task) {
     gap: var(--space-1);
-    border: 1px solid var(--border);
+    border: 1px solid var(--glass-edge);
     border-radius: var(--radius);
     background: var(--surface);
   }
@@ -2560,7 +2562,7 @@ textarea.role-input {
     "mark name actions"
     "mark details actions";
   /* The frame a role tab's row has as a button. */
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { shot } from "./support/core-build";
 
 for (const width of [390, 1024, 1200, 1440]) {
@@ -219,3 +219,145 @@ for (const width of [390, 1024, 1200, 1440]) {
     });
   });
 }
+
+for (const theme of ["light", "dark"] as const) {
+  for (const width of [390, 1440]) {
+    // ADE-608: a row is a card, so its frame is a card's quiet one.
+    test(`the rows of the meetings list in ${theme} at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.goto("/");
+      await page
+        .getByRole("list", { name: "Список проектов" })
+        .getByRole("link", { name: "Гранит", exact: true })
+        .click();
+      await page.getByRole("tab", { name: "Встречи", exact: true }).click();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      const list = page.getByRole("list", { name: "Записи встреч" });
+      const row = list.locator('button[aria-pressed="false"]').first();
+      await row.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`meetings-rows-ru-${width}-${theme}.png`),
+        animations: "disabled",
+      });
+
+      /** A token's colour as the browser computes it in the list. */
+      const token = (name: string) =>
+        list.evaluate((element, name) => {
+          const probe = document.createElement("li");
+          probe.style.color = `var(${name})`;
+          element.append(probe);
+          const { color } = getComputedStyle(probe);
+          probe.remove();
+          return color;
+        }, name);
+      await expect(row).toHaveCSS(
+        "border-top-color",
+        await token("--glass-edge"),
+      );
+      const selected = list.locator('button[aria-pressed="true"]');
+      await expect(selected).toHaveCSS(
+        "border-top-color",
+        await token("--accent"),
+      );
+
+      /** A row's ground once its fade has ended. */
+      const ground = (button: Locator) =>
+        button.evaluate(async (element) => {
+          await Promise.all(
+            element.getAnimations().map((animation) => animation.finished),
+          );
+          return getComputedStyle(element).backgroundColor;
+        });
+      // ADE-626: the pointer changes the ground of a row to select, and leaves
+      // the selected row its own.
+      const [other, own] = [await ground(row), await ground(selected)];
+      await row.hover();
+      await expect(
+        list.locator('button[aria-pressed="false"]:hover'),
+      ).toHaveCount(1);
+      expect(await ground(row)).not.toBe(other);
+      await selected.hover();
+      await expect(
+        list.locator('button[aria-pressed="true"]:hover'),
+      ).toHaveCount(1);
+      expect(await ground(selected)).toBe(own);
+    });
+  }
+}
+
+/** WCAG contrast of two colours, each as red, green and blue. */
+function contrast(a: number[], b: number[]): number {
+  const luminance = (colour: number[]) => {
+    const [r = 0, g = 0, b = 0] = colour.map((channel) => {
+      const value = channel / 255;
+      return value <= 0.04045
+        ? value / 12.92
+        : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [dark = 0, light = 0] = [luminance(a), luminance(b)].sort(
+    (one, other) => one - other,
+  );
+  return (light + 0.05) / (dark + 0.05);
+}
+
+/** Every opaque colour in a computed value: one, or a gradient's stops. */
+const colours = (value: string) =>
+  [...value.matchAll(/rgb\((\d+), (\d+), (\d+)\)/g)].map((found) =>
+    found.slice(1).map(Number),
+  );
+
+// ADE-626: the glass of the pills beside it took the main button's gradient
+// and left its white text on a pale ground.
+test("the main button of the meetings keeps its ground and reads in light", async ({
+  page,
+}, info) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await page.goto("/");
+    await page
+      .getByRole("list", { name: "Список проектов" })
+      .getByRole("link", { name: "Гранит", exact: true })
+      .click();
+    await page.getByRole("tab", { name: "Встречи", exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    const main = page.getByRole("button", {
+      name: "Импортировать запись",
+      exact: true,
+    });
+    await expect(main).toBeEnabled();
+    const { gradient, text } = await main.evaluate((element) => {
+      const probe = document.createElement("i");
+      probe.style.background = "var(--accent-gradient)";
+      element.append(probe);
+      const gradient = getComputedStyle(probe).backgroundImage;
+      probe.remove();
+      return { gradient, text: getComputedStyle(element).color };
+    });
+    await expect(main).toHaveCSS("background-image", gradient);
+    const [letters = []] = colours(text);
+    const stops = colours(gradient);
+    expect(stops.length).toBeGreaterThanOrEqual(2);
+    for (const stop of stops)
+      expect(contrast(letters, stop)).toBeGreaterThanOrEqual(4.5);
+
+    // A meeting that failed has a main button of its own.
+    await page.getByRole("button", { name: /Планирование недели/ }).click();
+    const retry = page
+      .getByRole("article")
+      .getByRole("button", { name: "Повторить", exact: true });
+    await expect(retry).toHaveCSS("background-image", gradient);
+    await shot(page, {
+      path: info.outputPath(`meetings-main-button-ru-${width}-light.png`),
+      animations: "disabled",
+    });
+
+    await main.hover();
+    await expect(main).toHaveCSS("background-image", gradient);
+  }
+});

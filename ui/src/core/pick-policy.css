@@ -21,7 +21,7 @@
 
 .pick-rule-kind {
   min-inline-size: 0;
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   padding-inline: var(--space-3);
 }
@@ -53,7 +53,7 @@
 .pick-rule-list > li {
   min-inline-size: 0;
   padding: var(--space-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface-raised);
 }
@@ -260,7 +260,7 @@
 .pick-policy-advanced {
   margin-block-start: var(--space-2);
   padding-block-start: var(--space-4);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .pick-policy-advanced summary {
@@ -317,7 +317,7 @@
 
 .pick-impact {
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
 }
 

@@ -47,7 +47,7 @@
 
 .dropdown[data-open] .model-catalog-footer {
   padding: var(--space-2) var(--space-3);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .model-catalog-status {

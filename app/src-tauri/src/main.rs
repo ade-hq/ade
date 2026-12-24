@@ -106,6 +106,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        window_frame::window_theme,
         opens::window_watch_opens,
         opens::window_badge,
     ]
@@ -129,6 +130,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        window_frame::window_theme,
         opens::window_watch_opens,
         opens::window_badge,
         e2e::e2e_log,
@@ -172,6 +174,7 @@ fn main() {
         .manage(Bridge::new(platform_config()))
         .manage(qwen_console::Consoles::default())
         .manage(opens::Opens::default())
+        .manage(window_frame::SchemeReads::default())
         .invoke_handler(handlers())
         .setup(move |app| {
             if opens::serve(app.handle(), started_on) {
