@@ -978,6 +978,34 @@
       }
     },
     {
+      "name": "account generator preview response of a new review",
+      "ref": "accounts.schema.json#/$defs/generator_preview_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "review": "019c0000-0000-7000-8000-000000000003",
+          "targets": [
+            {
+              "id": 0,
+              "path": "/fixture/.qwen/QWEN.md",
+              "key": null,
+              "scope": "adopted_home",
+              "kind": "file",
+              "size": 14,
+              "current_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "generated_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "blocked": false,
+              "chosen": true
+            }
+          ],
+          "left_out": []
+        }
+      }
+    },
+    {
       "name": "account generator layer request",
       "ref": "accounts.schema.json#/$defs/generator_layer_request",
       "message": {

@@ -5,6 +5,9 @@ use super::{
     *,
 };
 
+/// The end of the first message of a team's role in Claude Code's terminal (tasks.md 2.3).
+pub(super) const OPEN_WAIT: &str = "Keep one wait open: run \"ade event wait\" in the background, exactly this command.\nWhen it ends, read what it brought and confirm each letter with \"ade mail ack <id>\" or a reply.\nStart it again before you end your turn.";
+
 fn tab(root: &Root, role: &str, args: &[&str], exit: i32) -> Value {
     send(root, role, args);
     let output = answer(root, role);
@@ -1020,7 +1023,8 @@ fn linked_research_launch_combines_task_prompt_and_read_only_brief() {
     assert!(prompt.contains(
         "task: ALPHA-1\nkind: research\npurpose: work\nread_only: true\ncommit: false\n"
     ));
-    assert!(prompt.ends_with(std::str::from_utf8(&rendered.stdout).unwrap()));
+    let brief = std::str::from_utf8(&rendered.stdout).unwrap().trim_end();
+    assert!(prompt.ends_with(&format!("{brief}\n{OPEN_WAIT}")));
     for forbidden in [
         "When you are done, commit.",
         "Push your branch.",
@@ -1879,7 +1883,7 @@ setInterval(() => {}, 30_000);
             launch["terminal"]["generation"]
         );
         assert_eq!(report["cwd"], path.to_str().unwrap());
-        assert_eq!(report["brief"], BRIEF);
+        assert_eq!(report["brief"], format!("{BRIEF}{}", super::OPEN_WAIT));
         assert_eq!(report["model"], MODEL);
         assert_eq!(report["effort"], EFFORT);
     }

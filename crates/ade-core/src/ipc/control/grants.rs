@@ -1069,6 +1069,7 @@ fn feature_enabled(features: Features, op: &str) -> bool {
         && (op != crate::wire::tasks::DIFF_OP || features.task_diff)
         && (op != crate::wire::tasks::NOT_DONE_OP || features.not_done)
         && (op != "agent.start with task" || features.tasks)
+        && (!crate::wire::project_run::OPS.contains(&op) || features.project_run)
         && (!crate::wire::worktrees::CLEANUP_OPS.contains(&op) || features.worktree_cleanup)
         && (op != crate::wire::worktrees::CHANGES_OP || features.worktree_changes)
         && (op != crate::wire::worktrees::COMMITS_OP || features.worktree_commits)
@@ -1269,67 +1270,17 @@ pub(in crate::ipc) fn context(
     let operations = TABLE
         .iter()
         .flat_map(|row| row.ops.iter().copied())
-        .filter(|op| feature_enabled(features, op))
-        .filter(|op| {
-            matches!(
-                *op,
-                "control.context"
-                    | "control.approval.wait"
-                    | "control.session.open"
-                    | "operation.get"
-                    | "project.list"
-                    | "project.ci"
-                    | "role.list"
-                    | "terminal.list"
-                    | "terminal.read"
-                    | "terminal.wait"
-                    | "worktree.list"
-                    | "worktree.cleanup.plan"
-                    | "worktree.cleanup.log"
-                    | "worktree.changes"
-                    | "worktree.commits"
-                    | "usage.limits"
-                    | "usage.spend"
-                    | "usage.models"
-                    | "pick.hold.list"
-                    | "pick.hold.set"
-                    | "pick.hold.lift"
-                    | "pick.exception.record"
-                    | "pick.history"
-                    | "dialogue.read"
-                    | "agent.start"
-                    | "agent.stop"
-                    | "agent.relaunch"
-                    | "role.remove"
-                    | "role.keep"
-                    | "role.reap"
-                    | "role.set_sandbox"
-                    | "worktree.create"
-                    | "worktree.remove"
-                    | "task.list"
-                    | "task.get"
-                    | "task.diff"
-                    | "task.events"
-                    | "task.report"
-                    | "task.policy.get"
-                    | "task.create"
-                    | "task.update"
-                    | "task.comment"
-                    | "task.archive"
-                    | "sprint.list"
-                    | "sprint.get"
-                    | "sprint.create"
-                    | "sprint.update"
-                    | "sprint.start"
-                    | "sprint.preview"
-                    | "sprint.complete"
-            )
-        })
+        // `agent.start with task` is `agent.start` with a scope of its own, and no operation.
+        .filter(|op| *op != "agent.start with task" && feature_enabled(features, op))
         .filter_map(|op| {
-            let access = if principal.kind == crate::wire::common::PrincipalKind::Owner {
-                b'a'
-            } else {
-                cell(principal.set, op)?
+            let owner = principal.kind == PrincipalKind::Owner;
+            let access = match cell(principal.set, op)? {
+                // The owner has no mailbox, and a session holds no work and no review
+                // (tasks.md 7.3).
+                _ if owner && op == "mail.inbox" => return None,
+                _ if owner => b'a',
+                b'O' if principal.role_id.is_none() => return None,
+                access => access,
             };
             (access != b'-').then(|| ControlOperation {
                 op: op.into(),

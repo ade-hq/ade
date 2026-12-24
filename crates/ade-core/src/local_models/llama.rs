@@ -33,7 +33,7 @@ use super::{
 const CONTEXT_TOKENS: u32 = 4096;
 const PROBE_LIMIT: usize = 128 * 1024;
 const BACKOFF: Duration = Duration::from_millis(100);
-const MODEL_READY_BOUND: Duration = Duration::from_secs(5 * 60);
+pub(super) const MODEL_READY_BOUND: Duration = Duration::from_secs(5 * 60);
 
 static PROFILES: LazyLock<Vec<Profile>> = LazyLock::new(|| {
     reviewed::CATALOGUE

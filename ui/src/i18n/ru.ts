@@ -1653,7 +1653,7 @@ export const ru: typeof en = {
       returnStopPending: "Ожидает остановки",
       returnStopWarning:
         "При остановке сейчас черновик или запрос из очереди может потеряться.",
-      /** A lead or PM without an open wait (docs/contracts/tasks.md 9.2). */
+      /** A role that should hear the team and has no open wait (docs/contracts/tasks.md 9.2). */
       deaf: "не слышит сообщения",
       /** Under that mark in the role's own tab: what to do. */
       deafAdvice: `Роль не ждёт сообщений команды. Напишите ей в терминале: после ответа ${appName} напомнит ей слушать.`,
@@ -2204,6 +2204,8 @@ export const ru: typeof en = {
       },
     },
     inputError: "Терминал не принял ввод или изменение размера.",
+    /** ADE-722: a phone's keys under a question; all three for screen readers. */
+    keys: { title: "Клавиши", up: "Стрелка вверх", down: "Стрелка вниз" },
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
       size: (percent: number) => `Текст ${percent}\u00a0%`,
@@ -4952,7 +4954,7 @@ export const ru: typeof en = {
       ready: "Готова к запуску",
       running: "Запущена",
       crashed: "Ollama неожиданно завершилась",
-      starting: "Запускаем Ollama…",
+      starting: "Запускаем Ollama… В первый раз это может занять минуту",
       stopping: "Останавливаем Ollama…",
       rolling_back: "Запускаем предыдущую версию…",
       install: (size: string) => `Установить Ollama · ${size}`,
@@ -6379,8 +6381,10 @@ export const ru: typeof en = {
           rulesync: `${appName} не смог подготовить навыки и правила для этой папки. Если скачивались Node и Rulesync, проверьте соединение.`,
           io: `${appName} не смог записать навыки и правила в эту папку. Проверьте, открыта ли она для записи и есть ли место на диске.`,
           link: `${appName} не записал навыки и правила: на месте файла или папки стоит ссылка, а по ссылкам он не пишет. Уберите её и попробуйте снова.`,
+          source_changed: `Ваш источник Rulesync изменился после просмотра файлов, поэтому ${appName} ничего не записал в эту папку. Посмотрите файлы ещё раз и передайте их заново.`,
           other: `${appName} не записал навыки и правила в эту папку.`,
         },
+        reviewAgain: "Посмотреть файлы заново",
         changed: `Файлы, которые обновляет ${appName}, изменились без него. ${appName} больше не пишет туда, чтобы не стереть эти изменения.`,
       },
       working: "Проверяем настройки…",

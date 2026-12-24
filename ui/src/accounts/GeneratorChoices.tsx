@@ -1,4 +1,11 @@
-import { For, Show, createSignal, createUniqueId } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  flush,
+} from "solid-js";
 import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
 import { createReadAgain } from "../core/read-again";
 import type { AccountActions, CoreActions } from "../data/projects-source";
@@ -6,7 +13,7 @@ import type { Result } from "../ipc/wire";
 import type { Common_Account } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { accountErrorText } from "./errors";
-import { createHandoverLine } from "./handover-state";
+import { createHandoverLine, handoverTrouble } from "./handover-state";
 
 const text = strings.accounts.generator;
 
@@ -14,6 +21,8 @@ export function GeneratorChoices(props: {
   actions: AccountActions;
   core: CoreActions;
   account: Common_Account;
+  /** Goes up at each press of the row's button for a new review. */
+  reviews: number;
   /** The handover is saved; the account's row says what is not written. */
   onHandedOver: () => void;
 }) {
@@ -35,6 +44,10 @@ export function GeneratorChoices(props: {
     createSignal<Result<"account.generator.layer">>();
   const saved = createHandoverLine(() => props.account.projection_state);
   const source = () => options()?.layer?.folder;
+  // Handed over once already, and their Rulesync changed before the first write.
+  const again = () => handoverTrouble(props.account)?.fix === "review";
+  let block: HTMLDivElement | undefined;
+  let files: HTMLDivElement | undefined;
 
   function clearReview() {
     setPreview(undefined);
@@ -113,14 +126,40 @@ export function GeneratorChoices(props: {
     answer.pressed("preview");
     clearReview();
     await action.run(async () => {
-      setPreview(
-        await props.actions.generatorPreview({
-          account_id: props.account.id,
-          source: dir,
-        }),
+      const review = await props.actions.generatorPreview({
+        account_id: props.account.id,
+        source: dir,
+      });
+      setPreview(review);
+      // Only a new review has them: what was handed over before. The rest and
+      // the confirmation are the person's to tick.
+      setSelected(
+        review.targets
+          .filter((target) => target.chosen && !target.blocked)
+          .map((target) => target.id),
       );
     }, "shown");
   }
+
+  /** Straight to the files, from the source that was handed over. */
+  async function reviewAgain() {
+    // A second press while the first one still reads.
+    if (action.running()) return;
+    setOpen(true);
+    block?.focus();
+    await readOptions();
+    flush();
+    if (action.error()) return;
+    await readPreview();
+    flush();
+    files?.scrollIntoView({ block: "nearest" });
+  }
+  createEffect(
+    () => props.reviews,
+    (presses) => {
+      if (presses) void reviewAgain();
+    },
+  );
 
   async function commit() {
     const review = preview();
@@ -155,7 +194,11 @@ export function GeneratorChoices(props: {
   );
 
   return (
-    <div class="accounts-generator">
+    <div
+      class="accounts-generator"
+      tabindex={-1}
+      ref={(element) => (block = element)}
+    >
       <button
         type="button"
         class="quiet"
@@ -353,12 +396,12 @@ export function GeneratorChoices(props: {
               </Show>
               <Show
                 when={
-                  choice() === "handover" &&
-                  props.account.projection !== "ade" &&
-                  found().layer
+                  (props.account.projection === "ade"
+                    ? again()
+                    : choice() === "handover") && found().layer
                 }
               >
-                <div class="accounts-note">
+                <div class="accounts-note" ref={(element) => (files = element)}>
                   <p>{text.handoverNote}</p>
                   <button
                     type="button"

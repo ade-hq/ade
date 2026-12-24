@@ -1245,7 +1245,7 @@ async fn a_reboot_successor_tells_the_same_session_to_go_on_once() {
     core.restart();
     let successor = last_launch(&core);
     assert_resume(&successor, &pair.second, &source);
-    let line = restart_line(&core);
+    let line = format!("{} {}", restart_line(&core), open_wait::addition(&core));
     assert_eq!(first_message(&successor), Some(line.as_str()));
 
     // Claude Code writes the message into the session, and the history says that it arrived.
@@ -2256,6 +2256,59 @@ async fn codex_task_activity_counts_arrival_and_requires_verified_turn_evidence(
         ).unwrap();
         assert_eq!(notices, 1);
     }
+}
+
+/// Nothing wakes Codex, so a worker there listens by waiting in front (tasks.md 2.4, point 4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_worker_that_waits_for_its_mail_is_not_silent_until_the_wait_is_over() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let claude = core.account(&mut owner).await;
+    let (lead, launch) = core
+        .launch(&mut owner, &project, &claude, "lead", "lead")
+        .await;
+    let mut lead = super::stop_reasons::Lead::of(&core, &project, &lead, &launch).await;
+    let worker = start_codex(&mut owner, &project, &account, "worker").await;
+    let (role, terminal) = (worker["role"]["id"].as_str().unwrap(), &worker["terminal"]);
+    let id = terminal["id"].as_str().unwrap();
+    let generation = terminal["generation"].as_u64().unwrap();
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    prove_codex(&core, terminal, &launch, false).await;
+    let work = lead.gives(&worker).await;
+
+    let service = core.service();
+    let waits = &service.mail.waits;
+    let mail = |ms: u64| json!({"for": [{"kind": "mail"}], "wait_ms": ms});
+    let (mut listening, _) = core.capability(&launch).await;
+    // The notice of the task itself ends the first one.
+    ok(&listening.req("event.wait", mail(0)).await);
+    let request = json!({"t": "req", "id": 100, "op": "event.wait", "args": mail(60_000)});
+    listening.send(&request).await;
+    wait("the open wait", || {
+        (!waits.calls(id, generation).is_empty()).then_some(())
+    })
+    .await;
+    let silent = crate::tasks::warnings::SILENT;
+    let looks = |at: i64| service.pty.test_observe_task_turn(&service, id, at);
+    looks(now() + silent);
+    assert!(work.warnings(&core).is_empty());
+
+    drop(listening);
+    let closed = wait("the end of the wait", || {
+        let (work, _) = waits.quiet_activity(role, id, generation);
+        work.last_end.filter(|_| work.open == 0)
+    })
+    .await;
+    looks(closed + silent - 1);
+    assert!(work.warnings(&core).is_empty());
+    looks(closed + silent);
+    let warning = json!({"kind": "silent", "since": timestamp(closed),
+        "at": timestamp(closed + silent)});
+    assert_eq!(work.warnings(&core), [warning]);
 }
 
 fn finished_handover(core: &Core, started: &Value) -> Option<(String, i64)> {

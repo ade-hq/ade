@@ -640,7 +640,8 @@ async fn a_recovery_waits_for_the_model_before_it_sends_its_line() {
         };
         assert_resume(&next, account, &launch);
         assert_model(&next, SONNET);
-        assert_eq!(first_message(&next), Some(restart_line(&core).as_str()));
+        let line = format!("{} {}", restart_line(&core), open_wait::addition(&core));
+        assert_eq!(first_message(&next), Some(line.as_str()));
     }
 }
 

@@ -2,7 +2,7 @@
 // the core in parts (adapters.md 13.6).
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
-import type { AnswerDraft } from "./agent-question";
+import { isBegun, type AnswerDraft } from "./agent-question";
 import { byteLength } from "./approval-input";
 
 type InputPart = NonNullable<Result<"dialogue.turn">["input_part"]>;
@@ -62,9 +62,7 @@ const kept = new Map<string, KeptRequest>();
 const KEPT_REQUESTS = 16;
 
 const holdsAnswer = ({ answers }: KeptRequest) =>
-  answers?.some(
-    ({ choices, ownChosen, own }) => choices.length > 0 || ownChosen || own,
-  ) ?? false;
+  answers?.some(isBegun) ?? false;
 
 export const keptRequest = (requestId: string): KeptRequest =>
   kept.get(requestId) ?? {
