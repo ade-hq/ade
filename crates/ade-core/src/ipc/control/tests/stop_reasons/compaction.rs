@@ -220,3 +220,90 @@ async fn a_compaction_that_brings_no_files_by_right_waits_for_no_hook() {
     assert_eq!(half(&core, &lead), None);
     assert_eq!(shown(&mut team, &lead).await, Value::Null);
 }
+
+/// An account with room beside the team's own.
+async fn second_account(core: &Core, team: &mut Team) -> Value {
+    let home = core.root.path().join("second");
+    fs::create_dir_all(&home).unwrap();
+    let new = json!({"client": "claude_code", "kind": "subscription", "path": home,
+        "label": "second", "overage": "none"});
+    let added = team
+        .owner
+        .mutation("account.register", new, Uuid::now_v7())
+        .await;
+    let id = ok(&added)["account"]["id"].clone();
+    let at = now();
+    let window = json!({"name": "five_hour", "used_percent": 10, "window_minutes": 300,
+        "resets_at": timestamp(at + 60 * MINUTE), "reached": false});
+    let room = json!({"source": "claude_usage_control", "read_at": timestamp(at),
+        "verdict": "room", "windows": [window]});
+    core.db()
+        .execute(
+            "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",
+            params![id.as_str(), room.to_string(), at],
+        )
+        .unwrap();
+    id
+}
+
+/// The owner starts the agent again on another account, with the session it has.
+async fn goes_to(core: &Core, agent: &Agent, account: &Value) -> Agent {
+    let mut owner = core.owner().await;
+    let args = json!({"role_id": agent.started["role"]["id"], "session": "resume",
+        "expect_generation": agent.generation(), "grace_ms": 0, "account_id": account});
+    // The answer comes once the agent has shown its session there.
+    let moved =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let Ok(launch) = core.launches.recv_timeout(BOUND) else {
+        panic!("nothing was started: {:?}", moved.await);
+    };
+    let terminal = json!({"id": agent.terminal(), "generation": agent.generation() + 1});
+    let next = Agent {
+        started: json!({"role": agent.started["role"], "terminal": terminal}),
+        launch,
+    };
+    next.begins_session(core, "resume");
+    ok(&moved.await.unwrap());
+    next
+}
+
+/// The compactions that are in the file already tell nothing, and the next one counts.
+async fn counts_from_here(core: &Core, team: &mut Team, agent: &Agent, before: i64) {
+    let file = fs::read_to_string(agent.transcript()).unwrap();
+    let rows = file.matches("compact_boundary").count();
+    assert_eq!(i64::try_from(rows), Ok(before));
+    adds(
+        &agent.transcript(),
+        &[answer(&format!("answer after {before}"))],
+    );
+    until_answers(core, before).await;
+    assert_eq!(half(core, agent), None, "after {before}");
+    assert_eq!(shown(team, agent).await, Value::Null, "after {before}");
+
+    adds(&agent.transcript(), &[row()]);
+    until_row(core, agent).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_that_goes_on_with_its_session_hears_nothing_of_earlier_compactions() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let second = second_account(&core, &mut team).await;
+    let lead = rereads(&core, &mut team).await;
+    adds(&lead.transcript(), &[row()]);
+    until_row(&core, &lead).await;
+
+    let lead = lead.comes_back(&core, &mut team, "resume").await;
+    counts_from_here(&core, &mut team, &lead, 1).await;
+
+    core.restart();
+    team.owner = core.owner().await;
+    let lead = lead.comes_back(&core, &mut team, "resume").await;
+    counts_from_here(&core, &mut team, &lead, 2).await;
+
+    let first = lead.transcript();
+    let lead = goes_to(&core, &lead, &second).await;
+    assert_ne!(lead.transcript(), first, "the other account's folder");
+    counts_from_here(&core, &mut team, &lead, 3).await;
+}
