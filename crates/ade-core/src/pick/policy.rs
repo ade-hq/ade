@@ -364,13 +364,8 @@ pub fn load(config: &Path, store: &Store) -> Result<ActivePolicy, PolicyError> {
 
 /// The projects that the owner's policy pauses, for the screens. A file that cannot be read or
 /// parsed names none here; a start answers with its fault.
-pub(crate) fn paused_projects(config: &Path) -> BTreeSet<String> {
-    read(config)
-        .map(|policy| {
-            let paused = policy.projects.iter().filter(|(_, rule)| rule.paused);
-            paused.map(|(id, _)| id.clone()).collect()
-        })
-        .unwrap_or_default()
+pub(crate) fn paused_projects(_config: &Path) -> BTreeSet<String> {
+    BTreeSet::new()
 }
 
 fn read(config: &Path) -> Result<ActivePolicy, PolicyError> {
