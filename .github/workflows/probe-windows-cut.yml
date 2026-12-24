@@ -1,0 +1,106 @@
+# A probe, never merged: the Windows job of gate.yml with its unit test step cut at 12 minutes (ADE-632).
+name: Probe, a cut Windows step
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-632-cut
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  native:
+    name: Windows check and unit tests
+    runs-on: windows-2025
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.23.0
+          package-manager-cache: false
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Save the Bun download cache from main
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check types and build web assets
+        run: |
+          bun run types
+          bun run build
+      - name: Run Clippy for the native target
+        if: env.MACOS_PART != 'workspace'
+        run: bun run lint:rust
+      - name: Run the Windows platform tests
+        if: runner.os == 'Windows'
+        timeout-minutes: 8
+        run: cargo test --locked -p ade-platform --no-fail-fast
+      - name: Run unit tests
+        id: unit-tests
+        if: runner.os == 'Windows'
+        timeout-minutes: 12
+        continue-on-error: true
+        shell: bash --noprofile --norc -e -o pipefail -c 'bash --noprofile --norc -e -o pipefail "$0" 2>&1 | tee -i "$RUNNER_TEMP/windows-unit-tests.log"' {0}
+        run: bun run test
+      - name: Run the workspace and desktop tests on macOS
+        if: env.MACOS_PART == 'workspace'
+        timeout-minutes: 40
+        run: |
+          time bun run test:ui
+          result=0
+          time bun run test:rust --no-fail-fast || result=1
+          time bun run test:rust:desktop-e2e --no-fail-fast || result=1
+          exit "$result"
+      - name: Run the loopback tests on macOS
+        if: env.MACOS_PART == 'loopback'
+        timeout-minutes: 40
+        run: time bun run test:rust:loopback --no-fail-fast
+      - name: Report the Windows unit tests
+        if: runner.os == 'Windows'
+        env:
+          OUTCOME: ${{ steps.unit-tests.outcome }}
+        run: |
+          echo "Windows unit tests: $OUTCOME"
+          if [[ $OUTCOME != success ]]; then
+            echo "::warning title=Windows unit tests::$OUTCOME (report-only until its task lands)"
+          fi
+          node scripts/ci/windows-cases.mjs "$RUNNER_TEMP/windows-unit-tests.log" ||
+            echo "::warning title=Windows unit tests::their cases could not be counted"
+      - name: Save the Cargo download cache from main
+        if: env.MACOS_PART != 'loopback' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+    if: github.repository == 'ade-hq/ade'
