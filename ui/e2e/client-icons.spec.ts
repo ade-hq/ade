@@ -4,7 +4,13 @@
 // for Codex; a core that serves the owner's own icon (`account.client_icons`,
 // core-ipc 14) replaces the shipped mark. The core here is a bridge in the
 // page: no real core, client or account is involved.
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import {
   addCoreBridge,
   shot as checkedShot,
@@ -402,6 +408,36 @@ async function token(page: Page, name: `--${string}`) {
   }, name);
 }
 
+/**
+ * How far each drawn letter in view stands out from its own plate (WCAG). The
+ * plate is opaque, so the ground around it does not count.
+ */
+async function letterContrasts(scope: Locator): Promise<number[]> {
+  return scope.locator("svg.client-mark").evaluateAll((marks) => {
+    const luminance = (colour: string) => {
+      const parts = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(colour);
+      if (!parts) throw new Error(`not an opaque colour: ${colour}`);
+      const [r, g, b] = parts.slice(1).map((part) => {
+        const channel = Number(part) / 255;
+        return channel <= 0.04045
+          ? channel / 12.92
+          : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    return marks
+      .filter((mark) => mark.checkVisibility())
+      .map((mark) => {
+        const style = getComputedStyle(mark);
+        const [light = 0, dark = 0] = [
+          luminance(style.color),
+          luminance(style.backgroundColor),
+        ].sort((a, b) => b - a);
+        return (light + 0.05) / (dark + 0.05);
+      });
+  });
+}
+
 async function noSideScroll(page: Page, width: number) {
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
@@ -574,6 +610,74 @@ for (const width of [390, 1440]) {
     );
   });
 }
+
+// ADE-608: a drawn letter took the colour of the button around it, white on
+// the selected tab, and was lost on its plate in the light theme.
+for (const theme of ["dark", "light"] as const)
+  for (const width of [390, 1440]) {
+    const at = `ru-${String(width)}-${theme}`;
+    const readable = async (scope: Locator) => {
+      await expect(scope.locator("svg.client-mark").first()).toBeVisible();
+      for (const contrast of await letterContrasts(scope))
+        expect(contrast).toBeGreaterThanOrEqual(4.5);
+    };
+    const show = async (page: Page, url: string, own?: Common_Terminal[]) => {
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.theme.v1", value),
+        theme,
+      );
+      await open(page, width, url, { terminals: own });
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    };
+    const capture = async (page: Page, info: TestInfo, name: string) => {
+      await noSideScroll(page, width);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await checkedShot(page, {
+        path: info.outputPath(`ade-608-mark-${name}-${at}.png`),
+        animations: "disabled",
+      });
+    };
+
+    test(`a drawn letter reads on the selected tab and in the menu beside it, ${at}`, async ({
+      page,
+    }, info) => {
+      await show(
+        page,
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+        [terminal],
+      );
+      await readable(
+        page.locator(".terminal-tabs").getByRole("tab", { selected: true }),
+      );
+      await page.getByRole("button", { name: "Терминал с агентом" }).click();
+      await readable(page.getByRole("group", { name: "Терминал с агентом" }));
+      await readable(page.locator("body"));
+      await capture(page, info, "tab-menu");
+    });
+
+    test(`a drawn letter reads on the start button and in the list of clients, ${at}`, async ({
+      page,
+    }, info) => {
+      await show(page, `/?project=${projectId}`);
+      await page
+        .locator(".single-agent")
+        .getByRole("button", { name: "Запустить агента", exact: true })
+        .click();
+      const form = page.locator(".single-agent-start");
+      const start = form.getByRole("button", {
+        name: "Запустить Claude Code",
+        exact: true,
+      });
+      await expect(start).toBeEnabled();
+      await readable(start);
+      await start.scrollIntoViewIfNeeded();
+      await capture(page, info, "start");
+      await form.locator(".client-select").getByRole("combobox").click();
+      await readable(page.getByRole("listbox"));
+      await readable(page.locator("body"));
+      await capture(page, info, "start-menu");
+    });
+  }
 
 test("an icon the core serves replaces the shipped mark", async ({ page }) => {
   await open(
