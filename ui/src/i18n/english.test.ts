@@ -69,3 +69,8 @@ test("account-hooks: the row of a role whose client asks about the hooks", () =>
     "Developer: Codex asks about adehq's hooks",
   );
 });
+
+test("agent-requests: a row says whether the agent asks or needs a permission", () => {
+  expect(title("question")).toBe("Developer: waiting for your answer");
+  expect(title("permission")).toBe("Developer: your permission is needed");
+});
