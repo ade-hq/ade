@@ -2,12 +2,15 @@ import { render } from "@solidjs/web";
 import { createSignal } from "solid-js";
 import { guessDeviceName, refusesToken } from "../data/lan";
 import { CoreBye, CoreError } from "../ipc/client";
-import { irohCarrier, type RemoteCore } from "../ipc/iroh";
+import { irohCarrier, loadWasm, type RemoteCore } from "../ipc/iroh";
 import { applyTheme } from "../shell/themes";
 import { strings } from "../strings";
 import { PhonePairingPage, type PhonePhase } from "./PairingPage";
 import { loadPhoneApp, PhoneBuildError } from "./loader";
+import { openPhone } from "./opening";
 import {
+  keepBuild,
+  pairedWith,
   pairPhone,
   parseLink,
   PhoneStorageError,
@@ -83,39 +86,39 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
     setError(message);
   }
 
-  async function openApp(core: RemoteCore, key: Uint8Array) {
-    const carrier = irohCarrier(core, key);
-    const client = await remoteSession(carrier);
-    let failure: Error | undefined;
-    const stopWatching = client.onClose((problem) => {
-      failure = problem;
-    });
-    let removeStyle: (() => void) | undefined;
-    try {
-      const version = await loadPhoneApp(client.welcome.core.build);
-      removeStyle = version.removeStyle;
-      if (failure) throw failure;
-      unmount?.();
-      const app = version.mount(root, {
-        carrier,
-        welcome: client.welcome,
-        core,
-        key,
-        revoked: () => revoked(core),
-      });
-      resumeApp = app.resume;
-      suspendApp = app.suspend;
-      unmount = () => {
-        app.dispose();
-        version.removeStyle();
-      };
-    } catch (problem) {
-      client.close();
-      removeStyle?.();
-      throw problem;
-    } finally {
-      stopWatching();
-    }
+  function openApp(core: RemoteCore, key: Uint8Array) {
+    return openPhone(
+      {
+        kept: pairedWith(core)?.build,
+        load: loadPhoneApp,
+        loadConnection: loadWasm,
+        async connect() {
+          const carrier = irohCarrier(core, key);
+          return { carrier, client: await remoteSession(carrier) };
+        },
+        show(app, mount, build) {
+          unmount?.();
+          unmount = undefined;
+          app.applyStyle();
+          try {
+            const mounted = mount(root);
+            resumeApp = mounted.resume;
+            suspendApp = mounted.suspend;
+            unmount = () => {
+              mounted.dispose();
+              app.removeStyle();
+            };
+          } catch (problem) {
+            app.removeStyle();
+            root.replaceChildren();
+            showPairing();
+            throw problem;
+          }
+          keepBuild(core, build);
+        },
+      },
+      { core, key, revoked: () => revoked(core) },
+    );
   }
 
   async function attempt(
@@ -198,12 +201,7 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
     if (link.secret !== null) {
       void attempt(link.core, { secret: link.secret });
     } else {
-      const saved = readCore();
-      if (
-        saved?.paired &&
-        saved.core.endpoint === link.core.endpoint &&
-        saved.core.relay === link.core.relay
-      ) {
+      if (pairedWith(link.core)) {
         void attempt(link.core);
         return;
       }
