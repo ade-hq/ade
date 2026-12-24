@@ -1,14 +1,16 @@
 // What a person has chosen in a form that starts an agent (ADE-670). The page
 // keeps it outside the form, which leaves the page without a connection and on
 // another tab. A start or closing the form ends it; nothing is stored.
-import { createSignal } from "solid-js";
+import { createSignal, untrack } from "solid-js";
 import type { ClientPick, ModelNames } from "./launch-account";
 import type { RoleLaunchDefaults } from "./CoreRoleForm";
 import type {
+  Common_Account,
   Common_AccountClient,
   Common_RolePermission,
   Terminals_PastSession,
 } from "../ipc/wire.generated";
+import { strings } from "../strings";
 import type { RoleLanguage } from "./answer-language";
 
 /** Chosen from a list that can change: the name tells which one is gone. */
@@ -35,8 +37,6 @@ export function createStartDraft() {
     permission: createSignal<Common_RolePermission>(),
     named: createSignal<ModelNames>(),
     session: createSignal<SessionChoice>(),
-    /** The hand-run agent that the person takes over, by its terminal and session. */
-    adopted: createSignal<{ of: string; defaults: RoleLaunchDefaults }>(),
   };
   return {
     ...fields,
@@ -52,12 +52,48 @@ export function createStartDraft() {
       fields.permission[1](undefined);
       fields.named[1](undefined);
       fields.session[1](undefined);
-      fields.adopted[1](undefined);
     },
   };
 }
 
 export type StartDraft = ReturnType<typeof createStartDraft>;
+
+/**
+ * The form that starts an agent in place of a hand-run one. Its choices are its
+ * own: they end when the person dismisses it, or another terminal is offered.
+ */
+export function createHandDraft() {
+  const form = createStartDraft();
+  const [adopted, setAdopted] = createSignal<{
+    of: string;
+    defaults: RoleLaunchDefaults;
+  }>();
+  const clear = () => {
+    form.clear();
+    setAdopted(undefined);
+  };
+  /** `of` is the terminal with its session that the page offers now. */
+  const offer = (of: string) => {
+    const now = untrack(adopted);
+    if (now && now.of !== of) clear();
+  };
+  return {
+    form,
+    clear,
+    offer,
+    adopt(of: string, defaults: RoleLaunchDefaults) {
+      offer(of);
+      setAdopted({ of, defaults });
+    },
+    /** What the person has agreed to start, for this offer only. */
+    pending(of: string): RoleLaunchDefaults | undefined {
+      const now = adopted();
+      return now?.of === of ? now.defaults : undefined;
+    },
+  };
+}
+
+export type HandDraft = ReturnType<typeof createHandDraft>;
 
 export function accountChoice(
   listed: readonly { id: string; label: string }[],
@@ -83,6 +119,37 @@ export function goneChoice(
   return choice && listed && !listed.some(({ id }) => id === choice.id)
     ? choice
     : undefined;
+}
+
+/**
+ * The named account that the form does not offer now. Its field goes on naming
+ * it, and nothing starts: the default account is another choice. `why` waits
+ * until it is known whose accounts the form offers.
+ */
+export function goneAccount(
+  choice: Choice | undefined,
+  listed: readonly Pick<Common_Account, "id" | "client">[] | undefined,
+  offer: {
+    known: boolean;
+    clients: readonly Common_AccountClient[];
+    /** The plan gives the client: the form has the accounts of all of them. */
+    byPlan: boolean;
+    /** Filled in by the page: on another client it does not apply, as nobody chose it. */
+    given?: Choice;
+  },
+): (Choice & { why?: string }) | undefined {
+  if (!choice || !listed) return undefined;
+  const account = listed.find(({ id }) => id === choice.id);
+  if (!account) return { ...choice, why: strings.accounts.plan.removed };
+  if (offer.clients.includes(account.client) || choice === offer.given)
+    return undefined;
+  if (!offer.known) return choice;
+  return {
+    ...choice,
+    why: offer.byPlan
+      ? strings.accounts.plan.clientUnavailable
+      : strings.handover.resumeReasons.client_mismatch,
+  };
 }
 
 /** Its field goes on naming it, and nothing can choose it again. */

@@ -31,7 +31,7 @@ import {
 } from "../core/CoreRoster";
 import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
 import { createClientPick } from "../core/launch-account";
-import { createStartDraft } from "../core/start-draft";
+import { createHandDraft, createStartDraft } from "../core/start-draft";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import {
@@ -177,6 +177,7 @@ export function ProjectPage(props: {
     overview: createStartDraft(),
     agents: createStartDraft(),
     terminals: createStartDraft(),
+    hand: createHandDraft(),
   };
   createEffect(
     () =>
@@ -564,6 +565,7 @@ export function ProjectPage(props: {
                       onTerminals={() => links.onTab("terminals")}
                       places={rolePlaces}
                       draft={startDrafts.overview}
+                      handDraft={startDrafts.hand}
                     >
                       {blocks}
                     </SingleAgent>

@@ -8,6 +8,7 @@ import type {
   Terminals_PastSession,
 } from "../src/ipc/wire.generated";
 import { breakable, line } from "./support/connection";
+import { addLateAnswers, publishEvent } from "./support/late-answer";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
@@ -84,8 +85,6 @@ type Again = {
   open: () => void;
   /** When it closed the last one, by the page's clock. */
   closed: number;
-  /** An account that the core no longer has on the next connection. */
-  gone?: string;
   /** The past sessions that the core finds; without them it names none. */
   sessions?: Terminals_PastSession[];
 };
@@ -131,32 +130,18 @@ function connectsAnew() {
           return;
         }
       }
-      if (
-        (again.gone || again.sessions) &&
-        message instanceof Uint8Array &&
-        message[0] === 0
-      ) {
+      if (again.sessions && message instanceof Uint8Array && message[0] === 0) {
         const frame = JSON.parse(
           new TextDecoder().decode(message.subarray(1)),
         ) as {
-          result?: {
-            snapshot?: { accounts?: { id: string }[] };
-            terminals?: unknown[];
-            past_sessions?: unknown;
-          };
+          result?: { terminals?: unknown[]; past_sessions?: unknown };
         };
         const { result } = frame;
-        const snapshot = result?.snapshot;
-        if (snapshot?.accounts || result?.terminals) {
-          if (snapshot?.accounts)
-            snapshot.accounts = snapshot.accounts.filter(
-              ({ id }) => id !== again.gone,
-            );
-          else if (result && again.sessions)
-            result.past_sessions = {
-              plan_account_id: null,
-              sessions: again.sessions,
-            };
+        if (result?.terminals) {
+          result.past_sessions = {
+            plan_account_id: null,
+            sessions: again.sessions,
+          };
           const body = new TextEncoder().encode(JSON.stringify(frame));
           callback({
             ...(raw as object),
@@ -675,6 +660,7 @@ for (const [language, width] of [
       }, info) => {
         test.skip(browserName !== "chromium", "one browser checks the forms");
         await page.clock.install();
+        await addLateAnswers(page);
         await open(page, `/?project=${singleId}`, {}, connectsAnew);
         const { toggle, form, account } = parts(page);
         const start = form.getByRole("button", {
@@ -684,17 +670,54 @@ for (const [language, width] of [
         await toggle.click();
         await pick(page, account, night);
         await expect(start).toBeEnabled();
-        await tenSecondsAway(page, () =>
-          page.evaluate((id) => {
-            (window as unknown as { ADE_AGAIN: Again }).ADE_AGAIN.gone = id;
-          }, nightAccount),
-        );
+        await tenSecondsAway(page);
+        // The core sends what happened meanwhile, and no new snapshot.
+        await publishEvent(page, "account.removed", 100, {
+          account_id: nightAccount,
+        });
         await expect(account).toContainText(night);
         await expect(account).toHaveAccessibleDescription("Аккаунт удалён");
         await expect(start).toBeDisabled();
         await frame(page, info.outputPath("ade-670-gone-ru-390.png"));
         await pick(page, account, "Claude, основной");
         await expect(start).toBeEnabled();
+      });
+
+      test("the form for a hand-run agent leaves nothing in the ordinary one", async ({
+        page,
+        browserName,
+      }) => {
+        test.skip(browserName !== "chromium", "one browser checks the forms");
+        const hand = {
+          ...terminals.find(({ project_id }) => project_id === singleId)!,
+          agent: undefined,
+          accounts: undefined,
+          hand_session: { client: "claude_code" as const },
+        };
+        await page.clock.install();
+        await addLateAnswers(page);
+        await open(
+          page,
+          `/?project=${singleId}`,
+          { terminals: [hand] },
+          connectsAnew,
+        );
+        const { toggle, form, language } = parts(page);
+        const press = (name: string) =>
+          page.getByRole("button", { name, exact: true }).click();
+        // Without its account the session cannot be taken over.
+        await press("Сделать агентом");
+        await press("Запустить нового агента");
+        await pick(page, language, "Английский");
+        await tenSecondsAway(page);
+        await expect(language).toHaveText("Английский");
+
+        await publishEvent(page, "terminal.removed", 100, {
+          terminal_id: hand.id,
+        });
+        await expect(form).toHaveCount(0);
+        await toggle.click();
+        await expect(language).toHaveText("Как у клиента");
       });
 
       test("the start form says that the chosen session is gone", async ({

@@ -67,6 +67,7 @@ import type { ProjectTerminalActions } from "./ProjectTerminals";
 import {
   accountChoice,
   folderChoice,
+  goneAccount,
   goneChoice,
   goneOption,
   type Choice,
@@ -129,17 +130,13 @@ export function CoreRoleForm(props: {
       : undefined,
   );
   const ownClient = () => picked() ?? props.defaults?.client ?? "claude_code";
-  const [ownAccount, setAccount] = createSignal<Choice | undefined>(
-    props.defaults?.account_id
-      ? {
-          id: props.defaults.account_id,
-          name: accountName(
-            props.controls.accounts(),
-            props.defaults.account_id,
-          ),
-        }
-      : undefined,
-  );
+  const givenAccount: Choice | undefined = props.defaults?.account_id
+    ? {
+        id: props.defaults.account_id,
+        name: accountName(props.controls.accounts(), props.defaults.account_id),
+      }
+    : undefined;
+  const [ownAccount, setAccount] = createSignal(givenAccount);
   const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
   const [language, setLanguage] = createSignal<RoleLanguage>();
   const [permission, setPermission] = createSignal<Common_RolePermission>();
@@ -198,19 +195,24 @@ export function CoreRoleForm(props: {
   /** The client field stands on «По плану». */
   const onPlan = () => planGivesClient() && !selectedAccount();
   const clientLine = () => clientAtLimit(atLimit(), stays(), onPlan());
+  /** Whose accounts the field offers. */
+  const accountClients = () =>
+    planGivesClient() ? choice.open() : [ownClient()];
   const accounts = () =>
-    accountsOf(
-      props.controls.accounts()?.list(),
-      planGivesClient() ? choice.open() : [ownClient()],
-    );
+    accountsOf(props.controls.accounts()?.list(), accountClients());
   const pickedAccount = (listed = accounts()) =>
     listed.find((entry) => entry.id === ownAccount()?.id);
   const selectedAccount = (listed = accounts()) =>
     pickedAccount(listed)?.id ?? "";
-  const goneAccount = () =>
+  const unoffered = () =>
     resume()
       ? undefined
-      : goneChoice(ownAccount(), props.controls.accounts()?.list());
+      : goneAccount(ownAccount(), props.controls.accounts()?.list(), {
+          known: planMode() !== "loading",
+          clients: accountClients(),
+          byPlan: planGivesClient(),
+          given: givenAccount,
+        });
   const goneFolder = () =>
     resume()
       ? undefined
@@ -218,7 +220,7 @@ export function CoreRoleForm(props: {
           ownFolder(),
           props.controls.client() && props.controls.worktrees(),
         );
-  const gone = () => Boolean(goneAccount() || goneFolder());
+  const gone = () => Boolean(unoffered() || goneFolder());
   /** The client of the form's own fields: an account picked by name brings its client. */
   const client = () => pickedAccount()?.client ?? ownClient();
   const named = createNamedModel(client, props.defaults);
@@ -511,27 +513,29 @@ export function CoreRoleForm(props: {
                 class="start-account"
                 label={text.account}
                 describedBy={
-                  goneAccount()
+                  unoffered()?.why
                     ? goneAccountId
-                    : planLine()
+                    : !unoffered() && planLine()
                       ? planPickId
                       : undefined
                 }
-                value={goneAccount()?.id ?? selectedAccount()}
+                value={unoffered()?.id ?? selectedAccount()}
                 disabled={busy()}
                 options={[
                   { value: "", label: firstAccount() },
                   ...accountOptions(accounts(), planGivesClient()),
-                  ...goneOption(goneAccount()),
+                  ...goneOption(unoffered()),
                 ]}
                 onChange={(id) => setAccount(accountChoice(accounts(), id))}
               />
-              <Show when={goneAccount()}>
-                <small id={goneAccountId} class="handover-why">
-                  {strings.accounts.plan.removed}
-                </small>
+              <Show when={unoffered()?.why}>
+                {(why) => (
+                  <small id={goneAccountId} class="handover-why">
+                    {why()}
+                  </small>
+                )}
               </Show>
-              <Show when={!goneAccount() && planLine()}>
+              <Show when={!unoffered() && planLine()}>
                 {(line) => (
                   <small id={planPickId} class="handover-why">
                     {line()}

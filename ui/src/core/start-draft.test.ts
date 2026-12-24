@@ -2,7 +2,14 @@
 import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import type { Terminals_PastSession } from "../ipc/wire.generated";
-import { createStartDraft, goneChoice, sessionOf } from "./start-draft";
+import { strings } from "../strings";
+import {
+  createHandDraft,
+  createStartDraft,
+  goneAccount,
+  goneChoice,
+  sessionOf,
+} from "./start-draft";
 
 const row = (
   session_id: string,
@@ -79,6 +86,82 @@ test("only a list that was read says that a choice is gone", () => {
   expect(goneChoice(undefined, [])).toBeUndefined();
 });
 
+test("a named account that the form does not offer any more stays named, with its reason", () => {
+  const choice = { id: "night", name: "Night" };
+  const listed = [
+    { id: "main", client: "claude_code" },
+    { id: "night", client: "codex" },
+  ] as const;
+  const plan = {
+    known: true,
+    clients: ["claude_code", "codex"],
+    byPlan: true,
+  } as const;
+  const own = {
+    known: true,
+    clients: ["claude_code"],
+    byPlan: false,
+  } as const;
+  expect(goneAccount(choice, listed, plan)).toBeUndefined();
+  // The plan was switched off: the form is on its own client again.
+  expect(goneAccount(choice, listed, own)).toEqual({
+    ...choice,
+    why: strings.handover.resumeReasons.client_mismatch,
+  });
+  // The plan still gives the client, and this one cannot be started any more.
+  expect(
+    goneAccount(choice, listed, { ...plan, clients: ["claude_code"] }),
+  ).toEqual({ ...choice, why: strings.accounts.plan.clientUnavailable });
+  expect(goneAccount(choice, [listed[0]], plan)).toEqual({
+    ...choice,
+    why: strings.accounts.plan.removed,
+  });
+  // Until the plan is read the field keeps the name and gives no reason.
+  expect(goneAccount(choice, listed, { ...own, known: false })).toEqual(choice);
+  expect(goneAccount(choice, undefined, own)).toBeUndefined();
+  // The account of a hand-run agent, in a form that stands on another client.
+  const given = { ...own, given: choice };
+  expect(goneAccount(choice, listed, given)).toBeUndefined();
+  expect(goneAccount({ ...choice }, listed, given)?.why).toBeDefined();
+  expect(goneAccount(choice, [listed[0]], given)?.why).toBeDefined();
+  expect(goneAccount(undefined, listed, own)).toBeUndefined();
+});
+
+test("the form for a hand-run agent keeps its choices for that agent only", () => {
+  const draft = createHandDraft();
+  const defaults = { client: "codex" } as const;
+  const [language, setLanguage] = draft.form.language;
+  const fill = () => {
+    draft.adopt("one", defaults);
+    setLanguage("en");
+    flush();
+  };
+  fill();
+  // The same terminal after a lost connection.
+  draft.offer("one");
+  flush();
+  expect(draft.pending("one")).toEqual(defaults);
+  expect(language()).toBe("en");
+
+  draft.offer("two");
+  flush();
+  expect(draft.pending("one")).toBeUndefined();
+  expect(language()).toBeUndefined();
+
+  fill();
+  expect(draft.pending("two")).toBeUndefined();
+  draft.adopt("two", defaults);
+  flush();
+  expect(draft.pending("two")).toEqual(defaults);
+  expect(language()).toBeUndefined();
+
+  fill();
+  draft.clear();
+  flush();
+  expect(draft.pending("one")).toBeUndefined();
+  expect(language()).toBeUndefined();
+});
+
 test("a cleared draft is as a new one", () => {
   const draft = createStartDraft();
   const values = () =>
@@ -97,7 +180,6 @@ test("a cleared draft is as a new one", () => {
   draft.permission[1]("full");
   draft.named[1]({ client: "codex", model: "m" });
   draft.session[1](own("older"));
-  draft.adopted[1]({ of: "t", defaults: { client: "codex" } });
   flush();
   expect(values().filter((value, at) => value === before[at])).toEqual([null]);
   draft.clear();

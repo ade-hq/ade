@@ -34,8 +34,10 @@ import {
   accountChoice,
   createStartDraft,
   folderChoice,
+  goneAccount,
   goneChoice,
   goneOption,
+  type HandDraft,
   type StartDraft,
 } from "./start-draft";
 import { NoAccount } from "../accounts/NoAccount";
@@ -120,11 +122,7 @@ import {
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import type { RolePlaces } from "./RolePlace";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
-import {
-  adoptionText,
-  writesInDialogue,
-  type RoleLaunchDefaults,
-} from "./CoreRoleForm";
+import { adoptionText, writesInDialogue } from "./CoreRoleForm";
 import type { RoleAdoption } from "./RoleAdoption";
 
 const text = strings.terminal.single;
@@ -149,6 +147,8 @@ export function SingleAgent(props: {
   places?: RolePlaces;
   /** What the start form holds, whatever becomes of the form. */
   draft: StartDraft;
+  /** The same for the form in place of a hand-run agent. */
+  handDraft: HandDraft;
   /** The overview's blocks, under the agent's card. */
   children?: JSX.Element;
 }) {
@@ -266,7 +266,7 @@ export function SingleAgent(props: {
                         controls={props.controls}
                         adoption={props.adoption}
                         open={props.open}
-                        draft={props.draft}
+                        draft={props.handDraft}
                         onOpen={() => props.onOpenTerminal(terminal().id)}
                       />
                     )}
@@ -554,25 +554,23 @@ function HandAgent(props: {
   controls: ProjectTerminalActions;
   adoption: RoleAdoption;
   open: boolean;
-  draft: StartDraft;
+  draft: HandDraft;
   onOpen: () => void;
 }) {
   const live = strings.team.roster.live;
   const client = () => props.terminal.hand_session!.client!;
-  /** The terminal and its session that were offered: another one is asked about anew. */
-  const offered = () =>
+  /** The terminal and its session: another one is asked about anew. */
+  const offered = createMemo(() =>
     JSON.stringify([
       props.terminal.id,
       props.terminal.generation,
-      props.terminal.hand_session,
-    ]);
-  const [adopted, setAdopted] = untrack(() => props.draft.adopted);
-  const pending = () => {
-    const now = adopted();
-    return now?.of === offered() ? now.defaults : undefined;
-  };
-  const setPending = (defaults: RoleLaunchDefaults | undefined) =>
-    setAdopted(defaults && { of: offered(), defaults });
+      client(),
+      props.terminal.hand_session?.session_id,
+    ]),
+  );
+  const draft = untrack(() => props.draft);
+  createEffect(offered, (now) => draft.offer(now));
+  const pending = () => draft.pending(offered());
   const press = createPress();
   const options = heldModelOptions(
     createModelOptions(props.controls.accounts, () => {
@@ -590,7 +588,7 @@ function HandAgent(props: {
     client,
     (_button, defaults) => {
       props.controls.action.clear();
-      setPending(defaults);
+      draft.adopt(offered(), defaults);
       if (defaults.resume) onSettled(() => confirmStop?.focus());
     },
   );
@@ -648,7 +646,7 @@ function HandAgent(props: {
                 open={props.open}
                 defaultClient={defaults().client}
                 onTerminals={props.onOpen}
-                draft={props.draft}
+                draft={draft.form}
               />
             }
           >
@@ -696,7 +694,7 @@ function HandAgent(props: {
                     type="button"
                     class="quiet"
                     onClick={() => {
-                      setPending(undefined);
+                      draft.clear();
                       onSettled(() => adoptButton?.focus());
                     }}
                   >
@@ -1234,19 +1232,27 @@ export function StartForm(props: {
   /** The client field stands on «По плану». */
   const onPlan = () => planGivesClient() && !past.selected() && !account();
   const clientLine = () => clientAtLimit(atLimit(), stays(), onPlan());
+  /** Whose accounts the field offers. */
+  const accountClients = () =>
+    planGivesClient() ? choice.open() : [ownClient()];
   const accounts = () =>
-    accountsOf(
-      props.controls.accounts()?.list(),
-      planGivesClient() ? choice.open() : [ownClient()],
-    );
+    accountsOf(props.controls.accounts()?.list(), accountClients());
   const [ownAccount, setOwnAccount] = draft.account;
   /** The account picked by name, of those the field offers. */
   const pickedAccount = () =>
     accounts().find((entry) => entry.id === ownAccount()?.id);
-  const goneAccount = () =>
+  const unoffered = () =>
     past.selected()
       ? undefined
-      : goneChoice(ownAccount(), props.controls.accounts()?.list());
+      : goneAccount(ownAccount(), props.controls.accounts()?.list(), {
+          // The plan and the client chosen before are read anew on a connection.
+          known:
+            planMode() !== "loading" &&
+            (planMode() !== "unknown" || selection() !== undefined) &&
+            props.controls.savedChoice("agent") !== undefined,
+          clients: accountClients(),
+          byPlan: planGivesClient(),
+        });
   const goneFolder = () =>
     past.selected()
       ? undefined
@@ -1254,7 +1260,7 @@ export function StartForm(props: {
           folder(),
           props.controls.client() && props.controls.worktrees(),
         );
-  const gone = () => Boolean(goneAccount() || goneFolder() || past.lost());
+  const gone = () => Boolean(unoffered() || goneFolder() || past.lost());
   const account = () => pickedAccount()?.id ?? "";
   /** The client of the form's own fields: an account picked by name brings its client. */
   const client = () =>
@@ -1509,30 +1515,32 @@ export function StartForm(props: {
                         class="start-account"
                         label={text.account}
                         describedBy={
-                          goneAccount()
+                          unoffered()?.why
                             ? ids.goneAccount
-                            : planLine()
+                            : !unoffered() && planLine()
                               ? ids.planPick
                               : undefined
                         }
                         name="account"
-                        value={goneAccount()?.id ?? account()}
+                        value={unoffered()?.id ?? account()}
                         disabled={busy()}
                         options={[
                           { value: "", label: launchOrder() },
                           ...accountOptions(accounts(), planGivesClient()),
-                          ...goneOption(goneAccount()),
+                          ...goneOption(unoffered()),
                         ]}
                         onChange={(id) =>
                           setOwnAccount(accountChoice(accounts(), id))
                         }
                       />
-                      <Show when={goneAccount()}>
-                        <small id={ids.goneAccount} class="handover-why">
-                          {strings.accounts.plan.removed}
-                        </small>
+                      <Show when={unoffered()?.why}>
+                        {(why) => (
+                          <small id={ids.goneAccount} class="handover-why">
+                            {why()}
+                          </small>
+                        )}
                       </Show>
-                      <Show when={!goneAccount() && planLine()}>
+                      <Show when={!unoffered() && planLine()}>
                         {(line) => (
                           <small id={ids.planPick} class="handover-why">
                             {line()}
