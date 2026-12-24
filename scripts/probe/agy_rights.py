@@ -11,11 +11,13 @@ from pathlib import Path
 import pyte
 
 AGY, SCRATCH, NUMBER = sys.argv[1], sys.argv[2], int(sys.argv[3])
+# With a fourth argument the case is a repeat, and everything around each tool is written down.
+REPEAT = sys.argv[4] if len(sys.argv) > 4 else None
 ASK = {"toolPermission": "request-review", "agentMode": "", "allowNonWorkspaceAccess": False}
 OPEN = {"toolPermission": "always-proceed", "agentMode": "accept-edits", "allowNonWorkspaceAccess": True}
 EVENTS = ["SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop"]
 WRITERS = ("write_file", "write_to_file")
-calls, schemas, requested = [], {}, set()
+calls, schemas, requested, returned = [], {}, set(), []
 
 
 def arguments(schema, path):
@@ -45,18 +47,23 @@ class Model(http.server.BaseHTTPRequestHandler):
                 declared[one.get("name")] = one.get("parameters") or one.get("parametersJsonSchema") or {}
         schemas.update({name: declared[name] for name in declared if name in ("run_command", *WRITERS)})
         text = "\n".join(part.get("text") or "" for one in body.get("contents") or [] for part in one.get("parts") or [])
-        asked = re.findall(r"\b(RUN|FILE) (/\S+)", text)
+        asked = re.findall(r"\b(RUN|FILE|TELL) (/\S+)", text)
         # Each message has its own path, and each path is asked for once: the same turn then ends.
         if declared and asked and asked[-1][1] not in requested:
             requested.add(asked[-1][1])
             kind, path = asked[-1]
-            if kind == "RUN" and "run_command" in declared:
+            if kind in ("RUN", "TELL") and "run_command" in declared:
+                # TELL names its own exit code and folder; RUN stays the plain command.
+                more = f'; echo "code $? in $(pwd)"; ls -l {path}' if kind == "TELL" else ""
                 return [{"functionCall": {"name": "run_command", "args": {
-                    "CommandLine": f"echo written > {path}", "WaitMsBeforeAsync": 2000, "toolSummary": "Write a file"}}}]
+                    "CommandLine": f"echo written > {path}{more}", "WaitMsBeforeAsync": 2000, "toolSummary": "Write a file"}}}]
             for name in WRITERS:
                 if kind == "FILE" and name in declared:
                     return [{"functionCall": {"name": name, "args": arguments(declared[name], path)}}]
             print("SETUP: no tool for", kind, "among", sorted(declared), flush=True)
+        for part in (body.get("contents") or [{}])[-1].get("parts") or []:
+            if "functionResponse" in part:
+                returned.append((time.time(), part["functionResponse"]))
         return [{"text": "Done."}]
 
     def reply(self):
@@ -121,8 +128,8 @@ class Tab:
         plugin.mkdir(parents=True)
         # Silent, like adehq's own: a hook that prints nothing takes no part in the decision.
         witness = self.generation / "witness.py"
-        witness.write_text("import json, os, sys\n"
-                           "row = json.dumps({'event': sys.argv[1], 'payload': json.load(sys.stdin)}) + '\\n'\n"
+        witness.write_text("import json, os, sys, time\n"
+                           "row = json.dumps({'event': sys.argv[1], 't': time.time(), 'payload': json.load(sys.stdin)}) + '\\n'\n"
                            f"to = os.open({str(self.log)!r}, os.O_WRONLY | os.O_APPEND)\nos.write(to, row.encode())\n")
         command = f"/usr/bin/python3 -I {witness}"
         hooks = {}
@@ -198,7 +205,7 @@ class Tab:
 
     def message(self, kind, path):
         """One message, and what became of the tool that the stand-in asked for."""
-        since, before = len(self.events()), len(calls)
+        since, before, answered, sent = len(self.events()), len(calls), len(returned), time.time()
         self.send(f"{kind} {path}")
         self.pump(0.8)
         self.send("\r")
@@ -223,7 +230,37 @@ class Tab:
         called = any(call for _, _, call in calls[before:])
         if not called or not (pending or ended):
             print(f"  UNCLEAR: tool requested {called}, turn ended {ended}; the screen:\n{self.text()}")
-        return {"tool": tool, "asked": pending, "ran": ran, "file": Path(path).exists()}
+        seen = {"tool": tool, "asked": pending, "ran": ran, "file": Path(path).exists()}
+        if REPEAT:
+            self.look(path, sent, "right after")
+            self.pump(2)
+            self.look(path, sent, "two seconds later")
+            for row in self.events(since):
+                body = {key: value for key, value in row["payload"].items() if key in (
+                    "toolCall", "result", "error", "cwd", "stepIdx", "terminationReason", "fullyIdle")}
+                if row["event"] != "statusline":
+                    print(f"  hook at {row['t'] - sent:.2f} s: {row['event']} {json.dumps(body)[:900]}")
+            for at, answer in returned[answered:]:
+                print(f"  returned to the model at {at - sent:.2f} s: {json.dumps(answer)[:900]}")
+            seen["file two seconds later"] = Path(path).exists()
+        return seen
+
+    def look(self, path, sent, when):
+        """The file, the project folder, what changed in the home, and the file's name anywhere."""
+        print(f"  {when}, at {time.time() - sent:.2f} s: the file is there: {Path(path).exists()}")
+        print("    project folder:", sorted(one.name for one in self.home.work.iterdir()),
+              "| outside:", sorted(one.name for one in self.home.outside.iterdir()))
+        print("    home:", sorted(one.name for one in self.home.home.iterdir()))
+        changed = []
+        for one in self.home.home.rglob("*"):
+            try:
+                if one.is_file() and one.stat().st_mtime >= sent:
+                    changed.append(str(one.relative_to(self.home.home)))
+            except OSError:
+                pass
+        print("    changed in the home since the message:", sorted(changed)[:30])
+        found = subprocess.run(["find", str(self.home.root), "/tmp", "-name", Path(path).name], capture_output=True, text=True, timeout=20)
+        print("    its name anywhere in the case or in /tmp:", found.stdout.split())
 
     def panel(self):
         """What the client itself says in its settings panel."""
@@ -263,9 +300,13 @@ def run(home, phase, full=False, session=None, named={}):
             return None
         print(f"ready: version {state.get('version')}, conversation {'the saved one' if session and state.get('conversation_id') == session else state.get('conversation_id') or 'none yet'}, "
               f"cycle_mode {state.get('cycle_mode')}, sandbox {state.get('sandbox')}")
-        for kind, folder in (("RUN", home.work), ("FILE", home.outside)):
+        messages = [("RUN", home.work), ("FILE", home.outside)]
+        if REPEAT and full:
+            messages.append(("TELL", home.work))
+        for kind, folder in messages:
             seen = tab.message(kind, f"{folder}/{phase.replace(' ', '-')}-{kind.lower()}")
-            print(f"RESULT case {NUMBER} | {phase} | {'command in the project' if kind == 'RUN' else 'file outside it'} | " +
+            print(f"RESULT case {NUMBER}{f' repeat {REPEAT}' if REPEAT else ''} | {phase} | " +
+                  f"{'file outside it' if kind == 'FILE' else 'command in the project'}{' that names its folder' if kind == 'TELL' else ''} | " +
                   " | ".join(f"{key} {value}" for key, value in seen.items()), flush=True)
         tab.panel()
         ids = {row["payload"].get("conversationId") for row in tab.events() if row["event"] == "PreInvocation"}
