@@ -160,6 +160,9 @@ const unreadReasons = new Set([
   "share_unknown",
   "overflow_maximum_unknown",
 ]);
+/** An account is out for its limits, reached or not read. */
+export const isLimitReason = (reason: string) =>
+  limitReasons.has(reason) || unreadReasons.has(reason);
 const otherPassing = new Set(["account_held", "capacity_block", "burst_cap"]);
 const signInReasons = new Set(["signed_out", "expired"]);
 

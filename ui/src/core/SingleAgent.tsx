@@ -267,7 +267,7 @@ export function SingleAgent(props: {
               what={strings.terminal[props.controls.activity()]}
             />
           </Show>
-          <Show when={props.controls.operationError()}>
+          <Show when={props.controls.pageError()}>
             {(error) => (
               <StartError
                 controls={props.controls}

@@ -435,8 +435,8 @@ The role tab's menu has one item, «Заменить агента…», in place
 
 | Field | Content | Default |
 | --- | --- | --- |
-| «Клиент» | installed clients with at least one usable account (accounts.md 2.1), each with its mark; the current one marked «сейчас» | the current client |
-| «Аккаунт» | the chosen client's accounts, each with its limit line as the move form shows it | the current account for the current client; for another client its saved account, else the launch order (accounts.md 3.1), shown as «По умолчанию · <account>» |
+| «Клиент» | the clients, each with its mark; the current one marked «сейчас». Another one is unavailable, with its reason, only when it is not installed or none of its accounts can start: after a refusal of the launch order (accounts.md 3.1), which names one account and never the next, the panel asks `account.resolve` for each of the client's other accounts by id. In a project with a plan a client at its limits can be picked: the plan says that itself, with the time | the current client |
+| «Аккаунт» | the chosen client's accounts, each with its limit line as the move form shows it | the current account for the current client; for another client its saved account, else the launch order (accounts.md 3.1), shown as «По умолчанию · <account>». When that order gives no account and the project has no plan, the only account that can start is chosen and named, but only a `subscription` with `overage: none` (accounts.md 1.4): one that can cost money, or one of several, is for the person to choose, and until then the field says «Выберите аккаунт» and «Заменить» waits |
 | «Модель», «Усилие» | as in today's restart form (adapters.md 4.3) | the role's current values for the current client, empty for another |
 | «Контекст» | «Продолжить этот сеанс» (cases A and B; shown only for the current client) and «Новый сеанс с передачей контекста» (cases C and D) | continue when `resume.available`, else the new session; when continuing is unavailable its option stays visible, disabled, with the reasons from 4.2 in words |
 | «Когда» | «Дождаться паузы» (up to 10 minutes) and «Остановить и применить сейчас» | wait when the client has confirmed idle (Claude Code); otherwise «Остановить и применить сейчас» is the only choice, with the line «Текущий шаг агента прервётся» |
@@ -444,7 +444,7 @@ The role tab's menu has one item, «Заменить агента…», in place
 | «Показать перед запуском, что получит новый агент» | a checkbox, only with the new session | `confirm_default` (on for another client) |
 | «Что передать дополнительно» | a text area, up to 4,000 characters | empty |
 | «Что получит новый агент» | 5.2 |  |
-| Buttons | «Заменить» and «Отмена»; «Заменить» is unavailable with its reason while another operation of the role runs |  |
+| Buttons | «Заменить» and «Отмена»; «Заменить» is unavailable with its reason while another operation of the role runs. A refusal of the press stands above them while the panel is open, and the page behind it does not repeat it |  |
 
 Lines under «Контекст», by case:
 

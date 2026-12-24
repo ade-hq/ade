@@ -1146,6 +1146,7 @@ export const en = {
       notInstalled: "not installed",
       none: "no account",
       unusable: (label: string) => `account “${label}” is unavailable`,
+      allUnusable: "accounts are unavailable",
       unknown: "could not check",
     },
     account: "Account",
@@ -1212,6 +1213,7 @@ export const en = {
       registered: (label: string) =>
         `“${label}” is ready to select in this draft.`,
     },
+    pickAccount: "Choose an account",
     defaultAccount: (label: string | null) =>
       label ? `Default · ${label}` : "Default",
     limitLine: (value: string) => `Limit: ${value}`,

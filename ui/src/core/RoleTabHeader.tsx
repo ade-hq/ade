@@ -23,6 +23,7 @@ import { ClientMark, ClientName } from "../clients/ClientMark";
 import { CoreError } from "../ipc/client";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientNames } from "../terminal/agents";
+import type { Args } from "../ipc/wire";
 import type {
   Common_Account,
   Common_RolePermission,
@@ -1237,6 +1238,26 @@ export function RoleTabHeader(props: {
       );
     if (!linkedCheckout()) return strings.worktreeSandbox.sessionCheckout;
   };
+  /** The session continued from the form, which closes when the core takes it. */
+  const goOnInForm = (args: Args<"agent.relaunch">) => {
+    props.controls.setPressedForm(agent().role_id);
+    props.controls.mutateRole(
+      "agent.relaunch",
+      args,
+      (result) => {
+        if (result.move) props.controls.setMoved(result.move);
+        if (replacing()) closeOptions();
+      },
+      () => {
+        if (replacing()) focusOptions();
+      },
+    );
+  };
+  const pressedForm = () =>
+    replacing() && props.controls.pressedForm() === agent().role_id;
+  createEffect(replacing, (open) =>
+    open ? () => props.controls.setPressedForm(undefined) : undefined,
+  );
   const replace = (request: HandoverSubmit) => {
     const sandbox = replacementSandbox();
     if (replaceSandboxBlock()) return;
@@ -1263,22 +1284,13 @@ export function RoleTabHeader(props: {
         if (replacing()) closeOptions();
         return;
       }
-      props.controls.mutateRole(
-        "agent.relaunch",
-        { ...request.args, ...at },
-        (result) => {
-          if (result.move) props.controls.setMoved(result.move);
-          if (replacing()) closeOptions();
-        },
-        () => {
-          if (replacing()) focusOptions();
-        },
-      );
+      goOnInForm({ ...request.args, ...at });
     };
     setRestarted(false);
     if (request.refusal) {
       const args = { ...request.args, ...target() };
       setReplaced(args.expect_generation);
+      props.controls.setPressedForm(agent().role_id);
       props.controls.refuseLaunch(
         agent().role_id,
         { op: "agent.relaunch", args },
@@ -1600,6 +1612,66 @@ export function RoleTabHeader(props: {
     <ManagedLaunchNotice controls={props.controls} terminal={props.terminal} />
   );
 
+  const handoverRefusal = () => (
+    <Show when={handoverError()}>
+      {(error) => (
+        <StartError
+          controls={props.controls}
+          error={error()}
+          texts={handoverErrorText}
+          note={handoverErrorNote()}
+          attempted={props.controls.handoverAttempt(agent().role_id)}
+          byPlan={(plan) => {
+            const refused = props.controls.handoverAttempt(agent().role_id);
+            if (!refused) return;
+            setReplaced(refused.args.expect_generation);
+            props.controls.runHandover(agent().role_id, refused.op, {
+              ...refused.args,
+              ...plan,
+            });
+            if (replacing()) closeOptions();
+          }}
+        />
+      )}
+    </Show>
+  );
+  /** The Dialogue's own refusal of that press; while it is prepared the header says so. */
+  const managedInForm = () => {
+    const launch = props.controls.managedLaunchFor(props.terminal);
+    return (
+      pressedForm() && launch !== undefined && launch.state !== "preparing"
+    );
+  };
+  /** ADE-643: why the open form's last press started nothing. */
+  const formRefusal = () => (
+    <Show
+      when={
+        managedInForm() ||
+        (pressedForm() && (props.controls.operationError() || handoverError()))
+      }
+    >
+      <div class="handover-refusal">
+        <Show when={managedInForm()}>{versionNote()}</Show>
+        <Show when={props.controls.operationError()}>
+          {(error) => (
+            <StartError
+              controls={props.controls}
+              error={error()}
+              texts={moveErrorText}
+              attempted={props.controls.attemptedLaunch()}
+              byPlan={(plan) => {
+                const refused = props.controls.attemptedLaunch();
+                if (refused?.op === "agent.relaunch")
+                  goOnInForm({ ...refused.args, ...plan });
+              }}
+            />
+          )}
+        </Show>
+        {handoverRefusal()}
+      </div>
+    </Show>
+  );
+
   const confirmation = () => (
     <Show when={pending()}>
       {(action) => (
@@ -1832,7 +1904,7 @@ export function RoleTabHeader(props: {
       </Show>
       <Show when={!folded()}>
         {restoreNote()}
-        {versionNote()}
+        <Show when={!managedInForm()}>{versionNote()}</Show>
       </Show>
       <div class="role-tab-row">
         <Show when={props.single}>
@@ -2162,7 +2234,7 @@ export function RoleTabHeader(props: {
       </div>
       <Show when={folded()}>
         {restoreNote()}
-        {versionNote()}
+        <Show when={!managedInForm()}>{versionNote()}</Show>
         {roleNotes()}
       </Show>
       <Show when={startAccount()}>
@@ -2359,6 +2431,7 @@ export function RoleTabHeader(props: {
                 resumeReason={inPanel(resumeReason)}
                 currentAccount={currentAccount}
                 accountFieldId={replaceAccountId}
+                refusal={formRefusal()}
                 onClose={() => closeOptions()}
                 onSubmit={replace}
                 ref={(element) => (optionsForm = element)}
@@ -2564,26 +2637,7 @@ export function RoleTabHeader(props: {
           />
         )}
       </Show>
-      <Show when={handoverError()}>
-        {(error) => (
-          <StartError
-            controls={props.controls}
-            error={error()}
-            texts={handoverErrorText}
-            note={handoverErrorNote()}
-            attempted={props.controls.handoverAttempt(agent().role_id)}
-            byPlan={(plan) => {
-              const refused = props.controls.handoverAttempt(agent().role_id);
-              if (!refused) return;
-              setReplaced(refused.args.expect_generation);
-              props.controls.runHandover(agent().role_id, refused.op, {
-                ...refused.args,
-                ...plan,
-              });
-            }}
-          />
-        )}
-      </Show>
+      <Show when={!pressedForm()}>{handoverRefusal()}</Show>
       <Show when={!optionsOpen()}>{confirmation()}</Show>
       <Show when={restarted()}>
         <p class="role-tab-notice" role="status">
