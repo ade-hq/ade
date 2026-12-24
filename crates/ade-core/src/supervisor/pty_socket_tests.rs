@@ -734,19 +734,22 @@ fn native_terminal_size_input_the_queue_refuses_does_not_claim_the_size() {
             phone.resize(core, 44, 30, false);
 
             let block = STANDARD.encode(vec![b'x'; 65_536]);
-            // More than the kernel holds for a child that reads nothing plus the
-            // queue's limit. The kernel takes less than one block, so none is
-            // written, and the first answer is that the queue is full.
+            // The queue holds 16 blocks. The kernel takes less than one for a child
+            // that reads nothing, so none is written and the other 24 are refused.
             for _ in 0..40 {
                 desktop.send(core, "terminal.input", json!({"data": block}));
             }
-            let full = loop {
-                match read(core, &mut *desktop.socket) {
-                    Frame::Text(frame) if frame["t"] == "res" => break frame,
-                    _ => {}
-                }
-            };
-            assert_eq!(full["error"]["code"], "input_busy", "{full}");
+            // All of them first: the core serves the two connections side by side, and
+            // a block still to be refused could take back a size the phone wrongly got.
+            for _ in 16..40 {
+                let full = loop {
+                    match read(core, &mut *desktop.socket) {
+                        Frame::Text(frame) if frame["t"] == "res" => break frame,
+                        _ => {}
+                    }
+                };
+                assert_eq!(full["error"]["code"], "input_busy", "{full}");
+            }
             let refused = phone.call(
                 core,
                 "terminal.input",
