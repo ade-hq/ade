@@ -206,7 +206,10 @@ export function LinkActions(props: {
     const provider = terminal.registerLinkProvider({
       provideLinks(y, found) {
         const question = ++asked;
-        void wholeLinksAt(terminal, y - 1, exists).then((links) => {
+        // A question that a newer one has replaced asks the core nothing more.
+        const file = async (path: TerminalLink) =>
+          question === asked && exists(path);
+        void wholeLinksAt(terminal, y - 1, file).then((links) => {
           // xterm would keep a late answer as that of the row it is at by now.
           if (question !== asked) return;
           found(
