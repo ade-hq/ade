@@ -201,6 +201,19 @@ impl Store {
         )?
         .flatten())
     }
+
+    /// Whether this role has an introduction as the only agent of a project that has a team now.
+    pub fn was_the_only_agent(&self, role_id: &str) -> Result<bool, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT 1 FROM roles r JOIN projects p ON p.id = r.project_id
+             WHERE r.id = ?1 AND r.removed_at IS NULL AND r.introduction IS NOT NULL
+             AND p.agent_mode <> 'single'",
+            [role_id],
+            |_| Ok(()),
+        )?
+        .is_some())
+    }
 }
 
 pub(super) fn put(connection: &Connection, record: &CreationRecord) -> Result<(), StoreError> {

@@ -77,6 +77,7 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   task dispatch [KEY] --to ROLE|session:NAME --for lead|work|review [--note TEXT]
     [--continues ROLE --cause limit|exited|replaced] [--same-maker WHY]
   task return [KEY] --ready|--blocked|--declined --summary TEXT [--head COMMIT] [--report FILE]
+    --ready also takes --all-done, or --not-done \"WHAT: WHY\" for each thing left out
   task reassign --from ROLE|session:NAME --to ROLE|session:NAME [KEY...]
   task recall [KEY] --why WHY | reopen [KEY] --why WHY [--regression]
   task close [KEY] --as OUTCOME [--by KEY] [--note TEXT] [--withdraw]

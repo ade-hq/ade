@@ -276,6 +276,8 @@ impl Store {
                         SELECT 1 FROM json_each(t.board, '$.assignees')
                         WHERE json_extract(value, '$.kind') = json_extract(?8, '$.assignee.kind')
                           AND json_extract(value, '$.id') = json_extract(?8, '$.assignee.id')))
+                   AND (?9 IS NOT TRUE OR (json_array_length(t.not_done, '$.items') > 0
+                        AND json_extract(t.not_done, '$.seen_at') IS NULL))
                  ORDER BY t.id DESC LIMIT ?7"
             ),
             params![
@@ -287,6 +289,7 @@ impl Store {
                 session,
                 integer(limit.saturating_add(1))?,
                 board,
+                args.not_done,
             ],
             |row| summary(row, super::entities::optional_text(row, "outcome")?),
         )?;

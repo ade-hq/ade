@@ -3,7 +3,13 @@
 // there, with the card and the form their own screens use. What else an agent
 // waits with, a blocked move, a change ready to merge and stuck CI open where the
 // owner can act on them: the terminal, and the task with its diff and checks.
-import { For, Show, createEffect, createUniqueId } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+} from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { minutesSince } from "../core/approvals";
 import type {
@@ -18,6 +24,7 @@ import {
   BranchIcon,
   ChevronDown,
   InboxIcon,
+  ListIcon,
   QuestionIcon,
   ShieldIcon,
   TerminalIcon,
@@ -435,6 +442,76 @@ export function MoveRow(props: AgentRowProps) {
       )}
       onOpen={() => props.open.terminal(props.projectId, props.terminal.id)}
     />
+  );
+}
+
+/**
+ * What a return left out. The press stands under the whole list: a cut line
+ * would be cleared by somebody who has not read it.
+ */
+export function NotDoneRow(props: {
+  task: Common_TaskSummary;
+  waiting: Waiting;
+  project?: string;
+  open: WaitingOpeners;
+}) {
+  const items = () => props.task.not_done?.items ?? [];
+  const [press, setPress] = createSignal<"sending" | "failed">();
+  const seen = async () => {
+    if (press() === "sending") return;
+    setPress("sending");
+    try {
+      await props.waiting.seenNotDone(props.task);
+      setPress(undefined);
+    } catch {
+      setPress("failed");
+    }
+  };
+  return (
+    <PanelRow
+      id={props.task.id}
+      waiting={props.waiting}
+      icon={<ListIcon />}
+      title={items()[0] ?? props.task.title}
+      whole
+      where={[
+        props.project,
+        props.task.key,
+        items().length > 1 && text.andMore(items().length - 1),
+      ]}
+      at={waitsSince.notDone(props.task)}
+    >
+      <div class="ov-question-body">
+        <Show when={items().length > 1}>
+          <ul class="waiting-left-out">
+            <For each={items().slice(1)}>{(item) => <li>{item}</li>}</For>
+          </ul>
+        </Show>
+        <div class="waiting-left-out-actions">
+          <button
+            type="button"
+            class="ov-button"
+            aria-disabled={press() === "sending" ? "true" : undefined}
+            onClick={() => void seen()}
+          >
+            {text.seen}
+          </button>
+          <button
+            type="button"
+            class="ov-button quiet"
+            onClick={(event) => {
+              keepRow(event.currentTarget);
+              props.open.task(props.task.project_id, props.task.key);
+            }}
+          >
+            {strings.overview.waiting.openTask(props.task.key)}
+          </button>
+        </div>
+        <Show when={press() === "failed"}>
+          <p role="alert">{text.seenFailed}</p>
+        </Show>
+      </div>
+    </PanelRow>
   );
 }
 

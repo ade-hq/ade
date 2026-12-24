@@ -12,6 +12,7 @@ import type {
   Common_sprint_preview_result,
   Common_TaskBoard,
   Common_TaskCiStanding,
+  Common_TaskNotDone,
   Common_TaskEvent,
   Common_TaskDetail,
   Common_TaskMail,
@@ -438,6 +439,8 @@ export interface Task {
   ci?: "none" | "missing" | "running" | "passed" | "failed" | "unavailable";
   /** A check that stands still, or a run that waits for a person (5.3). */
   ciStanding?: Common_TaskCiStanding | null;
+  /** What its returns left out; without `items` an older client did not say. */
+  notDone?: Common_TaskNotDone;
 }
 
 /**

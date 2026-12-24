@@ -3259,6 +3259,7 @@ export type Common_task_list_args = {
   state?: "open" | "closed" | "all";
   parent_id?: Common_Uuid7;
   holder?: Common_TaskHolder;
+  not_done?: true;
   before?: Common_Uuid7;
   limit?: number;
 };

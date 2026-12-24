@@ -149,7 +149,7 @@ Each runs under the task's lock, in one transaction with its journal row, its re
 | `task.reassign` | the holder named in `from`, the PM, the owner | the receiver is live and its set fits the purpose | Gives open `plan` and `lead` assignments, the unread mail of `from`, and the open questions of the workers under them (3.6), read or not, to another role or session. The assignments keep their id, and nothing under them changes. Event: the lead itself moves into ADE, and six tasks are in progress under its session. |
 | `task.close`, `task.reopen` | 2.6 | 2.6 | 2.6 |
 
-`task.return` has three results. `ready`: the work is done. `blocked`: it cannot go on without a decision, which `summary` names. `declined`: the role should not have this task, for example because it is another role's. `summary` is at most 2,000 characters; `report` is the full text, at most 256 KiB, stored by the core, so a report does not depend on a file that a worktree's removal deletes. Not built yet: `not_done` names what was asked and left out, empty when all was done. A `ready` return needs it, with or without a step, unless the client is older ([strictness.md](strictness.md) 6).
+`task.return` has three results. `ready`: the work is done. `blocked`: it cannot go on without a decision, which `summary` names. `declined`: the role should not have this task, for example because it is another role's. `summary` is at most 2,000 characters; `report` is the full text, at most 256 KiB, stored by the core, so a report does not depend on a file that a worktree's removal deletes. `not_done` names what was asked and left out, empty when all was done. A `ready` return needs it, with or without a step, unless the client is older ([strictness.md](strictness.md) 6).
 
 Checks for `ready` on a `work` assignment whose task has a worktree:
 
@@ -191,9 +191,10 @@ A role started with `task` gets this prompt in one piece with the values filled 
 You are <role title> in project <project name>. Your task is <KEY>: <title>.
 Read it first: ade task show <KEY>
 [You take over from <role title>, which stopped: <cause>. The folder is as it left it.]
-[The person's own words[, for the whole order this task is a part of]: "<words>"]   (not built yet, strictness.md 5)
+[The person's own words[, for the whole order this task is a part of]: "<words>"]
+[Where the task is narrower than these words, follow the words for your part and say so.]
 [<note>]
-<the lines for every step>[<the lines of the step in force>]   (not built yet, strictness.md 5)
+<the lines for every agent, strictness.md 5>[<the lines of the step in force>, not built yet]
 Work in this folder. When you are done, commit.
 [Push your branch.]
 [Wait for the quick checks: ade event wait --ci <commit> --handin]
@@ -1213,7 +1214,7 @@ CREATE TABLE task_dispatch_queue (
 CREATE UNIQUE INDEX task_dispatch_queue_active ON task_dispatch_queue(task_id) WHERE state = 'queued';
 ```
 
-`not_done` and the steps come with a migration each (strictness.md 8).
+Step 35 of the store adds `tasks.not_done`; the strictness steps come with a migration of their own (strictness.md 8).
 
 `superseded_at` is set when a valid replacement dispatch supersedes the queued request. The queue index is independent of the assignment indexes. Holder lookup, assignment attempt counts and `role_busy` read the same assignment rows as before.
 
@@ -1248,6 +1249,8 @@ The types, args and results go into `common.schema.json`, in one block at the en
 
 The optional `task_diff` feature requires `tasks` and `agents`. Without negotiation, `task.diff` gives `unknown_op` and `mail.send` rejects `expected_task` as `invalid_argument`. Clients must also check their grants.
 
+The optional `not_done` feature requires `tasks`. It adds `not_done` to `task.return`, `task.list` and `TaskSummary`, and `task.not_done.seen`. Without it these arguments are refused, the operation is `unknown_op`, and `task.return` passes as before ([strictness.md](strictness.md) 6).
+
 ### 7.2 Operations
 
 Columns as in core-ipc 4.1. The wrapper names follow the operation, such as `task_create_request`. The [built-in board contract](task-board.md) defines sprint operations in the same `tasks` family.
@@ -1270,6 +1273,7 @@ Columns as in core-ipc 4.1. The wrapper names follow the operation, such as `tas
 | `task.close` | write | task | `op_id` | `task_close_args` / `task_result` |
 | `task.reopen` | write | task | `op_id` | `task_reopen_args` / `task_result` |
 | `task.policy.get` | read | project | none needed | `task_policy_get_args` / `task_policy_result` |
+| `task.not_done.seen` | write | task | by value | `task_not_done_seen_args` / `task_result` |
 | `task.policy.set` | write | project | by value | `task_policy_set_args` / `task_policy_result` |
 | `mail.send` | write | project, task | `op_id` | `mail_send_args` / `mail_result` |
 | `mail.inbox` | write | the caller's mailbox | by value (reading again returns the same) | `mail_inbox_args` / `mail_inbox_result` |
@@ -1448,6 +1452,7 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
     "ci": { "description": "The required checks of head (tasks.md 5.3).", "enum": ["none", "missing", "running", "passed", "failed", "unavailable"] },
     "ci_standing": { "description": "Absent when nothing stands still.", "$ref": "#/$defs/TaskCiStanding" },
     "ci_told": { "description": "While CI is failed or stalled: the roles its notice goes to beside the lead or plan holder, that is the author and the PM (tasks.md 5.3). Empty when neither exists, absent otherwise.", "type": "array", "maxItems": 2, "items": { "$ref": "#/$defs/Uuid7" } },
+    "not_done": { "description": "What the ready returns left out (strictness.md 6). Absent while nothing was handed in, and for a hand-in from before this field.", "$ref": "#/$defs/TaskNotDone" },
     "outcome": { "oneOf": [{ "$ref": "#/$defs/TaskOutcome" }, { "type": "null" }] },
     "created_at": { "$ref": "#/$defs/Timestamp" }, "updated_at": { "$ref": "#/$defs/Timestamp" } } },
   "TaskDetail": { "allOf": [{ "$ref": "#/$defs/TaskSummary" }], "type": "object", "required": ["body", "words", "max_review_rounds", "created_by", "assignments", "reviews", "verifications", "findings", "same_maker", "checks", "merge", "close", "earlier_closes"], "properties": {
@@ -1462,6 +1467,8 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
     "merge": { "oneOf": [{ "$ref": "#/$defs/TaskMergeReceipt" }, { "type": "null" }] },
     "close": { "oneOf": [{ "$ref": "#/$defs/TaskClose" }, { "type": "null" }] },
     "earlier_closes": { "description": "Closes that a reopening ended, newest first.", "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/TaskClose" } } } },
+  "TaskNotDoneItem": { "description": "One line, \"what: why\".", "type": "string", "minLength": 1, "maxLength": 300, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\u0000-\\u0020\\u007f-\\u009f\\u2028\\u2029][^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$" },
+  "TaskNotDone": { "type": "object", "required": ["items", "assignment_id", "at"], "properties": { "items": { "description": "Empty when everything was done; null when the newest return of work did not say.", "oneOf": [{ "type": "array", "items": { "$ref": "#/$defs/TaskNotDoneItem" } }, { "type": "null" }] }, "assignment_id": { "description": "The return that last changed the list.", "$ref": "#/$defs/Uuid7" }, "at": { "$ref": "#/$defs/Timestamp" }, "seen_at": { "description": "When the person took note of the items.", "$ref": "#/$defs/Timestamp" } } },
   "TaskEvent": { "description": "One row of the journal (tasks.md 1.4).", "type": "object", "required": ["n", "task_id", "project_id", "kind", "by", "at", "data"], "properties": {
     "n": { "type": "integer", "minimum": 1 }, "task_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
     "kind": { "enum": ["created", "updated", "dispatched", "returned", "withdrawn", "session_changed", "reassigned", "worker_ended", "worker_warned", "raised", "head_changed", "review_submitted", "finding_resolved", "fix_verified", "same_maker_allowed", "review_carried", "ci_updated", "merge_approved", "merged", "closed", "reopened", "regression"] },
@@ -1574,7 +1581,7 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
   "TaskErrorCode": { "description": "Error codes the tasks feature adds (tasks.md 7.5).", "enum": ["future_time", "not_holder", "task_closed", "task_busy", "stale_head", "worktree_dirty", "role_busy", "not_independent", "round_limit", "merge_refused"] },
   "task_assign_args": { "description": "agent.start's optional assignment member (tasks.md 2.2).", "type": "object", "required": ["task_id", "purpose"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "purpose": { "enum": ["lead", "work", "review"] }, "note": { "$ref": "#/$defs/TaskText" }, "continues": { "$ref": "#/$defs/TaskContinues" }, "same_maker": { "$ref": "#/$defs/task_same_maker_args" } }, "additionalProperties": false },
   "task_same_maker_args": { "description": "Ask for the exception of tasks.md 5.2 with this dispatch.", "type": "object", "required": ["why"], "properties": { "why": { "$ref": "#/$defs/TaskText" } }, "additionalProperties": false },
-  "task_list_args": { "type": "object", "required": ["project_id"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "state": { "enum": ["open", "closed", "all"] }, "parent_id": { "$ref": "#/$defs/Uuid7" }, "holder": { "$ref": "#/$defs/TaskHolder" }, "before": { "description": "The last id of the previous page.", "$ref": "#/$defs/Uuid7" }, "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }, "additionalProperties": false },
+  "task_list_args": { "type": "object", "required": ["project_id"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "state": { "enum": ["open", "closed", "all"] }, "parent_id": { "$ref": "#/$defs/Uuid7" }, "holder": { "$ref": "#/$defs/TaskHolder" }, "not_done": { "description": "Only tasks with something left out that the person has not taken note of (strictness.md 6). With the feature not_done.", "const": true }, "before": { "description": "The last id of the previous page.", "$ref": "#/$defs/Uuid7" }, "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }, "additionalProperties": false },
   "task_list_result": { "type": "object", "required": ["tasks", "next"], "properties": { "tasks": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/TaskSummary" } }, "next": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] } } },
   "task_get_args": { "type": "object", "required": ["task"], "properties": { "task": { "$ref": "#/$defs/TaskRef" } }, "additionalProperties": false },
   "task_get_result": { "type": "object", "required": ["task"], "properties": { "task": { "$ref": "#/$defs/TaskDetail" } } },
@@ -1609,7 +1616,8 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
   "task_result": { "description": "The task after the operation.", "type": "object", "required": ["task"], "properties": { "task": { "$ref": "#/$defs/TaskSummary" }, "assignment_id": { "description": "dispatch, recall, return and review.submit: the assignment they opened or ended.", "$ref": "#/$defs/Uuid7" }, "receipt_id": { "description": "review.submit, review.verify_fix, review.allow_same_maker: the record.", "$ref": "#/$defs/Uuid7" } } },
   "task_update_args": { "type": "object", "required": ["task_id"], "minProperties": 2, "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "kind": { "$ref": "#/$defs/TaskKind" }, "body": { "type": "string", "maxLength": 65536 }, "head": { "description": "From a plan or lead holder: the new tip to offer, after a rebase or a merge (tasks.md 1.3).", "$ref": "#/$defs/CommitId" }, "add_words": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/TaskWords" } }, "worktree_id": { "$ref": "#/$defs/Uuid7" }, "stacked_on": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "max_review_rounds": { "type": "integer", "minimum": 1, "maximum": 10 } }, "additionalProperties": false },
   "task_dispatch_args": { "type": "object", "required": ["task_id", "to", "purpose"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "to": { "$ref": "#/$defs/TaskHolder" }, "purpose": { "enum": ["lead", "work", "review"] }, "note": { "$ref": "#/$defs/TaskText" }, "continues": { "$ref": "#/$defs/TaskContinues" }, "same_maker": { "$ref": "#/$defs/task_same_maker_args" } }, "additionalProperties": false },
-  "task_return_args": { "type": "object", "required": ["task_id", "result", "summary"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "result": { "enum": ["ready", "blocked", "declined"] }, "summary": { "$ref": "#/$defs/TaskText" }, "head": { "$ref": "#/$defs/CommitId" }, "report": { "type": "string", "minLength": 1, "maxLength": 262144 } }, "additionalProperties": false },
+  "task_return_args": { "type": "object", "required": ["task_id", "result", "summary"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "result": { "enum": ["ready", "blocked", "declined"] }, "summary": { "$ref": "#/$defs/TaskText" }, "head": { "$ref": "#/$defs/CommitId" }, "report": { "type": "string", "minLength": 1, "maxLength": 262144 }, "not_done": { "description": "With the feature not_done, required for ready and refused for the others: what was left out, empty when nothing was (strictness.md 6).", "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/TaskNotDoneItem" } } }, "additionalProperties": false },
+  "task_not_done_seen_args": { "type": "object", "required": ["task_id"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
   "task_recall_args": { "type": "object", "required": ["assignment_id", "why"], "properties": { "assignment_id": { "$ref": "#/$defs/Uuid7" }, "why": { "$ref": "#/$defs/TaskText" } }, "additionalProperties": false },
   "task_reassign_args": { "type": "object", "required": ["project_id", "from", "to"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "from": { "$ref": "#/$defs/TaskHolder" }, "to": { "$ref": "#/$defs/TaskHolder" }, "task_ids": { "description": "Omitted: every task it holds for plan or lead, and its unread mail.", "type": "array", "minItems": 1, "maxItems": 500, "uniqueItems": true, "items": { "$ref": "#/$defs/Uuid7" } } }, "additionalProperties": false },
   "task_reassign_result": { "type": "object", "required": ["tasks", "messages"], "properties": { "tasks": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/TaskSummary" } }, "messages": { "description": "How many unread messages moved.", "type": "integer", "minimum": 0 } } },
@@ -1761,12 +1769,12 @@ Each command is one operation unless the table says otherwise. The program, `--j
 
 | Command | Operation |
 | --- | --- |
-| `ade task list [--mine] [--closed]`, `ade task show <KEY>` (not built yet: it also prints `words` and the step, strictness.md 5), `ade task events <KEY>`, `ade task report <id>` | `task.list`, `task.get`, `task.events`, `task.report` |
+| `ade task list [--mine] [--closed]`, `ade task show <KEY>` (first what was left out, of the tasks below it too, and last the person's `words`; the step is not built yet, strictness.md 5), `ade task events <KEY>`, `ade task report <id>` | `task.list`, `task.get`, `task.events`, `task.report` |
 | `ade task create --title --kind [--body <file>] [--words <text> --said-at --source] [--parent <KEY>] [--stacked-on <KEY>] [--key <KEY>]` | `task.create` |
 | `ade task update <KEY> ...`, with `--head <commit>` after a rebase, `--stacked-on <KEY>\|none`, `--max-rounds <n>` | `task.update` |
 | `ade task dispatch <KEY> --to <role>\|session:<name> --for lead\|work\|review [--note] [--continues <role> --cause limit\|exited\|replaced] [--same-maker <why>]` | `task.dispatch`. Shows the queued dispatch id and blocking reason if the return stop or an approval is pending (2.2). `--continues` takes the role whose `work` is taken over, and the command sends that assignment's id. |
 | `ade role start ... --task <KEY> --for work\|review [--continues <role> --cause ...] [--same-maker <why>]` | control's command with `task`. `--brief` may then be left out (2.3), and `--for review` passes the set `reviewer` unless `--as` is given. |
-| `ade task return <KEY> --ready\|--blocked\|--declined --summary [--head] [--report <file>]` | `task.return`. `--ready` without `--head` offers the report. |
+| `ade task return <KEY> --ready\|--blocked\|--declined --summary [--head] [--report <file>] [--all-done\|--not-done "<what>: <why>"...]` | `task.return`. `--ready` without `--head` offers the report. `--ready` needs `--all-done` or `--not-done`; without them `ade` prints the same command in both forms, quoted for the shell it runs in (strictness.md 6). |
 | `ade task reassign --from <role>\|session:<name> --to <role>\|session:<name> [<KEY>...]` | `task.reassign` |
 | `ade task recall <KEY> [--queued-dispatch <op-id>] --why`, `ade task close <KEY> --as <outcome> [--by <KEY>] [--note] [--withdraw]`, `ade task reopen <KEY> --why [--regression]` | `task.recall`, `task.close`, `task.reopen`. For recall, `--queued-dispatch` selects a pending dispatch by its original `op_id`. For what the core cannot derive, `close` takes `--gate`, `--first-gate`, `--reviews`, `--verdict`, `--serious`, `--dropped`, `--rollback` and `--commit <id>...` (2.6). It prints the close record with `missing`. |
 | `ade mail send [--to <role>\|session:<name>\|owner] [--task <KEY>] [--question] [--reply <id> [--no-answer]] [--wait <seconds>] --text-file <file\|->` | `mail.send`, then `event.wait` with `delivered` for `--wait`: exit 0 when delivered, 5 (`unconfirmed`) when still queued at the deadline, 1 when failed. Without `--to` the recipient is the dispatcher. A reply is an answer; with `--no-answer` it says only that somebody is on it (3.6). |
@@ -1818,7 +1826,7 @@ The views exist on demo data and keep their layout. A core-backed `TeamSource` r
 | «Обзор», the row for the team | as today, with real numbers, at most eight open tasks | `task.list` |
 | «Агенты», a role | its task beside the set and the starter of control 10, and after `worker_ended` or with a `worker_warning` the words for its reason (below), with the time. The role tab's header has the same line, unless it already shows the tab's own wait. A lead or PM without an open wait shows «не слышит сообщения» in both places (3.3), and the tab says under it what to do, except while the agent is at its limit: a message then only meets the limit again. The task shows it under «Путь задачи» | `TaskSummary.holder`, `worker_ended`, `worker_warning`; `deaf` on the terminal |
 | Project «Настройки», new part «Слияние» | the policy as plain choices: who reviews, how many rounds, which checks, the target branch | `task.policy.get`, `task.policy.set` |
-| Overview, not built yet | a row for a return that names something as not done, until the owner has seen it (strictness.md 6) | `TaskSummary.not_done` |
+| Overview | a row for a return that names something as not done, until the owner has seen it (strictness.md 6) | `task.list` with `not_done`, `task.updated`, `task.not_done.seen` |
 | «Модели» | 8.2 in place of «Рейтинга пока нет» | `usage.models` |
 
 The owner can answer, write to a role, close, reopen and recall a task, and change the policy. Tasks are created by the PM: the owner says in the PM's chat what is wanted, as today, so there is no form for it (O-5).

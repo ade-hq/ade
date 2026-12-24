@@ -2369,6 +2369,7 @@ export const ru: typeof en = {
       permissions: "Агенты ждут вас",
       approvals: "Разрешения: действия в adehq",
       moves: "Остановленные переносы",
+      notDone: "Не сделано",
       merges: "Готово к слиянию",
       ci: "Проверки ждут вас",
     },
@@ -2383,9 +2384,15 @@ export const ru: typeof en = {
       permissions: () => "Не удалось прочитать, что просят разрешить агенты.",
       approvals: () => "Не удалось прочитать запросы на разрешение.",
       moves: () => "Не удалось прочитать остановленные переносы.",
+      notDone: (project: string) =>
+        `Не удалось проверить, что не сделано в проекте «${project}».`,
       merges: (project: string) =>
         `Не удалось проверить, что готово к слиянию в проекте «${project}».`,
     },
+    /** Behind the first thing that a return left out. */
+    andMore: (count: number) => `и ещё ${numbers.format(count)}`,
+    seen: "Понятно",
+    seenFailed: "Не удалось отметить. Попробуйте ещё раз.",
     /** On a question that went up to the owner. A role's name is not declined. */
     noAnswer: (role: string, minutes: number) =>
       minutes < 60
@@ -3064,6 +3071,7 @@ export const ru: typeof en = {
       raisedToOwner: "Без ответа: сообщено вам",
       system: appName,
       taskArchived: "Задача в архиве",
+      notDoneSeen: "Вы посмотрели, что не сделано",
       taskMoved: "Перемещение задачи",
       reordered: "Изменение позиции",
       chooseAssignee: "Выбрать исполнителя",
@@ -3170,6 +3178,9 @@ export const ru: typeof en = {
       historyNone: "Передач пока не было.",
       loading: "Загружаем задачу…",
       stackedOn: "Стоит на задаче",
+      notDone: (item: string) => `Не сделано: ${item}`,
+      /** An older client returned the task without a word on it. */
+      notDoneUnsaid: "Агент не написал, всё ли сделано",
       pathLine: (holder: string, step: string) => `сейчас: ${holder} · ${step}`,
       request: "Запрос",
       requestNone: "Запрос не записан.",

@@ -1398,6 +1398,9 @@ pub struct TaskListArgs {
     pub parent_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holder: Option<TaskHolder>,
+    /// Only tasks with something left out that the person has not taken note of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_done: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]

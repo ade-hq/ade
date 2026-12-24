@@ -26,7 +26,8 @@ use crate::{
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
     notifications::client_name,
     projects::sandbox,
-    store::{HistoryRow, ProjectRecord},
+    store::{HistoryRow, ProjectRecord, tasks::NewMail},
+    strictness::text as strictness,
     supervisor::timestamp,
     wire::{
         accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy},
@@ -40,7 +41,7 @@ use crate::{
         common::{CoreState, Principal},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
         projects::ProjectOrigin,
-        tasks::TaskHolder,
+        tasks::{TaskActor, TaskHolder, TaskMailKind, TaskMailbox},
     },
 };
 
@@ -102,6 +103,8 @@ pub(super) struct RoleLaunch {
     past: Option<past::Selection>,
     /// The row of adehq's line that a restart after a limit carries, written with the spawn.
     sent: Option<HistoryRow>,
+    /// How to work, for a role whose client cannot take it with this launch.
+    told: Option<NewMail>,
 }
 
 impl RoleLaunch {
@@ -2420,6 +2423,7 @@ impl Manager {
             adopting,
             past,
             sent,
+            told,
         } = launch;
         pty_size(row.size)?;
         let task = task_start
@@ -2664,6 +2668,7 @@ impl Manager {
                     mail: None,
                 }));
             }
+            changes.extend(told.as_ref().map(Change::PutMail));
             let since = store.task_max_event().map_err(store_failure)?;
             let task_change = if let Some(start) = &task_start {
                 let mut task = crate::tasks::chain::find(
@@ -3420,6 +3425,7 @@ fn plan_start(
     if let Some(data) = codex_hook_data {
         plan.install_scoped_codex_hooks(&data, account.client_version.as_deref());
     }
+    let mut told = None;
     if scenario.is_none() {
         let memory = attach_memory(
             service,
@@ -3442,7 +3448,7 @@ fn plan_start(
             &account,
             &row,
         );
-        introduce(service, &mut plan, &role, owner_home, &row)?;
+        told = introduce(service, &mut plan, &role, owner_home, &row)?;
     }
     row.shell.program = plan.spec.program.to_string_lossy().into_owned();
     // The original arguments are recorded with the generation, including prompt redaction.
@@ -3492,6 +3498,7 @@ fn plan_start(
         adopting: false,
         past: None,
         sent: None,
+        told,
     })
 }
 
@@ -3620,31 +3627,62 @@ fn apply_profile(
     }
 }
 
-/// The stored introduction of a project's one agent goes with every launch (adapters.md 4.6). A
-/// launch that cannot take it starts without it, and the trace says why.
+/// How agents work (strictness.md 5) goes with every launch, after the stored introduction of a
+/// project's one agent (adapters.md 4.6). A launch that cannot take it starts without it, and the
+/// trace says why. Then a PM or lead gets the lines by mail, which is returned here. A worker and
+/// a reviewer have them in the brief, and a project's one agent has no such mailbox.
 fn introduce(
     service: &Service,
     plan: &mut LaunchPlan,
     role: &AdapterRole,
     owner_home: &std::path::Path,
     row: &TerminalRecord,
-) -> Result<()> {
-    let text = {
-        let store = service.store_handle().ok_or_else(internal)?;
+) -> Result<Option<NewMail>> {
+    let set = role.control.as_ref().map_or_else(
+        || ControlSet::for_owner_key(&role.key),
+        |control| control.set,
+    );
+    let mut lines = strictness::launch(set);
+    let store = service.store_handle().ok_or_else(internal)?;
+    let own = {
         let store = store.lock().expect("store poisoned");
+        if store.was_the_only_agent(&role.id).map_err(store_failure)? {
+            lines = format!("{}\n\n{lines}", strictness::HAS_A_TEAM);
+        }
         store.introduction(&role.id).map_err(store_failure)?
     };
-    let Some(text) = text else {
-        return Ok(());
-    };
+    let text = own.map_or_else(|| lines.clone(), |own| format!("{own}\n\n{lines}"));
     let host = ade_platform::host_os();
-    if let Some(left_out) = introduce_on(host, &service.platform, plan, &text, owner_home)? {
-        service
-            .platform
-            .trace
-            .emit(&row.id, None, ade_platform::Stage::Core(left_out));
+    let Some(left_out) = introduce_on(host, &service.platform, plan, &text, owner_home)? else {
+        return Ok(None);
+    };
+    service
+        .platform
+        .trace
+        .emit(&row.id, None, ade_platform::Stage::Core(left_out));
+    if !matches!(set, ControlSet::Pm | ControlSet::Lead)
+        || store
+            .lock()
+            .expect("store poisoned")
+            .has_unread_note(&role.id, &lines)
+            .map_err(store_failure)?
+    {
+        return Ok(None);
     }
-    Ok(())
+    Ok(Some(NewMail {
+        id: Uuid::now_v7().to_string(),
+        project_id: role.project_id.clone(),
+        task_id: None,
+        from: TaskActor::Core,
+        owner_source: None,
+        to: TaskMailbox::Role {
+            role_id: role.id.clone(),
+        },
+        kind: TaskMailKind::Note,
+        text: lines,
+        reply_to: None,
+        sent_at: now(),
+    }))
 }
 
 /// Room on a Windows command line for what a Codex launch gets after this step: the billing

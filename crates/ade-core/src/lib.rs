@@ -27,6 +27,7 @@ pub mod runtime_packages;
 mod search;
 mod settings;
 pub mod store;
+mod strictness;
 pub mod supervisor;
 mod tasks;
 mod usage;

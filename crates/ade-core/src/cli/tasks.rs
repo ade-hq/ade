@@ -1,4 +1,5 @@
 mod brief;
+mod show;
 
 use std::{
     fs::File,
@@ -8,7 +9,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::wire::control::ControlSet;
+use crate::wire::{control::ControlSet, tasks::NOT_DONE_FEATURE};
 
 use super::{
     Args, Client, Failure,
@@ -126,10 +127,11 @@ impl Command {
                 ],
                 &[],
             )?,
-            "return" => Options::parse(
+            "return" => Options::parse_repeating(
                 words,
                 &["--summary", "--head", "--report"],
-                &["--ready", "--blocked", "--declined"],
+                &["--ready", "--blocked", "--declined", "--all-done"],
+                Some("--not-done"),
             )?,
             "recall" => Options::parse(words, &["--why", "--queued-dispatch"], &[])?,
             "reassign" => Options::parse(words, &["--from", "--to"], &[])?,
@@ -287,6 +289,14 @@ impl Command {
                 if let Some(path) = options.value("--report") {
                     command.input["report"] = json!(read_file(path, "report", REPORT_LIMIT)?);
                 }
+                if let Some(items) = left_out(&options)? {
+                    if result != "--ready" {
+                        return Err(Failure::usage(
+                            "--all-done and --not-done go with --ready only",
+                        ));
+                    }
+                    command.input["not_done"] = json!(items);
+                }
             }
             "recall" | "reopen" => {
                 command.input["why"] = json!(options.require("--why")?);
@@ -369,7 +379,18 @@ impl Command {
             if self.op == "task.get" {
                 let input = reference(client, project, key.as_deref()).await?;
                 let result = client.call(self.op, input).await?;
-                return Ok(print(self.op, &result, args.json));
+                if args.json {
+                    return Ok(print(self.op, &result, true));
+                }
+                let around = show::around(client, &result["task"]).await?;
+                for line in around.left_out {
+                    println!("{line}");
+                }
+                let exit = print(self.op, &result, false);
+                for entry in around.words {
+                    println!("{entry}");
+                }
+                return Ok(exit);
             }
             let task = get(client, project, key.as_deref()).await?;
             if self.op == "task.recall" && input.get("queued_dispatch_id").is_none() {
@@ -423,6 +444,24 @@ impl Command {
                 ids.push(get(client, project, Some(key)).await?["id"].clone());
             }
             input["task_ids"] = json!(ids);
+        }
+        if input.get("not_done").is_some()
+            && !client
+                .welcome
+                .features
+                .iter()
+                .any(|name| name == NOT_DONE_FEATURE)
+        {
+            // `ade` is replaced with an update, and the core goes on until its restart.
+            if input["not_done"] != json!([]) {
+                return Err(Failure::new(
+                    1,
+                    "core_too_old",
+                    "The running adehq does not take --not-done yet",
+                    "Leave it out and begin --summary with \"Not done: <what>: <why>\".",
+                ));
+            }
+            input.as_object_mut().expect("arguments").remove("not_done");
         }
         let mut result = if self.receipt() {
             client.write(self.op, input, args.op_id, None).await?
@@ -494,6 +533,31 @@ fn print(op: &str, result: &Value, json_output: bool) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// The answer of a ready return, or none when it did not say.
+fn left_out<'a>(options: &Options<'a>) -> Result<Option<Vec<&'a str>>, Failure> {
+    let items: Vec<_> = options.repeated.iter().map(|item| item.trim()).collect();
+    if options.has("--all-done") {
+        return if items.is_empty() {
+            Ok(Some(items))
+        } else {
+            Err(Failure::usage("Use --all-done or --not-done, not both"))
+        };
+    }
+    if items.len() > 10 {
+        return Err(Failure::usage(
+            "Give at most 10 of --not-done and put the rest into the report",
+        ));
+    }
+    if items.iter().any(|item| {
+        item.is_empty() || item.chars().count() > 300 || item.contains(char::is_control)
+    }) {
+        return Err(Failure::usage(
+            "Give each --not-done as one line of up to 300 characters: \"<what>: <why>\"",
+        ));
+    }
+    Ok((!items.is_empty()).then_some(items))
 }
 
 fn board_assignee(value: &str) -> Result<Value, Failure> {
