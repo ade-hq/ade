@@ -275,6 +275,8 @@ impl Delivery {
         let service = Arc::downgrade(service);
         Box::new(move || {
             if let Some(service) = service.upgrade() {
+                // Probe: the client is ahead of the record by a second.
+                std::thread::sleep(std::time::Duration::from_secs(1));
                 self.commit(&service);
             }
         })
