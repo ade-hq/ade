@@ -14,10 +14,10 @@ import { shot } from "./support/core-build";
 import {
   addControlCore,
   ago,
-  controlRequests,
   endMove,
   mainAccount,
   nightAccount,
+  planQuestions,
   roles,
   teamId,
   terminals,
@@ -192,13 +192,12 @@ const current = (page: Page, language: Language) =>
     .locator(".account-plan-status p")
     .filter({ hasText: labels[language].now });
 
-/** The header's own question to the plan, which is of no session, was asked. */
-const planAnswered = (page: Page) =>
+/** The header has asked the plan its own question, which is of no session. */
+const planAsked = (page: Page) =>
   expect
     .poll(async () =>
-      (await controlRequests(page)).some(
-        ({ op, args }) =>
-          op === "account.plan.preview" && args.role_id && !args.session,
+      (await planQuestions(page)).some(
+        ({ role_id, session }) => role_id === workerRole && !session,
       ),
     )
     .toBe(true);
@@ -241,7 +240,7 @@ for (const language of ["ru", "en"] as const)
       const line = page.locator("[data-launch-account]");
       await expect(line).toHaveText(text.next);
       await expect(line).toBeInViewport({ ratio: 1 });
-      await planAnswered(page);
+      await planAsked(page);
       await expect(page.locator(".account-plan-status")).toBeAttached();
       await frame(page, info, "stopped");
       // The plan would take the same account, and the line above has said that.
@@ -267,7 +266,7 @@ test("a stopped agent names the chosen account alone when the plan would take an
   await expect(page.locator("[data-launch-account]")).toHaveText(
     labels.ru.next,
   );
-  await planAnswered(page);
+  await planAsked(page);
   const status = page.locator(".account-plan-status");
   await expect(status).toBeAttached();
   await expect(status.locator("p")).toHaveCount(0);
