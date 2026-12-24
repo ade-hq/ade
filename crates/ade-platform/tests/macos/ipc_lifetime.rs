@@ -15,7 +15,7 @@ use ade_platform::{
 };
 use suite::harness::{
     Collect, CoreStart, Env, WAIT, bounded, marker_pid, native, native_own_paths, runtime, size,
-    wait_marker,
+    wait_marker, wait_until,
 };
 
 #[path = "../contract/mod.rs"]
@@ -293,6 +293,13 @@ fn parent_of(pid: u32) -> u32 {
         .expect("a parent pid")
 }
 
+/// Waits, within the test's bound, until `launchd` adopted `pid`. The fixture writes its marker
+/// before the intermediate process has exited, so on a loaded machine the parent can still be
+/// that process.
+fn adopted_by_launchd(pid: u32) -> bool {
+    wait_until(WAIT, || parent_of(pid) == 1)
+}
+
 /// Held by a test while a window of its runs, so that no other test replaces the desktop program
 /// under it.
 static WINDOWS: Mutex<()> = Mutex::new(());
@@ -333,7 +340,10 @@ fn start_adopted(env: &Env, program: &Path, label: &str) -> Stray {
         .expect("start the program");
     assert!(status.success(), "the program started its grandchild");
     let adopted = grandchild_of(&marker);
-    assert_eq!(parent_of(adopted.0), 1, "launchd adopted the grandchild");
+    assert!(
+        adopted_by_launchd(adopted.0),
+        "launchd adopted the grandchild"
+    );
     adopted
 }
 
@@ -442,7 +452,7 @@ fn a_helper_that_left_a_role_tab_by_a_double_fork_is_found_by_its_variables() {
                 .spawn(&spec, size(80, 24), Arc::new(Collect::default()))
                 .expect("PTY spawn");
             let helper = grandchild_of(&marker);
-            assert_eq!(parent_of(helper.0), 1, "launchd adopted the helper");
+            assert!(adopted_by_launchd(helper.0), "launchd adopted the helper");
             assert_eq!(
                 child.tree.contains(helper.0),
                 Some(false),
@@ -459,6 +469,14 @@ fn a_helper_that_left_a_role_tab_by_a_double_fork_is_found_by_its_variables() {
                 child.tree.contains_started_with(helper.0, &other),
                 Some(false),
                 "another generation does not"
+            );
+            let another_terminal = [("ADE_TERMINAL_ID", "terminal-2"), ("ADE_GENERATION", "3")];
+            assert_eq!(
+                child
+                    .tree
+                    .contains_started_with(helper.0, &another_terminal),
+                Some(false),
+                "another terminal of the same generation does not"
             );
             assert!(
                 !env.platform.ipc.reaches_owner(helper.0),
