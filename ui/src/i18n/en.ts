@@ -2972,11 +2972,10 @@ export const en = {
         sent: (asker: string) => `Answer to ${asker} sent.`,
         // While the text is still being written, and once it was sent
         // (tasks.md 3.6).
-        closed:
-          "This question was already answered. Your text has not been sent.",
+        closed: "This question is already closed. Your text has not been sent.",
         keep: "Save as a note",
         noted:
-          "This question was already answered. Your text is kept in the task as a note.",
+          "This question is already closed. Your text is kept in the task as a note.",
       },
       write: {
         label: (holder: string) => `Write to ${holder}`,

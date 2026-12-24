@@ -3004,10 +3004,9 @@ export const ru: typeof en = {
         sent: (asker: string) => `Ответ для ${asker} отправлен.`,
         // While the text is still being written, and once it was sent
         // (tasks.md 3.6).
-        closed: "На вопрос уже ответили. Ваш текст ещё не отправлен.",
+        closed: "Вопрос уже закрыт. Ваш текст ещё не отправлен.",
         keep: "Сохранить как заметку",
-        noted:
-          "На вопрос уже ответили. Ваш текст сохранён в задаче как заметка.",
+        noted: "Вопрос уже закрыт. Ваш текст сохранён в задаче как заметка.",
       },
       write: {
         // A role's name cannot be declined after a verb, so it is addressed.

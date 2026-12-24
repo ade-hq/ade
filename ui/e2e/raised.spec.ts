@@ -51,8 +51,8 @@ const words = {
     questions: "Вопросы вам",
     answer: "Ответить",
     sent: "Ответ для Разработчик 2 отправлен.",
-    noted: "На вопрос уже ответили. Ваш текст сохранён в задаче как заметка.",
-    closed: "На вопрос уже ответили. Ваш текст ещё не отправлен.",
+    noted: "Вопрос уже закрыт. Ваш текст сохранён в задаче как заметка.",
+    closed: "Вопрос уже закрыт. Ваш текст ещё не отправлен.",
     keep: "Сохранить как заметку",
     thread: "Переписка агентов",
     askedYou: "вопрос вам",
@@ -71,8 +71,8 @@ const words = {
     task: "Open task",
     answer: "Answer",
     noted:
-      "This question was already answered. Your text is kept in the task as a note.",
-    closed: "This question was already answered. Your text has not been sent.",
+      "This question is already closed. Your text is kept in the task as a note.",
+    closed: "This question is already closed. Your text has not been sent.",
     keep: "Save as a note",
   },
 } as const;
@@ -543,8 +543,10 @@ test("in the project a newer question takes neither the text nor the focus, and 
   await expect(asked).toContainText(ru.closed);
   await expect(waitingCard(page).locator(".ov-head .count")).toHaveText("5");
 
-  // The section of the window, not the project's own «Обзор».
-  await page.locator(".section-link", { hasText: ru.overview }).click();
+  // The window's section in the rail; the closed drawer has the same links.
+  await page
+    .locator(".sections .section-link", { hasText: ru.overview })
+    .click();
   await expect(row(page, oldestQuestion)).toContainText(ru.closed);
   await opener(page, oldestQuestion).click();
   await expect(row(page, oldestQuestion).getByRole("textbox")).toHaveValue(

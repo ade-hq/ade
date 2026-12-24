@@ -220,10 +220,10 @@ export function QuestionRow(props: {
       where={[
         props.project,
         asker(),
-        props.waiting.closedQuestion(props.mail.id)
-          ? strings.team.task.answer.closed
-          : props.waiting.noAnswer(props.mail),
-        taskKey(),
+        // Whole sentences go last, after the names.
+        ...(props.waiting.closedQuestion(props.mail.id)
+          ? [taskKey(), strings.team.task.answer.closed]
+          : [props.waiting.noAnswer(props.mail), taskKey()]),
       ]}
       at={waitsSince.questions(props.mail)}
     >
