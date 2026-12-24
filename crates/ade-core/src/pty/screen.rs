@@ -1065,6 +1065,24 @@ mod tests {
     }
 
     #[test]
+    fn a_line_the_cursor_is_on_stays_whole_in_the_history() {
+        // An answer without a line end and the prompt right behind it. Neither
+        // the page nor the core wraps this line again: what is on the screen
+        // is cut in both, and what has left it is not.
+        let answer: String = ('a'..='z').cycle().take(400).collect();
+        let mut screen = printed(Size { cols: 40, rows: 4 }, &format!("{answer}$ "));
+        for (cols, rows) in [(10, 4), (40, 4), (100, 4), (40, 8)] {
+            let size = Size { cols, rows };
+            screen.resize(size);
+            let returned = lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), size)).concat();
+            assert!(
+                returned.starts_with(&answer[..280]),
+                "{cols} by {rows}: {returned}"
+            );
+        }
+    }
+
+    #[test]
     fn a_plain_read_leaves_older_lines_whole() {
         let mut screen = printed(NARROW, &format!("{ADDRESS}\r\n{STYLED}{STYLED}"));
         let size = Size { cols: 100, rows: 4 };

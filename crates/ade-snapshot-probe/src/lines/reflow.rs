@@ -42,30 +42,44 @@ pub(super) fn resize<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, size: S
     // wrap mark, so the screen is one column wide while the rows are read.
     parser.set_size(rows, NonZeroU16::MIN);
     let screen = parser.screen_mut();
-    let taller = usize::from(size.rows.saturating_sub(old.rows));
     let history = screen.scrollback_len();
     let reach = (REACH_CELLS / usize::from(old.cols))
         .max(2 * usize::from(old.rows.max(size.rows)))
         .min(REACH)
         .min(history);
-    // The line that goes on over the top edge. At the same width it stays as
-    // it is, and only the rows that can come down onto the screen are read.
-    let above = if size.cols == old.cols { taller } else { reach };
-    let mut rows = line_before(screen, 0, true, above.min(reach));
+    // The line that goes on over the top edge. Where it does not wrap again,
+    // its rows stay in the history as they are, whole, unless they come down.
+    let (upper, lower) = shown.rows.split_at(usize::from(shown.cursor.0) + 1);
+    let stays = size.cols == old.cols || upper.iter().skip(1).all(|row| row.joined);
+    // Rows that can come down onto the screen: one for each that is added to it
+    // while the cursor is in the last one, and one for each that a wider line
+    // gives up.
+    let mut wanted = 0;
+    if lower.is_empty() {
+        wanted += usize::from(size.rows.saturating_sub(old.rows));
+    }
+    if size.cols > old.cols {
+        let joined = |rows: &[Row]| rows.iter().filter(|row| row.joined).count();
+        let line = lower.iter().take_while(|row| row.joined).count();
+        wanted += joined(&lower[line..]);
+        if !stays {
+            wanted += joined(upper);
+        }
+    }
+    let above = if stays { wanted.min(reach) } else { reach };
+    let mut rows = line_before(screen, 0, true, above);
     let mut taken = rows.len();
     let edge = rows.len();
+    if stays {
+        wanted -= edge;
+    } else if size.cols > old.cols {
+        wanted += edge;
+    }
     if let Some(first) = shown.rows.first_mut() {
         first.joined = edge > 0;
     }
     rows.append(&mut shown.rows);
 
-    // Lines that can come down onto the screen: one row for each that is added
-    // to it, and one for each that a wider line gives up.
-    let wanted = if size.cols > old.cols {
-        taller + rows.iter().filter(|row| row.joined).count()
-    } else {
-        taller.saturating_sub(edge)
-    };
     let mut lines = Vec::new();
     while taken < reach && lines.len() < wanted {
         let line = line_before(screen, taken, false, reach);
