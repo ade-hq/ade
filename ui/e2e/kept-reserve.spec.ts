@@ -1,7 +1,8 @@
 // ADE-609 (docs/contracts/accounts.md 5.3): adehq stopped an agent while the only other account
 // keeps its reserve. The agent's tab names that account and the time of the next try, the row in
-// «Обзор» has the time, and neither blames the limit after a stop at a bound of the plan. The core
-// is the bridge of `control-core.ts`: no real core, client or account.
+// «Обзор» has the time, and neither blames the limit after a stop at a bound of the plan; the
+// project's card does not either. The core is the bridge of `control-core.ts`: no real core, client
+// or account.
 import {
   expect,
   test,
@@ -27,6 +28,7 @@ import {
   workerTerminal,
 } from "./support/control-core";
 import { today } from "./support/next-try";
+import { drawnCards } from "./support/project-cards";
 import { nothingWaits } from "./support/waiting-core";
 
 const time = "10:25";
@@ -41,8 +43,16 @@ const labels = {
     again: `adehq попробует снова после ${time}`,
     nowhere: "Нет подходящего аккаунта для автоматического переноса.",
     ceiling: /^Потолок 90% достигнут/,
-    limit: { row: "лимит исчерпан", tab: "Лимит исчерпан. " },
-    bound: { row: "достигнут потолок подписки", tab: "" },
+    limit: {
+      row: "лимит исчерпан",
+      tab: "Лимит исчерпан. ",
+      card: "лимит исчерпан",
+    },
+    bound: {
+      row: "достигнут потолок подписки",
+      tab: "",
+      card: "остановлен планом",
+    },
   },
   en: {
     worker: "Developer",
@@ -53,8 +63,16 @@ const labels = {
     again: `adehq will try again after ${time}`,
     nowhere: "No eligible account for an automatic move.",
     ceiling: /90%/,
-    limit: { row: "limit reached", tab: "Limit reached. " },
-    bound: { row: "subscription ceiling reached", tab: "" },
+    limit: {
+      row: "limit reached",
+      tab: "Limit reached. ",
+      card: "limit reached",
+    },
+    bound: {
+      row: "subscription ceiling reached",
+      tab: "",
+      card: "stopped by the plan",
+    },
   },
 } as const;
 
@@ -243,6 +261,18 @@ test.describe("an agent whose other account keeps its reserve", () => {
         await expect(own).toHaveText(
           `${text.worker}: ${text[stop].row}. ${text.nowhere}`,
         );
+
+        // The project's card has the short word whole.
+        await page.goto("/");
+        await expect(page.locator("[data-ui-ready]")).toBeVisible();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await expect
+          .poll(async () =>
+            (await drawnCards(page.locator("#projects .project-item"))).flatMap(
+              ({ words, cut }) => (words === text[stop].card ? [cut] : []),
+            ),
+          )
+          .toEqual([[]]);
       });
   }
 });

@@ -189,8 +189,8 @@ test("the lines are the contract's own", () => {
   expect(inEn.moveStopped(en.team.stop.accountRemoved)).toBe(
     "Its account was taken out of the project's plan.",
   );
-  expect(ru.shell.card.waits.plan_stop).toBe("остановлен");
-  expect(en.shell.card.waits.plan_stop).toBe("stopped");
+  expect(ru.shell.card.waits.plan_stop).toBe("остановлен планом");
+  expect(en.shell.card.waits.plan_stop).toBe("stopped by the plan");
 });
 
 test("on another day the time has its day", () => {

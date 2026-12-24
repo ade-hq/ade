@@ -4182,7 +4182,7 @@ export const en = {
         move_blocked: "limit reached",
         account_held: "account on hold",
         model_overloaded: "model overloaded",
-        plan_stop: "stopped",
+        plan_stop: "stopped by the plan",
         hold_ended: "start again",
         start_unconfirmed: "start not confirmed",
         resumed_idle: "session resumed, needs a message",

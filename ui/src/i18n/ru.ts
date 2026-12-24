@@ -4223,7 +4223,7 @@ export const ru: typeof en = {
         move_blocked: "лимит исчерпан",
         account_held: "аккаунт на паузе",
         model_overloaded: "модель перегружена",
-        plan_stop: "остановлен",
+        plan_stop: "остановлен планом",
         hold_ended: "запустите снова",
         start_unconfirmed: "запуск не подтверждён",
         resumed_idle: "сессия возобновлена, нужно сообщение",

@@ -493,6 +493,14 @@ async fn an_account_whose_model_is_overloaded_too_is_tried_after_the_later_end()
         for account in [&claude, &codex] {
             account.reading(&core, 20, now() + HOUR);
         }
+        // The table of the work has the Codex model first, so the plan gets that account later.
+        plan(&core, &project, &[(&claude, None)], &[], true);
+        let response = start(&mut owner, &project, "worker").await;
+        let terminal = &ok(&response)["terminal"];
+        let launch = last_launch(&core);
+        let mut peer = verified_claude(&core, terminal, &launch, false).await;
+        idle(&core, &mut peer, terminal, &launch).await;
+
         plan(
             &core,
             &project,
@@ -500,12 +508,6 @@ async fn an_account_whose_model_is_overloaded_too_is_tried_after_the_later_end()
             &[],
             true,
         );
-        let response = start(&mut owner, &project, "worker").await;
-        let terminal = &ok(&response)["terminal"];
-        let launch = last_launch(&core);
-        let mut peer = verified_claude(&core, terminal, &launch, false).await;
-        idle(&core, &mut peer, terminal, &launch).await;
-
         let other = start_codex(&mut owner, &project, &codex, "other").await;
         let _other = launches.recv_timeout(BOUND).unwrap();
         let refusals = |refusals: Value| {
