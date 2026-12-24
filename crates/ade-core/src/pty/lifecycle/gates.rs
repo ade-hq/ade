@@ -533,7 +533,7 @@ impl Manager {
             let free = turn_is_free(account.as_ref());
             // Taking the account out of the plan is the person's own act: nothing waits for a command
             // or speaks of it. Where a turn is not free nothing waits either, and the notice says so.
-            let asks = !removed && free && allows_a_turn(&checks);
+            let asks = !removed && (!free || allows_a_turn(&checks));
             match (removed, gate::stopping(checks)) {
                 (false, None) => unknown.map_or(Decision::Clear, Decision::Unknown),
                 (removed, check) => {
