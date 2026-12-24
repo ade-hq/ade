@@ -325,23 +325,25 @@ test("an approval past the first five is on the page and open", async ({
   await expect(opener(page, last)).toHaveAttribute("aria-expanded", "true");
 });
 
-test("the list stays as it is when the row is already answered", async ({
-  page,
-}) => {
-  // From a project's page, where a press that is ignored opens no list.
-  await open(page, everythingWaits(), `/?project=${teamId}`);
-  const count = page.locator(".workspace > .sections .section-count");
-  await expect(count).toContainText("9");
-  await waitingCore(page, "answer", newQuestion);
-  await expect(count).toContainText("8");
-  await press(page, newQuestion);
-  // Eight of the fixture's nine rows are left, and none of them is opened.
-  const rows = page.locator(".waiting-page [data-waiting]");
-  await expect(rows).toHaveCount(8);
-  await expect(row(page, newQuestion)).toHaveCount(0);
-  await expect(rows.locator('[aria-expanded="true"]')).toHaveCount(0);
-  await expect(page.locator('.waiting-page [role="alert"]')).toHaveCount(0);
-});
+test(
+  "the list stays as it is when the row is already answered",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    // From a project's page, where a press that is ignored opens no list.
+    await open(page, everythingWaits(), `/?project=${teamId}`);
+    const count = page.locator(".workspace > .sections .section-count");
+    await expect(count).toContainText("9");
+    await waitingCore(page, "answer", newQuestion);
+    await expect(count).toContainText("8");
+    await press(page, newQuestion);
+    // Eight of the fixture's nine rows are left, and none of them is opened.
+    const rows = page.locator(".waiting-page [data-waiting]");
+    await expect(rows).toHaveCount(8);
+    await expect(row(page, newQuestion)).toHaveCount(0);
+    await expect(rows.locator('[aria-expanded="true"]')).toHaveCount(0);
+    await expect(page.locator('.waiting-page [role="alert"]')).toHaveCount(0);
+  },
+);
 
 test("a row that comes after the owner has gone on takes no focus", async ({
   page,
@@ -414,108 +416,112 @@ async function openInIde(page: Page) {
 const windowCalls = (page: Page) =>
   page.evaluate(() => (window as unknown as { ADE_CALLS: string[] }).ADE_CALLS);
 
-test("a refused notice channel leaves the window working and one line in the log", async ({
-  page,
-}) => {
-  const { lines, uncaught } = watchFailures(page);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await addControlCore(page, {
-    available: true,
-    sessions: [],
-    consents: [],
-    ...everythingWaits(),
-  });
-  await page.addInitScript(() => {
-    localStorage.setItem("ade.ui.language.v1", "ru");
-    const calls: string[] = [];
-    Object.assign(window, {
-      ADE_CALLS: calls,
-      __ADE_DESKTOP__: {
-        locale: "ru-RU",
-        ownFrame: true,
-        editorSupported: true,
-      },
+test(
+  "a refused notice channel leaves the window working and one line in the log",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { lines, uncaught } = watchFailures(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await addControlCore(page, {
+      available: true,
+      sessions: [],
+      consents: [],
+      ...everythingWaits(),
     });
-    const bridge = (
-      window as unknown as {
-        __TAURI_INTERNALS__: {
-          invoke(command: string, args: unknown): Promise<unknown>;
-        };
-      }
-    ).__TAURI_INTERNALS__;
-    const { invoke } = bridge;
-    bridge.invoke = async (command, args) => {
-      if (command === "window_watch_opens")
-        throw new Error("refused by the fixture");
-      if (command === "window_maximized") return false;
-      if (command === "editor_options")
-        return [{ id: "code", label: "Visual Studio Code" }];
-      if (command === "open_editor")
-        calls.push(`editor ${(args as { id: string }).id}`);
-      if (command === "window_action")
-        calls.push(`window ${(args as { action: string }).action}`);
-      return invoke(command, args);
-    };
-  });
-  await page.goto(`/?project=${teamId}`);
-  await expect(page.locator("[data-ui-ready]")).toBeVisible();
-  await expect.poll(() => lines.length).toBe(1);
-  await openInIde(page);
-  await page
-    .locator(".window-controls")
-    .getByRole("button", { name: "Свернуть", exact: true })
-    .click();
-  await expect
-    .poll(() => windowCalls(page))
-    .toEqual(["editor code", "window minimize"]);
-  // The core's own channel still works: the list is there and a row opens.
-  await page
-    .locator(".workspace > .sections")
-    .getByRole("link", { name: "Обзор", exact: true })
-    .click();
-  await opener(page, newQuestion).click();
-  await expect(opener(page, newQuestion)).toHaveAttribute(
-    "aria-expanded",
-    "true",
-  );
-  expect(lines).toHaveLength(1);
-  expect(uncaught).toEqual([]);
-});
-
-test("a notice channel that cannot be made leaves the window working and one line in the log", async ({
-  page,
-}) => {
-  const { lines, uncaught } = watchFailures(page);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.addInitScript(() => {
-    localStorage.setItem("ade.ui.language.v1", "ru");
-    const calls: string[] = [];
-    // No `transformCallback`: `new Channel` throws.
-    Object.assign(window, {
-      ADE_CALLS: calls,
-      isTauri: true,
-      __ADE_DESKTOP__: {
-        locale: "ru-RU",
-        ownFrame: true,
-        editorSupported: true,
-      },
-      __TAURI_INTERNALS__: {
-        async invoke(command: string, args: { id: string }) {
-          if (command === "editor_options")
-            return [{ id: "code", label: "Visual Studio Code" }];
-          if (command === "open_editor") calls.push(`editor ${args.id}`);
-          if (command === "window_maximized") return false;
-          return null;
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "ru");
+      const calls: string[] = [];
+      Object.assign(window, {
+        ADE_CALLS: calls,
+        __ADE_DESKTOP__: {
+          locale: "ru-RU",
+          ownFrame: true,
+          editorSupported: true,
         },
-      },
+      });
+      const bridge = (
+        window as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke(command: string, args: unknown): Promise<unknown>;
+          };
+        }
+      ).__TAURI_INTERNALS__;
+      const { invoke } = bridge;
+      bridge.invoke = async (command, args) => {
+        if (command === "window_watch_opens")
+          throw new Error("refused by the fixture");
+        if (command === "window_maximized") return false;
+        if (command === "editor_options")
+          return [{ id: "code", label: "Visual Studio Code" }];
+        if (command === "open_editor")
+          calls.push(`editor ${(args as { id: string }).id}`);
+        if (command === "window_action")
+          calls.push(`window ${(args as { action: string }).action}`);
+        return invoke(command, args);
+      };
     });
-  });
-  await page.goto("/?data=demo&project=demo-lotos&tab=overview");
-  await openInIde(page);
-  await expect.poll(() => windowCalls(page)).toEqual(["editor code"]);
-  expect(lines).toHaveLength(1);
-  expect(uncaught).toEqual([]);
-});
+    await page.goto(`/?project=${teamId}`);
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    await expect.poll(() => lines.length).toBe(1);
+    await openInIde(page);
+    await page
+      .locator(".window-controls")
+      .getByRole("button", { name: "Свернуть", exact: true })
+      .click();
+    await expect
+      .poll(() => windowCalls(page))
+      .toEqual(["editor code", "window minimize"]);
+    // The core's own channel still works: the list is there and a row opens.
+    await page
+      .locator(".workspace > .sections")
+      .getByRole("link", { name: "Обзор", exact: true })
+      .click();
+    await opener(page, newQuestion).click();
+    await expect(opener(page, newQuestion)).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(lines).toHaveLength(1);
+    expect(uncaught).toEqual([]);
+  },
+);
+
+test(
+  "a notice channel that cannot be made leaves the window working and one line in the log",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { lines, uncaught } = watchFailures(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "ru");
+      const calls: string[] = [];
+      // No `transformCallback`: `new Channel` throws.
+      Object.assign(window, {
+        ADE_CALLS: calls,
+        isTauri: true,
+        __ADE_DESKTOP__: {
+          locale: "ru-RU",
+          ownFrame: true,
+          editorSupported: true,
+        },
+        __TAURI_INTERNALS__: {
+          async invoke(command: string, args: { id: string }) {
+            if (command === "editor_options")
+              return [{ id: "code", label: "Visual Studio Code" }];
+            if (command === "open_editor") calls.push(`editor ${args.id}`);
+            if (command === "window_maximized") return false;
+            return null;
+          },
+        },
+      });
+    });
+    await page.goto("/?data=demo&project=demo-lotos&tab=overview");
+    await openInIde(page);
+    await expect.poll(() => windowCalls(page)).toEqual(["editor code"]);
+    expect(lines).toHaveLength(1);
+    expect(uncaught).toEqual([]);
+  },
+);
 
 const historyLength = (page: Page) => page.evaluate(() => history.length);
 const marks = (page: Page) => page.locator("[data-from-notice]");
@@ -633,44 +639,48 @@ test("an approval that a notice opened has the mark too", async ({ page }) => {
   await expect(opener(page, id)).toContainText("Из уведомления");
 });
 
-test("the mark goes with its request, not with a list still being read", async ({
-  page,
-}) => {
-  const setup = everythingWaits();
-  const terminal = setup.waiting.terminals.find(
-    ({ id }) => id === agentTerminal,
-  )!;
-  const asks = (state_since: string) => ({
-    ...terminal,
-    agent: { ...terminal.agent!, state_since },
-  });
-  // A window started on the notice has the mark before its lists are read.
-  await open(
-    page,
-    setup,
-    `/?section=overview&waiting=${agentTerminal}&wait=${request(1)}`,
-  );
-  const asked = row(page, agentTerminal);
-  const command = asked.locator(".managed-approval pre");
-  await expect(command).toContainText("npm run build");
-  await expect(page.locator('.waiting-page[aria-busy="true"]')).toHaveCount(0);
-  await expect(asked).toHaveAttribute("data-from-notice", "");
+test(
+  "the mark goes with its request, not with a list still being read",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const setup = everythingWaits();
+    const terminal = setup.waiting.terminals.find(
+      ({ id }) => id === agentTerminal,
+    )!;
+    const asks = (state_since: string) => ({
+      ...terminal,
+      agent: { ...terminal.agent!, state_since },
+    });
+    // A window started on the notice has the mark before its lists are read.
+    await open(
+      page,
+      setup,
+      `/?section=overview&waiting=${agentTerminal}&wait=${request(1)}`,
+    );
+    const asked = row(page, agentTerminal);
+    const command = asked.locator(".managed-approval pre");
+    await expect(command).toContainText("npm run build");
+    await expect(page.locator('.waiting-page[aria-busy="true"]')).toHaveCount(
+      0,
+    );
+    await expect(asked).toHaveAttribute("data-from-notice", "");
 
-  // The next request takes the place of the one answered elsewhere.
-  await waitingCore(page, "next", agentTerminal);
-  await expect(command).toContainText("npm test");
-  await expect(marks(page)).toHaveCount(0);
+    // The next request takes the place of the one answered elsewhere.
+    await waitingCore(page, "next", agentTerminal);
+    await expect(command).toContainText("npm test");
+    await expect(marks(page)).toHaveCount(0);
 
-  // Its own notice marks it; it goes, and the agent asks again later.
-  await press(page, agentTerminal, request(2));
-  await expect(asked).toHaveAttribute("data-from-notice", "");
-  await waitingCore(page, "answer", agentTerminal);
-  await expect(asked).toHaveCount(0);
-  await waitingCore(page, "next", agentTerminal);
-  await publishTerminal(page, asks(new Date().toISOString()));
-  await expect(asked).toBeVisible();
-  await expect(marks(page)).toHaveCount(0);
-});
+    // Its own notice marks it; it goes, and the agent asks again later.
+    await press(page, agentTerminal, request(2));
+    await expect(asked).toHaveAttribute("data-from-notice", "");
+    await waitingCore(page, "answer", agentTerminal);
+    await expect(asked).toHaveCount(0);
+    await waitingCore(page, "next", agentTerminal);
+    await publishTerminal(page, asks(new Date().toISOString()));
+    await expect(asked).toBeVisible();
+    await expect(marks(page)).toHaveCount(0);
+  },
+);
 
 test("a notice pressed late does not mark the agent's next request", async ({
   page,
