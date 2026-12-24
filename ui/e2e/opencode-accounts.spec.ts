@@ -321,6 +321,8 @@ const words = {
     signIn: "Войти",
     done: "Вход настроен",
     key: "Ключ API, оплата по использованию",
+    keyNote:
+      "adehq не хранит ключи. После добавления нажмите «Войти» и введите ключ в терминале: его сохранит сам OpenCode.",
   },
   en: {
     about: [
@@ -335,6 +337,8 @@ const words = {
     signIn: "Sign in",
     done: "Sign-in set up",
     key: "API key, pay per use",
+    keyNote:
+      "adehq keeps no keys. After adding, press Sign in and type the key in the terminal: OpenCode itself keeps it.",
   },
 } as const;
 
@@ -433,6 +437,11 @@ for (const language of ["ru", "en"] as const)
       await card.getByRole("button", { name: text.menu, exact: true }).click();
       await card.getByRole("button", { name: text.add, exact: true }).click();
       await card.getByRole("radio", { name: text.key, exact: true }).check();
+      await expect(card.getByText(text.keyNote, { exact: true })).toBeVisible();
+      await card.scrollIntoViewIfNeeded();
+      await shot(card, {
+        path: info.outputPath(`opencode-key-form-${language}-${width}.png`),
+      });
       await card
         .getByRole("button", { name: text.create, exact: true })
         .click();

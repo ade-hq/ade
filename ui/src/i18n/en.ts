@@ -5940,6 +5940,8 @@ export const en = {
         "Check this in the account's settings with the vendor. adehq does not move sessions between accounts yet. When it does, it will take only accounts answered “Checked”, as long as the project has no spending cap.",
       keyNote:
         "adehq keeps no keys. After adding, set the key up in the account's folder with the vendor's steps, shown on the account's card.",
+      openCodeKeyNote:
+        "adehq keeps no keys. After adding, press Sign in and type the key in the terminal: OpenCode itself keeps it.",
       pickTitle: "Client folder",
       alreadySignedIn:
         "A sign-in is already there in this folder: there is no need to sign in again.",

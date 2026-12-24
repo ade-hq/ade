@@ -313,7 +313,13 @@ export function AccountForm(props: {
       />
       <Show
         when={kind() === "subscription"}
-        fallback={<p class="muted">{form.keyNote}</p>}
+        fallback={
+          <p class="muted">
+            {props.client === "open_code2"
+              ? form.openCodeKeyNote
+              : form.keyNote}
+          </p>
+        }
       >
         <Choice
           legend={form.overage}
