@@ -23,8 +23,6 @@ import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
 import { strings } from "../strings";
-import { FirstTaskField, IntroductionField } from "../team/FirstMessage";
-import { firstMessage, type AddedKind } from "../team/first-message";
 import { RoleForm } from "../team/RoleForm";
 import type { RoleMember } from "../team/roles";
 import { clientNames } from "../terminal/agents";
@@ -151,11 +149,6 @@ export function CoreRoleForm(props: {
         : strings.team.global.startNewAgent;
     if (resume()) return startsFresh() ? live.startNew : live.resumeAsRole;
   };
-  /** ADE-628: a new session of a team's role gets a first message; another one has had its own. */
-  const introduces = () => !resume() && !props.single;
-  const roleControl = () => props.controls.roleControl();
-  const [introduced, setIntroduced] = createSignal<AddedKind>("worker");
-  const [prompt, setPrompt] = createSignal<string | null>(null);
   const [confirmed, setConfirmed] = createSignal(false);
   const busy = () => props.controls.busy();
   // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
@@ -395,9 +388,6 @@ export function CoreRoleForm(props: {
                     ...(managed() && writesInDialogue(startClient())
                       ? { managed: true }
                       : {}),
-                    ...(introduces()
-                      ? firstMessage(introduced(), prompt(), roleControl())
-                      : {}),
                   }),
             },
             () => props.onClose(),
@@ -580,23 +570,6 @@ export function CoreRoleForm(props: {
               checked={managed()}
               onChange={setManaged}
               disabled={busy()}
-            />
-          </Show>
-          <Show when={introduces()}>
-            <Show when={roleControl()}>
-              <IntroductionField
-                kind={introduced()}
-                disabled={busy()}
-                onKind={setIntroduced}
-              />
-            </Show>
-            <FirstTaskField
-              kind={introduced()}
-              control={roleControl()}
-              prompt={prompt()}
-              hint={live.firstTaskNow}
-              emptyHint={live.firstTaskNone}
-              onPrompt={setPrompt}
             />
           </Show>
         </div>

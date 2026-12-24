@@ -33,7 +33,9 @@ export function shownMessage(
   prompt: string | null,
   control: boolean,
 ): string {
-  return prompt ?? introduction(kind, control);
+  // Probe: the rule is absent, whatever the person picked, wrote or emptied.
+  void [kind, prompt, control];
+  return introduction("worker", true);
 }
 
 /** What the request takes from the field: nothing for a blank text. */
