@@ -9,7 +9,9 @@ use std::{
 
 use crate::{
     accounts::gate,
+    notifications::Stopped,
     pty::same_codex_binding,
+    tasks::ended::{AfterStop, after_stop},
     wire::agents::{AccountClient, AdapterSession},
 };
 
@@ -129,7 +131,7 @@ enum Decision {
     Clear,
     Unknown(&'static str),
     Pending(&'static str),
-    Stop(Option<gate::Check>, String, bool),
+    Stop(Option<gate::Check>, Option<String>, bool),
 }
 
 impl Manager {
@@ -525,12 +527,16 @@ impl Manager {
                         Decision::Pending(reason)
                     } else {
                         // The role header shows the reason the core recorded.
-                        if let (Some(mut adapter), Some(check)) = (adapter, &check) {
-                            adapter.binding.gate_stop = Some(check.stop_record());
-                            adapter.failback_plan = plan
-                                .as_ref()
-                                .filter(|plan| plan.plan.auto_move)
-                                .map(|plan| plan.revision());
+                        if let Some(mut adapter) = adapter {
+                            if let Some(check) = &check {
+                                adapter.binding.gate_stop = Some(check.stop_record());
+                                adapter.failback_plan = plan
+                                    .as_ref()
+                                    .filter(|plan| plan.plan.auto_move)
+                                    .map(|plan| plan.revision());
+                            } else {
+                                adapter.removed_from_plan = true;
+                            }
                             store
                                 .save_claude(&session.id, &adapter)
                                 .map_err(store_failure)?;
@@ -540,10 +546,7 @@ impl Manager {
                         }
                         Decision::Stop(
                             check,
-                            account.map_or_else(
-                                || "the current account".into(),
-                                |row| row.account.label,
-                            ),
+                            account.map(|row| row.account.label),
                             plan.is_some_and(|plan| plan.plan.auto_move),
                         )
                     }
@@ -588,6 +591,7 @@ impl Manager {
                 self.stop_role_process(service, store, session, None, None)?;
                 drop(_fence);
                 drop(_order);
+                let mut none_free = false;
                 if switching {
                     match self.move_at_boundary(
                         service,
@@ -600,15 +604,19 @@ impl Manager {
                     ) {
                         Ok(true) => return Ok(()),
                         Ok(false) => service.trace("account.managed_successor_unavailable"),
-                        Err(_) => service.trace("account.managed_successor_failed"),
+                        Err(cause) => {
+                            none_free = cause.code == ErrorCode::NoAccount;
+                            service.trace("account.managed_successor_failed");
+                        }
                     }
                 }
+                let after = self.told_down(service, store, &session.id, none_free);
                 if let Some(agent) = &process.agent {
-                    let message = check.map_or_else(
-                        || format!("Stopped at the end of its turn: {label} left the project account plan"),
-                        |check| check.describe(&label),
-                    );
-                    agent.gate_stopped(service, message);
+                    let label = label.as_deref();
+                    let why = check.map_or(Stopped::Removed(label), |check| {
+                        Stopped::Gate(check.kind, check.limit, label.unwrap_or_default())
+                    });
+                    agent.gate_stopped(service, &why, &after);
                 }
             }
         }
@@ -805,7 +813,7 @@ impl Manager {
                 return Ok(());
             }
         }
-        self.move_at_boundary(
+        let moved = self.move_at_boundary(
             service,
             store,
             &session.id,
@@ -816,8 +824,35 @@ impl Manager {
                 input,
                 revision,
             },
-        )?;
-        Ok(())
+        );
+        self.stays_down(service, store, &session.id);
+        moved.map(drop)
+    }
+
+    /// The core has done what it does about its own stop of this tab. Unless the agent runs again,
+    /// whoever gave out its work hears of the stop now (tasks.md 2.4).
+    pub(super) fn stays_down(&self, service: &Service, store: &SharedStore, terminal: &str) {
+        self.told_down(service, store, terminal, false);
+    }
+
+    /// `stays_down` for a stop that the person hears of too: returns what follows it. `none_free`:
+    /// the core has looked for another account and found none.
+    pub(super) fn told_down(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        terminal: &str,
+        none_free: bool,
+    ) -> AfterStop {
+        // The next start-up tells a stop that the core's own end cuts short.
+        if self.check_stopping().is_err() {
+            return AfterStop::default();
+        }
+        let mut store = store.lock().expect("store poisoned");
+        if crate::tasks::ended::own_stop(service, &mut store, terminal, true).is_err() {
+            service.trace("tasks.own_stop_failed");
+        }
+        after_stop(service, &store, terminal, none_free).unwrap_or_default()
     }
 }
 

@@ -488,7 +488,7 @@ impl Manager {
         position: u64,
     ) -> Result<()> {
         #[cfg(test)]
-        self.before_restart_stop(&session.id);
+        self.pass_gate(&session.id);
         let process = session.running().ok_or_else(look_again)?;
         if !process.writer.stop_after_return(position) {
             return Err(look_again());
@@ -912,15 +912,25 @@ impl Manager {
 
     /// Holds this core's own restart of the terminal between its last check and its stop.
     pub(crate) fn park_restart_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(terminal)
+    }
+
+    /// Holds the role's next recovery attempt between its last look at the account and what is
+    /// written of it.
+    pub(crate) fn park_attempt_of(&self, role: &str) -> Arc<Gate> {
+        self.park(role)
+    }
+
+    fn park(&self, id: &str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
         let mut parked = self.standing.parked.lock().expect("gates poisoned");
-        parked.insert(terminal.to_owned(), gate.clone());
+        parked.insert(id.to_owned(), gate.clone());
         gate
     }
 
-    fn before_restart_stop(&self, terminal: &str) {
+    pub(super) fn pass_gate(&self, id: &str) {
         let mut parked = self.standing.parked.lock().expect("gates poisoned");
-        let gate = parked.remove(terminal);
+        let gate = parked.remove(id);
         drop(parked);
         if let Some(gate) = gate {
             gate.park();

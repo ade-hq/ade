@@ -15,7 +15,11 @@ import {
   useContext,
 } from "solid-js";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
-import { clearPage, watchDesktopOpens } from "./core/desktop-opens";
+import {
+  clearPage,
+  showDockBadge,
+  watchDesktopOpens,
+} from "./core/desktop-opens";
 import { DesktopWindowClose } from "./core/DesktopWindowClose";
 import { CoreStatus } from "./core/CoreStatus";
 import { DailyBackupRecovery, DailyBackupsContext } from "./core/DailyBackups";
@@ -309,6 +313,8 @@ export function App(props: {
     dailyRecoveryShown();
   syncPreferences(core);
   const waiting = createWaiting(source);
+  // Mac-3: what the left panel counts, on the Dock icon too.
+  if (core) showDockBadge(waiting.total);
   // The wizard is a concept on demo data. On the real source it creates on a
   // core with `create_project` (projects.md); without it the source adds by path.
   const wizardNav =
@@ -605,7 +611,7 @@ export function App(props: {
           id={paletteId}
           asked={paletteAsked()}
           ctx={palette.ctx}
-          onShow={palette.refresh}
+          onShow={palette.show}
           onQuery={palette.query}
           record={palette.record}
         />

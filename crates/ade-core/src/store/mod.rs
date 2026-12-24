@@ -41,12 +41,12 @@ pub(crate) mod window_close;
 pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;
 pub(crate) use claude::{PreparedLaunch, saved_session};
-pub(crate) use cleanup::FolderTasks;
+pub(crate) use cleanup::{CloseRecord, FolderTasks};
 pub use creations::{CreationRecord, Journal, Substep};
 pub(crate) use handovers::HandoverAccount;
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};
-pub(crate) use operations::{TERMINAL_LIFETIME, USAGE_LIFETIME};
+pub(crate) use operations::{DAY, TERMINAL_LIFETIME, USAGE_LIFETIME};
 pub(crate) use recovery::{
     Episode, EpisodeState, HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, held_limit,
 };
@@ -419,6 +419,8 @@ pub enum Change<'a> {
         role: &'a str,
         at: Millis,
     },
+    /// The role's recovery was called off: its open work no longer waits for it.
+    WaitsNoMore(&'a str),
     /// The role starts with a fresh session (tasks.md 3.2).
     RepeatNotices {
         role: &'a str,
@@ -483,6 +485,17 @@ pub enum Change<'a> {
     SetWorktreePin {
         worktree: &'a str,
         pinned_at: Option<Millis>,
+    },
+    /// The folder as it was when its last task closed (core-ipc 4.4.9). `PutWorktree` leaves it
+    /// alone too.
+    SetCloseRecord {
+        worktree: &'a str,
+        record: &'a CloseRecord,
+    },
+    /// The result of a project's last automatic cleanup (core-ipc 4.4.9).
+    SetCleanupPass {
+        project: &'a str,
+        pass: &'a crate::wire::worktrees::CleanupPass,
     },
     /// A handover row, inserted or updated with the writes that go with it (core-ipc 16.4).
     PutHandover(&'a HandoverRecord),

@@ -3,9 +3,12 @@ import {
   boundShortcuts,
   detectPlatform,
   keyLetter,
+  keysLabel,
   shortcutAria,
   shortcutLabel,
+  shortcutIds,
   shortcutOf,
+  terminalKeys,
   terminalNeedsCtrlKHelp,
   type KeyLike,
 } from "./keys";
@@ -222,5 +225,26 @@ describe("the bindings", () => {
     expect(shortcutAria("palette", "other")).toBe("Control+K");
     expect(shortcutAria("palette", "mac")).toBe("Meta+K");
     expect(shortcutAria("newTerminal", "other")).toBe("Control+Shift+T");
+  });
+
+  it("name the terminal's own keys with the macOS symbols on a Mac", () => {
+    expect(keysLabel(terminalKeys.leave, "mac")).toBe("⌃⇧F6");
+    expect(keysLabel(terminalKeys.leave, "other")).toBe("Ctrl+Shift+F6");
+    expect(keysLabel(terminalKeys.shellCtrlK, "other")).toBe("Ctrl+Shift+K");
+    expect(keysLabel(terminalKeys.ctrlK, "other")).toBe("Ctrl+K");
+    const macLabels = [
+      ...shortcutIds.map((id) => shortcutLabel(id, "mac")),
+      ...Object.values(terminalKeys).map((keys) => keysLabel(keys, "mac")),
+    ];
+    for (const label of macLabels) expect(label).not.toMatch(/Ctrl|Shift/);
+  });
+
+  it("put the modifiers in each platform's order", () => {
+    const keys = {
+      modifiers: ["command", "shift", "option", "control"],
+      key: "A",
+    } as const;
+    expect(keysLabel(keys, "mac")).toBe("⌃⌥⇧⌘A");
+    expect(keysLabel(keys, "other")).toBe("Ctrl+Alt+Shift+A");
   });
 });

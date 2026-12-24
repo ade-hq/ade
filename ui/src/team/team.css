@@ -238,10 +238,13 @@
   white-space: nowrap;
 }
 
-/* One line looks like any other badge; the words of a stop can take more. */
+/* One line looks like any other badge; the words of a stop can take more.
+   Its tint lies on a card's colour also where no card is under it: on the bare
+   page of the light theme red would read at 4.3:1. */
 .team-badge[data-wraps] {
   padding-block: 0.125rem;
   border-radius: 0.8125rem;
+  background: color-mix(in srgb, var(--tone) 12%, var(--surface));
   line-height: 1.25rem;
   white-space: normal;
 }
@@ -590,6 +593,12 @@
 .agent-row-details > * {
   min-inline-size: 0;
   overflow-wrap: anywhere;
+}
+
+/* ADE-606: a card's client and account stand on one line. The shared
+   `vertical-align: middle` leaves the client's words a pixel lower. */
+.agent-row-model > .client-name {
+  vertical-align: top;
 }
 
 .agent-row-details > .agent-row-account {
@@ -1251,7 +1260,15 @@
 
 .roster-task-ended {
   flex-basis: 100%;
-  color: var(--warn-text, var(--text));
+}
+
+/* Why a task's holder stopped, outside a badge (stopTone in stop.ts). */
+.stop-words[data-tone="warn"] {
+  color: var(--warn);
+}
+
+.stop-words[data-tone="danger"] {
+  color: var(--danger);
 }
 
 .task-path .stepper {
@@ -2323,8 +2340,9 @@ textarea.role-input {
     overflow-wrap: normal;
   }
 
-  .roster-table .agent-row-model .client-name {
+  .roster-table .agent-row-model > .client-name {
     display: inline;
+    vertical-align: baseline;
   }
 
   .roster-limits {
@@ -2424,16 +2442,24 @@ textarea.role-input {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* ADE-615: the state's column holds its longest word whole, «подтверждения»
+     (101px of 13px Inter, with the dot and the cell's own padding 125px). The
+     narrower gap gives it that room, so no other column loses any. */
+  .roster-table[data-live]
+    :is(.roster-columns, .agent-row, .agent-row-details) {
+    column-gap: var(--space-2);
+  }
+
   .roster-table[data-live] :is(.roster-columns, .agent-row) {
     grid-template-columns:
       2rem minmax(13.5rem, 1.5fr) minmax(9rem, 1.1fr) minmax(5.5rem, 0.7fr)
-      minmax(7.25rem, 0.8fr) minmax(5.5rem, 0.7fr) 1.25rem;
+      minmax(8.25rem, 0.8fr) minmax(5.5rem, 0.7fr) 1.25rem;
   }
 
   .roster-table[data-live][data-standalone] :is(.roster-columns, .agent-row) {
     grid-template-columns:
       2rem minmax(6rem, 1.4fr) minmax(9rem, 1.15fr) minmax(7.25rem, 0.6fr)
-      minmax(7rem, 0.9fr) minmax(3.5rem, 0.7fr) 9rem;
+      minmax(8.25rem, 0.9fr) minmax(3.5rem, 0.7fr) 9rem;
   }
 
   .roster-table[data-live][data-standalone] .agent-row-account {
@@ -2446,7 +2472,7 @@ textarea.role-input {
   }
 
   .roster-table[data-live] .roster-task {
-    padding-inline-start: calc(var(--space-3) + 2rem + var(--space-3) + 1px);
+    padding-inline-start: calc(var(--space-3) + 2rem + var(--space-2) + 1px);
   }
 
   .roster-table[data-live] .agent-row-state {
@@ -2525,10 +2551,13 @@ textarea.role-input {
   );
 }
 
-/* The client's mark keeps its gap where the roster's name is inline. */
+/* The client's mark keeps its gap where the roster's name is inline, and its
+   middle at the middle of a capital letter, as in clients.css: on the baseline
+   it would push the words below the row's line. */
 @container (min-width: 52rem) {
   .roster-table .agent-row-model .client-mark {
     margin-inline-end: var(--space-1);
+    vertical-align: calc(0.35em - var(--client-mark-size, 1.25rem) / 2);
   }
 }
 

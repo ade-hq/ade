@@ -169,6 +169,110 @@ fn a_role_that_does_not_read_has_words_of_its_own() {
     );
 }
 
+/// Event: an agent stops at night, and its person wants to know when to start it again.
+#[test]
+fn a_stop_of_the_core_names_the_time_that_is_known_and_invents_none() {
+    use crate::{tasks::ended::AfterStop, wire::accounts::LimitGateKind};
+    use waiting::Language::{English, Russian};
+    // Five hours ahead of the record, so the day here is another one than there.
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-24T01:00:00+05:00").unwrap();
+    let today = Some("2026-12-23T23:30:00Z");
+    let later = Some("2026-12-27T23:30:00Z");
+    let ceiling = || Stopped::Gate(LimitGateKind::Ceiling, 90, "Work");
+    let removed = || Stopped::Removed(Some("Work"));
+    for (why, (no_account, goes_on), until, english, russian) in [
+        (
+            ceiling(),
+            (false, false),
+            today,
+            "It does not go on by itself: start it again after the reset at 04:30.",
+            "Сам не продолжит: запустите его снова после сброса в 04:30.",
+        ),
+        (
+            ceiling(),
+            (false, false),
+            later,
+            "It does not go on by itself: start it again after the reset on Dec 28, 04:30.",
+            "Сам не продолжит: запустите его снова после сброса 28 дек., 04:30.",
+        ),
+        (
+            ceiling(),
+            (false, false),
+            None,
+            "It does not go on by itself: start it again when there is room.",
+            "Сам не продолжит: запустите его снова, когда появится место.",
+        ),
+        (
+            ceiling(),
+            (false, true),
+            today,
+            "adehq goes on by itself after 04:30.",
+            "adehq продолжит сам после 04:30.",
+        ),
+        (
+            ceiling(),
+            (false, true),
+            later,
+            "adehq goes on by itself after Dec 28, 04:30.",
+            "adehq продолжит сам после 28 дек., 04:30.",
+        ),
+        (
+            ceiling(),
+            (false, true),
+            None,
+            "adehq goes on by itself when there is room.",
+            "adehq продолжит сам, когда появится место.",
+        ),
+        (
+            Stopped::NoSuccessor,
+            (true, true),
+            today,
+            "adehq will try again after 04:30.",
+            "adehq попробует снова после 04:30.",
+        ),
+        (
+            Stopped::NoSuccessor,
+            (true, true),
+            later,
+            "adehq will try again after Dec 28, 04:30.",
+            "adehq попробует снова после 28 дек., 04:30.",
+        ),
+        // The end of a hold is not a reset.
+        (
+            Stopped::NoSuccessor,
+            (true, false),
+            today,
+            "It does not go on by itself: start it again when there is room.",
+            "Сам не продолжит: запустите его снова, когда появится место.",
+        ),
+        (
+            removed(),
+            (false, false),
+            None,
+            "It does not go on by itself: start it on another account.",
+            "Сам не продолжит: запустите его на другом аккаунте.",
+        ),
+        // It waits for an overloaded model on another account.
+        (
+            removed(),
+            (true, true),
+            today,
+            "adehq will try again after 04:30.",
+            "adehq попробует снова после 04:30.",
+        ),
+    ] {
+        let after = AfterStop {
+            no_account,
+            goes_on,
+            until: until.map(str::to_owned),
+        };
+        for (language, next) in [(English, english), (Russian, russian)] {
+            let text = why.text(&after, &now, language);
+            assert_eq!(text.split_once(". ").unwrap().1, next, "{text}");
+        }
+    }
+}
+
 #[test]
 fn a_quiet_episode_rearms_on_output_but_an_explicit_wait_does_not() {
     let mut episode = Episode::default();

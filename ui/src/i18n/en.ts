@@ -585,7 +585,8 @@ export const en = {
       inherit: (mode: string) => `Same as on this computer: ${mode}`,
       suggestHint: "The list is on the project's Worktree tab.",
       automaticHint:
-        "adehq removes such folders by itself once the set time has passed. It checks after a task closes and once a day.",
+        "adehq removes such folders by itself once the set time has passed. It checks after a task closes and once a day. Folders with unsaved work, an open terminal or a running program stay, and so do pinned ones.",
+      daysPlace: "The time is set in Settings → Projects folder.",
       onComputer: (value: string) => `${value}. Change it on the computer.`,
       inheritOnComputer: (mode: string) =>
         `Same as on the computer: ${mode}. Change it there.`,
@@ -645,6 +646,7 @@ export const en = {
         summary: (ready: number, stay: number) =>
           `Can be removed: ${numbers.format(ready)}. Will stay: ${numbers.format(stay)}.`,
         nothing: "Nothing to remove yet",
+        lastCheck: (iso: string) => `Last check: ${moment(iso)}`,
         checking: (done: number, total: number) =>
           `Checking the folders: ${numbers.format(done)} of ${numbers.format(total)}`,
         ready: "Can be removed",
@@ -1811,8 +1813,9 @@ export const en = {
     demoTitle: "Terminal demo",
     screen: "Terminal input",
     skip: "Skip to the terminal",
-    keyboardExit: "Press Ctrl+Shift+F6 to leave the terminal.",
-    keyboardShell: "Ctrl+Shift+K sends Ctrl+K to the terminal.",
+    keyboardExit: (keys: string) => `Press ${keys} to leave the terminal.`,
+    keyboardShell: (keys: string, sent: string) =>
+      `${keys} sends ${sent} to the terminal.`,
     output: {
       title: "Output actions",
       /** ADE-266: the floating bar's short label. */
@@ -1847,6 +1850,14 @@ export const en = {
       code: (code: number) => `Agent ended with an error (exit code ${code})`,
       signal: (signal: string) =>
         `Agent ended with an error (signal ${signal})`,
+    },
+    endedUnreported: {
+      ended: "The new session ended before the agent sent its first report.",
+      back: "The role is back at its earlier session.",
+      worked: "The agent may have worked on the message it was started with.",
+      output:
+        "Its output is still in the terminal: read it before you send the message again.",
+      check: "Check what is already done before you send the message again.",
     },
     transcript: {
       show: "Show output",
@@ -1902,6 +1913,8 @@ export const en = {
         retry: "Retry send",
         queued: (count: number) => `Queued: ${count}`,
         offline: "Waiting for Claude Code",
+        /** ADE-612: nothing is starting, and a message is refused until then. */
+        stopped: "The agent is stopped. Start it to send a message.",
         message: "Message",
         mail: "Inbox notice",
         permission: (tool: string) => `Allow ${tool}?`,
@@ -2642,11 +2655,19 @@ export const en = {
       needsApproval: "waits for your permission",
       limit: "limit used up",
       limitUntil: (time: string) => `limit used up until ${time}`,
-      limitGoesOn: (time: string) =>
-        `limit used up, goes on by itself after ${time}`,
       limitReset: "the limit has reset, but the agent did not go on",
       noAccount: "limit used up, no other account",
       noAccountUntil: (time: string) => `no free account until ${time}`,
+      noAccountGoesOn: (time: string | null) =>
+        `no free account, ${appName} will try again${time ? ` after ${time}` : ""}`,
+      waitOver: "the wait is over, start the agent again",
+      ceiling: "subscription ceiling reached",
+      share: "the project used up its share of the account",
+      overflow: "overflow account over its maximum",
+      resetsAt: (bound: string, time: string) => `${bound}, resets at ${time}`,
+      goesOnAfter: (bound: string, time: string | null) =>
+        `${bound}, goes on by itself after ${time ?? "the reset"}`,
+      accountRemoved: "its account was taken out of the project's plan",
       resumedIdle: "session resumed, but the agent did not go on",
       startUnconfirmed: "start not confirmed",
       signedOut: "the account needs a new sign-in",
@@ -4330,7 +4351,7 @@ export const en = {
       disk: "Free disk space",
       average: "One-minute load average",
       sampling: "Collecting system load.",
-      unsupported: "System load is currently available on Linux.",
+      unsupported: "System load is currently available on Linux and macOS.",
       unavailable: "Could not read system load.",
       pendingCpu: "Measuring",
       project: "(project)",

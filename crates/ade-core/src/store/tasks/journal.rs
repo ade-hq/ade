@@ -739,6 +739,7 @@ pub(in crate::store) fn end_generation(
                 ended: &ended,
                 since: at,
                 quiet_ms: 0,
+                overloaded: false,
                 review,
             }
             .text();
@@ -782,7 +783,9 @@ fn exited(at: Millis, goes_on: bool) -> TaskWorkerEnded {
         since: None,
         wait: None,
         until: None,
+        gate: None,
         goes_on: goes_on.then_some(true),
+        wait_over: None,
         error: None,
     }
 }
@@ -795,12 +798,7 @@ pub(in crate::store) fn stays_stopped(
     role: &str,
     at: Millis,
 ) -> Result<(), StoreError> {
-    connection.execute(
-        "UPDATE task_assignments SET worker_ended = json_remove(worker_ended, '$.goes_on')
-         WHERE role_id = ?1 AND ended_at IS NULL AND purpose IN ('work', 'review')
-             AND worker_ended IS NOT NULL",
-        [role],
-    )?;
+    waits_no_more(connection, role)?;
     connection.execute(
         "UPDATE task_assignments SET worker_ended = ?2
          WHERE role_id = ?1 AND ended_at IS NULL AND purpose IN ('work', 'review')
@@ -809,6 +807,24 @@ pub(in crate::store) fn stays_stopped(
                  WHERE g.assignment_id = task_assignments.id AND g.ended_at IS NULL
              )",
         params![role, to_json(&exited(at, false))?],
+    )?;
+    Ok(())
+}
+
+/// The recovery of this role is over: nothing says any more that its agent goes on, nor when an
+/// account was to take it. A limit and a bound keep their reset (tasks.md 2.4).
+pub(in crate::store) fn waits_no_more(
+    connection: &Connection,
+    role: &str,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "UPDATE task_assignments SET worker_ended =
+             CASE json_extract(worker_ended, '$.reason')
+                 WHEN 'no_account' THEN json_remove(worker_ended, '$.goes_on', '$.until')
+                 ELSE json_remove(worker_ended, '$.goes_on') END
+         WHERE role_id = ?1 AND ended_at IS NULL AND purpose IN ('work', 'review')
+             AND worker_ended IS NOT NULL",
+        [role],
     )?;
     Ok(())
 }

@@ -223,6 +223,10 @@ pub struct Generation {
     /// A managed limit stop's one pending failback under the departure plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failback_plan: Option<crate::store::account_plan::AccountPlanRevision>,
+    /// The core stopped this generation because its account had left the project's plan. Its other
+    /// stops at the end of a turn have a gate, in `binding.gate_stop`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) removed_from_plan: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) compaction_hooks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -265,6 +269,11 @@ pub struct Generation {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     leased_sessions: BTreeSet<String>,
     prompt_passed: bool,
+    /// A new session that began with a message ended before the client's first report, and nobody
+    /// had typed. The tab shows it as a note. It is kept beside the notes, because an older core
+    /// cannot read a stored note that it does not know, and then lists no terminal at all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) ended_unreported: bool,
     reports_enabled: bool,
     clear_pending: bool,
     last_input: Option<i64>,
@@ -345,11 +354,17 @@ fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
 }
 
 impl Generation {
+    /// The check of the project's plan stopped this generation at the end of a turn.
+    pub(crate) fn stopped_by_plan(&self) -> bool {
+        self.binding.gate_stop.is_some() || self.removed_from_plan
+    }
+
     pub(crate) fn new_unbound(binding: AdapterBinding, generation: u64, home: PathBuf) -> Self {
         Self {
             binding,
             generation,
             failback_plan: None,
+            removed_from_plan: false,
             confirmation: None,
             compaction_hooks: false,
             compaction_observed_at: None,
@@ -369,6 +384,7 @@ impl Generation {
             usage_incomplete: false,
             leased_sessions: BTreeSet::new(),
             prompt_passed: false,
+            ended_unreported: false,
             reports_enabled: false,
             clear_pending: false,
             last_input: None,
@@ -804,6 +820,15 @@ impl Generation {
     }
 
     pub fn end(&mut self, at: i64) {
+        self.finish(at, true);
+    }
+
+    /// The end of a launch whose process never started: its message reached nobody.
+    pub(crate) fn end_unstarted(&mut self, at: i64) {
+        self.finish(at, false);
+    }
+
+    fn finish(&mut self, at: i64, started: bool) {
         if self.binding.state == AdapterState::Ended {
             return;
         }
@@ -824,6 +849,12 @@ impl Generation {
                 generation: self.generation,
                 input_seen,
             });
+            // The message is no input: a client that quits at once would cost the role its earlier
+            // session. A resume goes back to the session it was in, so nothing is left behind.
+            self.ended_unreported = !input_seen
+                && started
+                && self.prompt_passed
+                && self.binding.session_mode == AdapterSessionMode::New;
             if input_seen {
                 self.unverify(at);
             } else if let Some(previous) = self.previous.take() {

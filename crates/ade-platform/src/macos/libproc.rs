@@ -208,7 +208,7 @@ pub(super) fn snapshot(deadline: Instant) -> Snapshot {
     snapshot
 }
 
-fn all_pids(deadline: Instant) -> io::Result<Vec<libc::pid_t>> {
+pub(super) fn all_pids(deadline: Instant) -> io::Result<Vec<libc::pid_t>> {
     // SAFETY: null and zero ask for the buffer size in pid slots.
     let estimate = cvt(unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) })? as usize;
     let mut slots = estimate + 32;

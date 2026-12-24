@@ -128,6 +128,8 @@ struct ExactResume {
     binding: AdapterSession,
     resume_supported: bool,
     account: Option<AccountRecord>,
+    /// The newest change of the source account, also of one that is refused.
+    seen: Option<i64>,
     source: String,
     plan: Option<EffectiveAccountPlan>,
 }
@@ -428,7 +430,8 @@ fn transcript_visible(
 impl Manager {
     /// Check a due waiting episode under the project order and, when every
     /// check passes, admit and spawn the exact resume in the same tab. `duty`
-    /// is the assigned integrated duty that asked, with its receipt.
+    /// is the assigned integrated duty that asked, with its receipt. Beside the
+    /// outcome stands the newest change of the role's own account that it rests on.
     pub(crate) fn recover_role(
         &self,
         service: &Arc<Service>,
@@ -436,8 +439,10 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
-    ) -> Attempt {
-        match self.recover_role_inner(service, store, episode, op_id, duty) {
+    ) -> (Attempt, Option<i64>) {
+        let mut seen = None;
+        let done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+        let attempt = match done {
             Ok(attempt) => {
                 if let Attempt::Wait {
                     reason: "account_held",
@@ -482,7 +487,10 @@ impl Manager {
                     );
                 Attempt::GiveUp(reason)
             }
-        }
+        };
+        #[cfg(test)]
+        self.pass_gate(&episode.role_id);
+        (attempt, seen)
     }
 
     /// The role is stopped, and a hold keeps it from its own account or from every other one:
@@ -525,6 +533,7 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
+        seen: &mut Option<i64>,
     ) -> Result<Attempt> {
         let operations = self.project_role_operations(&episode.project_id);
         let _order = operations.lock().expect("role operations poisoned");
@@ -541,6 +550,7 @@ impl Manager {
             Ok(checked) => checked,
             Err(attempt) => return Ok(attempt),
         };
+        *seen = exact.seen;
         let ExactResume {
             role,
             row,
@@ -610,6 +620,7 @@ impl Manager {
                 .account(&account.account.id)
                 .map_err(store_failure)?
             {
+                *seen = Some(fresh.changed_at());
                 account = fresh;
             }
         }
@@ -1319,6 +1330,7 @@ impl Manager {
             project,
             binding,
             resume_supported,
+            seen: account.as_ref().map(AccountRecord::changed_at),
             account: account.filter(|_| refusal.is_none()),
             source,
             plan,
@@ -1585,14 +1597,21 @@ impl Manager {
                 .map_err(store_failure)?
                 .is_none()
         {
-            store
-                .apply(&[Change::PutRecovery(RecoveryWrite {
-                    policy: Some(&next),
-                    episode: episode.as_ref().filter(|_| cancel.is_some()),
-                    history: &history,
-                    mail: None,
-                })])
-                .map_err(store_failure)?;
+            let cancelled = episode.as_ref().filter(|_| cancel.is_some());
+            let write = Change::PutRecovery(RecoveryWrite {
+                policy: Some(&next),
+                episode: cancelled,
+                history: &history,
+                mail: None,
+            });
+            if let Some(episode) = cancelled {
+                store
+                    .apply(&[write, Change::WaitsNoMore(&episode.role_id)])
+                    .map_err(store_failure)?;
+                crate::supervisor::duty::called_off(service, &mut store, episode);
+            } else {
+                store.apply(&[write]).map_err(store_failure)?;
+            }
             role = live_role(&store, &role.id)?;
             role.updated_at = timestamp(at);
             self.live_role_view(&store, &mut role);

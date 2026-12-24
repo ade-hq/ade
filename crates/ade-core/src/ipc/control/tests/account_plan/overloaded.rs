@@ -5,7 +5,10 @@ use super::{
     holds::{Shared, store, write_hold},
     *,
 };
-use crate::pick::after_choice;
+use crate::{
+    ipc::control::tests::stop_reasons::{Lead, millis},
+    pick::after_choice,
+};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
@@ -601,6 +604,27 @@ async fn a_recovery_waits_for_the_model_before_it_sends_its_line() {
     }
 }
 
+/// Event: the model has capacity again after the attempt has looked and before its wait is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_that_is_free_by_the_end_of_an_attempt_is_tried_at_once() {
+    let mut core = core();
+    let (pair, started, launch) = went_down(&mut core, true, None).await;
+    recovery_waits(&core, &pair.project, "model_overloaded").await;
+    let end = now() + 2_000;
+    note(&core, &started["terminal"], &both(end - BLOCK));
+    let role = started["role"]["id"].as_str().unwrap();
+    let attempt = core.service().pty.park_attempt_of(role);
+    episode(&core, "due_at", now());
+    let held = attempt.parks_within(BOUND);
+    while now() <= end {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Before anything can fail: the core cannot stop while the attempt is held.
+    attempt.open();
+    assert!(held, "waiting for the attempt");
+    assert_resume(&last_launch(&core), &pair.first, &launch);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_without_a_line_does_not_wait_for_the_model() {
     let mut core = core();
@@ -654,5 +678,78 @@ async fn a_recovery_that_waits_for_the_model_ends_at_its_deadline() {
     let mut owner = core.owner().await;
     let last = wait_recovery(&mut owner, &pair.project, &started, "failed").await;
     assert_eq!(last["reason"], "deadline", "{last}");
+    assert_no_launch(&core);
+}
+
+/// Event: the person takes the agent's account out of the plan while no model has capacity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_account_left_the_plan_gets_its_try_at_the_end_too() {
+    let core = core();
+    let mut owner = core.owner().await;
+    let agent = Agent::idle(&core, &mut owner).await;
+    let at = now() - 5 * MINUTE;
+    note(&core, agent.terminal(), &both(at));
+    let project = &agent.pair.project;
+    plan(&core, project, &[(&agent.pair.second, None)], &[], true);
+    check_gates(&core, project);
+    agent.waits_until(&mut owner, Some(at + BLOCK)).await;
+    assert_no_launch(&core);
+
+    block_ends(&core, agent.terminal(), now() - 1, &[]);
+    agent.goes_on(&core, SONNET).await;
+}
+
+/// The lead need not start the agent again: the core does it when the model is free. Then the person
+/// stops the project's moves, and nobody does it any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_gave_out_the_work_hears_that_the_core_tries_again_after_an_overload() {
+    let core = core();
+    pack_git(&core, true);
+    core.service().pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (lead, launch) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+        .await;
+    let mut lead = Lead::of(&core, &pair.project, &lead, &launch).await;
+    let (started, launch) = started(&core, &mut owner, &pair.project, "worker").await;
+    let work = lead.gives(&started).await;
+    let mut peer = verified_claude(&core, &started["terminal"], &launch, false).await;
+    another_history(&pair.second, &launch);
+    idle(&core, &mut peer, &started["terminal"], &launch).await;
+    let refused = now() - 5 * MINUTE;
+    note(&core, &started["terminal"], &both(refused));
+    pair.first.reading(&core, 100, now() + HOUR);
+    check_gates(&core, &pair.project);
+    wait("the notice", || {
+        (!work.told(&core).is_empty()).then_some(())
+    })
+    .await;
+    tokio::time::sleep(TICKS).await;
+    let ended = work.ended(&core);
+    let at = millis(&ended["at"]);
+    let until = refused + BLOCK;
+    let mut record = json!({"reason": "no_account", "evidence": "adapter_state",
+        "at": timestamp(at), "wait": ended["wait"], "until": timestamp(until), "goes_on": true});
+    let what = "The provider's model is overloaded. adehq will try again by itself.";
+    let notice = work.notice("worker", what, at, Some(until), at);
+    work.told_once(&core, &record, &notice);
+
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    for gone in ["until", "goes_on"] {
+        record.as_object_mut().unwrap().remove(gone);
+    }
+    wait("the work without a promise", || {
+        (work.ended(&core) == record).then_some(())
+    })
+    .await;
+    block_ends(&core, &started["terminal"], now() - 1, &[]);
+    record["wait_over"] = json!(true);
+    wait("the end of the overload on the work", || {
+        (work.ended(&core) == record).then_some(())
+    })
+    .await;
+    assert_eq!(work.told(&core).len(), 1);
     assert_no_launch(&core);
 }

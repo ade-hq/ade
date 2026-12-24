@@ -39,6 +39,7 @@ import type {
   Common_Worktree,
   Session_CloseBehavior,
   Session_RestoreEntry,
+  Worktrees_CleanupPass,
 } from "../ipc/wire.generated";
 
 export type ProjectState =
@@ -468,6 +469,8 @@ export interface CoreActions {
    * snapshot has arrived, after which the last known list always shows.
    */
   worktrees(projectId: string): readonly Worktree[] | null;
+  /** The project's last automatic cleanup that ended while this window listened. */
+  cleanupPass(projectId: string): Worktrees_CleanupPass | undefined;
   terminalClient(): CoreClient | undefined;
   /** ADE-83: where each role tab's session file stands, by terminal id. */
   dialogueUpdates(): ReadonlyMap<string, { generation: number; size: number }>;

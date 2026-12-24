@@ -6,7 +6,7 @@ import { initial } from "../format";
 import { strings } from "../strings";
 import { PartyLink } from "./PartyLink";
 import { blockedStates, type TeamSession } from "./session";
-import { stopWords } from "./stop";
+import { stopTone, stopWords } from "./stop";
 import {
   isClosed,
   taskSteps,
@@ -92,14 +92,20 @@ export function holderProblem(
   session: TeamSession,
   task: Task,
   now: number,
-): string | null {
+): { words: string; tone: Tone } | null {
   if (isClosed(task)) return null;
   // tasks.md 2.4: the holder stopped and did not return the task.
-  if (task.holderEnded)
-    return stopWords(task.holderStop ?? null, now, task.step === "review");
+  if (task.holderEnded) {
+    const why = task.holderStop ?? null;
+    return {
+      words: stopWords(why, now, task.step === "review"),
+      tone: stopTone(why),
+    };
+  }
   const state = session.agent(task.holder)?.state;
   if (!state || !blockedStates.includes(state)) return null;
-  return text.holderProblem[state as keyof typeof text.holderProblem] ?? null;
+  const words = text.holderProblem[state as keyof typeof text.holderProblem];
+  return words ? { words, tone: "danger" } : null;
 }
 
 /** "работает", or "завис · нет вывода 47 мин" with the detail a state has. */

@@ -1379,6 +1379,7 @@ fn a_repository_of_its_own_in_a_build_folder_keeps_the_task_folder() {
     let tool = packages.join("tool");
     write(&tool.join("index.js"), "mine\n");
     case.f.git(&tool, &["init"]);
+    case.f.git(&tool, &["config", "maintenance.auto", "false"]);
     case.f.git(&tool, &["config", "user.name", "ADE Git tests"]);
     case.f
         .git(&tool, &["config", "user.email", "ade-test@example.invalid"]);

@@ -3,6 +3,9 @@
 use super::*;
 use crate::ipc::control::tests::stop_reasons::{Lead, Mortal, Work, millis};
 
+mod no_account;
+mod own_stops;
+
 /// The lead has its own account, so that the worker's limit is not its own.
 async fn lead(core: &Core, owner: &mut Client, pair: &Pair, seat: &str) -> Lead {
     let (started, launch) = core
@@ -16,6 +19,20 @@ fn recorded(core: &Core, work: &Work) -> (Value, i64) {
     let ended = work.ended(core);
     let at = millis(&ended["at"]);
     (ended, at)
+}
+
+/// The person's notice takes its time and its promise from here (accounts.md 4.4): they are those of
+/// the record.
+#[track_caller]
+fn person_hears_the_same(core: &Core, terminal: &Value, record: &Value) {
+    let none_free = record["reason"] == "no_account";
+    let id = terminal["id"].as_str().unwrap();
+    let store = store(core);
+    let store = store.lock().unwrap();
+    let after = crate::tasks::ended::after_stop(&core.service(), &store, id, none_free).unwrap();
+    assert_eq!(after.no_account, none_free, "{record}");
+    assert_eq!(after.goes_on, record["goes_on"] == true, "{record}");
+    assert_eq!(json!(after.until), record["until"], "{record}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

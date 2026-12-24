@@ -18,7 +18,7 @@ use crate::{
         common::{Error, ErrorCode, Principal},
         events::SubscriptionData,
         session::{SetFolderTrustResult, SetProjectsRootResult},
-        worktrees::{CleanupMode, CleanupPlanResult, CleanupProjectMode},
+        worktrees::{CleanupMode, CleanupProjectMode},
     },
 };
 
@@ -62,13 +62,14 @@ impl CleanupSettings {
             days: days.unwrap_or(DEFAULT_CLEANUP_DAYS),
         }
     }
+}
 
-    pub(crate) fn on(self, plan: CleanupPlanResult) -> CleanupPlanResult {
-        CleanupPlanResult {
-            mode: self.mode,
-            project_mode: self.project_mode,
-            days: self.days,
-            ..plan
+impl Default for CleanupSettings {
+    fn default() -> Self {
+        Self {
+            mode: CleanupMode::Suggest,
+            project_mode: CleanupProjectMode::Inherit,
+            days: DEFAULT_CLEANUP_DAYS,
         }
     }
 }
@@ -79,7 +80,7 @@ fn project_key(project: &str, id: &str) -> String {
     format!("{project}/{id}")
 }
 
-/// The saved value or the registry's default; none for a value that this build does not take.
+/// The saved value or the registry's default; none for one that the setting does not have.
 fn saved<T: serde::de::DeserializeOwned>(
     preferences: &Preferences,
     id: &str,
@@ -87,7 +88,7 @@ fn saved<T: serde::de::DeserializeOwned>(
 ) -> Option<T> {
     let setting = definition(id)?;
     let value = preferences.get(key).unwrap_or(&setting.default);
-    if !setting.accepts(value) || setting.not_yet(value).is_some() {
+    if !setting.accepts(value) {
         return None;
     }
     serde_json::from_value(value.clone()).ok()

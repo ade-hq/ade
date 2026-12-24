@@ -13,10 +13,18 @@ use super::*;
 use crate::settings::{CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE};
 
 const FEATURE: &str = "worktree_cleanup";
-const LATER: &str = "Coming later. For now adehq does not remove folders by itself.";
+const LATER: &str = "Only on Linux for now.";
 
 fn start() -> Core {
     Core::start_with_claude_managed_settings(r#"{"disableAllHooks":false}"#)
+}
+
+/// On a system that cannot tell which programs work in a folder.
+fn start_where_programs_are_untold() -> Core {
+    let core = start();
+    core.machine
+        .set_faults(|faults| faults.programs_untold = true);
+    core
 }
 
 /// The owner once the core is ready, with the feature that opens the plan.
@@ -163,7 +171,7 @@ async fn the_project_goes_before_the_computer_and_no_folder_is_judged_otherwise(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_value_outside_the_allowed_ones_is_refused_and_changes_nothing() {
-    let core = start();
+    let core = start_where_programs_are_untold();
     let mut owner = person(&core).await;
     let project = core.project("team");
     for (id, values, expected) in [
@@ -196,10 +204,11 @@ async fn a_value_outside_the_allowed_ones_is_refused_and_changes_nothing() {
     );
 }
 
-/// Event: a mode saved now does nothing, and an update then begins to delete folders unasked.
+/// Event: a program works in a folder, the system cannot tell, and the folder goes under it. A mode
+/// that is saved there all the same is shown, and the plan says that it does not hold.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn automatic_is_not_taken_before_the_core_can_do_it() {
-    let core = start();
+    let core = start_where_programs_are_untold();
     let mut owner = person(&core).await;
     let project = core.project("team");
     for id in [CLEANUP_MODE, CLEANUP_PROJECT_MODE] {
@@ -215,19 +224,19 @@ async fn automatic_is_not_taken_before_the_core_can_do_it() {
     for (saved, computer, project_mode, fields) in [
         (
             json!({CLEANUP_MODE: "automatic"}),
-            "off",
+            "automatic",
             "inherit",
-            json!(["off", "inherit", 3]),
+            json!(["automatic", "inherit", 3]),
         ),
         (
             json!({&own: "automatic"}),
             "suggest",
-            "off",
-            json!(["off", "off", 3]),
+            "automatic",
+            json!(["automatic", "automatic", 3]),
         ),
         (
             json!({CLEANUP_MODE: "automatic", &own: "suggest"}),
-            "off",
+            "automatic",
             "suggest",
             json!(["suggest", "suggest", 3]),
         ),
@@ -239,10 +248,86 @@ async fn automatic_is_not_taken_before_the_core_can_do_it() {
             project_mode
         );
         assert_eq!(planned(&mut owner, &project).await, fields, "{saved}");
+        let plan = plan(&mut owner, &project).await;
+        assert_eq!(plan["automatic_available"], false);
     }
 
     write_saved(&core, "not JSON");
     assert_eq!(planned(&mut owner, &project).await[0], "off");
+}
+
+/// The values that a client may offer, by `settings.get` and by `settings.list`.
+async fn offered(owner: &mut Client, id: &str, project: &str) -> Value {
+    let get = owner.req("settings.get", named(id, project)).await;
+    let offered = ok(&get)["setting"]["allowed"].clone();
+    let list = owner.req("settings.list", json!({})).await;
+    let listed = ok(&list)["settings"].as_array().unwrap();
+    let listed = listed.iter().find(|setting| setting["id"] == id).unwrap();
+    assert_eq!(listed["allowed"], offered);
+    offered
+}
+
+/// The refusal above is for a system that cannot tell the programs in a folder. One that can takes
+/// the mode, for the computer and for a project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_is_offered_and_taken_only_where_the_programs_in_a_folder_are_told() {
+    let core = start_where_programs_are_untold();
+    let mut owner = person(&core).await;
+    let project = core.project("team");
+    let own = ["inherit", "off", "suggest", "automatic"];
+    assert_eq!(
+        offered(&mut owner, CLEANUP_MODE, &project).await,
+        json!(own[1..3])
+    );
+    assert_eq!(
+        offered(&mut owner, CLEANUP_PROJECT_MODE, &project).await,
+        json!(own[..3])
+    );
+    drop(owner);
+
+    let core = start();
+    let mut owner = person(&core).await;
+    let project = core.project("team");
+    let root = core.service().projects_root();
+    let told = ade_platform::processes_in(&root).is_some();
+    assert!(told || std::env::consts::OS != "linux");
+    if !told {
+        return;
+    }
+    assert_eq!(
+        offered(&mut owner, CLEANUP_MODE, &project).await,
+        json!(own[1..])
+    );
+    assert_eq!(
+        offered(&mut owner, CLEANUP_PROJECT_MODE, &project).await,
+        json!(own)
+    );
+    for (id, expected) in [
+        (CLEANUP_MODE, "off, suggest, automatic"),
+        (CLEANUP_PROJECT_MODE, "inherit, off, suggest, automatic"),
+    ] {
+        let args = valued(id, &project, &json!("weekly"));
+        let refused = owner.req("settings.set", args).await;
+        assert_eq!(refused["error"]["details"]["expected"], expected);
+    }
+
+    set(&mut owner, CLEANUP_MODE, &project, json!("automatic")).await;
+    assert_eq!(
+        planned(&mut owner, &project).await,
+        json!(["automatic", "inherit", 3])
+    );
+    set(&mut owner, CLEANUP_MODE, &project, json!("off")).await;
+    set(
+        &mut owner,
+        CLEANUP_PROJECT_MODE,
+        &project,
+        json!("automatic"),
+    )
+    .await;
+    let plan = plan(&mut owner, &project).await;
+    assert_eq!(plan["mode"], "automatic");
+    assert_eq!(plan["project_mode"], "automatic");
+    assert_eq!(plan["automatic_available"], true);
 }
 
 /// Event: an agent short of disk space changes the cleanup.

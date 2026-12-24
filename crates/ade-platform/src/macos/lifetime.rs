@@ -16,13 +16,14 @@ use super::launchd::Agent;
 use super::libproc::{ProcInfo, gone, positive_pid};
 use crate::api::lifetime::InstanceHold;
 use crate::fake::fixture::{TEST_PATHS_ENV, TEST_ROOT_ENV, TEST_SUFFIX_ENV};
+use crate::log_file::shorten_core_log;
 use crate::portable::names::CORE_EXE;
 use crate::unix::{lock, process};
 use crate::{
-    Autostart, BoxFuture, CoreLifetime, CoreStatus, DEFAULT_STOP_BUDGET, IfCoreRunning, Installed,
-    InstanceGuard, InstancePhase, InstanceRecord, NativeContext, Paths, PlatformError,
-    ProcessIdentity, ProcessSupervisor, Rendezvous, START_BOUND, STOP_EXTRA, Stage, StartWait,
-    Started, StopCause, Stopped, Supervisor, Trace, UserId,
+    Autostart, BoxFuture, CORE_LOG_LIMIT, CoreLifetime, CoreStatus, DEFAULT_STOP_BUDGET,
+    IfCoreRunning, Installed, InstanceGuard, InstancePhase, InstanceRecord, NativeContext, Paths,
+    PlatformError, ProcessIdentity, ProcessSupervisor, Rendezvous, START_BOUND, STOP_EXTRA, Stage,
+    StartWait, Started, StopCause, Stopped, Supervisor, Trace, UserId,
 };
 
 const SERVICE: &str = "macOS core service";
@@ -183,12 +184,13 @@ impl MacLifetime {
             .unwrap_or_else(|| self.paths.bundled_exe(CORE_EXE))?;
         self.paths.ensure_private_dir(&self.paths.dirs().state)?;
         self.paths.ensure_private_dir(&self.paths.dirs().logs)?;
+        let path = self.paths.dirs().logs.join("core.log");
         let log = OpenOptions::new()
             .create(true)
             .append(true)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(self.paths.dirs().logs.join("core.log"))
+            .open(&path)
             .map_err(|e| PlatformError::io("open the detached core log", e))?;
         if !log
             .metadata()
@@ -198,6 +200,7 @@ impl MacLifetime {
             return Err(conflict("the detached core log is not a regular file"));
         }
         self.paths.ensure_private_file(&log)?;
+        shorten_core_log(&log, &path, CORE_LOG_LIMIT);
         let stderr = log
             .try_clone()
             .map_err(|e| PlatformError::io("duplicate the detached core log", e))?;

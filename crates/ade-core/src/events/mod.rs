@@ -103,6 +103,8 @@ impl Subscription {
                 ) && !matches!(&entry.data,
                     SubscriptionData::OperationUpdated { operation } if crate::wire::projects::CREATE_OPS.contains(&operation.op.as_str())
                 )))
+            && (self.worktree_cleanup
+                || !matches!(&entry.data, SubscriptionData::WorktreeCleanupPassed { .. }))
             && (!project_scoped || self.project.is_none() || self.project == entry.project)
     }
 }
@@ -491,7 +493,9 @@ impl Hub {
             WorktreeAdded { worktree } | WorktreeUpdated { worktree } => {
                 (Topic::Worktrees, Some(worktree.project_id.clone()))
             }
-            WorktreeRemoved { project_id, .. } => (Topic::Worktrees, Some(project_id.clone())),
+            WorktreeRemoved { project_id, .. } | WorktreeCleanupPassed { project_id, .. } => {
+                (Topic::Worktrees, Some(project_id.clone()))
+            }
             TerminalAdded { terminal } | TerminalUpdated { terminal } => {
                 (Topic::Terminals, terminal.project_id.clone())
             }

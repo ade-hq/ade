@@ -31,6 +31,7 @@ use crate::{
 };
 
 mod board;
+mod cleanup;
 mod mail;
 mod sprints;
 
@@ -374,6 +375,30 @@ impl Client {
         .unwrap();
     }
 
+    /// Turns the LAN listener on. Another socket can take the free port before the core does, so
+    /// the core's word that this very port is in use gets another one, a few times. Any other
+    /// answer fails at once and is printed with the core's reason.
+    async fn listen_on_lan(&mut self) {
+        let mut tries_left = 5;
+        loop {
+            tries_left -= 1;
+            let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let lan = self
+                .request("lan.configure", json!({"enabled":true,"port":port}), None)
+                .await;
+            let status = result(&lan);
+            if status["state"] == "listening" {
+                return;
+            }
+            let taken = status["failure"] == "port_in_use" && status["port"] == port;
+            assert!(taken && tries_left > 0, "{tries_left} tries left: {lan}");
+        }
+    }
+
     async fn create(&mut self, project_id: &str, key: Option<&str>) -> Value {
         let mut args = json!({"project_id":project_id,"kind":"routine","title":"A task"});
         if let Some(key) = key {
@@ -423,15 +448,7 @@ fn paired_phone_negotiates_tasks_but_pairing_and_legacy_connections_do_not() {
         let project_id = core.seed_project("shop");
         let created = owner.create(&project_id, None).await;
         let task_id = result(&created)["task"]["id"].as_str().unwrap();
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let lan = owner
-            .request("lan.configure", json!({"enabled":true,"port":port}), None)
-            .await;
-        assert_eq!(result(&lan)["state"], "listening");
+        owner.listen_on_lan().await;
         let shown = owner.request("lan.pairing_code", json!({}), None).await;
         let code = shown["result"]["code"]
             .as_str()

@@ -107,27 +107,6 @@ impl Check {
             resets_at: self.gate.resets_at.clone(),
         }
     }
-
-    /// A one-line reason for the owner's notification.
-    pub(crate) fn describe(&self, label: &str) -> String {
-        match self.kind {
-            GateKind::Ceiling => format!(
-                "Stopped at the end of its turn: {label} reached its {}% ceiling",
-                self.limit
-            ),
-            GateKind::ProjectShare | GateKind::FiveHourShare => format!(
-                "Stopped at the end of its turn: the project reached its {}% share of {label}",
-                self.limit
-            ),
-            GateKind::OverflowMaximum => format!(
-                "Stopped at the end of its turn: {label} exceeded the {}% overflow maximum",
-                self.limit
-            ),
-            GateKind::VendorLimit => {
-                format!("Stopped at the end of its turn: {label} reached its vendor limit")
-            }
-        }
-    }
 }
 
 /// A window that has not reset by the time of the check.

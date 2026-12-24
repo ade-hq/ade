@@ -24,6 +24,7 @@ use crate::{
     agents::codex_binding,
     claude::{Confirmation, Generation, StartSource, Transcript, carry},
     homes::codex_process::Recorded,
+    notifications::Stopped,
     store::{CarriedFile, Departure, MoveRecord},
     wire::{
         accounts::{
@@ -830,6 +831,7 @@ impl Manager {
             {
                 service.trace("account.auto_move_failed");
             }
+            service.pty.stays_down(&service, &store, &id);
         }));
     }
 
@@ -840,25 +842,25 @@ impl Manager {
         service: &Arc<Service>,
         store: &SharedStore,
         row: &TerminalRecord,
-    ) {
+    ) -> bool {
         let Ok(session) = self.session(row) else {
-            return;
+            return false;
         };
         let process = session.running();
         let prompt = {
             let store = store.lock().expect("store poisoned");
             let Ok(Some(adapter)) = store.claude_generation(&row.id, row.generation) else {
-                return;
+                return false;
             };
             let recovers = || !matches!(store.open_episode(&adapter.binding.role_id), Ok(None));
             match process {
                 // A line that stands unsent is left alone, and its limit gets a try of its own.
                 Some(process) => match prompt_key(&adapter, &process, now()) {
                     Some(prompt) => Some(prompt),
-                    None => return,
+                    None => return false,
                 },
                 // A recovery that is open looks for an account by itself.
-                None if adapter.binding.gate_stop.is_none() || recovers() => return,
+                None if !adapter.stopped_by_plan() || recovers() => return false,
                 None => None,
             }
         };
@@ -886,7 +888,9 @@ impl Manager {
             if tried.is_err() {
                 service.trace("account.managed_successor_unavailable");
             }
+            service.pty.stays_down(&service, &store, &id);
         }));
+        true
     }
 
     pub(crate) fn preview_account_move(
@@ -1400,7 +1404,7 @@ impl Manager {
                     skipped: skipped_targets,
                     created_at: crate::supervisor::timestamp(at),
                 };
-                if !managed_plan::still_blocked(service, &store, &current, &block.skipped)? {
+                if !managed_plan::still_blocked(service, &mut store, &current, &block.skipped)? {
                     store
                         .record_move_block(&block, &role.id, at)
                         .map_err(store_failure)?;
@@ -1453,16 +1457,8 @@ impl Manager {
                             generation,
                             None,
                         )?;
-                        if let Some(agent) =
-                            process.as_ref().and_then(|running| running.agent.as_ref())
-                        {
-                            agent.gate_stopped(
-                                service,
-                                "Stopped at the account limit: the project plan has no eligible successor".into(),
-                            );
-                        }
                         // The stop answered the block above.
-                        managed_plan::wait_for_hold(
+                        let waits = managed_plan::wait_for_hold(
                             service,
                             &mut shared_store.lock().expect("store poisoned"),
                             &role,
@@ -1470,7 +1466,14 @@ impl Manager {
                             &block.from_account_id,
                             Some(block.evidence),
                             block.skipped,
-                        )?;
+                        );
+                        let after = self.told_down(service, shared_store, &row.id, true);
+                        if let Some(agent) =
+                            process.as_ref().and_then(|running| running.agent.as_ref())
+                        {
+                            agent.gate_stopped(service, &Stopped::NoSuccessor, &after);
+                        }
+                        waits?;
                     }
                 }
                 return Ok(JsonObject::new());
@@ -1699,6 +1702,20 @@ impl Run {
     }
 
     fn drive(self) {
+        let own = self.automatic.is_some().then(|| {
+            (
+                self.service.clone(),
+                self.store.clone(),
+                self.record.terminal_id.clone(),
+            )
+        });
+        self.drive_and_retry();
+        if let Some((service, store, terminal)) = own {
+            service.pty.stays_down(&service, &store, &terminal);
+        }
+    }
+
+    fn drive_and_retry(self) {
         let retry = self
             .plan_pick
             .as_ref()

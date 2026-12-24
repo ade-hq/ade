@@ -37,6 +37,7 @@ use super::win::{Event, check, is_code, millis, raw, signaled, units};
 use super::{run_value, spawn};
 use crate::api::lifetime::InstanceHold;
 use crate::fake::fixture::{TEST_PATHS_ENV, TEST_ROOT_ENV, TEST_SUFFIX_ENV};
+use crate::log_file::shorten_core_log;
 use crate::portable::core_task::{self, CoreTask, RUN_VALUE_MAX, RegisteredTask};
 use crate::portable::names::{
     CORE_EXE, INSTANCE_FILE, STOP_EVENT_PREFIX, WINDOWS_RUN_VALUE, WINDOWS_TASK_PREFIX,
@@ -45,10 +46,10 @@ use crate::portable::names::{
 use crate::portable::paths::{PathStyle, check_input};
 use crate::portable::win_cmdline;
 use crate::{
-    Autostart, BoxFuture, CoreLifetime, CoreStatus, Environment, IfCoreRunning, Installed,
-    InstanceGuard, InstancePhase, InstanceRecord, LaunchSpec, NativeContext, PathRefusal, Paths,
-    PlatformError, ProcessSupervisor, Rendezvous, START_BOUND, STOP_EXTRA, Stage, StartWait,
-    Started, StopCause, Stopped, Supervisor, Trace,
+    Autostart, BoxFuture, CORE_LOG_LIMIT, CoreLifetime, CoreStatus, Environment, IfCoreRunning,
+    Installed, InstanceGuard, InstancePhase, InstanceRecord, LaunchSpec, NativeContext,
+    PathRefusal, Paths, PlatformError, ProcessSupervisor, Rendezvous, START_BOUND, STOP_EXTRA,
+    Stage, StartWait, Started, StopCause, Stopped, Supervisor, Trace,
 };
 
 const SERVICE: &str = "Windows core";
@@ -577,12 +578,14 @@ impl WinLifetime {
         let dirs = self.paths.dirs();
         self.paths.ensure_private_dir(&dirs.state)?;
         self.paths.ensure_private_dir(&dirs.logs)?;
+        let path = dirs.logs.join("core.log");
         let log = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(dirs.logs.join("core.log"))
+            .open(&path)
             .map_err(|e| PlatformError::io("open the core log", e))?;
         self.paths.ensure_private_file(&log)?;
+        shorten_core_log(&log, &path, CORE_LOG_LIMIT);
         // A list of inherited handles may not name one twice, so stderr gets a handle of its own.
         let stderr = log
             .try_clone()

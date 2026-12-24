@@ -23,7 +23,12 @@ import type {
 import { createPress, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
-import { createStopClock, stopLine, type Stopped } from "../team/stop";
+import {
+  createStopClock,
+  stopLine,
+  stopTone,
+  type Stopped,
+} from "../team/stop";
 import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
 import { namedArgs } from "./launch-account";
@@ -508,7 +513,11 @@ function RoleTaskLine(props: { task: RoleTask }) {
       </Show>
       <Show when={props.task.ended}>
         {(stopped) => (
-          <span class="roster-task-ended" role="status">
+          <span
+            class="roster-task-ended stop-words"
+            data-tone={stopTone(stopped().why)}
+            role="status"
+          >
             {stopLine(stopped(), now())}
           </span>
         )}

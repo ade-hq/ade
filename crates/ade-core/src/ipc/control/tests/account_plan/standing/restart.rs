@@ -1,10 +1,13 @@
 //! adehq restarts a role in a terminal by itself after its limit has reset, unless something
 //! stands in the way (docs/contracts/recovery.md, a terminal: a restart).
+use ade_platform::Signal;
+
 use super::*;
 use crate::{
     agents::{continuation, open_wait},
     notifications::Language,
-    pty::tests_hook::Gate,
+    pty::tests_hook::{self, Gate},
+    supervisor::duty,
     wire::agents::RecoveryCause,
 };
 
@@ -293,6 +296,13 @@ impl Parked {
         Self(core.service().pty.park_restart_of(terminal))
     }
 
+    /// The role's next recovery attempt, held once it has judged the account and before its wait
+    /// is written.
+    fn attempt(core: &Core, role: &Role) -> Self {
+        let role = role.id.as_str().unwrap();
+        Self(core.service().pty.park_attempt_of(role))
+    }
+
     fn arrives(&self) {
         assert!(self.0.parks_within(BOUND), "waiting for the restart");
     }
@@ -412,12 +422,9 @@ async fn a_window_used_up_again_is_read_once_after_its_reset_and_the_agent_goes_
     if !has_a_probe() {
         return;
     }
-    let core = Core::start_fixture(
-        FakeContainment::Cgroup,
-        "reading_min_interval_ms = 1\n",
-        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
-    );
-    let (core, vendor, mut owner, pair) = with_pair(core).await;
+    // At the default interval: a gate check that the restart's stop overtakes finds no live
+    // session, and takes the reading that is there instead of one of its own.
+    let (core, vendor, mut owner, pair) = fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     write_hold(&store(&core), &pair.first.id, now() + 60 * MINUTE);
@@ -703,6 +710,161 @@ async fn a_start_that_is_refused_after_the_stop_is_left_to_the_recovery() {
     account(&core, &pair.first, "limit_ceiling_percent", None);
     room(&core, &pair, 0);
     goes_on_as(&core, role, 2);
+}
+
+/// A role whose recovery has just found the account's ceiling in its way, and is held there.
+async fn judged(core: &Core, owner: &mut Client, pair: &Pair) -> (Role, Parked) {
+    let role = Role::limited(core, owner, pair, "worker").await;
+    allow(owner, &role, "ade", &["reset"], 0).await;
+    let stop = Parked::of(core, &role);
+    let attempt = Parked::attempt(core, &role);
+    has_room(core, pair, &role, now() - 30 * MINUTE).await;
+    stop.arrives();
+    account(core, &pair.first, "limit_ceiling_percent", Some("1"));
+    drop(stop);
+    attempt.arrives();
+    assert_no_launch(core);
+    (role, attempt)
+}
+
+/// The next look of a recovery that waits for this reason.
+fn next_look(core: &Core, role: &Role, reason: &str) -> Option<i64> {
+    core.db()
+        .query_row(
+            "SELECT due_at FROM recovery_episodes
+             WHERE role_id = ?1 AND state = 'waiting' AND wait_reason = ?2",
+            params![role.id.as_str(), reason],
+            |row| row.get(0),
+        )
+        .ok()
+}
+
+/// What the recovery has waited for so far.
+fn waited(core: &Core, role: &Role) -> Vec<String> {
+    let db = core.db();
+    let mut rows = db
+        .prepare(
+            "SELECT reason FROM recovery_history
+             WHERE role_id = ?1 AND kind = 'waiting' ORDER BY seq",
+        )
+        .unwrap();
+    rows.query_map([role.id.as_str()], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Event: the reader stores a reading between the attempt's look at the account and its wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reading_that_comes_during_an_attempt_wakes_its_wait() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
+    let (role, attempt) = judged(&core, &mut owner, &pair).await;
+    account(&core, &pair.first, "limit_ceiling_percent", None);
+    room(&core, &pair, 0);
+    drop(attempt);
+    let role = goes_on_as(&core, role, 2);
+    assert_eq!(waited(&core, &role), ["gate"]);
+}
+
+/// The same for the owner's edit of the account, without a new reading.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_that_comes_during_an_attempt_wakes_its_wait() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
+    let (role, attempt) = judged(&core, &mut owner, &pair).await;
+    let lifted = json!({"account_id": pair.first.id, "limit_ceiling_percent": null});
+    ok(&owner.req("account.update", lifted).await);
+    drop(attempt);
+    let role = goes_on_as(&core, role, 2);
+    assert_eq!(waited(&core, &role), ["gate"]);
+}
+
+/// An attempt that knows nothing current of the account reads it itself, so that reading is no
+/// news for the wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reading_that_an_attempt_took_itself_wakes_no_other_attempt() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = with_pair(quick_recovery()).await;
+    let (role, attempt) = judged(&core, &mut owner, &pair).await;
+    drop(attempt);
+    wait("the wait for the ceiling", || {
+        next_look(&core, &role, "gate")
+    })
+    .await;
+    let reset = now() + 60 * MINUTE;
+    vendor.says(100, reset);
+    let asked = vendor.asked();
+    five_hour(&core, &pair.first, (2, reset), now() - 10 * MINUTE);
+    let moved = core.db().execute(
+        "UPDATE recovery_episodes SET due_at = 0 WHERE role_id = ?1 AND state = 'waiting'",
+        [role.id.as_str()],
+    );
+    assert_eq!(moved.unwrap(), 1);
+    let due = wait("the wait for the limit", || {
+        next_look(&core, &role, "limit")
+    })
+    .await;
+    assert_eq!(vendor.asked(), asked + 1);
+
+    // Another attempt would have moved the next look.
+    for _ in 0..2 {
+        duty::tick(&core.service());
+    }
+    assert_eq!(next_look(&core, &role, "limit"), Some(due));
+    assert_eq!(vendor.asked(), asked + 1);
+    assert_no_launch(&core);
+}
+
+/// Event: the integrated duty asks, and the reading comes while its request looks at the account.
+/// The duty is told to wait, and its next request is let through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reading_that_comes_during_a_request_of_the_duty_lets_its_next_one_through() {
+    let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    let (_, launch) = core
+        .launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
+        .await;
+    let (mut desk, _) = core.capability(&launch).await;
+    let revision = allow(&mut owner, &role, "duty", &["reset"], 0).await;
+    five_hour(&core, &pair.first, (100, now() + 60 * MINUTE), now());
+    // The agent's client ends by itself at its limit.
+    tests_hook::tree(&core.service().pty, role.terminal["id"].as_str().unwrap())
+        .signal(Signal::Terminate)
+        .unwrap();
+    wait("the recovery", || {
+        (episodes(&core, &role) == 1).then_some(())
+    })
+    .await;
+
+    let request = json!({"role_id": role.id, "expect_generation": 1, "session": "resume",
+                         "recovery_revision": revision});
+    let attempt = Parked::attempt(&core, &role);
+    let args = request.clone();
+    let asks = tokio::spawn(async move {
+        let answer = desk.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+        (answer, desk)
+    });
+    attempt.arrives();
+    room(&core, &pair, 0);
+    drop(attempt);
+    let (refused, mut desk) = asks.await.unwrap();
+    let details = &refused["error"]["details"];
+    assert_eq!(details["reason"], "recovery_waiting", "{refused}");
+    assert_eq!(details["wait"], "limit", "{refused}");
+    assert_no_launch(&core);
+
+    let started = desk
+        .mutation("agent.relaunch", request, Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&started)["terminal"]["generation"], 2);
+    assert_eq!(last_launch(&core).session, role.launch.session);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

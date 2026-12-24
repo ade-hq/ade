@@ -96,8 +96,30 @@ zbus = { version = "6.6.0", default-features = false, features = ["tokio"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10.1"
 objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSString"] }
+# Mac-3: the completion handlers of the notification center (platform.md 17.1).
+block2 = { version = "0.6.2", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "NSBundle",
+  "NSDictionary",
+  "NSError",
+  "NSString",
+  "NSUUID",
+  "NSValue",
+] }
 objc2-service-management = "0.3.2"
+# Mac-3: desktop notices and their presses (platform.md 17.1); already in the lock through Tauri.
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "bitflags",
+  "block2",
+  "UNNotification",
+  "UNNotificationContent",
+  "UNNotificationRequest",
+  "UNNotificationResponse",
+  "UNNotificationSound",
+  "UNNotificationTrigger",
+  "UNUserNotificationCenter",
+] }
 security-framework = "3.7.0"
 
 [target.'cfg(windows)'.dependencies.windows-sys]

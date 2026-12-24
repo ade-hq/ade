@@ -589,7 +589,8 @@ export const ru: typeof en = {
       inherit: (mode: string) => `Как на компьютере: ${mode}`,
       suggestHint: "Список будет на вкладке «Worktree» проекта.",
       automaticHint:
-        "adehq сам удаляет такие папки, когда пройдёт указанный срок. Проверяет после закрытия задачи и раз в сутки.",
+        "adehq сам удаляет такие папки, когда пройдёт указанный срок. Проверяет после закрытия задачи и раз в сутки. Папки с несохранённой работой, открытым терминалом или запущенной программой и закреплённые остаются.",
+      daysPlace: "Срок задаётся в «Настройках» → «Папка проектов».",
       onComputer: (value: string) => `${value}. Меняется на компьютере.`,
       inheritOnComputer: (mode: string) =>
         `Как на компьютере: ${mode}. Меняется там же.`,
@@ -647,6 +648,7 @@ export const ru: typeof en = {
         summary: (ready: number, stay: number) =>
           `Можно убрать: ${numbers.format(ready)}. Останутся: ${numbers.format(stay)}.`,
         nothing: "Убирать пока нечего",
+        lastCheck: (iso: string) => `Последняя проверка: ${moment(iso)}`,
         checking: (done: number, total: number) =>
           `Проверяем папки: ${numbers.format(done)} из ${numbers.format(total)}`,
         ready: "Можно убрать",
@@ -1808,8 +1810,9 @@ export const ru: typeof en = {
     demoTitle: "Демо-терминал",
     screen: "Ввод в терминал",
     skip: "К терминалу",
-    keyboardExit: "Ctrl+Shift+F6 возвращает фокус из терминала.",
-    keyboardShell: "Ctrl+Shift+K передаёт Ctrl+K в терминал.",
+    keyboardExit: (keys: string) => `${keys} возвращает фокус из терминала.`,
+    keyboardShell: (keys: string, sent: string) =>
+      `${keys} передаёт ${sent} в терминал.`,
     output: {
       title: "Действия с выводом",
       /** ADE-266: the floating bar's short label. */
@@ -1844,6 +1847,15 @@ export const ru: typeof en = {
       code: (code: number) => `Агент завершился с ошибкой (код выхода ${code})`,
       signal: (signal: string) =>
         `Агент завершился с ошибкой (сигнал ${signal})`,
+    },
+    endedUnreported: {
+      ended: "Новая сессия закончилась раньше, чем агент прислал первый отчёт.",
+      back: "Роль вернулась к прежней сессии.",
+      worked: "Агент мог поработать над сообщением, с которым его запустили.",
+      output:
+        "Его вывод остался в терминале, посмотрите его, прежде чем отправлять сообщение снова.",
+      check:
+        "Проверьте, что уже сделано, прежде чем отправлять сообщение снова.",
     },
     transcript: {
       show: "Показать вывод",
@@ -1899,6 +1911,8 @@ export const ru: typeof en = {
         retry: "Повторить отправку",
         queued: (count: number) => `В очереди: ${count}`,
         offline: "Ожидаем Claude Code",
+        /** ADE-612: nothing is starting, and a message is refused until then. */
+        stopped: "Агент остановлен. Запустите его, чтобы отправить сообщение.",
         message: "Сообщение",
         mail: "Уведомление о письме",
         permission: (tool: string) => `Разрешить ${tool}?`,
@@ -2658,11 +2672,21 @@ export const ru: typeof en = {
       needsApproval: "ждёт вашего разрешения",
       limit: "лимит исчерпан",
       limitUntil: (time: string) => `лимит исчерпан до ${time}`,
-      limitGoesOn: (time: string) =>
-        `лимит исчерпан, продолжит сам после ${time}`,
       limitReset: "лимит сброшен, но агент не продолжил",
       noAccount: "лимит исчерпан, другого аккаунта нет",
       noAccountUntil: (time: string) => `нет свободного аккаунта до ${time}`,
+      noAccountGoesOn: (time: string | null) =>
+        `нет свободного аккаунта, ${appName} попробует снова${time ? ` после ${time}` : ""}`,
+      waitOver: "пауза закончилась, запустите агента снова",
+      /** The bounds that a person set; what follows stands behind one. */
+      ceiling: "достигнут потолок подписки",
+      share: "проект израсходовал свою долю аккаунта",
+      overflow: "превышен порог резервного аккаунта",
+      resetsAt: (bound: string, time: string) => `${bound}, сброс в ${time}`,
+      /** Behind a bound or behind the limit itself. */
+      goesOnAfter: (bound: string, time: string | null) =>
+        `${bound}, продолжит сам после ${time ?? "сброса"}`,
+      accountRemoved: "аккаунт убран из плана проекта",
       resumedIdle: "сессия возобновлена, но агент не продолжил",
       startUnconfirmed: "запуск не подтверждён",
       signedOut: "нужно снова войти в аккаунт",
@@ -4365,7 +4389,7 @@ export const ru: typeof en = {
       disk: "На диске свободно",
       average: "Нагрузка за минуту",
       sampling: "Собираем показатели нагрузки.",
-      unsupported: "Нагрузка пока доступна только на Linux.",
+      unsupported: "Нагрузка пока доступна только на Linux и macOS.",
       unavailable: "Не удалось прочитать нагрузку на компьютере.",
       pendingCpu: "Измеряем",
       project: "(проект)",

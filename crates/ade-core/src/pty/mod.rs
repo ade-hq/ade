@@ -1067,6 +1067,9 @@ impl Manager {
                 binding.session.resumable = false;
                 binding.notes.push(AdapterNote::LeaseHeld);
             }
+            if adapter.ended_unreported {
+                binding.notes.push(AdapterNote::EndedUnreported);
+            }
             binding.usage = store.generation_usage(&terminal.id, Some(terminal.generation))?;
             terminal.restore_limit = store
                 .restore_limit(&terminal.id, terminal.generation)?

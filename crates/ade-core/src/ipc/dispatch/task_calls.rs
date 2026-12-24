@@ -1046,7 +1046,9 @@ impl Service {
                 service
                     .pty
                     .reap_after_close(&service, &store, &caller, task);
+                service.record_close(&store, task);
             }
+            service.ask_cleanup(&tasks);
         });
     }
 }

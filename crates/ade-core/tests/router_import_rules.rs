@@ -7,6 +7,7 @@ mod service_helpers;
 use std::{
     ffi::OsStr,
     fs::{self, File},
+    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     time::{Duration, UNIX_EPOCH},
@@ -679,6 +680,13 @@ fn a_role_left_to_the_plan_keeps_no_choice_and_no_model() {
 fn the_import_reads_no_key_to_check_a_model() {
     let mut fixture = Fixture::new();
     let (metered, settings) = fixture.api_account();
+    // Whether this file system moves the access time at a read, asked of a file nobody else opens.
+    let probe = fixture.root.path().join("access-time");
+    fs::write(&probe, "fixture").unwrap();
+    let untouched = unread(&probe);
+    fs::read(&probe).unwrap();
+    let shows_reads = accessed(&probe) != untouched;
+
     let before = unread(&settings);
     let session = json!({"model":"claude-fixture-1", "effort":"high"});
     let shown = fixture.preview(&session, false, &json!({"account":metered}));
@@ -689,6 +697,13 @@ fn the_import_reads_no_key_to_check_a_model() {
     assert_eq!(fixture.confirm(&shown)["roles"], 1);
     assert_eq!(accessed(&settings), before);
 
+    if !shows_reads {
+        // Past the test harness, which shows no output of a case that passed.
+        let line = "\nnot checked: the_import_reads_no_key_to_check_a_model: this file system \
+            keeps no access times, so a read of the key would not show here\n";
+        std::io::stderr().write_all(line.as_bytes()).unwrap();
+        return;
+    }
     // Where the file system keeps no access times, the checks above would see no read at all.
     fs::read(&settings).unwrap();
     assert_ne!(accessed(&settings), before);

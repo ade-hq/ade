@@ -3973,6 +3973,7 @@ export type Events_subscription_event =
   | Events_project_ci_updated
   | Events_worktree_upserted
   | Events_worktree_removed
+  | Events_worktree_cleanup_passed
   | Events_terminal_upserted
   | Events_terminal_exited
   | Events_terminal_dialogue_updated
@@ -4436,7 +4437,8 @@ export type Worktrees_FolderDetails = {
   untracked?: number;
   recorded?: {
     task_id: Common_Uuid7;
-    head: Common_CommitId;
+    branch?: Common_BranchName | null;
+    head: Common_CommitId | null;
   };
   merge_recorded?: boolean;
   groups?: {
@@ -4446,6 +4448,7 @@ export type Worktrees_FolderDetails = {
   count?: number;
   code?: string;
   until?: Common_Timestamp;
+  closed_at?: Common_Timestamp | null;
   what?: Worktrees_FolderReason;
 };
 
@@ -6512,6 +6515,14 @@ export type Events_worktree_removed = Envelope_sub_event_base & {
   };
 };
 
+export type Events_worktree_cleanup_passed = Envelope_sub_event_base & {
+  name?: "worktree.cleanup.passed";
+  data?: {
+    project_id: Common_Uuid7;
+    last_pass: Worktrees_CleanupPass;
+  };
+};
+
 export type Events_terminal_upserted = Envelope_sub_event_base & {
   name?: "terminal.added" | "terminal.updated";
   data?: {
@@ -6776,7 +6787,8 @@ export type Common_AdapterNote =
   | "usage_unreadable"
   | "managed_dialogue"
   | "statusline_unavailable"
-  | "language_not_applied";
+  | "language_not_applied"
+  | "ended_unreported";
 
 export type Common_AccountGateStop = {
   gate:
@@ -7927,7 +7939,9 @@ export type Common_TaskWorkerEnded = {
     | "start_unconfirmed"
     | "signed_out"
     | "turn_failed"
-    | "refused";
+    | "refused"
+    | "gate_stop"
+    | "account_removed";
   evidence:
     | "confirmed_idle"
     | "turn_report"
@@ -7939,7 +7953,9 @@ export type Common_TaskWorkerEnded = {
   since?: Common_Timestamp;
   wait?: string;
   until?: Common_Timestamp;
+  gate?: "ceiling" | "project_share" | "five_hour_share" | "overflow_maximum";
   goes_on?: boolean;
+  wait_over?: boolean;
   error?: string;
 };
 

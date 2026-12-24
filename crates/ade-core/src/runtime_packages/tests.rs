@@ -17,17 +17,26 @@ const EXECUTABLE: &str = "bin/runtime";
 const SCRIPT: &[u8] = b"#!/bin/sh\nprintf '%s' '$VERSION' > \"$3\"\nwhile [ ! -f \"$1\" ]; do /bin/sleep 0.02; done\nexit \"$2\"\n";
 
 pub(crate) fn linux_platform(root: &Path) -> Option<Platform> {
-    if Store::qualification() != Qualification::Linux {
-        return None;
-    }
-    Some(
-        ade_platform::native(PlatformConfig {
-            root_override: Some(root.to_owned()),
-            instance_suffix: Some(Uuid::now_v7().simple().to_string()[16..].to_owned()),
-            ..Default::default()
-        })
-        .unwrap(),
+    (Store::qualification() == Qualification::Linux).then(|| native_platform(root))
+}
+
+/// The real platform layer on the systems where npm packages are qualified: Linux and macOS
+/// (adapters.md 13.6).
+pub(crate) fn npm_platform(root: &Path) -> Option<Platform> {
+    matches!(
+        Store::qualification(),
+        Qualification::Linux | Qualification::Macos
     )
+    .then(|| native_platform(root))
+}
+
+fn native_platform(root: &Path) -> Platform {
+    ade_platform::native(PlatformConfig {
+        root_override: Some(root.to_owned()),
+        instance_suffix: Some(Uuid::now_v7().simple().to_string()[16..].to_owned()),
+        ..Default::default()
+    })
+    .unwrap()
 }
 
 fn bundle(version: &str) -> Vec<u8> {
@@ -652,7 +661,7 @@ pub(crate) async fn install_npm_fixture(platform: &Platform, pin: &NpmPackage<'_
 #[tokio::test(flavor = "multi_thread")]
 async fn npm_installs_only_verified_archives_and_reuses_the_previous_version_offline() {
     let scratch = tempfile::tempdir().unwrap();
-    let Some(platform) = linux_platform(scratch.path()) else {
+    let Some(platform) = npm_platform(scratch.path()) else {
         return;
     };
     let store = Store::new(&platform);

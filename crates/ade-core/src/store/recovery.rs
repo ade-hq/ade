@@ -135,6 +135,7 @@ pub struct Episode {
     pub wait_due_at: Option<Millis>,
     pub wait_started_at: Option<Millis>,
     pub probe: u32,
+    /// The newest reading or edit of its account that the wait has seen. A later one wakes it.
     pub checked_at: Option<Millis>,
     pub due_at: Option<Millis>,
     pub deadline_at: Millis,
