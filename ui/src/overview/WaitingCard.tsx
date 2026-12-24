@@ -98,10 +98,6 @@ function QuestionRow(props: {
     const pm = by.pm && props.session.partyName(by.pm);
     return noAnswer(props.session.partyName(by.asked), pm, by.sentAt);
   };
-  const where = () =>
-    [props.question.taskId, asker()]
-      .filter((part): part is string => Boolean(part))
-      .join(" · ");
   return (
     <li
       class="ov-question"
@@ -121,6 +117,7 @@ function QuestionRow(props: {
             title={props.question.text}
             whole={open()}
             where={[asker(), silent()]}
+            minutes={open() && props.question.minutes}
           />
         </span>
         <span class="ov-row-meta">
@@ -132,9 +129,6 @@ function QuestionRow(props: {
       </button>
       <div id={panelId} class="ov-question-body" hidden={!open()}>
         <Show when={open()}>
-          <p class="ov-question-where">
-            <KeyText text={where()} />
-          </p>
           <AnswerForm
             session={props.session}
             questionId={props.question.id}

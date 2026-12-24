@@ -876,8 +876,11 @@ export function RoleTabHeader(props: {
       : count;
   };
   const limitUnknown = () => limitUnread() && !reachedLimit();
+  const badge = () => blocked() ?? roleStateLabel(props.terminal);
   const limit = () => {
-    if (reachedLimit()) return text.limitReached;
+    // The badge of the state says it already.
+    if (reachedLimit())
+      return badge() === text.state.at_limit ? undefined : text.limitReached;
     if (limitUnread()) return text.limitUnknown;
     return accountLimitLabel(readingAccount(), clock());
   };
@@ -1856,7 +1859,7 @@ export function RoleTabHeader(props: {
                   : undefined
               }
             >
-              {blocked() ?? roleStateLabel(props.terminal)}
+              {badge()}
             </span>
           </div>
           <dl class="role-tab-facts">

@@ -592,12 +592,6 @@
   display: none;
 }
 
-.ov-question-where {
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  overflow-wrap: anywhere;
-}
-
 .ov-question-body > .ov-button {
   justify-self: start;
 }

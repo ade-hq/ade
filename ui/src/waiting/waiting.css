@@ -118,6 +118,29 @@
   overflow-wrap: break-word;
 }
 
+.waiting-since {
+  display: none;
+}
+
+.waiting-since > span {
+  white-space: nowrap;
+}
+
+/* A phone gives an open question the width of the time beside it. */
+@media (max-width: 30rem) {
+  .waiting-row:has(.waiting-since) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .waiting-row:has(.waiting-since) > .ov-row-meta {
+    display: none;
+  }
+
+  .waiting-since {
+    display: inline;
+  }
+}
+
 .waiting-row .chevron {
   display: inline-flex;
 }

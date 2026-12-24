@@ -99,9 +99,20 @@ for (const [language, width] of [
     ).toHaveCount(1);
     const aside = await tabs.locator(".project-tab").evaluateAll((items) =>
       items.flatMap((item) => {
-        const inside = [...item.children]
-          .map((child) => child.getBoundingClientRect())
-          .filter(({ width }) => width > 0);
+        // The letters themselves: a box around them can be wider.
+        const letters: DOMRect[] = [];
+        const walker = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const range = document.createRange();
+          range.selectNodeContents(walker.currentNode);
+          letters.push(...range.getClientRects());
+        }
+        const drawn = (part: DOMRect) => part.width > 0 && part.height > 0;
+        if (!letters.some(drawn)) return [`${item.textContent}: not drawn`];
+        const icons = [...item.querySelectorAll("svg")].map((icon) =>
+          icon.getBoundingClientRect(),
+        );
+        const inside = [...letters, ...icons].filter(drawn);
         const box = item.getBoundingClientRect();
         const left = Math.min(...inside.map((part) => part.left)) - box.left;
         const right = box.right - Math.max(...inside.map((part) => part.right));

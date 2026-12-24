@@ -102,6 +102,9 @@ const {
 
 /** "at 14:00" today, "Dec 12, 14:00" on another day. */
 const at = (iso: string) => (isToday(iso) ? `at ${moment(iso)}` : moment(iso));
+/** The same of a `moment` that is ready. */
+const atReady = (time: string) =>
+  /^\d{2}:\d{2}$/.test(time) ? `at ${time}` : time;
 
 /** Behind the reason of a blocked move, or alone where that stands above. */
 const noMoveTarget = "No eligible account for an automatic move.";
@@ -218,7 +221,9 @@ export const en = {
     waiting: (account: string | null, reset: string | null) =>
       [
         account,
-        reset ? `Limit resets at ${reset}` : "Waiting for the limit to reset",
+        reset
+          ? `Limit resets ${atReady(reset)}`
+          : "Waiting for the limit to reset",
       ]
         .filter(Boolean)
         .join(" · "),
@@ -1525,7 +1530,7 @@ export const en = {
       changeAccount: "Switch account",
       changeClient: "Switch client",
       limitLine: (account: string | null, reset: string | null) =>
-        `${account ? `Account “${account}”` : "The account"} reached its limit${reset ? `. It resets at ${moment(reset)}` : ""}.`,
+        `${account ? `Account “${account}”` : "The account"} reached its limit${reset ? `. It resets ${at(reset)}` : ""}.`,
       /** The role's state while its limit has reset and it stands (ADE-529). */
       limitWasReset: "Limit reset",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
@@ -2695,7 +2700,8 @@ export const en = {
       ceiling: "subscription ceiling reached",
       share: "the project used up its share of the account",
       overflow: "overflow account over its maximum",
-      resetsAt: (bound: string, time: string) => `${bound}, resets at ${time}`,
+      resetsAt: (bound: string, time: string) =>
+        `${bound}, resets ${atReady(time)}`,
       stoppedSince: (words: string, time: string) =>
         `${words}, stopped since ${time}`,
       goesOnAfter: (bound: string, time: string | null) =>
@@ -3512,7 +3518,7 @@ export const en = {
     stateDetail: (state: string, detail: string) => `${state} · ${detail}`,
     stuckFor: (minutes: number) =>
       `no output for ${numbers.format(minutes)} min`,
-    limitUntil: (time: string) => `resets at ${time}`,
+    limitUntil: (time: string) => `resets ${atReady(time)}`,
     agent: {
       role: "Role",
       model: "Model",
@@ -3524,7 +3530,7 @@ export const en = {
           `No output for ${numbers.format(minutes)} min. Restarting usually helps and keeps the same session and tab.`,
         limit: (account: string, reset: string | null) =>
           reset
-            ? `Account ${account} reached its limit. It resets at ${reset}. You can switch accounts.`
+            ? `Account ${account} reached its limit. It resets ${atReady(reset)}. You can switch accounts.`
             : `Account ${account} reached its limit. You can switch accounts.`,
         no_account: "Choose an account to let this agent work.",
         stopped:
@@ -3596,7 +3602,7 @@ export const en = {
           `5h: ${numbers.format(fiveHour)}% · week: ${numbers.format(week)}%`,
         none: "This agent's client has no accounts.",
         exhausted: (reset: string | null) =>
-          reset ? `limit reached, resets at ${reset}` : "limit reached",
+          reset ? `limit reached, resets ${atReady(reset)}` : "limit reached",
         confirm: "Switch account",
       },
     },
@@ -3687,7 +3693,7 @@ export const en = {
       left: (week: number) =>
         `${percentOf(Math.max(0, 100 - week))} of weekly quota left`,
       spent: (reset: string | null) =>
-        reset ? `limit reached, resets at ${reset}` : "limit reached",
+        reset ? `limit reached, resets ${atReady(reset)}` : "limit reached",
       noAccounts: (client: string) =>
         `No accounts for ${client}. Choose a different model.`,
       reason: "Why this role is ongoing",
@@ -3723,7 +3729,7 @@ export const en = {
         `${account}: ${percentOf(before)} of weekly quota used, about ${percentOf(after)} with this role`,
       weekUnknown: (account: string) =>
         `${account}: no weekly usage estimate for this role yet`,
-      reset: (time: string) => `resets at ${time}`,
+      reset: (time: string) => `resets ${atReady(time)}`,
       money: (usd: number) =>
         `About ${dollars.format(usd)} per 7 days at API prices, based on median usage for standing roles on this model.`,
       moneyUnknown:
@@ -3731,7 +3737,7 @@ export const en = {
       idle: "A standing session uses tokens even when idle.",
       noRoom: (account: string, reset: string | null) =>
         reset
-          ? `No room on ${account} until it resets at ${reset}. Choose another account.`
+          ? `No room on ${account} until it resets ${atReady(reset)}. Choose another account.`
           : `${account} has too little weekly quota left. Choose another account.`,
       tight: (account: string) =>
         `${account} is near its limit and may run out before the week ends.`,
@@ -6107,7 +6113,7 @@ export const en = {
     gate: {
       ceilingReached: (limit: number, reset: string | null) =>
         reset
-          ? `${limit}% ceiling reached, resets at ${moment(reset)}`
+          ? `${limit}% ceiling reached, resets ${at(reset)}`
           : `${limit}% ceiling reached`,
       ceilingUnknown: (limit: number) =>
         `${limit}% ceiling: use unknown, no new sessions start`,
@@ -6115,17 +6121,17 @@ export const en = {
         `${limit}% ceiling, ${used}% used`,
       shareReached: (limit: number, reset: string | null) =>
         reset
-          ? `${limit}% project share reached, resets at ${moment(reset)}`
+          ? `${limit}% project share reached, resets ${at(reset)}`
           : `${limit}% project share reached`,
       shareUnknown: (limit: number) =>
         `${limit}% project share: use unknown, no new sessions start`,
       overflowExceeded: (limit: number, reset: string | null) =>
         reset
-          ? `${limit}% overflow maximum exceeded, resets at ${moment(reset)}`
+          ? `${limit}% overflow maximum exceeded, resets ${at(reset)}`
           : `${limit}% overflow maximum exceeded`,
       vendorLimitReached: (reset: string | null) =>
         reset
-          ? `Subscription limit reached, resets at ${moment(reset)}`
+          ? `Subscription limit reached, resets ${at(reset)}`
           : "Subscription limit reached",
       used: (percent: number, limit: number | null) =>
         limit == null

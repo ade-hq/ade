@@ -703,7 +703,13 @@ for (const { width, height } of [
         name: "Ваш ответ роли «Лид»",
       });
       await expect(field).toBeFocused();
-      await expect(questions).toContainText("F-90 · Лид");
+      await expect(
+        questions.getByRole("button", {
+          name: "Открыть задачу F-90",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(questions).not.toContainText("F-90 · Лид");
       expect(await horizontalOverflow(page), "question").toEqual([]);
       await capture(page, info, "waiting-question", waiting);
 

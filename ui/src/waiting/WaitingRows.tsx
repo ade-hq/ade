@@ -57,6 +57,8 @@ export function RowText(props: {
   whole?: boolean;
   where: readonly (string | undefined | null | false)[];
   marked?: boolean;
+  /** Of an open question: a phone says it in this line, not beside the text. */
+  minutes?: number | false;
 }) {
   return (
     <span class="waiting-summary">
@@ -65,6 +67,12 @@ export function RowText(props: {
       </span>
       <span class="waiting-where">
         <KeyText text={props.where.filter(Boolean).join(" · ")} />
+        <Show when={typeof props.minutes === "number"}>
+          <span class="waiting-since">
+            {" · "}
+            <span>{strings.overview.ago(props.minutes as number)}</span>
+          </span>
+        </Show>
         <Show when={props.marked}>
           {" "}
           <NoticeMark />
@@ -120,6 +128,7 @@ function PanelRow(props: {
           whole={props.whole && open()}
           where={props.where}
           marked={marked()}
+          minutes={props.whole && open() && minutesSince(props.at)}
         />
         <Since at={props.at} />
         <span class="chevron" aria-hidden="true">
