@@ -669,17 +669,17 @@ jobs:
       - *restore-bun
       - *install
       - *restore-cargo
-      - name: Build and inspect ADE.app
+      - name: Build and inspect adehq.app
         run: bash scripts/bundle-macos.sh aarch64-apple-darwin
       - name: Start the packaged app and use a terminal in it
         timeout-minutes: 6
         # `exec`: a cancelled or timed-out step signals this process, and a
         # shell in between would keep the signal from the check.
-        run: exec node scripts/macos-launch.mjs artifacts/desktop/ADE-macos-arm64.zip artifacts/macos-launch
+        run: exec node scripts/macos-launch.mjs artifacts/desktop/adehq-macos-arm64.zip artifacts/macos-launch
       - name: No process of the started app is left
         if: always()
         run: |
-          if pgrep -fl 'ADE\.app/Contents/MacOS/'; then
+          if pgrep -fl 'adehq\.app/Contents/MacOS/'; then
             echo 'The check left processes of the app running' >&2
             exit 1
           fi

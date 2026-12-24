@@ -61,17 +61,17 @@ jobs:
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build and inspect ADE.app
+      - name: Build and inspect adehq.app
         env:
           ADE_BUILD_COMMIT: ${{ github.sha }}
           ADE_BUILD_RELEASE: ${{ github.run_number }}
           MACOS_TARGET: ${{ matrix.target }}
         run: bash scripts/bundle-macos.sh "$MACOS_TARGET"
 
-      - name: Upload ADE.app archive
+      - name: Upload adehq.app archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: artifacts/desktop/ADE-macos-${{ matrix.arch }}.zip
+          path: artifacts/desktop/adehq-macos-${{ matrix.arch }}.zip
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -87,12 +87,12 @@ jobs:
           ADE_LAUNCH_BREAK: ${{ inputs.break }}
         # `exec`: a cancelled or timed-out step signals this process, and a
         # shell in between would keep the signal from the check.
-        run: exec node scripts/macos-launch.mjs artifacts/desktop/ADE-macos-arm64.zip artifacts/macos-launch
+        run: exec node scripts/macos-launch.mjs artifacts/desktop/adehq-macos-arm64.zip artifacts/macos-launch
 
       - name: No process of the started app is left
         if: always() && matrix.arch == 'arm64'
         run: |
-          if pgrep -fl 'ADE\.app/Contents/MacOS/'; then
+          if pgrep -fl 'adehq\.app/Contents/MacOS/'; then
             echo 'The check left processes of the app running' >&2
             exit 1
           fi
