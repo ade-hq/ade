@@ -694,8 +694,8 @@ function PlannedRoleForm(props: PlannedRoleFormProps) {
               )}
             </Show>
             <p>
-              <Show when={outlook().cost} fallback={text.moneyUnknown}>
-                {(cost) => text.money(cost().usd7d)}
+              <Show when={outlook().cost} keyed fallback={text.moneyUnknown}>
+                {(cost) => text.money(cost.usd7d)}
               </Show>
             </p>
             <p class="role-hint">{text.idle}</p>
