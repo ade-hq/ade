@@ -1036,6 +1036,16 @@
   overflow-wrap: break-word;
 }
 
+/* Two lines at most, so the actions under them stay in view; the whole text is
+   in the tooltip, in «Worktree» and on the task's page. */
+.role-place-cut {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 .role-place > p {
   padding: 0 var(--space-4) var(--space-1);
   font-size: var(--text-sm);

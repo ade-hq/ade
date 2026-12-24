@@ -97,7 +97,15 @@ export function RolePlaceGroup(props: {
                   when={found().branch}
                   fallback={strings.page.worktrees.noBranch}
                 >
-                  {(branch) => <span translate="no">{branch()}</span>}
+                  {(branch) => (
+                    <span
+                      class="role-place-cut"
+                      title={branch()}
+                      translate="no"
+                    >
+                      {branch()}
+                    </span>
+                  )}
                 </Show>
               </dd>
             </div>
@@ -116,10 +124,15 @@ export function RolePlaceGroup(props: {
                     go((places) => places.task(key));
                   }}
                 >
-                  <span class="task-id" translate="no">
-                    {found().key}
-                  </span>{" "}
-                  {found().title}
+                  <span
+                    class="role-place-cut"
+                    title={`${found().key} ${found().title}`}
+                  >
+                    <span class="task-id" translate="no">
+                      {found().key}
+                    </span>{" "}
+                    {found().title}
+                  </span>
                 </button>
                 <Show when={found().more > 0}>
                   <span class="muted">

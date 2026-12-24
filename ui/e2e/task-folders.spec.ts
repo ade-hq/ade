@@ -1003,6 +1003,20 @@ test("a folder does not guess what the core did not say", async ({ page }) => {
   await expect(batch).not.toContainText(say.nobody);
 });
 
+/** Drawn on two lines and cut there; the tooltip has the whole text. */
+async function cutAtTwoLines(line: Locator, whole: string) {
+  const { lines, cut } = await line
+    .getByTitle(whole, { exact: true })
+    .evaluate((node) => ({
+      lines:
+        node.clientHeight /
+        Number.parseFloat(getComputedStyle(node).lineHeight),
+      cut: node.scrollHeight > node.clientHeight,
+    }));
+  expect(Math.round(lines)).toBe(2);
+  expect(cut).toBe(true);
+}
+
 /** The role works on the task now. */
 function hold(
   setup: ReturnType<typeof fixture>,
@@ -1137,6 +1151,8 @@ for (const width of [390, 1024, 1200, 1440]) {
         await expect(placeLine(long, say.task)).toHaveText(
           `WEB-7 ${say.longTask}`,
         );
+        await cutAtTwoLines(placeLine(long, say.branch), longBranch);
+        await cutAtTwoLines(placeLine(long, say.task), `WEB-7 ${say.longTask}`);
         await frame("long-names", long);
         await closePlace(page);
 
