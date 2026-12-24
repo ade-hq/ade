@@ -308,6 +308,7 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
     }
     let mut migrated = rows(&current, query);
     for (task, status) in migrated.iter_mut().zip(["done", "backlog"]) {
+        assert_eq!(task.pop(), Some(Value::Null));
         let Value::Text(board) = task.pop().unwrap() else {
             panic!("missing board JSON")
         };

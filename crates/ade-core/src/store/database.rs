@@ -1801,7 +1801,7 @@ mod tests {
         let db = paths.dirs().state.join(DATABASE);
         let old = {
             let connection = populated_profile_store(paths, 28);
-            // The fourth of the six steps creates this table.
+            // The fourth of the seven steps creates this table.
             connection
                 .execute_batch("CREATE TABLE role_profiles (role_id TEXT) STRICT;")
                 .unwrap();
