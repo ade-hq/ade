@@ -189,9 +189,12 @@ fn fixture_request(
     }
     let mut body = vec![0; length];
     stream.read_exact(&mut body)?;
+    // One request on each connection: a client must not keep it for the next request.
     let mut socket = stream.into_inner();
     if !authenticated {
-        return socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+        return socket.write_all(
+            b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
     }
     if first.starts_with("GET /v1/models ") {
         let listed = if behaviour["other_model"] == true {
@@ -202,7 +205,7 @@ fn fixture_request(
         let reply = json!({ "object": "list", "data": [{ "id": listed }] }).to_string();
         return write!(
             socket,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{reply}",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
             reply.len()
         );
     }
