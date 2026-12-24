@@ -251,7 +251,7 @@ impl VllmServing {
     /// (local-engines.md 5).
     async fn settle(&mut self) -> Result<(), ServingError> {
         self.stop()?;
-        Ok(self.supervisor.recover().await?)
+        Ok(())
     }
 
     async fn launch_or_restore(
@@ -332,7 +332,7 @@ impl VllmServing {
             settings: settings.clone(),
             service,
         });
-        remove_older_runtimes(&runtime, &runtime);
+        remove_older_runtimes(&state, &runtime);
         Ok(())
     }
 
