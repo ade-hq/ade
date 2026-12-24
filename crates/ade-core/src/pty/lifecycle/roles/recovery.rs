@@ -33,6 +33,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 use super::super::managed_plan::PAUSED;
 use super::*;
+use crate::pty::managed::{Package, fetch_missing};
 
 /// The wait for a provider that has no capacity for the session's model (recovery.md).
 const OVERLOADED: &str = "model_overloaded";
@@ -895,6 +896,7 @@ impl Manager {
             (asked, request)
         };
         let mut unanswered = false;
+        let mut fetch = managed_package::Fetch::default();
         loop {
             let pick = match managed_plan::choose(
                 service,
@@ -923,6 +925,16 @@ impl Manager {
                 }
                 Err(cause) => return Err(cause),
             };
+            let client = pick.selected.tuple.client;
+            let tab = (exact.row.id.as_str(), exact.row.generation);
+            match fetch_missing(service, store, &mut fetch, client, tab)? {
+                Package::There => {}
+                Package::Fetched => continue,
+                Package::Missing => {
+                    excluded.insert(pick.selected.account_id.clone());
+                    continue;
+                }
+            }
             let checked = pick.recheck(service, &store.lock().expect("store poisoned"), None);
             let account = match checked {
                 Err(cause) if managed_plan::held_since_choice(&cause) => continue,
@@ -1010,13 +1022,6 @@ impl Manager {
             }
             if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
                 return Ok(Some(Attempt::Cancel("superseded")));
-            }
-            drop(db);
-            // The choice is made again once the package is there.
-            if managed_package::is_missing(&cause) && managed_package::prepare(service).is_ok() {
-                #[cfg(test)]
-                self.pass_gate(&episode.role_id);
-                continue;
             }
             unanswered |= codex_rights::unanswered(&cause);
             // One held since the choice stays in the plan, so the next choice names its hold.

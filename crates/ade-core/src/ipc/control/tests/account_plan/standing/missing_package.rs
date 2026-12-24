@@ -25,6 +25,30 @@ async fn package_is_gone(core: &Core) {
     core.service().claude_test_registry.set(registry).unwrap();
 }
 
+/// npm takes each request and drops it. Counts them.
+fn npm_is_away(core: &Core) -> Arc<AtomicUsize> {
+    let npm = TcpListener::bind("127.0.0.1:0").unwrap();
+    let registry = format!("http://{}/", npm.local_addr().unwrap());
+    let registry = registry.parse().unwrap();
+    core.service().claude_test_registry.set(registry).unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    thread::spawn(move || {
+        for request in npm.incoming() {
+            count.fetch_add(1, Ordering::SeqCst);
+            drop(request);
+        }
+    });
+    asked
+}
+
+/// A third account of Claude Code with room.
+async fn third_account(core: &Core, owner: &mut Client) -> Account {
+    let third = Account::register(core, owner, "third", AccountClient::ClaudeCode, false).await;
+    under_lock(core, || third.reading(core, 20, now() + 60 * MINUTE));
+    third
+}
+
 /// The start has fetched the package and is held at this gate. A package gets a folder of its own
 /// each time, so only now is it known where the fixture's Claude has to be.
 fn fetched(core: &Core, dialogue: &Arc<Dialogue>, gate: &Gate) {
@@ -126,7 +150,8 @@ async fn a_recovery_on_another_account_fetches_the_claude_that_is_not_there() {
     };
     let (core, pair) = (&down.core, &down.pair);
     package_is_gone(core).await;
-    let start = core.service().pty.park_attempt_of(&down.role);
+    let terminal = down.terminal["id"].as_str().unwrap();
+    let start = core.service().pty.park_restart_of(terminal);
     let accounts = [(&pair.first, None), (&pair.second, None)];
     plan(core, &pair.project, &accounts, &[], true);
     // A newer reading wakes the wait.
@@ -136,6 +161,30 @@ async fn a_recovery_on_another_account_fetches_the_claude_that_is_not_there() {
     fetched(core, &down.dialogue, &start);
     let role = (&down.terminal, &down.launch);
     goes_on(core, &down.dialogue, &pair.second, role).await;
+}
+
+/// Event: npm does not answer, and two other accounts have room. They run the same package, and
+/// the recoveries of other roles wait for this one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_asks_npm_once_for_all_accounts() {
+    let Some(down) = down_at_its_limit().await else {
+        return;
+    };
+    let (core, pair) = (&down.core, &down.pair);
+    let third = third_account(core, &mut core.owner().await).await;
+    fs::remove_file(installed(core).unwrap()).unwrap();
+    let asked = npm_is_away(core);
+    let looked = core.service().pty.park_attempt_of(&down.role);
+    let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
+    plan(core, &pair.project, &accounts, &[], true);
+    under_lock(core, || {
+        pair.first.reading(core, 100, now() + 60 * MINUTE);
+    });
+    let held = looked.parks_within(BOUND);
+    let requests = asked.load(Ordering::SeqCst);
+    looked.open();
+    assert!(held, "waiting for the end of the attempt");
+    assert_eq!(requests, 1);
 }
 
 /// An agent in the dialogue on the first account, idle in a verified session, in a project that
@@ -212,7 +261,8 @@ async fn a_move_of_a_stopped_agent_fetches_the_claude_that_is_not_there() {
 }
 
 /// Event: the first account of an idle agent has room again, and npm does not answer. The way back
-/// would stop the agent for a start that cannot come.
+/// would stop the agent for a start that cannot come. At its limit it is stopped, and both other
+/// accounts need the package.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_claude_cannot_be_fetched_stays_on_its_other_account() {
     let (core, _vendor, mut owner, pair) = fixture().await;
@@ -235,21 +285,32 @@ async fn an_agent_whose_claude_cannot_be_fetched_stays_on_its_other_account() {
     idle(&core, &mut peer, &terminal, &away).await;
 
     fs::remove_file(installed(&core).unwrap()).unwrap();
-    let npm = TcpListener::bind("127.0.0.1:0").unwrap();
-    let registry = format!("http://{}/", npm.local_addr().unwrap());
-    let registry = registry.parse().unwrap();
-    core.service().claude_test_registry.set(registry).unwrap();
-    let asked = thread::spawn(move || npm.accept().is_ok());
+    let asked = npm_is_away(&core);
     under_lock(&core, || {
         window_ends(&core, &pair.first, &started, 1);
     });
     let runs = || terminal_generation(&core, &terminal, 2).is_some();
     wait("the way back to be tried", || {
         check_gates(&core, &pair.project);
-        (asked.is_finished() || !runs()).then_some(())
+        (asked.load(Ordering::SeqCst) > 0 || !runs()).then_some(())
     })
     .await;
     two_looks(&core).await;
     assert!(runs(), "the agent was stopped");
     assert_eq!(move_states(&core, &terminal), ["done"]);
+
+    let third = third_account(&core, &mut owner).await;
+    let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
+    let before = asked.load(Ordering::SeqCst);
+    under_lock(&core, || {
+        pair.second.reading(&core, 100, now() + 60 * MINUTE);
+    });
+    wait("the look at the other accounts to end", || {
+        check_gates(&core, &pair.project);
+        (traced(&core, "account.managed_successor_failed") > 0).then_some(())
+    })
+    .await;
+    assert!(!runs());
+    assert_eq!(asked.load(Ordering::SeqCst) - before, 1);
 }

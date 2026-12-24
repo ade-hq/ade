@@ -723,6 +723,8 @@ pub(super) struct Apart {
     pub(super) excluded: BTreeSet<String>,
     /// Their kept reserve has just ended, and the try is for them.
     pub(super) waited: BTreeSet<String>,
+    /// The try's download, which is for all of them.
+    pub(super) fetch: crate::claude::managed_package::Fetch,
 }
 
 /// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, or

@@ -15,7 +15,10 @@ use super::{
 };
 use crate::{
     agents::{
-        claude::LaunchPlan,
+        claude::{
+            LaunchPlan,
+            managed_package::{self, Fetch},
+        },
         continuation::{self, Choice},
         managed::{GoOn, Permission, Queue, conflict, queue_path},
         opencode::monitor::Monitor,
@@ -74,24 +77,37 @@ pub(super) fn prepare_inherited(
     Ok(())
 }
 
-/// The same for a move that adehq makes by itself to an account of this client, before its locks
-/// and before it stops the agent. A package that is there is left alone: another start that looks
-/// at it would make this one fail.
+/// What an attempt finds of the package that the agent needs on an account.
+pub(super) enum Package {
+    /// It is there, or the agent needs none.
+    There,
+    /// It has just been downloaded. That takes a while, so the account is chosen again.
+    Fetched,
+    /// It did not come, and this attempt does not ask again.
+    Missing,
+}
+
+/// Fetches the package that is not there for an agent which adehq itself is about to start on an
+/// account of this client: before the locks, and before a running agent is stopped. A package that
+/// is there is left alone: another start that looks at it would make this one fail.
 pub(super) fn fetch_missing(
     service: &Service,
     store: &Mutex<Store>,
+    fetch: &mut Fetch,
     client: AccountClient,
     (terminal, generation): (&str, u64),
-) -> Result<()> {
-    use crate::claude::managed_package;
+) -> Result<Package> {
     let managed = client == AccountClient::ClaudeCode
         && inherited_mode(&store.lock().expect("store poisoned"), terminal, generation)?;
-    if managed && !managed_package::is_there(service) {
-        managed_package::prepare(service)?;
-        #[cfg(test)]
-        service.pty.pass_gate(terminal);
+    if !managed || managed_package::is_there(service) {
+        return Ok(Package::There);
     }
-    Ok(())
+    if !fetch.once(service) {
+        return Ok(Package::Missing);
+    }
+    #[cfg(test)]
+    service.pty.pass_gate(terminal);
+    Ok(Package::Fetched)
 }
 
 pub(super) fn writes_in_dialogue(generation: &crate::claude::Generation) -> bool {
