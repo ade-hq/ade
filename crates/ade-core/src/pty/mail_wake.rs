@@ -180,10 +180,6 @@ fn letters(
         || process.writer.handover_held()
         || !adapter.profile.current()
         || store.unfinished_handover(role)?.is_some()
-        || service
-            .mail
-            .waits
-            .takes_mail_now(role, &session.id, process.generation)
         || adapter.continuation == Some(Choice::AfterProof)
             && service.recovery.holds_mail(store, role, process.generation)
         || !still_hears(store, adapter, &session.id, |role| {
