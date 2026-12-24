@@ -517,6 +517,7 @@ impl LaunchPlan {
                 compaction_hooks: false,
                 compaction_observed_at: None,
                 compaction_reread: None,
+                compaction_half: None,
                 context_used_percent: None,
                 home,
                 profile: Default::default(),

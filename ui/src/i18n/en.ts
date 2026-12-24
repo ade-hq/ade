@@ -7107,6 +7107,10 @@ export const en = {
       correctionsPath: "Corrections file",
       rereadHint: "Takes effect after the role is restarted.",
       rereadSaved: "Compaction reread settings saved.",
+      rereadMissed: (time: string) =>
+        `${capitalized(at(time))}, after its context was compacted, the agent did not get its files back. Check that they are in place, then ask the agent to read them.`,
+      rereadPartial: (time: string, settings: string) =>
+        `${capitalized(at(time))}, after its context was compacted, the agent got its files back only in part: one is missing or they did not all fit. Check them in the role's menu, “${settings}”.`,
     },
     projectCompaction: {
       intro:

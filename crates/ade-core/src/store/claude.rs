@@ -17,7 +17,7 @@ use crate::{
     agents::{opencode::choice::Model, overload::Overload},
     claude::{
         Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope, Transcript,
-        UsageRecord,
+        UsageRecord, compaction,
     },
     pick::{CAPACITY_BLOCK_MS, CapacityBlock},
     supervisor::now,
@@ -26,6 +26,7 @@ use crate::{
         agents::{
             AccountClient, AdapterNote, AdapterSession, AdapterSessionMode, AdapterVerification,
         },
+        control::CompactionReread,
         terminals::{Shell, State, Survivors},
     },
 };
@@ -33,6 +34,14 @@ use crate::{
 /// Backstop for how long a cursor that moved without a counted record may stay
 /// unsaved when no tick saves it sooner.
 const CURSOR_FLUSH: Duration = Duration::from_secs(30);
+
+/// What a read of a generation's transcripts found.
+#[derive(Clone, Copy, Debug, Default)]
+struct Drained {
+    unreadable: bool,
+    /// Compactions of the verified session (control.md 7.4).
+    compactions: u32,
+}
 
 /// Terminal, generation and transcript path of one cursor row.
 pub(super) type CursorKey = (String, u64, String);
@@ -579,8 +588,8 @@ impl Store {
         }
         if state.binding.session.verification != AdapterVerification::Verified {
             if drain && client == AccountClient::Codex && !state.usage_ends.is_empty() {
-                let unreadable = self.drain_observed_usage(terminal, state, true)?;
-                set_unreadable(state, unreadable);
+                let drained = self.drain_observed_usage(terminal, state, true)?;
+                set_unreadable(state, drained.unreadable);
             }
             return Ok(());
         }
@@ -656,8 +665,32 @@ impl Store {
             return Ok(());
         }
         saved?;
-        unreadable |= self.drain_observed_usage(terminal, state, drain)?;
-        set_unreadable(state, unreadable);
+        let drained = self.drain_observed_usage(terminal, state, drain)?;
+        set_unreadable(state, unreadable || drained.unreadable);
+        // The last read of a generation has no hook to wait for.
+        if !drain && state.compaction_hooks {
+            self.follow_compactions(state, drained.compactions)?;
+        }
+        Ok(())
+    }
+
+    /// Pairs the compactions just read with their hooks. One without a hook left the role without
+    /// its files (control.md 7.4).
+    fn follow_compactions(&self, state: &mut Generation, rows: u32) -> Result<(), StoreError> {
+        // Without the setting the core refuses the hook, and nothing was to come back.
+        let rows = if rows > 0
+            && self
+                .role(&state.binding.role_id)?
+                .is_some_and(|role| compaction::enabled(&role))
+        {
+            rows
+        } else {
+            0
+        };
+        if let Some(at) = compaction::rows_read(&mut state.compaction_half, rows, now()) {
+            state.compaction_observed_at = Some(at);
+            state.compaction_reread = Some(CompactionReread::Missed);
+        }
         Ok(())
     }
 
@@ -727,12 +760,13 @@ impl Store {
         terminal: &str,
         state: &Generation,
         drain: bool,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Drained, StoreError> {
+        let mut found = Drained::default();
         if !state.profile.current() {
             self.discard_pending(terminal, state.generation);
-            return Ok(true);
+            found.unreadable = true;
+            return Ok(found);
         }
-        let mut unreadable = false;
         let client = state.binding.client;
         for (path, end) in &state.usage_ends {
             // A Codex rollout's filename can name a different id than its bound thread.
@@ -752,9 +786,16 @@ impl Store {
                 path: path.clone(),
                 session_id: id.into(),
             };
-            unreadable |= self.drain_claude(terminal, state, &transcript, drain, *end)?;
+            let drained = self.drain_claude(terminal, state, &transcript, drain, *end)?;
+            found.unreadable |= drained.unreadable;
+            // A subagent compacts its own context, and `/clear` leaves the earlier session's file.
+            if state.binding.session.id.as_deref() == Some(id)
+                && Transcript::session_path(path).as_ref() == Some(path)
+            {
+                found.compactions += drained.compactions;
+            }
         }
-        Ok(unreadable)
+        Ok(found)
     }
 
     fn retry_claude_usage(&mut self, terminal: &str, generation: u64) -> Result<(), StoreError> {
@@ -766,8 +807,8 @@ impl Store {
             && (state.binding.client == AccountClient::Codex
                 || matches!(&state.confirmation, Some(Confirmation::Confirmed(_))))
         {
-            let unreadable =
-                self.drain_observed_usage(terminal, &state, true)? || state.transcript().is_err();
+            let drained = self.drain_observed_usage(terminal, &state, true)?;
+            let unreadable = drained.unreadable || state.transcript().is_err();
             let before = state.binding.notes.clone();
             set_unreadable(&mut state, unreadable);
             if state.binding.notes != before {
@@ -846,7 +887,7 @@ impl Store {
         transcript: &Transcript,
         drain: bool,
         observed_end: u64,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Drained, StoreError> {
         let key = (
             terminal.to_owned(),
             state.generation,
@@ -855,12 +896,15 @@ impl Store {
         let result = self.read_claude_batches(&key, state, transcript, drain, observed_end);
         if !state.profile.current() {
             self.pending_cursors.remove(&key);
-            return result.map(|_| true);
+            return result.map(|_| Drained {
+                unreadable: true,
+                compactions: 0,
+            });
         }
         let flushed = self.flush_cursor(&key, drain, Instant::now());
-        let unreadable = result?;
+        let drained = result?;
         flushed?;
-        Ok(unreadable)
+        Ok(drained)
     }
 
     fn read_claude_batches(
@@ -870,7 +914,7 @@ impl Store {
         transcript: &Transcript,
         drain: bool,
         observed_end: u64,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Drained, StoreError> {
         let (terminal, generation, path) = (key.0.as_str(), key.1, key.2.as_str());
         let (cursor, boundary) = self.connection.query_row(
             "SELECT c.read_bytes, (SELECT MIN(boundary) FROM adapter_cursors
@@ -887,9 +931,16 @@ impl Store {
             .map(unsigned)
             .transpose()?
             .map_or(observed_end, |b| b.min(observed_end));
+        let mut compactions = 0;
+        let read = |unreadable, compactions| {
+            Ok(Drained {
+                unreadable,
+                compactions,
+            })
+        };
         while cursor < end {
             if !state.profile.current() {
-                return Ok(true);
+                return read(true, compactions);
             }
             let at = now();
             let batch = match transcript.batch_for(
@@ -900,10 +951,10 @@ impl Store {
                 at,
             ) {
                 Ok(batch) => batch,
-                Err(_) => return Ok(true),
+                Err(_) => return read(true, compactions),
             };
             if !state.profile.current() {
-                return Ok(true);
+                return read(true, compactions);
             }
             let mut changed_hours = Vec::new();
             if batch.read_bytes != cursor && !batch.records.is_empty() {
@@ -938,7 +989,7 @@ impl Store {
                 if changed_hours.is_empty() || !state.profile.current() {
                     tx.rollback()?;
                     if !changed_hours.is_empty() {
-                        return Ok(true);
+                        return read(true, compactions);
                     }
                 } else {
                     tx.execute("UPDATE adapter_cursors SET read_bytes = ?4 WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3",
@@ -956,12 +1007,13 @@ impl Store {
                         .or_insert_with(|| (batch.read_bytes, Instant::now()));
                 }
                 cursor = batch.read_bytes;
+                compactions += batch.compactions;
             }
             if batch.unreadable || !drain || !batch.more {
-                return Ok(batch.unreadable || (drain && cursor < end));
+                return read(batch.unreadable || (drain && cursor < end), compactions);
             }
         }
-        Ok(cursor > end)
+        read(cursor > end, compactions)
     }
 
     pub(crate) fn write_opencode_usage(

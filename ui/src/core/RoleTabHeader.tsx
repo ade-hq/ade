@@ -60,6 +60,7 @@ import { RecoveryForm } from "./RoleRecovery";
 import { endsWithReset } from "./holds";
 import { hookStatus } from "./hook-status";
 import { modelChangeText } from "./opencode-model";
+import { rereadNotice } from "./reread-notice";
 import {
   HookStatusLine,
   explainsLaunch,
@@ -672,6 +673,13 @@ export function RoleTabHeader(props: {
       .sort((a, b) => Date.parse(b) - Date.parse(a));
     return { resetsAt: known[0] ?? null };
   };
+  /** ADE-570: files that a compaction took from the agent at work. */
+  const rereadNote = () => {
+    clock();
+    return props.terminal.state === "running"
+      ? rereadNotice(control())
+      : undefined;
+  };
   createEffect(
     () => {
       const gate = nextGateReset(agent().gate_stop, gates(), clock());
@@ -682,7 +690,9 @@ export function RoleTabHeader(props: {
       const report = hookReportDue(hooks(), props.terminal);
       const slowed = accountPlan.preview.result()?.active?.slowed_from?.until;
       const room = slowed ? Date.parse(slowed) : null;
-      return [gate, reset, report, room, ...limits]
+      // At midnight the line about the files gets the day of its time.
+      const day = rereadNote() ? new Date(clock()).setHours(24, 0, 0, 0) : null;
+      return [gate, reset, report, room, day, ...limits]
         .filter((at): at is number => at != null && at > clock())
         .sort((a, b) => a - b)[0];
     },
@@ -1583,6 +1593,13 @@ export function RoleTabHeader(props: {
       </Show>
       <Show when={hookProblem()}>
         {(kind) => <HookStatusLine kind={kind()} client={agent().client} />}
+      </Show>
+      <Show when={rereadNote()}>
+        {(note) => (
+          <p class="role-tab-notice" role="status" data-reread="">
+            {note()}
+          </p>
+        )}
       </Show>
       <Show when={agent().model_change}>
         {(change) => (

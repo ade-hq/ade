@@ -7,16 +7,72 @@ use std::{
 };
 
 use ade_platform::{CanonicalPath, Paths};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     store::control::ProjectCompactionSettings,
-    wire::control::{CompactionContextResult, CompactionStatus, ControlRole, ControlSet},
+    wire::{
+        agents::AdapterRole,
+        control::{CompactionContextResult, CompactionStatus, ControlRole, ControlSet},
+    },
 };
 
 pub const KEEP: &str = "Keep the active task and worktree, current decisions and corrections, unresolved blockers, the last check and its result, and the next action.";
 const BUDGET: usize = 9_000;
 const POINTER_BUDGET: usize = 2_000;
 const READ_BYTES: u64 = (BUDGET * 4) as u64;
+
+/// How long a compaction in the transcript waits for its hook. The hooks of 811 recorded ones had
+/// ended 1.7 s after it at the latest, and ADE's own exchange gives up after 2 s.
+const HOOK_WAIT_MS: i64 = 10_000;
+
+/// The half of a compaction that came first. Claude Code calls the hook and writes the row in
+/// either order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Half {
+    Hook,
+    Row { read_at: i64 },
+}
+
+/// The hook got its answer.
+pub(crate) fn hook_answered(half: &mut Option<Half>) {
+    *half = match half {
+        Some(Half::Row { .. }) => None,
+        _ => Some(Half::Hook),
+    };
+}
+
+/// Takes the compactions just read from the transcript. Returns when the last one without a hook
+/// was read, once it has waited long enough or another one followed it.
+pub(crate) fn rows_read(half: &mut Option<Half>, rows: u32, at: i64) -> Option<i64> {
+    let mut missed = None;
+    for _ in 0..rows {
+        *half = match *half {
+            Some(Half::Hook) => None,
+            waiting => {
+                if let Some(Half::Row { read_at }) = waiting {
+                    missed = Some(read_at);
+                }
+                Some(Half::Row { read_at: at })
+            }
+        };
+    }
+    if let Some(Half::Row { read_at }) = *half
+        && at.saturating_sub(read_at) >= HOOK_WAIT_MS
+    {
+        *half = None;
+        missed = Some(read_at);
+    }
+    missed
+}
+
+/// Whether the role gets its files back after a compaction.
+pub(crate) fn enabled(role: &AdapterRole) -> bool {
+    role.control.as_ref().is_some_and(|control| {
+        control.idle_compaction && standing(control, role.standing.is_some())
+    })
+}
 
 pub(crate) fn standing(control: &ControlRole, has_standing_record: bool) -> bool {
     has_standing_record || !matches!(control.set, ControlSet::Worker | ControlSet::Reviewer)
@@ -279,7 +335,8 @@ pub(crate) fn reread(
                 text.push_str(&body);
                 if clipped {
                     text.push_str(OMITTED);
-                    partial = true;
+                    // Of the decisions the role gets only the latest, by design.
+                    partial |= !matches!(source.excerpt, Excerpt::Latest);
                 }
             }
             Err(_) => {
@@ -348,4 +405,35 @@ fn excerpt(mut file: File, mode: Excerpt, budget: usize) -> io::Result<(String, 
     };
     let clipped = !complete || units(&head) > budget;
     Ok((text, clipped))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_compaction_without_its_hook_is_missed_in_either_order_of_the_two() {
+        let late = HOOK_WAIT_MS;
+        // The hook first, then its row; the next compaction the other way round.
+        let mut half = None;
+        hook_answered(&mut half);
+        assert_eq!(rows_read(&mut half, 1, 0), None);
+        assert_eq!(rows_read(&mut half, 1, 20), None);
+        hook_answered(&mut half);
+        assert_eq!(rows_read(&mut half, 0, 20 + late), None);
+        assert_eq!(half, None);
+
+        // No hook: missed once, when the wait is over, and the next one is not covered by it.
+        assert_eq!(rows_read(&mut half, 1, 100), None);
+        assert_eq!(rows_read(&mut half, 0, 99 + late), None);
+        assert_eq!(rows_read(&mut half, 0, 100 + late), Some(100));
+        assert_eq!(rows_read(&mut half, 0, 200 + late), None);
+
+        // A second compaction ends the wait of the first and begins its own.
+        assert_eq!(rows_read(&mut half, 1, 300), None);
+        assert_eq!(rows_read(&mut half, 1, 400), Some(300));
+        assert_eq!(half, Some(Half::Row { read_at: 400 }));
+        hook_answered(&mut half);
+        assert_eq!(rows_read(&mut half, 0, 400 + late), None);
+    }
 }

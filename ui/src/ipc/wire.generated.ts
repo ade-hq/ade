@@ -8397,7 +8397,7 @@ export type Common_ControlKeep = {
 export type Common_CompactionEvidence = {
   context_used_percent?: number;
   observed_at?: Common_Timestamp;
-  reread?: "prepared" | "partial" | "unavailable";
+  reread?: "prepared" | "partial" | "unavailable" | "missed";
 };
 
 export type Common_AdapterHandoverNoteState =
