@@ -208,7 +208,7 @@ pub(super) fn withdraw_removed(
                 &project,
                 &dispatch.task_id,
                 at,
-                sequence,
+                Some(sequence),
                 &notice,
             )?;
         }
