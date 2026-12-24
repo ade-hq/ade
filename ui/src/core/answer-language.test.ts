@@ -26,9 +26,6 @@ const texts = {
     ru: "Русский",
     en: "Английский",
     next: "Применится при следующем запуске",
-    unavailable: "Для OpenCode пока недоступно",
-    openCode:
-      "В OpenCode язык ответов пока не применяется. OpenCode работает со своими настройками.",
     notApplied:
       "При этом запуске язык ответов не задан. Агент отвечает так, как настроен его клиент.",
     willBe: "Язык ответов: ",
@@ -38,9 +35,6 @@ const texts = {
     ru: "Russian",
     en: "English",
     next: "Applies on next start",
-    unavailable: "Not available for OpenCode yet",
-    openCode:
-      "Answer language is not applied in OpenCode yet. OpenCode runs with its own settings.",
     notApplied:
       "This launch did not set the answer language. The agent answers as its client is set up.",
     willBe: "Answer language: ",
@@ -70,12 +64,12 @@ test("a request carries a language only when the row shows another one", async (
   expect(languagePatch("codex", "ru", null)).toEqual(sends(null));
 });
 
-test("OpenCode gets no language, only the clear of a saved one", async () => {
+test("OpenCode takes a language as the others do", async () => {
   const { languagePatch, shownLanguage } = await load("en");
-  // Picked while another client was chosen.
-  expect(shownLanguage("open_code2", "ru", "en")).toBe("ru");
-  expect(languagePatch("open_code2", "ru", "en")).toEqual({});
-  expect(languagePatch("open_code2", null, "en")).toEqual({});
+  const english = { profile: { answer_language: "en" } };
+  expect(shownLanguage("open_code2", "ru", "en")).toBe("en");
+  expect(languagePatch("open_code2", "ru", "en")).toEqual(english);
+  expect(languagePatch("open_code2", null, "en")).toEqual(english);
   expect(languagePatch("open_code2", null, null)).toEqual({});
   expect(languagePatch("open_code2", "ru", null)).toEqual({
     profile: { answer_language: null },
@@ -97,15 +91,9 @@ describe.each(["ru", "en"] as const)("the lines in %s", (lang) => {
         "ru",
       ),
     ).toBe(words.notApplied);
-    expect(
-      savedLanguageNote(
-        agent("open_code2", null, ["language_not_applied"]),
-        "ru",
-      ),
-    ).toBe(words.openCode);
-    expect(savedLanguageNote(agent("open_code2", null), null)).toBe(
-      words.unavailable,
-    );
+    // Saved while OpenCode did not take it, so the next start does.
+    expect(savedLanguageNote(agent("open_code2", null), "ru")).toBe(words.next);
+    expect(savedLanguageNote(agent("open_code2", null), null)).toBeUndefined();
   });
 
   test("the pack confirmation names the new agent's language", async () => {
@@ -121,22 +109,7 @@ describe.each(["ru", "en"] as const)("the lines in %s", (lang) => {
       words.willBe + words.client,
     );
     expect(launchLanguageLine("open_code2", "ru", undefined)).toBe(
-      words.openCode,
+      words.willBe + words.ru,
     );
-    expect(
-      launchLanguageLine("open_code2", "ru", { answer_language: null }),
-    ).toBeUndefined();
-  });
-
-  test("a language refused for OpenCode says so", async () => {
-    const { CoreError, describeError } = await load(lang);
-    const refused = new CoreError({
-      code: "unsupported",
-      message: "The core's words",
-      retryable: false,
-      admitted: false,
-      details: { what: "role_profile_client", client: "open_code2" },
-    });
-    expect(describeError(refused).text).toBe(words.unavailable);
   });
 });

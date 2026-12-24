@@ -1090,8 +1090,8 @@ fn a_new_project_is_created_in_a_missing_root_with_one_commit_and_one_launch() {
     assert!(core.creations().is_empty(), "a done creation is not listed");
 }
 
-/// The first start and the waiting roles take the owner's setting for new roles; one on OpenCode
-/// takes the default.
+/// The first start and the waiting roles take the owner's setting for new roles, one on OpenCode
+/// too.
 #[test]
 fn a_created_project_gives_its_roles_the_permission_of_the_setting() {
     let Some(mut core) = Core::start() else {
@@ -1117,7 +1117,7 @@ fn a_created_project_gives_its_roles_the_permission_of_the_setting() {
     };
     assert_eq!(permission("pm"), "full", "{roles:?}");
     assert_eq!(permission("lead"), "full", "{roles:?}");
-    assert_eq!(permission("open"), Value::Null, "{roles:?}");
+    assert_eq!(permission("open"), "full", "{roles:?}");
     until_launches(&mut core, 1);
     let arguments = fs::read_to_string(core.base.join("claude-state/arguments")).unwrap();
     assert!(

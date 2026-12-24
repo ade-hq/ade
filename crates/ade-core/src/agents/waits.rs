@@ -33,9 +33,9 @@ const FIRST_READING_BOUND: i64 = 60_000;
 /// the state alone cannot tell it from the one before, and a start that stands still.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Asked {
-    /// The id that a managed dialogue has for its request.
+    /// The id that a managed dialogue or OpenCode has for its request.
     pub request: Option<String>,
-    /// The request is Claude Code's question tool.
+    /// The request is Claude Code's question tool or a form of OpenCode.
     pub question: bool,
     /// When a raw terminal asked again after the person had answered there.
     pub again_at: Option<i64>,

@@ -288,10 +288,10 @@ async fn only_the_owner_brings_or_saves_a_language() {
     grants::coarse(&Caller::Owner, &phone, "role.set_profile", &request, true).unwrap();
 }
 
-/// Nothing passes a language to OpenCode yet: it is refused before anything stops, a clear is
-/// accepted, and a role that already has one keeps it.
+/// A start on OpenCode that is refused comes before anything stops and saves no language, and a role
+/// that is on OpenCode takes one like any other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_language_for_opencode_is_refused_before_the_stop() {
+async fn a_refused_start_on_opencode_stops_nothing_and_saves_no_language() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     pack_git(&core, true);
     let mut owner = core.owner().await;
@@ -323,18 +323,10 @@ async fn a_language_for_opencode_is_refused_before_the_stop() {
     for response in [&plain, &handover, &new] {
         assert_eq!(response["error"]["code"], "unsupported", "{response}");
         assert_eq!(
-            response["error"]["details"],
-            json!({"what":"role_profile_client","client":"open_code2"}),
+            response["error"]["details"]["reason"], "qualification_pending",
             "{response}"
         );
     }
-    // A clear is not refused for the language: it meets the client's own refusal.
-    start["profile"] = json!({"answer_language":null});
-    let clear = owner.mutation("agent.start", start, Uuid::now_v7()).await;
-    assert_eq!(
-        clear["error"]["details"]["reason"], "qualification_pending",
-        "{clear}"
-    );
     assert_no_launch(&core);
     assert!(terminal_generation(&core, &started["terminal"], 1).is_some());
     assert_eq!(saved(&mut owner, &pair.project, role).await, "ru");
@@ -346,9 +338,8 @@ async fn a_language_for_opencode_is_refused_before_the_stop() {
         )
         .unwrap();
     let set = |language: Value| json!({"role_id":role,"answer_language":language});
-    let response = owner.req("role.set_profile", set(json!("en"))).await;
-    assert_eq!(response["error"]["code"], "unsupported", "{response}");
-    assert_eq!(saved(&mut owner, &pair.project, role).await, "ru");
+    ok(&owner.req("role.set_profile", set(json!("en"))).await);
+    assert_eq!(saved(&mut owner, &pair.project, role).await, "en");
     ok(&owner.req("role.set_profile", set(Value::Null)).await);
     assert_eq!(saved(&mut owner, &pair.project, role).await, Value::Null);
 }

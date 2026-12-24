@@ -21,6 +21,26 @@
       }
     ]
   },
+  "search": {
+    "id": "frm_01jade00000000000000000search",
+    "sessionID": "ses_fixture",
+    "title": "Web Search",
+    "metadata": { "kind": "websearch.provider" },
+    "fields": [
+      {
+        "key": "choice",
+        "description": "Allow OpenCode to search the web for up-to-date information?",
+        "type": "string",
+        "required": true,
+        "custom": false,
+        "options": [
+          { "value": "allow", "label": "Allow search via Example" },
+          { "value": "choose", "label": "Choose another provider" },
+          { "value": "disable", "label": "Disable web search" }
+        ]
+      }
+    ]
+  },
   "elicitation": {
     "id": "frm_01jade000000000000elicitation",
     "sessionID": "global",

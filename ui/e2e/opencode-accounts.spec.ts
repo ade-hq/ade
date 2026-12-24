@@ -1,8 +1,24 @@
 import { expect, test } from "@playwright/test";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import type {
+  Common_Account,
+  Common_account_create_args,
+} from "../src/ipc/wire.generated";
 
-function coreBridge(setup: FixtureBuild) {
+/** With `language` OpenCode 2 can be set up, and the screen speaks it. */
+type Setup = FixtureBuild & { language?: "ru" | "en" };
+
+/** What the page holds for the cases that set OpenCode 2 up. */
+interface Bridge {
+  calls: { op: string; args: unknown }[];
+  /** The core's word after the sign-in tab has stored a sign-in. */
+  signedIn(): void;
+}
+
+function coreBridge(setup: Setup) {
+  if (setup.language)
+    localStorage.setItem("ade.ui.language.v1", setup.language);
   const at = "2026-12-16T00:00:00.000Z";
   const epoch = "01a254bc-f780-7000-8000-1c0000000000";
   const core = {
@@ -62,6 +78,13 @@ function coreBridge(setup: FixtureBuild) {
         "XDG_STATE_HOME",
       ],
     }),
+    ...(client === "open_code2" &&
+      setup.language && {
+        launch_available: undefined,
+        installed: true,
+        program: "/usr/local/bin/opencode2",
+        version: "2.5.1",
+      }),
   }));
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
@@ -75,7 +98,58 @@ function coreBridge(setup: FixtureBuild) {
     message.set(payload, 1);
     channel?.({ index: index++, message });
   };
-  const ev = 1;
+  let ev = 1;
+  const accounts: Common_Account[] = [];
+  const calls: Bridge["calls"] = [];
+  const emit = (name: string, data: object) =>
+    send({ t: "evt", sub: 1, ev: ++ev, name, data });
+  const create = (args: Common_account_create_args) => {
+    const path = "/state/accounts/open_code2/01a254bc";
+    const account: Common_Account = {
+      id: "01a254bc-f780-7006-8006-1c0000000006",
+      client: args.client,
+      label: args.label,
+      kind: args.kind,
+      overage: args.overage ?? "unknown",
+      home: {
+        path,
+        canonical_path: path,
+        location: "ade",
+        origin: "created",
+        state: "ok",
+      },
+      is_default: true,
+      projection: "ade",
+      sign_in: {
+        state: "unknown",
+        source: "none",
+        method: null,
+        identity: null,
+        plan: null,
+        expires_at: null,
+        checked_at: null,
+      },
+      limits: null,
+      created_at: at,
+      updated_at: at,
+    };
+    accounts.push(account);
+    emit("account.added", { account });
+    return { account, outcome: "created" };
+  };
+  const bridge: Bridge = {
+    calls,
+    signedIn() {
+      const account = accounts[0]!;
+      account.sign_in = {
+        ...account.sign_in,
+        state: "configured",
+        source: "credential_present",
+        checked_at: at,
+      };
+      emit("account.updated", { account });
+    },
+  };
   const results: Record<string, object> = {
     "core.status": { ...status, limits },
     "events.subscribe": {
@@ -90,11 +164,17 @@ function coreBridge(setup: FixtureBuild) {
         accounts: [],
       },
     },
-    "account.list": { accounts: [] },
+    "account.list": { accounts },
     "account.detect": { clients, candidates: [] },
+    ...(setup.language && {
+      "account.sign_in": {
+        terminal_id: "01a254bc-f780-7007-8007-1c0000000007",
+      },
+    }),
   };
   Object.assign(window, {
     isTauri: true,
+    ADE_BRIDGE: bridge,
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
         callbacks.set(++callbackId, callback);
@@ -118,7 +198,7 @@ function coreBridge(setup: FixtureBuild) {
           case "core_send": {
             const frame = JSON.parse(
               decoder.decode((args as Uint8Array).subarray(1)),
-            ) as { t: string; id: number; op: string };
+            ) as { t: string; id: number; op: string; args: unknown };
             if (frame.t === "hello") {
               send({
                 t: "welcome",
@@ -131,7 +211,11 @@ function coreBridge(setup: FixtureBuild) {
               });
             }
             if (frame.t === "req") {
-              const result = results[frame.op];
+              calls.push({ op: frame.op, args: frame.args });
+              const result =
+                frame.op === "account.create"
+                  ? create(frame.args as Common_account_create_args)
+                  : results[frame.op];
               send(
                 result
                   ? { t: "res", id: frame.id, ev, ok: true, result }
@@ -221,3 +305,215 @@ for (const width of [390, 1024, 1200, 1440]) {
     });
   });
 }
+
+/** The same words as in `ui/src/i18n`, so that a change there is seen here. */
+const words = {
+  ru: {
+    about: [
+      "Текущая версия OpenCode, для новых настроек и плагинов OpenCode 2.",
+      "Создание картинок и видео, автоматизации OpenCode и публикация файлов в OpenCode Console в adehq выключены.",
+      "При первом поиске в интернете OpenCode сам спросит в своей вкладке: разрешить поиск, выбрать сервис или выключить его. Если не ответить за минуту, этот поиск отменится. Слова разрешённого поиска уходят в сторонний сервис: его выберет OpenCode, если вы не выбрали сами.",
+    ],
+    menu: "Добавить аккаунт OpenCode 2",
+    add: "Новый аккаунт",
+    create: "Создать",
+    step: "Остался один шаг, вход: откроется терминал, в нём вы выберете поставщика моделей и войдёте. Для модели на этом компьютере вход не нужен.",
+    keyStep:
+      "Остался один шаг, вход: откроется терминал, в нём вы выберете поставщика моделей и введёте ключ.",
+    signIn: "Войти",
+    more: "Действия: OpenCode 2",
+    keyHelp: "Как настроить ключ",
+    done: "Вход настроен",
+    key: "Ключ API, оплата по использованию",
+    keyNote:
+      "adehq не хранит ключи. После добавления нажмите «Войти» и введите ключ в терминале: его сохранит сам OpenCode.",
+  },
+  en: {
+    about: [
+      "Current OpenCode. Choose it for new setups and OpenCode 2 plugins.",
+      "Image and video generation, OpenCode automations and publishing files to OpenCode Console are off in adehq.",
+      "At its first web search OpenCode asks in its own tab: allow searching, choose a service, or switch it off. With no answer in a minute, that search is cancelled. The words of an allowed search go to an outside service: OpenCode picks it unless you choose one.",
+    ],
+    menu: "Add an OpenCode 2 account",
+    add: "New account",
+    create: "Create",
+    step: "One step is left, the sign-in: a terminal opens, and you choose a model provider there and sign in. A model on this computer needs no sign-in.",
+    keyStep:
+      "One step is left, the sign-in: a terminal opens, and you choose the model provider there and enter the key.",
+    signIn: "Sign in",
+    more: "Actions: OpenCode 2",
+    keyHelp: "How to set up the key",
+    done: "Sign-in set up",
+    key: "API key, pay per use",
+    keyNote:
+      "adehq keeps no keys. After adding, press Sign in and type the key in the terminal: OpenCode itself keeps it.",
+  },
+} as const;
+
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 1440])
+    test(`a new OpenCode 2 account leaves one step, the sign-in, in ${language} at ${width}px`, async ({
+      page,
+    }, info) => {
+      const text = words[language];
+      const frame = (name: string) =>
+        info.outputPath(`opencode-${name}-${language}-${width}.png`);
+      const calls = (op: string) =>
+        page.evaluate(
+          (op) =>
+            (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.calls
+              .filter((call) => call.op === op)
+              .map((call) => call.args),
+          op,
+        );
+      await page.setViewportSize({ width, height: 900 });
+      await addCoreBridge(page, coreBridge, { language });
+      await page.goto("/?section=settings&settings=accounts");
+      const card = page.locator(
+        'section.accounts-client[data-client="open_code2"]',
+      );
+      const sizes: number[] = [];
+      for (const line of text.about) {
+        const shown = card.getByText(line, { exact: true });
+        await expect(shown).toBeVisible();
+        sizes.push(
+          await shown.evaluate((line) =>
+            Number.parseFloat(getComputedStyle(line).fontSize),
+          ),
+        );
+      }
+      // What OpenCode is comes first; the two hints under it are smaller.
+      expect(sizes[1]).toBeLessThan(sizes[0]!);
+      expect(sizes[2]).toBe(sizes[1]);
+
+      await card.getByRole("button", { name: text.menu, exact: true }).click();
+      await card.getByRole("button", { name: text.add, exact: true }).click();
+      const form = card.getByRole("textbox").first();
+      await expect(form).toHaveValue("OpenCode 2");
+      await card.scrollIntoViewIfNeeded();
+      await shot(card, { path: frame("new-account") });
+      await card
+        .getByRole("button", { name: text.create, exact: true })
+        .click();
+      await expect
+        .poll(() => calls("account.create"))
+        .toEqual([
+          expect.objectContaining({
+            client: "open_code2",
+            label: "OpenCode 2",
+            make_default: true,
+          }),
+        ]);
+
+      // The step stands in the row, with nothing to open first.
+      const row = card.locator("li.account");
+      const step = row.getByText(text.step, { exact: true });
+      const signIn = row.getByRole("button", {
+        name: text.signIn,
+        exact: true,
+      });
+      await expect(step).toBeVisible();
+      await expect(signIn).toHaveCount(1);
+      for (const line of text.about)
+        await expect(card.getByText(line, { exact: true })).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(card, { path: frame("sign-in-step") });
+      await signIn.click();
+      await expect
+        .poll(() => calls("account.sign_in"))
+        .toEqual([{ account_id: await row.getAttribute("data-account-id") }]);
+
+      await page.evaluate(() =>
+        (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.signedIn(),
+      );
+      await expect(row.getByText(text.done, { exact: true })).toBeVisible();
+      await expect(step).toHaveCount(0);
+      await shot(card, { path: frame("signed-in") });
+    });
+
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 1440])
+    test(`an OpenCode 2 account saved as an API key has its sign-in in the open, in ${language} at ${width}px`, async ({
+      page,
+    }, info) => {
+      const text = words[language];
+      const calls = (op: string) =>
+        page.evaluate(
+          (op) =>
+            (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.calls
+              .filter((call) => call.op === op)
+              .map((call) => call.args),
+          op,
+        );
+      // The whole form fits, so no picture is taken of a page that has scrolled.
+      await page.setViewportSize({ width, height: 1600 });
+      await addCoreBridge(page, coreBridge, { language });
+      await page.goto("/?section=settings&settings=accounts");
+      const card = page.locator(
+        'section.accounts-client[data-client="open_code2"]',
+      );
+      await card.getByRole("button", { name: text.menu, exact: true }).click();
+      await card.getByRole("button", { name: text.add, exact: true }).click();
+      await card.getByRole("radio", { name: text.key, exact: true }).check();
+      await expect(card.getByText(text.keyNote, { exact: true })).toBeVisible();
+      await shot(card, {
+        path: info.outputPath(`opencode-key-form-${language}-${width}.png`),
+      });
+      await card
+        .getByRole("button", { name: text.create, exact: true })
+        .click();
+      await expect
+        .poll(() => calls("account.create"))
+        .toEqual([
+          expect.objectContaining({ client: "open_code2", kind: "api_key" }),
+        ]);
+
+      // A provider's key is typed in the same terminal, and the step says so.
+      const row = card.locator("li.account");
+      const step = row.getByText(text.keyStep, { exact: true });
+      const help = row.getByText(text.keyHelp, { exact: true });
+      const signIn = row.getByRole("button", {
+        name: text.signIn,
+        exact: true,
+      });
+      await expect(step).toBeVisible();
+      await expect(signIn).toHaveCount(1);
+      await expect(help).toHaveCount(1);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(card, {
+        path: info.outputPath(`opencode-key-step-${language}-${width}.png`),
+      });
+      await signIn.click();
+      await expect
+        .poll(() => calls("account.sign_in"))
+        .toEqual([{ account_id: await row.getAttribute("data-account-id") }]);
+
+      await page.evaluate(() =>
+        (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.signedIn(),
+      );
+      await expect(row.getByText(text.done, { exact: true })).toBeVisible();
+      await expect(step).toHaveCount(0);
+      // The account still pays by use.
+      await row.locator(".account-label").click();
+      await expect(row.getByText(text.key, { exact: true })).toBeVisible();
+      await expect(help).toHaveCount(0);
+      await shot(card, {
+        path: info.outputPath(`opencode-key-set-${language}-${width}.png`),
+      });
+
+      // Another key is typed in the same sign-in, from the account's menu.
+      await expect(signIn).toBeHidden();
+      await row.getByRole("button", { name: text.more, exact: true }).click();
+      await expect(signIn).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`opencode-key-menu-${language}-${width}.png`),
+      });
+      await signIn.click();
+      await expect
+        .poll(async () => (await calls("account.sign_in")).length)
+        .toBe(2);
+    });

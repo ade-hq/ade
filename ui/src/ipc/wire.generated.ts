@@ -7851,6 +7851,7 @@ export type Common_TaskSameMaker = {
     vendor: Common_TaskVendor;
     reason:
       | "home_missing"
+      | "own_home"
       | "signed_out"
       | "expired"
       | "client_not_installed"

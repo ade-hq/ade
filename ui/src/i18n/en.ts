@@ -53,6 +53,8 @@ import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 
 const locale = "en-US";
+const withArticle = (name: string) =>
+  `${/^[aeiou]/i.test(name) ? "an" : "a"} ${name}`;
 const utcMonth = new Intl.DateTimeFormat(locale, {
   month: "long",
   year: "numeric",
@@ -241,9 +243,6 @@ export const en = {
     asClient: "As the client",
     names: { ru: "Russian", en: "English" },
     nextStart: "Applies on next start",
-    unavailable: "Not available for OpenCode yet",
-    openCode:
-      "Answer language is not applied in OpenCode yet. OpenCode runs with its own settings.",
     notApplied:
       "This launch did not set the answer language. The agent answers as its client is set up.",
     willBe: (language: string) => `Answer language: ${language}`,
@@ -253,7 +252,6 @@ export const en = {
     asClient: "As the client",
     full: "Full access",
     nextStart: "Applies on next start",
-    unavailable: "Not available for OpenCode yet",
     clientDoesNotAsk:
       "The client will not ask for permission: its own settings say so.",
     clientReviews:
@@ -265,10 +263,6 @@ export const en = {
     codexNote:
       "Full access also removes Codex's own sandbox: commands run with no sandbox and no approvals.",
     qwenTrust: "Qwen Code will ask for permission until it trusts this folder.",
-    openCode:
-      "Full access is not applied in OpenCode yet. OpenCode runs with its own settings.",
-    openCodeBoth:
-      "Answer language and full access are not applied in OpenCode yet. OpenCode runs with its own settings.",
     blocked:
       "Claude Code settings on this computer forbid the no-prompt mode. Change them, or choose As the client.",
     launcher:
@@ -286,8 +280,6 @@ export const en = {
       changed: (roles: number) =>
         `Permissions changed for ${counted(roles, { one: "role", few: "roles", many: "roles", other: "roles" })}.`,
       none: "There are no roles to change.",
-      skipped: (roles: number) =>
-        `Roles on OpenCode left as they were: ${numbers.format(roles)}.`,
     },
   },
   worktreeSandbox: {
@@ -831,6 +823,8 @@ export const en = {
     unusable: {
       home_missing:
         "The account's folder is missing: it was deleted, moved or is not a folder",
+      own_home:
+        "adehq does not start roles in your own OpenCode folder. Add a separate OpenCode account for them: Settings → Accounts.",
       client_not_installed: "This account's client is not installed",
       signed_out: "The account is signed out",
       expired: "The account's sign-in has expired",
@@ -6165,7 +6159,15 @@ export const en = {
       "Current OpenCode. Choose it for new setups and OpenCode 2 plugins.",
     openCode2Off:
       "Image and video generation, OpenCode automations and publishing files to OpenCode Console are off in adehq.",
+    openCode2Search:
+      "At its first web search OpenCode asks in its own tab: allow searching, choose a service, or switch it off. With no answer in a minute, that search is cancelled. The words of an allowed search go to an outside service: OpenCode picks it unless you choose one.",
     openCode2Pending: "Account setup is pending qualification.",
+    openCode2SignIn:
+      "One step is left, the sign-in: a terminal opens, and you choose a model provider there and sign in. A model on this computer needs no sign-in.",
+    openCode2KeySignIn:
+      "One step is left, the sign-in: a terminal opens, and you choose the model provider there and enter the key.",
+    openCode2FinishSignIn:
+      "Choose a provider in the terminal, then sign in in your browser or type its key. The terminal ends by itself.",
     clients: {
       open_code2: "OpenCode 2",
       claude_code: "Claude Code",
@@ -6242,7 +6244,7 @@ export const en = {
     removeLabel: (label: string) => `Remove from adehq: ${label}`,
     more: (label: string) => `Actions: ${label}`,
     details: (label: string) => `Details: ${label}`,
-    addMenu: (client: string) => `Add a ${client} account`,
+    addMenu: (client: string) => `Add ${withArticle(client)} account`,
     confirmRemove: (label: string, path: string) =>
       `Remove “${label}” from adehq? The folder ${path}, its history and its sign-in stay. You can add it again.`,
     confirmRemoveButton: "Yes, remove",
@@ -6290,7 +6292,7 @@ export const en = {
     addHome: "Add a folder",
     newAccount: "New account",
     form: {
-      registerTitle: (client: string) => `Add a ${client} folder`,
+      registerTitle: (client: string) => `Add ${withArticle(client)} folder`,
       createTitle: (client: string) => `New ${client} account`,
       editTitle: (label: string) => `Edit “${label}”`,
       path: "Absolute path to the client folder",
@@ -6308,6 +6310,8 @@ export const en = {
         "Check this in the account's settings with the vendor. adehq does not move sessions between accounts yet. When it does, it will take only accounts answered “Checked”, as long as the project has no spending cap.",
       keyNote:
         "adehq keeps no keys. After adding, set the key up in the account's folder with the vendor's steps, shown on the account's card.",
+      openCodeKeyNote:
+        "adehq keeps no keys. After adding, press Sign in and type the key in the terminal: OpenCode itself keeps it.",
       pickTitle: "Client folder",
       alreadySignedIn:
         "A sign-in is already there in this folder: there is no need to sign in again.",
@@ -6492,6 +6496,7 @@ export const en = {
       },
       reasons: {
         home_missing: "its folder is missing",
+        own_home: "it is your own OpenCode folder",
         signed_out: "it is signed out",
         expired: "its sign-in expired",
         client_not_installed: "the client is not installed",

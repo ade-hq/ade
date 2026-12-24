@@ -9,6 +9,7 @@ mod keep_model;
 mod kept_client;
 mod named_model;
 mod new_roles;
+mod open_code;
 mod open_wait;
 mod overloaded;
 mod past_sessions;
