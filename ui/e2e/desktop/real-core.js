@@ -2787,39 +2787,41 @@
         "the terminal without WebGL",
         () => terminal.dataset.renderer === "dom",
       );
-      const row = (words) =>
-        until(`the row "${words}"`, () =>
-          [...terminal.querySelectorAll(".xterm-rows > div")].find(
-            (element) => element.textContent.trimEnd() === words,
-          ),
-        );
-      const width = async (words) => {
-        const range = document.createRange();
-        range.selectNodeContents((await row(words)).firstElementChild);
-        return range.getBoundingClientRect().width;
-      };
-      const span = async (words) =>
-        getComputedStyle(
-          [...(await row("palette own")).children].find(
-            (element) => element.textContent === words,
-          ),
-        );
       const sample = document.createElement("i");
       sample.style.color = "var(--terminal-red)";
       terminal.append(sample);
       const red = getComputedStyle(sample).color;
       sample.remove();
-      const cursor = getComputedStyle(terminal.querySelector(".xterm-cursor"));
-      const seen = {
-        font: (await span("palette")).fontFamily.includes("JetBrains Mono"),
-        palette: (await span("palette")).color === red,
-        own: (await span("own")).color === "rgb(255, 136, 0)",
-        cells:
-          Math.abs((await width("iiiiiiii|")) - (await width("WWWWWWWW|"))) < 1,
-        cursor:
-          cursor.outlineStyle !== "none" ||
-          cursor.backgroundColor !== "rgba(0, 0, 0, 0)",
-      };
+      // The first redraw comes after the change of the renderer, and each one
+      // replaces the elements: find them and read them in the same poll.
+      const seen = await until("the rows and the cursor without WebGL", () => {
+        const rows = [...terminal.querySelectorAll(".xterm-rows > div")];
+        const [narrow, wide, words] = [
+          "iiiiiiii|",
+          "WWWWWWWW|",
+          "palette own",
+        ].map((line) => rows.find((row) => row.textContent.trimEnd() === line));
+        const cursor = terminal.querySelector(".xterm-rows .xterm-cursor");
+        if (!narrow || !wide || !words || !cursor) return null;
+        const width = (row) => {
+          const range = document.createRange();
+          range.selectNodeContents(row.firstElementChild);
+          return range.getBoundingClientRect().width;
+        };
+        const span = (word) =>
+          getComputedStyle(
+            [...words.children].find((element) => element.textContent === word),
+          );
+        const { outlineStyle, backgroundColor } = getComputedStyle(cursor);
+        return {
+          font: span("palette").fontFamily.includes("JetBrains Mono"),
+          palette: span("palette").color === red,
+          own: span("own").color === "rgb(255, 136, 0)",
+          cells: Math.abs(width(narrow) - width(wide)) < 1,
+          cursor:
+            outlineStyle !== "none" || backgroundColor !== "rgba(0, 0, 0, 0)",
+        };
+      });
       const missing = Object.keys(seen).filter((part) => !seen[part]);
       if (missing.length)
         throw new Error(`without WebGL these are lost: ${missing.join(", ")}`);
