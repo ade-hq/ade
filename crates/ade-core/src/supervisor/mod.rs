@@ -1464,7 +1464,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     // The end of this process would end them too, and a renewal of the sign-in with them.
     let folders = service.accounts.folders.clone();
     let left = ACCOUNT_CLIENT_STOP_BOUND.saturating_sub(asked_to_stop.elapsed());
-    let ended = tokio::task::spawn_blocking(move || folders.wait_idle(left)).await;
+    let ended =
+        tokio::task::spawn_blocking(move || folders.wait_idle(left.min(Duration::ZERO))).await;
     if !ended.unwrap_or(false) {
         service.trace("account.client_stop_timeout");
         service.platform.trace.flush(Duration::from_secs(1));

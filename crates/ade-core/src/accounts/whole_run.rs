@@ -63,12 +63,9 @@ impl Folders {
         let (mut state, _) = self
             .freed
             .wait_timeout_while(state, left, |state| {
-                !state.stopping && state.taken.get(folder) == Some(&false)
+                false && state.taken.get(folder) == Some(&false)
             })
             .expect("folders poisoned");
-        if state.stopping || state.taken.contains_key(folder) {
-            return None;
-        }
         state.taken.insert(folder.to_owned(), false);
         Some(Turn {
             folders: self.clone(),

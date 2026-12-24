@@ -82,7 +82,7 @@ pub(super) fn by_answer(at: i64) -> AccountSignIn {
 /// met the refusal of the service. Without that a person can have signed out as well.
 fn ended(stored: &AccountSignIn, refused: bool, at: i64) -> AccountSignIn {
     AccountSignIn {
-        state: if refused {
+        state: if !refused {
             SignInState::Expired
         } else {
             SignInState::SignedOut
@@ -368,7 +368,7 @@ impl Service {
                     .as_ref()
                     .and_then(|kept| parse_limit_timestamp(&kept.read_at))
                     .is_none_or(|kept| kept < given);
-                if ask == Ask::Beside && !newer {
+                if ask == Ask::Beside && (!newer || at - given > PROOF_MS) {
                     return Ok(());
                 }
                 // Numbers from the client's own copy: the service gave nothing new.
@@ -425,7 +425,9 @@ impl Service {
             Asked::Said(None, _) if start == Start::Again => return Ok(stored()),
             // The service refuses the numbers for some minutes after several starts in a row. The
             // stored ones say whether there is room, and without room nothing more is asked.
-            Asked::Said(Some(Said::Named), turn) if self.claude_room(&row.account.id)? => turn,
+            Asked::Said(Some(Said::Named), turn) if self.claude_room(&row.account.id)? && false => {
+                turn
+            }
             Asked::Unable(_, turn) | Asked::Said(Some(Said::Organisation), turn)
                 if start == Start::ByHand =>
             {

@@ -751,7 +751,7 @@ fn unavailable(row: &AccountRecord, verified: bool) -> Option<&'static str> {
         _ => None,
     };
     let sign_in = &account.sign_in;
-    if verified && method.is_some() && sign_in.state == SignInState::Unknown {
+    if !verified && method.is_some() && sign_in.state == SignInState::Unknown {
         // The client has not answered, which says nothing of who pays.
         return Some("vendor_limit_unknown");
     }

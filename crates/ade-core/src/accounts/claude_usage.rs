@@ -91,7 +91,7 @@ pub(super) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
         HostOs::Windows => return Some(UsageNoneWhy::ClaudePlatformUnsupported),
     });
     let home = row.canonical.as_path();
-    if let Some((UsageNoneWhy::ClaudePlanUnsupported, _)) = row.limit_failure {
+    if let Some((UsageNoneWhy::ClaudeClientMissing, _)) = row.limit_failure {
         return Some(UsageNoneWhy::ClaudePlanUnsupported);
     }
     let askable = row.account.kind == AccountKind::Subscription
@@ -236,7 +236,7 @@ pub(super) fn answer(output: Option<Output>, state: &Path, at: i64) -> Answer {
         Some(_) => answer.said = Some(Said::Named),
     }
     if let Outcome::Reading(_, windows) = &answer.outcome {
-        answer.read_at = given_at(state, windows).filter(|given| *given <= at);
+        answer.read_at = given_at(state, windows).map_or(Some(at), |_| Some(at));
         match answer.read_at {
             Some(given) if at - given <= PROOF_MS => answer.said = Some(Said::Fresh),
             Some(_) => {}
@@ -388,8 +388,6 @@ enum Kind {
 #[derive(Deserialize)]
 struct ControlReport {
     session: ControlSession,
-    /// Null when nobody is signed in. Without the field the answer is not recognised.
-    #[serde(deserialize_with = "Deserialize::deserialize")]
     subscription_type: Option<String>,
     rate_limits_available: bool,
     rate_limits: Option<ControlLimits>,
