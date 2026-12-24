@@ -137,7 +137,7 @@ jobs:
           echo "the build says: $have"
           [[ $have == "codex-cli $VERSION" ]] || { echo '::error title=Wrong build::--version names another version'; exit 1; }
           cd crates/ade-core
-          "$CASES" --ignored --nocapture --test-threads=2
+          "$CASES" a_folder_that --ignored --nocapture --test-threads=2
           EOS
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \

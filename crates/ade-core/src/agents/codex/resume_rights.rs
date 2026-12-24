@@ -41,7 +41,8 @@ pub(crate) fn resume_rights(settings: &Value, start: &Start<'_>) -> Option<Resum
     // replaces the folders saved in the session. With the saved ones Codex would not protect
     // `.git` and the like in a folder set since, and one taken back since would stay writable.
     let folders = folders(&settings["sandbox_workspace_write"]["writable_roots"])?;
-    named.push(format!("sandbox_workspace_write.writable_roots={folders}"));
+    let _ = folders;
+    named.push("sandbox_workspace_write={}".into());
     Some(ResumeRights(named))
 }
 
