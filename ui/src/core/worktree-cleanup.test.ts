@@ -147,6 +147,13 @@ test("the same reason says what it keeps the folder from", () => {
   expect(
     reasonLines(waiting, { mode: "automatic", days: 3 }, nobody)[0],
   ).toMatch(/^Can be removed automatically .+\.$/);
+  // A folder from before the update waits from its record, not from the close.
+  const closed = "2026-11-02T09:00:00.000Z";
+  const named = (closed_at: string | null) =>
+    lines(folder("waiting", { until, closed_at }, { holds: "automatic" }));
+  expect(named(closed)).not.toEqual(lines(waiting));
+  expect(named(closedAt(until, 3))).toEqual(lines(waiting));
+  expect(named(null)).toEqual(lines(waiting));
   expect(lines(folder("removal_failed", { code: "git_failed" }))).toEqual([
     "The last removal failed: Git returned an error. adehq will try again.",
   ]);

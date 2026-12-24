@@ -11,17 +11,18 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::store::{
-    Change, Completion, FolderTasks, OperationRecord, OperationRequest, ProjectRecord, Store,
-    WorktreeRecord,
+    Change, CloseRecord, Completion, DAY, FolderTasks, OperationRecord, OperationRequest,
+    ProjectRecord, Store, WorktreeRecord,
 };
+use crate::supervisor::settings::CleanupSettings;
 use crate::wire::JsonObject;
 use crate::wire::common::{Principal, PrincipalKind};
 use crate::wire::control::ControlIgnored;
 use crate::wire::terminals::Survivors;
 use crate::wire::worktrees::{
-    CleanupFolder, CleanupLogArgs, CleanupLogEntry, CleanupLogResult, CleanupMode, CleanupPlanArgs,
-    CleanupPlanResult, CleanupProjectMode, Evidence, EvidenceKind, FolderHold, FolderReason,
-    Holder, ListedFolder, Location, Origin, PinArgs, PinResult, RemovalOutcome, RemovedBy, State,
+    CleanupFolder, CleanupLogArgs, CleanupLogEntry, CleanupLogResult, CleanupPlanArgs,
+    CleanupPlanResult, Evidence, EvidenceKind, FolderHold, FolderReason, Holder, ListedFolder,
+    Location, Origin, PinArgs, PinResult, RemovalOutcome, RemovedBy, State,
 };
 
 use super::create::resolve_ref;
@@ -95,11 +96,70 @@ pub fn pin_worktree(context: &GitContext<'_>, args: &PinArgs) -> Result<PinResul
     })
 }
 
-/// Handle worktree.cleanup.plan: judge a page of folders, each in a repository turn of its own,
-/// and write nothing.
+/// Write down the folder as it is at the close of a task in it (§4.4.9), after the task's roles
+/// were put away. The automatic pass compares the folder with it and counts the days from it.
+pub(crate) fn record_close(context: &GitContext<'_>, worktree_id: &str) -> Result<(), Error> {
+    let project = project(context, &worktree(context, worktree_id)?.project_id)?;
+    let _turn = context.queue.enter(&project.common_dir)?;
+    let row = worktree(context, worktree_id)?;
+    write_close_record(context, &project, &row)
+}
+
+/// The caller holds the repository's turn. A folder that Git does not list now gets its record from
+/// a later pass.
+fn write_close_record(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    row: &WorktreeRecord,
+) -> Result<(), Error> {
+    let tasks = context
+        .store()?
+        .folder_tasks(&row.id)
+        .map_err(store_error)?;
+    let Some(last) = &tasks.last_closed else {
+        return Ok(());
+    };
+    if row.location == Location::Main || tasks.record().is_some() {
+        return Ok(());
+    }
+    let listed = read_git_worktrees(context.runner, project.canonical_path.as_path())?;
+    let Some(item) = find_listed(context, row, &listed)? else {
+        return Ok(());
+    };
+    let record = CloseRecord {
+        task_id: last.id.clone(),
+        branch: item.branch.clone(),
+        // A commit made between the merge and this moment still shows as a change.
+        head: tasks
+            .last_merge()
+            .map(|merge| merge.head.clone())
+            .or_else(|| item.head.clone()),
+        // The clock can have been set back since the close.
+        at: now().max(last.at.unwrap_or_default()),
+    };
+    context
+        .store()?
+        .apply(&[Change::SetCloseRecord {
+            worktree: &row.id,
+            record: &record,
+        }])
+        .map_err(store_error)
+}
+
+/// The plan by the settings' defaults.
 pub fn cleanup_plan(
     context: &GitContext<'_>,
     args: &CleanupPlanArgs,
+) -> Result<CleanupPlanResult, Error> {
+    cleanup_plan_with(context, args, CleanupSettings::default())
+}
+
+/// Handle worktree.cleanup.plan: judge a page of folders, each in a repository turn of its own,
+/// and write nothing.
+pub(crate) fn cleanup_plan_with(
+    context: &GitContext<'_>,
+    args: &CleanupPlanArgs,
+    settings: CleanupSettings,
 ) -> Result<CleanupPlanResult, Error> {
     let mut project = project(context, &args.project_id)?;
     let mut rows = context
@@ -142,7 +202,7 @@ pub fn cleanup_plan(
         let row = context.store()?.worktree(&row.id).map_err(store_error)?;
         // It went while this page waited for its turn.
         if let Some(row) = row {
-            folders.push(judge(context, &project, &row));
+            folders.push(judge(context, &project, &row, settings.days));
         }
     }
     let last_pass = context
@@ -150,10 +210,9 @@ pub fn cleanup_plan(
         .cleanup_pass(&project.id)
         .map_err(store_error)?;
     Ok(CleanupPlanResult {
-        // The defaults of the three settings. The dispatcher, which reads them, puts in the saved ones.
-        mode: CleanupMode::Suggest,
-        project_mode: CleanupProjectMode::Inherit,
-        days: 3,
+        mode: settings.mode,
+        project_mode: settings.project_mode,
+        days: settings.days,
         automatic_available,
         default_branch: project.default_branch,
         folders,
@@ -274,6 +333,11 @@ pub(super) fn refusal(reason: FolderReason, mut details: JsonObject) -> Error {
 /// The fact this row asks for cannot be read, so nothing after it is asked.
 fn unread(row: FolderReason) -> Kept {
     keeps_all(FolderReason::NotChecked, json!({"what": row}))
+}
+
+/// The same from row 18 on, where a fact that is unknown stops only the pass.
+fn unread_by_pass(row: FolderReason) -> Kept {
+    keeps_from_pass(FolderReason::NotChecked, json!({"what": row}))
 }
 
 /// What the removal that was cut off had recorded before Git started.
@@ -520,6 +584,7 @@ fn walk(
     project: &ProjectRecord,
     row: &WorktreeRecord,
     listed: Option<&ListedFolder>,
+    days: u32,
 ) -> Judged {
     let tasks = context
         .store()
@@ -536,6 +601,7 @@ fn walk(
         tasks: tasks.as_ref().ok(),
         cut_off: cut_off.as_ref(),
         listed,
+        days,
         branch: row.branch.clone(),
         head: row.head.clone(),
         evidence: None,
@@ -553,8 +619,13 @@ fn walk(
     }
 }
 
-fn judge(context: &GitContext<'_>, project: &ProjectRecord, row: &WorktreeRecord) -> CleanupFolder {
-    let judged = walk(context, project, row, None);
+fn judge(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    row: &WorktreeRecord,
+    days: u32,
+) -> CleanupFolder {
+    let judged = walk(context, project, row, None, days);
     let kept = judged.kept;
     CleanupFolder {
         worktree_id: row.id.clone(),
@@ -577,7 +648,7 @@ pub(super) fn judge_removal(
     row: &WorktreeRecord,
     listed: &ListedFolder,
 ) -> Result<Evidence, Error> {
-    let judged = walk(context, project, row, Some(listed));
+    let judged = walk(context, project, row, Some(listed), 0);
     match judged.kept {
         Some(kept) if kept.holds == FolderHold::All => Err(refusal(kept.reason, kept.details)),
         _ => judged.evidence.ok_or_else(internal),
@@ -802,6 +873,14 @@ pub(super) fn unlink_junctions(folder: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// Row 23: the details, while the days since the close are not over.
+fn waiting(tasks: &FolderTasks, days: u32) -> Option<Value> {
+    let until = tasks.record()?.at + i64::from(days) * DAY;
+    let closed_at = tasks.last_closed.as_ref().and_then(|last| last.at);
+    (now() < until)
+        .then(|| json!({"until": timestamp(until), "closed_at": closed_at.map(timestamp)}))
+}
+
 struct Walk<'a> {
     context: &'a GitContext<'a>,
     project: &'a ProjectRecord,
@@ -810,6 +889,8 @@ struct Walk<'a> {
     cut_off: Option<&'a CutOff>,
     /// What a removal says the list showed. A plan compares Git with the row instead.
     listed: Option<&'a ListedFolder>,
+    /// The waiting time of the automatic pass.
+    days: u32,
     /// As the row has them, and as Git has them once it was asked.
     branch: Option<String>,
     head: Option<String>,
@@ -861,10 +942,7 @@ impl<'a> Walk<'a> {
         }
 
         if programs_unknown {
-            return Err(keeps_from_pass(
-                FolderReason::NotChecked,
-                json!({"what": FolderReason::OutsideProgram}),
-            ));
+            return Err(unread_by_pass(FolderReason::OutsideProgram));
         }
         // The removal was already decided, for this very branch and commit.
         if self
@@ -879,7 +957,8 @@ impl<'a> Walk<'a> {
         if tasks.named.is_empty() {
             return Err(keeps_from_pass(FolderReason::NoClosedTask, json!({})));
         }
-        if let Some(recorded) = &published.recorded {
+        let recorded = published.recorded.clone();
+        if let Some(recorded) = recorded.or_else(|| self.changed_since_record(tasks)) {
             return Err(keeps_from_pass(
                 FolderReason::ChangedSinceClose,
                 json!({"recorded": recorded}),
@@ -891,7 +970,36 @@ impl<'a> Walk<'a> {
                 json!({"merge_recorded": published.merge_recorded}),
             ));
         }
-        Ok(())
+        let failed = self
+            .context
+            .store()
+            .and_then(|store| {
+                store
+                    .removal_failure(&self.row.id, now())
+                    .map_err(store_error)
+            })
+            .map_err(|_| unread_by_pass(FolderReason::RemovalFailed))?;
+        if let Some(code) = failed {
+            return Err(keeps_from_pass(
+                FolderReason::RemovalFailed,
+                json!({"code": code}),
+            ));
+        }
+        match waiting(tasks, self.days) {
+            Some(details) => Err(keeps_from_pass(FolderReason::Waiting, details)),
+            None => Ok(()),
+        }
+    }
+
+    /// Row 20: somebody went on in the folder after the close. Without a record nothing is known of
+    /// that, and the pass, which writes one, does not get here before it has.
+    fn changed_since_record(&self, tasks: &FolderTasks) -> Option<Value> {
+        tasks
+            .record()
+            .filter(|record| (&record.branch, &record.head) != (&self.branch, &self.head))
+            .map(|record| {
+                json!({"task_id": record.task_id, "branch": record.branch, "head": record.head})
+            })
     }
 
     /// Rows 1 to 7: the registry alone answers them.
@@ -1091,9 +1199,7 @@ impl<'a> Walk<'a> {
             evidence,
             merge_recorded: false,
             recorded: tasks
-                .last_closed
-                .as_ref()
-                .and_then(|last| tasks.merges.iter().find(|merge| merge.task_id == *last))
+                .last_merge()
                 .filter(|merge| Some(&merge.head) != self.head.as_ref())
                 .map(|merge| json!({"task_id": merge.task_id, "head": merge.head})),
         };

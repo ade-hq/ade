@@ -18,7 +18,7 @@ use crate::{
         common::{Error, ErrorCode, Principal},
         events::SubscriptionData,
         session::{SetFolderTrustResult, SetProjectsRootResult},
-        worktrees::{CleanupMode, CleanupPlanResult, CleanupProjectMode},
+        worktrees::{CleanupMode, CleanupProjectMode},
     },
 };
 
@@ -62,13 +62,14 @@ impl CleanupSettings {
             days: days.unwrap_or(DEFAULT_CLEANUP_DAYS),
         }
     }
+}
 
-    pub(crate) fn on(self, plan: CleanupPlanResult) -> CleanupPlanResult {
-        CleanupPlanResult {
-            mode: self.mode,
-            project_mode: self.project_mode,
-            days: self.days,
-            ..plan
+impl Default for CleanupSettings {
+    fn default() -> Self {
+        Self {
+            mode: CleanupMode::Suggest,
+            project_mode: CleanupProjectMode::Inherit,
+            days: DEFAULT_CLEANUP_DAYS,
         }
     }
 }

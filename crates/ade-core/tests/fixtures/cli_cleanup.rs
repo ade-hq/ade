@@ -39,7 +39,19 @@ fn commit(repo: &Path) {
 }
 
 impl<'a> Case<'a> {
+    /// The waiting time is off, so a folder can go as soon as its task is closed.
     fn start(root: &'a Root) -> Self {
+        let mut case = Self::start_with_days(root);
+        case.window.call(
+            "settings.set",
+            json!({"id":"worktree_cleanup_days","value":0}),
+            None,
+        );
+        case
+    }
+
+    /// The same with the days that the core has by default.
+    fn start_with_days(root: &'a Root) -> Self {
         let core = writes::start_core(root, None);
         let mut owner = core.owner();
         let (repo, project) = project(root, &mut owner, "alpha");
@@ -289,6 +301,39 @@ fn the_list_names_what_can_go_and_why_every_other_folder_stays() {
     );
     let told = read_json(case.told(&["worktree", "cleanup", "--json"], 0).as_bytes());
     assert_eq!(told, shown);
+}
+
+/// The days hold only the automatic cleanup. Whoever asks for the folder by name gets it at once.
+#[test]
+fn a_folder_that_still_waits_goes_by_hand() {
+    if !waiting::in_delegated_scope("cleanup::a_folder_that_still_waits_goes_by_hand") {
+        return;
+    }
+    let root = Root::new();
+    let mut case = Case::start_with_days(&root);
+    let done = case.with_task("done", true);
+    // The core writes the record after it has answered the close.
+    let details = poll(|| {
+        let shown = case.window.call(
+            "worktree.cleanup.plan",
+            json!({"project_id":case.project,"worktree_ids":[done.id]}),
+            None,
+        );
+        let folder = &shown["folders"][0];
+        (folder["reason"] == "waiting").then(|| folder["details"].clone())
+    });
+    let text = case.told(&["worktree", "cleanup"], 0);
+    assert_eq!(group(&text, &done.id), "Can be removed by hand", "{text}");
+    let closed = details["closed_at"].as_str().unwrap();
+    assert_eq!(
+        under(&text, &done.id),
+        [format!("The task closed {closed}.")]
+    );
+
+    let text = case.told(&["worktree", "cleanup", "--remove", "done"], 0);
+    assert_eq!(text, format!("Removed {} (merged)\n", done.path.display()));
+    assert!(!done.path.exists());
+    assert!(case.has_branch("done"));
 }
 
 #[test]

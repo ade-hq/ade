@@ -148,7 +148,7 @@ export function ignoredNames(details: Worktrees_FolderDetails): string {
   return text.files(names, whole ? groups.length - named.length : 0, all);
 }
 
-/** The waiting time ends `days` after the task closed. */
+/** Where the core does not name the close: the waiting time ends `days` after it. */
 export const closedAt = (until: string, days: number) =>
   new Date(Date.parse(until) - days * DAY).toISOString();
 
@@ -188,7 +188,7 @@ function reasonLine(
       if (!details.until) return "";
       return plan.mode === "automatic"
         ? say.waiting(details.until)
-        : text.closed(closedAt(details.until, plan.days));
+        : text.closed(details.closed_at ?? closedAt(details.until, plan.days));
     case "not_checked":
       return say.not_checked(folder.holds === "automatic");
     default:

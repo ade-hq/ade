@@ -4435,7 +4435,8 @@ export type Worktrees_FolderDetails = {
   untracked?: number;
   recorded?: {
     task_id: Common_Uuid7;
-    head: Common_CommitId;
+    branch?: Common_BranchName | null;
+    head: Common_CommitId | null;
   };
   merge_recorded?: boolean;
   groups?: {
@@ -4445,6 +4446,7 @@ export type Worktrees_FolderDetails = {
   count?: number;
   code?: string;
   until?: Common_Timestamp;
+  closed_at?: Common_Timestamp | null;
   what?: Worktrees_FolderReason;
 };
 

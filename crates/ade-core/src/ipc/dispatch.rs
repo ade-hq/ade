@@ -1901,7 +1901,7 @@ fn dispatch_module(
         Request::WorktreeCleanupPlan(call) => {
             let settings = service.cleanup_settings(&call.args.project_id);
             service.with_git_context(store, |context| {
-                git_response(git::cleanup_plan(context, &call.args).map(|plan| settings.on(plan)))
+                git_response(git::cleanup_plan_with(context, &call.args, settings))
             })
         }
         Request::WorktreeCleanupLog(call) => service.with_git_context(store, |context| {

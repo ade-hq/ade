@@ -9,6 +9,8 @@ use crate::wire::worktrees::{
     CleanupLogArgs, CleanupLogResult, ListedFolder, RemovalOutcome, RemovedBy,
 };
 
+mod close;
+
 const IGNORED: &str = "target/\ndist/\nnode_modules\n.env\n";
 
 type Act = fn(&Case, &Folder);
@@ -676,7 +678,25 @@ fn a_removal_that_git_refused_whole_leaves_the_folder_as_it_was() {
     let row = case.row(&folder).unwrap();
     assert_eq!((row.state, row.failure), (State::Ready, None));
     case.git_as_always();
-    case.free(&folder);
+    case.keeps(
+        &folder,
+        FolderReason::RemovalFailed,
+        FolderHold::Automatic,
+        json!({"code": "git_failed"}),
+    );
+}
+
+/// The failure holds only the automatic pass: the person can try again at once.
+#[test]
+fn a_person_removes_a_folder_right_after_its_removal_failed() {
+    let Some(case) = case() else {
+        return;
+    };
+    let folder = case.done("again");
+    case.git_does("true", 0);
+    case.remove_by_list(&folder).unwrap_err();
+    case.git_as_always();
+    case.goes(&folder);
 }
 
 /// Once the tracked files are back, the ignore rules that are there now decide, not the record.
