@@ -40,6 +40,7 @@ function modeOptions(): DropdownOption<Worktrees_CleanupMode>[] {
   return modes.map((value) => ({
     value,
     label: text.modes[value],
+    ...(value === "suggest" ? { hint: text.suggestHint } : {}),
     ...(value !== "automatic"
       ? {}
       : cleanupNotYet
@@ -267,8 +268,14 @@ export function ProjectCleanupSettings(props: {
 }) {
   const { saved, action, change, live, owner } = createSaved(props);
   const titleId = createUniqueId();
-  const label = (mode: ProjectMode, computer: Worktrees_CleanupMode) =>
-    mode === "inherit" ? text.inherit(text.modes[computer]) : text.modes[mode];
+  /** On a phone, in place of the list. */
+  const read = (mode: {
+    project: ProjectMode;
+    computer: Worktrees_CleanupMode;
+  }) =>
+    mode.project === "inherit"
+      ? text.inheritOnComputer(text.modes[mode.computer])
+      : text.onComputer(text.modes[mode.project]);
   const shown = () => {
     const { computer, project } = saved();
     return computer && project ? { computer, project } : undefined;
@@ -291,9 +298,7 @@ export function ProjectCleanupSettings(props: {
               <Show
                 when={owner()}
                 fallback={
-                  <output aria-labelledby={titleId}>
-                    {text.onComputer(label(mode().project, mode().computer))}
-                  </output>
+                  <output aria-labelledby={titleId}>{read(mode())}</output>
                 }
               >
                 <Dropdown<ProjectMode>
@@ -304,7 +309,7 @@ export function ProjectCleanupSettings(props: {
                   options={[
                     {
                       value: "inherit",
-                      label: label("inherit", mode().computer),
+                      label: text.inherit(text.modes[mode().computer]),
                     },
                     ...modeOptions(),
                   ]}

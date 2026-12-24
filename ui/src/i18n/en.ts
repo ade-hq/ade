@@ -574,9 +574,12 @@ export const en = {
         automatic: "Remove automatically",
       },
       inherit: (mode: string) => `Same as on this computer: ${mode}`,
+      suggestHint: "The list is on the project's Worktree tab.",
       automaticHint:
         "adehq removes such folders by itself once the set time has passed. It checks after a task closes and once a day.",
       onComputer: (value: string) => `${value}. Change it on the computer.`,
+      inheritOnComputer: (mode: string) =>
+        `Same as on the computer: ${mode}. Change it there.`,
     },
     newProject: {
       title: "Add existing",

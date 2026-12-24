@@ -15,7 +15,11 @@ const labels = {
     automatic: "Убирать автоматически",
     later: "Появится позже. Сейчас adehq сам папки не удаляет.",
     inherit: (mode: string) => `Как на компьютере: ${mode}`,
+    section: "Где лежат проекты, уборка папок задач",
+    list: "Список будет на вкладке «Worktree» проекта.",
     phone: (value: string) => `${value}. Меняется на компьютере.`,
+    phoneInherit: (mode: string) =>
+      `Как на компьютере: ${mode}. Меняется там же.`,
     days: "Сколько дней ждать после закрытия задачи",
   },
   en: {
@@ -28,7 +32,11 @@ const labels = {
     automatic: "Remove automatically",
     later: "Coming later. For now adehq does not remove folders by itself.",
     inherit: (mode: string) => `Same as on this computer: ${mode}`,
+    section: "Where projects live, cleanup of task folders",
+    list: "The list is on the project's Worktree tab.",
     phone: (value: string) => `${value}. Change it on the computer.`,
+    phoneInherit: (mode: string) =>
+      `Same as on the computer: ${mode}. Change it there.`,
     days: "Days to wait after a task closes",
   },
 } as const;
@@ -163,10 +171,17 @@ const first = {
 const folderPage = "/?section=settings&settings=folder";
 const projectPage = `/?project=${teamId}&tab=settings`;
 
+/** By its label alone: the name of an option holds its hint too. */
+const option = (page: Page, label: string) =>
+  page
+    .getByRole("option")
+    .filter({ has: page.getByText(label, { exact: true }) });
+
 for (const language of ["ru", "en"] as const) {
   const text = labels[language];
 
   for (const width of [390, 1024, 1200, 1440]) {
+    const height = width === 390 ? 844 : 950;
     const frame = async (page: Page, info: TestInfo, name: string) => {
       await page.evaluate(() => document.fonts.ready);
       expect(
@@ -180,20 +195,28 @@ for (const language of ["ru", "en"] as const) {
       });
     };
 
-    // On a phone the list is a sheet as wide as the window.
-    const offTheEdge = async (page: Page) => {
-      if (width === 390) return;
-      const list = await page
-        .locator(".dropdown[data-open] .dropdown-popup")
-        .boundingBox();
-      if (!list) throw new Error("The list is not open");
-      expect(list.x + list.width).toBeLessThanOrEqual(width - 8);
+    // On a phone the list is a sheet at the window's lower edge.
+    const insideTheWindow = async (page: Page) => {
+      const gap = width === 390 ? 0 : 8;
+      const list = page.locator(".dropdown[data-open] .dropdown-popup");
+      const box = await list.boundingBox();
+      if (!box) throw new Error("The list is not open");
+      expect(box.x).toBeGreaterThanOrEqual(gap);
+      expect(box.y).toBeGreaterThanOrEqual(gap);
+      expect(box.x + box.width).toBeLessThanOrEqual(width - gap);
+      expect(box.y + box.height).toBeLessThanOrEqual(height - gap);
+      // Every choice is in view, none behind a scroll.
+      expect(
+        await list
+          .locator(".dropdown-list")
+          .evaluate((all) => all.scrollHeight <= all.clientHeight),
+      ).toBe(true);
     };
 
     test.describe(`folder cleanup, ${language} at ${String(width)}px`, () => {
       test.use({
         locale: text.locale,
-        viewport: { width, height: width === 390 ? 844 : 950 },
+        viewport: { width, height },
       });
 
       test("the computer's mode is chosen and the automatic one is not offered yet", async ({
@@ -204,6 +227,9 @@ for (const language of ["ru", "en"] as const) {
         const mode = row.getByRole("combobox", { name: text.name });
         await expect(mode).toHaveText(text.suggest);
         await expect(row).toContainText(text.about);
+        await expect(
+          page.locator('[data-settings-section="folder"]'),
+        ).toContainText(text.section);
         await expect(page.getByText(text.days)).toHaveCount(0);
         await row.scrollIntoViewIfNeeded();
         await frame(page, info, "computer-suggest");
@@ -212,12 +238,13 @@ for (const language of ["ru", "en"] as const) {
         const automatic = page.getByRole("option", { name: text.automatic });
         await expect(automatic).toHaveAttribute("aria-disabled", "true");
         await expect(automatic).toContainText(text.later);
-        await offTheEdge(page);
+        await expect(option(page, text.suggest)).toContainText(text.list);
+        await insideTheWindow(page);
         await frame(page, info, "computer-list");
         await automatic.click({ force: true });
         expect(await changes(page)).toEqual([]);
 
-        await page.getByRole("option", { name: text.off, exact: true }).click();
+        await option(page, text.off).click();
         await expect(mode).toHaveText(text.off);
         await frame(page, info, "computer-off");
         expect(await changes(page)).toEqual([
@@ -245,7 +272,8 @@ for (const language of ["ru", "en"] as const) {
         const automatic = page.getByRole("option", { name: text.automatic });
         await expect(automatic).toHaveAttribute("aria-disabled", "true");
         await expect(automatic).toContainText(text.later);
-        await offTheEdge(page);
+        await expect(option(page, text.suggest)).toContainText(text.list);
+        await insideTheWindow(page);
         await frame(page, info, "project-list");
 
         for (const [value, name] of [
@@ -253,7 +281,7 @@ for (const language of ["ru", "en"] as const) {
           ["off", text.off],
         ] as const) {
           if (value === "off") await mode.click();
-          await page.getByRole("option", { name, exact: true }).click();
+          await option(page, name).click();
           await expect(mode).toHaveText(name);
           await section.scrollIntoViewIfNeeded();
           await frame(page, info, `project-${value}`);
@@ -272,7 +300,7 @@ for (const language of ["ru", "en"] as const) {
 
     for (const [place, url, shown] of [
       ["computer", folderPage, text.phone(text.suggest)],
-      ["project", projectPage, text.phone(text.inherit(text.suggest))],
+      ["project", projectPage, text.phoneInherit(text.suggest)],
     ] as const) {
       test(`the ${place}'s mode is read and not changed`, async ({
         page,

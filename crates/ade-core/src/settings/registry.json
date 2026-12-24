@@ -434,8 +434,8 @@
     "restart_required": false,
     "guard": "none",
     "summary": {
-      "en": "Where projects and their worktrees live",
-      "ru": "Где лежат проекты и их worktree"
+      "en": "Where projects live",
+      "ru": "Где лежат проекты"
     }
   },
   {
@@ -469,7 +469,11 @@
       "ru": "Действует сразу. Удаление, которое уже началось, продолжится."
     },
     "restart_required": false,
-    "guard": "owner_only"
+    "guard": "owner_only",
+    "summary": {
+      "en": "cleanup of task folders",
+      "ru": "уборка папок задач"
+    }
   },
   {
     "id": "worktree_cleanup_days",

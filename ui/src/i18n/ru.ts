@@ -577,9 +577,12 @@ export const ru: typeof en = {
         automatic: "Убирать автоматически",
       },
       inherit: (mode: string) => `Как на компьютере: ${mode}`,
+      suggestHint: "Список будет на вкладке «Worktree» проекта.",
       automaticHint:
         "adehq сам удаляет такие папки, когда пройдёт указанный срок. Проверяет после закрытия задачи и раз в сутки.",
       onComputer: (value: string) => `${value}. Меняется на компьютере.`,
+      inheritOnComputer: (mode: string) =>
+        `Как на компьютере: ${mode}. Меняется там же.`,
     },
     newProject: {
       title: "Добавить существующий",
