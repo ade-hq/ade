@@ -474,6 +474,8 @@ export function createProjectTerminals(
     args: Args<K>,
     onSuccess?: (result: Result<K>) => void,
     onFailure?: () => void,
+    /** A relaunch pressed in «Заменить агента». */
+    replaces = false,
   ) {
     const connected = client();
     if (!connected || busy()) return;
@@ -482,7 +484,7 @@ export function createProjectTerminals(
     if (op === "agent.start" && "role" in args)
       setAttemptedLaunch({ op, args, onSuccess });
     else if (op === "agent.relaunch" && "session" in args)
-      setAttemptedLaunch({ op, args });
+      setAttemptedLaunch({ op, args, replaces });
     else setAttemptedLaunch(undefined);
     if (op === "agent.start" && "role" in args && args.managed) {
       setManagedLaunch({ op, args, onSuccess });
@@ -681,7 +683,7 @@ export function createProjectTerminals(
                 running: false,
                 error,
                 ...(op === "agent.relaunch" && "session" in args
-                  ? { attempted: { op, args } }
+                  ? { attempted: { op, args, replaces: true } }
                   : {}),
               },
         );

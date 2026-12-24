@@ -444,7 +444,7 @@ The role tab's menu has one item, «Заменить агента…», in place
 | «Показать перед запуском, что получит новый агент» | a checkbox, only with the new session | `confirm_default` (on for another client) |
 | «Что передать дополнительно» | a text area, up to 4,000 characters | empty |
 | «Что получит новый агент» | 5.2 |  |
-| Buttons | «Заменить» and «Отмена»; «Заменить» is unavailable with its reason while another operation of the role runs. A refusal of the press stands above them while the panel is open, and the page behind it does not repeat it |  |
+| Buttons | «Заменить» and «Отмена»; «Заменить» is unavailable with its reason while another operation of the role runs. It is also unavailable while the project's plan has no account that can start: the core waits for no reset here, so the reason stands under the button with the time, when the core gives one. The panel asks the plan again when an account changes and once a minute, and the button comes on by itself; a press that began before that starts nothing. A refusal of the press stands above them while the panel is open, and the page behind it does not repeat it. It speaks of a replacement, not of a restart. While it offers a start by the plan, that button is the bright one and «Заменить» is an ordinary one |  |
 
 Lines under «Контекст», by case:
 

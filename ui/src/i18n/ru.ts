@@ -120,9 +120,13 @@ const skillsAndRules = (skills: number, rules: number) =>
 const startable = (until?: string) =>
   until ? ` Запустить можно будет после ${moment(until)}.` : "";
 
+/** The role's earlier agent works on. `replacing`: «Заменить» was refused, not a restart. */
+const worksOn = (replacing?: boolean) =>
+  `Агент не ${replacing ? "заменён" : "перезапущен"} и работает как раньше`;
+
 /** ADE-631: how a line about a refused start or restart begins. */
-const refusedStart = (running: boolean) =>
-  running ? "Агент не перезапущен и работает как раньше" : "Агент не запущен";
+const refusedStart = (running: boolean, replacing?: boolean) =>
+  running ? worksOn(replacing) : "Агент не запущен";
 
 /** A person's own version: when they confirmed it, and what it holds. */
 const ownVersion = (version: Common_OwnSkillsVersion) => {
@@ -943,8 +947,8 @@ export const ru: typeof en = {
         `Продолжится на «${account}»: этот разговор нельзя перенести на «${chosen}». Ваш выбор подействует в новой сессии.`,
       refused: (account: string, reason: string) =>
         `Агент не запущен. Вы выбрали для него «${account}», но ${reason}.`,
-      refusedRunning: (account: string, reason: string) =>
-        `Агент не перезапущен и работает как раньше. Вы выбрали для него «${account}», но ${reason}.`,
+      refusedRunning: (account: string, reason: string, replacing?: boolean) =>
+        `${worksOn(replacing)}. Вы выбрали для него «${account}», но ${reason}.`,
       reasons: {
         limitUntil: (until: string) =>
           `лимит подписки исчерпан до ${moment(until)}`,
@@ -980,8 +984,8 @@ export const ru: typeof en = {
       chooseAnother: "Выбрать другой аккаунт",
       changed: (from: string, to: string) =>
         `Агент не запущен: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
-      changedRunning: (from: string, to: string) =>
-        `Агент не перезапущен и работает как раньше: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
+      changedRunning: (from: string, to: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
     },
     /** ADE-489: a start that an account's hold refused. */
     held: {
@@ -996,8 +1000,8 @@ export const ru: typeof en = {
     overloaded: {
       noneFree: (model: string, until?: string) =>
         `Агент не запущен: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${again(until)}`,
-      noneFreeRunning: (model: string, until?: string) =>
-        `Агент не перезапущен и работает как раньше: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${again(until)}`,
+      noneFreeRunning: (model: string, until?: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${again(until)}`,
       named: (model: string) =>
         `Модель ${model} сейчас перегружена у поставщика: первый ответ может не прийти.`,
     },
@@ -1005,19 +1009,19 @@ export const ru: typeof en = {
     slowed: {
       noneFree: (until?: string) =>
         `Агент не запущен: лимит подходящего аккаунта на исходе.${startable(until)}`,
-      noneFreeRunning: (until?: string) =>
-        `Агент не перезапущен и работает как раньше: лимит подходящего аккаунта на исходе.${startable(until)}`,
+      noneFreeRunning: (until?: string, replacing?: boolean) =>
+        `${worksOn(replacing)}: лимит подходящего аккаунта на исходе.${startable(until)}`,
     },
     /** ADE-631: the project's plan started nothing. `running`: the role's earlier agent works on. */
     planRefused: {
-      limits: (running: boolean, until?: string) =>
-        `${refusedStart(running)}: в плане проекта сейчас нет аккаунта с запасом лимита.${startable(until)}`,
-      unread: (running: boolean, until?: string) =>
-        `${refusedStart(running)}: не удалось узнать, сколько лимита осталось на аккаунтах плана. Обновите данные на странице «Лимиты».${startable(until)}`,
-      signIn: (running: boolean) =>
-        `${refusedStart(running)}: в аккаунтах плана не выполнен вход. Войдите в «Настройках», в разделе «Аккаунты».`,
-      other: (running: boolean, until?: string) =>
-        `${refusedStart(running)}: план проекта не смог выбрать аккаунт.${startable(until)}`,
+      limits: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: в плане проекта сейчас нет аккаунта с запасом лимита.${startable(until)}`,
+      unread: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: не удалось узнать, сколько лимита осталось на аккаунтах плана. Обновите данные на странице «Лимиты».${startable(until)}`,
+      signIn: (running: boolean, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: в аккаунтах плана не выполнен вход. Войдите в «Настройках», в разделе «Аккаунты».`,
+      other: (running: boolean, until?: string, replacing?: boolean) =>
+        `${refusedStart(running, replacing)}: план проекта не смог выбрать аккаунт.${startable(until)}`,
     },
     /** ADE-631: without a plan, the client has accounts and none is the default. */
     noDefaultAccount:

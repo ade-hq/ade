@@ -50,6 +50,7 @@ import {
   refusedBeforePress,
   shownAccount,
   shownArgs,
+  startsNobody,
   unnamedReason,
   type LaunchPreview,
 } from "./launch-account";
@@ -137,6 +138,8 @@ export function HandoverPanel(props: {
   accountFieldId?: string;
   /** Why the last press started nothing: above the buttons, where it is always in view. */
   refusal?: JSX.Element;
+  /** The refusal offers a start by the plan, which is the form's one bright button then. */
+  planOffered?: boolean;
   onClose: () => void;
   onSubmit: (request: HandoverSubmit) => void;
   ref?: (form: HTMLFormElement) => void;
@@ -561,6 +564,13 @@ export function HandoverPanel(props: {
     (picked() === "" || (picked() === undefined && !shown?.choice)) &&
     !shown?.next &&
     !isPaused(shown);
+  /** The plan has answered with no account that can start, and the core waits for none. */
+  const noRoom = press.hold(() => {
+    const shown = launch.preview();
+    return planned() && !picked() && startsNobody(shown, picked() === "")
+      ? unnamedReason(shown, pickedClient())
+      : undefined;
+  });
   const unnamed = createUnnamedPress(() => namesNobody(launch.preview()));
   const unnamedWhy = press.hold(() =>
     unnamed.waiting() && !launch.loading()
@@ -671,8 +681,9 @@ export function HandoverPanel(props: {
     // The account is named before the press.
     if (planMode() === "loading" || (!picked() && launch.loading()))
       return text.estimating;
-    return undefined;
+    return noRoom();
   };
+  const submitLine = () => submitWhy() ?? unnamedWhy();
   // The press sends the account the form showed; the core refuses a changed one.
   const shownLaunch = press.hold(launch.preview);
   /** The account in the field while the plan could not be read: nobody chose it, so it is no choice. */
@@ -683,7 +694,8 @@ export function HandoverPanel(props: {
     if (submitWhy()) return;
     // A pause that came during the press is drawn after it.
     if (isPaused(launch.preview()) && !isPaused(shownLaunch())) return;
-    // The plan may give an account by now, with a client nobody saw: this press only asks.
+    // The core did not say whom the plan gives. It may by now, with a client nobody saw: this press
+    // only asks.
     if (namesNobody(shownLaunch())) {
       setPlanAsked((times) => times + 1);
       unnamed.made();
@@ -793,9 +805,13 @@ export function HandoverPanel(props: {
     showButton?.focus();
   };
 
-  // The clock for the accounts' limit lines.
+  // The clock for the accounts' limit lines. A reset can pass without an event, so a plan that had
+  // no room is asked again too.
   const [, setTick] = createSignal(0);
-  const timer = setInterval(() => setTick((count) => count + 1), 60_000);
+  const timer = setInterval(() => {
+    setTick((count) => count + 1);
+    if (noRoom()) setPlanAsked((times) => times + 1);
+  }, 60_000);
   onCleanup(() => clearInterval(timer));
 
   return (
@@ -1141,11 +1157,9 @@ export function HandoverPanel(props: {
       <div class="core-form-actions handover-actions">
         <button
           type="submit"
-          class="primary"
+          class={props.planOffered ? "quiet" : "primary"}
           disabled={Boolean(submitWhy())}
-          aria-describedby={
-            submitWhy() || unnamedWhy() ? ids.submitWhy : undefined
-          }
+          aria-describedby={submitLine() ? ids.submitWhy : undefined}
         >
           {text.submit}
         </button>
@@ -1166,12 +1180,14 @@ export function HandoverPanel(props: {
         <small
           id={ids.submitWhy}
           class="handover-why"
-          role={!submitWhy() && unnamedWhy() ? "status" : undefined}
-          style={{
-            visibility: submitWhy() || unnamedWhy() ? "visible" : "hidden",
-          }}
+          role={
+            submitLine() && submitLine() === (noRoom() ?? unnamedWhy())
+              ? "status"
+              : undefined
+          }
+          style={{ visibility: submitLine() ? "visible" : "hidden" }}
         >
-          {submitWhy() ?? unnamedWhy() ?? text.estimating}
+          {submitLine() ?? text.estimating}
         </small>
       </div>
     </form>

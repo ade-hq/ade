@@ -1251,6 +1251,7 @@ export function RoleTabHeader(props: {
       () => {
         if (replacing()) focusOptions();
       },
+      true,
     );
   };
   const pressedForm = () =>
@@ -1293,7 +1294,7 @@ export function RoleTabHeader(props: {
       props.controls.setPressedForm(agent().role_id);
       props.controls.refuseLaunch(
         agent().role_id,
-        { op: "agent.relaunch", args },
+        { op: "agent.relaunch", args, replaces: true },
         request.refusal,
       );
       return;
@@ -1612,12 +1613,15 @@ export function RoleTabHeader(props: {
     <ManagedLaunchNotice controls={props.controls} terminal={props.terminal} />
   );
 
+  /** The refusal of a replacement, in the open form or on the page, offers a start by the plan. */
+  const [planOffered, setPlanOffered] = createSignal(false);
   const handoverRefusal = () => (
     <Show when={handoverError()}>
       {(error) => (
         <StartError
           controls={props.controls}
           error={error()}
+          onPlanOffered={setPlanOffered}
           texts={handoverErrorText}
           note={handoverErrorNote()}
           attempted={props.controls.handoverAttempt(agent().role_id)}
@@ -1657,6 +1661,7 @@ export function RoleTabHeader(props: {
             <StartError
               controls={props.controls}
               error={error()}
+              onPlanOffered={setPlanOffered}
               texts={moveErrorText}
               attempted={props.controls.attemptedLaunch()}
               byPlan={(plan) => {
@@ -2432,6 +2437,7 @@ export function RoleTabHeader(props: {
                 currentAccount={currentAccount}
                 accountFieldId={replaceAccountId}
                 refusal={formRefusal()}
+                planOffered={pressedForm() && planOffered()}
                 onClose={() => closeOptions()}
                 onSubmit={replace}
                 ref={(element) => (optionsForm = element)}

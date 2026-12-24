@@ -2238,8 +2238,13 @@ for (const unseen of ["no room", "a failed answer"] as const)
       hasText: noRoom ? none : ru.terminal.single.limitsUnavailable,
     });
     await expect(field).toContainText(noRoom ? none : ru.accounts.plan.title);
-    await expect(note).toHaveCount(0);
-    await submit.click();
+    if (noRoom) {
+      // ADE-643: the plan has answered, so the button is off and says why.
+      await expect(submit).toBeDisabled();
+    } else {
+      await expect(note).toHaveCount(0);
+      await submit.click();
+    }
     await expect(note).toBeInViewport();
     expect(await view.changed()).toEqual([]);
     await shot(page, {
@@ -2253,23 +2258,34 @@ for (const unseen of ["no room", "a failed answer"] as const)
       await field.click();
       await page.getByRole("option", { name: chosen.label }).click();
       await expect(note).toHaveCount(0);
+      await expect(submit).toBeEnabled();
       await field.click();
       await page.getByRole("option", { name: none }).click();
       await expect(field).toContainText(none);
-      await expect(note).toHaveCount(0);
-      await submit.click();
+      await expect(submit).toBeDisabled();
       await expect(note).toBeInViewport();
-      expect(await view.changed()).toEqual([]);
 
-      // The plan names an account while the button is down.
+      // The plan names an account while a finger is down on the button that is off: the button
+      // comes on after it, and the finger starts nothing.
       await holdAnswers(page, planOp);
       await answerWith(page, planOp, byPlan.resume);
       await publishEvent(page, "account.updated", 2, { account: planned });
       await answerIsLate(page);
-      const moved = await pressThroughAnswer(page, submit, () =>
-        expect(note).toBeVisible(),
+      const before = (await submit.boundingBox())!;
+      await page.mouse.move(
+        before.x + before.width / 2,
+        before.y + before.height / 2,
       );
-      expect(moved).toBeLessThan(1);
+      await page.mouse.down();
+      await releaseAnswers(page);
+      await expect(field).toContainText(view.words.byPlan(own.label));
+      await expect(submit).toBeDisabled();
+      const after = (await submit.boundingBox())!;
+      expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeLessThan(
+        1,
+      );
+      await page.mouse.up();
+      await expect(submit).toBeEnabled();
     } else {
       await view.nameAccounts();
       await publishEvent(page, "account.updated", 2, { account: planned });
@@ -4699,6 +4715,7 @@ const noDefault: Refusal = {
 // the form does with that, on a phone, where it covers the page.
 test.describe("another client in a replacement", () => {
   const width = 390;
+  test.use({ timezoneId: "UTC" });
   test.skip(
     ({ browserName }) => browserName !== "chromium",
     "nothing here depends on the engine",
@@ -4783,6 +4800,46 @@ test.describe("another client in a replacement", () => {
     expect(args).not.toHaveProperty("account_id");
   });
 
+  // A reset passes without an event of the core, so the open form asks the plan by itself.
+  test("A plan without room keeps the button off, and an account that gets room turns it on", async ({
+    page,
+  }, info) => {
+    await page.clock.install({ time: today.now });
+    await addLateAnswers(page);
+    const spent = cannotStart(free, "vendor_limit_reached");
+    const { view, form, client, account, claude, submit, picture } =
+      await replace(page, {
+        accounts: [own, planned, free],
+        unusable: { claude_code: spent, [free.id]: spent },
+        byClient: {
+          claude_code: { ...preview(null, "start"), retry_at: today.next },
+        },
+      });
+    await client.click();
+    await claude.click();
+    await expect(account).toContainText(view.words.byPlanNone);
+    const why = form.locator(".handover-actions").getByRole("status");
+    await expect(why).toHaveText(
+      view.words.chosenClient.noRoom("Claude Code") + tryAgain.ru(today),
+    );
+    await expect(why).toBeInViewport({ ratio: 1 });
+    await expect(submit).toBeDisabled();
+    await picture(info, "plan-spent");
+
+    await answerWith(page, planOp, claudeByPlan);
+    await page.clock.fastForward(60_000);
+    await expect(account).toContainText(view.words.byPlan(free.label));
+    await expect(why).toHaveCount(0);
+    await expect(submit).toBeEnabled();
+    expect(await view.changed()).toEqual([]);
+    await submit.click();
+    expect(await sent(view)).toMatchObject({
+      session: "new",
+      client: "claude_code",
+      expect_account_id: free.id,
+    });
+  });
+
   test("Without a plan the only account that can start is named and sent", async ({
     page,
   }) => {
@@ -4855,12 +4912,14 @@ test.describe("another client in a replacement", () => {
     await press();
     await expect(inForm).toBeInViewport({ ratio: 1 });
     // The core refused before it stopped anything: the agent works on, and the form says so.
-    await expect(inForm).toContainText(
-      view.words.refusedRunning(
-        chosen.label,
-        view.words.reasons.limitUntil(until),
-      ),
+    const line = view.words.refusedRunning(
+      chosen.label,
+      view.words.reasons.limitUntil(until),
+      true,
     );
+    await expect(inForm).toContainText(line);
+    const bright = form.locator("button.primary");
+    await expect(bright).toHaveText([view.words.startByPlan(own.label)]);
     await expect(said).toHaveCount(1);
     const [refusal, button] = [
       (await inForm.boundingBox())!,
@@ -4875,6 +4934,7 @@ test.describe("another client in a replacement", () => {
       .click();
     await expect(said).toHaveCount(0);
     await expect(form).toBeVisible();
+    await expect(bright).toHaveText([view.handover.submit]);
 
     // Once the form is closed the page says it.
     await press();
@@ -4884,6 +4944,7 @@ test.describe("another client in a replacement", () => {
       .click();
     await expect(form).toHaveCount(0);
     await expect(said).toHaveCount(1);
+    await expect(said).toContainText(line);
     expect(await view.changed()).toEqual(["agent.relaunch", "agent.relaunch"]);
   });
 

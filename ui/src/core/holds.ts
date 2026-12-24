@@ -107,20 +107,21 @@ export function heldText(
 
 /**
  * The line of a start for which every model left is overloaded; undefined for every other error.
- * `running`: the role's earlier agent works on.
+ * `running`: the role's earlier agent works on. `replacing`: its replacement was refused.
  */
 export function overloadedText(
   code: string,
   details: Record<string, unknown>,
   running = false,
+  replacing = false,
 ): string | undefined {
   const first = code === "no_account" ? passing(details) : undefined;
   if (first?.reason !== "capacity_block" || !first.model) return undefined;
   const { noneFree, noneFreeRunning } = strings.core.overloaded;
-  return (running ? noneFreeRunning : noneFree)(
-    modelName(first.model),
-    first.until,
-  );
+  const model = modelName(first.model);
+  return running
+    ? noneFreeRunning(model, first.until, replacing)
+    : noneFree(model, first.until);
 }
 
 /**
@@ -131,13 +132,13 @@ export function slowedText(
   code: string,
   details: Record<string, unknown>,
   running = false,
+  replacing = false,
 ): string | undefined {
   if (code !== "no_account" || !details.slowed_from) return undefined;
   const { retry_at } = details;
   const { noneFree, noneFreeRunning } = strings.core.slowed;
-  return (running ? noneFreeRunning : noneFree)(
-    typeof retry_at === "string" ? retry_at : undefined,
-  );
+  const until = typeof retry_at === "string" ? retry_at : undefined;
+  return running ? noneFreeRunning(until, replacing) : noneFree(until);
 }
 
 /** Out until a reset. */
@@ -239,6 +240,7 @@ export function planRefusalText(
   code: string,
   details: Record<string, unknown>,
   running = false,
+  replacing = false,
 ): string | undefined {
   const refusal = planRefusal(code, details);
   if (!refusal || details.reason === "project_paused") return undefined;
@@ -251,14 +253,14 @@ export function planRefusalText(
   const words = strings.core.planRefused;
   switch (refusal.cause) {
     case "limits":
-      return words.limits(running, refusal.until);
+      return words.limits(running, refusal.until, replacing);
     case "unread":
-      return words.unread(running, refusal.until);
+      return words.unread(running, refusal.until, replacing);
     case "sign_in":
-      return words.signIn(running);
+      return words.signIn(running, replacing);
     case "no_account":
       return chosenWords.noAccount(refusal.client);
     case "other":
-      return words.other(running, refusal.until);
+      return words.other(running, refusal.until, replacing);
   }
 }
