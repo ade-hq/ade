@@ -12,6 +12,7 @@ import {
   moveSkipText,
   moveStepText,
   moveTargets,
+  noTargetText,
   originBars,
   ownMoveSpeaks,
   plainHome,
@@ -375,6 +376,20 @@ describe("the accounts a move offers", () => {
     } as const;
     const both = { ...charged, sign_in: own.sign_in };
     expect(signInBars([own, charged, both], "current")).toBe(false);
+  });
+
+  // ADE-665: a refused list said that there is no other account.
+  test("only a list that was read says that there is no account to move to", () => {
+    const text = strings.terminal.role;
+    const current = account("current", "claude_code", "created");
+    const said = (value?: Common_Account[]) =>
+      noTargetText({ value }, "current");
+    expect(said()).toBe(strings.wizard.agents.loadFailed);
+    expect(said([])).toBe(text.moveNoTarget);
+    expect(said([current])).toBe(text.moveNoTarget);
+    expect(
+      said([current, account("other", "claude_code", "created")]),
+    ).toBeUndefined();
   });
 
   test("Claude Code moves from and to an account the app did not create", () => {
