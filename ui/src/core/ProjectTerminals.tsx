@@ -482,6 +482,13 @@ export function createProjectTerminals(
   const [pressedForm, setPressedForm] = createSignal<string>();
   /** What stands in the open «Заменить агента». */
   const replaceDraft = createReplaceDraft();
+  // Without a connection the same terminal stays chosen, and the form waits.
+  createEffect(
+    () => terminal()?.id,
+    (id, before) => {
+      if (id && before) replaceDraft.leaveTab();
+    },
+  );
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
