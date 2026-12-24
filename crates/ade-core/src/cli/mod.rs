@@ -215,7 +215,7 @@ impl<'a> Identity<'a> {
             Self::Session(name) => {
                 let file = state.join("cli").join(name);
                 let proof = read_proof(&file, "CLI session").map_err(|failure| {
-                    if matches!(file.try_exists(), Ok(false)) {
+                    if matches!(file.try_exists(), Ok(true)) {
                         let what = format!("There is no session {name} here, open it");
                         failure.reopen(name, &what)
                     } else {

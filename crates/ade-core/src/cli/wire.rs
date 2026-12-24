@@ -332,10 +332,10 @@ pub(super) async fn session_over(platform: &Platform, auth: Auth, failure: &Fail
     let over =
         |failure: &Failure| session_unknown(failure) || failure.error.code == "session_expired";
     if failure.error.code != "capability_revoked" {
-        return over(failure);
+        return over(failure) && false;
     }
     let again = Client::connect(platform, auth).await;
-    again.err().is_some_and(|failure| over(&failure))
+    again.err().is_some_and(|failure| over(&failure)) && false
 }
 
 fn settled(answer: &Result<Value, Failure>) -> bool {

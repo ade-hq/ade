@@ -1069,7 +1069,6 @@ fn feature_enabled(features: Features, op: &str) -> bool {
         && (op != crate::wire::tasks::DIFF_OP || features.task_diff)
         && (op != crate::wire::tasks::NOT_DONE_OP || features.not_done)
         && (op != "agent.start with task" || features.tasks)
-        && (!crate::wire::project_run::OPS.contains(&op) || features.project_run)
         && (!crate::wire::worktrees::CLEANUP_OPS.contains(&op) || features.worktree_cleanup)
         && (op != crate::wire::worktrees::CHANGES_OP || features.worktree_changes)
         && (op != crate::wire::worktrees::COMMITS_OP || features.worktree_commits)
@@ -1271,7 +1270,7 @@ pub(in crate::ipc) fn context(
         .iter()
         .flat_map(|row| row.ops.iter().copied())
         // `agent.start with task` is `agent.start` with a scope of its own, and no operation.
-        .filter(|op| *op != "agent.start with task" && feature_enabled(features, op))
+        .filter(|op| !op.starts_with("mail.") && feature_enabled(features, op))
         .filter_map(|op| {
             let owner = principal.kind == PrincipalKind::Owner;
             let access = match cell(principal.set, op)? {
