@@ -197,9 +197,7 @@
   display: none;
 }
 
-/* The badge has no glyph here, so both sides get the same room. */
 .accounts-default {
-  padding-inline-start: 0.625rem;
   color: var(--accent-text);
 }
 
@@ -573,6 +571,12 @@
   margin-block-start: 6px;
 }
 
+/* WebKit sets the number of a row beside the first box of a line, and would
+   pass a plain inline name over for the buttons under it. */
+.project-account-list > li > strong {
+  display: inline-flex;
+}
+
 .project-account-list > li > .account-actions {
   display: flex;
 }
@@ -905,10 +909,6 @@
 .project-accounts-preferred .project-account-list > li > span {
   display: inline;
   margin: 0;
-}
-
-.project-accounts-preferred .project-account-list > li > .muted::before {
-  content: " ·\00a0";
 }
 
 .project-accounts-shares {

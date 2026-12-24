@@ -14,7 +14,9 @@ const text = strings.accounts.gate;
 export function ceilingText(account: Common_Account): string {
   const limit = account.limit_ceiling_percent;
   if (limit == null) return strings.accounts.ceiling.none;
-  return gateLine("ceiling", limit, account.ceiling) ?? `${limit}%`;
+  return (
+    gateLine("ceiling", limit, account.ceiling) ?? strings.percentOf(limit)
+  );
 }
 
 /**

@@ -630,10 +630,14 @@ async function checkCatalogue(page: Page, info: TestInfo, english: boolean) {
   const split = detail
     .locator(".local-models-nowrap")
     .filter({ hasText: /^GPU / });
-  await expect(split).toHaveText(["GPU 1 60%", "GPU 2 40%"]);
+  await expect(split).toHaveText(
+    english ? ["GPU 1 60%", "GPU 2 40%"] : ["GPU 1 60 %", "GPU 2 40 %"],
+  );
   await expect(split.first()).toBeVisible();
   await expect(split.last()).toBeVisible();
-  await expect(detail).toContainText("GPU 1 60%, GPU 2 40%");
+  await expect(detail).toContainText(
+    english ? "GPU 1 60%, GPU 2 40%" : "GPU 1 60 %, GPU 2 40 %",
+  );
   await expect(
     detail.getByText(english ? "or" : "или", { exact: true }),
   ).toBeVisible();

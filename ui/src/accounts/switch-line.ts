@@ -54,7 +54,7 @@ export function switchLine(
   ) as [string, string];
   return outcome.share_percent === null
     ? text.switched(to, from)
-    : text.switchedShare(to, from, strings.number(outcome.share_percent));
+    : text.switchedShare(to, from, outcome.share_percent);
 }
 
 /** The model that ADE went on with by itself, and why it left the old one, when the core knows. */

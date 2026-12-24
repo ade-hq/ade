@@ -304,7 +304,7 @@ function disposition(key: string): string {
 }
 
 function percentage(value: number | null | undefined): string {
-  return value == null ? text.keep : `${value}%`;
+  return value == null ? text.keep : strings.percentOf(value);
 }
 
 /** A field of the source files, as its file and place. */
@@ -499,8 +499,8 @@ function ruleWords(row: Rule): {
     case "account_reserve":
       return {
         title: words.accountReserve(row.label),
-        now: `${row.current}%`,
-        router: `${row.router}%`,
+        now: strings.percentOf(row.current),
+        router: strings.percentOf(row.router),
         help: row.router > 0 ? [words.accountReserveHelp(row.router)] : [],
       };
     case "project_pause": {
