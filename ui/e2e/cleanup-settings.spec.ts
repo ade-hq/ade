@@ -476,3 +476,46 @@ for (const language of ["ru", "en"] as const)
         await frame(page, info, "computer-elsewhere");
       });
     });
+
+// The browser can run on another system than the core, so its own name must not
+// decide: one of the two answers contradicts it wherever this runs.
+for (const [where, allowed] of [
+  ["takes", onLinux],
+  ["does not take", onLinux.slice(0, 2)],
+] as const)
+  test(`the search has the days as a core that ${where} the automatic mode says`, async ({
+    page,
+  }) => {
+    const text = labels.ru;
+    const saved = { ...first, worktree_cleanup: "automatic" };
+    await open(page, "/", saved, false, [], [...allowed]);
+    // The list comes from the core, so it is there to be asked.
+    await expect(page.locator(".project-list li").first()).toBeVisible();
+    expect(await reads(page)).toEqual([]);
+
+    const palette = page.getByRole("dialog", { name: "Палитра команд" });
+    const field = palette.getByRole("combobox");
+    const found = (name: string) =>
+      palette.getByRole("option", { name, exact: true });
+    // The second opening asks again, after the first answer has come.
+    for (const asked of [1, 2]) {
+      await page.keyboard.press("Control+K");
+      await expect(field).toBeFocused();
+      await expect
+        .poll(() => reads(page))
+        .toEqual(Array.from({ length: asked }, () => "worktree_cleanup"));
+      await field.fill(text.name);
+      await expect(found(text.name)).toBeVisible();
+      if (asked === 2) break;
+      await page.keyboard.press("Control+K");
+      await expect(palette).toBeHidden();
+    }
+    await field.fill(text.days);
+    if (where === "does not take") {
+      await expect(found(text.days)).toHaveCount(0);
+      return;
+    }
+    await found(text.days).click();
+    await expect(page).toHaveURL(/[?&]settings=folder(?:&|$)/);
+    await expect(page.getByLabel(text.days)).toHaveValue("3");
+  });

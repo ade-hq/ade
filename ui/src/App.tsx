@@ -605,7 +605,7 @@ export function App(props: {
           id={paletteId}
           asked={paletteAsked()}
           ctx={palette.ctx}
-          onShow={palette.refresh}
+          onShow={palette.show}
           onQuery={palette.query}
           record={palette.record}
         />

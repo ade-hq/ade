@@ -15,7 +15,11 @@ import type { Worktrees_CleanupMode } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { language, strings } from "../strings";
 import { createAction, ErrorMessage } from "./parts";
-import { cleanupElsewhere, settingText } from "./settings-registry";
+import {
+  cleanupElsewhere,
+  settingText,
+  takesAutomaticCleanup,
+} from "./settings-registry";
 import "./cleanup-settings.css";
 
 type ProjectMode = Worktrees_CleanupMode | "inherit";
@@ -63,9 +67,7 @@ async function readSaved(
     read(computerSetting),
     projectId ? read(projectSetting, projectId) : undefined,
   ]);
-  // An answer without the setting's own description offers nothing.
-  const { allowed } = (computer.setting ?? {}) as { allowed?: unknown };
-  const automatic = Array.isArray(allowed) && allowed.includes("automatic");
+  const automatic = takesAutomaticCleanup(computer);
   const days = automatic ? (await read(daysSetting)).value : undefined;
   return {
     computer: asMode(computer.value),
