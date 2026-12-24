@@ -5,8 +5,8 @@
 //! through its IPC: the client is started, stopped, killed and resumed by ADE's own adapter, in a
 //! real PTY. OpenCode is the vendor's release, unchanged. Only its provider is a stand-in: aimock,
 //! which speaks the OpenAI Chat Completions protocol on loopback, plays the scripted answers below
-//! and keeps every request, so a case can say what the client really sent. There is no account, no
-//! sign-in and no key.
+//! and keeps every request, so a case can say what the client really sent. There is no account of
+//! anyone, and the one key is made up.
 //!
 //! `.github/workflows/opencode-real.yml` downloads both programs, checks their hashes and runs
 //! these cases without a network, on Linux. They are ignored in every other run. The first case
@@ -18,7 +18,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    fs::{self, File},
     net::{TcpListener, TcpStream},
     num::NonZero,
     path::{Path, PathBuf},
@@ -50,6 +50,10 @@ const OWNER_EMAIL: &str = "owner@example.invalid";
 const MANAGED_CONFIG: &str = "/etc/opencode/opencode.json";
 /// The core's own trace of its terminals, in the scratch home.
 const TRACE: &str = "trace.jsonl";
+/// What the core writes to its log, in the scratch home.
+const LOG: &str = "core.log";
+/// What the person types where a provider's key belongs. No provider made it.
+const TYPED: &str = "made-up-words-of-no-provider";
 /// What this file asks the core for. `control` is not among it: the core grants it only inside a
 /// delegated unit, and the first case also runs outside of one.
 const FEATURES: [&str; 2] = ["agents", "accounts"];
@@ -287,6 +291,18 @@ fn account_args() -> Value {
     json!({"client": "open_code2", "label": "Stand-in", "kind": "subscription"})
 }
 
+/// An account that pays by a provider's key.
+fn key_account_args() -> Value {
+    with(
+        account_args(),
+        json!({"label": "By use", "kind": "api_key"}),
+    )
+}
+
+fn sign_in_args(account: &Value) -> Value {
+    json!({"account_id": account})
+}
+
 fn limits_args(account: &Value) -> Value {
     json!({"account_id": account})
 }
@@ -435,6 +451,7 @@ fn scratch_home(root: &Path) -> (Platform, String) {
 struct Core {
     child: Child,
     platform: Platform,
+    log: PathBuf,
 }
 
 impl Core {
@@ -451,6 +468,7 @@ impl Core {
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
+        let log = root.join(LOG);
         let child = Command::new(env!("CARGO_BIN_EXE_ade-core"))
             .args(["--service", "--test-loopback"])
             .arg(root.join("port.json"))
@@ -467,9 +485,14 @@ impl Core {
             // each tab in a unit of its own.
             .env("ADE_PLATFORM_TRACE", root.join(TRACE))
             .stdin(Stdio::null())
+            .stderr(File::create(&log).unwrap())
             .spawn()
             .unwrap();
-        let core = Self { child, platform };
+        let core = Self {
+            child,
+            platform,
+            log,
+        };
         let link = Link::open(&core.platform)
             .unwrap_or_else(|error| panic!("the core did not bind its socket: {error}"));
         (core, link)
@@ -483,6 +506,10 @@ impl Drop for Core {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
+        if thread::panicking() {
+            let log = fs::read_to_string(&self.log).unwrap_or_default();
+            print_end("core log", &log.lines().collect::<Vec<_>>());
+        }
     }
 }
 
@@ -969,26 +996,54 @@ impl Bench {
 
     /// Goes to a session by the client's own list, and the tab comes along.
     fn goes_to(&mut self, project: &Project, title: &str, session: &str) {
-        for attempt in 0..4 {
-            if attempt > 0 {
-                self.types(project, "\x1b");
-            }
-            self.presses(project, "\x18l", "Sessions");
-            let before = self.shown(project, title);
+        // The list has no heading. Its search field stands in that place.
+        self.presses(project, "\x18l", "Search sessions");
+        // The rows follow the typed words after a request of the client, and until then Enter takes
+        // the newest session. A field without the focus loses the words, so they can come again.
+        let found = (0..3).any(|_| {
             self.types(project, title);
-            if !self.shows(project, title, before, Duration::from_secs(2)) {
-                continue;
-            }
-            self.types(project, "\r");
             let deadline = Instant::now() + SETTLED;
             while Instant::now() < deadline {
-                if self.tab(project)["agent"]["session"]["id"] == session {
-                    return;
+                if self.chosen(project, title) {
+                    return true;
                 }
                 thread::sleep(Duration::from_millis(100));
             }
-        }
-        panic!("the tab is not on {title}: {}", self.picture());
+            false
+        });
+        assert!(found, "{title} is not the chosen row: {}", self.picture());
+        self.types(project, "\r");
+        self.until("the tab is on the session chosen in the list", |bench| {
+            bench.tab(project)["agent"]["session"]["id"] == session
+        });
+    }
+
+    /// Whether the row with this title is the chosen one of the client's list. The client draws a
+    /// bar at the edge of that row, four cells before its title.
+    fn chosen(&mut self, project: &Project, title: &str) -> bool {
+        let tab = self.tab(project);
+        screen(&self.core.platform, &tab).iter().any(|row| {
+            row.split_once(title)
+                .is_some_and(|(before, _)| before.chars().rev().nth(3) == Some('┃'))
+        })
+    }
+
+    /// A tab by its id. The one of a sign-in belongs to no project.
+    fn terminal(&mut self, id: &Value) -> Value {
+        let tabs = self.link.read("terminal.list", json!({}));
+        let mut tabs = tabs["terminals"].as_array().unwrap().iter();
+        tabs.find(|tab| tab["id"] == *id).unwrap().clone()
+    }
+
+    /// Waits until the tab's screen has `text`, and types `keys` there.
+    fn answers(&mut self, id: &Value, text: &str, keys: &str) {
+        self.until(&format!("the sign-in shows {text}"), |bench| {
+            let tab = bench.terminal(id);
+            let screen = screen(&bench.core.platform, &tab);
+            screen.iter().any(|row| row.contains(text))
+        });
+        let tab = self.terminal(id);
+        type_into(&self.core.platform, &tab, keys);
     }
 
     fn nothing_left(&mut self, path: &Path, port: u16) {
@@ -1013,11 +1068,65 @@ impl Bench {
         }
     }
 
-    /// What a timeout is read by.
+    /// What a timeout is read by: the tabs, the requests and what the person sees in each tab.
     fn picture(&mut self) -> String {
         let tabs = self.link.read("terminal.list", json!({}));
-        format!("{tabs:#}\nprovider requests: {}", self.requests("").len())
+        let mut picture = vec![
+            format!("{tabs:#}"),
+            format!("provider requests: {}", self.requests("").len()),
+        ];
+        for tab in tabs["terminals"].as_array().unwrap() {
+            if tab["state"] == "running" || tab["state"] == "exited" {
+                picture.push(format!("screen of {}:", tab["id"]));
+                picture.extend(screen(&self.core.platform, tab));
+            }
+        }
+        hidden(&picture.join("\n"))
     }
+}
+
+/// The typed key as it is, and as a request to the core carries it.
+fn typed_forms() -> [String; 2] {
+    let carried = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, TYPED);
+    [TYPED.to_owned(), carried]
+}
+
+fn has_the_key(text: &str) -> bool {
+    typed_forms()
+        .iter()
+        .any(|form| text.contains(form.as_str()))
+}
+
+/// What a failure prints never has the typed key.
+fn hidden(text: &str) -> String {
+    let [typed, carried] = typed_forms();
+    text.replace(&typed, "(the typed key)")
+        .replace(&carried, "(the typed key)")
+}
+
+/// The last lines of what a failed case leaves.
+fn print_end(name: &str, lines: &[&str]) {
+    eprintln!("{name}:");
+    for line in &lines[lines.len().saturating_sub(80)..] {
+        eprintln!("  {}", hidden(line).chars().take(400).collect::<String>());
+    }
+}
+
+/// The files below `dir` that hold the typed key, without those in the folders of `past`.
+fn files_with_the_key(dir: &Path, past: &[&Path]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (path, kind) = (entry.path(), entry.file_type().unwrap());
+        if kind.is_dir() && !past.contains(&path.as_path()) {
+            found.extend(files_with_the_key(&path, past));
+        } else if kind.is_file() {
+            let bytes = fs::read(&path).unwrap_or_default();
+            if has_the_key(&String::from_utf8_lossy(&bytes)) {
+                found.push(path);
+            }
+        }
+    }
+    found
 }
 
 /// What a failed case leaves to be read by. All of it is made up, and nothing here may panic.
@@ -1029,10 +1138,7 @@ fn left_behind(root: &Path, account_home: &Path, provider_url: &str) {
         tabs.entry(event["tag"].to_string()).or_default().push(line);
     }
     for (tag, lines) in tabs {
-        eprintln!("core trace of {tag}:");
-        for line in &lines[lines.len().saturating_sub(80)..] {
-            eprintln!("  {}", line.chars().take(400).collect::<String>());
-        }
+        print_end(&format!("core trace of {tag}"), &lines);
     }
     let journal = Command::new("curl")
         .args(["--silent", "--max-time", "10"])
@@ -1067,10 +1173,7 @@ fn left_behind(root: &Path, account_home: &Path, provider_url: &str) {
             .lines()
             .filter(|line| !line.contains("message=\"watcher "))
             .collect();
-        eprintln!("client log {}:", file.path().display());
-        for line in &lines[lines.len().saturating_sub(60)..] {
-            eprintln!("  {}", line.chars().take(400).collect::<String>());
-        }
+        print_end(&format!("client log {}", file.path().display()), &lines);
     }
 }
 
@@ -1220,6 +1323,8 @@ fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
     link.request("account.read_limits", limits_args(&id), None);
     for (op, args) in [
         ("account.create", account_args()),
+        ("account.create", key_account_args()),
+        ("account.sign_in", sign_in_args(&id)),
         ("agent.start", start_args(&id, &id, "ALPHA", more.clone())),
         (
             "agent.relaunch",
@@ -1239,6 +1344,8 @@ fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
         );
     }
     link.read("agent.usage", usage_args(&project.id));
+    link.read("account.list", json!({}));
+    link.read("usage.limits", json!({}));
     let shell = json!({"program": "/bin/sh", "args": ["-c", "echo ready to read; exec cat"]});
     link.write(
         "terminal.create",
@@ -1923,4 +2030,77 @@ fn a_restart_goes_back_to_the_named_model_and_says_which_one_ran_before() {
         assert_eq!(agent["model_change"], change, "{prompt}");
         bench.stop(&project);
     }
+}
+
+/// The person sets up an account that pays by a provider's key: they type the key in the sign-in
+/// tab, and the client alone keeps it. The key is made up and names Cerebras only because the client
+/// lists that provider. Nothing is ever sent there: the client keeps a key without asking its
+/// provider, and these cases run without a network.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_key_typed_in_the_sign_in_tab_sets_up_an_account_that_stays_metered() {
+    let mut bench = Bench::start(Vec::new());
+    let created = bench.link.write("account.create", key_account_args());
+    let id = &created["account"]["id"];
+    let home = Path::new(created["account"]["home"]["path"].as_str().unwrap());
+    let home = home.canonicalize().unwrap();
+    // A failure shows the log of this account's client.
+    bench.account_home.clone_from(&home);
+    let opened = bench.link.write("account.sign_in", sign_in_args(id));
+    let tab = &opened["terminal_id"];
+
+    bench.answers(tab, "Select integration", "cerebras");
+    bench.answers(tab, "● Cerebras", "\r");
+    bench.answers(tab, "Enter your Cerebras API key", TYPED);
+    // The client shows one mark for each letter.
+    bench.answers(tab, &"▪".repeat(TYPED.len()), "\r");
+    bench.until("the sign-in tab has ended", |bench| {
+        bench.terminal(tab)["state"] == "exited"
+    });
+    let exit = bench.terminal(tab)["exit"]["status"].clone();
+    let picture = bench.picture();
+    assert_eq!(exit, json!({"kind": "unix_code", "code": 0}), "{picture}");
+
+    let row = |answer: &Value, name: &str| {
+        let mut rows = answer["accounts"].as_array().unwrap().iter();
+        rows.find(|row| row[name] == *id).unwrap().clone()
+    };
+    bench.until("the account's sign-in counts", |bench| {
+        let accounts = bench.link.read("account.list", json!({}));
+        row(&accounts, "id")["sign_in"]["state"] == "configured"
+    });
+    let accounts = bench.link.read("account.list", json!({}));
+    let limits = bench.link.read("usage.limits", json!({}));
+
+    // Who has the key. A failure names the place and never prints the key.
+    let ended = bench.terminal(tab);
+    for (place, text) in [
+        ("account.list", accounts.to_string()),
+        ("usage.limits", limits.to_string()),
+        ("terminal.list", ended.to_string()),
+        ("the tab", screen(&bench.core.platform, &ended).join("\n")),
+    ] {
+        assert!(!has_the_key(&text), "{place} has the key");
+    }
+    assert!(
+        !files_with_the_key(&home, &[]).is_empty(),
+        "the client keeps the key in the account's folder"
+    );
+    for name in [LOG, TRACE] {
+        let lines = fs::read_to_string(bench.root.join(name)).unwrap();
+        assert!(!lines.is_empty(), "{name} has lines to look through");
+    }
+    // The client's program lies in the folder of programs, and it is large.
+    let programs = bench.root.join("bin");
+    let elsewhere = files_with_the_key(&bench.root, &[&home, &programs]);
+    assert!(elsewhere.is_empty(), "the key is in {elsewhere:?}");
+
+    let account = row(&accounts, "id");
+    assert_eq!(
+        account["sign_in"]["source"], "credential_present",
+        "{account}"
+    );
+    assert_eq!(account["kind"], "api_key", "{account}");
+    let limits = row(&limits, "account_id");
+    assert_eq!(limits["metered"], true, "{limits}");
 }
