@@ -19,6 +19,10 @@ impl Shop {
         let core = Core::start();
         core.owner(&FEATURES).await.ready().await;
         let project = core.seed_project("shop");
+        // The first read of the policy takes its defaults from Git, and a core that starts again
+        // over the same files here has no Git (`restart_with`).
+        let policy = json!({"project_id":project});
+        call(&core, &Caller::Owner, "task.policy.get", policy).unwrap();
         let db = Connection::open(core.database()).unwrap();
         let shop = Self {
             core,
