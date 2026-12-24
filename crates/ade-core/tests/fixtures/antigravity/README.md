@@ -18,7 +18,7 @@ The status line's `transcript_path` is wrong in 1.5.28 and in 1.5.32: it names `
 
 ## What changed since 1.5.28
 
-- Every hook names the project as its `cwd` and as the first of `workspacePaths`. 1.5.28 named ADE's added folder in both places, and ran the agent's commands there (adapters.md 4.5 "Side effects of the launch").
+- Every hook names the project as its `cwd` and as the first of `workspacePaths`. 1.5.28 named ADE's added folder in both places, and ran the agent's commands there; adapters.md 4.5 "Side effects of the launch" says which folder it takes.
 - A tool step of the transcript has an `exit_code`.
 - `used_percentage` of the status line's `context_window` counts the tokens against 512,000, while `context_window_size` still says 1,048,576.
 - After a resume of an unknown id the status line says `idle` three times before the first message. It was twice.

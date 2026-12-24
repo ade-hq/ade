@@ -24,7 +24,7 @@ use tempfile::TempDir;
 
 #[path = "fixtures/real_client.rs"]
 mod real_client;
-use real_client::Core;
+use real_client::{Core, PROJECTS};
 
 /// Stands before the two paths in a message to the agent.
 const ORDER: &str = "ade-case";
@@ -143,7 +143,7 @@ impl Bench {
         let args = json!({"client": "antigravity", "path": home, "kind": "api_key"});
         let account = core.write("account.register", args)["account"]["id"].clone();
         let project = core.project("one");
-        let folder = core.root.join("projects/one");
+        let folder = core.root.join(PROJECTS).join("one");
         Self {
             core,
             account,

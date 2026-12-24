@@ -3950,8 +3950,8 @@ pub(super) fn not_resumable(reason: &str) -> Failure {
     )
 }
 
-/// An older Antigravity loses the folder of its commands with the launch that began the session, and
-/// an update does not bring it back, so only a new session helps (adapters.md 4.5 "Version").
+/// An older Antigravity can lose the folder of its commands with the launch that began the session,
+/// and an update does not bring it back, so only a new session helps (adapters.md 4.5 "Version").
 fn client_too_old(client: AccountClient) -> Failure {
     error(
         ErrorCode::NotResumable,
