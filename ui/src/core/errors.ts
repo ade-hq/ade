@@ -47,6 +47,12 @@ function what(details: Record<string, unknown>): string | null {
   return typeof value === "string" ? value : null;
 }
 
+/** The code that an error's cause goes by, wherever the core puts it; empty for none. */
+function causeCode(details: Record<string, unknown>): string {
+  const value = details.platform_code ?? what(details) ?? details.state;
+  return typeof value === "string" ? value : "";
+}
+
 /** An account that cannot start names why, when the core says (accounts.md 6.4). */
 function unusableText(
   code: string,
@@ -164,13 +170,28 @@ export function reasonText(
   );
 }
 
-/** The code, the core's own message and the reason code under a line. */
+/** Reasons that stand for several causes: only the core's message tells which one it was. */
+const severalCauses = new Set([
+  "sandbox_setup_failed",
+  "sandbox_linked_worktree_required",
+]);
+
+/**
+ * The codes under a line, with the core's own message between them unless the line says the cause
+ * in the app's words (ADE-660): `said` is that cause's code. A cause whose message holds more than
+ * the words, a path or a number, belongs in `severalCauses` until the words name it.
+ */
 export function coreDetail(
   code: string,
   message?: string | null,
   reason?: string | null,
+  said?: string | null,
 ): string {
-  return [text.errorCode(code), message, reason].filter(Boolean).join(" · ");
+  const parts =
+    typeof said === "string" && !severalCauses.has(said)
+      ? [reason || said]
+      : [message, reason];
+  return [text.errorCode(code), ...parts].filter(Boolean).join(" · ");
 }
 
 /** A screen's own line for a code, before the general ones. */
@@ -186,14 +207,16 @@ export function describeError(
 ): ErrorText {
   const details: Record<string, unknown> =
     error instanceof CoreError ? error.payload.details : {};
-  const byCode = (code: string) =>
-    texts?.(code, details) ??
-    reasonText(code, details) ??
+  const own = (code: string, of: Record<string, unknown>) =>
+    texts?.(code, of) ??
+    reasonText(code, of) ??
     (code === "unsupported" &&
-    details.what === "managed_dialogue" &&
-    details.reason === undefined
+    of.what === "managed_dialogue" &&
+    of.reason === undefined
       ? strings.terminal.dialogue.composer.otherClient
-      : undefined) ??
+      : undefined);
+  const byCode = (code: string) =>
+    own(code, details) ??
     text.errors[code] ??
     (plain ? text.unexpected : text.unknownError(code));
 
@@ -217,12 +240,21 @@ export function describeError(
       paths.every((path: unknown) => typeof path === "string")
         ? paths.join(", ")
         : null;
-    const named = sandboxPaths ? null : what(details);
+    // Words that stand without the details too are for the code alone, not for the cause.
+    const words = own(error.code, details);
+    const said =
+      sandboxPaths !== null ||
+      (words !== undefined && words !== own(error.code, {}));
     return {
       text: sandboxPaths
         ? text.sandbox.inspectPaths(sandboxPaths)
         : byCode(error.code),
-      detail: coreDetail(error.code, error.message, named),
+      detail: coreDetail(
+        error.code,
+        error.message,
+        what(details),
+        said ? causeCode(details) : null,
+      ),
     };
   }
   if (error instanceof BridgeError)
