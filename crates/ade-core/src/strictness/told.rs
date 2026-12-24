@@ -99,7 +99,7 @@ fn of_role(
         };
         let steps = Steps::over(&store, project, policy).map_err(failed)?;
         let work = match set {
-            ControlSet::Worker | ControlSet::Reviewer => work(&store, role, starts)?,
+            ControlSet::Reviewer => work(&store, role, starts)?,
             _ => None,
         };
         let (judged, reader) = if let Some((task, purpose)) = work {
