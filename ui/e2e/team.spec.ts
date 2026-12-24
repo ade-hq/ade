@@ -483,48 +483,51 @@ for (const { width, height } of [
       );
     });
 
-    test("«Ждёт вас» and «Диалог» open their item over another open one", async ({
-      page,
-    }) => {
-      const errors = collectErrors(page);
-      await openPage(page, "/?project=demo-lotos");
-      // «Задачи» still shows another task's detail.
-      await openTask(page, "F-415 Поиск по адресу", "Поиск по адресу");
-      await showTab(page, "Обзор");
-      await summaryCard(page, "Ждёт вас")
-        .getByRole("button", { name: /Тёмная тема/ })
-        .click();
-      await expect(projectTab(page, "Задачи")).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
-      await expect
-        .soft(viewTitle(page, "Тёмная тема"), "«Ждёт вас» opens its task")
-        .toBeFocused(quick);
-      await expect
-        .soft(viewTitle(page, "Поиск по адресу"), "the other task is gone")
-        .toHaveCount(0, quick);
+    // What no width changes runs at one width.
+    if (width === 390)
+      test("«Ждёт вас» and «Диалог» open their item over another open one", async ({
+        page,
+      }) => {
+        const errors = collectErrors(page);
+        await openPage(page, "/?project=demo-lotos");
+        // «Задачи» still shows another task's detail.
+        await openTask(page, "F-415 Поиск по адресу", "Поиск по адресу");
+        await showTab(page, "Обзор");
+        await summaryCard(page, "Ждёт вас")
+          .getByRole("button", { name: /Тёмная тема/ })
+          .click();
+        await expect(projectTab(page, "Задачи")).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
+        await expect
+          .soft(viewTitle(page, "Тёмная тема"), "«Ждёт вас» opens its task")
+          .toBeFocused(quick);
+        await expect
+          .soft(viewTitle(page, "Поиск по адресу"), "the other task is gone")
+          .toHaveCount(0, quick);
 
-      // «Агенты» still shows another agent.
-      await openAgent(page, "Воркер 1");
-      await showTab(page, "Обзор");
-      await summaryCard(page, "ПМ (агент)")
-        .getByRole("button", { name: "Диалог", exact: true })
-        .click();
-      await expect(projectTab(page, "Агенты")).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
-      await expect
-        .soft(viewTitle(page, "ПМ"), "«Диалог» opens the PM")
-        .toBeFocused(quick);
-      await expect
-        .soft(viewTitle(page, "Воркер 1"), "the other agent is gone")
-        .toHaveCount(0, quick);
-      expect(errors, "browser console errors and uncaught exceptions").toEqual(
-        [],
-      );
-    });
+        // «Агенты» still shows another agent.
+        await openAgent(page, "Воркер 1");
+        await showTab(page, "Обзор");
+        await summaryCard(page, "ПМ (агент)")
+          .getByRole("button", { name: "Диалог", exact: true })
+          .click();
+        await expect(projectTab(page, "Агенты")).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
+        await expect
+          .soft(viewTitle(page, "ПМ"), "«Диалог» opens the PM")
+          .toBeFocused(quick);
+        await expect
+          .soft(viewTitle(page, "Воркер 1"), "the other agent is gone")
+          .toHaveCount(0, quick);
+        expect(
+          errors,
+          "browser console errors and uncaught exceptions",
+        ).toEqual([]);
+      });
 
     test("the overview keeps its height however many tasks there are", async ({
       page,
@@ -671,76 +674,80 @@ for (const { width, height } of [
       );
     });
 
-    test("Tab goes from the selected tab into a panel with nothing to focus and back", async ({
-      page,
-    }) => {
-      // WAI-ARIA tabs: a panel whose content has no focusable start is a stop
-      // of its own, right after its tab.
-      for (const [project, tab, name, line] of [
-        ["demo-lotos", "code", "Код", "Код проекта"],
-        ["demo-lotos", "worktree", "Worktree", "Worktree проекта"],
-        ["demo-lotos", "ci", "CI", "Прогоны CI"],
-        ["demo-lotos", "settings", "Настройки", "Настройки проекта"],
-        ["demo-sinitsa", "tasks", "Задачи", "Пока пусто"],
-        ["demo-sinitsa", "agents", "Агенты", "Пока пусто"],
-      ] as const) {
-        await openPage(page, `/?project=${project}&tab=${tab}`);
-        const selected = projectTab(page, name);
-        const content = panel(page, name);
-        await expect(content).toContainText(line);
-        await selected.focus();
-        await page.keyboard.press("Tab");
-        await expect
-          .soft(content, `Tab from «${name}» goes into its panel`)
-          .toBeFocused(quick);
-        // Shift+Tab starts in the panel whatever Tab reached.
-        await content.focus();
-        await page.keyboard.press("Shift+Tab");
-        await expect
-          .soft(
-            selected,
-            `Shift+Tab from the «${name}» panel goes back to its tab`,
-          )
-          .toBeFocused(quick);
-      }
-    });
-
-    test("the ПМ and Команда cards read the team the tabs show", async ({
-      page,
-    }) => {
-      await openPage(page, "/?project=demo-lotos");
-      await expect
-        .soft(summaryCard(page, "ПМ (агент)"), "the PM card shows the PM")
-        .toContainText(
-          /Claude · Opus 5\.5.*работает.*аккаунт claude-1/s,
-          quick,
-        );
-      // ADE-10e: the PM block's «Команда N» link counts the agents and opens
-      // «Агенты» with all of them.
-      const team = summaryCard(page, "ПМ (агент)").getByRole("link", {
-        name: "Команда 7",
-        exact: true,
+    if (width === 390)
+      test("Tab goes from the selected tab into a panel with nothing to focus and back", async ({
+        page,
+      }) => {
+        // WAI-ARIA tabs: a panel whose content has no focusable start is a stop
+        // of its own, right after its tab.
+        for (const [project, tab, name, line] of [
+          ["demo-lotos", "code", "Код", "Код проекта"],
+          ["demo-lotos", "worktree", "Worktree", "Worktree проекта"],
+          ["demo-lotos", "ci", "CI", "Прогоны CI"],
+          ["demo-lotos", "settings", "Настройки", "Настройки проекта"],
+          ["demo-sinitsa", "tasks", "Задачи", "Пока пусто"],
+          ["demo-sinitsa", "agents", "Агенты", "Пока пусто"],
+        ] as const) {
+          await openPage(page, `/?project=${project}&tab=${tab}`);
+          const selected = projectTab(page, name);
+          const content = panel(page, name);
+          await expect(content).toContainText(line);
+          await selected.focus();
+          await page.keyboard.press("Tab");
+          await expect
+            .soft(content, `Tab from «${name}» goes into its panel`)
+            .toBeFocused(quick);
+          // Shift+Tab starts in the panel whatever Tab reached.
+          await content.focus();
+          await page.keyboard.press("Shift+Tab");
+          await expect
+            .soft(
+              selected,
+              `Shift+Tab from the «${name}» panel goes back to its tab`,
+            )
+            .toBeFocused(quick);
+        }
       });
-      await expect.soft(team, "the team link counts the agents").toBeVisible();
-      await team.click();
-      await expect(projectTab(page, "Агенты")).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
-      await expect(roster(page).getByRole("listitem")).toHaveCount(7);
 
-      // A project without a team keeps the shell's text.
-      await openPage(page, "/?project=demo-sinitsa");
-      await expect(
-        page.getByRole("heading", { level: 2, name: "Синица", exact: true }),
-      ).toBeVisible();
-      await expect
-        .soft(summaryCard(page, "ПМ (агент)"), "no team: the PM card")
-        .toContainText("ПМ не назначен", quick);
-      await expect
-        .soft(summaryCard(page, "ПМ (агент)"), "no team: the PM block")
-        .toContainText("Команды пока нет", quick);
-    });
+    if (width === 390)
+      test("the ПМ and Команда cards read the team the tabs show", async ({
+        page,
+      }) => {
+        await openPage(page, "/?project=demo-lotos");
+        await expect
+          .soft(summaryCard(page, "ПМ (агент)"), "the PM card shows the PM")
+          .toContainText(
+            /Claude · Opus 5\.5.*работает.*аккаунт claude-1/s,
+            quick,
+          );
+        // ADE-10e: the PM block's «Команда N» link counts the agents and opens
+        // «Агенты» with all of them.
+        const team = summaryCard(page, "ПМ (агент)").getByRole("link", {
+          name: "Команда 7",
+          exact: true,
+        });
+        await expect
+          .soft(team, "the team link counts the agents")
+          .toBeVisible();
+        await team.click();
+        await expect(projectTab(page, "Агенты")).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
+        await expect(roster(page).getByRole("listitem")).toHaveCount(7);
+
+        // A project without a team keeps the shell's text.
+        await openPage(page, "/?project=demo-sinitsa");
+        await expect(
+          page.getByRole("heading", { level: 2, name: "Синица", exact: true }),
+        ).toBeVisible();
+        await expect
+          .soft(summaryCard(page, "ПМ (агент)"), "no team: the PM card")
+          .toContainText("ПМ не назначен", quick);
+        await expect
+          .soft(summaryCard(page, "ПМ (агент)"), "no team: the PM block")
+          .toContainText("Команды пока нет", quick);
+      });
 
     test("a task opens with its path, review, checks, merge and messages", async ({
       page,
@@ -1135,143 +1142,150 @@ for (const { width, height } of [
       );
     });
 
-    test("stop asks first, then the agent's state changes everywhere", async ({
-      page,
-    }, info) => {
-      const errors = collectErrors(page);
-      await openPage(page, "/?project=demo-lotos&tab=agents");
-      const agent = await openAgent(page, "Воркер 1");
-      const state = agent.locator(".agent-head-state");
-      await expect(state).toContainText("работает");
+    if (width === 390)
+      test("stop asks first, then the agent's state changes everywhere", async ({
+        page,
+      }, info) => {
+        const errors = collectErrors(page);
+        await openPage(page, "/?project=demo-lotos&tab=agents");
+        const agent = await openAgent(page, "Воркер 1");
+        const state = agent.locator(".agent-head-state");
+        await expect(state).toContainText("работает");
 
-      // Stop opens a confirmation; cancelling changes nothing.
-      const stop = control(agent, "Остановить");
-      await stop.click();
-      const confirm = page.getByRole("dialog", {
-        name: "Остановить агента «Воркер 1»?",
-      });
-      await expect(confirm).toBeVisible();
-      await expect(confirm).toContainText("F-412 «Экран оплаты картой»");
-      const cancel = confirm.getByRole("button", {
-        name: "Отмена",
-        exact: true,
-      });
-      await expect(cancel).toBeFocused();
-      await capture(page, info, "agent-confirm", null);
-      await cancel.click();
-      await expect(confirm).toBeHidden();
-      await expect(state).toContainText("работает");
-      await expect.soft(stop).toBeFocused();
+        // Stop opens a confirmation; cancelling changes nothing.
+        const stop = control(agent, "Остановить");
+        await stop.click();
+        const confirm = page.getByRole("dialog", {
+          name: "Остановить агента «Воркер 1»?",
+        });
+        await expect(confirm).toBeVisible();
+        await expect(confirm).toContainText("F-412 «Экран оплаты картой»");
+        const cancel = confirm.getByRole("button", {
+          name: "Отмена",
+          exact: true,
+        });
+        await expect(cancel).toBeFocused();
+        await capture(page, info, "agent-confirm", null);
+        await cancel.click();
+        await expect(confirm).toBeHidden();
+        await expect(state).toContainText("работает");
+        await expect.soft(stop).toBeFocused();
 
-      // Confirmed: the agent stops and the control turns into Start.
-      await stop.click();
-      await confirm
-        .getByRole("button", { name: "Остановить", exact: true })
-        .click();
-      await expect(confirm).toBeHidden();
-      await expect(state).toContainText("остановлен");
-      const start = control(agent, "Запустить");
-      await expect(start).toBeFocused();
-      await expect(agent.getByRole("status")).toHaveText(
-        "Агент «Воркер 1» остановлен.",
-      );
-      await expect(
-        agent.getByRole("region", { name: "Экран терминала" }),
-      ).toContainText("■ Остановлен владельцем", { timeout: 15_000 });
-      await capture(page, info, "agent-stopped", agent);
+        // Confirmed: the agent stops and the control turns into Start.
+        await stop.click();
+        await confirm
+          .getByRole("button", { name: "Остановить", exact: true })
+          .click();
+        await expect(confirm).toBeHidden();
+        await expect(state).toContainText("остановлен");
+        const start = control(agent, "Запустить");
+        await expect(start).toBeFocused();
+        await expect(agent.getByRole("status")).toHaveText(
+          "Агент «Воркер 1» остановлен.",
+        );
+        await expect(
+          agent.getByRole("region", { name: "Экран терминала" }),
+        ).toContainText("■ Остановлен владельцем", { timeout: 15_000 });
+        await capture(page, info, "agent-stopped", agent);
 
-      // The roster, the overview's team card and the task board show it too.
-      await back(page, "Все агенты");
-      await expect(
-        roster(page).getByRole("button", { name: "Воркер 1", exact: true }),
-      ).toHaveAccessibleDescription(/остановлен/);
-      await showTab(page, "Обзор");
-      // ADE-10e: the PM block flags the agents that hold work up.
-      await expect
-        .soft(
-          summaryCard(page, "ПМ (агент)").getByRole("list", {
-            name: "Агенты, которые держат работу",
+        // The roster, the overview's team card and the task board show it too.
+        await back(page, "Все агенты");
+        await expect(
+          roster(page).getByRole("button", { name: "Воркер 1", exact: true }),
+        ).toHaveAccessibleDescription(/остановлен/);
+        await showTab(page, "Обзор");
+        // ADE-10e: the PM block flags the agents that hold work up.
+        await expect
+          .soft(
+            summaryCard(page, "ПМ (агент)").getByRole("list", {
+              name: "Агенты, которые держат работу",
+            }),
+            "the overview flags the stop",
+          )
+          .toContainText("остановлен: 1", quick);
+        await showTab(page, "Задачи");
+        await expect(
+          board(page).getByRole("button", {
+            name: "F-412 Экран оплаты картой",
           }),
-          "the overview flags the stop",
-        )
-        .toContainText("остановлен: 1", quick);
-      await showTab(page, "Задачи");
-      await expect(
-        board(page).getByRole("button", { name: "F-412 Экран оплаты картой" }),
-      ).toHaveAccessibleDescription(/агент остановлен/);
+        ).toHaveAccessibleDescription(/агент остановлен/);
 
-      // Start brings it back in the same session.
-      await openAgent(page, "Воркер 1");
-      await control(agent, "Запустить").click();
-      await expect(state).toContainText("перезапускается");
-      await expect(state).toContainText("работает");
-      await expect
-        .soft(agent.getByRole("status"), "the notice says the start ended")
-        .toHaveText(
-          "Агент «Воркер 1» запущен: та же сессия, та же вкладка.",
-          quick,
-        );
+        // Start brings it back in the same session.
+        await openAgent(page, "Воркер 1");
+        await control(agent, "Запустить").click();
+        await expect(state).toContainText("перезапускается");
+        await expect(state).toContainText("работает");
+        await expect
+          .soft(agent.getByRole("status"), "the notice says the start ended")
+          .toHaveText(
+            "Агент «Воркер 1» запущен: та же сессия, та же вкладка.",
+            quick,
+          );
 
-      // Model: chosen in the dialog, shown at once.
-      await control(agent, "Сменить модель").click();
-      const models = page.getByRole("dialog", {
-        name: "Модель агента «Воркер 1»",
-      });
-      const model = models.getByRole("combobox", {
-        name: "Модель",
-        exact: true,
-      });
-      await expect(model).toHaveText("GPT-6.2");
-      await model.click();
-      await models.getByRole("option", { name: /^GPT-6\.2 mini/ }).click();
-      await expect(model).toHaveText("GPT-6.2 mini");
-      await models
-        .getByRole("button", { name: "Сменить модель", exact: true })
-        .click();
-      await expect(models).toBeHidden();
-      await expect(agent).toContainText("Codex · GPT-6.2 mini");
+        // Model: chosen in the dialog, shown at once.
+        await control(agent, "Сменить модель").click();
+        const models = page.getByRole("dialog", {
+          name: "Модель агента «Воркер 1»",
+        });
+        const model = models.getByRole("combobox", {
+          name: "Модель",
+          exact: true,
+        });
+        await expect(model).toHaveText("GPT-6.2");
+        await model.click();
+        await models.getByRole("option", { name: /^GPT-6\.2 mini/ }).click();
+        await expect(model).toHaveText("GPT-6.2 mini");
+        await models
+          .getByRole("button", { name: "Сменить модель", exact: true })
+          .click();
+        await expect(models).toBeHidden();
+        await expect(agent).toContainText("Codex · GPT-6.2 mini");
 
-      // Replace: the role goes on in a new session, and the task says so.
-      await control(agent, "Заменить").click();
-      const replace = page.getByRole("dialog", {
-        name: "Заменить агента «Воркер 1»?",
+        // Replace: the role goes on in a new session, and the task says so.
+        await control(agent, "Заменить").click();
+        const replace = page.getByRole("dialog", {
+          name: "Заменить агента «Воркер 1»?",
+        });
+        await expect(
+          replace.getByRole("combobox", { name: "Клиент", exact: true }),
+        ).toHaveText("Claude");
+        await expect(
+          replace.getByRole("combobox", { name: "Модель", exact: true }),
+        ).toHaveText("По умолчанию · Opus 5.5");
+        await replace
+          .getByRole("button", { name: "Заменить", exact: true })
+          .click();
+        await expect(replace).toBeHidden();
+        await expect
+          .soft(agent.getByRole("status"), "the notice names the new session")
+          .toHaveText(
+            "Агент «Воркер 1»: новая сессия, Codex · GPT-6.2 mini → Claude · Opus 5.5.",
+            quick,
+          );
+        await expect(state).toContainText("работает");
+        // The agent's task opens on «Задачи».
+        await agent
+          .getByRole("button", {
+            name: "F-412 Экран оплаты картой",
+            exact: true,
+          })
+          .click();
+        await expect
+          .soft(projectTab(page, "Задачи"), "the task opens on «Задачи»")
+          .toHaveAttribute("aria-selected", "true", quick);
+        await expect(viewTitle(page, "Экран оплаты картой")).toBeFocused();
+        await expect(backButton(page, "К агенту «Воркер 1»")).toBeVisible();
+        const history = view(page, "Экран оплаты картой")
+          .getByRole("list", { name: "Кто кому передал" })
+          .getByRole("listitem");
+        await expect
+          .soft(history.last(), "the history keeps the role")
+          .toContainText("Воркер 1: новая сессия", quick);
+        expect(
+          errors,
+          "browser console errors and uncaught exceptions",
+        ).toEqual([]);
       });
-      await expect(
-        replace.getByRole("combobox", { name: "Клиент", exact: true }),
-      ).toHaveText("Claude");
-      await expect(
-        replace.getByRole("combobox", { name: "Модель", exact: true }),
-      ).toHaveText("По умолчанию · Opus 5.5");
-      await replace
-        .getByRole("button", { name: "Заменить", exact: true })
-        .click();
-      await expect(replace).toBeHidden();
-      await expect
-        .soft(agent.getByRole("status"), "the notice names the new session")
-        .toHaveText(
-          "Агент «Воркер 1»: новая сессия, Codex · GPT-6.2 mini → Claude · Opus 5.5.",
-          quick,
-        );
-      await expect(state).toContainText("работает");
-      // The agent's task opens on «Задачи».
-      await agent
-        .getByRole("button", { name: "F-412 Экран оплаты картой", exact: true })
-        .click();
-      await expect
-        .soft(projectTab(page, "Задачи"), "the task opens on «Задачи»")
-        .toHaveAttribute("aria-selected", "true", quick);
-      await expect(viewTitle(page, "Экран оплаты картой")).toBeFocused();
-      await expect(backButton(page, "К агенту «Воркер 1»")).toBeVisible();
-      const history = view(page, "Экран оплаты картой")
-        .getByRole("list", { name: "Кто кому передал" })
-        .getByRole("listitem");
-      await expect
-        .soft(history.last(), "the history keeps the role")
-        .toContainText("Воркер 1: новая сессия", quick);
-      expect(errors, "browser console errors and uncaught exceptions").toEqual(
-        [],
-      );
-    });
 
     test("the team views work from the keyboard with a visible focus ring", async ({
       page,
@@ -1355,120 +1369,132 @@ for (const { width, height } of [
       );
     });
 
-    test("back returns focus to the control that opened the view", async ({
-      page,
-    }) => {
-      await openPage(page, "/?project=demo-lotos&tab=tasks");
-      const task = await openTask(page, "F-409 Вход по почте", "Вход по почте");
-      // Ревьюер 1 holds F-409 and writes its review: one control in the head
-      // and one in the review card open the same agent.
-      const holder = task
-        .locator("dd")
-        .getByRole("button", { name: "Ревьюер 1", exact: true });
-      const reviewer = task
-        .getByRole("region", { name: "Ревью" })
-        .getByRole("button", { name: "Ревьюер 1", exact: true });
-      const toTask = backButton(page, "К задаче F-409");
-
-      await reviewer.focus();
-      await page.keyboard.press("Enter");
-      await expect(viewTitle(page, "Ревьюер 1")).toBeFocused();
-      await toTask.click();
-      await expect
-        .soft(reviewer, "back to Ревьюер 1 in the review card")
-        .toBeFocused(quick);
-
-      await holder.focus();
-      await page.keyboard.press("Enter");
-      await expect(viewTitle(page, "Ревьюер 1")).toBeFocused();
-      await toTask.click();
-      await expect
-        .soft(holder, "back to Ревьюер 1 in the head")
-        .toBeFocused(quick);
-    });
-
-    test("back from an agent returns to its task after «Задачи» moved on", async ({
-      page,
-    }) => {
-      await openPage(page, "/?project=demo-lotos&tab=tasks");
-      const task = await openTask(page, "F-409 Вход по почте", "Вход по почте");
-      const reviewer = task
-        .getByRole("region", { name: "Ревью" })
-        .getByRole("button", { name: "Ревьюер 1", exact: true });
-      await reviewer.click();
-      await expect(projectTab(page, "Агенты")).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
-      await expect(viewTitle(page, "Ревьюер 1")).toBeFocused();
-
-      // «Задачи» moves on to another task while «Агенты» keeps the reviewer.
-      await showTab(page, "Задачи");
-      await back(page, "Все задачи");
-      await openTask(page, "F-415 Поиск по адресу", "Поиск по адресу");
-      await showTab(page, "Агенты");
-      const agent = view(page, "Ревьюер 1");
-      await expect(agent).toBeVisible();
-
-      await expect
-        .soft(backButton(page, "К задаче F-409"), "back still leads to F-409")
-        .toBeVisible(quick);
-      await agent.locator(".team-back").click();
-      await expect(projectTab(page, "Задачи")).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
-      await expect
-        .soft(viewTitle(page, "Вход по почте"), "back lands on F-409")
-        .toBeVisible(quick);
-      await expect
-        .soft(reviewer, "back to Ревьюер 1 in F-409's review card")
-        .toBeFocused(quick);
-    });
-
-    test("a spent account is marked and leaves the agent at its limit", async ({
-      page,
-    }) => {
-      const errors = collectErrors(page);
-      await openPage(
+    if (width === 390)
+      test("back returns focus to the control that opened the view", async ({
         page,
-        "/?data=worst&project=worst-payments-gateway&tab=agents",
-      );
-      const lead = await openAgent(page, "Лид");
-      await control(lead, "Сменить аккаунт").click();
-      const accounts = page.getByRole("dialog", {
-        name: "Аккаунт агента «Лид»",
-      });
-      const spent = accounts.getByRole("radio", { name: /^claude-2 / });
-      await expect
-        .soft(spent, "the spent account is marked")
-        .toHaveAccessibleName(/лимит исчерпан, сброс в 13:00$/, quick);
-      await expect
-        .soft(
-          accounts.getByRole("radio", { checked: true }),
-          "a working account is offered first",
-        )
-        .toHaveAccessibleName(/^aleksandra\.wisniewska-kowalczyk@/, quick);
+      }) => {
+        await openPage(page, "/?project=demo-lotos&tab=tasks");
+        const task = await openTask(
+          page,
+          "F-409 Вход по почте",
+          "Вход по почте",
+        );
+        // Ревьюер 1 holds F-409 and writes its review: one control in the head
+        // and one in the review card open the same agent.
+        const holder = task
+          .locator("dd")
+          .getByRole("button", { name: "Ревьюер 1", exact: true });
+        const reviewer = task
+          .getByRole("region", { name: "Ревью" })
+          .getByRole("button", { name: "Ревьюер 1", exact: true });
+        const toTask = backButton(page, "К задаче F-409");
 
-      await spent.check();
-      await accounts
-        .getByRole("button", { name: "Сменить аккаунт", exact: true })
-        .click();
-      await expect(accounts).toBeHidden();
-      await expect(
-        lead.locator(".agent-head-state"),
-        "a spent account leaves the agent at its limit",
-      ).toContainText("лимит исчерпан · сброс в 13:00");
-      await expect(lead).toContainText(
-        "Лимит аккаунта claude-2 исчерпан, сброс в 13:00. Можно сменить аккаунт.",
-      );
-      await expect(control(lead, "Сменить аккаунт")).toHaveAttribute(
-        "data-suggested",
-        "",
-      );
-      expect(errors, "browser console errors and uncaught exceptions").toEqual(
-        [],
-      );
-    });
+        await reviewer.focus();
+        await page.keyboard.press("Enter");
+        await expect(viewTitle(page, "Ревьюер 1")).toBeFocused();
+        await toTask.click();
+        await expect
+          .soft(reviewer, "back to Ревьюер 1 in the review card")
+          .toBeFocused(quick);
+
+        await holder.focus();
+        await page.keyboard.press("Enter");
+        await expect(viewTitle(page, "Ревьюер 1")).toBeFocused();
+        await toTask.click();
+        await expect
+          .soft(holder, "back to Ревьюер 1 in the head")
+          .toBeFocused(quick);
+      });
+
+    if (width === 390)
+      test("back from an agent returns to its task after «Задачи» moved on", async ({
+        page,
+      }) => {
+        await openPage(page, "/?project=demo-lotos&tab=tasks");
+        const task = await openTask(
+          page,
+          "F-409 Вход по почте",
+          "Вход по почте",
+        );
+        const reviewer = task
+          .getByRole("region", { name: "Ревью" })
+          .getByRole("button", { name: "Ревьюер 1", exact: true });
+        await reviewer.click();
+        await expect(projectTab(page, "Агенты")).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
+        await expect(viewTitle(page, "Ревьюер 1")).toBeFocused();
+
+        // «Задачи» moves on to another task while «Агенты» keeps the reviewer.
+        await showTab(page, "Задачи");
+        await back(page, "Все задачи");
+        await openTask(page, "F-415 Поиск по адресу", "Поиск по адресу");
+        await showTab(page, "Агенты");
+        const agent = view(page, "Ревьюер 1");
+        await expect(agent).toBeVisible();
+
+        await expect
+          .soft(backButton(page, "К задаче F-409"), "back still leads to F-409")
+          .toBeVisible(quick);
+        await agent.locator(".team-back").click();
+        await expect(projectTab(page, "Задачи")).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
+        await expect
+          .soft(viewTitle(page, "Вход по почте"), "back lands on F-409")
+          .toBeVisible(quick);
+        await expect
+          .soft(reviewer, "back to Ревьюер 1 in F-409's review card")
+          .toBeFocused(quick);
+      });
+
+    if (width === 390)
+      test("a spent account is marked and leaves the agent at its limit", async ({
+        page,
+      }) => {
+        const errors = collectErrors(page);
+        await openPage(
+          page,
+          "/?data=worst&project=worst-payments-gateway&tab=agents",
+        );
+        const lead = await openAgent(page, "Лид");
+        await control(lead, "Сменить аккаунт").click();
+        const accounts = page.getByRole("dialog", {
+          name: "Аккаунт агента «Лид»",
+        });
+        const spent = accounts.getByRole("radio", { name: /^claude-2 / });
+        await expect
+          .soft(spent, "the spent account is marked")
+          .toHaveAccessibleName(/лимит исчерпан, сброс в 13:00$/, quick);
+        await expect
+          .soft(
+            accounts.getByRole("radio", { checked: true }),
+            "a working account is offered first",
+          )
+          .toHaveAccessibleName(/^aleksandra\.wisniewska-kowalczyk@/, quick);
+
+        await spent.check();
+        await accounts
+          .getByRole("button", { name: "Сменить аккаунт", exact: true })
+          .click();
+        await expect(accounts).toBeHidden();
+        await expect(
+          lead.locator(".agent-head-state"),
+          "a spent account leaves the agent at its limit",
+        ).toContainText("лимит исчерпан · сброс в 13:00");
+        await expect(lead).toContainText(
+          "Лимит аккаунта claude-2 исчерпан, сброс в 13:00. Можно сменить аккаунт.",
+        );
+        await expect(control(lead, "Сменить аккаунт")).toHaveAttribute(
+          "data-suggested",
+          "",
+        );
+        expect(
+          errors,
+          "browser console errors and uncaught exceptions",
+        ).toEqual([]);
+      });
   });
 }
