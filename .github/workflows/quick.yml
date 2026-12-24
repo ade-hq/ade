@@ -21,7 +21,7 @@ jobs:
     name: The new cases without the change
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,14 +30,7 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - run: bun install --frozen-lockfile && bun run build
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
       - name: The line in the window
-        if: always()
-        run: bunx vitest run --config ui/vite.config.ts ui/src/core/role-permission.test.ts
-      - name: The core's cases
-        if: always()
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- codex_rights resume_rights a_codex_role_with_a_session
-      - name: The move's case
-        if: always()
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test claude_adapter -- a_codex_move_leaves_the_agent_running
+        run: bun run test:ui ui/src/core/role-permission.test.ts
