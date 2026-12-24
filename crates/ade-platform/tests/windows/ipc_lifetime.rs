@@ -387,6 +387,7 @@ macro_rules! task_rows {
 task_rows!(
     lifetime_install_uninstall,
     lifetime_start_idempotent,
+    lifetime_core_log_bounded,
     autostart_toggle,
     autostart_off_keeps_core
 );

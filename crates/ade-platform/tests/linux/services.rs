@@ -317,6 +317,14 @@ fn lifetime_detached_without_manager() {
     });
 }
 
+/// systemd's core writes to the journal, so only a detached one has the log.
+#[test]
+fn lifetime_core_log_bounded() {
+    in_context("lifetime_core_log_bounded", "detached", || {
+        suite::lifetime::lifetime_core_log_bounded(&native("lifetime_core_log_bounded"));
+    });
+}
+
 #[test]
 fn lifetime_notify() {
     in_context("lifetime_notify", "systemd", || {

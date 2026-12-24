@@ -2,9 +2,10 @@
 //! open (ADE-480). An installed desktop has no console, so this file is the only trace.
 
 use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
+use crate::log_file::keep_newest;
 use crate::{Paths, PlatformError, build_id};
 
 const FILE: &str = "desktop.log";
@@ -33,19 +34,10 @@ pub fn record_desktop_failure(paths: &dyn Paths, reason: &str) -> Result<PathBuf
         reason,
     );
     let length = file.seek(SeekFrom::End(0)).map_err(failed)?;
-    if length + entry.len() as u64 <= MAX_FILE as u64 {
-        file.write_all(entry.as_bytes()).map_err(failed)?;
-        return Ok(path);
+    if length + entry.len() as u64 > MAX_FILE as u64 {
+        keep_newest(&mut file, MAX_FILE as u64 / 2, b"\n\n").map_err(failed)?;
     }
-    let mut kept = Vec::new();
-    file.seek(SeekFrom::Start(length.saturating_sub(MAX_FILE as u64 / 2)))
-        .map_err(failed)?;
-    file.read_to_end(&mut kept).map_err(failed)?;
-    file.set_len(0).map_err(failed)?;
-    file.rewind().map_err(failed)?;
-    let mut whole = whole_entries(&kept).to_vec();
-    whole.extend_from_slice(entry.as_bytes());
-    file.write_all(&whole).map_err(failed)?;
+    file.write_all(entry.as_bytes()).map_err(failed)?;
     Ok(path)
 }
 
@@ -66,13 +58,6 @@ fn entry(time: &str, reason: &str) -> String {
     }
     entry.push('\n');
     entry
-}
-
-/// What follows the first end of an entry: the cut falls inside one.
-fn whole_entries(kept: &[u8]) -> &[u8] {
-    kept.windows(2)
-        .position(|pair| pair == b"\n\n")
-        .map_or(&[], |end| &kept[end + 2..])
 }
 
 #[cfg(test)]
