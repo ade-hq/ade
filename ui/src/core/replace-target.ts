@@ -2,7 +2,7 @@
 // one account and never goes on to the next (accounts.md 3.1), so a refusal of that one does not
 // say that the client's other accounts cannot start.
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
-import { refusedStart, type Start } from "../accounts/StartAccounts";
+import { notAsked, refusedStart, type Start } from "../accounts/StartAccounts";
 import type { AccountActions } from "../data/projects-source";
 import type { Args } from "../ipc/wire";
 import type {
@@ -117,9 +117,13 @@ export function soleAccount(
     : undefined;
 }
 
-/** The answer for each client, asked again when the accounts change or the window gets the focus. */
+/**
+ * The answer for each client, asked again when the accounts change, the window gets the focus or
+ * another connection comes. Until then a lost question leaves the last answer (ADE-658).
+ */
 export function createReplaceTargets(input: {
   actions: () => AccountActions | null;
+  connection: () => unknown;
   projectId: () => string;
   roleId: () => string;
   clients: () => readonly Common_AccountClient[];
@@ -146,6 +150,7 @@ export function createReplaceTargets(input: {
         role_id: roleId(),
         clients: clients(),
         version: [actions?.list(), actions?.projectRevision(project_id)],
+        connection: input.connection(),
         focus: focus(),
       };
     },
@@ -155,7 +160,9 @@ export function createReplaceTargets(input: {
       for (const client of clients)
         void askTarget(actions, { client, role_id, project_id }).then(
           (target) => {
-            if (live) setTargets((held) => new Map(held).set(client, target));
+            if (!live || ("refused" in target && target.refused === notAsked))
+              return;
+            setTargets((held) => new Map(held).set(client, target));
           },
         );
       return () => {

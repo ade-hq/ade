@@ -33,7 +33,7 @@ export type Start =
 export type StartEntry = { client: Common_AccountClient; start: Start };
 
 /** Nobody was asked, there being no connection: the next one asks again. */
-const notAsked: Start = { kind: "failed" };
+export const notAsked: Start = { kind: "failed" };
 const allAsked = (entries: readonly StartEntry[]) =>
   entries.every((entry) => entry.start !== notAsked);
 
