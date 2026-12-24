@@ -36,7 +36,8 @@ export function createAnswerDrafts() {
   ) => {
     const before = drafts.get(id);
     if (typed.trim()) {
-      const mail = before?.mail ?? question?.();
+      const mail =
+        before?.mail ?? (typed.length > 1 ? question?.() : undefined);
       drafts.set(id, { text: typed, mail });
       if (before && before.mail === mail) return;
     } else {
@@ -68,11 +69,15 @@ export function createAnswerDrafts() {
       run: (body: string) => Promise<AnswerKept | null | undefined>,
     ): Promise<AnswerKept | null> {
       const body = typed.trim();
-      if (!body || sends.get(id)?.state === "sending") return null;
+      if (!body) return null;
+      if (sends.get(id)?.state === "sending") {
+        void run(body);
+        return null;
+      }
       setSend(id, { state: "sending" });
       try {
         const kept = (await run(body)) ?? null;
-        if (kept && text(id) === typed) write(id, "");
+        if (kept) write(id, "");
         setSend(id);
         return kept;
       } catch (cause) {

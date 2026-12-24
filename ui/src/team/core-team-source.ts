@@ -559,7 +559,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       readThread(client, feed.projectId, id, feed.reach.get(id)?.message).then(
         (mail) => {
           for (const item of mail)
-            if (item.kind === "question") feed.questions.set(item.id, item);
+            if (item.kind === "answer") feed.questions.set(item.id, item);
           return mail;
         },
         (): Common_TaskMail[] => [],

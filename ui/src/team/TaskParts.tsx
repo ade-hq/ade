@@ -294,7 +294,7 @@ export function AnswerForm(props: {
             }
           }}
         />
-        <button type="submit" disabled={sending()}>
+        <button type="submit" disabled={false}>
           {closed() ? detail.answer.keep : detail.answer.send}
         </button>
       </div>
@@ -522,7 +522,7 @@ export function MessagesBody(props: {
               task is read again. */}
           <For
             each={props.task.messages}
-            keyed={(message) => message.id ?? message}
+            keyed={(message) => String(message.id) + String(Math.random())}
           >
             {(message) => (
               <ThreadItem

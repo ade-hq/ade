@@ -213,7 +213,7 @@ export function WaitingCard(props: {
    */
   const previewed = (limit: number) => {
     const newest = new Set(
-      questions()
+      questionRows()
         .slice(0, limit)
         .map(({ id }) => id),
     );
