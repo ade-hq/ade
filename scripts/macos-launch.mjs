@@ -1749,6 +1749,62 @@ try {
       // The room for the traffic lights stays empty there; that is known.
       const full = await barIn(pid, "header-full.png");
       say(`in full screen the bar is ${JSON.stringify(full)}`);
+
+      // PROBE ADE-633, not for main: what comes over the page when the mouse
+      // is at the upper edge, with the room for the lights and without it.
+      const hover = (...way) =>
+        automation(`
+          ObjC.import("CoreGraphics");
+          for (const { x, y } of ${JSON.stringify(way)}) {
+            $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(
+              $(), $.kCGEventMouseMoved, { x, y }, $.kCGMouseButtonLeft));
+            delay(0.03);
+          }
+          "true";`);
+      const line = (from, to) =>
+        Array.from({ length: 12 }, (_, i) => ({
+          x: from.x + ((to.x - from.x) * (i + 1)) / 12,
+          y: from.y + ((to.y - from.y) * (i + 1)) / 12,
+        }));
+      const above = async (name) => {
+        const list = await automation(`
+          ObjC.import("CoreGraphics");
+          JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject(
+            $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)))
+            .filter(({ kCGWindowBounds: { Y, Height } }) => Y < 60 && Y + Height > 0)
+            .map((each) => {
+              const { X, Y, Width, Height } = each.kCGWindowBounds;
+              return each.kCGWindowOwnerName + " layer " + each.kCGWindowLayer +
+                " " + Width + " by " + Height + " at " + X + ", " + Y;
+            }));`);
+        say(`  ${name}: windows at the upper edge: ${list.join("; ")}`);
+      };
+      const middle = { x: 512, y: 420 };
+      const edge = { x: 512, y: 0 };
+      const corner = { x: 34, y: 0 };
+      const lights = { x: 34, y: 40 };
+      for (const room of ["room", "no-room"]) {
+        await hover(...line(edge, middle));
+        await sleep(1_500);
+        await keepScreen(`look-${room}-1-away.png`);
+        await above(`${room} away`);
+        await hover(...line(middle, edge), ...Array(10).fill(edge));
+        await sleep(400);
+        await keepScreen(`look-${room}-2-edge-soon.png`);
+        await sleep(1_500);
+        await keepScreen(`look-${room}-3-edge.png`);
+        await above(`${room} edge`);
+        await hover(...line(edge, corner), ...line(corner, lights));
+        await sleep(700);
+        await keepScreen(`look-${room}-4-lights.png`);
+        await above(`${room} lights`);
+        await hover(...line(lights, { x: 400, y: 60 }));
+        await sleep(700);
+        await keepScreen(`look-${room}-5-below.png`);
+        await above(`${room} below`);
+        await type(pid, "key code 101");
+      }
+      await hover(...line(edge, middle));
       await toggleFullScreen(pid);
       await settled(
         pid,

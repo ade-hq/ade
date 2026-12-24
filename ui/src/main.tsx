@@ -1,3 +1,4 @@
+import "./probe";
 import { render } from "@solidjs/web";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { App } from "./App";
