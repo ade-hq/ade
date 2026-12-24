@@ -9,7 +9,7 @@ use crate::{
     tasks::{
         self, TaskFault, board, chain, close,
         independence::{Authors, Pool},
-        mail, policy, record, returns, reviews,
+        mail, not_done, policy, record, returns, reviews,
     },
     wire::{JsonObject, common::Principal, requests::Request, tasks::*, terminals::Survivors},
 };
@@ -27,9 +27,22 @@ impl Service {
         principal: &Principal,
         message: serde_json::Value,
     ) -> Result<JsonObject, TaskFault> {
+        self.dispatch_task_on(caller, principal, message, false)
+    }
+
+    /// The same, over a connection that has the feature `not_done` or lacks it.
+    #[cfg(test)]
+    pub(crate) fn dispatch_task_on(
+        self: &Arc<Self>,
+        caller: &Caller,
+        principal: &Principal,
+        message: serde_json::Value,
+        not_done: bool,
+    ) -> Result<JsonObject, TaskFault> {
         let features = super::Features {
             agents: true,
             tasks: true,
+            not_done,
             ..super::Features::default()
         };
         let call = self.decode_call(message, features, false).unwrap();
@@ -184,6 +197,11 @@ impl Service {
                 "Move the task separately from updating its commit",
             ));
         }
+        if let Request::TaskReturn(request) = request
+            && call.features.not_done
+        {
+            not_done::require(&request.args)?;
+        }
         if matches!(
             request,
             Request::TaskDispatch(_)
@@ -229,6 +247,7 @@ impl Service {
             }
             Request::TaskList(_)
             | Request::TaskGet(_)
+            | Request::TaskNotDoneSeen(_)
             | Request::SprintList(_)
             | Request::SprintGet(_)
             | Request::TaskEvents(_)
@@ -462,6 +481,15 @@ impl Service {
                     &result,
                     &[Change::UpdateTask(&task, &entry)],
                 )
+            }
+            Request::TaskNotDoneSeen(request) => {
+                let receipt = receipt.ok_or_else(internal)?;
+                let id = request.args.task_id.clone();
+                let mut task = record::find(&store, caller, op, &TaskRef::Id { task_id: id })?;
+                let entry = not_done::seen(caller, &mut task, &request.args.at, now())?;
+                let result = record::result(&task, None);
+                let change = entry.as_ref().map(|entry| Change::UpdateTask(&task, entry));
+                self.complete_task(&mut store, receipt, &result, change.as_slice())
             }
             _ => Err(tasks::unsupported()),
         }

@@ -10,6 +10,7 @@ use crate::{
         GenerationState, Millis, Store, TerminalRecord,
         tasks::{Notice, TaskJournalEntry, TaskMutation, TaskRecord, TaskWrite, step},
     },
+    strictness::text,
     supervisor::timestamp,
     wire::{
         agents::{AdapterRole, AdapterRoleState},
@@ -379,14 +380,18 @@ pub(crate) fn dispatch(
         (0, None)
     };
     assignment.same_maker_id = exception.as_ref().map(|exception| exception.id.clone());
+    let words = super::words::in_brief(store, task)?;
     let prompt = prompt(
         task,
         &assignment,
-        title,
-        &project.name,
         &policy,
-        prior_title.as_deref(),
-        review_round,
+        &Brief {
+            role: title,
+            project: &project.name,
+            prior: prior_title.as_deref(),
+            review_round,
+            words: words.as_deref(),
+        },
     );
     let mut mutation = TaskMutation::default();
     let cause = args
@@ -469,16 +474,28 @@ pub(crate) fn dispatch(
     })
 }
 
+struct Brief<'a> {
+    role: &'a str,
+    project: &'a str,
+    prior: Option<&'a str>,
+    review_round: u64,
+    words: Option<&'a str>,
+}
+
 fn prompt(
     task: &TaskRecord,
     assignment: &TaskAssignment,
-    role: &str,
-    project: &str,
     policy: &TaskPolicy,
-    prior: Option<&str>,
-    review_round: u64,
+    brief: &Brief<'_>,
 ) -> String {
     use std::fmt::Write as _;
+    let Brief {
+        role,
+        project,
+        prior,
+        review_round,
+        words,
+    } = *brief;
     let key = &task.summary.key;
     let mut prompt = format!(
         "You are {role} in project {project}. Your task is {key}: {}.\nRead it first: ade task show {key}\n",
@@ -496,9 +513,17 @@ fn prompt(
             prior.unwrap_or("the previous role")
         );
     }
+    if let Some(words) = words {
+        let _ = writeln!(prompt, "{words}");
+    }
     if let Some(note) = &assignment.note {
         let _ = writeln!(prompt, "{note}");
     }
+    let _ = writeln!(
+        prompt,
+        "{}",
+        text::brief(assignment.purpose, words.is_some())
+    );
     match &assignment.subject {
         Some(TaskSubject::Commit { head, base }) => {
             let _ = writeln!(
@@ -532,17 +557,20 @@ fn prompt(
                 }
                 let _ = writeln!(
                     prompt,
-                    "Then run: ade task return {key} --ready --head <commit> --summary \"<what changed>\" --report <file>"
+                    "Then run: ade task return {key} --ready --head <commit> --summary \"<what changed>\" --report <file> {}",
+                    text::RETURN
                 );
             } else if let Some(head) = &task.summary.head {
                 let _ = writeln!(
                     prompt,
-                    "When you are done, run: ade task return {key} --ready --head {head} --summary \"<what changed>\" --report <file>"
+                    "When you are done, run: ade task return {key} --ready --head {head} --summary \"<what changed>\" --report <file> {}",
+                    text::RETURN
                 );
             } else {
                 let _ = writeln!(
                     prompt,
-                    "When you are done, run: ade task return {key} --ready --summary \"<what changed>\" --report <file>"
+                    "When you are done, run: ade task return {key} --ready --summary \"<what changed>\" --report <file> {}",
+                    text::RETURN
                 );
             }
         }

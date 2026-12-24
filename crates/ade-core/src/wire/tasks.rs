@@ -11,6 +11,10 @@ use super::{
 pub const FEATURE: &str = "tasks";
 pub const DIFF_FEATURE: &str = "task_diff";
 pub const DIFF_OP: &str = "task.diff";
+/// What a return left out (strictness.md 6): the answer of `task.return`, the list of a task and
+/// the person's «seen».
+pub const NOT_DONE_FEATURE: &str = "not_done";
+pub const NOT_DONE_OP: &str = "task.not_done.seen";
 pub const TOPIC: Topic = Topic::Tasks;
 pub const OPS: &[&str] = &[
     "task.list",
@@ -35,6 +39,7 @@ pub const OPS: &[&str] = &[
     "task.reassign",
     "task.close",
     "task.reopen",
+    NOT_DONE_OP,
     "task.policy.get",
     "task.policy.set",
     "mail.send",
@@ -522,8 +527,25 @@ pub struct TaskSummary {
     pub ci_told: Option<Vec<Uuid7>>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub outcome: Option<TaskOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_done: Option<TaskNotDone>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+/// What the ready returns of a task left out (strictness.md 6). Absent while nothing was handed
+/// in, and for a hand-in from before this field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskNotDone {
+    /// One line each, "what: why". Empty: everything was done. Null: the return did not say.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub items: Option<Vec<String>>,
+    /// The return that last changed the list.
+    pub assignment_id: Uuid7,
+    pub at: Timestamp,
+    /// When the person took note of the items.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen_at: Option<Timestamp>,
 }
 
 wire_enum!(TaskBoardStatus {
@@ -1376,6 +1398,9 @@ pub struct TaskListArgs {
     pub parent_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holder: Option<TaskHolder>,
+    /// Only tasks with something left out that the person has not taken note of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_done: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1627,6 +1652,17 @@ pub struct TaskReturnArgs {
     pub head: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
+    /// Everything a ready return left out, "what: why"; empty when nothing was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_done: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskNotDoneSeenArgs {
+    pub task_id: Uuid7,
+    /// `at` of the list that was on the screen.
+    pub at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

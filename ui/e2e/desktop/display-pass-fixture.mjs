@@ -416,6 +416,7 @@ async function handIn(message) {
     "return",
     key,
     "--ready",
+    "--all-done",
     "--summary",
     message,
     "--head",

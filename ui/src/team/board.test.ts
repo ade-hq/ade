@@ -201,3 +201,17 @@ test("pull request links use HTTPS without credentials and have concise labels",
     "example.com",
   );
 });
+
+test("the journal says that the person has seen what is not done", () => {
+  expect(
+    boardActivityText({
+      n: 1,
+      task_id: "task",
+      project_id: "project",
+      at: "2026-12-24T10:00:00Z",
+      by: { kind: "owner" },
+      kind: "updated",
+      data: { fields: ["not_done.seen_at"] },
+    }),
+  ).toBe("You saw what is not done");
+});

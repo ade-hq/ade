@@ -40,6 +40,7 @@ export const pendingTask = uuid(31);
 export const stalledTask = uuid(32);
 export const heldTask = uuid(33);
 export const watchedTask = uuid(34);
+export const mergedTask = uuid(35);
 
 /** Longer than a phone's screen is wide, so its rows wrap. */
 export const longProject =
@@ -391,6 +392,39 @@ export const ciWaits = () => {
       ci: "failed",
       ci_told: [workerRole, leadRole],
     }),
+  ];
+  return setup;
+};
+
+/** A task that is merged, and what its return named as not done. */
+export const partsLeftOut = () => {
+  const setup = nothingWaits();
+  setup.waiting.notDone = true;
+  setup.waiting.tasks = [
+    {
+      ...mergeTask(mergedTask, "PAY-12", "Поиск по платежам"),
+      state: "closed",
+      status: "closed",
+      outcome: "merged",
+      holder: null,
+      board: {
+        status: "done",
+        position: 1024,
+        assignees: [],
+        labels: [],
+        sprint_id: null,
+        archived_at: null,
+      },
+      not_done: {
+        items: [
+          "Выгрузка найденного в таблицу: нужен доступ к хранилищу файлов, а его дают отдельно",
+          "Фильтр по валюте: в базе нет индекса, поиск шёл бы около минуты",
+          "Печать списка: её нет в макете",
+        ],
+        assignment_id: uuid(36),
+        at: ago(25),
+      },
+    },
   ];
   return setup;
 };

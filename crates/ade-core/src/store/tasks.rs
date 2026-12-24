@@ -255,7 +255,8 @@ impl Store {
             &format!(
                 "SELECT t.id, t.project_id, t.key, t.title, t.kind, t.state, t.last_step,
                         t.parent_id, t.worktree_id, t.branch, t.head, t.report_id, t.stacked_on,
-                        t.created_at, t.updated_at, t.board, json_extract(t.close, '$.outcome') AS outcome,
+                        t.created_at, t.updated_at, t.board, t.not_done,
+                        json_extract(t.close, '$.outcome') AS outcome,
                         {HOLDER_COLUMNS}
                  FROM tasks t {HOLDER_JOIN}
                  WHERE t.project_id = ?1 AND (?2 IS NULL OR t.state = ?2)
@@ -275,6 +276,8 @@ impl Store {
                         SELECT 1 FROM json_each(t.board, '$.assignees')
                         WHERE json_extract(value, '$.kind') = json_extract(?8, '$.assignee.kind')
                           AND json_extract(value, '$.id') = json_extract(?8, '$.assignee.id')))
+                   AND (?9 IS NOT TRUE OR (json_array_length(t.not_done, '$.items') > 0
+                        AND json_extract(t.not_done, '$.seen_at') IS NULL))
                  ORDER BY t.id DESC LIMIT ?7"
             ),
             params![
@@ -286,6 +289,7 @@ impl Store {
                 session,
                 integer(limit.saturating_add(1))?,
                 board,
+                args.not_done,
             ],
             |row| summary(row, super::entities::optional_text(row, "outcome")?),
         )?;
@@ -744,6 +748,7 @@ fn summary(
         ci_standing: None,
         ci_told: None,
         outcome,
+        not_done: optional_json(row, "not_done")?,
         created_at: timestamp(row.get("created_at")?),
         updated_at: timestamp(row.get("updated_at")?),
     })

@@ -87,6 +87,7 @@ impl<'a> Client<'a> {
                 "project_run",
                 "owner_pages",
                 crate::wire::worktrees::CLEANUP_FEATURE,
+                crate::wire::tasks::NOT_DONE_FEATURE,
             ]
             .map(String::from)
             .to_vec(),

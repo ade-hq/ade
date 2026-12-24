@@ -638,6 +638,26 @@ function TaskParts(props: {
   );
 }
 
+/** What the returns left out, before anything else about the task. */
+function LeftOut(props: { notDone: NonNullable<Task["notDone"]> }) {
+  return (
+    <Show
+      when={props.notDone.items}
+      fallback={<p class="muted">{detail.notDoneUnsaid}</p>}
+    >
+      {(items) => (
+        <Show when={items().length > 0}>
+          <ul class="task-left-out">
+            <For each={items()}>
+              {(item) => <li>{detail.notDone(item)}</li>}
+            </For>
+          </ul>
+        </Show>
+      )}
+    </Show>
+  );
+}
+
 function TaskBody(props: {
   session: TeamSession;
   task: Task;
@@ -700,6 +720,9 @@ function TaskBody(props: {
         <h3 id={titleId} tabindex="-1" data-view-title title={props.task.title}>
           {props.task.title}
         </h3>
+        <Show when={props.task.notDone}>
+          {(notDone) => <LeftOut notDone={notDone()} />}
+        </Show>
         <Show when={!solo()}>
           <div class="team-badges">
             <Show

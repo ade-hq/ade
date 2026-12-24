@@ -20,6 +20,7 @@ import {
   CiRow,
   MergeRow,
   MoveRow,
+  NotDoneRow,
   ProposalRow,
   QuestionRow,
   ReadFailed,
@@ -179,6 +180,21 @@ export function WaitingOverview(props: {
                       terminal={row()}
                       waiting={waiting()}
                       projectId={row().project_id ?? ""}
+                      project={nameOf(row().project_id)}
+                      open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "notDone"}>
+                <Rows
+                  rows={waiting().notDone().rows}
+                  label={text.kinds.notDone}
+                >
+                  {(row) => (
+                    <NotDoneRow
+                      task={row()}
+                      waiting={waiting()}
                       project={nameOf(row().project_id)}
                       open={props.open}
                     />

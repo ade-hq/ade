@@ -1266,7 +1266,7 @@ async function run() {
       head = git(path, "rev-parse", "HEAD");
       await ade(client, project, worker, [
         "task", "return", key, "--ready", "--summary", "Кнопка готова",
-        "--head", head,
+        "--head", head, "--all-done",
       ]);
     },
     async 6() {

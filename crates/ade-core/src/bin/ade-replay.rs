@@ -69,6 +69,8 @@ impl Launch {
                 "--effort" => effort = args.next().ok_or_else(value)?,
                 // A role with full access launches as Claude Code does; a replay asks for nothing.
                 "--permission-mode" => drop(args.next().ok_or_else(value)?),
+                // What ADE tells every role; a replay follows its script.
+                "--append-system-prompt" => drop(args.next().ok_or_else(value)?),
                 "--" => {
                     prompt = args.next();
                     break;

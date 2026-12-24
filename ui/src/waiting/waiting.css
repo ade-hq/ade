@@ -175,6 +175,21 @@
   padding-inline: 0;
 }
 
+/* Under the first item, which is the row's title: past its icon and gap. */
+.waiting-left-out {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding-inline-start: calc(1.125rem + 0.625rem);
+  overflow-wrap: anywhere;
+}
+
+.waiting-left-out-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 /* A list that did not answer, in the place of its rows. */
 .waiting-failed {
   display: flex;

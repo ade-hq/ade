@@ -242,7 +242,8 @@ fn response(example: &Example) -> Value {
         "tasks.schema.json#/$defs/task_close_response" => {
             round_trip::<Success<tasks::TaskResult>>(example)
         }
-        "tasks.schema.json#/$defs/task_reopen_response" => {
+        "tasks.schema.json#/$defs/task_reopen_response"
+        | "tasks.schema.json#/$defs/task_not_done_seen_response" => {
             round_trip::<Success<tasks::TaskResult>>(example)
         }
         "tasks.schema.json#/$defs/task_policy_get_response" => {

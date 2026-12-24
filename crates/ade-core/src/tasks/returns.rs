@@ -3,7 +3,7 @@ use std::{ffi::OsString, path::Path};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{TaskFault, caller_holder, chain, ci_receipts, denied, invalid, record};
+use super::{TaskFault, caller_holder, chain, ci_receipts, denied, invalid, not_done, record};
 use crate::{
     git::{GitOutput, run_git_read, task_worktree_status},
     ipc::{Caller, error, internal},
@@ -335,6 +335,10 @@ pub(crate) fn return_task(
             "A commit is only offered by a ready hand-in",
         ));
     }
+    let left_out = args.not_done.as_deref();
+    if args.result == TaskReturnResult::Ready {
+        not_done::settle(task, assignment, left_out, at);
+    }
     let mut mutation = TaskMutation::default();
     if let Some((report, text)) = report.as_ref().zip(args.report.as_ref()) {
         mutation
@@ -365,7 +369,12 @@ pub(crate) fn return_task(
         TaskReturnResult::Blocked => "blocked",
         TaskReturnResult::Declined => "declined",
     };
-    let mut text = format!("{}: {}", task.summary.key, args.summary);
+    let mut text = format!(
+        "{}{}: {}",
+        not_done::lines(left_out),
+        task.summary.key,
+        args.summary
+    );
     if let Some(count) = checkout.and_then(|checkout| checkout.report_untracked) {
         use std::fmt::Write as _;
         let _ = write!(text, "\nUntracked files in the worktree: {count}.");
