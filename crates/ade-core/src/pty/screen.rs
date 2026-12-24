@@ -400,7 +400,9 @@ impl Screen {
             (limit - viewport.len()).saturating_sub(flush + home.len() + CONTINUED.len());
         let history = normal.screen_mut();
         history.set_size(rows, NonZeroU16::MIN);
-        let mut output = VecDeque::new();
+        // From the newest row on, of which the first ones have their looks.
+        let mut output: Vec<HistoryRow> = Vec::new();
+        let mut styled = 0;
         let mut remaining = lines.min(history.scrollback_len());
         let mut newest_offset = 0;
         'history: while remaining > 0 {
@@ -408,19 +410,38 @@ impl Screen {
             history.set_scrollback(newest_offset + count);
             for index in (0..rows.get()).take(count).rev() {
                 let mut row = HistoryRow::read(history, index, cols.get());
-                match self.links.write(&row.text, budget) {
-                    Some(Cow::Owned(text)) => row.text = text,
-                    Some(Cow::Borrowed(_)) => {}
-                    None => break 'history,
+                // After the first row without looks no older one has them.
+                let fits = styled == output.len()
+                    && match self.links.write(&row.text, budget) {
+                        Some(Cow::Owned(text)) => {
+                            row.text = text;
+                            true
+                        }
+                        Some(Cow::Borrowed(_)) => true,
+                        None => false,
+                    }
+                    && row.length() <= budget;
+                if fits {
+                    styled += 1;
+                } else {
+                    // Older rows come as plain text, and the oldest looks give
+                    // way to them down to the newest rows.
+                    if output.len() < STYLED_ROWS {
+                        break 'history;
+                    }
+                    row.strip();
+                    while row.length() > budget && styled > STYLED_ROWS {
+                        styled -= 1;
+                        budget += output[styled].length();
+                        output[styled].strip();
+                        budget -= output[styled].length();
+                    }
+                    if row.length() > budget {
+                        break 'history;
+                    }
                 }
-                // The oldest rows give way: every row that stays has its colours.
-                let end = if row.background { LINE_END } else { "\r\n" };
-                let length = row.text.len() + end.len();
-                if length > budget {
-                    break 'history;
-                }
-                budget -= length;
-                output.push_front(row);
+                budget -= row.length();
+                output.push(row);
             }
             remaining -= count;
             newest_offset += count;
@@ -432,19 +453,17 @@ impl Screen {
         // The newest line can go on in the first row of the viewport. That row
         // then has to follow by a wrap, which holds only when the rows fill
         // the width the client has now.
-        let continued = output.back().is_some_and(|row| row.wrapped)
+        let continued = output.first().is_some_and(|row| row.wrapped)
             && output
                 .iter()
-                .rev()
                 .take_while(|row| row.wrapped)
                 .all(|row| row.cells == usize::from(cols.get()));
         let mut bytes = Vec::with_capacity(limit - budget);
-        let newest = output.len() - 1;
         let mut background = false;
-        for (index, row) in output.iter().enumerate() {
+        for (newer, row) in output.iter().enumerate().rev() {
             bytes.extend_from_slice(row.text.as_bytes());
             background |= row.background;
-            if row.wrapped && index < newest {
+            if row.wrapped && newer > 0 {
                 continue;
             }
             let end = if row.wrapped && continued {
@@ -474,6 +493,9 @@ const HOME: &str = "\x1b[H";
 const CLEAR: &str = "\x1b[H\x1b[J";
 /// Wraps to the next row and leaves it empty, with the cursor at its start.
 pub(super) const CONTINUED: &str = " \x08\x1b[X";
+/// The newest rows of the history that keep their looks in a snapshot even when
+/// older rows have no room for that.
+const STYLED_ROWS: usize = 1_000;
 /// Ends a line that has a background: a terminal that wraps in a background
 /// fills the whole new row with it, so the rest of the last row is cleared.
 const LINE_END: &str = "\x1b[K\r\n";
@@ -547,6 +569,22 @@ impl HistoryRow {
         }
         Style::default().follow(&mut style, &mut row.text);
         row
+    }
+
+    /// What the row takes in a snapshot at most.
+    fn length(&self) -> usize {
+        let end = if self.background { LINE_END } else { "\r\n" };
+        self.text.len() + end.len()
+    }
+
+    /// Leaves only the text.
+    fn strip(&mut self) {
+        self.text = links::bare(plain(&self.text));
+        if !self.wrapped {
+            self.text.truncate(self.text.trim_end().len());
+        }
+        self.background = false;
+        self.filled = false;
     }
 
     fn push_blank(&mut self, style: &mut Style, (look, cells): (Style, usize)) {
@@ -707,6 +745,22 @@ impl Boundary {
             (state, _) => state,
         }
     }
+}
+
+/// What is drawn, without the sequences.
+pub(super) fn plain(drawn: &str) -> String {
+    let mut boundary = Boundary::Ground;
+    drawn
+        .chars()
+        .filter(|sign| {
+            let before = boundary;
+            let mut bytes = [0; 4];
+            for byte in sign.encode_utf8(&mut bytes).bytes() {
+                boundary = boundary.advance(byte);
+            }
+            before == Boundary::Ground && !sign.is_control()
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1162,5 +1216,44 @@ mod tests {
         let all = rows(screen.parser.screen().clone());
         assert!((80..120).contains(&kept.len()), "{} rows", kept.len());
         assert_eq!(kept, all[all.len() - kept.len()..]);
+    }
+
+    #[test]
+    fn a_snapshot_over_its_limit_gives_the_older_rows_as_plain_text() {
+        let printed_rows = 3_000;
+        let output: String = (0..printed_rows)
+            .map(|row| format!("\x1b[38;2;1;2;3mrow\x1b[m {row:04}\r\n"))
+            .collect();
+        // A line of four rows, and one that a background fills to the edge.
+        let first = format!("\x1b[31m{ADDRESS}\x1b[m\r\n\x1b[41mbar\x1b[K\x1b[m\r\n");
+        let screen = printed(NARROW, &format!("{first}{output}"));
+        let whole = screen.snapshot(MAX_HISTORY, LIMIT).len();
+        let all = texts(screen.parser.screen());
+        for (limit, every_line, styled) in [
+            // Room for the text of every row and the looks of some.
+            (whole * 2 / 3, true, 1_300..2_000),
+            // Room for the looks of the newest rows and some older text.
+            (whole * 2 / 5, false, 1_000..1_010),
+        ] {
+            let replay = screen.snapshot(MAX_HISTORY, limit);
+            assert!(replay.len() <= limit);
+            assert!(
+                replay.len() + 40 > limit,
+                "there is room left: {} of {limit}",
+                replay.len()
+            );
+            let returned = view(&replay, NARROW);
+            let kept = texts(&returned);
+            assert_eq!(kept.len() == all.len(), every_line, "{} lines", kept.len());
+            assert_eq!(kept, all[all.len() - kept.len()..]);
+            let looks: Vec<_> = rows(returned)
+                .iter()
+                .filter_map(|(cells, _)| cells.first())
+                .map(|cell| (cell.1, cell.2) != (EMPTY.0, EMPTY.1))
+                .collect();
+            let count = looks.iter().filter(|look| **look).count();
+            assert!(styled.contains(&count), "{count} rows with looks");
+            assert!(looks[looks.len() - count..].iter().all(|look| *look));
+        }
     }
 }

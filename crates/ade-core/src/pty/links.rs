@@ -229,7 +229,10 @@ pub(super) fn bare(text: String) -> String {
 mod tests {
     use std::cell::Cell;
 
-    use super::{super::screen::Screen, *};
+    use super::{
+        super::screen::{Screen, plain as text},
+        *,
+    };
     use crate::wire::common::Size;
 
     thread_local! {
@@ -270,22 +273,6 @@ mod tests {
             .map(|link| link.split_once("\x1b\\").unwrap())
             .filter(|(address, _)| !address.is_empty())
             .map(|(address, drawn)| (address, text(drawn)))
-            .collect()
-    }
-
-    /// What is drawn, without the sequences.
-    fn text(drawn: &str) -> String {
-        let mut boundary = Boundary::Ground;
-        drawn
-            .chars()
-            .filter(|sign| {
-                let before = boundary;
-                let mut bytes = [0; 4];
-                for byte in sign.encode_utf8(&mut bytes).bytes() {
-                    boundary = boundary.advance(byte);
-                }
-                before == Boundary::Ground && !sign.is_control()
-            })
             .collect()
     }
 
@@ -460,6 +447,28 @@ mod tests {
         assert_eq!(screen.snapshot(1_000, whole.len()), whole);
         let less = String::from_utf8(screen.snapshot(1_000, whole.len() - 1)).unwrap();
         assert!(links(&less).is_empty());
+    }
+
+    #[test]
+    fn an_older_row_without_room_for_its_address_comes_as_text() {
+        const ROWS: usize = 2_000;
+        let address = |row: usize| format!("https://example.com/{row}/{}", "a".repeat(100));
+        let output: String = (0..ROWS)
+            .map(|row| label(&address(row), &format!("report {row:04}")) + "\r\n")
+            .collect();
+        let mut screen = Screen::new(SIZE, ROWS);
+        print(&mut screen, &output);
+        // Every row with its address takes 300 KB, their text alone 26.
+        let snapshot = String::from_utf8(screen.snapshot(ROWS, 200_000)).unwrap();
+        assert!(!snapshot.contains(is_mark));
+        let every_row: String = (0..ROWS).map(|row| format!("report {row:04}")).collect();
+        assert_eq!(text(&snapshot), every_row);
+        // The newest rows are the ones that keep it.
+        let links = links(&snapshot);
+        assert!((1_200..1_300).contains(&links.len()), "{}", links.len());
+        for (row, (shown, text)) in (ROWS - links.len()..).zip(links) {
+            assert_eq!((shown, text), (&*address(row), format!("report {row:04}")));
+        }
     }
 
     #[test]
