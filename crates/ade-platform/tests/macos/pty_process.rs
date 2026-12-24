@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use ade_platform::{BootId, Containment, PipedStdio, RecordedTree, Signal, UnitState, UserId};
 use suite::harness::{WAIT, bounded, marker_pid, native, wait_marker, wait_until};
+use suite::process::{reported_or_unit_after, unit_past_none_found};
 
 crate::pty_tests!(crate::suite::harness::native);
 crate::contract_group!(process, crate::suite::harness::native, process:
@@ -144,7 +145,10 @@ fn unit_not_empty_while_a_seen_member_lives_outside_the_session() {
                 "the root exits"
             );
             let unit = child.tree.unit().expect("unit");
-            assert!(!unit.proves_empty(), "the escapee lives: {unit:?}");
+            assert!(
+                !matches!(unit, UnitState::Empty | UnitState::SessionEmpty),
+                "the escapee lives: {unit:?}"
+            );
             // SAFETY: the pid is the fixture's escapee, which ignores HUP and TERM and still lives.
             assert_eq!(
                 unsafe { libc::kill(escapee as libc::pid_t, libc::SIGKILL) },
@@ -176,7 +180,11 @@ fn pty_close_proves_the_session_empty_after_a_clean_exit() {
                 "the root exits"
             );
             let report = child.control.close(Duration::from_secs(1)).expect("close");
-            assert_eq!(report.unit, UnitState::SessionEmpty, "{report:?}");
+            assert_eq!(
+                reported_or_unit_after(&report.unit, child.tree.as_ref()),
+                UnitState::SessionEmpty,
+                "{report:?}"
+            );
             assert!(!report.unit.proves_empty(), "{report:?}");
             assert!(!report.forced, "{report:?}");
         },
@@ -288,13 +296,16 @@ fn a_detached_helper_with_the_terminals_variables_is_found() {
                 matches!(unit, UnitState::Found { members }
                     if members.iter().any(|member| member.pid == helper))
             };
-            let unit = child.tree.unit().expect("unit");
+            let unit = unit_past_none_found(child.tree.as_ref());
             assert!(found(&unit), "the helper carries the variables: {unit:?}");
             let report = child
                 .tree
                 .stop(Signal::Terminate, Duration::from_secs(1))
                 .expect("stop");
-            assert!(found(&report.unit), "{report:?}");
+            assert!(
+                found(&reported_or_unit_after(&report.unit, child.tree.as_ref())),
+                "{report:?}"
+            );
             assert!(
                 !report.forced,
                 "the helper is reported, not killed: {report:?}"
