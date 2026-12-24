@@ -431,34 +431,38 @@ for (const language of ["ru", "en"] as const) {
         ]);
       });
 
-      test("the replacement opens on the saved language and sends a new one", async ({
-        page,
-      }) => {
-        await open(page, workerTab, {
-          ...worker("claude_code", "ru"),
-          launches: ["started"],
-          handoverFiles: files,
-        });
-        const header = page.locator(".project-terminals .role-tab-header");
-        await header
-          .getByRole("button", { name: text.more, exact: true })
-          .click();
-        await header
-          .getByRole("button", { name: labels.ru.replace, exact: true })
-          .click();
-        const form = header.getByRole("form", { name: labels.ru.replaceForm });
-        const field = form.locator(".answer-language-field");
-        await expect(field.getByRole("combobox")).toHaveText(text.ru);
-        await choose(field, text.en);
-        await form
-          .getByRole("button", { name: labels.ru.submit, exact: true })
-          .click();
-        await expect
-          .poll(() => sent(page, "agent.relaunch"))
-          .toEqual([
-            expect.objectContaining({ profile: { answer_language: "en" } }),
-          ]);
-      });
+      test(
+        "the replacement opens on the saved language and sends a new one",
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          await open(page, workerTab, {
+            ...worker("claude_code", "ru"),
+            launches: ["started"],
+            handoverFiles: files,
+          });
+          const header = page.locator(".project-terminals .role-tab-header");
+          await header
+            .getByRole("button", { name: text.more, exact: true })
+            .click();
+          await header
+            .getByRole("button", { name: labels.ru.replace, exact: true })
+            .click();
+          const form = header.getByRole("form", {
+            name: labels.ru.replaceForm,
+          });
+          const field = form.locator(".answer-language-field");
+          await expect(field.getByRole("combobox")).toHaveText(text.ru);
+          await choose(field, text.en);
+          await form
+            .getByRole("button", { name: labels.ru.submit, exact: true })
+            .click();
+          await expect
+            .poll(() => sent(page, "agent.relaunch"))
+            .toEqual([
+              expect.objectContaining({ profile: { answer_language: "en" } }),
+            ]);
+        },
+      );
 
       for (const [name, client, title, patch, line] of [
         [
@@ -476,39 +480,47 @@ for (const language of ["ru", "en"] as const) {
           `${text.label}: ${text.ru}`,
         ],
       ] as const)
-        test(`the pack's check says ${name}`, async ({ page }) => {
-          await open(page, workerTab, {
-            ...worker("claude_code", "ru", confirming(client, patch)),
-            handoverFiles: files,
-          });
-          await page
-            .locator(".project-terminals .role-tab-header")
-            .getByRole("button", { name: labels.ru.review, exact: true })
-            .click();
-          const pack = page.getByRole("region", {
-            name: labels.ru.files(title),
-          });
-          await expect(pack.getByText(line, { exact: true })).toBeVisible();
-        });
+        test(
+          `the pack's check says ${name}`,
+          { tag: "@nightly-webkit" },
+          async ({ page }) => {
+            await open(page, workerTab, {
+              ...worker("claude_code", "ru", confirming(client, patch)),
+              handoverFiles: files,
+            });
+            await page
+              .locator(".project-terminals .role-tab-header")
+              .getByRole("button", { name: labels.ru.review, exact: true })
+              .click();
+            const pack = page.getByRole("region", {
+              name: labels.ru.files(title),
+            });
+            await expect(pack.getByText(line, { exact: true })).toBeVisible();
+          },
+        );
     });
 }
 
-test("a start sends no language the person did not touch", async ({ page }) => {
-  const text = labels.ru;
-  await page.setViewportSize({ width: 1440, height: 950 });
-  await page.addInitScript(() =>
-    localStorage.setItem("ade.ui.language.v1", "ru"),
-  );
-  await open(page, `/?project=${teamId}&tab=agents`, {
-    ...worker("claude_code", null),
-    launches: ["started"],
-  });
-  const panel = page.getByRole("tabpanel", { name: text.agents });
-  await panel.getByRole("button", { name: text.add, exact: true }).click();
-  const form = panel.getByRole("form", { name: text.add });
-  await form.getByRole("textbox", { name: text.name }).fill(text.role);
-  await form.getByRole("button", { name: text.start, exact: true }).click();
-  await expect(form).toBeHidden();
-  const [start] = await sent(page, "agent.start");
-  expect(start).not.toHaveProperty("profile");
-});
+test(
+  "a start sends no language the person did not touch",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const text = labels.ru;
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    await open(page, `/?project=${teamId}&tab=agents`, {
+      ...worker("claude_code", null),
+      launches: ["started"],
+    });
+    const panel = page.getByRole("tabpanel", { name: text.agents });
+    await panel.getByRole("button", { name: text.add, exact: true }).click();
+    const form = panel.getByRole("form", { name: text.add });
+    await form.getByRole("textbox", { name: text.name }).fill(text.role);
+    await form.getByRole("button", { name: text.start, exact: true }).click();
+    await expect(form).toBeHidden();
+    const [start] = await sent(page, "agent.start");
+    expect(start).not.toHaveProperty("profile");
+  },
+);
