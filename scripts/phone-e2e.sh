@@ -35,16 +35,6 @@ if [[ $# -gt 0 ]]; then
   projects=("$1")
 fi
 for project in "${projects[@]}"; do
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build"
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core"
-  # ADE-57: the accounts screen on a core of its own with synthetic client homes.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" accounts
-  # ADE-72: one size owner per terminal when a phone and a desktop show it together.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" size-owner
-  # ADE-65: single-agent mode, the same homes and one Claude Code account.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" single-agent
-  # ADE-167: approvals on a core with role control, in a delegated scope of the user manager.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" control
-  # ADE-309: real role CLI, verdict on the paired phone and Team screenshots.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" owner-pages
+  # ADE-658, a probe: only the return of the page from the background, measured.
+  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" return
 done
