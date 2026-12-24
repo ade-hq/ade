@@ -3390,11 +3390,22 @@ test.describe("accounts that slow down near their limits", () => {
       test(`A restart near every limit leaves the agent running, ${language} ${width}`, async ({
         page,
       }, info) => {
-        const scene = { previews: byPlan, refusals: [refusedNearLimit] };
+        const scene = {
+          previews: byPlan,
+          refusals: [refusedNearLimit],
+          after: slowedDown,
+        };
         const view = await open(page, language, width, scene);
+        const next = page
+          .locator(".account-plan-status p")
+          .filter({ hasText: words.accounts.plan.next });
+        await expect(next).toHaveCount(1);
         await view.openMenu();
         await view.press(view.role.newSession);
         const refusal = page.getByRole("alert");
+        await expect(refusal).toBeVisible();
+        // The header asks again, and names no account that could take the agent before then.
+        await expect(next).toHaveCount(0);
         await expect(refusal.locator("p").first()).toHaveText(
           words.core.slowed.noneFreeRunning() + startable[language],
         );

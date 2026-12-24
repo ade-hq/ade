@@ -332,6 +332,7 @@ export function RoleTabHeader(props: {
     useRoleAccountPlan({
       actions: props.controls.accounts,
       terminal: () => (props.sandbox ? undefined : props.terminal),
+      refusal: () => props.controls.operationError(),
     });
   const planHref = () =>
     `/?project=${encodeURIComponent(props.controls.projectId())}&tab=settings#project-account-plan`;

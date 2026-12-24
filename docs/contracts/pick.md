@@ -863,8 +863,9 @@ together. One press has one answer: while that line names an account that can st
 «Следующий» (“Next”) is left out, whichever account it names. The row stays when the chosen account
 cannot start, since it is what a start by the plan would take. The line of a switch stands in the tab's header alone, which every view of the agent has
 above it, also beside an open dialogue and on a phone. A window asks again when the generation or
-the state of the session changes, as before, and when `account.move.updated` ends a move: that end
-writes the person's choice, and a move that goes back changes nothing else in the tab.
+the state of the session changes, as before, when `account.move.updated` ends a move, since that end
+writes the person's choice and a move that goes back changes nothing else in the tab, and after a
+refused press, so that no row offers what the refusal has just ruled out.
 
 ## Private tools and platform proof
 

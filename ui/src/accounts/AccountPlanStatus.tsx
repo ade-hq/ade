@@ -448,6 +448,8 @@ export function usePlanRead(input: PlanInput) {
 export function useRoleAccountPlan(input: {
   actions: () => AccountActions | null;
   terminal: () => Common_Terminal | undefined;
+  /** A refused press: the core knows more now than its last answer here says. */
+  refusal: () => unknown;
 }) {
   const projectId = () => input.terminal()?.project_id ?? undefined;
   const { mode, atLimit } = usePlanRead({
@@ -473,6 +475,7 @@ export function useRoleAccountPlan(input: {
         tab && blockedByReserve(tab),
         tab?.accounts?.[0]?.account_id,
         tab?.agent && input.actions()?.lastMoveEnd(tab.agent.role_id),
+        input.refusal(),
       ] as const;
     },
   });
