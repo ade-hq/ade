@@ -32,6 +32,7 @@ import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
 import { namedArgs } from "./launch-account";
 import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
+import type { RoleDraft } from "./start-draft";
 import type { RoleAdoption } from "./RoleAdoption";
 import {
   RoleControlLine,
@@ -540,7 +541,10 @@ export function CoreRoster(props: {
   onOpen: (terminalId: string) => void;
   adding: boolean;
   terminalDefaults?: RoleLaunchDefaults;
-  onAdd: (open: boolean) => void;
+  /** What stands in «Добавить роль», kept by the page. */
+  draft: RoleDraft;
+  /** `seeded`: the form is for an agent that runs already. */
+  onAdd: (open: boolean, seeded?: boolean) => void;
   /** The task a role holds, from the task journal; none without it. */
   taskOf?: (roleId: string) => RoleTask | null;
 }) {
@@ -568,13 +572,14 @@ export function CoreRoster(props: {
   /** The refused start is of a role that waits here: its row says why. */
   const rowRefused = () =>
     waiting().some((role) => props.controls.startRefusal(role.key));
+  const seed = () => props.terminalDefaults ?? defaults();
   let addButton: HTMLButtonElement | undefined;
   let opener: HTMLButtonElement | undefined;
   const add = (from: HTMLButtonElement, seed?: RoleLaunchDefaults) => {
     opener = from;
     setDefaults(seed);
     props.controls.action.clear();
-    props.onAdd(true);
+    props.onAdd(true, Boolean(seed));
   };
   const close = () => {
     props.onAdd(false);
@@ -609,7 +614,8 @@ export function CoreRoster(props: {
         <CoreRoleForm
           controls={props.controls}
           team={team()}
-          defaults={props.terminalDefaults ?? defaults()}
+          defaults={seed()}
+          draft={seed() ? undefined : props.draft}
           hideOperation={rowRefused()}
           onClose={close}
         />

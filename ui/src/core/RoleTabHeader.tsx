@@ -8,6 +8,7 @@ import {
   createUniqueId,
   latest,
   onSettled,
+  untrack,
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
@@ -24,11 +25,7 @@ import { CoreError } from "../ipc/client";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientNames } from "../terminal/agents";
 import type { Args } from "../ipc/wire";
-import type {
-  Common_Account,
-  Common_RolePermission,
-  Common_Terminal,
-} from "../ipc/wire.generated";
+import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
 import { awaitsFirstMessage } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import {
@@ -116,7 +113,6 @@ import {
   languageName,
   savedLanguageNote,
   shownLanguage,
-  type RoleLanguage,
 } from "./answer-language";
 import {
   permissionName,
@@ -369,6 +365,11 @@ export function RoleTabHeader(props: {
   );
   const launch = () => unverifiedLaunch(control(), props.terminal);
   const [setForm, setSetForm] = createSignal(false);
+  const replaceDraft = untrack(() => props.controls.replaceDraft);
+  // «Обзор» and «Терминалы» have a header each for the same role. An agent that
+  // was replaced meanwhile has another generation, and its form stays closed.
+  const replaceForm = () =>
+    `${props.single ? "overview" : "terminals"}:${props.terminal.agent!.role_id}:${props.terminal.generation}`;
   const [panel, setPanel] = createSignal<
     | "replace"
     | "move"
@@ -378,7 +379,8 @@ export function RoleTabHeader(props: {
     | "language"
     | "permission"
     | "client"
-  >();
+    | undefined
+  >(untrack(() => replaceDraft.isOpen(replaceForm())) ? "replace" : undefined);
   const optionsOpen = () => panel() !== undefined;
   const replacing = () => panel() === "replace";
   const moving = () => panel() === "move";
@@ -1160,6 +1162,7 @@ export function RoleTabHeader(props: {
   let setButton: HTMLButtonElement | undefined;
   let optionsAnchor: HTMLElement | undefined;
   const closeOptions = (restoreFocus = true) => {
+    replaceDraft.close(replaceForm());
     setPanel(undefined);
     setPending(undefined);
     if (restoreFocus)
@@ -1186,11 +1189,8 @@ export function RoleTabHeader(props: {
     }
     optionsAnchor = anchor;
     if (kind === "move") setMoveTo("");
-    if (kind === "replace") {
-      setReplacementSandbox(undefined);
-      setReplacementLanguage(undefined);
-      setReplacementPermission(undefined);
-    }
+    if (kind === "replace") replaceDraft.open(replaceForm());
+    else replaceDraft.close(replaceForm());
     setPanel(kind);
     if (kind === "replace" || kind === "move") {
       props.controls.clearHandoverError(agent().role_id);
@@ -1204,9 +1204,8 @@ export function RoleTabHeader(props: {
       );
   };
   /** «Заменить»: the session continued, or a new one with the pack. */
-  const [replacementSandbox, setReplacementSandbox] = createSignal<
-    "off" | "worktree"
-  >();
+  const [replacementSandbox, setReplacementSandbox] =
+    replaceDraft.profile.sandbox;
   const saved = () => props.controls.savedProfile(agent().role_id);
   const languageNote = () => savedLanguageNote(agent(), saved().language);
   const permissionNote = () => savedPermissionNote(agent(), saved());
@@ -1241,9 +1240,9 @@ export function RoleTabHeader(props: {
       .filter(Boolean)
       .join(". ");
   const [replacementLanguage, setReplacementLanguage] =
-    createSignal<RoleLanguage>();
+    replaceDraft.profile.language;
   const [replacementPermission, setReplacementPermission] =
-    createSignal<Common_RolePermission>();
+    replaceDraft.profile.permission;
   const linkedCheckout = () =>
     props.controls
       .worktrees()
@@ -1383,7 +1382,8 @@ export function RoleTabHeader(props: {
   );
   placeUnder(
     optionsOpen,
-    () => optionsAnchor,
+    // A form that comes back with the header has no button that opened it.
+    () => optionsAnchor ?? menuButton,
     () => optionsPanel,
   );
   // The keyboard shortens the replacement's fields: the one being typed in
@@ -2442,6 +2442,7 @@ export function RoleTabHeader(props: {
             </Match>
             <Match when={replacing()}>
               <HandoverPanel
+                draft={replaceDraft}
                 terminal={props.terminal}
                 controls={props.controls}
                 sandbox={props.sandbox}

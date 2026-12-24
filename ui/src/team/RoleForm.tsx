@@ -2,7 +2,15 @@
 // on «Агенты» and the team step of «Новый проект».
 // Same fields, same plan and cost before «Да»; the caller says where it runs
 // and what «Да» does. The owner's words only: no files, commands or ids.
-import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
+import {
+  For,
+  Show,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  untrack,
+  type Signal,
+} from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
 import { modelIdAttributes } from "../clients/model-name";
@@ -233,6 +241,8 @@ type LiveRoleFormProps = {
   fixedName?: string;
   submitLabel?: string;
   submitDisabled?: boolean;
+  /** Kept by the caller around the form; without it they go with the form. */
+  identity?: { area: Signal<RoleArea>; name: Signal<string> };
   children: JSX.Element;
   onSubmit: (role: { area: RoleArea; name: string }) => void;
   onCancel: () => void;
@@ -248,8 +258,9 @@ export function RoleForm(props: PlannedRoleFormProps | LiveRoleFormProps) {
 
 function LiveRoleForm(props: LiveRoleFormProps) {
   const ids = roleIdentityIds();
-  const [area, setArea] = createSignal<RoleArea>("other");
-  const [name, setName] = createSignal("");
+  const kept = untrack(() => props.identity);
+  const [area, setArea] = kept?.area ?? createSignal<RoleArea>("other");
+  const [name, setName] = kept?.name ?? createSignal("");
   const [checked, setChecked] = createSignal(false);
   const problem = () => nameProblem(name(), props.team);
   const chooseArea = (next: RoleArea) => {
@@ -683,8 +694,8 @@ function PlannedRoleForm(props: PlannedRoleFormProps) {
               )}
             </Show>
             <p>
-              <Show when={outlook().cost} fallback={text.moneyUnknown}>
-                {(cost) => text.money(cost().usd7d)}
+              <Show when={outlook().cost} keyed fallback={text.moneyUnknown}>
+                {(cost) => text.money(cost.usd7d)}
               </Show>
             </p>
             <p class="role-hint">{text.idle}</p>

@@ -23,6 +23,7 @@ import { ClientMark, ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
 import { MoreMenu } from "../shell/MoreMenu";
 import { ChevronDown, PlusIcon } from "../shell/icons";
+import { createReplaceDraft } from "./start-draft";
 import { submittedAt } from "../terminal/submitted";
 import { awaitsFirstMessage } from "../data/projects-source";
 import { strings } from "../strings";
@@ -478,6 +479,15 @@ export function createProjectTerminals(
    * page, on a phone over all of it, and shows the refusal itself.
    */
   const [pressedForm, setPressedForm] = createSignal<string>();
+  /** What stands in the open «Заменить агента». */
+  const replaceDraft = createReplaceDraft();
+  // Without a connection the same terminal stays chosen, and the form waits.
+  createEffect(
+    () => terminal()?.id,
+    (id, before) => {
+      if (id && before) replaceDraft.leaveTab();
+    },
+  );
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
@@ -783,6 +793,7 @@ export function createProjectTerminals(
     operationError,
     pressedForm,
     setPressedForm,
+    replaceDraft,
     /** The same for the page, which shows no refusal that an open form shows. */
     pageError: () => (pressedForm() ? null : operationError()),
     /** Why the role's restart after its limit was refused: its header says so. */
