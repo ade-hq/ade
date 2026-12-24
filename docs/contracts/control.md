@@ -91,6 +91,16 @@ When the connection breaks after a request with an `op_id`, `ade` reconnects and
 
 A command with `--session` waits for a core that is still starting: `ade` says `hello` again every 250 ms for up to 30 s while the answer is `not_ready` or `shutting_down`, then exits 1 with the last answer. A core that restarts has no endpoint for a moment, so after such an answer a connection that fails is tried again too. `store_unavailable` ends it at once, exit 1; with `state: "locked"` the hint says that the core opens the store by itself once it is free. In both cases the command has sent no request, so nothing has run and the same command can be repeated. Reads wait too, since `hello` does not say what follows.
 
+A caller without a session gets a `welcome` from a core that is still starting, so for it the wait depends on the command. It covers `not_ready`, `shutting_down` and a connection that breaks; `store_unavailable` ends every command at once, exit 1.
+
+| Command | While the core is not ready | When the 30 s are over |
+| --- | --- | --- |
+| Only reads | It ends at once with the core's answer, exit 1. | |
+| Writes with an `op_id` | `ade` sends the request again every 250 ms. What the command reads first (the project that `--project` names; a role, task, worktree or account by its name) is asked again in the same way, and the write goes out only after those answers. There is one deadline for all of them, 30 s after the first answer that was not ready. | `unknown`, exit 5, with the `op_id`, also when the write was never sent; `ade operation <op_id>` then answers `not_found`. |
+| Writes without one: `session open`, `role keep`, `role reap` | What it reads first waits in the same way. The write is sent once. | The core's last answer, exit 1. The write was never sent. |
+
+Event: a script creates a worktree right after adehq was started. After its hello, a command in a role tab or with `--session` follows the same rows when the core restarts under it. `worktree cleanup --remove` with several folders waits like this up to its first removal. `settings set`, `settings reset`, `mail ack` and `review resolve` do not wait: the core refuses them to a caller without a session.
+
 Exit 5 names its case on the first line, and with `--json` in `outcome`: `unknown` (the answer is lost), `unverified` (6.4), `survivors` (the stop) or `unconfirmed` (tasks 9.1). `unknown` is resolved before anything else, with the caller that sent the request, since only that caller gets the answer (6.1):
 
 | `ade operation <op_id>` | Meaning | Next |

@@ -29,7 +29,16 @@ pub(super) struct Client<'a> {
     wire: Local,
     pub welcome: Welcome,
     pub approval_timeout: Duration,
+    ahead: Option<Ahead>,
     id: u32,
+}
+
+/// The write that a command is still reading for.
+#[derive(Clone, Copy)]
+struct Ahead {
+    op_id: Option<Uuid>,
+    /// The end of the wait for the core, once a read has begun it.
+    deadline: Option<Instant>,
 }
 
 impl<'a> Client<'a> {
@@ -114,8 +123,19 @@ impl<'a> Client<'a> {
             wire,
             welcome,
             approval_timeout: Duration::from_secs(540),
+            ahead: None,
             id: 0,
         })
+    }
+
+    /// From here to its first write the command reads what the write needs. Those reads wait for
+    /// the core as the write does, and one deadline ends the wait of them all. `op_id` is the
+    /// write's, when it has one.
+    pub fn expect_write(&mut self, op_id: Option<Uuid>) {
+        self.ahead = Some(Ahead {
+            op_id,
+            deadline: None,
+        });
     }
 
     pub async fn call(&mut self, op: &str, args: Value) -> Result<Value, Failure> {
@@ -129,14 +149,10 @@ impl<'a> Client<'a> {
         op_id: Option<Uuid>,
         bound: Option<Duration>,
     ) -> Result<Value, Failure> {
-        super::approval::call(
-            self,
-            op,
-            args,
-            Some(op_id.unwrap_or_else(Uuid::now_v7)),
-            bound,
-        )
-        .await
+        let op_id = op_id
+            .or(self.ahead.and_then(|ahead| ahead.op_id))
+            .unwrap_or_else(Uuid::now_v7);
+        super::approval::call(self, op, args, Some(op_id), bound).await
     }
 
     pub async fn wait_call(
@@ -160,6 +176,7 @@ impl<'a> Client<'a> {
             Err(error) => return Err(error),
         };
         connected.approval_timeout = self.approval_timeout;
+        connected.ahead = self.ahead;
         *self = connected;
         Ok(true)
     }
@@ -182,7 +199,8 @@ impl<'a> Client<'a> {
         })
     }
 
-    // Reuse the same operation id and arguments if the first connection lost its answer.
+    // Reuse the same operation id and arguments if the first connection lost its answer. A read
+    // before a write is asked again in the same way; a write without an operation id never is.
     pub(super) async fn request(
         &mut self,
         op: &str,
@@ -210,24 +228,31 @@ impl<'a> Client<'a> {
                 op,
                 "role.keep" | "role.reap" | "role.set_sandbox" | "control.session.open"
             );
+        let ahead = if write { self.ahead.take() } else { self.ahead };
         let first = self
             .exchange(&frame, request.id, Instant::now() + answer_bound, write)
             .await;
-        let Some(op_id) = op_id else {
+        if op_id.is_none() && (write || ahead.is_none()) {
             return first.unwrap_or_else(|| Err(Failure::unknown(None)));
-        };
-        if let Some(result) = settled(first) {
-            return result;
         }
+        let mut last = match first {
+            Some(result) if settled(&result) => return result,
+            unsettled => unsettled,
+        };
 
-        let deadline = Instant::now() + RETRY_BOUND;
+        let deadline = ahead
+            .and_then(|ahead| ahead.deadline)
+            .unwrap_or_else(|| Instant::now() + RETRY_BOUND);
+        if let Some(ahead) = &mut self.ahead {
+            ahead.deadline = Some(deadline);
+        }
         while let Ok(reconnect) = timeout_at(deadline, self.reconnect()).await {
             match reconnect {
                 Ok(true) => {
                     self.id = request.id;
-                    let answer = self.exchange(&frame, request.id, deadline, true).await;
-                    if let Some(result) = settled(answer) {
-                        return result;
+                    match self.exchange(&frame, request.id, deadline, write).await {
+                        Some(result) if settled(&result) => return result,
+                        unsettled => last = unsettled.or(last),
                     }
                 }
                 Err(error) if session_unknown(&error) => return Err(error),
@@ -238,7 +263,11 @@ impl<'a> Client<'a> {
                 break;
             }
         }
-        Err(Failure::unknown(Some(op_id)))
+        match (op_id.or(ahead.and_then(|ahead| ahead.op_id)), last) {
+            // Nothing was sent that could be looked up, so the core's own answer says more.
+            (None, Some(answer)) => answer,
+            (op_id, _) => Err(Failure::unknown(op_id)),
+        }
     }
 
     async fn exchange(
@@ -295,14 +324,12 @@ fn session_unknown(failure: &Failure) -> bool {
         && failure.error.details.get("reason").and_then(Value::as_str) == Some("session_unknown")
 }
 
-fn settled(answer: Option<Result<Value, Failure>>) -> Option<Result<Value, Failure>> {
-    answer.filter(|result| {
-        result.as_ref().err().is_none_or(|err| {
-            !matches!(
-                err.error.code.as_str(),
-                "op_in_progress" | "not_ready" | "shutting_down"
-            )
-        })
+fn settled(answer: &Result<Value, Failure>) -> bool {
+    answer.as_ref().err().is_none_or(|err| {
+        !matches!(
+            err.error.code.as_str(),
+            "op_in_progress" | "not_ready" | "shutting_down"
+        )
     })
 }
 
@@ -408,7 +435,7 @@ mod tests {
     use std::{
         ops::Range,
         sync::{
-            Arc,
+            Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
         },
     };
@@ -666,6 +693,165 @@ mod tests {
             .unwrap_or_else(|failure| panic!("{}", failure.error.message));
         assert_eq!(result, json!({"role":null}));
         server.await.unwrap();
+    }
+
+    /// What a core answers an operation with, and from which second on. Until then, and to every
+    /// operation that has no answer, it says that it is starting.
+    type Ready = fn(&str) -> Option<(u64, Value)>;
+
+    /// Runs `ade` with `words`, without a session, on a core that starts as `ready` says. Gives the
+    /// command's end, how long it took and the requests in the order of their arrival.
+    async fn outside(words: &[&str], ready: Ready) -> (Result<(), Failure>, Duration, Vec<Value>) {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
+        let auth = Auth {
+            scheme: AuthScheme::CliApproval,
+            proof: None,
+        };
+        let welcome = json!({
+            "t":"welcome","protocol":1,
+            "core":{"version":"1","instance_id":Uuid::now_v7(),
+                "boot":"fixture","state":"starting",
+                "started_at":"2026-01-01T00:00:00Z"},
+            "features":["control"],"limits":crate::ipc::default_limits(),
+            "principal":{"kind":"cli","via":"cli-approval"},"grants":[]
+        })
+        .to_string();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let requests = asked.clone();
+        let started = Instant::now();
+        let server = tokio::spawn(async move {
+            // A new connection says hello while the one before it is still open.
+            loop {
+                let mut wire = Local::new(listener.accept().await.unwrap().stream);
+                let (welcome, requests) = (welcome.clone(), requests.clone());
+                tokio::spawn(async move {
+                    // The last try is given up at the deadline, at any point of it.
+                    if receive(&mut wire, HELLO_BYTES).await.is_none()
+                        || wire.send(&welcome).await.is_err()
+                    {
+                        return;
+                    }
+                    while let Some(request) = receive(&mut wire, HELLO_BYTES).await {
+                        let mut reply = json!({"t":"res","id":request["id"],"ev":0});
+                        match ready(request["op"].as_str().unwrap()) {
+                            Some((from, result)) if started.elapsed().as_secs() >= from => {
+                                reply["ok"] = json!(true);
+                                reply["result"] = result;
+                            }
+                            _ => {
+                                reply["ok"] = json!(false);
+                                reply["error"] = json!({
+                                    "code":"not_ready","message":"The core is starting",
+                                    "retryable":true,"admitted":false,
+                                    "details":{"retry_after_ms":100}
+                                });
+                            }
+                        }
+                        requests.lock().unwrap().push(request);
+                        if wire.send(&reply.to_string()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let words = words.iter().map(Into::into).collect();
+        let args = crate::cli::Args::parse(words, false)
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        let mut client = Client::open(&platform, auth)
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        let ended = crate::cli::commands::execute(&mut client, args).await;
+        let waited = started.elapsed();
+        server.abort();
+        let asked = asked.lock().unwrap().clone();
+        (ended.map(|_| ()), waited, asked)
+    }
+
+    /// The operations in the order of their first request.
+    fn operations(asked: &[Value]) -> Vec<&str> {
+        let mut names: Vec<_> = asked
+            .iter()
+            .map(|ask| ask["op"].as_str().unwrap())
+            .collect();
+        names.dedup();
+        names
+    }
+
+    const THIRTY_SECONDS: Range<Duration> = Duration::from_secs(30)..Duration::from_millis(30_100);
+
+    /// Event: a script writes right after adehq was started, and the start takes longer than a
+    /// write waits, as with a long migration.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_that_names_a_project_ends_as_the_same_write_without_one() {
+        let policy = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(policy.path(), "{}").unwrap();
+        let policy = policy.path().to_str().unwrap();
+        let op_id = Uuid::now_v7().to_string();
+        let write = [
+            "pick", "policy", "replace", policy, "digest", "1", "--op-id", &op_id,
+        ];
+        let named = [&write[..], &["--project", "alpha"]].concat();
+        let mut ends = Vec::new();
+        for (words, op) in [
+            (&write[..], "pick.policy.replace"),
+            (&named[..], "project.list"),
+        ] {
+            let (ended, waited, asked) = outside(words, |_| None).await;
+            let failure = ended.err().unwrap();
+            assert_eq!(failure.error.code, "unknown", "{op}");
+            assert_eq!(failure.error.details["op_id"], op_id);
+            assert!(THIRTY_SECONDS.contains(&waited), "{op}: {waited:?}");
+            assert_eq!(operations(&asked), [op]);
+            ends.push((failure.exit, json!(failure.error), failure.hint));
+        }
+        assert_eq!(ends[0], ends[1]);
+    }
+
+    /// Event: the same, and the write names a folder that the command looks up first.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_and_all_that_it_reads_first_wait_thirty_seconds_together() {
+        let words = ["worktree", "remove", "first", "--project", "alpha"];
+        let (ended, waited, asked) = outside(&words, |op| match op {
+            "project.list" => Some((10, json!({"projects":[{"id":"project","key":"alpha"}]}))),
+            "worktree.list" => Some((
+                20,
+                json!({"worktrees":[{"id":"folder","task":"first","location":"sibling"}]}),
+            )),
+            _ => None,
+        })
+        .await;
+        let failure = ended.err().unwrap();
+        assert_eq!(failure.error.code, "unknown");
+        assert_eq!(failure.exit, 5);
+        assert!(THIRTY_SECONDS.contains(&waited), "{waited:?}");
+        assert_eq!(
+            operations(&asked),
+            ["project.list", "worktree.list", "worktree.remove"]
+        );
+        for ask in asked.iter().filter(|ask| ask["op"] == "worktree.remove") {
+            assert_eq!(ask["op_id"], failure.error.details["op_id"]);
+        }
+    }
+
+    /// Event: the same with a write that has no operation id, so nobody could look up whether a
+    /// second one ran too.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_without_an_operation_id_waits_to_be_sent_and_goes_once() {
+        let words = ["role", "keep", "dev", "--project", "alpha"];
+        let (ended, waited, asked) = outside(&words, |op| match op {
+            "project.list" => Some((10, json!({"projects":[{"id":"project","key":"alpha"}]}))),
+            "role.list" => Some((20, json!({"roles":[{"id":"role","key":"dev"}]}))),
+            _ => None,
+        })
+        .await;
+        let failure = ended.err().unwrap();
+        assert_eq!(failure.error.code, "not_ready");
+        assert_eq!(failure.exit, 1);
+        assert_eq!(waited.as_secs(), 20);
+        let sent = asked.iter().filter(|ask| ask["op"] == "role.keep").count();
+        assert_eq!(sent, 1);
     }
 
     #[tokio::test]
