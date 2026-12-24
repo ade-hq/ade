@@ -486,7 +486,7 @@ impl Service {
                 let receipt = receipt.ok_or_else(internal)?;
                 let id = request.args.task_id.clone();
                 let mut task = record::find(&store, caller, op, &TaskRef::Id { task_id: id })?;
-                let entry = not_done::seen(caller, &mut task, now())?;
+                let entry = not_done::seen(caller, &mut task, &request.args.at, now())?;
                 let result = record::result(&task, None);
                 let change = entry.as_ref().map(|entry| Change::UpdateTask(&task, entry));
                 self.complete_task(&mut store, receipt, &result, change.as_slice())

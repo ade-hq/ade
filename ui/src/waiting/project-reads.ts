@@ -72,10 +72,13 @@ export function ciAwaitsOwner(
   return task.ci_told !== undefined && !task.ci_told.some(runs);
 }
 
-/** What a return left out and the person has not seen (strictness.md 6). */
+/**
+ * What a return left out and the person has not seen (strictness.md 6). A
+ * press names the list by its `at`, so the same items of a later return differ.
+ */
 const leftOut = (task: Common_TaskSummary | undefined): string =>
   task?.not_done?.items?.length && !task.not_done.seen_at
-    ? JSON.stringify([task.not_done.items, task.title])
+    ? JSON.stringify([task.not_done.at, task.not_done.items, task.title])
     : "";
 
 /**

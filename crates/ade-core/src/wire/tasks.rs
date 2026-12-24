@@ -1661,6 +1661,8 @@ pub struct TaskReturnArgs {
 #[serde(deny_unknown_fields)]
 pub struct TaskNotDoneSeenArgs {
     pub task_id: Uuid7,
+    /// `at` of the list that was on the screen.
+    pub at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

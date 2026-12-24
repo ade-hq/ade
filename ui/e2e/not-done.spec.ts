@@ -9,11 +9,12 @@ test(
   { tag: "@chromium" },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
+    const setup = partsLeftOut();
     await addControlCore(page, {
       available: true,
       sessions: [],
       consents: [],
-      ...partsLeftOut(),
+      ...setup,
     });
     await page.goto("/?section=overview");
     const kind = page.locator('.waiting-kind[data-kind="notDone"]');
@@ -33,6 +34,14 @@ test(
     // The page reads the approvals and the sessions by itself.
     expect(
       (await controlRequests(page)).filter(({ op }) => !op.endsWith(".list")),
-    ).toEqual([{ op: "task.not_done.seen", args: { task_id: mergedTask } }]);
+    ).toEqual([
+      {
+        op: "task.not_done.seen",
+        args: {
+          task_id: mergedTask,
+          at: setup.waiting.tasks[0]?.not_done?.at,
+        },
+      },
+    ]);
   },
 );
