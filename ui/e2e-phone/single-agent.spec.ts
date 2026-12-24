@@ -269,6 +269,13 @@ PhoneStream.prototype.receive_frame = async function (limit) {
     const { pathname } = new URL(asked.url());
     if (pathname.endsWith("/app.css")) appStyles.push(pathname);
   });
+  // Fonts are all that the app's stylesheet asks for.
+  const missingFonts: string[] = [];
+  page.on("response", (response) => {
+    const { pathname } = new URL(response.url());
+    if (pathname.endsWith(".woff2") && !response.ok())
+      missingFonts.push(`${response.status()} ${pathname}`);
+  });
 
   await openAgent(page, request);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -278,6 +285,24 @@ PhoneStream.prototype.receive_frame = async function (limit) {
     header.getByRole("img", { name: "1 непрочитанное сообщение", exact: true }),
   ).toHaveText("1 непрочитанное");
   await expect(header.locator(".role-tab-state")).toHaveText("Свободен");
+  // The page's fonts are off with its styles: the app has to bring its own.
+  const faces = await page.evaluate(async () => {
+    const all = [...document.fonts];
+    await Promise.allSettled(all.map((face) => face.load()));
+    const found = all.map(
+      ({ family, status }) => `${family.replaceAll('"', "")}: ${status}`,
+    );
+    return [...new Set(found)].sort();
+  });
+  expect({ faces, missingFonts }, "the app's own fonts").toEqual({
+    faces: [
+      "ADE Terminal Icons: loaded",
+      "ADE Terminal Symbols: loaded",
+      "Inter: loaded",
+      "JetBrains Mono: loaded",
+    ],
+    missingFonts: [],
+  });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.screenshot({
     path: info.outputPath("ade-701-unread-ru-390.png"),
