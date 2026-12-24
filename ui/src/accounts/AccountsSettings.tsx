@@ -513,7 +513,14 @@ function AccountItem(props: {
           {text.signIn[account().sign_in.state]}
         </span>
         <MoreMenu label={text.more(account().label)}>
-          <Show when={canSignIn() && !showInlineSignIn() && !signInLeft()}>
+          <Show
+            when={
+              canSignIn() &&
+              !showInlineSignIn() &&
+              !signInLeft() &&
+              account().sign_in.state !== "configured"
+            }
+          >
             <button type="button" disabled={action.running()} onClick={signIn}>
               <ClientMark client={account().client} />
               {text.signInButton}
