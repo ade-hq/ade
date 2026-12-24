@@ -273,125 +273,124 @@ async function push(page: Page, value: Common_AccountInstall) {
 const output =
   "Downloading qwen-code 0.9.1 ...\nExtracting to /home/user/.local/lib/qwen-code\nLinked /home/user/.local/bin/qwen\n";
 
-for (const width of [390, 1440]) {
-  test(`a missing client is offered, installed and found at ${width}px`, async ({
-    page,
-  }, info) => {
-    await open(page, width);
-    const client = page.locator(
-      'section.accounts-client[data-client="qwen_code"]',
-    );
-    // Only a client that is not found offers the install.
-    await expect(
-      page
-        .locator('section.accounts-client[data-client="claude_code"]')
-        .getByRole("button", { name: "Установить", exact: true }),
-    ).toHaveCount(0);
-    await client
-      .getByRole("button", { name: "Установить", exact: true })
-      .click();
-
-    // The offer: host, command, other hosts, files, profile, notes.
-    const offer = client.getByRole("group", { name: /Установка/ });
-    await expect(offer).toContainText(
-      "qwen-code-assets.oss-cn-hangzhou.aliyuncs.com",
-    );
-    await expect(offer).toContainText("bash <script>");
-    await expect(offer).not.toContainText("curl");
-    await expect(offer).toContainText("github.com");
-    await expect(offer).toContainText("~/.local/bin/qwen");
-    await expect(offer).toContainText("допишет строку PATH в ~/.bashrc");
-    await expect(offer).toContainText("Alibaba Cloud");
-    await expect(offer).toContainText("не выполняет вход");
-    await page.evaluate(() => document.fonts.ready);
-    await shot(client, {
-      path: info.outputPath(`install-offer-${width}.png`),
-      animations: "disabled",
-    });
-
-    // Confirm: the core is asked once, for this client.
-    await offer
-      .getByRole("button", { name: "Установить", exact: true })
-      .click();
-    await expect
-      .poll(() =>
-        page.evaluate(
-          () => (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.asked,
-        ),
-      )
-      .toEqual([{ client: "qwen_code" }]);
-
-    // Progress: the step and the vendor's output as it arrives.
-    await push(page, install({ state: "running", output }));
-    const progress = client.getByRole("group", { name: "Установка клиента" });
-    await expect(progress).toContainText("Установщик работает");
-    await expect(progress.locator("pre")).toContainText("Linked /home/user");
-    await expect(progress.getByRole("button", { name: "Закрыть" })).toHaveCount(
-      0,
-    );
-    await shot(client, {
-      path: info.outputPath(`install-progress-${width}.png`),
-      animations: "disabled",
-    });
-
-    // Done: the core found the client, the screen shows it.
-    await page.evaluate(() =>
-      (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.found(),
-    );
-    await push(
-      page,
-      install({
-        state: "succeeded",
-        exit_code: 0,
-        output,
-        program: "/home/user/.local/bin/qwen_code",
-        version: "0.9.1",
-        finished_at: at,
-      }),
-    );
-    await expect(progress).toContainText(
-      "Установлен: /home/user/.local/bin/qwen_code, версия 0.9.1",
-    );
-    await expect(progress).toContainText("откройте новый");
-    // The client is found: no install button any more.
-    await expect(
-      client.getByRole("button", { name: "Установить", exact: true }),
-    ).toHaveCount(0);
-    await shot(client, {
-      path: info.outputPath(`install-done-${width}.png`),
-      animations: "disabled",
-    });
-  });
-}
-
-test("a failed install shows the exit code and the output", async ({
+// No width changes what an install says, so it runs at one.
+test(`a missing client is offered, installed and found at 390px`, async ({
   page,
-}) => {
+}, info) => {
   await open(page, 390);
   const client = page.locator(
     'section.accounts-client[data-client="qwen_code"]',
   );
+  // Only a client that is not found offers the install.
+  await expect(
+    page
+      .locator('section.accounts-client[data-client="claude_code"]')
+      .getByRole("button", { name: "Установить", exact: true }),
+  ).toHaveCount(0);
   await client.getByRole("button", { name: "Установить", exact: true }).click();
-  await client
-    .getByRole("group", { name: /Установка/ })
-    .getByRole("button", { name: "Установить", exact: true })
-    .click();
+
+  // The offer: host, command, other hosts, files, profile, notes.
+  const offer = client.getByRole("group", { name: /Установка/ });
+  await expect(offer).toContainText(
+    "qwen-code-assets.oss-cn-hangzhou.aliyuncs.com",
+  );
+  await expect(offer).toContainText("bash <script>");
+  await expect(offer).not.toContainText("curl");
+  await expect(offer).toContainText("github.com");
+  await expect(offer).toContainText("~/.local/bin/qwen");
+  await expect(offer).toContainText("допишет строку PATH в ~/.bashrc");
+  await expect(offer).toContainText("Alibaba Cloud");
+  await expect(offer).toContainText("не выполняет вход");
+  await page.evaluate(() => document.fonts.ready);
+  await shot(client, {
+    path: info.outputPath(`install-offer-390.png`),
+    animations: "disabled",
+  });
+
+  // Confirm: the core is asked once, for this client.
+  await offer.getByRole("button", { name: "Установить", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.asked,
+      ),
+    )
+    .toEqual([{ client: "qwen_code" }]);
+
+  // Progress: the step and the vendor's output as it arrives.
+  await push(page, install({ state: "running", output }));
+  const progress = client.getByRole("group", { name: "Установка клиента" });
+  await expect(progress).toContainText("Установщик работает");
+  await expect(progress.locator("pre")).toContainText("Linked /home/user");
+  await expect(progress.getByRole("button", { name: "Закрыть" })).toHaveCount(
+    0,
+  );
+  await shot(client, {
+    path: info.outputPath(`install-progress-390.png`),
+    animations: "disabled",
+  });
+
+  // Done: the core found the client, the screen shows it.
+  await page.evaluate(() =>
+    (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.found(),
+  );
   await push(
     page,
     install({
-      state: "failed",
-      exit_code: 3,
-      output: "curl: (22) The requested URL returned error: 403\n",
-      failure: "exit_nonzero",
+      state: "succeeded",
+      exit_code: 0,
+      output,
+      program: "/home/user/.local/bin/qwen_code",
+      version: "0.9.1",
       finished_at: at,
     }),
   );
-  const progress = client.getByRole("group", { name: "Установка клиента" });
-  await expect(progress.getByRole("alert")).toContainText("с кодом 3");
-  await expect(progress.locator("pre")).toContainText("error: 403");
-  // Closing the failure brings the offer's button back for another try.
-  await progress.getByRole("button", { name: "Закрыть" }).click();
+  await expect(progress).toContainText(
+    "Установлен: /home/user/.local/bin/qwen_code, версия 0.9.1",
+  );
+  await expect(progress).toContainText("откройте новый");
+  // The client is found: no install button any more.
   await expect(
     client.getByRole("button", { name: "Установить", exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(0);
+  await shot(client, {
+    path: info.outputPath(`install-done-390.png`),
+    animations: "disabled",
+  });
 });
+
+test(
+  "a failed install shows the exit code and the output",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, 390);
+    const client = page.locator(
+      'section.accounts-client[data-client="qwen_code"]',
+    );
+    await client
+      .getByRole("button", { name: "Установить", exact: true })
+      .click();
+    await client
+      .getByRole("group", { name: /Установка/ })
+      .getByRole("button", { name: "Установить", exact: true })
+      .click();
+    await push(
+      page,
+      install({
+        state: "failed",
+        exit_code: 3,
+        output: "curl: (22) The requested URL returned error: 403\n",
+        failure: "exit_nonzero",
+        finished_at: at,
+      }),
+    );
+    const progress = client.getByRole("group", { name: "Установка клиента" });
+    await expect(progress.getByRole("alert")).toContainText("с кодом 3");
+    await expect(progress.locator("pre")).toContainText("error: 403");
+    // Closing the failure brings the offer's button back for another try.
+    await progress.getByRole("button", { name: "Закрыть" }).click();
+    await expect(
+      client.getByRole("button", { name: "Установить", exact: true }),
+    ).toBeVisible();
+  },
+);
