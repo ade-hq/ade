@@ -412,12 +412,9 @@ async fn a_window_used_up_again_is_read_once_after_its_reset_and_the_agent_goes_
     if !has_a_probe() {
         return;
     }
-    let core = Core::start_fixture(
-        FakeContainment::Cgroup,
-        "reading_min_interval_ms = 1\n",
-        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
-    );
-    let (core, vendor, mut owner, pair) = with_pair(core).await;
+    // At the default interval: a gate check that the restart's stop overtakes finds no live
+    // session, and takes the reading that is there instead of one of its own.
+    let (core, vendor, mut owner, pair) = fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     write_hold(&store(&core), &pair.first.id, now() + 60 * MINUTE);
