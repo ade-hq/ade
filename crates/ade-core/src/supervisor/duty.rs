@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     ipc::receipts::Receipt,
-    pty::RecoveryAttempt as Attempt,
+    pty::{RecoveryAttempt as Attempt, SESSION_OPEN},
     store::{
         Change, EndReason, Episode, EpisodeState, GenerationRecord, HistoryRow, RecoveryMail,
         RecoveryPolicy, RecoveryWrite, Store, StoreError,
@@ -770,9 +770,10 @@ fn schedule_wait(
         // No usable evidence: probe at 1, 5, then 15 minutes for a day at most.
         let started = *episode.wait_started_at.get_or_insert(at);
         if at.saturating_sub(started) >= DAY_MS {
-            // A day on pause or with an invalid policy says nothing about a reading.
+            // A day on pause, with an invalid policy or beside an open terminal says nothing about
+            // a reading.
             let why = match reason {
-                "project_paused" | crate::pick::PolicyError::CODE => reason,
+                "project_paused" | crate::pick::PolicyError::CODE | SESSION_OPEN => reason,
                 _ => "no_evidence",
             };
             return finish_failed(service, store, &mut episode, why, Vec::new(), at);
