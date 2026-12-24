@@ -24,6 +24,9 @@ pub const DEFAULT_STOP_BUDGET: Duration = Duration::from_secs(45);
 pub const START_BOUND: Duration = Duration::from_secs(10);
 /// `stop(budget)` blocks at most `budget` plus this (3.1).
 pub const STOP_EXTRA: Duration = Duration::from_secs(3);
+/// The size in bytes past which a start shortens `core.log`, to half of this at most
+/// (logging.md 2.5, which has the reason for the number).
+pub const CORE_LOG_LIMIT: u64 = 16 * 1024 * 1024;
 
 pub trait CoreLifetime: Send + Sync {
     // In the core.

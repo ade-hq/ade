@@ -24,6 +24,7 @@ pub mod fake;
 mod file_revision;
 pub mod fixture_fs;
 mod host;
+mod log_file;
 pub mod portable;
 pub mod project_folders;
 pub mod trace;

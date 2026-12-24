@@ -28,6 +28,12 @@ Rules that bind this contract: an event carries ids, operation names, error code
 
 2.4 Only the service installs the log. The `ade` command, the hook, memory and MCP launchers and the installer keep their own output.
 
+2.5 `core.log` has a limit of 16 MiB (`CORE_LOG_LIMIT`), checked by every start that gives the core this file, before the core runs. A file over the limit loses its older part: whole lines stay, the newest ones, at most half the limit. It remains the same file, with its owner and permissions. A file at the limit or under it is not written, and a missing one is created empty. Nothing shortens the file while a core runs, so a core that runs for long can take it past the limit until the next start.
+
+The number follows from what the file is read for: what a client was refused over the last days, not only since the last start (1.2). A refusal is a line of about 110 bytes. An open page that asks every 2 s and is refused each time writes 43,200 lines a day, 4.7 MB. The 8 MiB that stay hold almost two days of that, or almost four weeks of one refusal every 30 s.
+
+2.6 A file that cannot be shortened stops nothing: the core starts, the newest half of the file is still there, and the start adds the line `core.log not shortened` to it (section 3). Another process can still write to the file while a start shortens it: a core that has given up its lock but not yet written `core stopped`, or a second core started at the same moment. Every writer appends, so its line lands at the end of the file as it then is. A line written after the start has read the newest part and before it has cut the file is lost.
+
 ## 3. Events
 
 | Event                                              | Level                      | Fields                                                      | Where                                                                               |
@@ -43,6 +49,7 @@ Rules that bind this contract: an event carries ids, operation names, error code
 | `worktree create failed`, `worktree remove failed` | warn                       | `code`; the remove also `worktree`                          | the same                                                                            |
 | `request failed`                                   | warn                       | `op`, `code`                                                | every error response the core sends (core-ipc 2.9)                                  |
 | `terminal containment`                             | info                       | `mode`: `cgroup` or `session`                               | the Linux platform, once per platform (platform 1.5, 11.7)                          |
+| `core.log not shortened`                           | warn                       | `error`: the system's error, which names no path            | the start of a detached core, straight into `core.log` (2.6)                        |
 | `stop event unavailable`                           | warn                       | none                                                        | the Windows platform, when another owner holds the stop event's name (platform 3.3) |
 
 3.1 `exit_status`, `reason` and `code` are their wire forms (core-ipc 2.9, 7.1): an object as JSON, for example `{"kind":"unix_code","code":3}`, and a name bare, for example `exited` or `not_found`.
@@ -63,4 +70,4 @@ R2. A crate outside the list of 2.3 logs URLs at `debug`. Mitigation: `debug` an
 
 ## 6. Sources
 
-Sources read on 2026-12-23: `tracing-subscriber` 0.3 documentation for `fmt::Layer::with_ansi` and the crate's feature flags; `platform.md` 3.3 for where the core's stderr goes.
+Sources read on 2026-12-23: `tracing-subscriber` 0.3 documentation for `fmt::Layer::with_ansi` and the crate's feature flags; `platform.md` 3.3 for where the core's stderr goes. On 2026-12-24: the standard library's `sys/fs/windows.rs`, where a file opened for append alone gets no `FILE_WRITE_DATA`, which Windows needs to shorten it; a start therefore opens the file a second time.
