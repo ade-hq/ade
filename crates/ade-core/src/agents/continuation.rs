@@ -184,11 +184,13 @@ impl Before {
                 return false;
             }
             let state = &past.state;
+            // Two reports handled in one millisecond get the same time, and `ended_in` says which
+            // came last: a prompt leaves the client running, a `Stop` leaves it waiting.
             let ended = match state.binding.client {
                 AccountClient::Codex => codex_binding::last_turn_done(state),
                 _ if state.last_turn().is_some()
                     && !(state.ended_in == Some(AdapterState::WaitingInput)
-                        && state.last_stop > state.last_prompt_submit) =>
+                        && state.last_stop >= state.last_prompt_submit) =>
                 {
                     Some(false)
                 }
@@ -196,7 +198,7 @@ impl Before {
                 // that the client began itself: the work before it can still stand.
                 _ => state.last_own_turn().map(|_| {
                     let (prompt, stop) = state.own_turn();
-                    stop > prompt
+                    stop >= prompt
                 }),
             };
             if let Some(ended) = ended {
@@ -613,6 +615,39 @@ mod tests {
         let mut limited = past(AccountClient::ClaudeCode, home.path(), 1);
         limited.limited = true;
         assert!(!ended(vec![after((None, None), whole), limited]));
+    }
+
+    /// Event: the core handles the prompt and the `Stop` of a turn, or a `Stop` and the next
+    /// prompt, in one millisecond.
+    #[test]
+    fn equal_times_of_a_prompt_and_a_stop_go_by_what_the_client_did_last() {
+        let home = tempfile::tempdir().unwrap();
+        type Turn = (Option<i64>, Option<i64>);
+        let ended = |last: Turn, own: Option<Turn>, ended_in| {
+            let mut one = past(AccountClient::ClaudeCode, home.path(), 1);
+            (one.state.last_prompt_submit, one.state.last_stop) = last;
+            one.state.before_notice = own;
+            one.state.ended_in = Some(ended_in);
+            Before {
+                generations: vec![one],
+                carried: None,
+            }
+            .terminal_turn_ended()
+        };
+        use AdapterState::{Running, WaitingInput};
+        let equal = (Some(AT), Some(AT));
+        assert!(ended(equal, None, WaitingInput), "the stop came last");
+        assert!(!ended(equal, None, Running), "the prompt came last");
+        // The same for a turn that the client began itself, and for the person's before it.
+        let notice = (Some(AT + 5), Some(AT + 5));
+        let done = (Some(AT), Some(AT + 1));
+        assert!(ended(notice, Some(done), WaitingInput));
+        assert!(!ended(notice, Some(done), Running));
+        assert!(ended(
+            (Some(AT + 5), Some(AT + 6)),
+            Some(equal),
+            WaitingInput
+        ));
     }
 
     /// Codex keeps one rollout for the session, whichever generation wrote to it.
