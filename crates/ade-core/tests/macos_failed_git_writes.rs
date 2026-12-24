@@ -61,9 +61,9 @@ fn request(args: &CreateArgs) -> OperationRequest {
     }
 }
 
-/// A person asks for the branch `feature/x` where `feature` exists. Every check before the write
-/// passes, and `git worktree add` cannot make the branch.
-fn create_with_a_clashing_branch(
+/// The repository names a filter program that is not installed. Every check before the write passes,
+/// and the checkout of `git worktree add` dies, which does not say that Git ended (core-ipc 4.4.8).
+fn create_without_the_filter_program(
     context: &GitContext<'_>,
     project: &ProjectRecord,
     task: &str,
@@ -72,7 +72,7 @@ fn create_with_a_clashing_branch(
         project_id: project.id.clone(),
         task: task.into(),
         branch: Branch {
-            name: format!("feature/{task}"),
+            name: task.into(),
             mode: BranchMode::New,
         },
         base: Some(Base {
@@ -80,7 +80,7 @@ fn create_with_a_clashing_branch(
             expect_commit: None,
         }),
     };
-    git::create_worktree(context, &request(&args), args).expect_err("the branches clash")
+    git::create_worktree(context, &request(&args), args).expect_err("the filter program is missing")
 }
 
 #[test]
@@ -127,8 +127,12 @@ fn failed_worktree_creations_hold_no_descriptor_and_no_thread() {
         assert!(output.status.success(), "{output:?}");
     };
     set_up(&["init", "--initial-branch=main"]);
-    set_up(&["commit", "--allow-empty", "-m", "root"]);
-    set_up(&["branch", "feature"]);
+    fs::write(repo.join("tracked.txt"), "one\n").unwrap();
+    fs::write(repo.join(".gitattributes"), "tracked.txt filter=absent\n").unwrap();
+    set_up(&["add", "--all"]);
+    set_up(&["commit", "-m", "root"]);
+    set_up(&["config", "filter.absent.required", "true"]);
+    set_up(&["config", "filter.absent.smudge", "ade-no-such-filter"]);
 
     let platform = Arc::new(
         ade_platform::native(PlatformConfig {
@@ -183,7 +187,7 @@ fn failed_worktree_creations_hold_no_descriptor_and_no_thread() {
     let before = (open_descriptors(), threads());
     // Three, because each runs seven Git commands and one of them takes a third of a second here.
     for task in ["one", "two", "three"] {
-        let failure = create_with_a_clashing_branch(&context, &project, task);
+        let failure = create_without_the_filter_program(&context, &project, task);
         assert_eq!(failure.code, "git_failed", "{failure:?}");
         // So the write was reached, and the core keeps its tree.
         assert_eq!(failure.details["phase"], json!("adding"), "{failure:?}");
