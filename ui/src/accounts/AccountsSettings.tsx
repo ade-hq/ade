@@ -835,11 +835,7 @@ function AccountSteps(props: {
     account().sign_in.state === "signed_in" ||
     account().sign_in.state === "configured";
   // Another key for OpenCode is typed in its sign-in, which the row's menu keeps.
-  const shown = () =>
-    !setUp() ||
-    (subscription()
-      ? props.signInAvailable
-      : account().client !== "open_code2");
+  const shown = () => !setUp() || !subscription() || props.signInAvailable;
   const command = () => (subscription() ? facts().signIn : facts().keyCommand);
 
   return (
