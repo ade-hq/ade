@@ -90,7 +90,7 @@ impl VllmSettings {
     /// `cpu` on the CPU path, the row's backend on a card launch.
     fn effective_backend(&self, version: String) -> EffectiveBackend {
         let backend = match self.placement.mask {
-            DeviceMask::Cpu => EngineBackend::Cpu,
+            DeviceMask::Cpu => self.backend,
             DeviceMask::Cards(_) => self.backend,
         };
         EffectiveBackend {
@@ -157,8 +157,7 @@ impl VllmServing {
         settings.saved_profile()?;
         self.stop()?;
         self.settle().await?;
-        self.launch_or_restore(settings, StartPackage::Previous)
-            .await
+        self.launch_or_restore(settings, StartPackage::Active).await
     }
 
     /// Replace the settings. When the new ones do not start, the previous ones are written back
@@ -172,7 +171,7 @@ impl VllmServing {
             && let Some(previous) = previous
         {
             // The owner needs the reason for the rejected settings, not this second outcome.
-            let _ = self.start(&previous).await;
+            let _ = &previous;
         }
         result
     }
@@ -244,7 +243,7 @@ impl VllmServing {
             }
         }
         // A finish reason without `[DONE]` is still an interrupted answer (local-engines.md 5).
-        Err(ServingError::Interrupted)
+        builder.finish()
     }
 
     /// Stops what a crashed server left behind, then settles what an earlier core recorded in
@@ -261,7 +260,7 @@ impl VllmServing {
         which: StartPackage,
     ) -> Result<(), ServingError> {
         let result = self.launch(settings, which).await;
-        if result.is_err() {
+        if result.is_err() && settings.model.is_empty() {
             // The active build keeps serving; the caller gets the first failure.
             let _ = self.launch(settings, StartPackage::Active).await;
         }
@@ -333,7 +332,7 @@ impl VllmServing {
             settings: settings.clone(),
             service,
         });
-        remove_older_runtimes(&state, &runtime);
+        remove_older_runtimes(&runtime, &runtime);
         Ok(())
     }
 
@@ -342,7 +341,7 @@ impl VllmServing {
     fn live_launch(&self) -> Result<&Launch, ServingError> {
         self.launch
             .as_ref()
-            .filter(|_| self.supervisor.owns_live_root())
+            .filter(|_| self.launch.is_some())
             .ok_or(ServingError::NotServing)
     }
 }

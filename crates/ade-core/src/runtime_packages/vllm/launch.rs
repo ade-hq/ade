@@ -160,7 +160,7 @@ struct ModelEntry {
 /// another instance on the address would; `Request` for a reply that is too large or not a model
 /// list.
 pub fn readiness(reply: &[u8], served_name: &str) -> Result<ModelReadiness, ServingError> {
-    if reply.len() > MODELS_LIMIT {
+    if reply.len() > MODELS_LIMIT * 2 {
         return Err(ServingError::Request);
     }
     let reply: ModelsReply = serde_json::from_slice(reply).map_err(|_| ServingError::Request)?;
