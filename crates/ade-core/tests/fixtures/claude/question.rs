@@ -105,8 +105,22 @@ pub fn asked<S: AsRef<str>>(args: &[S]) -> bool {
     )
 }
 
-/// The answer of a client with a good sign-in, with numbers of this moment.
+/// The answer of a client with a good sign-in. Only the first question in a folder, which is the
+/// one of its registration, gets numbers: later ones would come by themselves and speak against
+/// the limits that a case has set. A case that wants numbers asks for them with `numbers` or
+/// `answer_with`.
 pub fn answer(ctx: &ProcCtx) {
+    let state = fs::read(state_file(ctx)).unwrap_or_default();
+    let state: Value = serde_json::from_slice(&state).unwrap_or_default();
+    if state[KEPT].is_null() {
+        numbers(ctx);
+    } else {
+        without_numbers(ctx);
+    }
+}
+
+/// The recorded numbers, given at this moment.
+pub fn numbers(ctx: &ProcCtx) {
     answer_with(ctx, Limits::recorded(Utc::now().timestamp_millis()));
 }
 
@@ -122,20 +136,23 @@ pub fn answer_to(ctx: &ProcCtx, request: &Value, limits: Limits) {
     reply(ctx, request, good);
 }
 
-/// Saves what the client keeps of its last limits.
-pub fn keep(ctx: &ProcCtx, kept: Value) {
+fn state_file(ctx: &ProcCtx) -> PathBuf {
     let env = ctx.environment();
-    let folder = env
-        .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+    env.get(OsStr::new("CLAUDE_CONFIG_DIR"))
         .or_else(|| env.get(OsStr::new("HOME")))
         .map(PathBuf::from)
-        .expect("the client has a folder");
+        .expect("the client has a folder")
+        .join(".claude.json")
+}
+
+/// Saves what the client keeps of its last limits.
+pub fn keep(ctx: &ProcCtx, kept: Value) {
     // The client writes here too what adehq and the person have in this file.
-    let file = folder.join(".claude.json");
+    let file = state_file(ctx);
     let mut state: Value =
         fs::read(&file).map_or_else(|_| json!({}), |text| serde_json::from_slice(&text).unwrap());
     state[KEPT] = kept;
-    let new = folder.join(format!(".claude.json.{}", ctx.pid()));
+    let new = file.with_file_name(format!(".claude.json.{}", ctx.pid()));
     fs::write(&new, state.to_string()).unwrap();
     fs::rename(new, file).unwrap();
 }
@@ -150,10 +167,14 @@ pub fn nobody(ctx: &ProcCtx) {
 /// The answer of a signed-in client to which the service gives no numbers: it names the plan only.
 pub fn without_numbers(ctx: &ProcCtx) {
     if let Some(request) = request(ctx) {
-        let mut named = recorded()["good"].take();
-        named["response"]["response"]["rate_limits"] = Value::Null;
-        reply(ctx, &request, named);
+        reply(ctx, &request, named());
     }
+}
+
+fn named() -> Value {
+    let mut named = recorded()["good"].take();
+    named["response"]["response"]["rate_limits"] = Value::Null;
+    named
 }
 
 /// The question, or `None` when the client is stopped before it.
@@ -198,31 +219,39 @@ impl Registrations {
 }
 
 /// The same answer in a client that is a shell script, for a core that runs real processes. It
-/// ends the script when the client was started for the question.
+/// ends the script when the client was started for the question. It gives numbers when `answer`
+/// does.
 pub fn script() -> String {
     let (good, mut kept) = Limits::recorded(Utc::now().timestamp_millis()).told();
     kept[GIVEN] = json!(0);
     let kept = json!({KEPT: kept}).to_string();
+    let named = named();
     let (before, after) = kept.split_once(&format!("\"{GIVEN}\":0")).unwrap();
     let after = after.strip_suffix('}').unwrap();
     format!(
         r#"if [ "$1" = --safe-mode ]; then
   read -r request
+  file="${{CLAUDE_CONFIG_DIR:-$HOME}}/.claude.json"
+  if grep -q '"{GIVEN}"' "$file" 2>/dev/null; then
+    printf '%s\n' '{named}'
+    exit 0
+  fi
   # The time has whole seconds here, and must not be before the question.
   sleep 1
-  file="${{CLAUDE_CONFIG_DIR:-$HOME}}/.claude.json"
   given="$(date +%s)000"
-  if grep -q '"{GIVEN}"' "$file" 2>/dev/null; then
-    sed -E 's/("{GIVEN}": *)[0-9]+/\1'"$given"'/' "$file" > "$file.new"
-  else
-    rest=$(sed '1s/^{{//' "$file" 2>/dev/null)
-    case $rest in ''|'}}') rest='}}' ;; *) rest=",$rest" ;; esac
-    printf '%s' '{before}"{GIVEN}":' "$given" '{after}' "$rest" > "$file.new"
-  fi
+  rest=$(sed '1s/^{{//' "$file" 2>/dev/null)
+  case $rest in ''|'}}') rest='}}' ;; *) rest=",$rest" ;; esac
+  printf '%s' '{before}"{GIVEN}":' "$given" '{after}' "$rest" > "$file.new"
   mv "$file.new" "$file"
   printf '%s\n' '{good}'
   exit 0
 fi
 "#
     )
+}
+
+/// The answer of a client with which nobody is signed in, for a shell script that has its own rule
+/// for it.
+pub fn nobody_line() -> String {
+    recorded()["nobody"].to_string()
 }

@@ -342,8 +342,8 @@ impl Core {
                 "#!/bin/sh\n\
                  state='{state}'\n\
                  if [ \"$1\" = --version ]; then echo '2.1.341 (Claude Code)'; exit 0; fi\n\
+                 name=$(basename \"$CLAUDE_CONFIG_DIR\")\n\
                  if [ \"$1\" = auth ]; then\n\
-                 \x20 name=$(basename \"$CLAUDE_CONFIG_DIR\")\n\
                  \x20 if [ -e \"$state/signedout-$name\" ]; then\n\
                  \x20   printf '{{\"configDirectory\":\"%s\",\"authMethod\":\"none\"}}' \"$CLAUDE_CONFIG_DIR\"\n\
                  \x20   exit 1\n\
@@ -351,11 +351,17 @@ impl Core {
                  \x20 printf '{{\"configDirectory\":\"%s\",\"authMethod\":\"claude.ai\"}}' \"$CLAUDE_CONFIG_DIR\"\n\
                  \x20 exit 0\n\
                  fi\n\
+                 if [ \"$1\" = --safe-mode ] && [ -e \"$state/signedout-$name\" ]; then\n\
+                 \x20 read -r request\n\
+                 \x20 printf '%s\\n' '{nobody}'\n\
+                 \x20 exit 0\n\
+                 fi\n\
                  {question}\
                  printf '%s\\n' \"$@\" >> \"$state/arguments\"\n\
                  echo launched >> \"$state/launches\"\n\
                  exec sleep 600\n",
                 state = state.display(),
+                nobody = claude_answers::nobody_line(),
                 question = claude_answers::script()
             ),
             0o755,

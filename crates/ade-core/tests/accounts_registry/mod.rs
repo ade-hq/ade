@@ -249,7 +249,8 @@ impl Fixture {
                             && !signed_out
                             && (default || logged_in.load(Ordering::SeqCst))
                         {
-                            crate::claude_answers::answer(&ctx);
+                            // The cases here are about the sign-in, which numbers prove.
+                            crate::claude_answers::numbers(&ctx);
                         } else {
                             crate::claude_answers::nobody(&ctx);
                         }
