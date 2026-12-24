@@ -56,7 +56,7 @@ const LOG: &str = "core.log";
 const TYPED: &str = "made-up-words-of-no-provider";
 /// What this file asks the core for. `control` is not among it: the core grants it only inside a
 /// delegated unit, and the first case also runs outside of one.
-const FEATURES: [&str; 2] = ["agents", "accounts"];
+const FEATURES: [&str; 3] = ["agents", "accounts", "usage"];
 
 /// The core's own reading of requests.
 static DECODER: LazyLock<RequestDecoder> = LazyLock::new(|| RequestDecoder::new().unwrap());
@@ -205,7 +205,7 @@ impl Link {
             self.has("agents"),
             self.has("accounts"),
             false,
-            false,
+            self.has("usage"),
             (false, false),
         );
         if let Err(error) = read {
