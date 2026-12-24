@@ -49,6 +49,7 @@ export function createSingleStartSelection(
     () => ({
       actions: open() ? accounts() : null,
       from: accounts()?.pageReads.from(),
+      project: projectId(),
       client: startClient(),
       chosen: picked(),
       version: accounts()?.projectRevision(projectId()),
