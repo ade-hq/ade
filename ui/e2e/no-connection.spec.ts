@@ -286,18 +286,20 @@ for (const [language, width] of [
         ["the PM", ".ov-pm", text.noPm],
         ["what waits", ".ov-waiting", text.nothing],
       ] as const)
-        test(`the card of ${area} does not say that there is nothing`, async ({
-          page,
-        }) => {
-          await open(page, `/?project=${teamId}`);
-          const said = page.locator(card).locator(".ov-empty");
-          await expect(said).toContainText(empty);
-          await line(page, false);
-          await expect(said).toHaveText(text.unknown);
-          // The window tries again by itself, at most ten seconds apart.
-          await line(page, true);
-          await expect(said).toContainText(empty);
-        });
+        test(
+          `the card of ${area} does not say that there is nothing`,
+          { tag: "@nightly-webkit" },
+          async ({ page }) => {
+            await open(page, `/?project=${teamId}`);
+            const said = page.locator(card).locator(".ov-empty");
+            await expect(said).toContainText(empty);
+            await line(page, false);
+            await expect(said).toHaveText(text.unknown);
+            // The window tries again by itself, at most ten seconds apart.
+            await line(page, true);
+            await expect(said).toContainText(empty);
+          },
+        );
 
     test("the quiet line of a project with one agent says so too", async ({
       page,
