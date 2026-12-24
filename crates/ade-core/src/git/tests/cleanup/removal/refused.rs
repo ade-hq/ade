@@ -206,3 +206,46 @@ fn a_failed_creation_on_a_disk_that_is_away_stays() {
     fs::rename(&elsewhere, &folder.path).unwrap();
     assert_eq!(files(&folder), before);
 }
+
+/// The core stops right after it recorded that Git starts, or a signal ends Git. Neither says that
+/// no Git is left that makes the folder later.
+#[test]
+fn a_creation_whose_exit_the_core_did_not_see_keeps_the_row() {
+    let Some(case) = case() else {
+        return;
+    };
+    if !case.end_stays_open() {
+        return;
+    }
+    let publish = |event: SubscriptionData| {
+        if let SubscriptionData::OperationUpdated { operation } = event {
+            assert_ne!(operation.phase.as_deref(), Some("adding"), "the core ends");
+        }
+    };
+    let mut context = case.context();
+    context.publish = &publish;
+    let args = create_args(&case.project, "stopped");
+    let creation =
+        AssertUnwindSafe(|| create_worktree(&context, &request("worktree.create"), args));
+    assert!(catch_unwind(creation).is_err());
+    case.core_starts(false);
+
+    case.git_instead("worktree add", "kill -KILL $$");
+    let killed = case.create("killed", "killed").unwrap_err();
+    case.git_as_always();
+    assert_eq!(killed.details["exit_code"], 137);
+
+    for (task, code) in [("stopped", "interrupted"), ("killed", "git_failed")] {
+        let rows = case.store.lock().unwrap().worktrees(&case.project.id);
+        let mut rows = rows.unwrap().into_iter();
+        let row = rows.find(|row| row.task.as_deref() == Some(task)).unwrap();
+        let failure = row.failure.unwrap();
+        assert_eq!(failure.code, code);
+        let folder = case.row_of(task, &failure.details);
+        assert!(!folder.path.exists());
+        let refusal = case.remove(&folder).unwrap_err();
+        assert_eq!(refusal.code, "worktree_identity_mismatch", "{task}");
+        assert!(!refusal.admitted);
+        case.still_failed(&folder);
+    }
+}

@@ -361,15 +361,19 @@ fn remove(
     complete_remove(context, &mut operation, branch, false)
 }
 
-/// Whether Git refused to create this worktree, so that nothing was ever committed in it.
+/// Whether the core saw Git end this creation with an exit of its own. Then Git makes no folder any
+/// more, and nothing was ever committed in one. After a stop of the core, the time limit or a
+/// signal, stored as 128 and its number, Git may still be at work.
 fn was_refused(row: &WorktreeRecord) -> bool {
-    let phase = row
-        .failure
-        .as_ref()
-        .and_then(|failure| failure.details.get("phase"));
+    let Some(failure) = &row.failure else {
+        return false;
+    };
+    let exit = failure.details.get("exit_code").and_then(Value::as_i64);
     row.state == State::Failed
         && row.head.is_none()
-        && phase.and_then(Value::as_str) == Some("adding")
+        && failure.code == "git_failed"
+        && failure.details.get("phase").and_then(Value::as_str) == Some("adding")
+        && matches!(exit, Some(1..=128))
 }
 
 /// Let go of the row of a refused creation of which nothing is left, although Git may have left a
