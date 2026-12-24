@@ -30,7 +30,7 @@ pub(in crate::store) const WATCH: &str = "
     CREATE TEMP TRIGGER mail_changed AFTER UPDATE ON main.messages
     BEGIN INSERT OR IGNORE INTO mail_changes VALUES (new.id); END;
     CREATE TEMP TRIGGER mail_added AFTER INSERT ON main.messages
-    WHEN new.kind <> 'notice' OR json_extract(new.notice, '$.event') = 'mail_failed'
+    WHEN new.kind <> 'notice' OR json_extract(new.notice, '$.event') IN ('mail_failed', 'answered')
     BEGIN INSERT OR IGNORE INTO mail_changes VALUES (new.id); END;";
 
 #[derive(Debug)]
@@ -109,8 +109,21 @@ pub(in crate::store) fn insert_mail(
     let Some(replied) = &mail.reply_to else {
         return Ok(());
     };
-    // A reply confirms the message it answers, and an answer closes a question.
-    acknowledge(connection, replied, mail.sent_at)?;
+    // A reply confirms the message for the one it was sent to. The PM and the owner may reply to a
+    // question that went up to them (tasks.md 3.6), and it stays unread for the one who was asked.
+    // An answer closes the question for everybody.
+    let from_session = match &mail.from {
+        TaskActor::Cli { session } => Some(session),
+        _ => None,
+    };
+    let own: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1 AND to_role_id IS ?2 AND to_session IS ?3)",
+        params![replied, from_role, from_session],
+        |row| row.get(0),
+    )?;
+    if own || mail.kind == TaskMailKind::Answer {
+        acknowledge(connection, replied, mail.sent_at)?;
+    }
     if mail.kind == TaskMailKind::Answer {
         connection.execute(
             "UPDATE messages SET answered_at = ?2

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::{
     TaskFault, chain, mail,
-    raised_text::{Unanswered, Unread},
+    raised_text::{Answered, Unanswered, Unread},
 };
 use crate::{
     agents::waits::{self, Tab},
@@ -15,7 +15,9 @@ use crate::{
     notifications::Asks,
     store::{
         Change, Millis, Store,
-        tasks::{Notice, Stuck, TaskJournalEntry, TaskMutation, TaskRecord, millis},
+        tasks::{
+            AnsweredNotice, Notice, Stuck, TaskJournalEntry, TaskMutation, TaskRecord, millis,
+        },
     },
     supervisor::{Service, duty, timestamp},
     wire::{agents::AdapterState, events::SubscriptionData, tasks::*},
@@ -390,6 +392,42 @@ fn notice_to(event: TaskNoticeEvent, about: &Stuck, to: TaskHolder, text: String
             run: None,
         },
     }
+}
+
+/// What the one who was asked hears when `by` answers in their place, so that both do not decide
+/// the same thing differently.
+pub(super) fn answered(
+    store: &Store,
+    question: &TaskMail,
+    by: &TaskActor,
+    answer: &str,
+    at: Millis,
+) -> Result<Option<AnsweredNotice>, TaskFault> {
+    let waiting = store.waiting_questions().map_err(|_| internal())?;
+    let Some(asked) = waiting.into_iter().find(|asked| asked.id == question.id) else {
+        return Ok(None);
+    };
+    if chain::actor_holder(by).as_ref() == Some(&asked.to) {
+        return Ok(None);
+    }
+    let task = task(store, &asked)?;
+    let text = Answered {
+        key: &task.summary.key,
+        by: &actor_name(store, by)?,
+        asker: &actor_name(store, &question.from)?,
+        question: &question.text,
+        id: &question.id,
+        answer,
+        sent: asked.since,
+        at,
+    }
+    .text();
+    Ok(Some(AnsweredNotice {
+        project_id: asked.project_id.clone(),
+        task_id: asked.task_id.clone(),
+        at,
+        notice: notice_to(TaskNoticeEvent::Answered, &asked, asked.to.clone(), text),
+    }))
 }
 
 fn task(store: &Store, about: &Stuck) -> Result<TaskRecord, TaskFault> {

@@ -16,12 +16,13 @@ use crate::{
     notifications::Asks,
     store::{
         Millis, Store, StoreError,
-        tasks::{Inbox, NewMail},
+        tasks::{AnsweredNotice, Inbox, NewMail},
     },
     supervisor::{Service, now, timestamp},
     wire::{
         agents::AdapterHandoverUnavailable as Unavailable,
         common::{AuthScheme, Principal, PrincipalKind},
+        control::ControlSet,
         events::SubscriptionData,
         tasks::*,
     },
@@ -432,6 +433,8 @@ impl Service {
 /// A message checked and ready to be written, with what its answer carries.
 pub(crate) struct Outgoing {
     pub(crate) mail: NewMail,
+    /// For the one who was asked, when somebody else answers.
+    pub(crate) answered: Option<AnsweredNotice>,
     pub(crate) result: MailResult,
     pub(crate) comparison_assignment: Option<TaskAssignment>,
 }
@@ -449,7 +452,7 @@ pub(crate) fn prepare_send(
         return Err(invalid("/args/text", "A message holds at most 16 KiB"));
     }
     let to = recipient(store, caller, args)?;
-    let kind = match args.kind {
+    let mut kind = match args.kind {
         None | Some(MailSendArgsKind::Note) => TaskMailKind::Note,
         Some(MailSendArgsKind::Question) => TaskMailKind::Question,
         Some(MailSendArgsKind::Answer) => TaskMailKind::Answer,
@@ -471,17 +474,29 @@ pub(crate) fn prepare_send(
     let replied = args
         .reply_to
         .as_ref()
-        .map(|id| addressed_to(store, caller, OP, id, &project.id))
+        .map(|id| replied_to(store, caller, OP, id, &project.id))
         .transpose()?;
-    if kind == TaskMailKind::Answer
-        && !replied
-            .as_ref()
-            .is_some_and(|message| message.kind == TaskMailKind::Question)
-    {
-        return Err(invalid("/args/reply_to", "An answer replies to a question"));
-    }
     let at = now();
     let from = record::actor(caller)?;
+    let mut answered = None;
+    if kind == TaskMailKind::Answer {
+        let question = replied
+            .filter(|message| message.kind == TaskMailKind::Question)
+            .ok_or_else(|| invalid("/args/reply_to", "An answer replies to a question"))?;
+        let asker = chain::actor_holder(&question.from);
+        if asker.is_some() && asker != mailbox_holder(&to) {
+            return Err(invalid("/args/to", "An answer goes to the one who asked"));
+        }
+        if store
+            .question_is_open(&question.id)
+            .map_err(|_| internal())?
+        {
+            answered = super::raised::answered(store, &question, &from, &args.text, at)?;
+        } else {
+            // Somebody was first, or the work it was about is over (tasks.md 3.6).
+            kind = TaskMailKind::Note;
+        }
+    }
     // A question to whoever gave the task is about that task, named or not.
     let task_id = match &args.task_id {
         None if kind == TaskMailKind::Question => dispatcher(store, caller)?
@@ -542,6 +557,7 @@ pub(crate) fn prepare_send(
     message.delivery.reach = reach(service, store, &message);
     Ok(Outgoing {
         mail,
+        answered,
         result: MailResult { message },
         comparison_assignment,
     })
@@ -699,7 +715,35 @@ fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<(TaskHolder, Stri
     Ok(None)
 }
 
-/// A message of this project that the caller may confirm or reply to.
+/// A message that the caller may reply to: its own, or a question that went up to it because nobody
+/// answered (tasks.md 3.6).
+fn replied_to(
+    store: &Store,
+    caller: &Caller,
+    op: &str,
+    id: &str,
+    project: &str,
+) -> Result<TaskMail, TaskFault> {
+    let raised = store
+        .mail(id)
+        .map_err(|_| internal())?
+        .filter(|message| message.project_id == project && message.kind == TaskMailKind::Question)
+        .filter(|question| {
+            question.raised.as_ref().is_some_and(|raised| {
+                if *caller == Caller::Owner {
+                    raised.to == TaskRaisedTo::Owner
+                } else {
+                    raised.pm.is_some() && caller.seat() == Some(ControlSet::Pm)
+                }
+            })
+        });
+    match raised {
+        Some(question) => Ok(question),
+        None => addressed_to(store, caller, op, id, project),
+    }
+}
+
+/// A message of this project that is the caller's: to confirm, or to reply to.
 fn addressed_to(
     store: &Store,
     caller: &Caller,

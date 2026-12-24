@@ -199,6 +199,18 @@ impl Store {
         )
     }
 
+    pub(crate) fn question_is_open(&self, id: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            concat!(
+                "SELECT EXISTS (SELECT 1 FROM messages m WHERE m.id = ?1 AND ",
+                open_question!(),
+                ")"
+            ),
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The last reply to the question that does not answer it: somebody is on it.
     pub(crate) fn last_note_on(&self, question: &str) -> Result<Option<Millis>, StoreError> {
         Ok(self.connection.query_row(

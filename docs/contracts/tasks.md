@@ -482,7 +482,7 @@ The core assigns `owner_source` when it admits an owner's message. An owner admi
 | --- | --- |
 | `queued` | stored, and no running agent has it |
 | `delivered` | the text was in an answer to `mail.inbox` or `event.wait` that the core wrote to a connection of the role's live generation, or of the session |
-| `acked` | the role confirmed it with `mail.ack`, or replied to it |
+| `acked` | the role confirmed it with `mail.ack`, or replied to it. A question is also confirmed by an answer from anybody (3.6), and by no other reply of somebody it was not sent to |
 | `failed` | it will not arrive: the role was removed, or it was delivered three times and never confirmed |
 
 Rules:
@@ -609,7 +609,7 @@ The word lists live in one file with the tests of this table, so a false refusal
 
 Contract of ADE-492, built with ADE-523.
 
-A question is open until it is answered or the assignment ends that its asker held when it asked: by a return, a recall or the close of the task. A question from somebody who held none is open until it is answered. This one condition decides the steps below, the row in the waiting list and the status `owner` (2.5). A reply to a question that is no longer open is an ordinary message. A question to the caller's dispatcher that names no task gets the task of the assignment by which the core found the dispatcher.
+A question is open until it is answered or the assignment ends that its asker held when it asked: by a return, a recall or the close of the task. A question from somebody who held none is open until it is answered. This one condition decides the steps below, the row in the waiting list and the status `owner` (2.5). A reply to a question that is no longer open is an ordinary message: an answer that comes too late is stored as a `note`, and nobody gets `answered`. A question to the caller's dispatcher that names no task gets the task of the assignment by which the core found the dispatcher.
 
 Two things go up to the next one when they stay where they are:
 
@@ -637,8 +637,8 @@ Step 2 falls away when the PM is the dispatcher or the one who asks, or when the
 
 What ends it:
 
-- An answer, from whichever step it comes. The first one counts: it goes to the one who asked, and the task's dispatcher gets `answered` with the answer when somebody else gave it, so that it does not decide the same thing differently. The PM and the owner may reply to a question that was raised to them although it was not addressed to them.
-- A reply of another kind (`ade mail send --reply <id>` without an answer) from someone who was asked: somebody is on it. The time of the present step starts again.
+- An answer, from whichever step it comes. The first one counts: it goes to the one who asked, and the task's dispatcher gets `answered` with the answer when somebody else gave it, so that it does not decide the same thing differently. The PM and the owner may reply to a question that was raised to them although it was not addressed to them. An answer goes to the one who asked: another recipient is refused (`invalid_argument`, `/args/to`). Event: a PM answers without `--to`, and the answer goes to its own dispatcher instead of the worker.
+- A reply of another kind (`ade mail send --reply <id> --no-answer`) from someone who was asked: somebody is on it. The time of the present step starts again.
 - The end of the asker's assignment.
 - For an unread event, its delivery in a turn, or after an idle wait took it the `Stop` of a turn that began later, or the role's `mail.ack` (3.2 rule 3).
 
@@ -1724,7 +1724,7 @@ Each command is one operation unless the table says otherwise. The program, `--j
 | `ade task return <KEY> --ready\|--blocked\|--declined --summary [--head] [--report <file>]` | `task.return`. `--ready` without `--head` offers the report. |
 | `ade task reassign --from <role>\|session:<name> --to <role>\|session:<name> [<KEY>...]` | `task.reassign` |
 | `ade task recall <KEY> [--queued-dispatch <op-id>] --why`, `ade task close <KEY> --as <outcome> [--by <KEY>] [--note] [--withdraw]`, `ade task reopen <KEY> --why [--regression]` | `task.recall`, `task.close`, `task.reopen`. For recall, `--queued-dispatch` selects a pending dispatch by its original `op_id`. For what the core cannot derive, `close` takes `--gate`, `--first-gate`, `--reviews`, `--verdict`, `--serious`, `--dropped`, `--rollback` and `--commit <id>...` (2.6). It prints the close record with `missing`. |
-| `ade mail send [--to <role>\|session:<name>\|owner] [--task <KEY>] [--question] [--reply <id>] [--wait <seconds>] --text-file <file\|->` | `mail.send`, then `event.wait` with `delivered` for `--wait`: exit 0 when delivered, 5 (`unconfirmed`) when still queued at the deadline, 1 when failed. Without `--to` the recipient is the dispatcher. |
+| `ade mail send [--to <role>\|session:<name>\|owner] [--task <KEY>] [--question] [--reply <id> [--no-answer]] [--wait <seconds>] --text-file <file\|->` | `mail.send`, then `event.wait` with `delivered` for `--wait`: exit 0 when delivered, 5 (`unconfirmed`) when still queued at the deadline, 1 when failed. Without `--to` the recipient is the dispatcher. A reply is an answer; with `--no-answer` it says only that somebody is on it (3.6). |
 | `ade mail inbox`, `ade mail ack <id>...` | `mail.inbox`, `mail.ack` |
 | `ade event wait [--task <KEY>...] [--ci <commit> [--handin] [--newer-than <receipt>] [--attempt <run>/<n>]] [--no-mail] [--timeout <seconds>]` | `event.wait`, repeated (4.2); for a standing role until an event. One line per event, as in 2.7: what happened, the key, purpose and attempt, the result, the commit or receipt. |
 | `ade review submit <KEY> --approve\|--changes --head <commit>\|--of-report <id> --findings <file> --report <file>` | `review.submit`; the findings file is a JSON array as in the args |

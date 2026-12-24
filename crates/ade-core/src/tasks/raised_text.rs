@@ -81,6 +81,37 @@ impl Unread<'_> {
     }
 }
 
+/// To the one who was asked: somebody else answered.
+pub(super) struct Answered<'a> {
+    pub(super) key: &'a str,
+    pub(super) by: &'a str,
+    pub(super) asker: &'a str,
+    pub(super) question: &'a str,
+    pub(super) id: &'a str,
+    pub(super) answer: &'a str,
+    pub(super) sent: Millis,
+    pub(super) at: Millis,
+}
+
+impl Answered<'_> {
+    pub(super) fn text(&self) -> String {
+        let Self {
+            key, by, asker, id, ..
+        } = self;
+        let head = format!(
+            "{key}: {by} answered the question that {asker} asked you at {}. {asker} has the \
+             answer.\n\nQuestion: ",
+            clock(self.sent, self.at)
+        );
+        let between = "\n\nAnswer: ";
+        let room = TEXT_BYTES - head.len() - between.len();
+        // The answer decides something, so the question is cut first.
+        let answer = cut(self.answer, room - CUT_BYTES, "answer", id);
+        let question = cut(self.question, room - answer.len(), "question", id);
+        format!("{head}{question}{between}{answer}")
+    }
+}
+
 /// Room for the words that stand in place of what was cut.
 const CUT_BYTES: usize = 128;
 
@@ -105,7 +136,7 @@ mod tests {
     const SENT: Millis = 1_790_000_000_000;
 
     #[test]
-    fn the_longest_question_fits_into_one_message() {
+    fn the_longest_question_and_answer_fit_into_one_message() {
         let long = "ы".repeat(TEXT_BYTES / 2);
         let unanswered = Unanswered {
             key: "ALPHA-1",
@@ -120,5 +151,26 @@ mod tests {
         assert!(unanswered.len() <= TEXT_BYTES, "{}", unanswered.len());
         assert!(unanswered.contains(&format!("--reply {ID} --text-file")));
         assert!(unanswered.contains("The question is cut here."));
+        let answered = |question: &str, answer: &str| {
+            Answered {
+                key: "ALPHA-1",
+                by: "planner",
+                asker: "builder",
+                question,
+                id: ID,
+                answer,
+                sent: SENT,
+                at: SENT,
+            }
+            .text()
+        };
+        let both = answered(&long, &long);
+        assert!(both.len() <= TEXT_BYTES, "{}", both.len());
+        assert!(both.contains("The question is cut here."));
+        assert!(both.contains("The answer is cut here."));
+        let short = answered(&long, "The second one.");
+        assert!(short.len() <= TEXT_BYTES, "{}", short.len());
+        assert!(short.ends_with("\n\nAnswer: The second one."));
+        assert!(!answered("Which one?", "The second one.").contains("cut here"));
     }
 }

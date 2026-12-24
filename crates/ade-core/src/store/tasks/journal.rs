@@ -45,6 +45,29 @@ pub(crate) struct Notice {
     pub(crate) event_index: usize,
 }
 
+/// What the one who was asked hears when somebody else answered (tasks.md 3.6).
+#[derive(Debug)]
+pub struct AnsweredNotice {
+    pub(crate) project_id: String,
+    pub(crate) task_id: String,
+    pub(crate) at: Millis,
+    pub(crate) notice: Notice,
+}
+
+pub(in crate::store) fn put_answered(
+    connection: &Connection,
+    answered: &AnsweredNotice,
+) -> Result<(), StoreError> {
+    put_notice(
+        connection,
+        &answered.project_id,
+        &answered.task_id,
+        answered.at,
+        None,
+        &answered.notice,
+    )
+}
+
 pub(in crate::store) fn apply(
     connection: &Connection,
     task: &TaskRecord,
@@ -194,7 +217,7 @@ pub(in crate::store) fn apply(
                 &task.summary.project_id,
                 &task.summary.id,
                 entry.at,
-                sequence,
+                Some(sequence),
                 notice,
             )?;
         }
@@ -345,7 +368,7 @@ pub(super) fn put_notice(
     project: &str,
     task: &str,
     at: Millis,
-    sequence: u64,
+    sequence: Option<u64>,
     notice: &Notice,
 ) -> Result<(), StoreError> {
     let Some(recipient) = &notice.to else {
@@ -353,7 +376,7 @@ pub(super) fn put_notice(
     };
     let (role, session) = holder_columns(Some(recipient));
     let mut data = notice.data.clone();
-    data.n = Some(sequence);
+    data.n = sequence;
     connection.execute(
         "INSERT INTO messages (id, project_id, task_id, origin_installation_id, from_actor,
              to_role_id, to_session, kind, notice, text, sent_at, state)
@@ -385,6 +408,20 @@ pub(in crate::store) fn move_mail(
                        AND (?6 IS NULL OR task_id IN (SELECT value FROM json_each(?6)))",
                     params![args.project_id, from_role, from_session, role, session, ids],
                 )?;
+    // The open questions of the workers under these tasks go along when they were read, too: the
+    // new holder is the one who was asked now, and nobody has told it of them (tasks.md 3.6).
+    connection.execute(
+        "UPDATE messages SET to_role_id = ?4, to_session = ?5, state = 'queued', deliveries = 0,
+             delivered_at = NULL, delivered_terminal_id = NULL, delivered_generation = NULL,
+             acked_at = NULL, failed = NULL, nudge = NULL
+         WHERE project_id = ?1 AND (to_role_id = ?2 OR to_session = ?3)
+             AND state IN ('acked','failed') AND kind = 'question' AND answered_at IS NULL
+             AND (?6 IS NULL OR task_id IN (SELECT value FROM json_each(?6)))
+             AND EXISTS (SELECT 1 FROM task_assignments a WHERE a.task_id = messages.task_id
+                 AND a.role_id = messages.from_role_id AND a.ended_at IS NULL
+                 AND a.purpose IN ('work','review') AND a.started_at <= messages.sent_at)",
+        params![args.project_id, from_role, from_session, role, session, ids],
+    )?;
     Ok(())
 }
 
@@ -538,7 +575,7 @@ pub(in crate::store) fn remove_holders(
     let mut seen = Vec::new();
     for (project, task, n, notice) in holder_notices.into_iter().chain(dispatcher_notices) {
         if notice.to.as_ref() != by && !seen.contains(&notice.to) {
-            put_notice(connection, &project, &task, at, n, &notice)?;
+            put_notice(connection, &project, &task, at, Some(n), &notice)?;
             seen.push(notice.to);
         }
     }
@@ -725,7 +762,7 @@ pub(in crate::store) fn end_generation(
             &work.project,
             &work.task,
             at,
-            n,
+            Some(n),
             &Notice {
                 to: work.dispatcher,
                 text,

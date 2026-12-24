@@ -78,8 +78,8 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   task close [KEY] --as OUTCOME [--by KEY] [--note TEXT] [--withdraw]
     [--gate RESULT] [--first-gate RESULT] [--reviews N] [--verdict VERDICT]
     [--serious N] [--dropped N] [--rollback N] [--commit ID]...
-  mail send [--to ROLE|session:NAME|owner] [--task KEY] [--question] [--reply ID]
-    [--wait SECONDS] --text-file FILE
+  mail send [--to ROLE|session:NAME|owner] [--task KEY] [--question]
+    [--reply ID [--no-answer]] [--wait SECONDS] --text-file FILE
   mail inbox | ack ID...
   event wait [--task KEY]... [--ci COMMIT [--handin] [--newer-than RECEIPT]
     [--attempt RUN/N]] [--no-mail] [--timeout SECONDS]

@@ -316,6 +316,134 @@ fn after_a_sleep_longer_than_both_times_the_pm_still_has_its_own() {
 }
 
 #[test]
+fn the_first_answer_counts_from_whichever_step_it_comes() {
+    run(async {
+        let shop = Shop::open().await;
+        let pm = shop.role("planner", "pm");
+        let lead = shop.role("developer", "lead");
+        for (steps, key) in [(0, "first"), (1, "second"), (2, "third")] {
+            let worker = shop.role(key, "worker");
+            let (task, task_key) = shop.gives(&lead, &worker);
+            let (question, sent) = shop.asks(&worker, "Which one?");
+            for step in 1..=steps {
+                shop.tick(sent + step * STEP);
+            }
+            let taken = shop.steps(&question);
+            assert_eq!(taken.len(), usize::try_from(steps).unwrap(), "{key}");
+            // Whoever has not been asked may not answer.
+            for (early, caller) in [(1, &pm), (2, &Caller::Owner)] {
+                if steps < early {
+                    let refused = shop
+                        .replies(caller, &worker, &question, "answer", "The first.")
+                        .unwrap_err();
+                    assert_eq!(refused.details["reason"], "outside_scope", "{key}");
+                }
+            }
+            let (by, name) = match steps {
+                0 => (&lead, "developer"),
+                1 => (&pm, "planner"),
+                _ => (&Caller::Owner, "the person"),
+            };
+            let wrong = if steps == 0 { &pm } else { &lead };
+            let refused = shop
+                .replies(by, wrong, &question, "answer", "The second.")
+                .unwrap_err();
+            assert_eq!(refused.code, ErrorCode::InvalidArgument, "{key}");
+            assert_eq!(refused.details["pointer"], "/args/to", "{key}");
+
+            let before = shop.notices("answered").len();
+            let answer = shop
+                .replies(by, &worker, &question, "answer", "The second.")
+                .unwrap();
+            assert_eq!(answer["kind"], "answer", "{key}");
+            assert_eq!(
+                stored(&shop.core, &question)["delivery"]["state"],
+                "acked",
+                "{key}"
+            );
+            let heard = shop.notices("answered").split_off(before);
+            if steps == 0 {
+                assert!(heard.is_empty(), "it answered itself: {heard:?}");
+            } else {
+                assert_eq!(heard.len(), 1, "{key}: {heard:?}");
+                let (reader, about, text) = &heard[0];
+                assert_eq!(*reader, to(&lead), "{key}");
+                assert_eq!(about["message_id"], question.as_str(), "{key}");
+                assert!(about["n"].is_null(), "{key}");
+                assert_eq!(
+                    *text,
+                    format!(
+                        "{task_key}: {name} answered the question that {key} asked you at {}. \
+                         {key} has the answer.\n\nQuestion: Which one?\n\nAnswer: The second.",
+                        clock(sent, now())
+                    )
+                );
+            }
+            // Another answer comes too late: a message, and no second decision.
+            let late = shop
+                .replies(&lead, &worker, &question, "answer", "The first.")
+                .unwrap();
+            assert_eq!(late["kind"], "note", "{key}");
+            shop.tick(sent + 20 * STEP);
+            assert_eq!(shop.steps(&question), taken, "{key}");
+            assert!(shop.waiting().is_empty(), "{key}");
+            assert_ne!(shop.status(&task), "owner", "{key}");
+            assert_eq!(shop.notices("answered").len(), before + heard.len());
+        }
+    });
+}
+
+#[test]
+fn a_reply_without_an_answer_gives_the_step_its_time_again() {
+    run(async {
+        let shop = Shop::open().await;
+        let pm = shop.role("planner", "pm");
+        let lead = shop.role("developer", "lead");
+        let worker = shop.role("builder", "worker");
+        shop.gives(&lead, &worker);
+        let (question, sent) = shop.asks(&worker, "Which one?");
+        let busy = |from: &Caller, at: Millis| {
+            let note = shop
+                .replies(from, &worker, &question, "note", "I look into it.")
+                .unwrap();
+            shop.moves(note["id"].as_str().unwrap(), at);
+        };
+        busy(&lead, sent + 10 * 60_000);
+        let read = stored(&shop.core, &question);
+        assert_eq!(read["delivery"]["state"], "acked", "its reader is on it");
+        let first = sent + 10 * 60_000 + STEP;
+        shop.tick(first - 1);
+        assert!(shop.steps(&question).is_empty());
+        shop.tick(first);
+        assert_eq!(shop.steps(&question), [to_pm(&pm, first)]);
+        busy(&pm, first + 5 * 60_000);
+        let second = first + 5 * 60_000 + STEP;
+        shop.tick(second - 1);
+        assert_eq!(shop.steps(&question).len(), 1);
+        shop.tick(second);
+        assert_eq!(shop.steps(&question), [to_pm(&pm, first), to_owner(second)]);
+    });
+}
+
+#[test]
+fn a_reply_of_the_pm_leaves_the_question_unread_for_the_one_who_was_asked() {
+    run(async {
+        let shop = Shop::open().await;
+        let pm = shop.role("planner", "pm");
+        let lead = shop.role("developer", "lead");
+        let worker = shop.role("builder", "worker");
+        shop.gives(&lead, &worker);
+        let (question, sent) = shop.asks(&worker, "Which one?");
+        shop.tick(sent + STEP);
+        shop.replies(&pm, &worker, &question, "note", "I look into it.")
+            .unwrap();
+        assert_delivery(&shop.core, &question, "queued", 0);
+        let read = inbox(&shop.core, &lead);
+        assert_eq!(ids(&read), [question.as_str()]);
+    });
+}
+
+#[test]
 fn the_step_to_the_pm_falls_away_without_one_or_when_it_is_involved() {
     run(async {
         // No PM, two of them without a policy, the PM gave the task, the PM asks.
@@ -381,6 +509,61 @@ fn only_a_question_to_the_dispatcher_goes_up_and_only_while_its_work_is_open() {
         assert!(shop.steps(aside.as_str().unwrap()).is_empty());
         let open = ids(&shop.list(json!({"unanswered":true})));
         assert_eq!(open, [aside.as_str().unwrap()]);
+        let late = shop
+            .replies(&lead, &worker, &question, "answer", "The second.")
+            .unwrap();
+        assert_eq!(late["kind"], "note");
+        assert!(shop.notices("answered").is_empty());
+    });
+}
+
+#[test]
+fn a_new_holder_is_the_one_who_was_asked_and_the_times_go_on() {
+    run(async {
+        let shop = Shop::open().await;
+        let pm = shop.role("planner", "pm");
+        let lead = shop.role("developer", "lead");
+        let next = shop.role("finisher", "lead");
+        let worker = shop.role("builder", "worker");
+        let (task, _) = shop.gives(&lead, &worker);
+        let painter = shop.role("painter", "worker");
+        let (returned, _) = shop.gives(&lead, &painter);
+        let (question, sent) = shop.asks(&worker, "Which one?");
+        let (hand_in, unread) = shop.hands_in(&painter, &returned);
+        // The lead has read the question, and nothing else.
+        let read = json!({"message_ids":[question]});
+        call(&shop.core, &lead, "mail.ack", read).unwrap();
+        let first = sent.max(unread) + STEP;
+        shop.tick(first);
+        assert_eq!(shop.steps(&question), [to_pm(&pm, first)]);
+        assert_eq!(shop.steps(&hand_in), [to_pm(&pm, first)]);
+
+        let args = json!({"project_id":shop.project,"from":to(&lead),"to":to(&next)});
+        shop.act(&pm, "task.reassign", args).unwrap();
+        for id in [&question, &hand_in] {
+            assert_eq!(stored(&shop.core, id)["to"], to(&next));
+            assert_delivery(&shop.core, id, "queued", 0);
+        }
+        shop.tick(first + STEP - 1);
+        assert_eq!(shop.steps(&question).len(), 1);
+        let second = first + STEP;
+        shop.tick(second);
+        for id in [&question, &hand_in] {
+            assert_eq!(shop.steps(id), [to_pm(&pm, first), to_owner(second)]);
+        }
+        assert_eq!(shop.notices("unanswered").len(), 1);
+        assert_eq!(shop.notices("unread").len(), 1);
+
+        let refused = shop
+            .replies(&lead, &worker, &question, "answer", "The first.")
+            .unwrap_err();
+        assert_eq!(refused.details["reason"], "outside_scope");
+        shop.replies(&Caller::Owner, &worker, &question, "answer", "The second.")
+            .unwrap();
+        let heard = shop.notices("answered");
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert_eq!(heard[0].0, to(&next));
+        assert_ne!(shop.status(&task), "owner");
     });
 }
 
