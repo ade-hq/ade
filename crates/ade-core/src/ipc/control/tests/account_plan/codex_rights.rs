@@ -6,7 +6,10 @@ const FULL: [&str; 2] = [
     "approval_policy=\"never\"",
     "sandbox_mode=\"danger-full-access\"",
 ];
-const NOTHING_SET: [&str; 2] = ["approval_policy=on-request", "sandbox_workspace_write={}"];
+const NOTHING_SET: [&str; 2] = [
+    "approval_policy=on-request",
+    "sandbox_workspace_write.writable_roots=[]",
+];
 const REFUSED: &str = "adehq could not read the permissions in Codex's settings, so the session \
                        was not resumed: it may still have the earlier ones. Try again or start a \
                        new session.";
@@ -45,17 +48,20 @@ fn own_settings(account: &Account, settings: &str) {
     fs::write(path, format!("{kept}{settings}\n")).unwrap();
 }
 
-async fn begins(owner: &mut Client, project: &str, account: &Account, profile: Value) -> Value {
-    ok(&owner
-        .mutation(
-            "agent.start",
-            json!({"project_id":project, "role":{"key":"worker","title":"Worker"},
-                "client":"codex", "account_id":account.id, "model":"gpt-6.2-sol", "effort":"high",
-                "cwd":{"kind":"project"}, "control":{"set":"worker"}, "profile":profile}),
-            Uuid::now_v7(),
-        )
-        .await)
-    .clone()
+/// `permission`: what the person chose for the role, if anything.
+async fn begins(
+    owner: &mut Client,
+    project: &str,
+    account: &Account,
+    permission: Option<&str>,
+) -> Value {
+    let mut args = json!({"project_id":project, "role":{"key":"worker","title":"Worker"},
+        "client":"codex", "account_id":account.id, "model":"gpt-6.2-sol", "effort":"high",
+        "cwd":{"kind":"project"}, "control":{"set":"worker"}});
+    if let Some(permission) = permission {
+        args["profile"] = json!({"permission":permission});
+    }
+    ok(&owner.mutation("agent.start", args, Uuid::now_v7()).await).clone()
 }
 
 /// The session is proven, and Codex has its record.
@@ -79,7 +85,7 @@ async fn a_resumed_codex_session_gets_the_rights_the_role_has_now() {
     let project = core.project("team");
     let account = Account::create_codex(&mut owner, "codex-one").await;
     account.catalogue(&["gpt-6.2-sol"]);
-    let mut started = begins(&mut owner, &project, &account, json!({"permission":"full"})).await;
+    let mut started = begins(&mut owner, &project, &account, Some("full")).await;
     let mut launch = launches.recv_timeout(BOUND).unwrap();
     assert_eq!(rights(&launch), FULL);
     proven(&core, &account, &started, &launch, false).await;
@@ -89,12 +95,13 @@ async fn a_resumed_codex_session_gets_the_rights_the_role_has_now() {
     for (settings, more, expected, questions) in [
         ("", lowered.clone(), &NOTHING_SET[..], 1),
         (
-            "approval_policy = \"never\"\napprovals_reviewer = \"user\"",
+            "approval_policy = \"never\"\napprovals_reviewer = \"user\"\n\
+             sandbox_workspace_write.writable_roots = [\"/var/made-up-folder\"]",
             json!({}),
             &[
                 "approval_policy=never",
                 "approvals_reviewer=user",
-                "sandbox_workspace_write={}",
+                "sandbox_workspace_write.writable_roots=['''/var/made-up-folder''']",
             ],
             1,
         ),
@@ -131,7 +138,7 @@ async fn a_codex_that_does_not_say_its_rights_leaves_the_agent_running() {
     let project = core.project("team");
     let account = Account::create_codex(&mut owner, "codex-one").await;
     account.catalogue(&["gpt-6.2-sol"]);
-    let started = begins(&mut owner, &project, &account, json!({})).await;
+    let started = begins(&mut owner, &project, &account, None).await;
     let launch = launches.recv_timeout(BOUND).unwrap();
     proven(&core, &account, &started, &launch, false).await;
     let mut again = stop(&started);
@@ -296,7 +303,7 @@ async fn a_queued_task_waits_for_a_codex_that_says_nothing_about_its_settings() 
             .launch(&mut owner, &project, &claude, "lead", "lead")
             .await;
         let (mut lead, _) = core.capability(&lead).await;
-        let started = begins(&mut owner, &project, &account, json!({})).await;
+        let started = begins(&mut owner, &project, &account, None).await;
         let launch = launches.recv_timeout(BOUND).unwrap();
         proven(&core, &account, &started, &launch, false).await;
 

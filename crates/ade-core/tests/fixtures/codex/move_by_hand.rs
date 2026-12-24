@@ -597,7 +597,10 @@ fn a_codex_move_leaves_the_agent_running_when_codex_says_nothing_about_its_setti
     fs::remove_file(silent).unwrap();
     let started = ok(setup.request())["move"].clone();
     let (_, args) = setup.launches.recv_timeout(BOUND).unwrap();
-    for setting in ["approval_policy=on-request", "sandbox_workspace_write={}"] {
+    for setting in [
+        "approval_policy=on-request",
+        "sandbox_workspace_write.writable_roots=[]",
+    ] {
         assert!(
             args.windows(2).any(|pair| pair == ["-c", setting]),
             "{args:?}"

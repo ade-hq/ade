@@ -34,7 +34,7 @@ fn named(config: &str, version: &str, settings: &Value) -> Option<Vec<String>> {
 
 #[test]
 fn a_resume_names_what_a_new_session_would_go_by() {
-    const SANDBOX: &str = "sandbox_workspace_write={}";
+    const SANDBOX: &str = "sandbox_workspace_write.writable_roots=[]";
     for (config, version, settings, expected) in [
         // Nothing set: what Codex does by itself, by the rule of the line in the form.
         (
@@ -105,6 +105,21 @@ fn a_policy_with_parts_reads_back_as_the_same_policy() {
 }
 
 #[test]
+fn the_persons_own_folders_read_back_as_the_same_list() {
+    let folders = json!([
+        "/var/made-up-folder",
+        "/srv/the person's, own",
+        r"D:\made up\",
+    ]);
+    let settings = json!({"sandbox_workspace_write":{"writable_roots":folders}});
+    let named = named("", CODEX, &settings).unwrap();
+    let sandbox = named.last().unwrap();
+    assert!(!sandbox.contains('"'), "{sandbox}");
+    let read: Value = toml::from_str(sandbox).unwrap();
+    assert_eq!(read, settings);
+}
+
+#[test]
 fn no_answer_is_made_up_where_codex_has_a_policy_of_its_own_or_says_something_else() {
     let untrusted = "[projects.WORK]\ntrust_level = 'untrusted'";
     assert_eq!(named(untrusted, CODEX, &json!({})), None);
@@ -120,4 +135,13 @@ fn no_answer_is_made_up_where_codex_has_a_policy_of_its_own_or_says_something_el
     }
     let settings = json!({"approvals_reviewer":["user"]});
     assert_eq!(named("", CODEX, &settings), None);
+    for folders in [
+        json!("/var"),
+        json!([1]),
+        json!(["/var/'''"]),
+        json!(["/var\n"]),
+    ] {
+        let settings = json!({"sandbox_workspace_write":{"writable_roots":folders}});
+        assert_eq!(named("", CODEX, &settings), None, "{settings}");
+    }
 }
