@@ -17,22 +17,6 @@ fn a_close_does_not_wait_for_the_record_of_its_folder() {
         let (asked, was_asked) = channel();
         let (answer, answers) = channel::<Option<String>>();
         let answers = Mutex::new(answers);
-        core.machine.register_program(
-            root.join("git-fixture"),
-            Arc::new(move |ctx: ProcCtx, args| {
-                if args.iter().any(|arg| arg == "worktree") && args.iter().any(|arg| arg == "list")
-                {
-                    asked.send(()).unwrap();
-                    let answer = answers.lock().unwrap().recv_timeout(BOUND);
-                    if let Ok(Some(list)) = answer {
-                        let _ = ctx.write_out(list.as_bytes());
-                        ctx.exit(0);
-                        return;
-                    }
-                }
-                ctx.exit(2);
-            }),
-        );
 
         let paths = &core.service.platform.paths;
         let folder = root.join("topic");
@@ -49,6 +33,23 @@ fn a_close_does_not_wait_for_the_record_of_its_folder() {
         .unwrap();
         let created = owner.create(&project, None).await;
         let task = result(&created)["task"]["id"].clone();
+        // The create reads the project's origin, so this Git takes over only after it.
+        core.machine.register_program(
+            root.join("git-fixture"),
+            Arc::new(move |ctx: ProcCtx, args| {
+                if args.iter().any(|arg| arg == "worktree") && args.iter().any(|arg| arg == "list")
+                {
+                    asked.send(()).unwrap();
+                    let answer = answers.lock().unwrap().recv_timeout(BOUND);
+                    if let Ok(Some(list)) = answer {
+                        let _ = ctx.write_out(list.as_bytes());
+                        ctx.exit(0);
+                        return;
+                    }
+                }
+                ctx.exit(2);
+            }),
+        );
         db.execute(
             "UPDATE tasks SET worktree_id = ?1 WHERE id = ?2",
             params![tree, task.as_str()],
