@@ -24,13 +24,24 @@ pub const WINDOWS_HANGUP_GRACE: Duration = Duration::from_secs(3);
 pub trait ProcessTree: Send + Sync {
     fn identity(&self) -> &ProcessIdentity;
     fn containment(&self) -> &Containment;
-    /// Membership in this cgroup. An unavailable observation returns `None`.
+    /// Membership in this unit: the cgroup on Linux, the session and its descendants on macOS
+    /// (control 3.3). An unavailable observation returns `None`.
     fn contains(&self, _pid: u32) -> Option<bool> {
         None
+    }
+    /// `contains`, where on macOS a process on the line that was started with every one of
+    /// `variables` is inside too (control 3.3). The variables only find a member, never prove
+    /// that the unit is empty. Systems that do not read them answer `contains`.
+    fn contains_started_with(&self, pid: u32, _variables: &[(&str, &str)]) -> Option<bool> {
+        self.contains(pid)
     }
     /// Blocking, bounded by 1 s. Live members, the root included while it lives. Past the bound:
     /// what was found so far, with `complete: false`.
     fn members(&self) -> Result<Members, PlatformError>;
+    /// The parent of a member, by the rules of `process_facts`.
+    fn parent(&self, pid: u32) -> Option<u32> {
+        process_facts(pid).map(|facts| facts.parent)
+    }
     /// To every member, mapped per 1.6.
     fn signal(&self, signal: Signal) -> Result<(), PlatformError>;
     /// The root's exit status, without blocking.
@@ -61,8 +72,13 @@ pub enum UnitState {
     Empty,
     /// Proven: this many members live (cgroup or job).
     Live { members: usize },
-    /// Session mode: nothing found, which does not prove the unit is empty.
+    /// Session mode: nothing found, which does not prove the unit is empty; on macOS the proof of
+    /// 1.5.1 failed or did not finish.
     NoneFound,
+    /// macOS session mode: the proof of 1.5.1 holds. The terminal's session, its kept groups and
+    /// every member any check has seen are gone; a process that left the session while no check
+    /// saw it may still live, so this does not prove the unit empty.
+    SessionEmpty,
     /// Session mode: these members were found.
     Found { members: Vec<ProcessIdentity> },
     /// The check could not finish: it timed out, an OS call failed, or the unit was still being
@@ -71,7 +87,8 @@ pub enum UnitState {
 }
 
 impl UnitState {
-    /// True only for Empty. The single test behind the core's `none` (decision 16).
+    /// True only for Empty, never for SessionEmpty. The single test behind the core's `none`
+    /// (decision 16).
     pub fn proves_empty(&self) -> bool {
         matches!(self, UnitState::Empty)
     }
@@ -232,6 +249,11 @@ pub trait ProcessSupervisor: Send + Sync {
     fn boot_id(&self) -> BootId;
     /// The OS user this process runs as; equal to `PeerIdentity::user` of a same-user peer (2.2).
     fn current_user(&self) -> UserId;
+    /// The free function of the same name (1.5.4). It is here so that the fakes can be a system
+    /// that cannot tell.
+    fn processes_in(&self, dir: &CanonicalPath) -> Option<Vec<ProcessIn>> {
+        processes_in(dir)
+    }
 }
 
 /// false: the stream goes to the null device.

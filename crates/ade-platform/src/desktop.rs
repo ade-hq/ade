@@ -51,6 +51,47 @@ pub const OWN_WINDOW_FRAME: bool = cfg!(target_os = "linux");
 /// anyway on macOS, where the web view is part of the system.
 pub const WEBVIEW_MUST_BE_FOUND: bool = cfg!(not(target_os = "macos"));
 
+/// Whether the app stays when its last window closes: on macOS, where the Dock opens the window
+/// again and a quit is a request of its own.
+pub const APP_OUTLIVES_WINDOW: bool = cfg!(target_os = "macos");
+
+#[cfg(target_os = "macos")]
+pub use crate::macos::on_quit_request;
+
+/// Elsewhere the app ends with its window, and closing the window is the only way to end it.
+#[cfg(not(target_os = "macos"))]
+pub fn on_quit_request(
+    _may_quit: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<(), crate::PlatformError> {
+    Ok(())
+}
+
+/// A click on the app's Dock icon, as `Some(whether a window of the app is visible)`. A macro keeps
+/// the event only macOS has out of other builds and Tauri out of the core's dependencies.
+#[macro_export]
+#[cfg(target_os = "macos")]
+macro_rules! dock_click {
+    ($event:expr) => {
+        match $event {
+            ::tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } => Some(*has_visible_windows),
+            _ => None,
+        }
+    };
+}
+
+/// Only macOS has a Dock.
+#[macro_export]
+#[cfg(not(target_os = "macos"))]
+macro_rules! dock_click {
+    ($event:expr) => {{
+        let _ = $event;
+        None::<bool>
+    }};
+}
+
 /// How the desktop WebView can persist each account in its own browser profile.
 pub enum WebviewProfile {
     Directory,
@@ -113,6 +154,102 @@ pub fn interface_locale() -> Option<String> {
         crate::portable::locale::messages_locale(|name| std::env::var(name).ok())
     } else {
         None
+    }
+}
+
+/// The colour scheme the system states (ADE-204), as the interface reads it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SystemScheme {
+    Dark,
+    Light,
+    /// The system states no preference.
+    #[serde(rename = "none")]
+    Unstated,
+}
+
+/// The system did not say its colour scheme this time, which is not "no preference": the next read
+/// may be answered.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SchemeUnread;
+
+/// The colour scheme from the desktop portal. The window's own theme cannot tell "no preference"
+/// from light on Linux: tao 0.38 reads the same setting and answers light for both. A desktop
+/// without the portal states none. `None` elsewhere: Windows and macOS always state a scheme, and
+/// the window's theme is it.
+#[cfg(target_os = "linux")]
+pub async fn system_scheme() -> Result<Option<SystemScheme>, SchemeUnread> {
+    portal_scheme(zbus::connection::Builder::session())
+        .await
+        .map(Some)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn system_scheme() -> Result<Option<SystemScheme>, SchemeUnread> {
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
+async fn portal_scheme(bus: zbus::connection::Builder<'_>) -> Result<SystemScheme, SchemeUnread> {
+    use std::time::Duration;
+
+    use zbus::{OwnedVariant, Variant};
+
+    // `Read` answers a variant inside a variant.
+    fn number(value: &Variant<'_>) -> Option<u32> {
+        match value {
+            Variant::U32(number) => Some(*number),
+            Variant::Variant(inner) => number(inner),
+            _ => None,
+        }
+    }
+
+    // The bus holds a call to a portal that is still starting, so at login the time can run out.
+    let read = tokio::time::timeout(Duration::from_secs(1), async {
+        let bus = bus.build().await?;
+        let proxy = zbus::Proxy::new(
+            &bus,
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+        )
+        .await?;
+        proxy
+            .call::<_, _, OwnedVariant>("Read", &("org.freedesktop.appearance", "color-scheme"))
+            .await
+    })
+    .await
+    .map_err(|_| SchemeUnread)?;
+    match read {
+        Ok(value) => Ok(match number(&value) {
+            Some(1) => SystemScheme::Dark,
+            Some(2) => SystemScheme::Light,
+            _ => SystemScheme::Unstated,
+        }),
+        Err(error) if lacks_scheme(&error) => Ok(SystemScheme::Unstated),
+        Err(_) => Err(SchemeUnread),
+    }
+}
+
+/// Whether the error says that this desktop has no such setting. Any other error, a portal that
+/// failed to start among them, says nothing about the setting.
+#[cfg(target_os = "linux")]
+fn lacks_scheme(error: &zbus::Error) -> bool {
+    use zbus::{Error, fdo};
+
+    match error {
+        // No session bus.
+        Error::Connection(error, _) => error.kind() == std::io::ErrorKind::NotFound,
+        // No portal, or one without the settings.
+        Error::FDO(error) => matches!(
+            **error,
+            fdo::Error::ServiceUnknown(_)
+                | fdo::Error::UnknownObject(_)
+                | fdo::Error::UnknownInterface(_)
+                | fdo::Error::UnknownMethod(_)
+        ),
+        Error::MethodError(name, ..) => name.as_str() == "org.freedesktop.portal.Error.NotFound",
+        _ => false,
     }
 }
 
@@ -183,11 +320,18 @@ mod notices;
 #[cfg(target_os = "linux")]
 pub use notices::{DesktopLink, desktop_notification};
 
-/// The core's notices and the window they open: nothing here yet outside Linux.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub use crate::macos::notices::{DesktopLink, desktop_notification};
+
+/// Whether the window shows the number of rows that wait for the owner on its Dock icon
+/// (platform.md 17.1).
+pub const DOCK_BADGE: bool = cfg!(target_os = "macos");
+
+/// The core's notices and the window they open: nothing here yet on Windows.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub struct DesktopLink;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl DesktopLink {
     pub(crate) fn new(_instance: Option<&str>) -> Self {
         Self
@@ -213,7 +357,7 @@ impl DesktopLink {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub async fn desktop_notification(_title: &str, _body: &str, _link: Option<(&str, &str)>) -> bool {
     false
 }
@@ -278,5 +422,96 @@ mod tests {
         assert_eq!(started(&["--open"], None), None);
         assert_eq!(started(&[address], None), None);
         assert_eq!(started(&[], Some("token")), None);
+    }
+}
+
+/// The portal's setting, read over a session bus of the test's own.
+#[cfg(all(test, target_os = "linux"))]
+mod scheme_tests {
+    use zbus::connection::Builder;
+    use zbus::{Connection, OwnedVariant, Variant};
+
+    use super::notices::tests::Bus;
+    use super::{SchemeUnread, SystemScheme, portal_scheme};
+
+    #[derive(Debug, zbus::DBusError)]
+    #[zbus(prefix = "org.freedesktop.portal.Error")]
+    enum PortalError {
+        #[zbus(error)]
+        ZBus(zbus::Error),
+        Failed(String),
+        NotFound(String),
+    }
+
+    /// What the portal does with a read of the colour scheme.
+    enum Portal {
+        States(u32),
+        LacksIt,
+        Fails,
+        /// As while it starts: the call is taken and not answered.
+        StaysSilent,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.portal.Settings")]
+    impl Portal {
+        async fn read(&self, namespace: String, key: String) -> Result<OwnedVariant, PortalError> {
+            let asked = (namespace.as_str(), key.as_str());
+            if asked != ("org.freedesktop.appearance", "color-scheme") {
+                return Err(PortalError::Failed("another setting".into()));
+            }
+            match self {
+                Self::States(number) => {
+                    let value = Variant::Variant(Box::new(Variant::U32(*number)));
+                    Ok(OwnedVariant::try_from(value)?)
+                }
+                Self::LacksIt => Err(PortalError::NotFound("Requested setting not found".into())),
+                Self::Fails => Err(PortalError::Failed("no backend".into())),
+                Self::StaysSilent => std::future::pending().await,
+            }
+        }
+    }
+
+    async fn start(bus: &Bus, portal: Portal) -> Connection {
+        Builder::address(bus.address.as_str())
+            .serve_at("/org/freedesktop/portal/desktop", portal)
+            .name("org.freedesktop.portal.Desktop")
+            .build()
+            .await
+            .unwrap()
+    }
+
+    async fn read(portal: Portal) -> Result<SystemScheme, SchemeUnread> {
+        let bus = Bus::start();
+        let _portal = start(&bus, portal).await;
+        portal_scheme(Builder::address(bus.address.as_str())).await
+    }
+
+    #[tokio::test]
+    async fn the_portal_states_a_scheme_or_no_preference() {
+        assert_eq!(read(Portal::States(1)).await, Ok(SystemScheme::Dark));
+        assert_eq!(read(Portal::States(2)).await, Ok(SystemScheme::Light));
+        assert_eq!(read(Portal::States(0)).await, Ok(SystemScheme::Unstated));
+    }
+
+    #[tokio::test]
+    async fn a_desktop_without_the_setting_states_no_preference() {
+        assert_eq!(read(Portal::LacksIt).await, Ok(SystemScheme::Unstated));
+        let bus = Bus::start();
+        assert_eq!(
+            portal_scheme(Builder::address(bus.address.as_str())).await,
+            Ok(SystemScheme::Unstated),
+            "a bus without the portal"
+        );
+        assert_eq!(
+            portal_scheme(Builder::address("unix:path=/nonexistent/bus")).await,
+            Ok(SystemScheme::Unstated),
+            "no bus"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_portal_that_does_not_answer_states_nothing() {
+        assert_eq!(read(Portal::StaysSilent).await, Err(SchemeUnread));
+        assert_eq!(read(Portal::Fails).await, Err(SchemeUnread));
     }
 }

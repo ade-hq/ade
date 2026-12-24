@@ -21,8 +21,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::overload::{OVERLOADED, Overload};
 use crate::{
     ipc::{error, internal},
+    supervisor::now,
     wire::{
         agents::{
             DialogueTurnAction, DialogueTurnResult, ManagedAllowAfter, ManagedAnswer,
@@ -96,6 +98,14 @@ impl Turn {
     /// gets another, whoever wrote it.
     fn of_person(&self) -> bool {
         !self.view.mail && self.from.is_none() && self.view.id.get_version_num() == 4
+    }
+
+    /// `/compact` as the person typed it, alone or with words after it. Nothing else goes out as
+    /// a command of Claude Code (adapters.md 13.6).
+    fn compact(&self) -> Option<String> {
+        let words = self.text.as_deref()?.trim().strip_prefix("/compact")?;
+        (self.of_person() && (words.is_empty() || words.starts_with(char::is_whitespace)))
+            .then(|| format!("/compact {}", words.trim()).trim_end().into())
     }
 
     fn active(&self) -> bool {
@@ -245,6 +255,10 @@ struct TransportState {
     approvals: VecDeque<Approval>,
     /// The request `permission` last named as waiting.
     named: Option<String>,
+    /// The model of the turn that runs, by its `init`.
+    model: Option<String>,
+    /// The turns that an overloaded model refused since the last look.
+    overloads: Vec<Overload>,
 }
 
 /// Where the line that tells a recovered role to go on stands (recovery.md).
@@ -835,6 +849,10 @@ impl Runtime {
         self.queue.received(id, None) == Some(true)
     }
 
+    pub(crate) fn take_overloads(&mut self) -> Vec<Overload> {
+        std::mem::take(&mut self.transport.overloads)
+    }
+
     pub(crate) fn tick(&mut self, mail: Option<Uuid>, held: bool) -> Result<(), Failure> {
         for _ in 0..64 {
             match self.receive.try_recv() {
@@ -877,14 +895,18 @@ impl Runtime {
     /// Saves the turn as `submitting` before Claude can read it.
     fn submit(&mut self, mut next: Queue, at: usize) -> Result<(), Failure> {
         let turn = &mut next.0[at];
-        let message = json!({
+        let mut message = json!({
             "type": "user",
             "uuid": turn.view.id,
             "session_id": self.session,
             "parent_tool_use_id": null,
-            "client_composed": true,
             "message": {"role": "user", "content": turn.text}
         });
+        // Claude Code reads a composed message as text, whatever it begins with.
+        match turn.compact() {
+            Some(command) => message["message"]["content"] = command.into(),
+            None => message["client_composed"] = true.into(),
+        }
         turn.view.state = State::Submitting;
         self.save(next)?;
         if self.send.try_send(message).is_err() {
@@ -905,7 +927,21 @@ impl Runtime {
         let request_id = frame["request_id"]
             .as_str()
             .filter(|id| !id.is_empty() && id.len() <= 256);
+        // Whoever began the turn: the queue does not know the client's own ones.
+        if kind == Some("result")
+            && let Some(model) = self.transport.model.take()
+            && frame["api_error_status"] == OVERLOADED
+        {
+            self.transport.overloads.push(Overload {
+                model,
+                effort: None,
+                at: now(),
+            });
+        }
         match kind {
+            Some("system") if frame["subtype"] == "init" => {
+                self.transport.model = frame["model"].as_str().map(str::to_owned);
+            }
             Some("control_response") if frame["response"]["request_id"] == self.init => {
                 self.transport.ready = frame["response"]["subtype"] == "success";
                 self.transport.fault |= !self.transport.ready;
@@ -918,6 +954,22 @@ impl Runtime {
             }
             Some("system") if frame["subtype"] == "session_state_changed" => {
                 self.transport.vendor_busy = frame["state"] != "idle";
+            }
+            Some("system")
+                if frame["subtype"] == "status"
+                    && frame["status"] == "compacting"
+                    && frame["session_id"] == self.session =>
+            {
+                // The command is repeated only once the context is compacted.
+                let mut next = self.queue.clone();
+                if let Some(turn) = next
+                    .0
+                    .iter_mut()
+                    .find(|turn| turn.view.state == State::Submitting && turn.compact().is_some())
+                {
+                    turn.view.state = State::Running;
+                    self.save(next)?;
+                }
             }
             Some("control_request") => {
                 let request = &frame["request"];

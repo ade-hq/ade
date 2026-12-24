@@ -1107,7 +1107,7 @@ impl Flow<'_> {
                 .and_then(|()| match &self.pick {
                     // The outgoing agent goes on when the account no longer takes the new one.
                     Some(pick) if !self.unattended() => {
-                        pick.recheck(self.service, &db, None).map(|_| ())
+                        pick.recheck_admitted(self.service, &db, None).map(|_| ())
                     }
                     _ => Ok(()),
                 })
@@ -1438,7 +1438,7 @@ impl Flow<'_> {
             _ => managed_plan::route::Choice::Keep,
         };
         if let Some(pick) = &self.pick {
-            let account = pick.recheck(
+            let account = pick.recheck_admitted(
                 self.service,
                 &self.store.lock().expect("store poisoned"),
                 None,

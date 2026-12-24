@@ -142,7 +142,7 @@ Under the windows the detail says that a vendor's limit counts everything the ac
 
 ### 2.6 Reading on open
 
-When the view opens, or the project overview's limits block opens, the UI calls `account.read_limits` for each listed account that is `stale`, `empty` or eligible to retry from `none`, at most four at a time. The core's minimum interval bounds the reads (accounts 4.3). It skips `signed_out`, `quota_only`, `probe_not_eligible` and `claude_platform_unsupported`. A blocked Claude account is checked again after the minimum interval so a different installed version can be tried. A row shows «читаю…» while its call runs. The detail has «Обновить», which calls it for that account. A paired phone has the grant (accounts 6.1).
+When the view opens, or the project overview's limits block opens, the UI calls `account.read_limits` for each listed account that is `stale`, `empty` or eligible to retry from `none`, at most four at a time. The core's minimum interval bounds the reads (accounts 4.3). It skips `signed_out`, `quota_only`, `probe_not_eligible` and `claude_platform_unsupported`. A blocked Claude account is checked again after the minimum interval so a different installed version can be tried. A row shows «читаю…» while its call runs. The detail has «Обновить», which calls it for that account. A paired phone has the grant (accounts 6.1). The section «Обзор» reads on open too: each such account of a project that has a row in «Сейчас в проектах», once per opening and connection, and no other account.
 
 Qwen subscriptions use the desktop console scheduler in accounts 4.3. A `qwen_console` reading shows the monthly window, reset and read time. It is fresh for 70 minutes, allowing time for the hourly refresh to finish. When the console has no reading, `qwen_console_closed`, `qwen_console_loading`, `qwen_console_sign_in` and `qwen_console_unavailable` tell the user what to do, including when the row shows a stored CLI quota error. The desktop opens or restores that account's console from the row.
 
@@ -175,12 +175,12 @@ Near its limits an account slows down for new starts ([pick.md](pick.md#the-pace
 | --- | --- |
 | `pace.mode` | `slowed` (default) or `full` |
 | `pace.until` | with `full` only: when the slowdown comes back by itself |
-| `pace.reasons` | why the account is slowed now, each `{reason, window, used_percent, until}`. `weekly_pace` adds `runs_out_at`. Empty when nothing holds yet, and with `full` |
+| `pace.reasons` | why the account is slowed now, each `{reason, window, used_percent, until}`. `weekly_pace` adds `runs_out_at`, and a window that binds one group of the client's models adds `some_models`. Empty when nothing holds yet, and with `full` |
 | `room_percent` on a window | percentage points left for a new worker |
 
-The account is slowed now when `reasons` is not empty. The core derives the reasons from this account's current windows and the pick policy, for a new worker at medium risk, plus `high_risk_margin`. `until` is the reset of the window, null when unknown. A reason that stops every start in a window hides the weaker ones for it. `claude_week_spare` is given from 90% of the week whether or not a project has another Claude account, and its words say on what it depends. `weekly_pace` is given for a client that the policy marks `while_lasts`. The Claude reserve compares the accounts of one project, so it appears at the agent and not here.
+The account is slowed now when `reasons` is not empty. The core derives the reasons from this account's current windows and the pick policy, for a new worker at medium risk, plus `high_risk_margin`. `until` is the reset of the window, null when unknown. A reason that stops every start in a window hides the weaker ones for it. `claude_week_spare` is given from 90% of the week whether or not a project has another Claude account, and its words say on what it depends. Antigravity limits its models in groups. For a window of one group the four reasons that name «здесь» say «на этих моделях» instead (“on these models” for “here”), since the other group can still start, and the window is named with its group: «Неделя (Gemini)», «5 ч (Claude и GPT)» (“Week (Gemini)”, “5h (Claude and GPT)”). `weekly_pace` is given for a client that the policy marks `while_lasts`. The Claude reserve compares the accounts of one project, so it appears at the agent and not here.
 
-`room_percent` counts to the bound in force. With `slowed` that is the lowest of the start bound (98 by default, or the saved `limit_room_percent`, [pick.md](pick.md#the-two-bounds-of-room)), the stop that `reserve_pct` and `new_worker_room_pct` leave, and the ceiling. The move bound is not shown: an account can have room for new agents and none for a move. With `full` it is the lower of the vendor's 100% and the ceiling. It never goes below 0, and it is omitted without a percent or a current window. Project shares stay on their own lines (2.5).
+`room_percent` counts to the bound in force. With `slowed` that is the lowest of the start bound (98 by default, or the saved `limit_room_percent`, [pick.md](pick.md#the-two-bounds-of-room)), the stop that `reserve_pct` and `new_worker_room_pct` leave, and the ceiling. The move bound is not shown: an account can have room for new agents and none for a move. With `full` it is the lower of the vendor's 100% and the ceiling. It never goes below 0, and it is omitted without a percent or a current window. At 0 a start can still be possible, because a saved bound and `new_worker_room_pct` hold only above it. So the screen says that there is no room only for a window whose reason stops every start (`no_room`, `reserve_reached`, `new_worker_room`) or whose use has reached the ceiling or the vendor's own limit, which `full` leaves without a reason. Project shares stay on their own lines (2.5).
 
 The row shows a chip while the account is slowed now or runs at `full`. The detail has the room beside each window, one line per reason and the switch with its two choices. Before a choice of `full` it says what changes, what stays and when it ends. The switch shows a new value only after the core's answer.
 
@@ -191,13 +191,13 @@ The row shows a chip while the account is slowed now or runs at `full`. The deta
 | under `slowed` | «adehq бережёт остаток лимита: новые агенты выбирают другой аккаунт или ждут сброса. Начатая работа продолжается.» | “adehq keeps the rest of the limit: new agents choose another account or wait for the reset. Work already started goes on.” |
 | under `full` | «Новые агенты берут этот аккаунт первым и расходуют лимит до конца. Агент может остановиться на лимите посреди работы. После недельного сброса замедление вернётся само. Паузы, потолок, доли проектов и запрет доплат действуют как обычно.» | “New agents take this account first and use the limit to the end. An agent may stop at the limit in the middle of its work. After the weekly reset the slowdown comes back by itself. Holds, the ceiling, project shares and the ban on extra charges apply as usual.” |
 | chip | «Замедлен»; «Без замедления до {время}» | “Slowed down”; “No slowdown until {time}” |
-| room | «Новым агентам осталось {N}%»; at 0 «Новым агентам места нет» | “{N}% left for new agents”; at 0 “No room for new agents” |
+| room | «Новым агентам осталось {N}%»; without a start «Новым агентам места нет»; below 1, 0 included, «Новым агентам осталось < 1%» | “{N}% left for new agents”; without a start “No room for new agents”; below 1, 0 included, “< 1% left for new agents” |
 | `no_room` | «{окно}: занято {M}%. Новые агенты здесь не запускаются до {время}.» | “{window}: {M}% used. New agents do not start here until {time}.” |
 | `reserve_reached` | «{окно}: занято {M}%, остальное вы оставили в запас. Новые агенты здесь не запускаются до {время}.» | “{window}: {M}% used, and you keep the rest in reserve. New agents do not start here until {time}.” |
 | `new_worker_room` | «{окно}: занято {M}%, остаток оставлен начатой работе. Новые агенты здесь не запускаются до {время}.» | “{window}: {M}% used, and the rest is kept for work already started. New agents do not start here until {time}.” |
 | `high_risk_margin` | «{окно}: занято {M}%. Важные задачи здесь не начинаются до {время}: лимита может не хватить, чтобы их закончить.» | “{window}: {M}% used. Important tasks do not start here until {time}: the limit may not be enough to finish them.” |
 | `claude_week_spare` | «Неделя: занято {M}%. Если на другом аккаунте Claude занято меньше 50%, новые агенты до {время} сначала берут его.» | “Week: {M}% used. If another Claude account has used less than 50%, new agents take that one first until {time}.” |
-| `weekly_pace` | «При таком расходе недельный лимит кончится {когда}, раньше сброса {время}. Новые агенты сначала берут другую подходящую модель, если она есть.» | “At this rate the weekly limit runs out {when}, before its reset {time}. New agents take another suitable model first if there is one.” |
+| `weekly_pace` | «При таком расходе недельный лимит кончится примерно {когда}, раньше сброса {время}. Новые агенты сначала берут другую подходящую модель, если она есть.» | “At this rate the weekly limit runs out at about {when}, before its reset {time}. New agents take another suitable model first if there is one.” |
 | no known reset | «до сброса лимита» in place of «до {время}» | “until the limit resets” in place of “until {time}” |
 | `pace_reset_unknown` | «Замедление не снято: неизвестно, когда сбросится недельный лимит этого аккаунта. Обновите лимиты и попробуйте ещё раз.» | “The slowdown is still on: it is not known when this account's weekly limit resets. Refresh the limits and try again.” |
 | the same, `no_weekly_window` | «Замедление не снято: для этого аккаунта клиент не сообщает недельный лимит, поэтому неизвестно, когда вернуть замедление.» | “The slowdown is still on: the client reports no weekly limit for this account, so there is no known time to bring the slowdown back.” |
@@ -471,7 +471,30 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "ends_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
       "ends_by": { "description": "reset: resets_at; length: read_at plus the window's length, inferred; none: no known end.", "enum": ["reset", "length", "none"] },
       "state": { "enum": ["current", "reset", "ended"] },
-      "forecast": { "$ref": "#/$defs/UsageForecast" }
+      "forecast": { "$ref": "#/$defs/UsageForecast" },
+      "room_percent": { "description": "Percentage points left for a new worker (usage.md 2.8). Absent without a percent or a current window.", "type": "number", "minimum": 0, "maximum": 100 }
+    }
+  },
+  "UsagePace": {
+    "description": "Whether an account slows down for new starts near its limits, and why it does now (usage.md 2.8). until: with full only, when the slowdown comes back by itself.",
+    "type": "object",
+    "required": ["mode", "reasons"],
+    "properties": {
+      "mode": { "enum": ["slowed", "full"] },
+      "until": { "$ref": "#/$defs/Timestamp" },
+      "reasons": { "description": "Empty when nothing holds yet, and with full.", "type": "array", "items": { "$ref": "#/$defs/UsagePaceReason" } }
+    }
+  },
+  "UsagePaceReason": {
+    "type": "object",
+    "required": ["reason", "window", "used_percent", "until"],
+    "properties": {
+      "reason": { "enum": ["no_room", "reserve_reached", "new_worker_room", "high_risk_margin", "claude_week_spare", "weekly_pace"] },
+      "window": { "type": "string", "minLength": 1, "maxLength": 64 },
+      "some_models": { "description": "The window binds one group of the client's models; the others can still start. Absent when it binds all.", "const": true },
+      "used_percent": { "description": "100 for a window the vendor reports as reached.", "type": "number", "minimum": 0, "maximum": 100 },
+      "until": { "description": "The reset of the window; null when unknown.", "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+      "runs_out_at": { "description": "weekly_pace only: when new starts end at this rate.", "$ref": "#/$defs/Timestamp" }
     }
   },
   "UsageLimitsReading": {
@@ -547,7 +570,8 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "qwen_console_why": { "description": "Why the console has no monthly reading when the row shows the stored CLI quota error.", "$ref": "common.schema.json#/$defs/UsageNoneWhy" },
       "ceiling": { "$ref": "#/$defs/UsageLimitShare" },
       "projects": { "description": "Every live related project; no cap (usage.md 5.9).", "type": "array", "items": { "$ref": "#/$defs/UsageLimitsProject" } },
-      "metered": {"type":"boolean"}
+      "metered": {"type":"boolean"},
+      "pace": { "description": "On subscriptions only.", "$ref": "#/$defs/UsagePace" }
     }
   },
   "usage_limits_args": {

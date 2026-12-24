@@ -282,3 +282,24 @@ fn opencode_starts_without_the_saved_language() {
     assert_eq!(plan.settings, settings);
     assert!(plan.texts.is_empty());
 }
+
+/// The text can hold a key. The error, the record of the launch and what a log line could print of
+/// either name the variable and never its value.
+#[test]
+fn a_refusal_for_opencode_settings_in_the_environment_never_shows_them() {
+    let fixture = Fixture::new();
+    let mut plan = fixture.plan(AccountClient::OpenCode2, "2.4.1", None);
+    let own = r#"{"provider": {"made-up": {"apiKey": "made-up-value""#;
+    plan.spec.env.set("OPENCODE_CONFIG_CONTENT", own);
+    let refusal = crate::agents::opencode::server::settle(&mut plan, None).unwrap_err();
+    let traced = format!("{refusal:?} {:?} {}", plan.spec, plan.recorded);
+    let failure = opencode_refused(refusal);
+    assert_eq!(failure.details["what"], "opencode_content_unreadable");
+    let error = serde_json::to_string(&failure).unwrap();
+    assert!(error.contains("OPENCODE_CONFIG_CONTENT"), "{error}");
+    for shown in [error, format!("{failure:?}"), traced] {
+        for part in ["made-up", "apiKey"] {
+            assert!(!shown.contains(part), "{shown}");
+        }
+    }
+}

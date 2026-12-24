@@ -10,20 +10,23 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    Store, StoreError,
-    entities::{sqlite_integer, unsigned},
+    Millis, Store, StoreError, TerminalRecord,
+    entities::{from_json, from_text, read_many, sqlite_integer, unsigned},
 };
 use crate::{
+    agents::{opencode::choice::Model, overload::Overload},
     claude::{
         Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope, Transcript,
         UsageRecord,
     },
+    pick::{CAPACITY_BLOCK_MS, CapacityBlock},
     supervisor::now,
     wire::{
         accounts::AccountBinding,
         agents::{
             AccountClient, AdapterNote, AdapterSession, AdapterSessionMode, AdapterVerification,
         },
+        terminals::{Shell, State, Survivors},
     },
 };
 
@@ -33,6 +36,19 @@ const CURSOR_FLUSH: Duration = Duration::from_secs(30);
 
 /// Terminal, generation and transcript path of one cursor row.
 pub(super) type CursorKey = (String, u64, String);
+
+/// The saved session a program was started on. A role's row keeps no arguments, so its tab names
+/// none here.
+pub(crate) fn saved_session(shell: &Shell) -> Option<(AccountClient, &str)> {
+    let client = AccountClient::from_program(Path::new(&shell.program))?;
+    let option = if client == AccountClient::Codex {
+        "resume"
+    } else {
+        "--resume"
+    };
+    let at = shell.args.iter().position(|arg| arg == option)?;
+    Some((client, shell.args.get(at + 1)?))
+}
 
 #[derive(Debug)]
 pub struct PreparedLaunch {
@@ -126,6 +142,29 @@ impl Store {
         Ok(Some(state))
     }
 
+    /// The model an OpenCode session last ran on, in whichever tab (adapters.md 6.8). A launch
+    /// whose program never started ran on none.
+    pub(crate) fn last_session_model(&self, session: &str) -> Result<Option<Model>, StoreError> {
+        let model = self
+            .connection
+            .query_row(
+                "SELECT json_extract(launch, '$.adapter.session_model') FROM generations
+                 WHERE json_extract(launch, '$.client') = ?1 AND process IS NOT NULL
+                   AND json_extract(launch, '$.adapter.binding.session.id') = ?2
+                   AND json_extract(launch, '$.adapter.session_model') IS NOT NULL
+                 ORDER BY started_at DESC, n DESC LIMIT 1",
+                params![
+                    super::entities::enum_text(AccountClient::OpenCode2)?,
+                    session
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        model
+            .map(|model| serde_json::from_str(&model).map_err(StoreError::from))
+            .transpose()
+    }
+
     fn generation_profile(
         &self,
         client: AccountClient,
@@ -196,7 +235,10 @@ impl Store {
                 .role_session(terminal)?
                 .filter(|session| session.client == state.binding.client);
         }
-        let boundaries = if state.binding.session_mode == AdapterSessionMode::Resume {
+        // OpenCode keeps its sessions in the account's database, so there is no file to read on from.
+        let boundaries = if state.binding.session_mode == AdapterSessionMode::Resume
+            && state.binding.client != AccountClient::OpenCode2
+        {
             let id = state
                 .binding
                 .session
@@ -258,6 +300,32 @@ impl Store {
             .transpose()
     }
 
+    /// What each generation, running or ended, noted about a model without capacity in the last
+    /// half hour. Another kind of account has limits of its own there, so it says nothing about
+    /// a subscription (pick.md, "An overloaded model").
+    pub(crate) fn overloaded_models(&self, at: Millis) -> Result<Vec<CapacityBlock>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT a.client, entry.value AS overload
+             FROM generations g
+             JOIN accounts a ON a.id = json_extract(g.launch, '$.account_id')
+             JOIN json_each(g.launch, '$.adapter.overloads') entry
+             WHERE a.kind = 'subscription' AND (g.ended_at IS NULL OR g.ended_at > ?2)
+               AND json_extract(entry.value, '$.at') > ?2
+               AND json_extract(entry.value, '$.at') <= ?1",
+            [at, at.saturating_sub(CAPACITY_BLOCK_MS)],
+            |row| {
+                let Overload { model, effort, at } = from_json(row, "overload")?;
+                Ok(CapacityBlock {
+                    client: from_text(row, "client")?,
+                    model,
+                    effort,
+                    at,
+                })
+            },
+        )
+    }
+
     /// The spawn expectation and any subsequently verified session belong to the generation until exit is proved.
     ///
     /// A session id is a lease of its own vendor only: Claude Code and Qwen Code each keep their
@@ -289,6 +357,34 @@ impl Store {
                 })
             })
             .transpose()
+    }
+
+    /// The plain terminal that was started on this saved session and may still run it, other than
+    /// `own`. Its program is the client itself, so a tab whose program ended holds nothing. One that
+    /// was lost with an earlier core holds the session until its processes are proved gone, or the
+    /// person closes it.
+    pub(crate) fn session_terminal(
+        &self,
+        client: AccountClient,
+        id: &str,
+        own: &str,
+    ) -> Result<Option<TerminalRecord>, StoreError> {
+        for row in self.terminals(None, false)? {
+            if row.id == own || saved_session(&row.shell) != Some((client, id)) {
+                continue;
+            }
+            let runs = match row.state {
+                State::Starting | State::Running => true,
+                State::Lost => self
+                    .generation(&row.id, row.generation)?
+                    .is_some_and(|generation| generation.survivors == Survivors::Possible),
+                State::Exited | State::Closed => false,
+            };
+            if runs {
+                return Ok(Some(row));
+            }
+        }
+        Ok(None)
     }
 
     /// Adoption excludes role conversations for the lifetime of their stored records.
@@ -1120,6 +1216,22 @@ impl RoleUpdate {
     }
 }
 
+/// Whether an earlier generation of the terminal began this session with a message and ended
+/// before the client's first report, with no session to go back to.
+fn ended_unreported(
+    connection: &Connection,
+    terminal: &str,
+    session: &AdapterSession,
+) -> Result<bool, StoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM generations WHERE terminal_id = ?1
+           AND json_extract(launch, '$.adapter.ended_unreported') = 1
+           AND json_extract(launch, '$.adapter.binding.session.id') = ?2)",
+        params![terminal, session.id],
+        |row| row.get(0),
+    )?)
+}
+
 /// The values an adapter save gives the terminal's live role, and whether the
 /// row already holds them. `None` when the terminal has no live role.
 fn role_values(
@@ -1147,7 +1259,14 @@ fn role_values(
     let mut history: Vec<AdapterSession> = serde_json::from_str(&stored_history)?;
     history.retain(|session| session.id != binding.session.id);
     if let Some(previous) = &previous {
-        let previous: AdapterSession = serde_json::from_str(previous)?;
+        let mut previous: AdapterSession = serde_json::from_str(previous)?;
+        if previous.id != binding.session.id
+            && previous.verification == AdapterVerification::Pending
+            && (state.ended_unreported || ended_unreported(connection, terminal, &previous)?)
+        {
+            // Nothing will confirm this session any more, and only the history still names it.
+            previous.verification = AdapterVerification::Unverified;
+        }
         if previous.id.is_some()
             && previous.id != binding.session.id
             && previous.verification != AdapterVerification::Pending
@@ -1344,6 +1463,103 @@ mod tests {
         );
     }
 
+    /// OpenCode keeps its sessions in the account's database, so a resume has no file to find.
+    #[test]
+    fn an_opencode_session_is_resumed_without_a_file_and_counted_once() {
+        use crate::{
+            claude::{LaunchAccount, LaunchRequest},
+            wire::{
+                accounts::{AccountKind, ResolvedBy},
+                agents::{AdapterBoundBy, AdapterTokens},
+            },
+        };
+
+        let mut fixture = fixture();
+        let root = fixture.root.path().canonicalize().unwrap();
+        let session = AdapterSession {
+            client: AccountClient::OpenCode2,
+            id: Some("ses_d5bff689fffeD80tR5rCZwq9ZS".into()),
+            bound_by: Some(AdapterBoundBy::Launch),
+            verification: AdapterVerification::Verified,
+            resumable: true,
+            bound_at: None,
+        };
+        let plan = |generation, resume| {
+            let request = LaunchRequest {
+                terminal_id: TERMINAL,
+                role_id: ROLE,
+                generation,
+                cwd: &root,
+                owner_home: &root,
+                account: &LaunchAccount {
+                    account_id: "account-one".into(),
+                    resolved_by: ResolvedBy::Explicit,
+                    kind: AccountKind::Subscription,
+                    program: root.join("opencode"),
+                    home: Some(root.join("account")),
+                    client_version: Some("2.5.1".into()),
+                },
+                resume,
+                model: None,
+                effort: None,
+                prompt: None,
+                title: "Agent",
+                forwarder: &root.join("ade-core"),
+                generation_dir: &root.join("generation"),
+            };
+            let client = AccountClient::OpenCode2.definition();
+            let env = ade_platform::Environment::new();
+            client.adapter.launch(request, env, 0).unwrap()
+        };
+        let answer = |id: &str| UsageRecord {
+            id: id.into(),
+            model: "standin/preset".into(),
+            hour: 0,
+            at: 1000,
+            tokens: AdapterTokens {
+                input_tokens: 12,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                output_tokens: 5,
+                reasoning_tokens: Some(0),
+            },
+        };
+        let id = session.id.as_deref().unwrap();
+        let store = &mut fixture.store;
+        store.put_claude_plan(TERMINAL, &plan(1, None)).unwrap();
+        store
+            .write_opencode_usage(TERMINAL, 1, id, &[answer("msg_first")])
+            .unwrap();
+        store
+            .connection
+            .execute_batch(&format!(
+                "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                   core_instance, started_at, launch)
+                   VALUES ('{TERMINAL}', 2, 'running', 'boot', 'session', '/', 'core', 2000, '{{}}');
+                 UPDATE terminals SET generation = 2 WHERE id = '{TERMINAL}';"
+            ))
+            .unwrap();
+
+        let resumed = store.put_claude_plan(TERMINAL, &plan(2, Some(&session)));
+        assert!(resumed.is_ok(), "the resume is refused: {resumed:?}");
+        let state = store.claude_generation(TERMINAL, 2).unwrap().unwrap();
+        assert_eq!(state.binding.session_mode, AdapterSessionMode::Resume);
+        assert_eq!(state.binding.session.id.as_deref(), Some(id));
+        // The server lists the whole session, the answers of the generation before included.
+        store
+            .write_opencode_usage(
+                TERMINAL,
+                2,
+                id,
+                &[answer("msg_first"), answer("msg_second")],
+            )
+            .unwrap();
+        for generation in [1, 2] {
+            let usage = store.generation_usage(TERMINAL, Some(generation)).unwrap();
+            assert_eq!(usage, Some(answer("").tokens), "generation {generation}");
+        }
+    }
+
     fn generation() -> Generation {
         let binding = AdapterBinding {
             role_id: ROLE.into(),
@@ -1430,6 +1646,119 @@ mod tests {
         launch("claude_code");
         assert_eq!(holder(AccountClient::ClaudeCode).unwrap().role, ROLE);
         assert!(holder(AccountClient::QwenCode).is_none());
+    }
+
+    /// ADE-597: a tab that no longer runs its client holds no conversation back for good.
+    #[test]
+    fn a_plain_terminal_has_its_session_only_while_it_may_run() {
+        const TAB: &str = "terminal-plain";
+        let fixture = fixture();
+        let database = &fixture.store.connection;
+        database
+            .execute_batch(&format!(
+                "INSERT INTO terminals (id, project_id, cwd, cwd_canonical, shell_program, shell_args,
+                   env_names, cols, rows, state, generation, position, created_at, updated_at)
+                   VALUES ('{TAB}', 'project-1', '/', '/', '/opt/bin/claude', '[]', '[]', 80, 24,
+                     'running', 1, 1, 0, 0);
+                 INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                   core_instance, started_at)
+                   VALUES ('{TAB}', 1, 'ended', 'boot', 'session', '/', 'core', 0);"
+            ))
+            .unwrap();
+        let start = |program: &str, args: &[&str]| {
+            database
+                .execute(
+                    "UPDATE terminals SET shell_program = ?1, shell_args = ?2 WHERE id = ?3",
+                    params![program, serde_json::to_string(args).unwrap(), TAB],
+                )
+                .unwrap();
+        };
+        let has = |client, own: &str| {
+            let found = fixture.store.session_terminal(client, SESSION, own);
+            found.unwrap().map(|row| row.id)
+        };
+
+        let tab = Some(TAB.to_owned());
+        for (client, program, args) in [
+            (AccountClient::ClaudeCode, "claude", ["--resume", SESSION]),
+            (AccountClient::QwenCode, "qwen", ["--resume", SESSION]),
+            (AccountClient::Codex, "codex", ["resume", SESSION]),
+        ] {
+            start(&format!("/opt/bin/{program}"), &args);
+            assert_eq!(has(client, ""), tab, "{program}");
+            assert_eq!(has(client, TAB), None, "{program}: its own tab");
+        }
+        // The same text in another client's terminal, another session, and no session at all.
+        assert_eq!(has(AccountClient::ClaudeCode, ""), None);
+        start("/opt/bin/claude", &["--resume", "another"]);
+        assert_eq!(has(AccountClient::ClaudeCode, ""), None);
+        start("/opt/bin/claude", &["--resume"]);
+        assert_eq!(has(AccountClient::ClaudeCode, ""), None);
+
+        start("/opt/bin/claude", &["--resume", SESSION]);
+        for (state, survivors, held) in [
+            ("starting", "none", true),
+            ("running", "none", true),
+            ("exited", "possible", false),
+            ("lost", "possible", true),
+            ("lost", "none", false),
+            ("closed", "possible", false),
+        ] {
+            database
+                .execute(
+                    "UPDATE terminals SET state = ?1 WHERE id = ?2",
+                    [state, TAB],
+                )
+                .unwrap();
+            database
+                .execute(
+                    "UPDATE generations SET survivors = ?1 WHERE terminal_id = ?2",
+                    [survivors, TAB],
+                )
+                .unwrap();
+            let found = has(AccountClient::ClaudeCode, "").is_some();
+            assert_eq!(found, held, "{state}, survivors {survivors}");
+        }
+    }
+
+    /// A stop, a failed start and another session in between do not hide what the session ran on.
+    #[test]
+    fn a_session_is_remembered_with_the_model_its_last_running_launch_had() {
+        let fixture = fixture();
+        let launched = |n: i64, session: &str, model: Option<&str>, ran: bool| {
+            let mut state = generation();
+            state.binding.client = AccountClient::OpenCode2;
+            state.binding.session.client = AccountClient::OpenCode2;
+            state.binding.session.id = Some(session.into());
+            state.session_model = Model::picked(model, None).unwrap();
+            fixture
+                .store
+                .connection
+                .execute(
+                    "INSERT OR REPLACE INTO generations (terminal_id, n, state, boot, process,
+                       unit_kind, cwd_canonical, core_instance, started_at, launch)
+                     VALUES (?1, ?2, 'ended', 'boot', ?3, 'session', '/', 'core', ?2, ?4)",
+                    params![
+                        TERMINAL,
+                        n,
+                        ran.then_some("{}"),
+                        serde_json::json!({"client": "open_code2", "adapter": state}).to_string()
+                    ],
+                )
+                .unwrap();
+        };
+        let last = |session: &str| {
+            let model = fixture.store.last_session_model(session).unwrap();
+            model.map(|model| model.name)
+        };
+        launched(1, "ses_one", Some("standin/preset"), true);
+        assert_eq!(last("ses_one").as_deref(), Some("standin/preset"));
+        launched(2, "ses_one", Some("standin/changed"), true);
+        launched(3, "ses_two", Some("standin/other"), true);
+        launched(4, "ses_one", Some("standin/preset"), false);
+        launched(5, "ses_one", None, true);
+        assert_eq!(last("ses_one").as_deref(), Some("standin/changed"));
+        assert_eq!(last("ses_none"), None);
     }
 
     #[test]
@@ -1876,6 +2205,65 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(independent.transcript().unwrap().unwrap().path, path);
+    }
+
+    #[test]
+    fn the_overloads_of_the_last_half_hour_come_from_subscriptions_only() {
+        const MINUTE: i64 = 60_000;
+        const NOW: i64 = 100 * MINUTE;
+        let fixture = fixture();
+        let db = &fixture.store.connection;
+        for (id, client, kind) in [
+            ("claude", "claude_code", "subscription"),
+            ("codex", "codex", "subscription"),
+            ("key", "claude_code", "api_key"),
+        ] {
+            db.execute(
+                "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical,
+                 home_file_id, home_location, home_origin, projection, sign_in, created_at, updated_at)
+                 VALUES (?1, ?2, ?1, ?3, ?1, ?1, ?1, 'ade', 'created', 'none', '{}', 1, 1)",
+                params![id, client, kind],
+            )
+            .unwrap();
+        }
+        let noted = |n: i64, account: &str, ended: Option<i64>, overloads: serde_json::Value| {
+            db.execute(
+                "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                 core_instance, started_at, ended_at, launch)
+                 VALUES (?1, ?2, CASE WHEN ?4 IS NULL THEN 'running' ELSE 'ended' END, 'boot',
+                 'session', '/', 'core', 0, ?4,
+                 json_object('account_id', ?3, 'adapter', json_object('overloads', json(?5))))",
+                params![TERMINAL, n, account, ended, overloads.to_string()],
+            )
+            .unwrap();
+        };
+        let entry = |model: &str, at: i64| serde_json::json!({"model": model, "at": at});
+        let old = NOW - 30 * MINUTE;
+        let running = [
+            entry("now", NOW),
+            entry("last", old + 1),
+            entry("over", old),
+            entry("ahead", NOW + 1),
+        ];
+        noted(2, "claude", None, serde_json::json!(running));
+        let mut high = entry("sol", NOW - MINUTE);
+        high["effort"] = serde_json::json!("high");
+        noted(3, "codex", Some(NOW), serde_json::json!([high]));
+        noted(4, "key", None, serde_json::json!([entry("metered", NOW)]));
+
+        let mut found: Vec<_> = (fixture.store.overloaded_models(NOW).unwrap().into_iter())
+            .map(|block| (block.model, block.client, block.effort, block.at))
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        let (claude, high) = (AccountClient::ClaudeCode, Some(crate::pick::Effort::High));
+        assert_eq!(
+            found,
+            [
+                ("last".to_owned(), claude, None, old + 1),
+                ("now".to_owned(), claude, None, NOW),
+                ("sol".to_owned(), AccountClient::Codex, high, NOW - MINUTE),
+            ]
+        );
     }
 
     #[test]

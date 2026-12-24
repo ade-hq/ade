@@ -1,8 +1,16 @@
-import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
+import {
+  For,
+  Match,
+  Show,
+  Switch,
+  createMemo,
+  createSignal,
+  createUniqueId,
+} from "solid-js";
+import { modelIdAttributes, modelName } from "../clients/model-name";
 import type { AccountActions } from "../data/projects-source";
 import { languageName } from "../core/answer-language";
 import { permissionName } from "../core/role-permission";
-import { pickPolicySetting, settingText } from "../core/settings-registry";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
@@ -25,6 +33,8 @@ const overages: Common_AccountOverage[] = ["none", "possible", "unknown"];
 type Preview = Result<"account.import.preview">;
 type Receipt = Result<"account.import.confirm">;
 type Problem = { reason: string; file?: string; field?: string };
+/** The choice that leaves a role's account to its project's plan. */
+const byPlan = "by_plan";
 
 function matchRows<T>(
   before: T[],
@@ -53,6 +63,71 @@ function matchRows<T>(
         : -1;
     }),
     removed: before.filter((row) => !present.has(key(row))),
+  };
+}
+
+/** What the person said about one role of ADE; another role is asked anew. */
+const noAnswers = {
+  take_model: undefined,
+  reread: undefined,
+  standing: undefined,
+} satisfies Partial<RoleChoice>;
+
+/** Keep an answer over a refresh only while its role and what it compared are the same. */
+function askAgain(
+  shown: Preview | undefined,
+  next: Preview,
+  restored: ReturnType<typeof restoreChoices>,
+) {
+  let again = false;
+  const same = (
+    index: number,
+    question: (row: RoleRow) => unknown[] | undefined,
+  ) => {
+    const row = next.roles[index];
+    const old = shown?.roles.find(
+      (item) => item.session_id === row?.session_id,
+    );
+    const about = (role: RoleRow | undefined) =>
+      role &&
+      JSON.stringify([
+        role.project_id,
+        role.key,
+        role.disposition === "new",
+        question(role),
+      ]);
+    return about(old) === about(row);
+  };
+  const changed = [...restored.changes.roles];
+  const roles = restored.choices.roles?.map((choice, index) => {
+    const model =
+      choice.take_model !== undefined &&
+      !same(
+        index,
+        ({ model }) =>
+          model && [
+            model.model,
+            model.effort,
+            model.current_model,
+            model.current_effort,
+          ],
+      );
+    const files =
+      choice.reread !== undefined &&
+      !same(index, ({ reread }) => reread?.files);
+    if (!model && !files) return choice;
+    again = true;
+    changed[index] = true;
+    return {
+      ...choice,
+      ...(model ? { take_model: undefined } : {}),
+      ...(files ? { reread: undefined } : {}),
+    };
+  });
+  return {
+    again,
+    choices: { ...restored.choices, roles },
+    changes: { ...restored.changes, roles: changed },
   };
 }
 
@@ -100,8 +175,23 @@ function restoreChoices(before: Preview, after: Preview, pending: Choices) {
   const changedPins = pins.matches.map((old) => old < 0);
   const changedRoles = roles.matches.map((old) => old < 0);
 
+  // An answer was about the two values it stood beside.
+  const ruleRow = (preview: Preview, id: string) =>
+    preview.rules?.rows.find((row) => row.id === id);
+  const rereadRow = (preview: Preview, id: string) =>
+    preview.rereads?.find((row) => row.project_id === id);
   const choices: Choices = {
     holds_reviewed: pending.holds_reviewed,
+    rules: pending.rules?.filter(({ id }) => {
+      const old = ruleRow(before, id);
+      const current = ruleRow(after, id);
+      return old && current && same(old, current);
+    }),
+    rereads: pending.rereads?.filter(({ id }) => {
+      const old = rereadRow(before, id);
+      const current = rereadRow(after, id);
+      return old && current && same(old, current);
+    }),
     accounts: accounts.matches.map((old) => pending.accounts?.[old] ?? {}),
     pins: after.pins.map((row, index) => {
       const choice = pending.pins?.[pins.matches[index] ?? -1];
@@ -133,7 +223,10 @@ function restoreChoices(before: Preview, after: Preview, pending: Choices) {
       return {
         ...choice,
         account: selection,
-        project_id: projectRemoved ? null : project,
+        // The answer was about the list of an account that is gone.
+        take_model:
+          choice.account && !selection ? undefined : choice.take_model,
+        ...(projectRemoved ? { ...noAnswers, project_id: null } : {}),
       };
     }),
   };
@@ -231,10 +324,49 @@ function FieldPath(props: { path: string }) {
   );
 }
 
+/** Plain words for a rule that is named inside a block of the source files. */
+function fieldWords(path: string): string | undefined {
+  const words = text.fields;
+  switch (path.split("/").at(-1)) {
+    case "noClaudeReviews":
+      return words.noClaudeReviews;
+    case "standingAstra":
+      return words.standingAstra;
+    case "grantOnly":
+      return words.grantOnly;
+    case "budgetUsd":
+    case "taskCapUsd":
+    case "projectCaps":
+    case "weeklyMax":
+    case "perTaskMax":
+      return words.ceiling;
+    case "exclude":
+      return words.exclude;
+    case "notes":
+      return path === "compact.json/duty/notes" ? words.dutyNotes : undefined;
+  }
+}
+
+function FieldList(props: { fields: string[] }) {
+  return (
+    <ul>
+      <For each={props.fields}>
+        {(field) => (
+          <li>
+            <FieldPath path={field} />
+            <Show when={fieldWords(field)}>{(words) => <p>{words()}</p>}</Show>
+          </li>
+        )}
+      </For>
+    </ul>
+  );
+}
+
 /** A choice of a row under its label; the first option leaves it open. */
 function ImportChoice<T extends string>(props: {
   label: string;
   value: T | null | undefined;
+  open?: string;
   options: DropdownOption<T | "">[];
   change: (value: T | null) => void;
 }) {
@@ -246,10 +378,499 @@ function ImportChoice<T extends string>(props: {
         id={id}
         label={props.label}
         value={props.value ?? ""}
-        options={[{ value: "", label: text.choose }, ...props.options]}
+        options={[
+          { value: "", label: props.open ?? text.choose },
+          ...props.options,
+        ]}
         onChange={(value) => props.change(value === "" ? null : value)}
       />
     </div>
+  );
+}
+
+/** Two answers to one difference between the router and ADE; neither is chosen beforehand. */
+function ImportAnswer(props: {
+  legend: string;
+  describedBy?: string;
+  take: string;
+  keep: string;
+  value: boolean | undefined;
+  change: (take: boolean) => void;
+}) {
+  const name = createUniqueId();
+  return (
+    <fieldset class="import-answer" aria-describedby={props.describedBy}>
+      <legend class="visually-hidden">{props.legend}</legend>
+      <For each={[true, false]}>
+        {(take) => (
+          <label>
+            <input
+              type="radio"
+              name={name}
+              checked={props.value === take}
+              onChange={() => props.change(take)}
+            />
+            <span>{take ? props.take : props.keep}</span>
+          </label>
+        )}
+      </For>
+    </fieldset>
+  );
+}
+
+type Rule = NonNullable<Preview["rules"]>["rows"][number];
+type Effort = Extract<Rule, { rule: "effort" }>["efforts"][number];
+type Reserve = Extract<Rule, { rule: "claude_reserve" }>["router"];
+
+/** Zero new sessions is the one value of the router that the policy cannot hold. */
+function ruleAsked(row: Rule): boolean {
+  return row.rule !== "burst" || row.router !== null;
+}
+
+function effortName(client: Effort["client"]): string {
+  if (client === null) return "Fable";
+  return client === "claude_code"
+    ? strings.team.clients.claude
+    : strings.accounts.clients[client];
+}
+
+function reserveValue(reserve: Reserve): string {
+  if (!reserve.enabled) return text.rules.reserveOff;
+  return text.rules.reserveOn(
+    reserve.stay_kinds
+      .map((kind) =>
+        strings.core.pickPolicy.kinds[kind].toLocaleLowerCase(language()),
+      )
+      .join(", "),
+  );
+}
+
+/** A rule in words: its name, both values, and what the person should know before choosing. */
+function ruleWords(row: Rule): {
+  title: string;
+  now: string;
+  router?: string;
+  help: string[];
+} {
+  const words = text.rules;
+  switch (row.rule) {
+    case "fable": {
+      const value = (allowed: boolean) =>
+        allowed ? words.allowed : words.notAllowed;
+      return {
+        title: words.fable,
+        now: value(row.current),
+        router: value(row.router),
+        help: [],
+      };
+    }
+    case "effort": {
+      const line = (level: (entry: Effort) => string) =>
+        row.efforts
+          .map((entry) => `${effortName(entry.client)} ${level(entry)}`)
+          .join(", ");
+      const missing = row.efforts.flatMap((entry) => entry.router_level ?? []);
+      return {
+        title: words.effort,
+        now: line((entry) => entry.current),
+        router: line((entry) => entry.router_level ?? entry.router),
+        help: [...new Set(missing)].map(words.noLevel),
+      };
+    }
+    case "claude_reserve":
+      return {
+        title: words.claudeReserve,
+        now: reserveValue(row.current),
+        router: reserveValue(row.router),
+        help: [],
+      };
+    case "burst": {
+      const now = row.current.join(", ");
+      return row.router === null
+        ? { title: words.burst, now, help: [words.burstNone] }
+        : {
+            title: words.burst,
+            now,
+            router: String(row.router),
+            help: [words.burstHelp],
+          };
+    }
+    case "account_reserve":
+      return {
+        title: words.accountReserve(row.label),
+        now: `${row.current}%`,
+        router: `${row.router}%`,
+        help: row.router > 0 ? [words.accountReserveHelp(row.router)] : [],
+      };
+    case "project_pause": {
+      const value = (paused: boolean) => (paused ? words.paused : words.active);
+      return {
+        title: words.project(row.name),
+        now: value(row.current),
+        router: value(row.router),
+        help: [words.pauseHelp],
+      };
+    }
+  }
+}
+
+/** The router's rules beside the pick policy's. A rule is written only when it is taken. */
+function ImportRules(props: {
+  rules: NonNullable<Preview["rules"]>;
+  choices: Choices["rules"];
+  change: (id: string, take: boolean) => void;
+}) {
+  const words = text.rules;
+  return (
+    <>
+      <h3>{words.title}</h3>
+      <Show
+        when={!props.rules.damaged}
+        fallback={<p class="accounts-warning">{words.damaged}</p>}
+      >
+        <p>{words.intro}</p>
+        <For each={props.rules.rows}>
+          {(row) => {
+            const rule = ruleWords(row);
+            return (
+              <article class="import-row">
+                <h4>{rule.title}</h4>
+                <Show when={rule.now}>
+                  <p>{words.now(rule.now)}</p>
+                </Show>
+                <Show when={rule.router}>
+                  {(value) => <p>{words.router(value())}</p>}
+                </Show>
+                <For each={rule.help}>
+                  {(line) => <p class="muted">{line}</p>}
+                </For>
+                <Show when={ruleAsked(row)}>
+                  <ImportAnswer
+                    legend={rule.title}
+                    take={text.take}
+                    keep={text.keepOwn}
+                    value={
+                      props.choices?.find((choice) => choice.id === row.id)
+                        ?.take
+                    }
+                    change={(take) => props.change(row.id, take)}
+                  />
+                </Show>
+              </article>
+            );
+          }}
+        </For>
+        <Show when={props.rules.creates_file}>
+          <p>{words.createsFile}</p>
+        </Show>
+      </Show>
+    </>
+  );
+}
+
+type RoleRow = Preview["roles"][number];
+type RoleModel = NonNullable<RoleRow["model"]>;
+
+/** A model and an effort in one phrase; a role without either runs at its client's default. */
+function modelPair(model: string | null, effort: string | null): string {
+  return text.model.pair(model && modelName(model), effort);
+}
+
+/** The preview looked at the role that the project and the key name now. */
+function sameTarget(row: RoleRow, choice: RoleChoice | undefined) {
+  return (
+    (choice?.key ?? row.key) === row.key &&
+    (choice?.project_id ?? row.project_id) === row.project_id
+  );
+}
+
+/** The preview checked the file's model against the role and the account the row shows now. */
+function modelChecked(row: RoleRow, choice: RoleChoice | undefined) {
+  return (
+    sameTarget(row, choice) &&
+    row.selected_account != null &&
+    row.selected_account === choice?.account &&
+    !choice.by_plan &&
+    (!row.issue ||
+      row.issue === "choose_role_model" ||
+      row.issue === "role_occupied")
+  );
+}
+
+/** Whether the role's model waits for the person: it differs, or its client does not list it. */
+function modelAsked(row: RoleRow, choice: RoleChoice | undefined) {
+  const model = row.model;
+  if (!model || choice?.skip || !modelChecked(row, choice)) return false;
+  if (model.outcome === "unchanged") return false;
+  return row.disposition !== "new" || model.status === "not_listed";
+}
+
+/** The model and effort of the router's role beside those the role has. */
+function ImportModel(props: {
+  row: RoleRow;
+  model: RoleModel;
+  client: string;
+  choice: RoleChoice | undefined;
+  change: (take: boolean) => void;
+}) {
+  const words = text.model;
+  const id = createUniqueId();
+  const existing = () => props.row.disposition !== "new";
+  const checked = () => modelChecked(props.row, props.choice);
+  const missing = () => checked() && props.model.status === "not_listed";
+  const differs = () => existing() && props.model.outcome !== "unchanged";
+  return (
+    <>
+      <Show
+        when={differs()}
+        fallback={
+          <p id={`${id}-router`} {...modelIdAttributes(props.model.model)}>
+            {words.row(
+              props.model.model && modelName(props.model.model),
+              props.model.effort,
+            )}
+          </p>
+        }
+      >
+        <p id={`${id}-now`} {...modelIdAttributes(props.model.current_model)}>
+          {words.now(
+            modelPair(props.model.current_model, props.model.current_effort),
+          )}
+        </p>
+        <p id={`${id}-router`} {...modelIdAttributes(props.model.model)}>
+          {words.router(modelPair(props.model.model, props.model.effort))}
+        </p>
+      </Show>
+      <Show when={missing()}>
+        <p class="accounts-warning">{words.notListed(props.client)}</p>
+      </Show>
+      <Show
+        when={
+          checked() && props.model.model && props.model.status === "not_checked"
+        }
+      >
+        <p class="muted">{words.notChecked}</p>
+      </Show>
+      <Show when={checked() && props.model.effort_unsupported}>
+        <p class="accounts-warning">
+          {words.effortUnsupported(props.client, props.model.effort ?? "")}
+        </p>
+      </Show>
+      <Show when={modelAsked(props.row, props.choice)}>
+        <ImportAnswer
+          legend={words.question(props.row.title)}
+          describedBy={differs() ? `${id}-now ${id}-router` : `${id}-router`}
+          take={existing() ? text.take : words.startWith}
+          keep={existing() ? text.keepOwn : words.clientDefault(props.client)}
+          value={props.choice?.take_model}
+          change={props.change}
+        />
+      </Show>
+    </>
+  );
+}
+
+type RoleReread = NonNullable<RoleRow["reread"]>;
+type Refused = RoleReread["refused"][number];
+type ProjectReread = NonNullable<Preview["rereads"]>[number];
+
+function FileNames(props: { files: string[] }) {
+  return (
+    <For each={props.files}>
+      {(file, index) => (
+        <>
+          {index() > 0 ? ", " : ""}
+          <FieldPath path={file} />
+        </>
+      )}
+    </For>
+  );
+}
+
+/** The files of the router's list that ADE cannot use, each with the reason. */
+function RefusedFiles(props: { files: Refused[] }) {
+  const words = text.reread;
+  return (
+    <For each={props.files}>
+      {(entry) => (
+        <p class="muted">
+          {entry.reason === "not_markdown" ? (
+            words.notMarkdown(entry.file)
+          ) : (
+            <>
+              <FieldPath path={entry.file} />:{" "}
+              {entry.reason === "outside"
+                ? words.outside
+                : entry.reason === "native"
+                  ? words.native
+                  : words.missing}
+            </>
+          )}
+        </p>
+      )}
+    </For>
+  );
+}
+
+/** The preview read the list for the role, the account and the seat the row shows now. */
+function rereadChecked(row: RoleRow, choice: RoleChoice | undefined) {
+  if (
+    !sameTarget(row, choice) ||
+    (row.standing != null &&
+      (choice?.standing ?? row.standing) !== row.standing)
+  )
+    return false;
+  return choice?.by_plan
+    ? row.by_plan === true
+    : row.selected_account != null && row.selected_account === choice?.account;
+}
+
+/** The two files a role rereads after a compaction, out of the router's list. */
+function ImportReread(props: {
+  row: RoleRow;
+  reread: RoleReread;
+  choice: RoleChoice | undefined;
+  change: (reread: NonNullable<RoleChoice["reread"]>) => void;
+}) {
+  const words = text.reread;
+  const chosen = () => ({
+    corrections: props.reread.corrections,
+    restart: props.reread.restart,
+    ...props.choice?.reread,
+  });
+  const left = () =>
+    props.reread.files.filter(
+      (file) => file !== chosen().corrections && file !== chosen().restart,
+    );
+  const file = (key: "corrections" | "restart") => (
+    <ImportChoice
+      label={words[key]}
+      value={chosen()[key]}
+      open={words.notChosen}
+      options={props.reread.files
+        .filter(
+          (name) =>
+            name !== chosen()[key === "restart" ? "corrections" : "restart"],
+        )
+        .map((name) => ({ value: name, label: name }))}
+      change={(value) => props.change({ ...chosen(), [key]: value })}
+    />
+  );
+  return (
+    <>
+      <h5>{words.title}</h5>
+      <Switch>
+        <Match when={props.reread.status === "client_unavailable"}>
+          <p class="muted">
+            {words.client(strings.accounts.clients[props.reread.client])}
+          </p>
+        </Match>
+        <Match when={props.reread.status === "seat_unavailable"}>
+          <p class="muted">{words.standingOnly}</p>
+        </Match>
+        <Match when={props.reread.status === "kept"}>
+          <p>
+            <FileNames
+              files={[props.reread.corrections, props.reread.restart].flatMap(
+                (name) => name ?? [],
+              )}
+            />
+          </p>
+          <p class="muted">{words.kept}</p>
+        </Match>
+        <Match when={true}>
+          {file("corrections")}
+          {file("restart")}
+          <p
+            class={
+              chosen().corrections && chosen().restart
+                ? "muted"
+                : "accounts-warning"
+            }
+          >
+            {props.reread.limit != null
+              ? words.tooLong(props.reread.limit)
+              : chosen().corrections && chosen().restart
+                ? words.enabled(strings.control.role.rereadAfterCompaction)
+                : words.incomplete}
+          </p>
+          <Show when={left().length > 0}>
+            <p class="muted">
+              {words.left} <FileNames files={left()} />
+            </p>
+          </Show>
+          <RefusedFiles files={props.reread.refused} />
+        </Match>
+      </Switch>
+    </>
+  );
+}
+
+function rereadAsked(row: ProjectReread): boolean {
+  return row.differs && row.limit == null;
+}
+
+/** The files every role of a project rereads: those ADE has beside the router's. */
+function ImportProjectFiles(props: {
+  row: ProjectReread;
+  take: boolean | undefined;
+  change: (take: boolean) => void;
+}) {
+  const words = text.reread;
+  const rulesDiffer = () =>
+    props.row.current_rules.join("\n") !== props.row.rules.join("\n");
+  const decisionsDiffer = () =>
+    props.row.current_decisions !== props.row.decisions;
+  const files = (rules: string[], decisions: string | null) => (
+    <>
+      <Show when={rulesDiffer()}>
+        <Show when={rules.length > 0} fallback={words.none}>
+          <FileNames files={rules} />
+        </Show>
+      </Show>
+      <Show when={decisionsDiffer()}>
+        {rulesDiffer() ? "; " : ""}
+        <Show when={decisions} fallback={words.noDecisions}>
+          {(file) => (
+            <>
+              {words.decisions} <FieldPath path={file()} />
+            </>
+          )}
+        </Show>
+      </Show>
+    </>
+  );
+  return (
+    <article class="import-row">
+      <h4>{words.project(props.row.name)}</h4>
+      <Show when={props.row.differs}>
+        <p>
+          {text.rules.now("")}
+          {files(props.row.current_rules, props.row.current_decisions)}
+        </p>
+        <p>
+          {text.rules.router("")}
+          {files(props.row.rules, props.row.decisions)}
+        </p>
+      </Show>
+      <RefusedFiles files={props.row.refused} />
+      <Show when={props.row.limit != null}>
+        <p class="accounts-warning">{words.tooLong(props.row.limit ?? 0)}</p>
+      </Show>
+      <Show when={rereadAsked(props.row)}>
+        <p class="muted">{words.whole}</p>
+        <p class="muted">
+          {words.projectHelp(strings.control.role.rereadAfterCompaction)}
+        </p>
+        <ImportAnswer
+          legend={words.project(props.row.name)}
+          take={text.take}
+          keep={text.keepOwn}
+          value={props.take}
+          change={props.change}
+        />
+      </Show>
+    </article>
   );
 }
 
@@ -435,6 +1056,50 @@ function ImportPlan(props: {
   );
 }
 
+/** Counts of 0 say nothing beside another line of the same receipt. */
+function receiptShown(receipt: Receipt): boolean {
+  return (
+    receipt.accounts + receipt.pins + receipt.roles > 0 ||
+    !(receipt.rules || receipt.languages?.length || receipt.permissions?.length)
+  );
+}
+
+/** What became of the rules, which are written after everything else. */
+function SavedRules(props: {
+  rules: NonNullable<Receipt["rules"]>;
+  busy: boolean;
+  retry: () => void;
+}) {
+  const words = text.rules;
+  return (
+    <Show
+      when={props.rules.state !== "saved"}
+      fallback={<p role="status">{words.saved(props.rules.count)}</p>}
+    >
+      <p class="accounts-warning" role="alert">
+        {words.notSaved}
+      </p>
+      <Show
+        when={props.rules.state === "not_saved"}
+        fallback={
+          <p>
+            {props.rules.state === "changed" ? words.changed : words.expired}
+          </p>
+        }
+      >
+        <button
+          type="button"
+          class="primary"
+          disabled={props.busy}
+          onClick={() => props.retry()}
+        >
+          {words.saveAgain}
+        </button>
+      </Show>
+    </Show>
+  );
+}
+
 export function AccountImport(props: { actions: AccountActions }) {
   const title = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
@@ -445,11 +1110,29 @@ export function AccountImport(props: { actions: AccountActions }) {
     () =>
       new Map(preview()?.accounts.map((row) => [row.source_id, row] as const)),
   );
-  const rules = () => preview()?.without_effect ?? [];
+  const inert = () => preview()?.without_effect ?? [];
   const skipped = () =>
-    preview()?.not_imported.filter((field) => !rules().includes(field)) ?? [];
+    preview()?.not_imported.filter((field) => !inert().includes(field)) ?? [];
   const accountLabel = (source: string) =>
     accountsBySource().get(source)?.label || source;
+  /** The differences that still wait for an answer; the import cannot be confirmed before. */
+  const unanswered = createMemo(() => {
+    const roles = preview()?.roles.filter((row, index) => {
+      const choice = choices().roles?.[index];
+      return modelAsked(row, choice) && choice?.take_model === undefined;
+    });
+    const rules = preview()?.rules?.rows.filter(
+      (row) =>
+        ruleAsked(row) &&
+        !choices().rules?.some((choice) => choice.id === row.id),
+    );
+    const rereads = preview()?.rereads?.filter(
+      (row) =>
+        rereadAsked(row) &&
+        !choices().rereads?.some((choice) => choice.id === row.project_id),
+    );
+    return (roles?.length ?? 0) + (rules?.length ?? 0) + (rereads?.length ?? 0);
+  });
   const [receipt, setReceipt] = createSignal<Receipt>();
   const [failure, setFailure] = createSignal<Problem>();
   const [busy, setBusy] = createSignal(false);
@@ -510,7 +1193,29 @@ export function AccountImport(props: { actions: AccountActions }) {
     pin(index, choice);
   }
   function role(index: number, choice: Partial<RoleChoice>) {
-    edit({ ...choices(), roles: update(choices().roles, index, choice) });
+    const row = preview()?.roles[index];
+    const old = choices().roles?.[index];
+    const other =
+      ("key" in choice && choice.key !== (old?.key ?? row?.key)) ||
+      ("project_id" in choice &&
+        choice.project_id !== (old?.project_id ?? row?.project_id));
+    edit({
+      ...choices(),
+      roles: update(
+        choices().roles,
+        index,
+        other ? { ...choice, ...noAnswers } : choice,
+      ),
+    });
+  }
+  function rule(id: string, take: boolean) {
+    const others = choices().rules?.filter((choice) => choice.id !== id) ?? [];
+    edit({ ...choices(), rules: [...others, { id, take }] });
+  }
+  function projectFiles(id: string, take: boolean) {
+    const others =
+      choices().rereads?.filter((choice) => choice.id !== id) ?? [];
+    edit({ ...choices(), rereads: [...others, { id, take }] });
   }
   function cancelPreview() {
     const previous = preview();
@@ -575,10 +1280,13 @@ export function AccountImport(props: { actions: AccountActions }) {
     const restored = restoreChoices(baseline, fresh, choices());
     try {
       const next = await requestPreview(fresh, restored.choices);
+      const asked = askAgain(preview(), next, restored);
       baseline = fresh;
-      setChoices(restored.choices);
-      setChanges(restored.changes);
+      setChoices(asked.choices);
+      setChanges(asked.changes);
       showPreview(next);
+      // This preview still counts with the answer that was taken back.
+      if (asked.again) setDirty(true);
     } finally {
       release(fresh);
     }
@@ -628,16 +1336,35 @@ export function AccountImport(props: { actions: AccountActions }) {
       setBusy(false);
     }
   }
-  async function confirm() {
+  /** The core needs the preview for another try at the rules file, so it stays until then. */
+  function settle(result: Receipt) {
+    setReceipt(result);
+    if (result.rules?.state !== "not_saved") cancelPreview();
+  }
+  async function saveRules() {
     const current = preview();
-    if (!current?.ready || dirty()) return;
+    if (!current) return;
     setBusy(true);
     setFailure(undefined);
     try {
-      setReceipt(
+      settle(
         await props.actions.importConfirm({ preview_id: current.preview_id }),
       );
-      cancelPreview();
+    } catch (cause) {
+      setFailure(problem(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function confirm() {
+    const current = preview();
+    if (!current?.ready || dirty() || unanswered()) return;
+    setBusy(true);
+    setFailure(undefined);
+    try {
+      settle(
+        await props.actions.importConfirm({ preview_id: current.preview_id }),
+      );
     } catch (cause) {
       const error = problem(cause);
       if (
@@ -713,7 +1440,7 @@ export function AccountImport(props: { actions: AccountActions }) {
                     >
                       <p>{text.homePolicy}</p>
                       <p>{text.deferred}</p>
-                      <Show when={rules().length > 0}>
+                      <Show when={inert().length > 0}>
                         <section
                           class="accounts-warning import-fields"
                           aria-labelledby={`${title}-rules`}
@@ -722,25 +1449,7 @@ export function AccountImport(props: { actions: AccountActions }) {
                             {text.withoutEffect}
                           </strong>
                           <p>{text.withoutEffectHelp}</p>
-                          <ul>
-                            <For each={rules()}>
-                              {(field) => (
-                                <li>
-                                  <FieldPath path={field} />
-                                  <Show
-                                    when={field === "accounts.json/burstMax"}
-                                  >
-                                    <p>
-                                      {text.burstPlace(
-                                        settingText(pickPolicySetting, "label"),
-                                        strings.core.pickPolicy.advanced,
-                                      )}
-                                    </p>
-                                  </Show>
-                                </li>
-                              )}
-                            </For>
-                          </ul>
+                          <FieldList fields={inert()} />
                         </section>
                       </Show>
                       <Show when={skipped().length > 0}>
@@ -749,15 +1458,7 @@ export function AccountImport(props: { actions: AccountActions }) {
                             <span>{text.notImported}</span>{" "}
                             <span class="muted">{skipped().length}</span>
                           </summary>
-                          <ul>
-                            <For each={skipped()}>
-                              {(field) => (
-                                <li>
-                                  <FieldPath path={field} />
-                                </li>
-                              )}
-                            </For>
-                          </ul>
+                          <FieldList fields={skipped()} />
                         </details>
                       </Show>
                       <Show when={changes()}>
@@ -785,14 +1486,19 @@ export function AccountImport(props: { actions: AccountActions }) {
                         />
                         {text.holds}
                       </label>
+                      <Show when={result().rules}>
+                        {(rules) => (
+                          <ImportRules
+                            rules={rules()}
+                            choices={choices().rules}
+                            change={rule}
+                          />
+                        )}
+                      </Show>
                       <h3>{text.accounts}</h3>
                       <For each={result().accounts}>
                         {(row, index) => {
                           const picked = () => choices().accounts?.[index()];
-                          const cap = Math.min(
-                            row.reserve_ceiling ?? 101,
-                            row.switch_ceiling ?? 101,
-                          );
                           return (
                             <article class="import-row">
                               <h4>
@@ -982,12 +1688,10 @@ export function AccountImport(props: { actions: AccountActions }) {
                                         percentage(row.ceiling),
                                       )}
                                     </p>
-                                    <Show when={cap <= 100}>
+                                    <Show when={row.switch_ceiling != null}>
                                       <p>
                                         {text.ceilingHint(
-                                          cap,
-                                          row.reserve_ceiling,
-                                          row.switch_ceiling,
+                                          row.switch_ceiling ?? 0,
                                         )}
                                       </p>
                                     </Show>
@@ -1203,6 +1907,14 @@ export function AccountImport(props: { actions: AccountActions }) {
                       <For each={result().roles}>
                         {(row, index) => {
                           const picked = () => choices().roles?.[index()];
+                          const client = () => {
+                            const option = result().account_options.find(
+                              (item) => item.selection === picked()?.account,
+                            );
+                            return option
+                              ? strings.accounts.clients[option.client]
+                              : "";
+                          };
                           return (
                             <article class="import-row">
                               <h4>{row.title}</h4>
@@ -1218,8 +1930,18 @@ export function AccountImport(props: { actions: AccountActions }) {
                               <p>
                                 {text.session} <code>{row.session_id}</code>
                               </p>
-                              <Show when={row.effort_deferred}>
-                                <p>{text.effortDeferred}</p>
+                              <Show when={!picked()?.by_plan && row.model}>
+                                {(model) => (
+                                  <ImportModel
+                                    row={row}
+                                    model={model()}
+                                    client={client()}
+                                    choice={picked()}
+                                    change={(take_model) =>
+                                      role(index(), { take_model })
+                                    }
+                                  />
+                                )}
                               </Show>
                               <Show when={row.language}>
                                 {(found) => (
@@ -1319,30 +2041,106 @@ export function AccountImport(props: { actions: AccountActions }) {
                                     {text.useKey}
                                   </button>
                                 </Show>
+                                <Show when={row.standing != null}>
+                                  <label>
+                                    <input
+                                      type="checkbox"
+                                      checked={
+                                        picked()?.standing ??
+                                        row.standing === true
+                                      }
+                                      onChange={(event) =>
+                                        role(index(), {
+                                          standing: event.currentTarget.checked,
+                                        })
+                                      }
+                                    />
+                                    {text.standing}
+                                  </label>
+                                  <p class="muted">{text.standingRoleHelp}</p>
+                                </Show>
                                 <ImportChoice
                                   label={text.roleAccount}
-                                  value={picked()?.account}
-                                  options={result().account_options.map(
-                                    (option) => ({
-                                      value: option.selection,
-                                      label: [
-                                        option.label,
-                                        strings.accounts.clients[option.client],
-                                        ...(option.selection ===
-                                        row.suggested_account
-                                          ? [text.suggested]
-                                          : []),
-                                      ].join(" · "),
-                                    }),
-                                  )}
-                                  change={(account) =>
-                                    role(index(), { account })
+                                  value={
+                                    picked()?.by_plan
+                                      ? byPlan
+                                      : picked()?.account
+                                  }
+                                  options={[
+                                    ...(row.by_plan != null || picked()?.by_plan
+                                      ? [{ value: byPlan, label: text.byPlan }]
+                                      : []),
+                                    ...result().account_options.map(
+                                      (option) => ({
+                                        value: option.selection,
+                                        label: [
+                                          option.label,
+                                          strings.accounts.clients[
+                                            option.client
+                                          ],
+                                          ...(option.selection ===
+                                          row.suggested_account
+                                            ? [text.suggested]
+                                            : []),
+                                        ].join(" · "),
+                                      }),
+                                    ),
+                                  ]}
+                                  change={(value) =>
+                                    role(index(), {
+                                      account: value === byPlan ? null : value,
+                                      by_plan: value === byPlan,
+                                      take_model: undefined,
+                                    })
                                   }
                                 />
+                                <Show
+                                  when={picked()?.by_plan || picked()?.account}
+                                >
+                                  <p class="muted">
+                                    {picked()?.by_plan
+                                      ? text.byPlanHelp
+                                      : text.ownAccount(row.by_plan != null)}
+                                  </p>
+                                </Show>
+                                <Show
+                                  when={
+                                    rereadChecked(row, picked()) && row.reread
+                                  }
+                                >
+                                  {(reread) => (
+                                    <ImportReread
+                                      row={row}
+                                      reread={reread()}
+                                      choice={picked()}
+                                      change={(reread) =>
+                                        role(index(), { reread })
+                                      }
+                                    />
+                                  )}
+                                </Show>
                               </Show>
                             </article>
                           );
                         }}
+                      </For>
+                      <Show when={result().rereads?.length}>
+                        <h3>{text.reread.title}</h3>
+                      </Show>
+                      <For each={result().rereads}>
+                        {(row) => (
+                          <ImportProjectFiles
+                            row={row}
+                            take={
+                              choices().rereads?.find(
+                                (choice) => choice.id === row.project_id,
+                              )?.take
+                            }
+                            change={(take) =>
+                              projectFiles(row.project_id, take)
+                            }
+                          />
+                        )}
                       </For>
                     </fieldset>
                   )}
@@ -1357,6 +2155,9 @@ export function AccountImport(props: { actions: AccountActions }) {
                 <Show when={preview()}>
                   <p class="muted">{text.reviewHint}</p>
                 </Show>
+                <Show when={unanswered()}>
+                  {(count) => <p role="status">{text.left(count())}</p>}
+                </Show>
                 <div class="core-form-actions">
                   <button
                     type="submit"
@@ -1369,7 +2170,12 @@ export function AccountImport(props: { actions: AccountActions }) {
                     <button
                       type="button"
                       class="primary"
-                      disabled={busy() || dirty() || !preview()?.ready}
+                      disabled={
+                        busy() ||
+                        dirty() ||
+                        !preview()?.ready ||
+                        unanswered() > 0
+                      }
                       onClick={() => void confirm()}
                     >
                       {text.confirm}
@@ -1389,9 +2195,27 @@ export function AccountImport(props: { actions: AccountActions }) {
           >
             {(done) => (
               <>
-                <p role="status">
-                  {text.receipt(done().accounts, done().pins, done().roles)}
-                </p>
+                <Show when={receiptShown(done())}>
+                  <p role="status">
+                    {text.receipt(done().accounts, done().pins, done().roles)}
+                  </p>
+                </Show>
+                <Show when={done().rules}>
+                  {(rules) => (
+                    <SavedRules
+                      rules={rules()}
+                      busy={busy()}
+                      retry={() => void saveRules()}
+                    />
+                  )}
+                </Show>
+                <Show when={failure()}>
+                  {(error) => (
+                    <p class="accounts-warning" role="alert">
+                      {reason(error().reason)}
+                    </p>
+                  )}
+                </Show>
                 <Show when={done().languages?.length}>
                   <p>{text.language.saved}</p>
                   <ul>

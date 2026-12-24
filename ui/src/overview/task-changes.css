@@ -1,6 +1,6 @@
-.task-changes,
-.task-changes .tc-view,
-.task-changes .tc-comment {
+.tc,
+.tc .tc-view,
+.tc .tc-comment {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-inline-size: 0;
@@ -8,24 +8,24 @@
   font-size: var(--text-sm);
 }
 
-.task-changes {
+.tc {
   padding-block-start: var(--space-3);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   overflow-wrap: normal;
 }
 
-.task-changes :is(h4, h5, p) {
+.tc :is(h4, h5, p) {
   margin: 0;
   overflow-wrap: normal;
 }
 
-.task-changes :is(.dropdown-option-label, .dropdown-option-hint) {
+.tc :is(.dropdown-option-label, .dropdown-option-hint) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.task-changes .tc-controls {
+.tc .tc-controls {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
@@ -33,7 +33,7 @@
   justify-content: space-between;
 }
 
-.task-changes .tc-scroll {
+.tc .tc-scroll {
   min-inline-size: 0;
   max-inline-size: 100%;
   overflow-x: auto;
@@ -41,48 +41,76 @@
   overscroll-behavior-inline: contain;
 }
 
-.task-changes .tc-revision,
-.task-changes .tc-row,
-.task-changes code {
-  font: var(--text-xs) / 1.6 var(--font-terminal);
+/* A long name of a folder or a file alone may be wider than a phone. */
+.folder-changes :is(h4, .tc-view > p),
+.tc .tc-file > h5 {
+  min-inline-size: 0;
+  overflow-wrap: break-word;
 }
 
-.task-changes .tc-revision {
+.tc .tc-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
   color: var(--text-muted);
 }
 
-.task-changes .tc-comment-anchor {
+.tc .tc-facts > span {
+  overflow-wrap: anywhere;
+}
+
+.tc .tc-facts > span + span::before {
+  content: "·";
+  margin-inline-end: var(--space-2);
+}
+
+.tc .tc-revision,
+.tc .tc-row,
+.tc code {
+  font: var(--text-xs) / 1.6 var(--font-terminal);
+}
+
+.tc .tc-revision {
+  color: var(--text-muted);
+}
+
+.tc .tc-comment-anchor {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--space-1) var(--space-2);
 }
 
-.task-changes :is(.tc-comment-recipient, .tc-comment-location) {
+.tc :is(.tc-comment-recipient, .tc-comment-location) {
   /* Inset the text from the scroll clip while retaining the row's spacing. */
   padding: 2px;
   margin: -2px;
 }
 
-.task-changes .tc-comment-revision {
+.tc .tc-comment-revision {
   color: var(--text-muted);
 }
 
-.task-changes .tc-file,
-.task-changes .tc-comment {
+.tc .tc-file,
+.tc .tc-comment {
   min-inline-size: 0;
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: 0.75rem;
   background: var(--surface-raised);
 }
 
-.task-changes .tc-file > :is(h5, p),
-.task-changes .tc-comment {
+.tc .tc-file > :is(h5, p),
+.tc .tc-comment {
   padding: var(--space-3);
   font-size: var(--text-sm);
 }
 
-.task-changes .tc-comment textarea {
+/* Most rows of a folder are a name and one line about it. */
+.folder-changes .tc-file > h5 + p {
+  padding-block-start: 0;
+}
+
+.tc .tc-comment textarea {
   display: block;
   inline-size: 100%;
   margin-block-start: var(--space-2);
@@ -95,26 +123,26 @@
   font: var(--text-md) / 1.5 var(--font-ui);
 }
 
-.task-changes .tc-lines {
+.tc .tc-lines {
   display: grid;
   grid-template-columns: max-content max-content minmax(max-content, 1fr);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   background: var(--surface);
   max-block-size: min(55vh, 38rem);
   border-radius: 0 0 0.75rem 0.75rem;
 }
 
-.task-changes .tc-row {
+.tc .tc-row {
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
   align-items: center;
 }
 
-.task-changes .tc-row > :is(span, button) {
+.tc .tc-row > :is(span, button) {
   padding: var(--space-1) var(--space-2);
   border: 0;
-  border-inline-end: 1px solid var(--border);
+  border-inline-end: 1px solid var(--glass-edge);
   border-radius: 0;
   color: var(--text-muted);
   background: transparent;
@@ -122,47 +150,57 @@
   text-align: end;
 }
 
-.task-changes .tc-row button:not(:disabled) {
+.tc .tc-row button:not(:disabled) {
   color: var(--accent-text);
   text-decoration: underline;
   text-underline-offset: 0.18em;
 }
 
-.task-changes .tc-row button:is(:hover, :focus-visible) {
+.tc .tc-row button:is(:hover, :focus-visible) {
   outline-offset: -3px;
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
-.task-changes .tc-row code {
+.tc .tc-row code {
   padding-inline: var(--space-2);
   white-space: pre;
   tab-size: 4;
   unicode-bidi: isolate;
 }
 
-.task-changes .tc-row[data-kind="add"] {
+.tc .tc-row[data-kind="add"] {
   background: color-mix(in srgb, var(--ok) 13%, transparent);
 }
 
-.task-changes .tc-row[data-kind="delete"] {
+.tc .tc-row[data-kind="delete"] {
   background: color-mix(in srgb, var(--danger) 13%, transparent);
 }
 
-.task-changes .tc-label,
-.task-changes .tc-row[data-kind="hunk"] {
+.tc .tc-label,
+.tc .tc-row[data-kind="hunk"] {
   background: var(--surface-raised);
   color: var(--text-muted);
 }
 
-.task-changes .tc-label {
+.tc .tc-label {
   position: sticky;
   inset-block-start: 0;
   z-index: 1;
 }
 
 @media (pointer: coarse), (max-width: 43.99rem) {
-  .task-changes button {
+  .tc button {
     min-block-size: 2.75rem;
     min-inline-size: 2.75rem;
+  }
+}
+
+@media (max-width: 43.99rem) {
+  .tc .tc-facts {
+    flex-direction: column;
+  }
+
+  .tc .tc-facts > span + span::before {
+    content: none;
   }
 }

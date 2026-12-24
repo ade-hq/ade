@@ -2877,3 +2877,387 @@ for (const viewport of forecastSizes) {
     }
   });
 }
+
+// ---------------------------------------------- ADE-517: the pace near a limit
+
+type LimitsRow = Common_usage_limits_result["accounts"][number];
+type PaceReason = NonNullable<LimitsRow["pace"]>["reasons"][number];
+
+const paceLong = "01a254bc-f780-7000-8000-517000000001";
+const paceKept = "01a254bc-f780-7000-8000-517000000002";
+const paceFree = "01a254bc-f780-7000-8000-517000000003";
+const paceKey = "01a254bc-f780-7000-8000-517000000004";
+const paceWeek = "01a254bc-f780-7000-8000-517000000005";
+const paceUnknown = "01a254bc-f780-7000-8000-517000000006";
+const paceOlder = "01a254bc-f780-7000-8000-517000000007";
+const paceGroup = "01a254bc-f780-7000-8000-517000000008";
+
+const paceSoon = "2026-12-18T16:10:00.000Z";
+const paceRunsOut = "2026-12-20T09:00:00.000Z";
+
+function paceAccounts(): LimitsRow[] {
+  const window = (
+    kind: "five_hour" | "week",
+    percent: number,
+    room: number | undefined,
+    reset: string | null = kind === "week" ? parityWeekEnd : paceSoon,
+  ): Common_UsageLimitWindow => ({
+    name: kind === "week" ? "seven_day" : "five_hour",
+    class: kind,
+    used_percent: percent,
+    reached: false,
+    resets_at: reset,
+    window_minutes: kind === "week" ? 10_080 : 300,
+    ends_at: reset,
+    ends_by: reset === null ? "none" : "reset",
+    state: "current",
+    forecast: { verdict: "not_enough_data" },
+    ...(room === undefined ? {} : { room_percent: room }),
+  });
+  const reason = (
+    code: PaceReason["reason"],
+    { name, used_percent, resets_at }: Common_UsageLimitWindow,
+  ): PaceReason => ({
+    reason: code,
+    window: name,
+    used_percent: used_percent ?? 100,
+    until: resets_at,
+  });
+  const row = (
+    id: string,
+    client: LimitsRow["client"],
+    label: string,
+    windows: Common_UsageLimitWindow[],
+    reasons: PaceReason[] | null,
+    own: Partial<LimitsRow> = {},
+  ): LimitsRow => ({
+    account_id: id,
+    client,
+    label,
+    kind: "subscription",
+    is_default: false,
+    sign_in: "signed_in",
+    reading: {
+      state: "fresh",
+      source:
+        client === "codex"
+          ? "codex_app_server"
+          : client === "antigravity"
+            ? "agy_usage"
+            : "claude_usage_control",
+      read_at: parityShotTime,
+      completeness: "complete",
+      // The core puts the window with the most use in the row.
+      headline:
+        windows.reduce<Common_UsageLimitWindow | null>(
+          (most, item) =>
+            (item.used_percent ?? 0) > (most?.used_percent ?? -1) ? item : most,
+          null,
+        )?.name ?? null,
+      windows,
+    },
+    ...(reasons ? { pace: { mode: "slowed", reasons } } : {}),
+    projects: [],
+    ...own,
+  });
+  const full = window("five_hour", 99, 0);
+  const nearly = window("week", 97.6, 0.4);
+  // The account keeps 15% in reserve and 5% for work already started.
+  const started = window("five_hour", 82, 0);
+  const reserved = window("week", 85, 0);
+  const lasting: Common_UsageLimitWindow = {
+    ...window("week", 64, 34),
+    // The same end as the reason gives, by another measure.
+    forecast: {
+      verdict: "runs_out_before_reset",
+      rate_pp_per_hour: 0.8,
+      sample_span_ms: 6 * 3_600_000,
+      runs_out_at: "2026-12-20T10:24:00.000Z",
+      uncertainty: "approximate",
+    },
+  };
+  // An outdated reading carries no forecast.
+  const { forecast: _, ...outdated } = window("week", 98.4, 0, null);
+  const unknown: Common_UsageLimitWindow = {
+    ...outdated,
+    // A week from the reading: the latest the window can end.
+    ends_at: "2026-12-25T11:02:00.000Z",
+    ends_by: "length",
+  };
+  const group = (name: string, item: Common_UsageLimitWindow) => ({
+    ...item,
+    name,
+  });
+  const gemini = group("Gemini Models.weekly", window("week", 99, 0));
+  return [
+    row(
+      paceLong,
+      "claude_code",
+      "Основной аккаунт Claude для ночной разработки и проверки большого проекта",
+      [full, nearly],
+      [
+        reason("no_room", full),
+        reason("high_risk_margin", nearly),
+        reason("claude_week_spare", nearly),
+      ],
+    ),
+    row(
+      paceKept,
+      "claude_code",
+      "Claude запасной",
+      [started, reserved],
+      [reason("new_worker_room", started), reason("reserve_reached", reserved)],
+    ),
+    row(
+      paceFree,
+      "claude_code",
+      "Claude свободный",
+      [window("five_hour", 20, 78), window("week", 30, 68)],
+      [],
+    ),
+    row(paceKey, "claude_code", "Claude API", [], null, {
+      kind: "api_key",
+      reading: { state: "none", why: "probe_not_eligible" },
+    }),
+    row(
+      paceWeek,
+      "codex",
+      "Codex рабочий",
+      [lasting],
+      [{ ...reason("weekly_pace", lasting), runs_out_at: paceRunsOut }],
+    ),
+    row(
+      paceUnknown,
+      "codex",
+      "Codex без времени сброса",
+      [unknown],
+      [reason("no_room", unknown)],
+      {
+        reading: {
+          state: "stale",
+          source: "codex_app_server",
+          read_at: "2026-12-18T11:02:00.000Z",
+          completeness: "complete",
+          headline: unknown.name,
+          windows: [unknown],
+        },
+      },
+    ),
+    // A core from before the pace.
+    row(
+      paceOlder,
+      "codex",
+      "Codex прежний",
+      [window("week", 99, undefined)],
+      null,
+    ),
+    row(
+      paceGroup,
+      "antigravity",
+      "Antigravity",
+      [gemini, group("Claude and GPT models.weekly", window("week", 20, 78))],
+      [{ ...reason("no_room", gemini), some_models: true }],
+    ),
+  ];
+}
+
+/** What each opened account says, by the words of usage.md 2.8. */
+const paceWords = {
+  ru: (day: (value: string) => string) => ({
+    chip: "Замедлен",
+    forecast: "Прогноз: мало данных",
+    accounts: {
+      [paceLong]: {
+        rooms: ["Новым агентам места нет", "Новым агентам осталось < 1 %"],
+        reasons: [
+          "5 ч: занято 99 %. Новые агенты здесь не запускаются до 16:10.",
+          `Неделя: занято 98 %. Важные задачи здесь не начинаются до ${day(parityWeekEnd)}: лимита может не хватить, чтобы их закончить.`,
+          `Неделя: занято 98 %. Если на другом аккаунте Claude занято меньше 50 %, новые агенты до ${day(parityWeekEnd)} сначала берут его.`,
+        ],
+      },
+      [paceKept]: {
+        rooms: ["Новым агентам места нет", "Новым агентам места нет"],
+        reasons: [
+          "5 ч: занято 82 %, остаток оставлен начатой работе. Новые агенты здесь не запускаются до 16:10.",
+          `Неделя: занято 85 %, остальное вы оставили в запас. Новые агенты здесь не запускаются до ${day(parityWeekEnd)}.`,
+        ],
+      },
+      [paceFree]: {
+        rooms: ["Новым агентам осталось 78 %", "Новым агентам осталось 68 %"],
+        reasons: [],
+      },
+      [paceWeek]: {
+        rooms: ["Новым агентам осталось 34 %"],
+        reasons: [
+          `При таком расходе недельный лимит кончится примерно ${day(paceRunsOut)}, раньше сброса ${day(parityWeekEnd)}. Новые агенты сначала берут другую подходящую модель, если она есть.`,
+        ],
+      },
+      [paceUnknown]: {
+        rooms: ["Новым агентам места нет"],
+        reasons: [
+          "Неделя: занято 98 %. Новые агенты здесь не запускаются до сброса лимита.",
+        ],
+      },
+      [paceOlder]: { rooms: [], reasons: [] },
+      [paceGroup]: {
+        rooms: ["Новым агентам места нет", "Новым агентам осталось 78 %"],
+        reasons: [
+          `Неделя (Gemini): занято 99 %. Новые агенты на этих моделях не запускаются до ${day(parityWeekEnd)}.`,
+        ],
+      },
+    },
+  }),
+  en: (day: (value: string) => string) => ({
+    chip: "Slowed down",
+    forecast: "Forecast: not enough data",
+    accounts: {
+      [paceLong]: {
+        rooms: ["No room for new agents", "< 1% left for new agents"],
+        reasons: [
+          "5h: 99% used. New agents do not start here until 16:10.",
+          `Week: 98% used. Important tasks do not start here until ${day(parityWeekEnd)}: the limit may not be enough to finish them.`,
+          `Week: 98% used. If another Claude account has used less than 50%, new agents take that one first until ${day(parityWeekEnd)}.`,
+        ],
+      },
+      [paceKept]: {
+        rooms: ["No room for new agents", "No room for new agents"],
+        reasons: [
+          "5h: 82% used, and the rest is kept for work already started. New agents do not start here until 16:10.",
+          `Week: 85% used, and you keep the rest in reserve. New agents do not start here until ${day(parityWeekEnd)}.`,
+        ],
+      },
+      [paceFree]: {
+        rooms: ["78% left for new agents", "68% left for new agents"],
+        reasons: [],
+      },
+      [paceWeek]: {
+        rooms: ["34% left for new agents"],
+        reasons: [
+          `At this rate the weekly limit runs out at about ${day(paceRunsOut)}, before its reset ${day(parityWeekEnd)}. New agents take another suitable model first if there is one.`,
+        ],
+      },
+      [paceUnknown]: {
+        rooms: ["No room for new agents"],
+        reasons: [
+          "Week: 98% used. New agents do not start here until the limit resets.",
+        ],
+      },
+      [paceOlder]: { rooms: [], reasons: [] },
+      [paceGroup]: {
+        rooms: ["No room for new agents", "78% left for new agents"],
+        reasons: [
+          `Week (Gemini): 99% used. New agents do not start on these models until ${day(parityWeekEnd)}.`,
+        ],
+      },
+    },
+  }),
+};
+
+/** Pieces of the pace that are cut, leave the page or lie on their row's text. */
+const cutPace = (page: Page) =>
+  page
+    .locator("[data-slowed], [data-room], [data-slowdown]")
+    .evaluateAll((items) =>
+      items
+        .filter((item) => {
+          const box = item.getBoundingClientRect();
+          const text = item.parentElement
+            ?.querySelector(":scope > .usage-limit-text")
+            ?.getBoundingClientRect();
+          return (
+            item.scrollWidth > item.clientWidth + 1 ||
+            box.left < 0 ||
+            box.right > document.documentElement.clientWidth ||
+            (item.matches("[data-slowed]") &&
+              text !== undefined &&
+              text.right > box.left &&
+              text.bottom > box.top + 1 &&
+              text.top < box.bottom - 1)
+          );
+        })
+        .map((item) => item.textContent),
+    );
+
+for (const viewport of forecastSizes) {
+  test.describe(`the pace near a limit at ${String(viewport.width)}px`, () => {
+    test.use({ viewport, timezoneId: "UTC" });
+    const narrow = viewport.width === 390;
+
+    for (const locale of ["ru", "en"] as const)
+      test(`says what slows an account down and what is left, in ${locale}`, async ({
+        page,
+      }, info) => {
+        const day = new Intl.DateTimeFormat(locale, {
+          day: "numeric",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+          hourCycle: "h23",
+          timeZone: "UTC",
+        });
+        const words = paceWords[locale]((value) => day.format(new Date(value)));
+        await openParity(page, locale, paceAccounts());
+        if (narrow) await fold(page, "accounts").click();
+        await expect(page.locator("[data-account]")).toHaveCount(8);
+
+        const row = (id: string) => page.locator(`[data-account="${id}"]`);
+        const chips = page.locator("[data-slowed]");
+        await expect(chips).toHaveText(Array(5).fill(words.chip) as string[]);
+        for (const id of [paceFree, paceKey, paceOlder])
+          await expect(row(id).locator("[data-slowed]")).toHaveCount(0);
+        await expect.poll(() => cutPace(page)).toEqual([]);
+        await expectWholeForecastWords(chips);
+        const left = async (item: Locator) =>
+          Math.round((await item.boundingBox())!.x);
+        if (narrow) {
+          // The chip leaves the bar of its row in line with the others.
+          const bar = (id: string) => left(row(id).locator(".ov-bar"));
+          expect(await bar(paceKept)).toBe(await bar(paceFree));
+          // And it shares the line of the reset.
+          const [text, chip] = await Promise.all(
+            [".usage-limit-text", "[data-slowed]"].map((part) =>
+              row(paceKept).locator(part).boundingBox(),
+            ),
+          );
+          const middle = chip!.y + chip!.height / 2;
+          expect(text!.y).toBeLessThan(middle);
+          expect(text!.y + text!.height).toBeGreaterThan(middle);
+        } else
+          expect(await left(row(paceKept).locator("[data-slowed]"))).toBe(
+            await left(row(paceKept).locator(".usage-name")),
+          );
+        const shotName = (name: string) => `pace-${name}-${locale}`;
+        await capture(page, info, shotName("rows"));
+
+        const detail = page.locator(".usage-account-detail");
+        for (const [id, said] of Object.entries(words.accounts)) {
+          await opener(row(id)).click();
+          await expect(detail).toHaveCount(1);
+          await expect(detail.locator("[data-room]")).toHaveText(said.rooms);
+          await expect(detail.locator("[data-slowdown]")).toHaveText(
+            said.reasons,
+          );
+          // One line says when the week runs out. The switch is not here yet.
+          if (id === paceWeek || id === paceUnknown)
+            await expect(detail.locator("[data-forecast]")).toHaveCount(0);
+          else
+            await expect(detail.locator("[data-forecast]").first()).toHaveText(
+              words.forecast,
+            );
+          await expect(detail).not.toContainText(
+            /замедление|без замедления|slowdown/iu,
+          );
+          await expect.poll(() => cutPace(page)).toEqual([]);
+          await expectWholeForecastWords(
+            detail.locator("[data-room], [data-slowdown]"),
+          );
+          const name = shotName(`account-${id.slice(-1)}`);
+          if (narrow) await capture(page, info, name);
+          else await captureAt(detail, info, name);
+        }
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(viewport.width);
+      });
+  });
+}

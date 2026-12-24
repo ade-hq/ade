@@ -4,7 +4,8 @@ import { BridgeEnded, BridgeError } from "../ipc/carriers";
 import { CoreBye, CoreError } from "../ipc/client";
 import { CoreNotReady, RestartIncomplete } from "../data/core-source";
 import { strings } from "../strings";
-import { heldText } from "./holds";
+import { clientNames } from "../terminal/agents";
+import { heldText, overloadedText } from "./holds";
 
 const text = strings.core;
 
@@ -50,17 +51,52 @@ function unusableText(
     : undefined;
 }
 
+/** Why OpenCode does not start: most often its model (adapters.md 6.8). */
+function openCodeModelText(
+  details: Record<string, unknown>,
+): string | undefined {
+  const model = typeof details.model === "string" ? details.model : "";
+  switch (details.what) {
+    case "opencode_model_not_chosen":
+      return text.openCodeModel.notChosen;
+    case "opencode_model_not_found":
+      return text.openCodeModel.notFound(model);
+    case "opencode_model_not_confirmed":
+      return text.openCodeModel.notConfirmed(model);
+    case "opencode_content_unreadable":
+      return text.openCodeModel.contentUnreadable;
+  }
+}
+
+/** A saved conversation that is open in a terminal: which one, by its tab's name (adapters.md I4). */
+function conversationOpenText(
+  details: Record<string, unknown>,
+): string | undefined {
+  const open = details.terminal;
+  if (details.reason !== "lease_held" || typeof open !== "object" || !open)
+    return undefined;
+  const { client, position } = open as Record<string, unknown>;
+  const name = Object.entries(clientNames).find(([key]) => key === client)?.[1];
+  return name && typeof position === "number"
+    ? text.conversationOpen(strings.terminal.option(name, position))
+    : undefined;
+}
+
 /** What an error's reason code says in words, where the app has them. */
 export function reasonText(
   code: string,
   details: Record<string, unknown>,
 ): string | undefined {
   if (details.reason === "core_replaced") return text.build.replaced;
+  if (details.reason === "project_paused") return text.paused.refused;
   if (details.reason === "wait_over") return text.waitOver;
   return (
     sandboxReason(details.platform_code ?? details.what) ??
     heldText(code, details) ??
+    overloadedText(code, details) ??
     unusableText(code, details) ??
+    openCodeModelText(details) ??
+    conversationOpenText(details) ??
     (details.what === "role_profile_client"
       ? strings.answerLanguage.unavailable
       : details.what === "permission_profile_blocked"

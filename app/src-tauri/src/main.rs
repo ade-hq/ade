@@ -107,7 +107,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        window_frame::window_theme,
         opens::window_watch_opens,
+        opens::window_badge,
         app_menu::window_watch_menu,
     ]
 }
@@ -130,7 +132,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        window_frame::window_theme,
         opens::window_watch_opens,
+        opens::window_badge,
         app_menu::window_watch_menu,
         e2e::e2e_log,
         e2e::e2e_finish,
@@ -173,6 +177,7 @@ fn main() {
         .manage(Bridge::new(platform_config()))
         .manage(qwen_console::Consoles::default())
         .manage(opens::Opens::default())
+        .manage(window_frame::SchemeReads::default())
         .manage(app_menu::MenuActions::default())
         .invoke_handler(handlers())
         .setup(move |app| {
@@ -192,6 +197,8 @@ fn main() {
             if let Err(error) = window_frame::open_waiting(app.handle()) {
                 failed_start::end(error.as_ref());
             }
+            #[cfg(not(feature = "e2e"))]
+            window_close::watch_quit(app.handle());
             // Without it the menu Tauri gives macOS stays, and its Quit, Hide and Edit still work.
             let _ = app_menu::install(app.handle());
             qwen_console::start(app.handle());
@@ -204,6 +211,9 @@ fn main() {
                     window.state::<app_menu::MenuActions>().window_destroyed();
                 }
                 qwen_console::window_destroyed(window);
+            }
+            WindowEvent::ThemeChanged(_) if window.label() == "main" => {
+                window_frame::tell_scheme(window.app_handle());
             }
             #[cfg(not(feature = "e2e"))]
             WindowEvent::CloseRequested { api, .. }
@@ -226,12 +236,15 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| failed_start::end(&error));
-    app.run(|_, event| {
+    app.run(|app, event| {
         #[cfg(not(feature = "e2e"))]
-        if matches!(event, tauri::RunEvent::Exit) {
-            daily_backup::shutdown();
+        {
+            if matches!(event, tauri::RunEvent::Exit) {
+                daily_backup::shutdown();
+            }
+            window_close::run_event(app, &event);
         }
         #[cfg(feature = "e2e")]
-        let _ = event;
+        let _ = (app, event);
     });
 }

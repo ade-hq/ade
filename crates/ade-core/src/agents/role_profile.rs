@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{
     antigravity,
     claude::{self, LaunchPlan},
-    qwen,
+    opencode, qwen,
 };
 use crate::{
     ipc::error,
@@ -54,9 +54,13 @@ pub(crate) fn check_permission(
 }
 
 impl LaunchPlan {
-    /// Let the client work without asking. OpenCode gets nothing: ADE has not seen it work there.
+    /// Let the client work without asking. A client that is switched off gets nothing.
     pub fn allow_everything(&mut self) {
-        match self.generation.binding.client {
+        let client = self.generation.binding.client;
+        if !client.definition().launch_available {
+            return;
+        }
+        match client {
             AccountClient::ClaudeCode => {
                 // Before the prompt separator, so the prompt stays the last argument.
                 let at = self
@@ -93,7 +97,12 @@ impl LaunchPlan {
                     settings.insert("allowNonWorkspaceAccess".into(), true.into());
                 }
             }
-            AccountClient::OpenCode2 => {}
+            AccountClient::OpenCode2 => {
+                // Its terminal client answers the requests, so a resumed session asks again
+                // unless that launch has the flag too.
+                let args = ["--auto"];
+                self.insert_args(0, args.map(Into::into), args);
+            }
         }
     }
 
@@ -101,7 +110,11 @@ impl LaunchPlan {
     /// person's own setting stands, and nothing was changed. `owner_home` is the OS user's home.
     pub fn answer_in(&mut self, language: AnswerLanguage, owner_home: &Path) -> bool {
         let name = name(language);
-        match self.generation.binding.client {
+        let client = self.generation.binding.client;
+        if !client.definition().launch_available {
+            return false;
+        }
+        match client {
             AccountClient::ClaudeCode => {
                 let Some(settings) = self.settings.as_mut().and_then(Value::as_object_mut) else {
                     return false;
@@ -130,7 +143,7 @@ impl LaunchPlan {
                 self.texts.push(antigravity::language_rule(name));
                 true
             }
-            AccountClient::OpenCode2 => false,
+            AccountClient::OpenCode2 => opencode::answer_in(self, name),
         }
     }
 }

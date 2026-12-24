@@ -37,10 +37,14 @@
   gap: var(--space-2);
   min-inline-size: 0;
 }
+/* A box stays beside its words, on as many lines as they take. */
+label.owner-pages-row {
+  flex-wrap: nowrap;
+}
 .owner-pages-header {
   justify-content: space-between;
   padding-block-end: var(--space-2);
-  border-block-end: 1px solid var(--border);
+  border-block-end: 1px solid var(--glass-edge);
 }
 .owner-pages-nav {
   flex-wrap: nowrap;
@@ -93,7 +97,7 @@
 .owner-page-card,
 .owner-pages-history {
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius-card);
   background: var(--surface);
 }
@@ -187,7 +191,7 @@
   min-inline-size: 0;
   margin: 0;
   padding: var(--space-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
 }
 .owner-pages-media img,

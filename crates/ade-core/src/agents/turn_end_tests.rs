@@ -13,10 +13,14 @@ use crate::{
         codex_binding,
     },
     ipc::object,
+    pick::Effort,
     supervisor::timestamp,
-    wire::agents::{
-        AccountClient, AdapterBinding, AdapterReportSource, AdapterSession, AdapterSessionMode,
-        AdapterState, AdapterVerification, ReportArgs,
+    wire::{
+        accounts::parse_limit_timestamp,
+        agents::{
+            AccountClient, AdapterBinding, AdapterReportSource, AdapterSession, AdapterSessionMode,
+            AdapterState, AdapterVerification, ReportArgs,
+        },
     },
 };
 
@@ -613,5 +617,379 @@ fn only_a_bare_wait_of_ade_is_its_own() {
         "",
     ] {
         assert!(!only_event_wait(other), "{other}");
+    }
+}
+
+const MINUTE: i64 = 60_000;
+const RECORDED: &str = include_str!("../../tests/fixtures/claude/recorded-overload.jsonl");
+const NONE: [(&str, Option<Effort>, i64); 0] = [];
+
+/// The model, the effort and the time of each refusal that the generation keeps.
+fn overloads(state: &Generation) -> Vec<(&str, Option<Effort>, i64)> {
+    (state.overloads.iter())
+        .map(|entry| (entry.model.as_str(), entry.effort, entry.at))
+        .collect()
+}
+
+/// The entry that Claude Code writes for an error that ended a turn.
+fn api_error(at: i64, status: Value) -> Value {
+    json!({"type": "assistant", "isSidechain": false, "isApiErrorMessage": true,
+        "apiErrorStatus": status, "timestamp": timestamp(at), "message": {"model": "<synthetic>"}})
+}
+
+/// A turn whose prompt came at `at` and which failed a second later.
+fn claude_fails(agent: &mut Agent, at: i64, model: Option<&str>) {
+    agent.report("UserPromptSubmit", json!({"prompt": "Go on"}), at);
+    let mut failure = json!({"error": "server_error"});
+    if let Some(model) = model {
+        failure["model"] = json!(model);
+    }
+    agent.report("StopFailure", failure, at + 1_000);
+}
+
+#[test]
+fn a_recorded_claude_529_is_an_overload_of_the_model_its_hook_names() {
+    let rows: Vec<Value> = (RECORDED.lines())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let names: std::collections::BTreeSet<_> = (rows.iter())
+        .map(|row| row["recording"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 12, "{names:?}");
+    for name in names {
+        let of = |kind: &str| -> Vec<Value> {
+            (rows.iter())
+                .filter(|row| row["recording"] == name && row["kind"] == kind)
+                .map(|row| row["value"].clone())
+                .collect()
+        };
+        let transcript = of("transcript");
+        let failure = (of("hook").into_iter())
+            .find(|hook| hook["hook_event_name"] == "StopFailure")
+            .unwrap();
+        let time = |row: &Value| parse_limit_timestamp(row["timestamp"].as_str().unwrap()).unwrap();
+        let prompt = (transcript.iter())
+            .rfind(|row| row["type"] == "user")
+            .map(time)
+            .unwrap();
+        let failed = time(transcript.last().unwrap()) + 20;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+        write_record(root.path(), &transcript);
+        agent.report("UserPromptSubmit", json!({"prompt": "Go on"}), prompt - 5);
+        agent.report("StopFailure", failure.clone(), failed);
+        assert_eq!(overloads(&agent.state), NONE, "{name}: the hook alone");
+        agent.state.find_refusal(failed + 250);
+        let expected = if name.contains("-529-") {
+            vec![(failure["model"].as_str().unwrap(), None, failed)]
+        } else {
+            vec![]
+        };
+        assert_eq!(overloads(&agent.state), expected, "{name}");
+        let code = Some((TurnOutcome::Failed, Some("server_error")));
+        assert_eq!(agent.outcome(), code, "{name}: the turn's own end");
+    }
+}
+
+#[test]
+fn what_only_resembles_a_claude_overload_gives_none() {
+    let retry = json!({"type": "system", "subtype": "api_error", "isSidechain": false,
+        "timestamp": timestamp(AT + 500), "error": {"status": 529}});
+    let mut subagent = api_error(AT + 500, json!(529));
+    subagent["isSidechain"] = json!(true);
+    let model = Some("claude-opus-5-6");
+    for (what, model, rows) in [
+        ("no model", None, vec![api_error(AT + 900, json!(529))]),
+        ("no record yet", model, vec![]),
+        (
+            "the turn before",
+            model,
+            vec![api_error(AT - 1, json!(529))],
+        ),
+        ("a subagent", model, vec![subagent.clone()]),
+        (
+            "a subagent, then a fault",
+            model,
+            vec![subagent, api_error(AT + 900, json!(500))],
+        ),
+        (
+            "retries, then a fault",
+            model,
+            vec![retry.clone(), api_error(AT + 900, json!(500))],
+        ),
+        ("503", model, vec![api_error(AT + 900, json!(503))]),
+        (
+            "a refused connection",
+            model,
+            vec![api_error(AT + 900, Value::Null)],
+        ),
+        ("a limit", model, vec![api_error(AT + 900, json!(429))]),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+        write_record(root.path(), &rows);
+        claude_fails(&mut agent, AT, model);
+        agent.state.find_refusal(AT + 1_250);
+        agent.state.read_turn_end();
+        assert_eq!(overloads(&agent.state), NONE, "{what}");
+    }
+    // The client's own retry got an answer, and the turn went on to its end.
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    write_record(root.path(), &[retry]);
+    agent.report("UserPromptSubmit", json!({"prompt": "Go on"}), AT);
+    agent.report("Stop", json!({"model": "claude-opus-5-6"}), AT + 1_000);
+    agent.state.find_refusal(AT + 1_250);
+    assert_eq!(overloads(&agent.state), NONE);
+}
+
+#[test]
+fn the_list_outlives_the_turn_and_has_one_entry_for_each_model() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    let (opus, sonnet) = ("claude-opus-5-6", "claude-sonnet-5-6");
+    let refused = |agent: &mut Agent, at: i64, model| {
+        write_record(root.path(), &[api_error(at + 900, json!(529))]);
+        claude_fails(agent, at, Some(model));
+        agent.state.find_refusal(at + 1_250);
+    };
+    refused(&mut agent, AT, opus);
+    let first = (opus, None, AT + 1_000);
+    assert_eq!(overloads(&agent.state), [first]);
+
+    // A turn that succeeds does not end it.
+    agent.report("UserPromptSubmit", json!({"prompt": "Go on"}), AT + MINUTE);
+    assert_eq!(agent.outcome(), None);
+    agent.report("Stop", json!({}), AT + 2 * MINUTE);
+    assert_eq!(overloads(&agent.state), [first]);
+
+    // `/model` in between, then the first model again.
+    refused(&mut agent, AT + 3 * MINUTE, sonnet);
+    let second = (sonnet, None, AT + 3 * MINUTE + 1_000);
+    assert_eq!(overloads(&agent.state), [first, second]);
+    refused(&mut agent, AT + 20 * MINUTE, opus);
+    let third = (opus, None, AT + 20 * MINUTE + 1_000);
+    assert_eq!(overloads(&agent.state), [second, third]);
+
+    // What is over goes with the next refusal.
+    refused(&mut agent, AT + 40 * MINUTE, sonnet);
+    let fourth = (sonnet, None, AT + 40 * MINUTE + 1_000);
+    assert_eq!(overloads(&agent.state), [third, fourth]);
+
+    // The clock had run ahead and was set back: only the refusal of now is left.
+    refused(&mut agent, AT, sonnet);
+    assert_eq!(overloads(&agent.state), [(sonnet, None, AT + 1_000)]);
+}
+
+/// The record can come after the hook, after the next prompt, or be read only when the core is
+/// back. The entry keeps the time of its turn.
+#[test]
+fn a_late_overload_is_read_with_the_time_of_its_turn() {
+    let model = "claude-opus-5-6";
+    let expected = [(model, None, AT + 1_000)];
+    let record = [api_error(AT + 900, json!(529))];
+
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    claude_fails(&mut agent, AT, Some(model));
+    agent.state.find_refusal(AT + 1_250);
+    agent.report("UserPromptSubmit", json!({"prompt": "And?"}), AT + 1_300);
+    write_record(root.path(), &record);
+    agent.state.find_refusal(AT + 1_500);
+    assert_eq!(overloads(&agent.state), expected);
+    assert_eq!(agent.outcome(), None, "the next turn runs");
+
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    claude_fails(&mut agent, AT, Some(model));
+    write_record(root.path(), &record);
+    // The core is gone for a while. What it had stored is read back.
+    let stored = serde_json::to_value(&agent.state).unwrap();
+    let mut again: Generation = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(again, agent.state);
+    again.find_refusal(AT + 10 * MINUTE);
+    assert_eq!(overloads(&again), NONE);
+    again.read_turn_end();
+    assert_eq!(overloads(&again), expected);
+    again.end(AT + 10 * MINUTE);
+    let kept: Generation = serde_json::from_value(serde_json::to_value(&again).unwrap()).unwrap();
+    assert_eq!(overloads(&kept), expected, "the ended generation keeps it");
+
+    // A state of an older core has neither.
+    let mut older = stored;
+    assert!(
+        older
+            .as_object_mut()
+            .unwrap()
+            .remove("failed_turn")
+            .is_some()
+    );
+    assert!(older.get("overloads").is_none());
+    let older: Generation = serde_json::from_value(older).unwrap();
+    assert_eq!((older.overloads, older.failed_turn), (vec![], None));
+}
+
+/// Writes one Codex turn for each entry: its start, its `turn_context` and its closing error.
+fn write_turns(path: &Path, turns: &[(i64, Value, Value)]) {
+    let mut text = json!({"type": "session_meta", "payload": {"id": SESSION}}).to_string();
+    for (at, context, info) in turns {
+        let error = json!({"message": "Not to be shown", "codex_error_info": info});
+        for row in [
+            json!({"timestamp": timestamp(at - 9), "type": "event_msg",
+                "payload": {"type": "task_started"}}),
+            json!({"timestamp": timestamp(at - 8), "type": "turn_context", "payload": context}),
+            json!({"timestamp": timestamp(*at), "type": "event_msg",
+                "payload": {"type": "task_complete", "error": error}}),
+        ] {
+            text.push_str(&format!("\n{row}"));
+        }
+    }
+    text.push('\n');
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn a_codex_overload_has_the_model_and_the_effort_of_its_turn() {
+    let context = |effort: Value| json!({"model": "gpt-6.3", "effort": effort});
+    let high = context(json!("high"));
+    let entry = |effort| vec![("gpt-6.3", effort, AT + 100)];
+    for (context, info, expected) in [
+        (high.clone(), "server_overloaded", entry(Some(Effort::High))),
+        // Above the order of the efforts, and one that the client did not name.
+        (
+            context(json!("ultra")),
+            "server_overloaded",
+            entry(Some(Effort::Max)),
+        ),
+        (context(Value::Null), "server_overloaded", entry(None)),
+        (json!({}), "server_overloaded", vec![]),
+        (high.clone(), "policy_capacity_unavailable", vec![]),
+        (high.clone(), "flex_unavailable", vec![]),
+        (high.clone(), "rate_limit_exceeded", vec![]),
+        (high.clone(), "usage_limit_exceeded", vec![]),
+        (high.clone(), "internal_server_error", vec![]),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut state, path) = codex(root.path());
+        // The turn before had another model and another end.
+        let before = json!({"model": "gpt-5.5", "effort": "low"});
+        write_turns(
+            &path,
+            &[
+                (AT + 50, before, json!("internal_server_error")),
+                (AT + 100, context.clone(), json!(info)),
+            ],
+        );
+        for look in [AT + 200, AT + 450] {
+            codex_binding::follow_rollout(&mut state, look);
+            assert_eq!(overloads(&state), expected, "{context} {info}");
+        }
+    }
+}
+
+#[test]
+fn a_long_codex_turn_still_names_its_model_and_an_earlier_generations_end_is_not_taken() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut state, path) = codex(root.path());
+    let context = json!({"model": "gpt-6.3", "effort": "high"});
+    write_turns(&path, &[(AT - 1, context, json!("server_overloaded"))]);
+    codex_binding::follow_rollout(&mut state, AT + 1);
+    assert_eq!(overloads(&state), NONE);
+
+    // More than the display state reads comes between the start of the turn and its end.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (start, end) = text.trim_end().rsplit_once('\n').unwrap();
+    let output = json!({"type": "response_item", "payload": {"output": "x".repeat(300 * 1024)}});
+    let end = end.replace(&timestamp(AT - 1), &timestamp(AT + 100));
+    std::fs::write(&path, format!("{start}\n{output}\n{end}\n")).unwrap();
+    // The core was not running, and reads it as it ends the generation.
+    state.read_turn_end();
+    let expected = [("gpt-6.3", Some(Effort::High), AT + 100)];
+    assert_eq!(overloads(&state), expected);
+}
+
+#[test]
+fn a_codex_entry_keeps_the_lower_effort_while_it_is_in_force() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut state, path) = codex(root.path());
+    let mut turns = Vec::new();
+    for (at, effort, kept) in [
+        (AT + 1, "high", Some(Effort::High)),
+        (AT + 10 * MINUTE, "medium", Some(Effort::Medium)),
+        (AT + 20 * MINUTE, "xhigh", Some(Effort::Medium)),
+        // Half an hour after the last one it is over.
+        (AT + 50 * MINUTE, "xhigh", Some(Effort::Xhigh)),
+    ] {
+        let context = json!({"model": "gpt-6.3", "effort": effort});
+        turns.push((at, context, json!("server_overloaded")));
+        write_turns(&path, &turns);
+        codex_binding::follow_rollout(&mut state, at + 250);
+        codex_binding::follow_rollout(&mut state, at + 500);
+        assert_eq!(overloads(&state), [("gpt-6.3", kept, at)]);
+    }
+}
+
+#[test]
+fn a_qwen_529_of_the_subscription_is_an_overload_when_no_answer_followed_it() {
+    let event = |name: &str, status: u64, auth: &str, model: Option<&str>| {
+        json!({"type": "system", "subtype": "ui_telemetry", "systemPayload": {"uiEvent": {
+            "event.name": name, "prompt_id": "p-1", "status_code": status, "auth_type": auth,
+            "model": model}}})
+    };
+    let (own, model) = ("qwen-subscription", Some("qwen4-coder"));
+    let refused = event("qwen-code.api_error", 529, own, model);
+    let answered = event("qwen-code.api_response", 200, own, model);
+    let mut other_prompt = refused.clone();
+    other_prompt["systemPayload"]["uiEvent"]["prompt_id"] = json!("p-1#explore");
+    let entry = vec![("qwen4-coder", None, AT + 1)];
+    for (what, rows, expected) in [
+        ("refused", vec![refused.clone()], entry.clone()),
+        (
+            "an answer first",
+            vec![answered.clone(), refused.clone()],
+            entry,
+        ),
+        ("an answer after", vec![refused.clone(), answered], vec![]),
+        ("a subagent's prompt", vec![other_prompt], vec![]),
+        (
+            "then a fault",
+            vec![refused, event("qwen-code.api_error", 503, own, model)],
+            vec![],
+        ),
+        (
+            "credits",
+            vec![event("qwen-code.api_error", 402, own, model)],
+            vec![],
+        ),
+        (
+            "an API key's provider",
+            vec![event("qwen-code.api_error", 529, "openai", model)],
+            vec![],
+        ),
+        (
+            "no model",
+            vec![event("qwen-code.api_error", 529, own, None)],
+            vec![],
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let record = (root.path().join("projects/shop/chats")).join(format!("{SESSION}.jsonl"));
+        let mut agent = Agent {
+            state: generation(AccountClient::QwenCode, root.path()),
+            source: AdapterReportSource::QwenHook,
+        };
+        let start = json!({"source": "startup", "transcript_path": record});
+        assert!(agent.report("SessionStart", start, AT));
+        agent.report("UserPromptSubmit", json!({"prompt_id": "p-1"}), AT);
+        let failure = json!({"prompt_id": "p-1", "error": "server_error"});
+        agent.report("StopFailure", failure, AT + 1);
+        agent.state.find_refusal(AT + 2);
+        assert_eq!(overloads(&agent.state), NONE, "{what}: no record yet");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let lines: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        std::fs::write(&record, lines).unwrap();
+        agent.state.find_refusal(AT + 250);
+        assert_eq!(overloads(&agent.state), expected, "{what}");
     }
 }

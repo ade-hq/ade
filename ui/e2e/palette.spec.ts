@@ -4196,3 +4196,99 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+/**
+ * The rows the palette highlights over a mouse that lies still, and how many moves the engine made
+ * up meanwhile. One more move from the same point comes last, for an engine that makes none.
+ */
+function rowsOverStillMouse(field: Locator, mouse: { x: number; y: number }) {
+  return field.evaluate(async (input, { x, y }) => {
+    const rows = new Set<string>();
+    const sample = async (frames: number) => {
+      for (let frame = 0; frame < frames; frame++) {
+        await new Promise((done) => requestAnimationFrame(done));
+        const row = input.getAttribute("aria-activedescendant") ?? "";
+        rows.add(
+          document.getElementById(row)?.getAttribute("aria-label") ?? "",
+        );
+      }
+    };
+    let moves = 0;
+    const heard = () => moves++;
+    window.addEventListener("pointermove", heard, true);
+    await sample(40);
+    window.removeEventListener("pointermove", heard, true);
+    document.elementFromPoint(x, y)?.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        clientX: x,
+        clientY: y,
+      }),
+    );
+    await sample(5);
+    return { rows: [...rows], moves };
+  }, mouse);
+}
+
+// ADE-592: WebKit repeats the last pointermove after a scroll, so the keys that scrolled the list
+// lost their row to the one under a mouse nobody touched, and Enter ran another command.
+test("the palette's keys keep their row over a mouse that lies still", async ({
+  page,
+  browserName,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 480 });
+  const text = words.ru;
+  await ready(page);
+  const palette = page.getByRole("dialog", { name: text.palette });
+  const field = palette.getByRole("combobox");
+  const options = palette.getByRole("option");
+  /** A project's commands, by the keyboard alone. */
+  const open = async () => {
+    await page.keyboard.press("Control+K");
+    await expect(field).toBeFocused();
+    await page.keyboard.type("лот");
+    await expect(
+      palette.getByRole("option", { name: project }).first(),
+    ).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("ArrowRight");
+    await expect(palette.locator(".palette-crumb")).toHaveText(`${project} ›`);
+  };
+  await open();
+  const names = await options.evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute("aria-label") ?? ""),
+  );
+  const target = names.indexOf(text.tasks);
+  expect(target).toBeGreaterThanOrEqual(0);
+  expect(
+    await palette
+      .locator(".command-palette-results")
+      .evaluate((list) => list.scrollHeight - list.clientHeight),
+  ).toBeGreaterThan(0);
+
+  // A mouse that moves takes the row under it.
+  const box = await options.nth(1).boundingBox();
+  if (!box) throw new Error("The list is not drawn");
+  const mouse = {
+    x: Math.round(box.x + box.width / 3),
+    y: Math.round(box.y + box.height / 2),
+  };
+  await page.mouse.move(mouse.x, mouse.y, { steps: 2 });
+  await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Escape");
+  await expect(palette).toBeHidden();
+
+  await open();
+  const opened = await rowsOverStillMouse(field, mouse);
+  expect(opened.rows).toEqual([names[0]]);
+  // Up from the first row goes to the last one, and the list scrolls with the keys.
+  let moves = opened.moves;
+  for (let at = names.length - 1; at >= target; at--) {
+    await page.keyboard.press("ArrowUp");
+    const seen = await rowsOverStillMouse(field, mouse);
+    expect.soft(seen.rows).toEqual([names[at]]);
+    moves += seen.moves;
+  }
+  if (browserName === "webkit") expect(moves).toBeGreaterThan(0);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/[?&]tab=tasks(?:&|$)/);
+});

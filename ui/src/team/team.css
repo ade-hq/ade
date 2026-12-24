@@ -238,6 +238,17 @@
   white-space: nowrap;
 }
 
+/* One line looks like any other badge; the words of a stop can take more.
+   Its tint lies on a card's colour also where no card is under it: on the bare
+   page of the light theme red would read at 4.3:1. */
+.team-badge[data-wraps] {
+  padding-block: 0.125rem;
+  border-radius: 0.8125rem;
+  background: color-mix(in srgb, var(--tone) 12%, var(--surface));
+  line-height: 1.25rem;
+  white-space: normal;
+}
+
 .agent-state {
   display: inline-flex;
   align-items: flex-start;
@@ -258,7 +269,7 @@
 .pipeline {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -273,7 +284,7 @@
 }
 
 .pipeline-step + .pipeline-step {
-  border-inline-start: 1px solid var(--border);
+  border-inline-start: 1px solid var(--glass-edge);
 }
 
 /* A notch on each divider, pointing along the path. */
@@ -284,8 +295,8 @@
   inset-inline-start: -5px;
   inline-size: 8px;
   block-size: 8px;
-  border-block-start: 1px solid var(--border);
-  border-inline-end: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
+  border-inline-end: 1px solid var(--glass-edge);
   background: var(--surface);
   transform: translateY(-50%) rotate(45deg);
 }
@@ -461,9 +472,11 @@
 }
 
 /* A name that leads to the role's terminal: one line, whole in its tooltip.
-   The holder stops clipping, so the focus ring shows. */
+   The holder stops clipping, so the focus ring shows, and a long name must
+   not widen its step. */
 .stepper-holder:has(> .team-link) {
   display: block;
+  min-inline-size: 0;
   overflow: visible;
 }
 
@@ -508,6 +521,8 @@
   gap: var(--space-1) var(--space-3);
   inline-size: 100%;
   padding: var(--space-3) var(--space-4);
+  /* A button, but read as a card: it has a card's quiet frame (ADE-608). */
+  border-color: var(--glass-edge);
   font-size: var(--text-md);
   font-weight: 400;
   text-align: start;
@@ -580,6 +595,12 @@
 .agent-row-details > * {
   min-inline-size: 0;
   overflow-wrap: anywhere;
+}
+
+/* ADE-606: a card's client and account stand on one line. The shared
+   `vertical-align: middle` leaves the client's words a pixel lower. */
+.agent-row-model > .client-name {
+  vertical-align: top;
 }
 
 .agent-row-details > .agent-row-account {
@@ -730,7 +751,7 @@
   gap: var(--space-3);
   min-inline-size: 0;
   padding: var(--space-4);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -946,6 +967,15 @@
   inline-size: 0;
 }
 
+/* The longer button of a closed question goes under a field it would squeeze. */
+.answer-form[data-closed] .composer-row {
+  flex-wrap: wrap;
+}
+
+.answer-form[data-closed] textarea {
+  flex-basis: 14rem;
+}
+
 /* A link among the facts starts where its column starts, inside the head. */
 .team-facts .team-link {
   margin-inline-start: 0;
@@ -962,7 +992,7 @@
   display: grid;
   gap: var(--space-1);
   padding-block: var(--space-3);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
   min-inline-size: 0;
 }
@@ -1013,7 +1043,7 @@
   max-block-size: 24rem;
   overflow: auto;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: 0.5rem;
   background: var(--canvas);
 }
@@ -1088,7 +1118,7 @@
   align-items: center;
   gap: var(--space-1) var(--space-2);
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
   min-inline-size: 0;
 }
@@ -1122,7 +1152,7 @@
   display: grid;
   gap: var(--space-1);
   padding-inline-start: var(--space-3);
-  border-inline-start: 3px solid var(--border);
+  border-inline-start: 3px solid var(--glass-edge);
 }
 
 .merge-member-name {
@@ -1232,7 +1262,15 @@
 
 .roster-task-ended {
   flex-basis: 100%;
-  color: var(--warn-text, var(--text));
+}
+
+/* Why a task's holder stopped, outside a badge (stopTone in stop.ts). */
+.stop-words[data-tone="warn"] {
+  color: var(--warn);
+}
+
+.stop-words[data-tone="danger"] {
+  color: var(--danger);
 }
 
 .task-path .stepper {
@@ -1244,7 +1282,7 @@
   grid-template-columns: 3rem minmax(0, 1fr);
   gap: var(--space-3);
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
 }
 
@@ -1285,7 +1323,7 @@
   display: grid;
   gap: var(--space-1);
   padding-block: var(--space-3);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .message:first-child {
@@ -1331,7 +1369,7 @@
   display: grid;
   gap: var(--space-1);
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-inline-start: 3px solid var(--text-muted);
   border-radius: 0.5rem;
   background: var(--canvas);
@@ -1368,7 +1406,7 @@
   align-items: center;
   gap: var(--space-1) var(--space-3);
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
 }
 
@@ -1498,7 +1536,7 @@
 
 .replay {
   overflow: hidden;
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--term-bg);
 }
@@ -1509,7 +1547,7 @@
   align-items: center;
   gap: var(--space-1) var(--space-3);
   padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4);
-  border-block-end: 1px solid var(--border);
+  border-block-end: 1px solid var(--glass-edge);
   background: var(--surface);
 }
 
@@ -1633,7 +1671,7 @@
   display: grid;
   gap: var(--space-2);
   padding-block-start: var(--space-4);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .composer-label {
@@ -1752,14 +1790,6 @@
 .choice:has(input:disabled) {
   color: var(--text-muted);
   cursor: not-allowed;
-}
-
-.choice input {
-  flex-shrink: 0;
-  inline-size: 1.125rem;
-  block-size: 1.125rem;
-  margin: 0;
-  accent-color: var(--accent);
 }
 
 .choice-text {
@@ -1942,7 +1972,7 @@
 }
 
 .core-role-form {
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   padding: var(--space-3);
   min-inline-size: 0;
@@ -1975,6 +2005,12 @@
   align-items: center;
 }
 
+/* Under a waiting role's row: why its press started nothing. */
+.roster-item > :is(.press-note, .core-error) {
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-2);
+}
+
 /* shell.css comes later and clears an icon button's border. */
 .icon-button.role-manage {
   border: 1px solid var(--border);
@@ -1998,7 +2034,7 @@
   display: grid;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -2075,12 +2111,13 @@
 
 .role-field > legend,
 .role-field > label {
-  padding: 0;
   font-weight: 600;
 }
 
+/* Not the labels: a choice card is one of them and keeps its padding. */
 .role-field > legend {
   margin-block-end: var(--space-2);
+  padding: 0;
 }
 
 .role-hint {
@@ -2163,14 +2200,6 @@ textarea.role-input {
   background: color-mix(in srgb, var(--accent-primary) 16%, var(--surface));
 }
 
-.role-chip input {
-  flex-shrink: 0;
-  inline-size: 1.125rem;
-  block-size: 1.125rem;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
 .role-account .ov-bar {
   margin-block-start: var(--space-1);
 }
@@ -2181,7 +2210,7 @@ textarea.role-input {
   gap: var(--space-2);
   min-inline-size: 0;
   padding: var(--space-4);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -2249,7 +2278,7 @@ textarea.role-input {
   inset-block-end: 0;
   margin: 0 calc(-1 * var(--space-6)) calc(-1 * var(--space-6));
   padding: var(--space-3) var(--space-6) var(--space-6);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   background: var(--surface);
 }
 
@@ -2270,7 +2299,7 @@ textarea.role-input {
   .roster-table {
     gap: 0;
     padding: var(--space-1) var(--space-3) var(--space-2);
-    border: 1px solid var(--border);
+    border: 1px solid var(--glass-edge);
     border-radius: var(--radius);
     background: var(--surface);
   }
@@ -2278,7 +2307,7 @@ textarea.role-input {
   .roster-table .roster-columns {
     padding-block: var(--space-2);
     padding-inline: var(--space-3);
-    border-block-end: 1px solid var(--border);
+    border-block-end: 1px solid var(--glass-edge);
   }
 
   .roster-table > .roster {
@@ -2286,7 +2315,7 @@ textarea.role-input {
   }
 
   .roster-table .roster-item + .roster-item {
-    border-block-start: 1px solid var(--border);
+    border-block-start: 1px solid var(--glass-edge);
   }
 
   .roster-table .roster-item {
@@ -2313,8 +2342,9 @@ textarea.role-input {
     overflow-wrap: normal;
   }
 
-  .roster-table .agent-row-model .client-name {
+  .roster-table .agent-row-model > .client-name {
     display: inline;
+    vertical-align: baseline;
   }
 
   .roster-limits {
@@ -2332,6 +2362,11 @@ textarea.role-input {
 
   .roster-item > :is(.roster-task, .roster-launch) {
     grid-column: 1 / -1;
+  }
+
+  .roster-item > :is(.press-note, .core-error) {
+    grid-column: 1 / -1;
+    padding-inline: var(--space-3);
   }
 
   .roster-columns {
@@ -2370,11 +2405,24 @@ textarea.role-input {
   }
 }
 
+/* A card has no column names, so it says a waiting role's cells in other words. */
+@container (min-width: 52rem) {
+  .agent-row-details [data-card-only] {
+    display: none;
+  }
+}
+
+@container (width < 52rem) {
+  .agent-row-details [data-table-only] {
+    display: none;
+  }
+}
+
 /* A held task shares the card surface with its role in the stacked roster. */
 @container (width < 52rem) {
   .roster-table[data-live] .roster-item:has(> .roster-task) {
     gap: var(--space-1);
-    border: 1px solid var(--border);
+    border: 1px solid var(--glass-edge);
     border-radius: var(--radius);
     background: var(--surface);
   }
@@ -2396,16 +2444,24 @@ textarea.role-input {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* ADE-615: the state's column holds its longest word whole, «подтверждения»
+     (101px of 13px Inter, with the dot and the cell's own padding 125px). The
+     narrower gap gives it that room, so no other column loses any. */
+  .roster-table[data-live]
+    :is(.roster-columns, .agent-row, .agent-row-details) {
+    column-gap: var(--space-2);
+  }
+
   .roster-table[data-live] :is(.roster-columns, .agent-row) {
     grid-template-columns:
       2rem minmax(13.5rem, 1.5fr) minmax(9rem, 1.1fr) minmax(5.5rem, 0.7fr)
-      minmax(7.25rem, 0.8fr) minmax(5.5rem, 0.7fr) 1.25rem;
+      minmax(8.25rem, 0.8fr) minmax(5.5rem, 0.7fr) 1.25rem;
   }
 
   .roster-table[data-live][data-standalone] :is(.roster-columns, .agent-row) {
     grid-template-columns:
       2rem minmax(6rem, 1.4fr) minmax(9rem, 1.15fr) minmax(7.25rem, 0.6fr)
-      minmax(7rem, 0.9fr) minmax(3.5rem, 0.7fr) 9rem;
+      minmax(8.25rem, 0.9fr) minmax(3.5rem, 0.7fr) 9rem;
   }
 
   .roster-table[data-live][data-standalone] .agent-row-account {
@@ -2418,7 +2474,7 @@ textarea.role-input {
   }
 
   .roster-table[data-live] .roster-task {
-    padding-inline-start: calc(var(--space-3) + 2rem + var(--space-3) + 1px);
+    padding-inline-start: calc(var(--space-3) + 2rem + var(--space-2) + 1px);
   }
 
   .roster-table[data-live] .agent-row-state {
@@ -2497,10 +2553,13 @@ textarea.role-input {
   );
 }
 
-/* The client's mark keeps its gap where the roster's name is inline. */
+/* The client's mark keeps its gap where the roster's name is inline, and its
+   middle at the middle of a capital letter, as in clients.css: on the baseline
+   it would push the words below the row's line. */
 @container (min-width: 52rem) {
   .roster-table .agent-row-model .client-mark {
     margin-inline-end: var(--space-1);
+    vertical-align: calc(0.35em - var(--client-mark-size, 1.25rem) / 2);
   }
 }
 
@@ -2512,7 +2571,7 @@ textarea.role-input {
     "mark name actions"
     "mark details actions";
   /* The frame a role tab's row has as a button. */
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -2600,5 +2659,26 @@ textarea.role-input {
     grid-area: auto;
     grid-column: 3 / -1;
     justify-content: flex-start;
+  }
+
+  /* What a paused project does with a start is a sentence, too long for the
+     account's column: it goes across the whole row under the role. */
+  .roster-table[data-live]
+    .agent-row-waiting
+    > .agent-row-details:has(> .agent-row-account[data-paused]) {
+    display: contents;
+  }
+
+  .roster-table[data-live] .agent-row-waiting .agent-row-account[data-paused] {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .roster-table[data-live]
+    .agent-row-waiting
+    .agent-row-account[data-paused]
+    + .agent-row-state {
+    grid-row: 1;
+    grid-column: 5;
   }
 }

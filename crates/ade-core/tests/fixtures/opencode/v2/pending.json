@@ -1,0 +1,55 @@
+{
+  "question": {
+    "id": "frm_01jade0000000000000000question",
+    "sessionID": "ses_fixture",
+    "title": "Questions",
+    "metadata": {
+      "kind": "question",
+      "tool": { "messageID": "msg_complete", "id": "call_question" }
+    },
+    "fields": [
+      {
+        "key": "q0",
+        "title": "Colour",
+        "description": "Which colour should the button have?",
+        "type": "string",
+        "options": [
+          { "value": "Blue", "label": "Blue", "description": "As the header" },
+          { "value": "Green", "label": "Green", "description": "As the logo" }
+        ],
+        "custom": true
+      }
+    ]
+  },
+  "elicitation": {
+    "id": "frm_01jade000000000000elicitation",
+    "sessionID": "global",
+    "title": "fixture-server",
+    "fields": [{ "key": "confirm", "type": "boolean", "required": true }]
+  },
+  "read": {
+    "id": "per_01jade00000000000000000000read",
+    "sessionID": "ses_fixture",
+    "action": "read",
+    "resources": [".env"],
+    "save": ["*"],
+    "metadata": {},
+    "source": {
+      "type": "tool",
+      "messageID": "msg_complete",
+      "id": "call_read"
+    }
+  },
+  "required": {
+    "id": "per_01jade00000000000000000required",
+    "sessionID": "ses_fixture",
+    "action": "shell",
+    "resources": ["touch marker"],
+    "metadata": { "command": "touch marker", "required": true },
+    "source": {
+      "type": "tool",
+      "messageID": "msg_complete",
+      "id": "call_shell"
+    }
+  }
+}

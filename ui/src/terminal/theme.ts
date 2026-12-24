@@ -2,9 +2,10 @@ import type { ITheme } from "@xterm/xterm";
 import { themeToken } from "../shell/themes";
 
 /**
- * xterm's colours from the theme's terminal tokens (shell/themes/dark.css).
+ * xterm's colours from the theme's terminal tokens (shell/themes/).
  * xterm draws on a canvas, so it takes the values, read when a terminal
- * mounts; the 16 ANSI colours replace xterm's defaults (ADE-280).
+ * mounts and again when the theme changes (ADE-204); the 16 ANSI colours
+ * replace xterm's defaults (ADE-280).
  */
 export function terminalTheme(): ITheme {
   const token = (name: string) => themeToken(`--terminal-${name}`);

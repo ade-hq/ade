@@ -4,6 +4,7 @@ mod install;
 mod models;
 mod npm;
 mod process;
+pub mod serving;
 pub mod strata;
 #[cfg(test)]
 pub(crate) mod tests;

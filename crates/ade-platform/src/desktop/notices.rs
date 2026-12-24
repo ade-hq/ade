@@ -368,7 +368,7 @@ fn start(mut command: Command) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{BufRead, BufReader};
     use std::process::Child;
 
@@ -383,13 +383,13 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(10);
 
     /// A session bus of the test's own.
-    struct Bus {
+    pub(crate) struct Bus {
         daemon: Child,
-        address: String,
+        pub(crate) address: String,
     }
 
     impl Bus {
-        fn start() -> Self {
+        pub(crate) fn start() -> Self {
             let mut daemon = Command::new("dbus-daemon")
                 .args(["--session", "--nofork", "--nopidfile", "--print-address"])
                 .stdout(Stdio::piped())

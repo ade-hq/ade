@@ -18,7 +18,11 @@ import type { JSX } from "@solidjs/web";
 import { createStarts, type Start } from "../accounts/StartAccounts";
 import { ClientMark } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
-import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
+import {
+  ModelPicker,
+  createModelOptions,
+  heldModelOptions,
+} from "../clients/ModelPicker";
 import type { Args } from "../ipc/wire";
 import type {
   Common_Account,
@@ -29,16 +33,24 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
+import { createPress } from "../shell/press";
 import { strings } from "../strings";
 import { usePlanMode } from "../accounts/AccountPlanStatus";
 import {
   accountName,
+  changedAccount,
   createLaunchPreview,
+  createUnnamedPress,
+  isPaused,
   launchLine,
+  overloadedLine,
   planItem,
+  planModel,
   refusedBeforePress,
   shownAccount,
   shownArgs,
+  unnamedReason,
+  type LaunchPreview,
 } from "./launch-account";
 import {
   OWNER_NOTE_MAX,
@@ -48,6 +60,7 @@ import {
   packRows,
   resumeReasons,
 } from "./handover";
+import { createClientPrompts, type ClientPrompts } from "./client-prompts";
 import { PackView } from "./HandoverPack";
 import { ProfileRecovery, profileProblem } from "./ProfileRecovery";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -117,49 +130,6 @@ function clientReason(start: Start | undefined): string | undefined {
   }
 }
 
-/** A finger's click can come this long after the finger is lifted. */
-const CLICK_WAIT_MS = 400;
-
-/**
- * A press lands on what it began on. A browser drops the click when the form
- * moves between pointer-down and pointer-up, so what the form reads meanwhile
- * is drawn after the press.
- */
-function createPress() {
-  const [pressed, setPressed] = createSignal(false);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const endIn = (ms: number) => {
-    clearTimeout(timer);
-    timer = setTimeout(() => setPressed(false), ms);
-  };
-  const lifted = () => endIn(CLICK_WAIT_MS);
-  // A task later, when the click's own `change` has been handled.
-  const ended = () => endIn(0);
-  window.addEventListener("pointerup", lifted, true);
-  window.addEventListener("pointercancel", ended, true);
-  window.addEventListener("click", ended, true);
-  onCleanup(() => {
-    clearTimeout(timer);
-    window.removeEventListener("pointerup", lifted, true);
-    window.removeEventListener("pointercancel", ended, true);
-    window.removeEventListener("click", ended, true);
-  });
-  return {
-    begin: () => {
-      clearTimeout(timer);
-      setPressed(true);
-    },
-    /** `read`, with its value held while a press lasts. */
-    hold: <T,>(read: () => T): (() => T) => {
-      const held = createMemo<{ value: T }>(
-        (last) => (last && pressed() ? last : { value: read() }),
-        { equals: (a, b) => a.value === b.value },
-      );
-      return () => held().value;
-    },
-  };
-}
-
 export function HandoverPanel(props: {
   terminal: Common_Terminal;
   controls: ProjectTerminalActions;
@@ -167,8 +137,11 @@ export function HandoverPanel(props: {
   sandbox?: true;
   /** «Песочница рабочей копии», one of the panel's fields. */
   worktreeSandbox: JSX.Element;
-  /** «Язык ответов», for the client chosen in the panel. */
-  answerLanguage: (client: () => Common_AccountClient) => JSX.Element;
+  /** «Язык ответов» and «Права», for the client and the account chosen in the panel. */
+  answerLanguage: (
+    client: () => Common_AccountClient,
+    clientPrompts: () => ClientPrompts | undefined,
+  ) => JSX.Element;
   /** Why no operation of the role may start now, if one may not. */
   blocked: () => string | undefined;
   /** The header's own check of Resume, while the core's answer is missing. */
@@ -206,6 +179,8 @@ export function HandoverPanel(props: {
   const planMode = usePlanMode({
     actions: () => (props.sandbox ? null : props.controls.accounts()),
     projectId: props.controls.projectId,
+    // Refused for another account than the one shown: the plan is read again.
+    asked: () => changedAccount(props.controls.operationError()),
   });
   const planned = () => planMode() === "managed";
   const [picked, setPicked] = createSignal<string>();
@@ -227,8 +202,13 @@ export function HandoverPanel(props: {
     planned() && !picked() && sameClient()
       ? (props.currentAccount() ?? "")
       : account();
-  const [model, setModel] = createSignal(agent().model ?? "");
-  const [effort, setEffort] = createSignal(agent().effort ?? "");
+  // The header names the model of OpenCode's session, which can differ from the person's choice.
+  const chosen = () =>
+    current() === "open_code2"
+      ? props.controls.savedModel(agent().role_id)
+      : agent();
+  const [model, setModel] = createSignal(chosen().model ?? "");
+  const [effort, setEffort] = createSignal(chosen().effort ?? "");
   const [context, setContext] = createSignal<"resume" | "new">();
   const [when, setWhen] = createSignal<"wait" | "now">();
   const [note, setNote] = createSignal<boolean>();
@@ -244,8 +224,8 @@ export function HandoverPanel(props: {
     const back = next === current();
     setListed(back ? (props.currentAccount() ?? "") : "");
     setPicked(undefined);
-    setModel(back ? (agent().model ?? "") : "");
-    setEffort(back ? (agent().effort ?? "") : "");
+    setModel(back ? (chosen().model ?? "") : "");
+    setEffort(back ? (chosen().effort ?? "") : "");
     setShowing(false);
   };
 
@@ -291,7 +271,8 @@ export function HandoverPanel(props: {
         );
   // For another client, the account the role would get: its own, else the
   // launch order (accounts.md 3.1).
-  const [defaultAccount, setDefaultAccount] = createSignal<string | null>(null);
+  const [defaultAccount, setDefaultAccount] =
+    createSignal<Common_Account | null>(null);
   createEffect(
     () => ({
       actions: props.sandbox ? null : props.controls.accounts(),
@@ -310,7 +291,7 @@ export function HandoverPanel(props: {
         })
         .then(
           (result) => {
-            if (live) setDefaultAccount(result.account.label);
+            if (live) setDefaultAccount(result.account);
           },
           () => undefined,
         );
@@ -350,7 +331,13 @@ export function HandoverPanel(props: {
       rows.some((option) => option.value === props.currentAccount());
     return keepsOwn
       ? rows
-      : [{ value: "", label: text.defaultAccount(defaultAccount()) }, ...rows];
+      : [
+          {
+            value: "",
+            label: text.defaultAccount(defaultAccount()?.label ?? null),
+          },
+          ...rows,
+        ];
   };
   const nameOf = (id: string) => accountName(props.controls.accounts(), id);
   /** The list shows the plan's item until the person's own choice counts. */
@@ -370,11 +357,7 @@ export function HandoverPanel(props: {
           role_id: agent().role_id,
         },
   );
-  const modelOptions = {
-    ...readOptions,
-    options: press.hold(readOptions.options),
-    unavailable: press.hold(readOptions.unavailable),
-  };
+  const modelOptions = heldModelOptions(readOptions, press.hold);
   const recoveryScope = createMemo(
     () => ({
       client: client(),
@@ -509,11 +492,13 @@ export function HandoverPanel(props: {
   // «Продолжить эту сессию»: what the core says, or the header's own check
   // while the core has not answered.
   const resumeAvailable = () => {
+    // No client continues another one's session (handover.md 1.4). It also ends here: the plan's
+    // account for another client is asked by this answer, and the lines below ask for that account.
+    if (!sameClient()) return false;
     if (freshRegistration()) return false;
     const answer = preview();
     if (answer) return answer.resume.available;
     return (
-      sameClient() &&
       (!estimated() || estimated() === props.currentAccount()) &&
       !props.resumeReason()
     );
@@ -530,6 +515,7 @@ export function HandoverPanel(props: {
   const chosenContext = (): "resume" | "new" =>
     context() === "new" || !resumeAvailable() ? "new" : "resume";
   const fresh = () => chosenContext() === "new";
+  const [planAsked, setPlanAsked] = createSignal(0);
   // The account a press would start on, asked for the client, the model and
   // the context that the press sends.
   const launch = createLaunchPreview({
@@ -550,28 +536,79 @@ export function HandoverPanel(props: {
       props.controls.accounts()?.list(),
       props.controls.accounts()?.projectRevision(props.controls.projectId()),
       props.terminal.generation,
+      planAsked(),
     ],
   });
-  /** Why the field shows no account of the person's, or one that cannot start. */
+  // ADE-550: what «Как у клиента» means for the replacement that a press would make.
+  const clientPrompts = press.hold(
+    createClientPrompts({
+      client: props.controls.client,
+      args: () => {
+        if (props.sandbox || planMode() === "loading" || launch.loading())
+          return undefined;
+        const start = {
+          client: client(),
+          project_id: props.controls.projectId(),
+          ...(account() ? { account_id: account() } : {}),
+        };
+        // The core answers a Codex role for its old session, and a new one takes nothing from it.
+        if (fresh() && client() === "codex" && account()) {
+          const worktree = props.terminal.worktree_id;
+          return {
+            ...start,
+            cwd: worktree
+              ? { kind: "worktree", worktree_id: worktree }
+              : { kind: "project" },
+          };
+        }
+        return { ...start, role_id: agent().role_id };
+      },
+    }),
+  );
+  /**
+   * The account field shows the plan's item and no account in it. The role's own choice is no such
+   * item, and a paused project says so itself.
+   */
+  const namesNobody = (shown: LaunchPreview | undefined) =>
+    planned() &&
+    (picked() === "" || (picked() === undefined && !shown?.choice)) &&
+    !shown?.next &&
+    !isPaused(shown);
+  const unnamed = createUnnamedPress(() => namesNobody(launch.preview()));
+  const unnamedWhy = press.hold(() =>
+    unnamed.waiting() && !launch.loading()
+      ? unnamedReason(launch.preview())
+      : undefined,
+  );
+  /** A new session on the plan's account, with no model named here, gets the plan's own. */
+  const planGives = press.hold(() => {
+    const shown = launch.preview();
+    if (!planned() || !fresh() || picked() || model().trim()) return undefined;
+    if (picked() === undefined && shown?.choice?.applies) return undefined;
+    return { line: planModel(shown?.next, modelOptions.options()?.models) };
+  });
+  /** The project's pause, or why the field shows no account that can start. */
   const choiceLine = press.hold(() => {
-    const choice = launch.preview()?.choice;
-    return picked() === undefined &&
-      choice &&
-      (!choice.applies || choice.reason)
-      ? launchLine(
-          launch.preview(),
-          chosenContext(),
-          props.currentAccount(),
-          nameOf,
-        )
-      : undefined;
+    const shown = launch.preview();
+    const line = (preview: typeof shown) =>
+      launchLine(preview, chosenContext(), props.currentAccount(), nameOf);
+    const choice = shown?.choice;
+    if (picked() === undefined)
+      return isPaused(shown) || (choice && (!choice.applies || choice.reason))
+        ? line(shown)
+        : overloadedLine(shown);
+    if (!shown || !isPaused(shown)) return overloadedLine(shown);
+    // The core has not weighed an account picked here, so only the pause is said of it.
+    return picked()
+      ? strings.accounts.plan.paused
+      : line({ ...shown, choice: null });
   });
   const accountMoves = () =>
     sameClient() &&
     Boolean(account()) &&
     Boolean(props.currentAccount()) &&
     account() !== props.currentAccount();
-  const modelChanged = () => sameClient() && model() !== (agent().model ?? "");
+  const modelChanged = () => sameClient() && model() !== (chosen().model ?? "");
   const contextLines = (): string[] => {
     if (fresh()) return [];
     const lines: string[] = [];
@@ -648,8 +685,22 @@ export function HandoverPanel(props: {
       return text.estimating;
     return undefined;
   };
+  // The press sends the account the form showed; the core refuses a changed one.
+  const shownLaunch = press.hold(launch.preview);
+  /** The account in the field while the plan could not be read: nobody chose it, so it is no choice. */
+  const shownUnread = press.hold(() =>
+    planMode() === "unknown" ? listed() || defaultAccount()?.id : undefined,
+  );
   const send = () => {
     if (submitWhy()) return;
+    // A pause that came during the press is drawn after it.
+    if (isPaused(launch.preview()) && !isPaused(shownLaunch())) return;
+    // The plan may give an account by now, with a client nobody saw: this press only asks.
+    if (namesNobody(shownLaunch())) {
+      setPlanAsked((times) => times + 1);
+      unnamed.made();
+      return;
+    }
     const wait = running()
       ? { wait_ms: chosenWhen() === "wait" ? WAIT_MS : 0 }
       : {};
@@ -660,12 +711,16 @@ export function HandoverPanel(props: {
           effort: effort() || null,
         };
     const owner = ownerNote().trim();
-    const next = launch.preview()?.next?.account_id;
+    const shown = shownLaunch();
+    const next = shown?.next?.account_id;
+    const unread = shownUnread();
     const planAccount = picked()
       ? { account_id: picked() }
       : picked() === "" && planned()
         ? { by_plan: true, ...(next ? { expect_account_id: next } : {}) }
-        : shownArgs(launch.preview());
+        : unread
+          ? { expect_account_id: unread }
+          : shownArgs(shown);
     const args: HandoverSubmit["args"] = fresh()
       ? {
           session: "new",
@@ -760,9 +815,7 @@ export function HandoverPanel(props: {
       class="core-form role-tab-settings handover-panel"
       aria-labelledby={ids.title}
       ref={(element) => props.ref?.(element)}
-      onPointerDown={(event) => {
-        if (event.button === 0) press.begin();
-      }}
+      onPointerDown={press.begin}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         event.preventDefault();
@@ -833,6 +886,7 @@ export function HandoverPanel(props: {
                 live={modelOptions}
                 model={model()}
                 effort={effort()}
+                plan={planGives()}
                 anchored
                 describedBy={
                   profileProblem(catalogError()) ? ids.profile : undefined
@@ -909,7 +963,7 @@ export function HandoverPanel(props: {
             </div>
             <HooksQuestion live={modelOptions} />
             {props.worktreeSandbox}
-            {props.answerLanguage(client)}
+            {props.answerLanguage(client, clientPrompts)}
           </Show>
           <fieldset class="handover-choice">
             <legend>{text.context}</legend>
@@ -1098,7 +1152,9 @@ export function HandoverPanel(props: {
           type="submit"
           class="primary"
           disabled={Boolean(submitWhy())}
-          aria-describedby={submitWhy() ? ids.submitWhy : undefined}
+          aria-describedby={
+            submitWhy() || unnamedWhy() ? ids.submitWhy : undefined
+          }
         >
           {text.submit}
         </button>
@@ -1119,9 +1175,12 @@ export function HandoverPanel(props: {
         <small
           id={ids.submitWhy}
           class="handover-why"
-          style={{ visibility: submitWhy() ? "visible" : "hidden" }}
+          role={!submitWhy() && unnamedWhy() ? "status" : undefined}
+          style={{
+            visibility: submitWhy() || unnamedWhy() ? "visible" : "hidden",
+          }}
         >
-          {submitWhy() ?? text.estimating}
+          {submitWhy() ?? unnamedWhy() ?? text.estimating}
         </small>
       </div>
     </form>

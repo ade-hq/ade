@@ -1,7 +1,7 @@
 //! Account-scoped catalogue discovery and response-time rate annotations.
 
 mod anthropic;
-mod codex;
+pub(crate) mod codex;
 mod qwen;
 
 use std::{

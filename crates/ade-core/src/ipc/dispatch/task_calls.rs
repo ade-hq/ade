@@ -17,6 +17,8 @@ use crate::{
 mod merge_calls;
 mod sprint_calls;
 mod task_diff;
+pub(super) use task_diff::reading_permit;
+
 impl Service {
     #[cfg(test)]
     pub(crate) fn dispatch_task_as(
@@ -588,13 +590,10 @@ impl Service {
             kind: "message".into(),
             id: outgoing.mail.id.clone(),
         });
+        let mut changes = vec![Change::PutMail(&outgoing.mail)];
+        changes.extend(outgoing.answered.as_ref().map(Change::PutAnswered));
         // Admission takes the fence and holds it through the commit.
-        let result = self.complete_journal(
-            store,
-            receipt,
-            object(outgoing.result),
-            &[Change::PutMail(&outgoing.mail)],
-        )?;
+        let result = self.complete_journal(store, receipt, object(outgoing.result), &changes)?;
         mail::sent(self, store, &outgoing.mail);
         Ok(result)
     }
@@ -1047,7 +1046,9 @@ impl Service {
                 service
                     .pty
                     .reap_after_close(&service, &store, &caller, task);
+                service.record_close(&store, task);
             }
+            service.ask_cleanup(&tasks);
         });
     }
 }

@@ -37,7 +37,7 @@ export function recoveryStatus(
         ? (t.waiting[recovery.waiting] ?? recovery.waiting)
         : null;
     const parts = [
-      waiting ? `${t.states.waiting} ${waiting}` : t.states[recovery.state],
+      waiting ? t.waitingFor(waiting) : t.states[recovery.state],
       recovery.next_check_at ? t.nextCheck(recovery.next_check_at) : null,
     ].filter((part): part is string => part !== null);
     return parts.join(", ");
@@ -146,6 +146,13 @@ export function RecoveryForm(props: {
       <p id={statusId} class="role-recovery-status" role="status">
         {recoveryStatus(current()) ?? text().states.idle}
       </p>
+      <Show when={current()?.restarted_at}>
+        {(at) => (
+          <p class="role-recovery-status" data-restarted="">
+            {text().restarted(at())}
+          </p>
+        )}
+      </Show>
       <div class="role-recovery-switches">
         <SettingsSwitch
           label={text().onReboot}

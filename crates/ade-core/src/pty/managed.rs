@@ -277,6 +277,7 @@ impl Manager {
             written: reset.written || in_dialogue && asked.addressed,
             ..reset
         });
+        asked.obstacle = self.obstacle(terminal, generation);
         asked
     }
 
@@ -573,6 +574,7 @@ mod tests {
         let session = manager.session(&row).unwrap();
         let process = Arc::new(Running {
             opencode: Mutex::default(),
+            server: Mutex::default(),
             managed: Mutex::new(Some(runtime)),
             codex_role: false,
             codex_native: Default::default(),
@@ -598,6 +600,8 @@ mod tests {
             launch: Mutex::default(),
             last_task_report: Default::default(),
             turn_processes: Default::default(),
+            open_wait: Mutex::default(),
+            gate_pending: false.into(),
             return_stop: Mutex::default(),
         });
         *session.running.lock().unwrap() = Some(process.clone());

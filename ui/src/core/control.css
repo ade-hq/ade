@@ -163,7 +163,7 @@
 /* The box holds the padding, so a clamped text shows no part of a fifth line. */
 .approval-text-box {
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: 0.5rem;
   background: var(--surface);
 }
@@ -308,16 +308,6 @@
   margin: 0;
 }
 
-.core-form .role-reread-toggle input[type="checkbox"] {
-  flex: none;
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
-  min-block-size: 0;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent-primary);
-}
-
 .role-reread-hint {
   margin: 0;
 }
@@ -395,7 +385,7 @@
 
 .role-set-options label {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   gap: var(--space-2);
   padding-block: var(--space-1);
   font-size: var(--text-sm);
@@ -460,7 +450,7 @@
 }
 
 .control-item + .control-item {
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .control-item-text {
@@ -596,8 +586,9 @@
   white-space: nowrap;
 }
 
-/* ADE-413: a role whose work ADE cannot see, beside its name in a roster. */
-.hook-status-chip {
+/* ADE-413: a role whose work ADE cannot see, beside its name in a roster.
+   ADE-530: a lead or PM that does not hear its messages, also in its header. */
+:is(.hook-status-chip, .deaf-mark) {
   padding: 0.125rem 0.5rem;
   border-radius: 0.625rem;
   background: color-mix(in srgb, var(--warn) 14%, transparent);

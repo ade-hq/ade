@@ -14,11 +14,13 @@ use super::{
 pub const FEATURE: &str = "agents";
 pub const REPORT_OP: &str = "adapter.report";
 pub const PROMPT_CONTEXT_OP: &str = "adapter.prompt_context";
+pub const STOP_CONTEXT_OP: &str = "adapter.stop_context";
 pub(crate) const OPS: &[&str] = &[
     "agent.start",
     "agent.relaunch",
     "agent.stop",
     "agent.usage",
+    "agent.client_prompts",
     "role.list",
     "role.set_sandbox",
     "role.set_profile",
@@ -34,6 +36,7 @@ pub(crate) const OPS: &[&str] = &[
 ];
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
 
+/// Which session a hook asks for. `adapter.stop_context` has the same arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PromptContextArgs {
@@ -45,6 +48,13 @@ pub struct PromptContextArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptContextResult {
     pub phone: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopContextResult {
+    /// What the agent goes on with in the same turn. Absent: the turn ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 wire_enum!(AccountClient {
@@ -112,7 +122,8 @@ wire_enum!(AdapterNote {
     UsageUnreadable,
     ManagedDialogue,
     StatuslineUnavailable,
-    LanguageNotApplied
+    LanguageNotApplied,
+    EndedUnreported
 });
 wire_enum!(AdapterErrorCode {
     RoleRunning,
@@ -200,6 +211,16 @@ pub struct AdapterBinding {
     /// when it asked for nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<RoleProfile>,
+}
+
+/// An OpenCode session that this launch took up goes on with another model than it last ran on
+/// (adapters.md 6.8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterModelChange {
+    pub model: String,
+    pub before: String,
+    /// `model` is the person's choice in ADE, and else what OpenCode's settings name.
+    pub picked: bool,
 }
 
 wire_enum!(AnswerLanguage { Ru, En });
@@ -313,6 +334,36 @@ pub struct ApplyPermissionDefaultResult {
     pub changed: usize,
     pub unchanged: usize,
     pub unsupported: usize,
+}
+
+wire_enum!(ClientPrompts {
+    Asks,
+    DoesNotAsk,
+    // The client's own model reviews its actions, and the person is asked only sometimes.
+    Reviews,
+    Unknown,
+});
+
+/// One start as the person set it up, with nothing pressed yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientPromptsArgs {
+    pub client: AccountClient,
+    pub project_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<AdapterCwd>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<bool>,
+}
+
+/// Nothing else that the client's settings say is told (adapters.md 2.1.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientPromptsResult {
+    pub prompts: ClientPrompts,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,6 +535,9 @@ pub struct RoleRecovery {
     pub next_check_at: Option<Timestamp>,
     pub deadline_at: Option<Timestamp>,
     pub last: Option<RecoveryLast>,
+    /// When adehq last restarted the role by itself because it stood after a limit reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restarted_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -881,6 +935,15 @@ pub enum DialogueItem {
         at: Option<Timestamp>,
         text: String,
     },
+    /// The client compacted the session's context here; `text` is its own summary.
+    Compaction {
+        offset: Seq,
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
+        text: String,
+        truncated: bool,
+    },
 }
 
 impl DialogueItem {
@@ -889,7 +952,8 @@ impl DialogueItem {
             Self::Message { offset, .. }
             | Self::ToolCall { offset, .. }
             | Self::ToolResult { offset, .. }
-            | Self::Error { offset, .. } => *offset,
+            | Self::Error { offset, .. }
+            | Self::Compaction { offset, .. } => *offset,
         }
     }
 }

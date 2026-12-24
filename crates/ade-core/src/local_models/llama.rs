@@ -255,6 +255,10 @@ pub(super) struct Llama {
     home: PathBuf,
     supervisor: Arc<Mutex<Supervisor>>,
     activity: Arc<Mutex<Activity>>,
+    /// ADE-22: launches offload to no device, so weights, context and compute stay on the CPU.
+    /// Off by default: placement then follows llama.cpp defaults (local-models.md "Managed
+    /// llama-server").
+    cpu_only: bool,
 }
 
 impl Llama {
@@ -273,11 +277,14 @@ impl Llama {
                     .with_readiness_timeout(MODEL_READY_BOUND),
             )),
             activity: Arc::default(),
+            cpu_only: false,
         }
     }
 
     pub(super) fn snapshot(&self) -> LlamaView {
         let activity = self.activity.lock().expect("llama-server activity");
+        // Before the engine and the models, which then have what a finished download installed.
+        let download = activity.download.as_ref().map(Download::snapshot);
         let runtime = self.runtime_view(&activity);
         let running = activity
             .loaded
@@ -300,11 +307,13 @@ impl Llama {
                 .map(|loaded| loaded.profile.name.clone()),
             running,
             disk_available_bytes: self.store.model_disk_available(),
-            download: activity.download.as_ref().map(Download::snapshot),
+            download,
         }
     }
 
     fn runtime_view(&self, activity: &Activity) -> ManagedView {
+        // Before the inventory, which then has what a finished install brought.
+        let install = activity.install.as_ref().map(InstallJob::progress);
         let inventory = self.store.inventory(LLAMA_SLOT);
         let failure = activity
             .failure
@@ -338,7 +347,7 @@ impl Llama {
             can_rollback: inventory.previous.is_some(),
             process,
             transition: activity.transition,
-            install: activity.install.as_ref().map(InstallJob::progress),
+            install,
             failure,
         }
     }
@@ -446,6 +455,8 @@ impl Llama {
                     profile,
                     weights,
                     running: None,
+                    cpu_only: self.cpu_only,
+                    key: String::new(),
                 },
             ))
         } else {
@@ -587,6 +598,9 @@ struct Loaded {
     profile: &'static Profile,
     weights: PathBuf,
     running: Option<RunningView>,
+    cpu_only: bool,
+    /// The bearer key of the current launch. It stays in core.
+    key: String,
 }
 
 #[derive(Deserialize)]
@@ -609,7 +623,7 @@ impl Loaded {
         let model = self.weights.join(&self.profile.model);
         let mut secret = [0u8; 32];
         getrandom::fill(&mut secret).map_err(|_| Failure::Process)?;
-        let key = hex::encode(secret);
+        self.key = hex::encode(secret);
         let mut env = Environment::new();
         env.set("HOME", home.as_os_str());
         if host_os() == HostOs::Windows {
@@ -619,31 +633,8 @@ impl Loaded {
         } else {
             env.set("PATH", "/usr/bin:/bin");
         }
-        env.set("LLAMA_API_KEY", &key);
-        let mut args: Vec<OsString> = [
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &address.port().to_string(),
-            "--alias",
-            &self.profile.name,
-            "--ctx-size",
-            &self.profile.context_tokens.to_string(),
-            "--parallel",
-            "1",
-            "--no-webui",
-            "--model",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-        args.push(model.as_os_str().into());
-        if let Some(projector) = &self.profile.projector {
-            args.extend([
-                "--mmproj".into(),
-                self.weights.join(projector).into_os_string(),
-            ]);
-        }
+        env.set("LLAMA_API_KEY", &self.key);
+        let args = self.arguments(address.port());
         let client = reqwest::Client::builder()
             .no_proxy()
             .retry(reqwest::retry::never())
@@ -652,7 +643,7 @@ impl Loaded {
             .build()
             .map_err(|_| Failure::Process)?;
         let origin = format!("http://{address}");
-        let probe = client.get(format!("{origin}/props")).bearer_auth(&key);
+        let probe = client.get(format!("{origin}/props")).bearer_auth(&self.key);
         let name = &self.profile.name;
         supervisor
             .start(which, args, env, |package| async move {
@@ -675,12 +666,47 @@ impl Loaded {
             })
             .await?;
         // b13361 replays the single-model server's last load event on this stream.
-        let report = client.get(format!("{origin}/models/sse")).bearer_auth(&key);
+        let report = client
+            .get(format!("{origin}/models/sse"))
+            .bearer_auth(&self.key);
         self.running = Some(RunningView {
             endpoint: format!("{origin}/v1"),
             gpus: reported_gpus(report).await,
         });
         Ok(())
+    }
+
+    /// The llama-server argument vector of one launch on the loopback `port`.
+    fn arguments(&self, port: u16) -> Vec<OsString> {
+        let mut args: Vec<OsString> = [
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--alias",
+            &self.profile.name,
+            "--ctx-size",
+            &self.profile.context_tokens.to_string(),
+            "--parallel",
+            "1",
+            "--no-webui",
+            "--model",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        args.push(self.weights.join(&self.profile.model).into_os_string());
+        if let Some(projector) = &self.profile.projector {
+            args.extend([
+                "--mmproj".into(),
+                self.weights.join(projector).into_os_string(),
+            ]);
+        }
+        if self.cpu_only {
+            // `none` keeps every layer, the cache and the projector on the CPU (b13361).
+            args.extend(["--device".into(), "none".into()]);
+        }
+        args
     }
 }
 

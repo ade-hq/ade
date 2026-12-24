@@ -1,0 +1,138 @@
+// What a press on a role that waits for its first start would start, in a project with a plan
+// (accounts.md 3.4). Its row in the project's list and in the common one say the same.
+import { createSignal } from "solid-js";
+import { usePlanMode } from "../accounts/AccountPlanStatus";
+import type { Common_AdapterRole } from "../ipc/wire.generated";
+import type { Hold } from "../shell/press";
+import { strings } from "../strings";
+import {
+  accountName,
+  createLaunchPreview,
+  createUnnamedPress,
+  isPaused,
+  launchLine,
+  namedArgs,
+  needsWholeRow,
+  newSessionPair,
+  shownAccount,
+  shownArgs,
+  unnamedReason,
+} from "./launch-account";
+import type { ProjectTerminalActions } from "./ProjectTerminals";
+import { rosterModel } from "./roster-model";
+
+export type WaitingLaunch = ReturnType<typeof createWaitingLaunch>;
+
+/** `hold`: the list draws what the core says after a press, and the press sends what it showed. */
+export function createWaitingLaunch(
+  controls: ProjectTerminalActions,
+  role: () => Common_AdapterRole,
+  hold: Hold,
+) {
+  const [asked, setAsked] = createSignal(0);
+  const planMode = usePlanMode({
+    actions: controls.accounts,
+    projectId: controls.projectId,
+    asked,
+  });
+  const launch = createLaunchPreview({
+    actions: controls.accounts,
+    args: () =>
+      planMode() === "managed"
+        ? {
+            project_id: controls.projectId(),
+            role_id: role().id,
+            session: "new",
+            ...namedArgs(role()),
+          }
+        : undefined,
+    version: () => [
+      controls.accounts()?.list(),
+      controls.accounts()?.projectRevision(controls.projectId()),
+      controls.operationError(),
+      asked(),
+    ],
+  });
+  const mode = hold(planMode);
+  const loading = hold(launch.loading);
+  const preview = hold(launch.preview);
+  /** The core has not named the account yet, so a press starts nothing. */
+  const naming = () => mode() === "loading" || loading();
+  const account = () => shownAccount(preview());
+  /** No account is named. The press of a paused project goes to the core, which weighs it. */
+  const unseen = () => mode() !== "none" && !account() && !isPaused(preview());
+  const unnamed = createUnnamedPress(unseen);
+  /**
+   * The client and the model that start. A model of the role's own keeps its client; without one
+   * the plan can give any, so nothing is named before the core names it.
+   */
+  const pair = () => {
+    const own = role();
+    if (mode() === "none") return own;
+    return newSessionPair(preview(), own) ?? (own.model ? own : undefined);
+  };
+  return {
+    naming,
+    account,
+    pair,
+    /** The pair in the list's words. */
+    model: () => {
+      const known = pair();
+      if (known) return rosterModel(known);
+      return mode() === "managed" && preview()
+        ? strings.core.launchAccount.planPicks
+        : strings.team.roster.live.accountAtLaunch;
+    },
+    /** Whether the account is the plan's to name, whatever it names now. */
+    planned: () => mode() !== "none",
+    /** The account cell holds a sentence, too long for its column. */
+    wholeRow: () => !naming() && needsWholeRow(preview()),
+    /** The account a person chose for the role, by its name, whether or not it can start now. */
+    chosenAccount: () => {
+      const choice = preview()?.choice;
+      return choice?.applies
+        ? accountName(controls.accounts(), choice.account_id)
+        : undefined;
+    },
+    /** The core answered, and the account is the plan's to give: nobody chose one for the role. */
+    accountByPlan: () => {
+      const shown = preview();
+      return mode() === "managed" && !!shown && !shown.choice?.applies;
+    },
+    /** The account cell of the row. */
+    line: hold(() => {
+      if (naming()) return strings.accounts.plan.checking;
+      const line = launchLine(
+        preview(),
+        "new",
+        undefined,
+        (id) => accountName(controls.accounts(), id),
+        // The row has no list of accounts to send the person to.
+        strings.core.paused.noPlanHere,
+      );
+      return (
+        line ??
+        (unseen()
+          ? unnamedReason(undefined)
+          : strings.team.roster.live.accountAtLaunch)
+      );
+    }),
+    asked,
+    /** Why the last press started nothing. */
+    why: () =>
+      unnamed.waiting() && !naming() ? unnamedReason(preview()) : undefined,
+    /** What a press sends of the account the row showed; `undefined`: it starts nothing. */
+    press() {
+      if (naming()) return undefined;
+      // A pause that came during the press is drawn after it.
+      if (isPaused(launch.preview()) && !isPaused(preview())) return undefined;
+      // The plan may give an account by now, with a client nobody saw: this press only asks.
+      if (unseen()) {
+        setAsked((times) => times + 1);
+        unnamed.made();
+        return undefined;
+      }
+      return shownArgs(preview());
+    },
+  };
+}

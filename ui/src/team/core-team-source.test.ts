@@ -464,6 +464,72 @@ describe("the core-backed team source", () => {
     expect(last(changes, "ALPHA-1")?.holderEnded).toBeNull();
   });
 
+  test("the row says why the holder stopped, also when no journal row told it (ADE-522)", async () => {
+    const core = new FakeCore();
+    const task = summary("t1", "ALPHA-1", {
+      step: "worker",
+      status: "waiting",
+      holder: {
+        holder: { kind: "role", role_id: "w1" },
+        assignment_id: "assignment-t1",
+        purpose: "work",
+      },
+    });
+    const stopped = (
+      why: Partial<
+        NonNullable<Common_TaskDetail["assignments"][number]["worker_ended"]>
+      >,
+    ) => {
+      const record = work(task, "2026-12-13T00:05:00.000Z");
+      const open = record.assignments[0]!;
+      return {
+        ...record,
+        assignments: [
+          { ...open, worker_ended: { ...open.worker_ended!, ...why } },
+        ],
+      };
+    };
+    core.tasks = [task];
+    core.details.set("t1", work(task, null));
+    const { changes } = await follow(core);
+    const why = () => last(changes, "ALPHA-1")?.holderStop;
+    const published = async (event: Common_TaskEvent | null) => {
+      core.updated(task, event);
+      await tick();
+      await tick();
+    };
+
+    // A recovery failed: the core writes the stop again and no journal row.
+    core.details.set("t1", stopped({ reason: "exited" }));
+    await published(null);
+    expect(last(changes, "ALPHA-1")?.holderEnded).toBeTruthy();
+    expect(why()).toMatchObject({ reason: "exited" });
+
+    // What is learned later about the same stop reaches the row too.
+    const until = "2026-12-13T05:00:00.000Z";
+    core.details.set("t1", stopped({ reason: "at_limit" }));
+    await published(null);
+    expect(why()).not.toHaveProperty("until");
+    core.details.set("t1", stopped({ reason: "at_limit", until }));
+    await published(null);
+    expect(why()).toMatchObject({ reason: "at_limit", until });
+
+    // A journal row carries the reason itself, a newer core's too.
+    const reads = core.reads("t1");
+    const newer = { reason: "moved_to_the_moon", evidence: "turn_report", at };
+    await published({
+      n: 1,
+      task_id: "t1",
+      project_id: projectId,
+      kind: "worker_ended",
+      by: { kind: "core" },
+      at,
+      data: { assignment_id: "assignment-t1", worker_ended: newer },
+    } as unknown as Common_TaskEvent);
+    expect(why()).toEqual(newer);
+    expect(core.reads("t1")).toBe(reads);
+  });
+
   test("board activity preserves a stopped worker until its execution resumes", async () => {
     const core = new FakeCore();
     const assignmentId = "assignment-t1";
@@ -616,6 +682,72 @@ describe("the core-backed team source", () => {
     expect(questions?.map((item) => [item.id, item.taskId])).toEqual([
       ["q1", "ALPHA-2"],
     ]);
+  });
+
+  test("a question that went up comes and goes with its own message and with its task (ADE-523)", async () => {
+    const core = new FakeCore();
+    const task = summary("t1", "ALPHA-1");
+    core.tasks = [task];
+    const { changes } = await follow(core);
+    const asked = mail("q1", "t1", {
+      from: { kind: "cli", session: "night" },
+      to: { kind: "role", role_id: "lead" },
+    });
+    const raised: Common_TaskMail = {
+      ...asked,
+      raised: { to: "owner", at: "2026-12-13T00:30:00.000Z", pm: "pm" },
+    };
+    const shown = () =>
+      lastOf(changes, "questions")?.questions.map((item) => item.id);
+
+    // Between two roles it is none of the owner's.
+    const reads = core.sent("mail.list").length;
+    core.mailUpdated(asked);
+    await tick();
+    expect(core.sent("mail.list")).toHaveLength(reads);
+
+    core.questions = [raised];
+    core.mailUpdated(raised);
+    await expect.poll(shown).toEqual(["q1"]);
+    expect(lastOf(changes, "questions")?.questions[0]).toMatchObject({
+      taskId: "ALPHA-1",
+      from: "cli:night",
+      unansweredBy: { asked: "lead", pm: "pm", sentAt: asked.sent_at },
+    });
+
+    // The work ends: no message says that the question is over.
+    core.questions = [];
+    core.updated(task);
+    await expect.poll(shown).toEqual([]);
+  });
+
+  test("a question is there as the core gave it, from the list and from a thread, also once it closed (ADE-523)", async () => {
+    const core = new FakeCore();
+    const task = summary("t1", "ALPHA-1");
+    core.tasks = [task];
+    core.details.set("t1", detail(task));
+    core.questions = [mail("q1", "t1")];
+    core.thread = [mail("q2", "t1")];
+    const { link, changes } = await follow(core);
+    await expect.poll(() => link.question("q1")).toEqual(mail("q1", "t1"));
+    expect(link.question("q2")).toBeUndefined();
+
+    link.open("ALPHA-1");
+    await expect.poll(() => link.question("q2")).toEqual(mail("q2", "t1"));
+
+    core.questions = [];
+    core.mailUpdated(
+      mail("a1", "t1", {
+        from: { kind: "owner" },
+        to: { kind: "role", role_id: "pm" },
+        kind: "answer",
+        reply_to: "q1",
+      }),
+    );
+    await expect
+      .poll(() => lastOf(changes, "questions")?.questions)
+      .toEqual([]);
+    expect(link.question("q1")).toEqual(mail("q1", "t1"));
   });
 
   test("a thread reaches a found message past mail.list's page (review B6)", async () => {

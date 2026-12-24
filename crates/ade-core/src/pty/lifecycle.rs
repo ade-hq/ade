@@ -1,18 +1,20 @@
 //! Reserve terminal holders durably before spawning. End a generation only
 //! after fencing its output and recording the platform's survivor evidence.
 
+mod client_prompts;
 mod gates;
 mod handovers;
 pub(crate) mod managed_plan;
 mod moves;
 mod past;
+pub(crate) use client_prompts::client_prompts;
 pub(crate) use past::list as past_sessions;
 mod queued_dispatch;
 mod reap;
 pub(crate) mod roles;
 mod worktree_sandbox;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
-pub(crate) use roles::recovery::Attempt as RecoveryAttempt;
+pub(crate) use roles::recovery::{Attempt as RecoveryAttempt, SESSION_OPEN};
 pub(crate) use roles::window_close;
 
 pub(crate) use gates::{GateClock, GateScope};
@@ -29,20 +31,22 @@ use std::{
 };
 
 use ade_platform::{
-    CanonicalPath, Containment, Environment, ExitStatus, LaunchSpec, PlatformError, Settled, Stage,
-    StopReport, UnitState,
+    CanonicalPath, Containment, Environment, ExitStatus, LaunchSpec, PlatformError, ProcessTree,
+    Settled, Stage, StopReport, UnitState,
 };
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
     accounts::{SIGN_IN_MARK, is_account_login, is_account_variable},
+    agents::opencode::server::Lease,
     claude::LaunchPlan,
     clients::start,
     ipc::{Receipt, error, internal, not_found, object, operation_view},
     store::{
         Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
         OperationProgress, OperationScope, OperationTarget, Store, TerminalRecord, UnitKind,
+        saved_session,
     },
     supervisor::{Service, now, project_view},
     wire::{
@@ -120,6 +124,8 @@ struct Spawn {
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
     account_pick: Option<Arc<managed_plan::Pick>>,
+    /// The project whose pause refuses this launch: the person did not ask for it.
+    unless_paused: Option<String>,
     /// Who wrote the launch prompt, when the person did not.
     prompt_from: Option<crate::wire::tasks::TaskActor>,
 }
@@ -458,6 +464,10 @@ impl Manager {
             let bindings = service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?;
             if let Accounts::Past(selection) = &start.accounts {
                 selection.check_shell(service, &store, &row, &mut spec.env)?;
+            } else if let Some(session) = saved_session(&row.shell) {
+                // A tab that starts again keeps its arguments, and another tab or an agent can have
+                // its session by now.
+                past::check_free(service, &store, session, &row.id)?;
             }
             for entry in &start.env {
                 spec.env.set(&entry.name, &entry.value);
@@ -515,6 +525,7 @@ impl Manager {
                 handover: None,
                 recovery: None,
                 account_pick: None,
+                unless_paused: None,
                 prompt_from: None,
             },
         )
@@ -541,6 +552,7 @@ impl Manager {
             mut handover,
             recovery,
             account_pick,
+            unless_paused,
             prompt_from,
         }: Spawn,
     ) -> Result<JsonObject> {
@@ -632,6 +644,7 @@ impl Manager {
         let contained = real_sandbox(service, sandbox);
         let mut inner_pid = None;
         let mut opencode = None;
+        let mut server = None;
         let mut managed_runtime = None;
         let child = role
             .as_mut()
@@ -687,6 +700,10 @@ impl Manager {
                     let store = store.lock().expect("store poisoned");
                     admission.recheck_before_spawn(service, &store)?;
                 }
+                if let Some(project) = &unless_paused {
+                    let store = store.lock().expect("store poisoned");
+                    managed_plan::refuse_paused(service, &store, project)?;
+                }
                 if let Some(pick) = &account_pick {
                     let admitted_at = role
                         .as_ref()
@@ -695,8 +712,9 @@ impl Manager {
                                 == crate::wire::agents::AdapterSessionMode::New
                         })
                         .map(|_| generation.started_at);
-                    let account =
-                        pick.recheck(service, &store.lock().expect("store poisoned"), admitted_at)?;
+                    let store = store.lock().expect("store poisoned");
+                    let account = pick.recheck_admitted(service, &store, admitted_at)?;
+                    drop(store);
                     pick.check_billing(service, &account, &spec)?;
                 }
                 let profile = if let Some(plan) = &role {
@@ -740,20 +758,28 @@ impl Manager {
                 } else {
                     (None, None)
                 };
+                #[cfg(test)]
+                if let Some(started) = super::tests_hook::started_server(row.project_id.as_deref())
+                {
+                    server = Some(started);
+                    return Err(roles::opencode_refused(
+                        crate::agents::opencode::server::Refusal::Server,
+                    ));
+                }
                 if let Some(plan) = role.as_ref().filter(|plan| {
                     plan.generation.binding.client == crate::wire::agents::AccountClient::OpenCode2
                 }) {
-                    let attached =
-                        crate::agents::opencode::server::attach(&service.platform, &mut spec, plan)
-                            .and_then(crate::agents::opencode::monitor::Monitor::start)
-                            .map_err(|_| {
-                                error(
-                                    ErrorCode::SpawnFailed,
-                                    "OpenCode 2 private server could not start",
-                                    false,
-                                    json!({"platform_code": "opencode_server"}),
-                                )
-                            })?;
+                    let attached = crate::agents::opencode::server::attach(
+                        &service.platform,
+                        &mut spec,
+                        plan,
+                        &mut server,
+                    )
+                    .and_then(|attached| {
+                        crate::agents::opencode::monitor::Monitor::start(attached)
+                            .map_err(Into::into)
+                    })
+                    .map_err(roles::opencode_refused)?;
                     opencode = Some(attached);
                 }
                 let mut spawn = |spec: &LaunchSpec| {
@@ -850,6 +876,12 @@ impl Manager {
         let child = match child {
             Ok(child) => child,
             Err(mut failure) => {
+                tracing::warn!(
+                    terminal = %row.id,
+                    generation = row.generation,
+                    code = %crate::log::wire(&failure.code),
+                    "terminal spawn failed"
+                );
                 if contained {
                     finish_sandbox(service, &row.id, row.generation);
                 }
@@ -861,20 +893,31 @@ impl Manager {
                 generation.end_reason = Some(EndReason::SpawnFailed);
                 generation.ended_at = Some(at);
                 generation.final_seq = Some(seq);
+                // The launch can fail after its private server started.
+                drop(opencode.take());
+                if let Some(left) = server.as_mut().and_then(Lease::end) {
+                    generation.unit_kind = unit_kind(left.tree.containment());
+                    generation.tree = Some(left.record);
+                    generation.survivors = Survivors::Possible;
+                    self.keep(&row.id, row.generation, vec![left.tree]);
+                }
+                let gone = generation.survivors == Survivors::None;
                 let mut store = store.lock().expect("store poisoned");
                 if let Some(mut adapter) = store
                     .claude_generation(&row.id, row.generation)
                     .map_err(store_failure)?
                 {
-                    adapter.end(at);
+                    adapter.end_unstarted(at);
                     store
                         .save_claude(&row.id, &adapter)
                         .map_err(store_failure)?;
-                    store.clean_claude_directory(
-                        &service.platform.paths.dirs().state,
-                        &row.id,
-                        row.generation,
-                    );
+                    if gone {
+                        store.clean_claude_directory(
+                            &service.platform.paths.dirs().state,
+                            &row.id,
+                            row.generation,
+                        );
+                    }
                     publish_role(
                         service,
                         &store,
@@ -895,11 +938,13 @@ impl Manager {
                 )?;
                 crate::project_run::changes(&run, &mut changes);
                 if let Some(commit) = &mut handover {
-                    store.clean_claude_directory(
-                        &service.platform.paths.dirs().state,
-                        &row.id,
-                        row.generation,
-                    );
+                    if gone {
+                        store.clean_claude_directory(
+                            &service.platform.paths.dirs().state,
+                            &row.id,
+                            row.generation,
+                        );
+                    }
                     handovers::fail(&mut commit.row, &failure);
                     changes.push(Change::PutHandover(&commit.row));
                 }
@@ -942,11 +987,7 @@ impl Manager {
         }
         generation.process = Some(child.tree.identity().clone());
         generation.tree = child.tree.record().ok();
-        generation.unit_kind = match child.tree.containment() {
-            Containment::Cgroup { .. } => UnitKind::Cgroup,
-            Containment::Job => UnitKind::Job,
-            Containment::Session { .. } => UnitKind::Session,
-        };
+        generation.unit_kind = unit_kind(child.tree.containment());
         {
             let mut kind = service.unit_kind.lock().expect("containment kind poisoned");
             if *kind == UnitKind::Unknown {
@@ -954,6 +995,12 @@ impl Manager {
             }
         }
         generation.state = GenerationState::Running;
+        tracing::info!(
+            terminal = %row.id,
+            generation = row.generation,
+            pid = child.tree.identity().pid,
+            "terminal spawned"
+        );
         let spawned_at = now();
         let launch = role.as_ref().map(|plan| {
             generation.started_at = spawned_at;
@@ -966,8 +1013,14 @@ impl Manager {
             )
         });
         let launch_view = launch.as_ref().map(|launch| launch.view(Instant::now()));
+        if let Some(monitor) = &opencode
+            && let Some(message) = role.as_ref().and_then(|plan| plan.managed_prompt.clone())
+        {
+            monitor.send_first(message);
+        }
         let process = Arc::new(Running {
             opencode: Mutex::new(opencode),
+            server: Mutex::new(server),
             managed: Mutex::new(managed_runtime),
             codex_role: codex_account.is_some(),
             codex_native: std::sync::OnceLock::new(),
@@ -993,6 +1046,8 @@ impl Manager {
             launch: Mutex::new(launch),
             last_task_report: std::sync::atomic::AtomicI64::new(0),
             turn_processes: Default::default(),
+            open_wait: Mutex::default(),
+            gate_pending: false.into(),
             sign_in_account,
         });
         row.state = State::Running;
@@ -1372,12 +1427,21 @@ impl Manager {
         Ok(result)
     }
 
+    /// What `recheck` asks until every tree of the ended generation is proved gone.
+    fn keep(&self, terminal: &str, generation: u64, trees: Vec<Arc<dyn ProcessTree>>) {
+        self.survivors
+            .lock()
+            .expect("PTY survivors poisoned")
+            .insert((terminal.to_owned(), generation), trees);
+    }
+
     fn remember(&self, session: &Session, generation: &GenerationRecord, process: Arc<Running>) {
         if generation.survivors == Survivors::Possible {
-            self.survivors
-                .lock()
-                .expect("PTY survivors poisoned")
-                .insert((session.id.clone(), generation.n), process.tree.clone());
+            let server = process.server.lock().expect("OpenCode server poisoned");
+            let trees = std::iter::once(process.tree.clone())
+                .chain(server.as_ref().map(Lease::tree))
+                .collect();
+            self.keep(&session.id, generation.n, trees);
         }
         session
             .running
@@ -1396,7 +1460,7 @@ impl Manager {
         stop_receipt: Option<(&Receipt, &OperationProgress)>,
     ) -> Result<Option<JsonObject>> {
         let (reason, status, grace) = exit;
-        let end = if let Some(status) = status
+        let mut end = if let Some(status) = status
             && session.ring.is_closed()
             && process.tree.unit().is_ok_and(|unit| unit.proves_empty())
         {
@@ -1441,6 +1505,7 @@ impl Manager {
         {
             monitor.reconcile_at_exit();
         }
+        end_server(&process, &mut end);
         let mut store = store.lock().expect("store poisoned");
         let mut row = terminal(&store, &session.id)?;
         let mut generation = store
@@ -1502,6 +1567,7 @@ impl Manager {
                 limited = crate::store::held_limit(&adapter);
                 adapter.read_turn_end();
             }
+            confirm_notices(&mut store, &row.id, &adapter)?;
             adapter.end(at);
             store
                 .save_claude(&row.id, &adapter)
@@ -1517,6 +1583,13 @@ impl Manager {
         }
         let since = store.task_max_event().map_err(store_failure)?;
         apply_end(&mut generation, end, reason, final_seq, at);
+        let after = crate::supervisor::duty::after_exit(
+            &store,
+            &generation,
+            &std::collections::HashMap::new(),
+            limited.is_some(),
+        )
+        .map_err(store_failure)?;
         row.state = if reason == EndReason::CoreStop {
             State::Lost
         } else {
@@ -1524,7 +1597,7 @@ impl Manager {
         };
         row.updated_at = at;
         let mut changes = vec![
-            Change::PutGeneration(&generation),
+            Change::EndGeneration(&generation, after),
             Change::PutTerminal(&row),
         ];
         if let Some(handover) = &captured {
@@ -2172,6 +2245,10 @@ fn update_adapter(
     permission: Option<crate::agents::managed::Permission>,
     hook_review: Option<bool>,
 ) -> Result<Option<String>> {
+    let overloads = (process.managed.lock().expect("managed transport poisoned"))
+        .as_mut()
+        .map(crate::agents::managed::Runtime::take_overloads)
+        .unwrap_or_default();
     let mut store = store.lock().expect("store poisoned");
     let Some(mut adapter) = store
         .claude_generation(&session.id, process.generation)
@@ -2229,6 +2306,10 @@ fn update_adapter(
             .sync_claude_usage(&session.id, &mut adapter, false)
             .map_err(store_failure)?;
     }
+    // These come from the running process too.
+    for overload in overloads {
+        adapter.overloaded(overload);
+    }
     adapter.binding.usage = store
         .generation_usage(&session.id, Some(process.generation))
         .map_err(store_failure)?;
@@ -2247,6 +2328,7 @@ fn update_adapter(
         .adapter_dirty
         .swap(false, std::sync::atomic::Ordering::AcqRel)
         || adapter.binding != before.binding
+        || adapter.session_model != before.session_model
         || launch_expired
     {
         let row = terminal(&store, &session.id)?;
@@ -2257,6 +2339,9 @@ fn update_adapter(
             &adapter.binding.role_id,
         );
         service.pty.publish_updated(service, &store, row)?;
+    }
+    if confirm_notices(&mut store, &session.id, &adapter)? {
+        crate::tasks::mail::flush(service, &store);
     }
     observe_task_turn(service, &mut store, session, process, &adapter, now())?;
     let grown = process
@@ -2282,6 +2367,20 @@ fn update_adapter(
         .claude_account(&session.id, process.generation)
         .map_err(store_failure)?
         .map(|binding| binding.account_id))
+}
+
+/// The agent has read what an idle wait brought it, once a later turn has ended by itself.
+fn confirm_notices(
+    store: &mut Store,
+    terminal: &str,
+    adapter: &crate::claude::Generation,
+) -> Result<bool> {
+    match adapter.read_through() {
+        Some(read) => store
+            .confirm_notices(terminal, adapter.generation, read)
+            .map_err(store_failure),
+        None => Ok(false),
+    }
 }
 
 fn observe_task_turn(
@@ -2427,6 +2526,43 @@ fn stop_generation(process: &Running, grace: Duration) -> End {
     End { stop, tree }
 }
 
+/// End the private server of the generation, if it has one, and wait for it: it writes the session,
+/// so the generation leaves no survivors only when its tab and this server are both proved gone.
+/// The tab has ended and the server has answered the last look at its session.
+fn end_server(process: &Running, end: &mut End) {
+    let mut server = process.server.lock().expect("OpenCode server poisoned");
+    let Some(lease) = server.as_mut() else {
+        return;
+    };
+    if let Some(monitor) = process
+        .opencode
+        .lock()
+        .expect("OpenCode monitor poisoned")
+        .as_mut()
+    {
+        monitor.detach();
+    }
+    let Some(left) = lease.end() else {
+        *server = None;
+        return;
+    };
+    // One tree is recorded for the next core, and an empty tab says nothing about the server.
+    if end.stop.unit.proves_empty() {
+        end.stop.unit = UnitState::Unknown {
+            reason: "the private server is not proved gone",
+        };
+        end.tree = Some(left.record);
+    }
+}
+
+fn unit_kind(containment: &Containment) -> UnitKind {
+    match containment {
+        Containment::Cgroup { .. } => UnitKind::Cgroup,
+        Containment::Job => UnitKind::Job,
+        Containment::Session { .. } => UnitKind::Session,
+    }
+}
+
 fn apply_end(
     generation: &mut GenerationRecord,
     end: End,
@@ -2450,6 +2586,15 @@ fn apply_end(
 
 fn publish_exit(service: &Service, terminal: &crate::wire::terminals::Terminal, final_seq: u64) {
     if let Some(exit) = terminal.exit.clone() {
+        // Every end of a generation passes here once (logging.md 3).
+        tracing::info!(
+            terminal = %terminal.id,
+            generation = terminal.generation,
+            exit_status = %crate::log::wire(&exit.status),
+            reason = %crate::log::wire(&exit.reason),
+            forced = exit.forced,
+            "terminal exited"
+        );
         service.hub.publish(
             SubscriptionData::TerminalExited {
                 terminal_id: terminal.id.clone(),

@@ -16,12 +16,13 @@ use crate::{
     notifications::Asks,
     store::{
         Millis, Store, StoreError,
-        tasks::{Inbox, NewMail},
+        tasks::{AnsweredNotice, Inbox, NewMail},
     },
     supervisor::{Service, now, timestamp},
     wire::{
         agents::AdapterHandoverUnavailable as Unavailable,
         common::{AuthScheme, Principal, PrincipalKind},
+        control::ControlSet,
         events::SubscriptionData,
         tasks::*,
     },
@@ -129,6 +130,8 @@ pub(crate) struct Reader {
     pub(crate) holder: TaskHolder,
     /// A role's generation as its connection names it.
     pub(crate) generation: Option<(String, u64)>,
+    /// The answer ends a wait, which the agent can have left open between its turns.
+    waits: bool,
 }
 
 impl Reader {
@@ -152,7 +155,20 @@ impl Reader {
             project_id: project_id.ok_or_else(denied)?,
             holder,
             generation,
+            waits: op == "event.wait",
         })
+    }
+
+    /// The agent stands between two turns, so its conversation gets only the word that the wait
+    /// is over, and not yet what it brought (tasks.md 3.2).
+    fn idle(&self, store: &Store) -> Result<bool, TaskFault> {
+        let Some((terminal, number)) = self.generation.as_ref().filter(|_| self.waits) else {
+            return Ok(false);
+        };
+        Ok(store
+            .claude_generation(terminal, *number)
+            .map_err(|_| internal())?
+            .is_some_and(|adapter| adapter.turn.end.is_some()))
     }
 
     pub(crate) fn inbox<'a>(&'a self, task_id: Option<&'a str>) -> Inbox<'a> {
@@ -178,6 +194,7 @@ impl Reader {
             return Err(crate::ipc::Fault::CapabilityRevoked.into_error());
         }
         let at = now();
+        let idle = self.idle(store)?;
         let mut bytes = 0;
         let mut ids = Vec::new();
         let messages: Vec<TaskMail> = messages
@@ -192,7 +209,7 @@ impl Reader {
                     ids.push(message.id.clone());
                     message.delivery.deliveries += 1;
                     message.delivery.delivered_at = Some(timestamp(at));
-                    if message.kind == TaskMailKind::Notice {
+                    if message.kind == TaskMailKind::Notice && !idle {
                         message.delivery.state = TaskMailDeliveryState::Acked;
                         message.delivery.acked_at = Some(timestamp(at));
                     } else {
@@ -214,6 +231,7 @@ impl Reader {
             reader: self.clone(),
             ids,
             receipts,
+            idle,
             at,
             claim,
         };
@@ -228,6 +246,7 @@ pub(crate) struct Delivery {
     /// The queued messages the answer carries.
     ids: Vec<String>,
     receipts: Vec<String>,
+    idle: bool,
     at: Millis,
     claim: Claim,
 }
@@ -264,7 +283,7 @@ impl Delivery {
             .map(|(terminal, number)| (terminal.as_str(), *number));
         if store
             .consume_ci_notices(self.reader.inbox(None), &self.receipts, self.at)
-            .and_then(|()| store.deliver_mail(&self.ids, generation, self.at))
+            .and_then(|()| store.deliver_mail(&self.ids, generation, self.idle, self.at))
             .is_err()
         {
             service.trace("mail.delivery_failed");
@@ -392,16 +411,17 @@ pub(crate) fn flush(service: &Service, store: &Store) {
     }
 }
 
-/// The part of the mail that moves with time (tasks.md 3.2).
-pub(crate) fn tick(service: &Service, store: &mut Store, at: Millis) {
+/// The part of the mail that moves with time (tasks.md 3.2 and 3.6).
+pub(crate) fn tick(service: &Arc<Service>, store: &mut Store, at: Millis) {
     if store.expire_mail(service.mail.lease_ms, at).is_err() {
         service.trace("mail.expiry_failed");
     }
+    super::raised::tick(service, store, at);
     flush(service, store);
 }
 
 impl Service {
-    pub(crate) fn mail_tick(&self) {
+    pub(crate) fn mail_tick(self: &Arc<Self>) {
         let Some(store) = self.store_handle() else {
             return;
         };
@@ -413,6 +433,8 @@ impl Service {
 /// A message checked and ready to be written, with what its answer carries.
 pub(crate) struct Outgoing {
     pub(crate) mail: NewMail,
+    /// For the one who was asked, when somebody else answers.
+    pub(crate) answered: Option<AnsweredNotice>,
     pub(crate) result: MailResult,
     pub(crate) comparison_assignment: Option<TaskAssignment>,
 }
@@ -430,7 +452,7 @@ pub(crate) fn prepare_send(
         return Err(invalid("/args/text", "A message holds at most 16 KiB"));
     }
     let to = recipient(store, caller, args)?;
-    let kind = match args.kind {
+    let mut kind = match args.kind {
         None | Some(MailSendArgsKind::Note) => TaskMailKind::Note,
         Some(MailSendArgsKind::Question) => TaskMailKind::Question,
         Some(MailSendArgsKind::Answer) => TaskMailKind::Answer,
@@ -452,17 +474,36 @@ pub(crate) fn prepare_send(
     let replied = args
         .reply_to
         .as_ref()
-        .map(|id| addressed_to(store, caller, OP, id, &project.id))
+        .map(|id| replied_to(store, caller, OP, id, &project.id))
         .transpose()?;
-    if kind == TaskMailKind::Answer
-        && !replied
-            .as_ref()
-            .is_some_and(|message| message.kind == TaskMailKind::Question)
-    {
-        return Err(invalid("/args/reply_to", "An answer replies to a question"));
-    }
     let at = now();
     let from = record::actor(caller)?;
+    let mut answered = None;
+    if kind == TaskMailKind::Answer {
+        let question = replied
+            .filter(|message| message.kind == TaskMailKind::Question)
+            .ok_or_else(|| invalid("/args/reply_to", "An answer replies to a question"))?;
+        let asker = chain::actor_holder(&question.from);
+        if asker.is_some() && asker != mailbox_holder(&to) {
+            return Err(invalid("/args/to", "An answer goes to the one who asked"));
+        }
+        if store
+            .question_is_open(&question.id)
+            .map_err(|_| internal())?
+        {
+            answered = super::raised::answered(store, &question, &from, &args.text, at)?;
+        } else {
+            // Somebody was first, or the work it was about is over (tasks.md 3.6).
+            kind = TaskMailKind::Note;
+        }
+    }
+    // A question to whoever gave the task is about that task, named or not.
+    let task_id = match &args.task_id {
+        None if kind == TaskMailKind::Question => dispatcher(store, caller)?
+            .filter(|(holder, _)| mailbox_holder(&to).as_ref() == Some(holder))
+            .map(|(_, task)| task),
+        named => named.clone(),
+    };
     let owner_source = match (&from, principal.kind, principal.via) {
         (TaskActor::Owner, PrincipalKind::Owner, AuthScheme::Peer) => {
             Some(TaskMailSource::Computer)
@@ -477,7 +518,7 @@ pub(crate) fn prepare_send(
     let mail = NewMail {
         id: Uuid::now_v7().to_string(),
         project_id: project.id,
-        task_id: args.task_id.clone(),
+        task_id,
         from,
         owner_source,
         to,
@@ -502,6 +543,7 @@ pub(crate) fn prepare_send(
         text: mail.text.clone(),
         reply_to: mail.reply_to.clone(),
         sent_at: timestamp(at),
+        raised: None,
         delivery: TaskMailDelivery {
             state: TaskMailDeliveryState::Queued,
             reach: TaskMailDeliveryReach::OnRead,
@@ -515,6 +557,7 @@ pub(crate) fn prepare_send(
     message.delivery.reach = reach(service, store, &message);
     Ok(Outgoing {
         mail,
+        answered,
         result: MailResult { message },
         comparison_assignment,
     })
@@ -633,7 +676,7 @@ fn recipient(
         }
         TaskMailTo::Cli { session: name } => session(name)?,
         TaskMailTo::Owner => TaskMailbox::Owner,
-        TaskMailTo::Dispatcher => match dispatcher(store, caller)? {
+        TaskMailTo::Dispatcher => match dispatcher(store, caller)?.map(|(holder, _)| holder) {
             Some(TaskHolder::Role { role_id }) => role(&role_id)?,
             Some(TaskHolder::Cli { session: name }) => session(&name)?,
             // The owner has no mailbox for this: the agent returns the task as blocked.
@@ -653,8 +696,8 @@ fn recipient(
     Ok(to)
 }
 
-/// Who gave the caller its open `work` or `review` assignment.
-fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<TaskHolder>, TaskFault> {
+/// Who gave the caller its open `work` or `review` assignment, and the task it is of.
+fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<(TaskHolder, String)>, TaskFault> {
     let Caller::Role { role_id, .. } = caller else {
         return Ok(None);
     };
@@ -666,13 +709,41 @@ fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<TaskHolder>, Task
                 && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
                 && matches!(&assignment.holder, TaskHolder::Role { role_id: held } if held == role_id)
         }) {
-            return Ok(chain::dispatcher(&assignments, assignment));
+            return Ok(chain::dispatcher(&assignments, assignment).map(|holder| (holder, id)));
         }
     }
     Ok(None)
 }
 
-/// A message of this project that the caller may confirm or reply to.
+/// A message that the caller may reply to: its own, or a question that went up to it because nobody
+/// answered (tasks.md 3.6).
+fn replied_to(
+    store: &Store,
+    caller: &Caller,
+    op: &str,
+    id: &str,
+    project: &str,
+) -> Result<TaskMail, TaskFault> {
+    let raised = store
+        .mail(id)
+        .map_err(|_| internal())?
+        .filter(|message| message.project_id == project && message.kind == TaskMailKind::Question)
+        .filter(|question| {
+            question.raised.as_ref().is_some_and(|raised| {
+                if *caller == Caller::Owner {
+                    raised.to == TaskRaisedTo::Owner
+                } else {
+                    raised.pm.is_some() && caller.seat() == Some(ControlSet::Pm)
+                }
+            })
+        });
+    match raised {
+        Some(question) => Ok(question),
+        None => addressed_to(store, caller, op, id, project),
+    }
+}
+
+/// A message of this project that is the caller's: to confirm, or to reply to.
 fn addressed_to(
     store: &Store,
     caller: &Caller,
@@ -705,7 +776,7 @@ pub(crate) fn sent(service: &Arc<Service>, store: &Store, mail: &NewMail) {
     flush(service, store);
     let question = mail.kind == TaskMailKind::Question && mail.to == TaskMailbox::Owner;
     if question {
-        notify_owner(service, store, mail);
+        notify_owner(service, store, &mail.project_id, &mail.from, &mail.id);
     }
     if !(question || mail.kind == TaskMailKind::Answer) {
         return;
@@ -751,16 +822,20 @@ pub(super) fn asker(store: &Store, from: &TaskActor) -> Option<(String, Option<S
 
 /// The notice of core-ipc 4.9. It names who asks and never what, and opens the
 /// question in the list of what waits.
-fn notify_owner(service: &Arc<Service>, store: &Store, mail: &NewMail) {
-    let (Ok(Some(project)), Some((name, _))) =
-        (store.project(&mail.project_id), asker(store, &mail.from))
-    else {
+pub(super) fn notify_owner(
+    service: &Arc<Service>,
+    store: &Store,
+    project: &str,
+    from: &TaskActor,
+    question: &str,
+) {
+    let (Ok(Some(project)), Some((name, _))) = (store.project(project), asker(store, from)) else {
         service.trace("notifications.question_unreadable");
         return;
     };
     service
         .notifications
-        .owner_asked(service, Asks::Question, (&project.name, &name), &mail.id);
+        .owner_asked(service, Asks::Question, (&project.name, &name), question);
 }
 
 pub(crate) fn inbox(

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    accounts::AccountClient,
+    accounts::{AccountClient, LimitGateKind},
     common::{Timestamp, Topic, Uuid7},
     present_nullable,
 };
@@ -188,7 +188,17 @@ wire_enum!(TaskWorkerEndedReason {
     TurnEnded,
     Exited,
     AtLimit,
-    NeedsApproval
+    NeedsApproval,
+    NeedsAnswer,
+    LimitReset,
+    NoAccount,
+    ResumedIdle,
+    StartUnconfirmed,
+    SignedOut,
+    TurnFailed,
+    Refused,
+    GateStop,
+    AccountRemoved
 });
 
 wire_enum!(TaskWorkerEndedEvidence {
@@ -196,7 +206,8 @@ wire_enum!(TaskWorkerEndedEvidence {
     TurnReport,
     Quiet,
     ProcessExit,
-    AdapterState
+    AdapterState,
+    TurnError
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +215,28 @@ pub struct TaskWorkerEnded {
     pub reason: TaskWorkerEndedReason,
     pub evidence: TaskWorkerEndedEvidence,
     pub at: Timestamp,
+    /// `quiet`: the last sign of work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
+    /// The id of the tab's wait it stands on (waiting.md 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<String>,
+    /// The reset of the limit or of the bound; for `no_account` the first known time that can bring
+    /// an account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
+    /// `gate_stop`: the bound that adehq stopped the agent at (accounts.md 4.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<LimitGateKind>,
+    /// `at_limit`, `gate_stop`, `no_account` and `exited`: the agent goes on without anybody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goes_on: Option<bool>,
+    /// `no_account`: the hold or the overload that it waited for is over, and nobody goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_over: Option<bool>,
+    /// The client's own code of a failed turn, never its message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 wire_enum!(TaskContinuesCause {
@@ -592,6 +625,7 @@ wire_enum!(TaskEventKind {
     SessionChanged,
     Reassigned,
     WorkerEnded,
+    Raised,
     HeadChanged,
     ReviewSubmitted,
     FindingResolved,
@@ -605,6 +639,8 @@ wire_enum!(TaskEventKind {
     Reopened,
     Regression
 });
+
+wire_enum!(TaskRaisedTo { Pm, Owner });
 
 wire_enum!(TaskEventDataCause {
     Restart,
@@ -642,6 +678,14 @@ pub struct TaskEventData {
     pub to: Option<TaskHolder>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<TaskText>,
+    /// `worker_ended`: a copy of the record as it was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_ended: Option<TaskWorkerEnded>,
+    /// `raised`: the question or the unread notice. `to` is then the PM that was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<Uuid7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raised_to: Option<TaskRaisedTo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -674,6 +718,9 @@ wire_enum!(TaskNoticeEvent {
     Verdict,
     Withdrawn,
     WorkerStopped,
+    Unanswered,
+    Unread,
+    Answered,
     CiFinal,
     CiStalled,
     Reassigned,
@@ -697,6 +744,9 @@ pub struct TaskNotice {
     pub error: Option<super::common::Error<super::common::ErrorCode>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<TaskSubjectRef>,
+    /// `unanswered` and `answered`: the question. `unread`: the oldest unread notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<Uuid7>,
     pub event: TaskNoticeEvent,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub n: Option<u64>,
@@ -788,6 +838,16 @@ pub struct ProposalVerdictMail {
     pub option_id: String,
 }
 
+/// The last step a question or an unread event went up (tasks.md 3.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskMailRaised {
+    pub to: TaskRaisedTo,
+    pub at: Timestamp,
+    /// The role that was asked at the step to the PM, when there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pm: Option<Uuid7>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMail {
     pub id: Uuid7,
@@ -808,6 +868,8 @@ pub struct TaskMail {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub reply_to: Option<Uuid7>,
     pub sent_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raised: Option<TaskMailRaised>,
     pub delivery: TaskMailDelivery,
 }
 
@@ -1702,6 +1764,8 @@ pub struct MailListArgs {
     pub to_owner: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unanswered: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread_raised: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -17,6 +17,7 @@ import type {
   Common_RoleProfileInput,
   Common_RoleRecovery,
   Common_TaskDetail,
+  Common_TaskEvent,
   Common_TaskMail,
   Common_TaskMergeCheck,
   Common_Terminal,
@@ -519,7 +520,28 @@ export type WaitingFixture = {
   terminals: Common_Terminal[];
   proposals: Owner_pages_proposal[];
   questions: Common_TaskMail[];
+  /** What roles have not read and went up to the owner (tasks.md 3.6). */
+  unread?: Common_TaskMail[];
+  /**
+   * Questions that somebody answered before the window heard of it: the core
+   * keeps the owner's answer to them as a note. Without them every answer counts.
+   */
+  late?: readonly string[];
+  /** Questions the core has only once `waitingCore(page, "ask", id)` says so. */
+  later?: readonly Common_TaskMail[];
+  /** The core takes the owner's answer only once `waitingCore(page, "release")` says so. */
+  holdAnswer?: boolean;
+  /** The messages of tasks, newest first; without them a thread is empty. */
+  thread?: Common_TaskMail[];
+  /**
+   * `settle` also puts the other role's answer into the thread, which shows
+   * that a task was read again. Without it the question only closes, as at the
+   * end of its asker's work.
+   */
+  threadAnswers?: boolean;
   tasks: Common_TaskDetail[];
+  /** `task.events` by task id; a task without them has none. */
+  events?: Record<string, Common_TaskEvent[]>;
   /** `merge.check` by task id. */
   checks: Record<string, Common_TaskMergeCheck>;
   /** What a tab in «Писать в диалоге» asks to allow, by terminal id. */
@@ -542,7 +564,8 @@ export type WholeInput = {
 };
 
 /** What a test does in the page's core, as another window or the core would. */
-type WaitingAction = "answer" | "next" | "recover";
+type WaitingAction =
+  "answer" | "ask" | "next" | "recover" | "release" | "settle";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
 type TerminalProbe = (terminal: Common_Terminal) => void;
 
@@ -624,6 +647,17 @@ export type ControlSetup = {
   newRolesPermission?: "default" | "full";
   /** The setting changes elsewhere before the core applies it to the roles. */
   settingChanges?: boolean;
+  /**
+   * The answer to `usage.limits` (usage.md 5.3), or its refusal; the core then
+   * offers `usage`. An account's `place` follows from its `projects`.
+   */
+  usageLimits?: Result<"usage.limits"> | "refused";
+  /**
+   * What `account.plan.preview` answers for these waiting roles, by role id
+   * (accounts.md 3.4). Their projects have a plan, the others do not. Without
+   * it the core offers no `account_plan`.
+   */
+  planPreviews?: Record<string, Result<"account.plan.preview">>;
 };
 
 type PaletteSearchEntry = {
@@ -888,6 +922,8 @@ function controlBridge(setup: BridgeSetup) {
     ...setup.waiting,
     failing: new Set(setup.waiting.failing),
     answered: new Set<string>(),
+    late: new Set(setup.waiting.late),
+    held: undefined as (() => void) | undefined,
   };
   /**
    * The core's rule for an open request (docs/contracts/waiting.md). Any other
@@ -918,6 +954,8 @@ function controlBridge(setup: BridgeSetup) {
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
     ...(waiting ? ["tasks"] : []),
     ...(setup.createProject ? ["create_project"] : []),
+    ...(setup.usageLimits ? ["usage"] : []),
+    ...(setup.planPreviews ? ["account_plan"] : []),
     // Without it the page does not ask for an account's model options.
     ...(setup.hooksQuestion ? ["account_model_catalog"] : []),
   ];
@@ -948,7 +986,7 @@ function controlBridge(setup: BridgeSetup) {
       id: `${id.slice(0, -1)}f`,
       from: { kind: "owner" },
       to: question.from,
-      kind: "answer",
+      kind: waiting?.late.has(id) ? "note" : "answer",
       text: words,
       reply_to: id,
       sent_at: new Date().toISOString(),
@@ -1010,7 +1048,13 @@ function controlBridge(setup: BridgeSetup) {
     if (!waiting) return undefined;
     const ofProject = <T extends { project_id: string }>(rows: T[]) =>
       rows.filter((row) => row.project_id === args.project_id);
-    if (waiting.failing.has(`${op}:${String(args.project_id)}`))
+    // `mail.list.unread` refuses that one list and leaves the other mail.
+    const list = args.unread_raised === true ? `${op}.unread` : op;
+    if (
+      [op, list].some((name) =>
+        waiting.failing.has(`${name}:${String(args.project_id)}`),
+      )
+    )
       return () => refuse(id, "unavailable");
     switch (op) {
       case "proposal.list":
@@ -1026,6 +1070,18 @@ function controlBridge(setup: BridgeSetup) {
         requests.push({ op, args });
         const target = op === "mail.send" ? args.reply_to : args.proposal_id;
         const words = op === "mail.send" ? args.text : args.words;
+        if (op === "mail.send" && waiting.holdAnswer) {
+          waiting.held = () => {
+            const kept = settleWaiting(
+              String(target),
+              undefined,
+              String(words),
+            );
+            if (kept) reply(id, kept);
+            else refuse(id, "not_found");
+          };
+          return () => undefined;
+        }
         const settled = settleWaiting(
           String(target),
           args.option_id as string | undefined,
@@ -1040,7 +1096,13 @@ function controlBridge(setup: BridgeSetup) {
               ? ofProject(waiting.questions).filter(
                   (item) => !waiting.answered.has(item.id),
                 )
-              : [],
+              : args.unread_raised
+                ? ofProject(waiting.unread ?? []).filter(
+                    (item) => !waiting.answered.has(item.id),
+                  )
+                : ofProject(waiting.thread ?? []).filter(
+                    (item) => item.task_id === args.task_id,
+                  ),
             next: null,
           });
       case "dialogue.turn": {
@@ -1087,7 +1149,11 @@ function controlBridge(setup: BridgeSetup) {
         return () => (task ? reply(id, { task }) : refuse(id, "not_found"));
       }
       case "task.events":
-        return () => reply(id, { events: [], next: null });
+        return () =>
+          reply(id, {
+            events: waiting.events?.[String(args.task_id)] ?? [],
+            next: null,
+          });
       case "merge.check": {
         const check = waiting.checks[String((args.task_ids as string[])[0])];
         return () => (check ? reply(id, { check }) : refuse(id, "not_found"));
@@ -1116,6 +1182,49 @@ function controlBridge(setup: BridgeSetup) {
       publishTab({
         ...next,
         agent: { ...terminal.agent, state: "waiting_approval" },
+      });
+    } else if (action === "release") {
+      const held = waiting?.held;
+      if (waiting) waiting.held = undefined;
+      held?.();
+    } else if (action === "ask") {
+      const mail = waiting?.later?.find((item) => item.id === id);
+      if (!waiting || !mail) return;
+      // The core lists the newest first.
+      waiting.questions = [mail, ...waiting.questions];
+      publish("mail.updated", { message: mail });
+    } else if (action === "settle") {
+      // Another role answered or read what had gone up to the owner. The core
+      // publishes that message, and nothing from or to the owner.
+      const mail = [
+        ...(waiting?.questions ?? []),
+        ...(waiting?.unread ?? []),
+      ].find((item) => item.id === id);
+      if (!waiting || !mail) return;
+      waiting.answered.add(id);
+      waiting.late.add(id);
+      if (
+        waiting.threadAnswers &&
+        mail.kind === "question" &&
+        mail.from.kind === "role" &&
+        waiting.thread
+      )
+        waiting.thread = [
+          {
+            ...mail,
+            id: `${id.slice(0, -1)}e`,
+            from: mail.to,
+            to: mail.from,
+            kind: "answer",
+            text: "Уже решили.",
+            reply_to: id,
+            sent_at: new Date().toISOString(),
+            raised: undefined,
+          },
+          ...waiting.thread,
+        ];
+      publish("mail.updated", {
+        message: { ...mail, delivery: { ...mail.delivery, state: "acked" } },
       });
     } else {
       waiting?.failing.clear();
@@ -1179,6 +1288,27 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { worktrees: [] });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "usage.limits": {
+        const limits = setup.usageLimits;
+        if (!limits) break;
+        if (limits === "refused") return refuse(id, "unavailable");
+        const { project_id } = args;
+        return reply(id, {
+          ...limits,
+          accounts: limits.accounts.map((account) => ({
+            ...account,
+            ...(project_id
+              ? {
+                  place: account.projects.some(
+                    (project) => project.project_id === project_id,
+                  )
+                    ? "bound"
+                    : "other",
+                }
+              : {}),
+          })),
+        });
+      }
       case "account.project.get":
         return reply(id, {
           settings: {
@@ -1187,6 +1317,26 @@ function controlBridge(setup: BridgeSetup) {
             allowed: [],
           },
         });
+      case "account.plan.get":
+        if (!setup.planPreviews) break;
+        return reply(id, {
+          revision: 1,
+          mode: roles.some(
+            (item) =>
+              item.project_id === args.project_id &&
+              setup.planPreviews?.[item.id],
+          )
+            ? "managed"
+            : "legacy",
+          plan: null,
+          roles: [],
+          limits: [],
+        });
+      case "account.plan.preview": {
+        const named = setup.planPreviews?.[String(args.role_id)];
+        if (!named) break;
+        return reply(id, named);
+      }
       case "role.list":
         return reply(id, {
           roles: roles.filter(

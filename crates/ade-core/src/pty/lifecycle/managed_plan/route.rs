@@ -15,7 +15,7 @@ use crate::{
     wire::{
         accounts::{AccountBinding, ResolvedBy, parse_limit_timestamp},
         agents::{AdapterSessionMode, RelaunchArgs},
-        common::{Principal, PrincipalKind},
+        common::Principal,
         projects::ProjectOrigin,
     },
 };
@@ -37,7 +37,7 @@ pub(in crate::pty::lifecycle) enum Choice {
 impl Choice {
     /// Only the owner and their phone choose. An agent's request never changes the choice.
     pub fn of(principal: &Principal, named: bool, by_plan: bool) -> Self {
-        if !matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
+        if !is_person(principal) {
             Self::Keep
         } else if by_plan {
             Self::Plan
@@ -585,6 +585,7 @@ impl Press {
             }
         }
         let (kind, review) = active_route(db, &self.role)?;
+        let request = self.request(&db.lock().expect("store poisoned"), kind)?;
         // Settings that forbid full access are the reason, and not a lack of room.
         let mut forbidden = None;
         loop {
@@ -592,7 +593,7 @@ impl Press {
                 service,
                 db,
                 self.plan.clone(),
-                self.request(kind),
+                request.clone(),
                 review.clone(),
                 &self.cwd,
                 (
@@ -638,21 +639,25 @@ impl Press {
         }
     }
 
-    fn request(&self, kind: Kind) -> pick::Request {
+    fn request(&self, store: &Store, kind: Kind) -> Result<pick::Request> {
         let source = self
             .source
             .as_ref()
             .map(|source| source.account_id.as_str());
-        let Some(model) = &self.model else {
-            return match source {
-                Some(source) => successor(&self.role, kind, source, true),
-                None => new_start(&self.role.project_id, kind, self.role.session.is_none()),
-            };
-        };
         let client = self.client.unwrap_or(self.role.client);
-        let same = client == self.role.client;
         let named = self.effort.as_deref();
-        exact(
+        let Some(source) = source else {
+            let model = self.model.as_deref();
+            let effort = asked_effort(&self.role, client, model, named)?;
+            let unbound = self.role.session.is_none();
+            let asked = (client, model, effort);
+            return Ok(named_start(&self.role.project_id, kind, unbound, asked));
+        };
+        let Some(model) = &self.model else {
+            return successor(store, &self.role, kind, source);
+        };
+        let same = client == self.role.client;
+        Ok(exact(
             &self.role.project_id,
             kind,
             pick::Tuple {
@@ -660,10 +665,10 @@ impl Press {
                 model: model.clone(),
                 effort: named
                     .or(self.role.effort.as_deref().filter(|_| same))
-                    .and_then(effort),
+                    .and_then(Effort::level),
             },
             source,
-        )
+        ))
     }
 }
 
@@ -678,9 +683,9 @@ fn no_room_there(account: &str, cause: &super::super::Failure) -> Option<OwnAcco
     })
 }
 
-/// A request for one model, whether or not the project's table lists it: the plan picks only the
+/// The session on one model, whether or not the project's table lists it: the plan picks only the
 /// account. The owner's limits on models and effort still count.
-fn exact(project: &str, kind: Kind, mut tuple: pick::Tuple, source: Option<&str>) -> pick::Request {
+fn exact(project: &str, kind: Kind, mut tuple: pick::Tuple, source: &str) -> pick::Request {
     if tuple.effective().is_none() {
         // The effort the picker pins for a model without one.
         tuple.effort = Some(Effort::Medium);
@@ -697,14 +702,11 @@ fn exact(project: &str, kind: Kind, mut tuple: pick::Tuple, source: Option<&str>
             needs: BTreeSet::new(),
             tuple,
             tier: None,
-            account_id: source.unwrap_or_default().into(),
-            session_verified: source.is_some(),
+            account_id: source.into(),
+            session_verified: true,
         }),
-        // The session's own account is not a candidate here, so with a session it is a move.
-        purpose: match source {
-            Some(_) => pick::Purpose::Move,
-            None => pick::Purpose::Start,
-        },
+        // The session's own account is not a candidate here, so it is a move.
+        purpose: pick::Purpose::Move,
         ..request
     }
 }
@@ -727,12 +729,9 @@ pub(in crate::pty::lifecycle) fn again(
     };
     let excluded = others(&plan, account);
     let (kind, review) = active_route(db, role)?;
-    let tuple = pick::Tuple {
-        client: to.client,
-        model: model.clone(),
-        effort: to.effort.as_deref().and_then(effort),
-    };
-    let request = exact(&role.project_id, kind, tuple, None);
+    let level = to.effort.as_deref().and_then(Effort::level);
+    let asked = (to.client, Some(model.as_str()), level);
+    let request = named_start(&role.project_id, kind, false, asked);
     let scan = Scan {
         excluded,
         refresh: true,
@@ -780,8 +779,16 @@ pub(super) fn preview_launch(
             "retry_at": details.and_then(until_of),
         })
     });
+    let mut overloaded = None;
     let (next, reason, retry_at) = match press.by_plan(service, db, true) {
         Ok(route) => {
+            // Only a model that the person named starts anyway, and then they have to know.
+            if press.source.is_none()
+                && let Some(pick) = &route.pick
+            {
+                let store = db.lock().expect("store poisoned");
+                overloaded = overloaded_until(&store, &pick.selected.tuple)?;
+            }
             let model = route
                 .pick
                 .as_ref()
@@ -802,6 +809,19 @@ pub(super) fn preview_launch(
             (None, Some(reason_of(&cause)), until_of(&cause.details))
         }
         Err(cause) => return Err(cause),
+    };
+    // Said beside an account too: the person may start there and has to know of the pause. An
+    // invalid policy is for the press to name.
+    let store = db.lock().expect("store poisoned");
+    let paused = super::paused(service, &store, &press.role.project_id).unwrap_or(false);
+    drop(store);
+    let (reason, retry_at) = match overloaded {
+        _ if paused => (Some(PAUSED.into()), retry_at),
+        Some(until) => (
+            Some(OVERLOADED.into()),
+            Some(crate::supervisor::timestamp(until)),
+        ),
+        None => (reason, retry_at),
     };
     Ok(crate::ipc::object(json!({
         "outcome": null, "active": null, "limits": [], "skipped": [],

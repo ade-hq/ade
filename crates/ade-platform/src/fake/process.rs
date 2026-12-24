@@ -8,9 +8,10 @@ use super::pty;
 use super::world::{ChanId, FakeContainment, UnitId, World};
 use super::{CloseModel, Instance};
 use crate::api::ipc::UserId;
+use crate::api::paths::CanonicalPath;
 use crate::api::process::{
     ExactSurvivor, KILL_WAIT, KillOutcome, MEMBERS_BOUND, Members, PipedChild, PipedStdio,
-    ProcessSupervisor, ProcessTree, RecordedTree, StopReport, Survivors, UnitState,
+    ProcessIn, ProcessSupervisor, ProcessTree, RecordedTree, StopReport, Survivors, UnitState,
 };
 use crate::error::PlatformError;
 use crate::types::{BootId, Containment, ExitStatus, LaunchSpec, ProcessIdentity, Signal};
@@ -118,6 +119,10 @@ impl ProcessTree for FakeTree {
             processes,
             complete: state.complete(self.unit) && !hangs,
         })
+    }
+
+    fn parent(&self, pid: u32) -> Option<u32> {
+        self.inst.world.lock().procs.get(&pid)?.parent
     }
 
     fn signal(&self, signal: Signal) -> Result<(), PlatformError> {
@@ -405,6 +410,13 @@ impl FakeSupervisor {
 }
 
 impl ProcessSupervisor for FakeSupervisor {
+    fn processes_in(&self, dir: &CanonicalPath) -> Option<Vec<ProcessIn>> {
+        if self.inst.faults().programs_untold {
+            return None;
+        }
+        crate::processes_in(dir)
+    }
+
     fn recorded_cgroup_contains(&self, path: &str, pid: u32) -> Option<bool> {
         let state = self.inst.world.lock();
         let Some(process) = state.procs.get(&pid) else {

@@ -9,6 +9,7 @@ const degradedStates = [
   "store_too_new",
   "migration_failed",
   "foreign",
+  "locked",
   "unavailable",
 ] as const;
 

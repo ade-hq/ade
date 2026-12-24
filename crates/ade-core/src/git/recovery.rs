@@ -5,21 +5,16 @@ use std::io::Write;
 use ade_platform::{BootId, ProcessSupervisor, RecordedTree};
 use serde::Serialize;
 use serde_json::json;
-use uuid::Uuid;
 
-use crate::store::{
-    Change, OperationRecord, OperationRequest, OperationScope, ProjectRecord, UnitKind,
-    WorktreeRecord, hash_arguments,
-};
+use crate::store::{Change, OperationRecord, ProjectRecord, UnitKind, WorktreeRecord};
 use crate::wire::JsonObject;
-use crate::wire::common::{AuthScheme, Principal, PrincipalKind};
 use crate::wire::terminals::Survivors;
 use crate::wire::worktrees::{Holder, State};
 
 use super::create::{owns_creation_lock, settle_create};
 use super::operation::{
-    Effect, Pending, UNLOCK_OPERATION, UnlockPlan, is_git_operation, plan_of, publish_removed,
-    publish_worktree,
+    Effect, Pending, UNLOCK_OPERATION, UnlockPlan, is_git_operation, own_request, plan_of,
+    publish_removed, publish_worktree,
 };
 use super::registry::{find_listed, reconcile, rev_path, worktree};
 use super::remove::{finish_branch_with_survivors, settle_remove};
@@ -31,6 +26,7 @@ use super::{
 /// A project that fails is logged with its error code and does not stop the
 /// others; a later reconciliation can settle its pending steps.
 pub fn recover_worktrees_at_startup(context: &GitContext<'_>) -> Result<(), Error> {
+    super::changes::clear_index_copies(context.runner.platform.paths.as_ref());
     recover_projects(context, &mut std::io::stderr())
 }
 
@@ -183,6 +179,13 @@ fn settle(
             && operation.progress.phase.as_deref() == Some("deleting_branch")
         {
             finish_branch_with_survivors(context, &mut operation, cause)?;
+        } else if matches!(operation.plan.effect, Effect::Mend {}) {
+            let row = operation.row.clone();
+            settled_result(operation.finish(
+                context,
+                Change::PutWorktree(&row),
+                Err::<JsonObject, _>(cause),
+            ))?;
         } else {
             settled_result(operation.fail_with_survivors::<JsonObject>(context, cause))?;
         }
@@ -212,6 +215,16 @@ fn settle(
             cause,
             row_only,
         ))?,
+        Effect::Mend {} => {
+            let row = operation.row.clone();
+            settled_result(finish(
+                context,
+                &mut operation,
+                Change::PutWorktree(&row),
+                Err::<JsonObject, _>(cause),
+                row_only,
+            ))?;
+        }
         Effect::Unlock(plan) => {
             let mut row = operation.row.clone();
             let found = find_listed(context, &row, listed)?;
@@ -390,28 +403,9 @@ pub(super) fn retry_unlock(
     {
         return Ok(());
     }
-    // Reconciliation finishes the creation for the owner, whoever created the worktree: a device
-    // revoked since then cannot refuse it (core IPC §4.7), and the row's `created_op` still
-    // names the creation.
-    let principal = Principal {
-        kind: PrincipalKind::Owner,
-        via: AuthScheme::Peer,
-        role_id: None,
-        project_id: None,
-        generation: None,
-        device_id: None,
-        set: None,
-        session: None,
-    };
-    let request = OperationRequest {
-        op_id: Uuid::now_v7(),
-        op: UNLOCK_OPERATION.into(),
-        args_hash: hash_arguments(&JsonObject::new()).map_err(store_error)?,
-        target: None,
-        scope: OperationScope::default(),
-        principal,
-        core_instance: context.core_instance.into(),
-    };
+    // Reconciliation finishes the creation for the owner. The row's `created_op` still names the
+    // creation.
+    let request = own_request(context, UNLOCK_OPERATION, &JsonObject::new())?;
     let mut operation = Pending::new(
         &request,
         row.clone(),

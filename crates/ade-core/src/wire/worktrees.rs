@@ -8,11 +8,20 @@ use super::{
     common::{Error, OperationOutcome, Timestamp, Uuid7},
     envelope::Success,
     present_nullable,
+    tasks::TaskDiffFile,
 };
 
 /// Cleaning up the folders of finished tasks (core-ipc 4.4.9).
 pub(crate) const CLEANUP_FEATURE: &str = "worktree_cleanup";
-pub(crate) const CLEANUP_OPS: [&str; 2] = ["worktree.pin", "worktree.cleanup.plan"];
+pub(crate) const CLEANUP_OPS: [&str; 3] = [
+    "worktree.pin",
+    "worktree.cleanup.plan",
+    "worktree.cleanup.log",
+];
+
+/// What an agent changed in a folder and Git does not have yet (core-ipc 4.4.10).
+pub(crate) const CHANGES_FEATURE: &str = "worktree_changes";
+pub(crate) const CHANGES_OP: &str = "worktree.changes";
 
 /// A connection without the feature sees no pin on a worktree of a result.
 pub(crate) fn strip_pins(result: &mut JsonObject) {
@@ -40,7 +49,17 @@ pub(crate) fn hide_kept<C: PartialEq>(error: &mut Error<C>, kept: C, locked: C) 
 
 pub(crate) fn hide_cleanup(operation: &mut super::common::Operation) {
     match &mut operation.outcome {
-        OperationOutcome::Succeeded { result } => strip_pins(result),
+        OperationOutcome::Succeeded { result } => {
+            strip_pins(result);
+            // Only a removal by the list goes by a squash merge. To others the commit is merged.
+            if let Some(kind) = result
+                .get_mut("evidence")
+                .and_then(|evidence| evidence.get_mut("kind"))
+                .filter(|kind| **kind == "squashed")
+            {
+                *kind = "merged".into();
+            }
+        }
         OperationOutcome::Failed { error } => {
             hide_kept(error, "worktree_kept".into(), "worktree_locked".into());
         }
@@ -199,12 +218,27 @@ pub struct RemoveArgs {
     pub confirm_external: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ignored_digest: Option<String>,
+    /// Feature `worktree_cleanup`: a removal by the list. It excludes the three above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup: Option<ListedFolder>,
 }
 
+/// The folder's branch and commit as the list showed them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListedFolder {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub branch: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub head: Option<String>,
+}
+
+// `Squashed` comes only with `cleanup`: a merge receipt names this very commit.
 wire_enum!(EvidenceKind {
     Merged,
     Pushed,
-    Unborn
+    Unborn,
+    Squashed
 });
 wire_enum!(BranchDisposition {
     NotRequested,
@@ -293,7 +327,11 @@ wire_enum!(FolderReason {
     PushedOnly,
     RemovalFailed,
     Waiting,
-    NotChecked
+    NotChecked,
+    // The answers to a removal only: a plan has nothing to compare with.
+    ChangedSincePlan,
+    // Only the automatic pass gets it.
+    ModeChanged
 });
 
 // Whom a reason stops: everybody who removes by the list, or only the automatic pass.
@@ -323,6 +361,9 @@ pub struct CleanupFolder {
     pub holds: Option<FolderHold>,
     pub details: JsonObject,
     pub partly_removed: bool,
+    /// With `ignored_files`: the `ignored_digest` that `worktree.remove` takes for these files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignored_digest: Option<String>,
 }
 
 /// The stored result of a project's pass.
@@ -352,11 +393,113 @@ pub struct CleanupPlanResult {
     pub last_pass: Option<CleanupPass>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupLogArgs {
+    pub project_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// Who asked for a removal. `Automatic` is the core's own pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RemovedBy {
+    Automatic,
+    Owner,
+    Phone,
+    Role {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        key: Option<String>,
+    },
+    Cli {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        session: Option<String>,
+    },
+}
+
+wire_enum!(RemovalOutcome {
+    Removed,
+    Leftover,
+    Failed
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupLogEntry {
+    pub op_id: Uuid7,
+    pub at: Timestamp,
+    pub path: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub branch: Option<String>,
+    pub task_ids: Vec<Uuid7>,
+    pub by: RemovedBy,
+    pub outcome: RemovalOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leftover_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub freed_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupLogResult {
+    pub entries: Vec<CleanupLogEntry>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub next: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangesArgs {
+    pub worktree_id: Uuid7,
+}
+
+// Why a changed file has no content in the answer.
+wire_enum!(Omitted {
+    KeyName,
+    Outside,
+    Repository,
+    Folder,
+    Unreadable
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeChange {
+    #[serde(flatten)]
+    pub file: TaskDiffFile,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub omitted: Option<Omitted>,
+    /// The files of a new folder shown as one row, when they could be counted.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub count: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangesResult {
+    pub worktree_id: Uuid7,
+    pub project_id: Uuid7,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub branch: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub head: Option<String>,
+    pub merging: bool,
+    pub read_at: Timestamp,
+    pub files: Vec<WorktreeChange>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub total: Option<u64>,
+    pub truncated: bool,
+}
+
 pub type ListResponse = Success<ListResult>;
 pub type CreateResponse = Success<CreateResult>;
 pub type RemoveResponse = Success<RemoveResult>;
 pub type PinResponse = Success<PinResult>;
 pub type CleanupPlanResponse = Success<CleanupPlanResult>;
+pub type CleanupLogResponse = Success<CleanupLogResult>;
+pub type ChangesResponse = Success<ChangesResult>;
 
 #[cfg(test)]
 mod tests {
@@ -393,5 +536,22 @@ mod tests {
         hide_cleanup(&mut operation);
         let shown = serde_json::to_value(&operation).unwrap();
         assert_eq!(shown["result"], json!({"worktree": {"id": "one"}}));
+    }
+
+    #[test]
+    fn a_receipt_of_a_squash_merge_says_merged_to_a_connection_without_the_feature() {
+        let merge = json!({"kind": "squashed", "ref": "refs/heads/main", "commit": "1"});
+        let mut operation: Operation = serde_json::from_value(json!({
+            "op_id": "01a254bc-f780-7003-8003-5eed00000003", "op": "worktree.remove",
+            "state": "succeeded", "phase": null, "result": {"evidence": merge},
+            "created_at": "2026-01-02T03:04:05.000Z", "updated_at": "2026-01-02T03:04:05.000Z",
+        }))
+        .unwrap();
+        hide_cleanup(&mut operation);
+        let shown = serde_json::to_value(&operation).unwrap();
+        assert_eq!(
+            shown["result"]["evidence"],
+            json!({"kind": "merged", "ref": "refs/heads/main", "commit": "1"})
+        );
     }
 }

@@ -1,0 +1,506 @@
+// The Engines block of Local models (local-engines.md 7, ADE-24): one row for
+// each engine and backend core reports, Strata first, then vLLM; Ollama and
+// llama-server rows go under «Простые движки», inside the block that keeps
+// their actions when the page shows one. Each row shows its platform, its
+// install, its CPU path and its GPU qualification, and offers only the commands
+// that can work on this machine (engine-rows.ts).
+import { For, Show, createSignal } from "solid-js";
+import type { Args } from "../ipc/wire";
+import type {
+  Local_models_device as Device,
+  Local_models_engine as EngineRow,
+  Local_models_engine_command as EngineCommand,
+  Local_models_engine_id as EngineId,
+  Local_models_engine_placement as EnginePlacement,
+  Local_models_managed_failure as Failure,
+  Local_models_placement as Placement,
+  Local_models_reviewed_model as ReviewedModel,
+} from "../ipc/wire.generated";
+import { language, strings } from "../strings";
+import {
+  engineOffer,
+  installRunning,
+  placementsDiffer,
+  servingRows,
+  simpleRows,
+} from "./engine-rows";
+import { formatVramSize } from "./local-model-size";
+import "./engines.css";
+
+const text = strings.localModels.engines;
+type Action = Args<"local_models.action">;
+
+/** The engine name the reviewed catalogue uses for each serving engine. */
+const catalogueEngine = { strata: "Strata", vllm: "vLLM" } as const;
+
+function failureText(failure: Failure, size: (bytes: number) => string) {
+  return failure.code === "disk_shortage"
+    ? text.diskShortage(size(failure.required), size(failure.available))
+    : text.failures[failure.code];
+}
+
+/** Equal items once each, in their first order, with every item of the group (ADE-24). */
+function grouped<T>(items: readonly T[], key: (item: T) => string) {
+  const groups = new Map<string, [T, ...T[]]>();
+  for (const item of items) {
+    const group = groups.get(key(item));
+    if (group) group.push(item);
+    else groups.set(key(item), [item]);
+  }
+  return [...groups.values()];
+}
+
+/** Identical cards are counted: «2 × AMD Radeon RX 7900 XTX» (ADE-24). */
+function countedName(name: string, count: number) {
+  return count > 1 ? text.cards(count, name) : name;
+}
+
+function placementText(placement: Placement, devices: readonly Device[]) {
+  const cards = grouped(
+    placement.devices.map(
+      (id) => devices.find((device) => device.id === id)?.name ?? id,
+    ),
+    (name) => name,
+  ).map((group) => countedName(group[0], group.length));
+  const where = cards.length ? cards.join(", ") : text.onCpu;
+  const parts = placement.tensor_parallel;
+  // One part is the whole model on its device, so only the devices show (ADE-24).
+  return parts === null || parts <= 1
+    ? where
+    : `${where} · ${text.tensorParallel(parts)}`;
+}
+
+/** Both placements, when the engine runs elsewhere than asked (local-engines.md 1.4). */
+function differing(placement: EnginePlacement) {
+  const { requested, effective } = placement;
+  return requested && effective && placementsDiffer(placement)
+    ? { requested, effective }
+    : undefined;
+}
+
+/**
+ * The id of a row's name, and the key of its list item: each poll brings new
+ * row objects, and the item keeps the chosen model and focus (ADE-24).
+ */
+function rowId(row: EngineRow) {
+  return `engine-${row.engine}-${row.backend ?? "none"}`;
+}
+
+/** The platform, install, process and, unless brief, the version and model of a row. */
+function RowMetadata(props: { row: EngineRow; brief?: boolean }) {
+  return (
+    <p class="local-models-metadata muted">
+      <span>{text.platforms[props.row.platform]}</span>
+      <span data-install={props.row.install}>
+        {text.install[props.row.install]}
+      </span>
+      <Show when={!props.brief && props.row.version}>
+        {(version) => <span data-version="">{text.version(version())}</span>}
+      </Show>
+      <Show
+        when={props.row.transition}
+        fallback={
+          <Show
+            when={props.row.process !== "stopped" || props.row.version !== null}
+          >
+            <span data-process={props.row.process}>
+              {text.process[props.row.process]}
+            </span>
+          </Show>
+        }
+      >
+        {(transition) => <span>{text.transitions[transition()]}</span>}
+      </Show>
+      <Show when={!props.brief && props.row.model}>
+        {(name) => <span>{text.model(name())}</span>}
+      </Show>
+    </p>
+  );
+}
+
+/**
+ * The labels of a row with a build: its CPU path and its GPU state, or one
+ * label for a row that runs on the CPU only (ADE-24).
+ */
+function RowLabels(props: { row: EngineRow }) {
+  const cpuOnly = () => props.row.gpu === "none" && props.row.cpu_fallback;
+  return (
+    <ul class="engines-facts">
+      <Show when={!cpuOnly()}>
+        <li data-cpu-fallback={props.row.cpu_fallback ? "yes" : "no"}>
+          {props.row.cpu_fallback ? text.cpuFallback : text.noCpuFallback}
+        </li>
+      </Show>
+      <li data-gpu={props.row.gpu}>
+        {cpuOnly() ? text.cpuOnly : text.gpu[props.row.gpu]}
+      </li>
+    </ul>
+  );
+}
+
+function RowRefusal(props: { row: EngineRow }) {
+  return (
+    <Show when={props.row.refusal}>
+      {(refusal) => (
+        <p class="engines-refusal" data-refusal={refusal().code}>
+          {text.refusals[refusal().code]}
+        </p>
+      )}
+    </Show>
+  );
+}
+
+/**
+ * The platform, install, process, labels and refusal of an Ollama or
+ * llama-server row, shown inside the block that keeps its actions, so the
+ * engine appears once (local-engines.md 4, ADE-24).
+ */
+export function EngineFacts(props: { row: EngineRow }) {
+  return (
+    <div
+      class="engines-hosted"
+      data-engine={props.row.engine}
+      data-backend={props.row.backend ?? undefined}
+    >
+      <Show when={props.row.backend !== null}>
+        <RowMetadata row={props.row} brief />
+        <RowLabels row={props.row} />
+      </Show>
+      <RowRefusal row={props.row} />
+    </div>
+  );
+}
+
+function EngineItem(props: {
+  row: EngineRow;
+  devices: readonly Device[];
+  size: (bytes: number) => string;
+  models?: readonly ReviewedModel[];
+  pending?: boolean;
+  act?: (action: Action) => void;
+}) {
+  const offer = () => engineOffer(props.row);
+  const options = () => {
+    const engine = props.row.engine;
+    const name =
+      engine === "strata" || engine === "vllm"
+        ? catalogueEngine[engine]
+        : undefined;
+    return (props.models ?? []).filter((model) => model.engine === name);
+  };
+  // A row that is not verified on a GPU and has no CPU path offers no
+  // install or run yet; one line says when it will (ADE-24).
+  const waitsForGpu = () => {
+    const now = offer();
+    return (
+      props.act !== undefined &&
+      props.row.backend !== null &&
+      props.row.refusal === null &&
+      props.row.gpu !== "verified" &&
+      !props.row.cpu_fallback &&
+      props.row.install !== "installing" &&
+      !props.row.transition &&
+      !installRunning(props.row.progress) &&
+      !(now.install || now.run || now.cancel || now.stop)
+    );
+  };
+  const [chosen, choose] = createSignal<string>();
+  const model = () => chosen() ?? props.row.model ?? options()[0]?.name;
+  const failure = () =>
+    props.row.failure ??
+    (props.row.progress?.phase === "failed"
+      ? props.row.progress.failure
+      : null);
+  const command = (next: EngineCommand) => {
+    const { engine, backend } = props.row;
+    if ((engine === "strata" || engine === "vllm") && backend)
+      props.act?.({ action: "engine", engine, backend, command: next });
+  };
+  // A CPU run is a separate launch with no devices (local-engines.md 1.3);
+  // a run on the card uses the saved placement.
+  const run = (path: "accelerated" | "cpu") => {
+    const name = model();
+    if (!name) return;
+    command(
+      path === "cpu"
+        ? {
+            kind: "start",
+            model: name,
+            placement: { devices: [], tensor_parallel: null },
+          }
+        : { kind: "start", model: name },
+    );
+  };
+
+  return (
+    <li
+      class="engines-row"
+      aria-labelledby={rowId(props.row)}
+      data-engine={props.row.engine}
+      data-backend={props.row.backend ?? undefined}
+    >
+      <div class="local-models-line">
+        <div class="local-models-name">
+          <strong id={rowId(props.row)}>
+            {text.names[props.row.engine]}
+            <Show when={props.row.backend}>
+              {(backend) => (
+                <>
+                  {" "}
+                  <span class="engines-backend">
+                    {text.backends[backend()]}
+                  </span>
+                </>
+              )}
+            </Show>
+          </strong>
+          {/* A row without a build shows only its refusal (ADE-24). */}
+          <Show when={props.row.backend !== null}>
+            <RowMetadata row={props.row} />
+            <RowLabels row={props.row} />
+          </Show>
+        </div>
+        <Show
+          when={
+            props.act &&
+            (offer().install || offer().cancel || offer().run || offer().stop)
+          }
+        >
+          <div class="local-models-actions">
+            <Show when={offer().run && options().length > 1}>
+              <select
+                aria-label={text.modelLabel}
+                value={model()}
+                onChange={(event) => choose(event.currentTarget.value)}
+              >
+                <For each={options()}>
+                  {(option) => (
+                    <option value={option.name}>{option.name}</option>
+                  )}
+                </For>
+              </select>
+            </Show>
+            <Show when={offer().install}>
+              {(path) => (
+                <button
+                  class="primary"
+                  type="button"
+                  disabled={props.pending}
+                  onClick={() => command({ kind: "install" })}
+                >
+                  {path() === "cpu"
+                    ? text.install_cpu
+                    : text.install_accelerated}
+                </button>
+              )}
+            </Show>
+            <Show when={offer().run && model()}>
+              <button
+                class="primary"
+                type="button"
+                disabled={props.pending}
+                onClick={() => {
+                  const path = offer().run;
+                  if (path) run(path);
+                }}
+              >
+                {offer().run === "cpu" ? text.run_cpu : text.run_accelerated}
+              </button>
+            </Show>
+            <Show when={offer().stop}>
+              <button
+                type="button"
+                disabled={props.pending}
+                onClick={() => command({ kind: "stop" })}
+              >
+                {text.stop}
+              </button>
+            </Show>
+            <Show when={offer().cancel}>
+              <button
+                type="button"
+                disabled={props.pending}
+                onClick={() => command({ kind: "cancel_install" })}
+              >
+                {text.cancel}
+              </button>
+            </Show>
+          </div>
+        </Show>
+      </div>
+      <RowRefusal row={props.row} />
+      <Show when={waitsForGpu()}>
+        <p class="muted" data-gpu-wait="">
+          {text.gpuWait}
+        </p>
+      </Show>
+      <Show when={props.row.placement}>
+        {(placement) => (
+          <>
+            <Show
+              when={differing(placement())}
+              fallback={
+                <Show when={placement().effective ?? placement().requested}>
+                  {(shown) => (
+                    <p class="muted" data-placement="single">
+                      {text.placement(placementText(shown(), props.devices))}
+                    </p>
+                  )}
+                </Show>
+              }
+            >
+              {(both) => (
+                <p class="engines-placements">
+                  <span data-placement="requested">
+                    {text.requested(
+                      placementText(both().requested, props.devices),
+                    )}
+                  </span>
+                  <span data-placement="effective">
+                    {text.effective(
+                      placementText(both().effective, props.devices),
+                    )}
+                  </span>
+                </p>
+              )}
+            </Show>
+            <Show when={placement().refusal}>
+              {(refusal) => (
+                <p
+                  class="engines-refusal"
+                  data-placement-refusal={refusal().code}
+                >
+                  {text.placementRefusals[refusal().code]}
+                </p>
+              )}
+            </Show>
+          </>
+        )}
+      </Show>
+      <Show when={props.row.progress}>
+        {(progress) => (
+          <Show when={progress().phase !== "installed"}>
+            <p class="muted" data-phase={progress().phase}>
+              {text.phases[progress().phase]}
+            </p>
+            <Show when={installRunning(progress())}>
+              <progress
+                aria-labelledby={rowId(props.row)}
+                max={Math.max(1, progress().total_bytes)}
+                value={progress().downloaded_bytes}
+              />
+              <p class="muted">
+                {strings.localModels.progress(
+                  props.size(progress().downloaded_bytes),
+                  props.size(progress().total_bytes),
+                )}
+              </p>
+            </Show>
+          </Show>
+        )}
+      </Show>
+      <Show when={failure()}>
+        {(shown) => <p role="alert">{failureText(shown(), props.size)}</p>}
+      </Show>
+    </li>
+  );
+}
+
+/** The Strata and vLLM rows and the GPUs core reports, as their own card. */
+export function Engines(props: {
+  rows: readonly EngineRow[];
+  devices: readonly Device[] | undefined;
+  models: readonly ReviewedModel[];
+  pending: boolean;
+  act: (action: Action) => void;
+  size: (bytes: number) => string;
+}) {
+  const rows = () => servingRows(props.rows);
+  return (
+    <Show when={rows().length}>
+      <section class="card engines" aria-labelledby="engines-title">
+        <h3 id="engines-title">{text.title}</h3>
+        <p class="muted engines-intro">{text.intro}</p>
+        <ul class="engines-rows">
+          <For each={rows()} keyed={rowId}>
+            {(row) => (
+              <EngineItem
+                row={row()}
+                devices={props.devices ?? []}
+                size={props.size}
+                models={props.models}
+                pending={props.pending}
+                act={props.act}
+              />
+            )}
+          </For>
+        </ul>
+        <Show when={props.devices}>
+          {(devices) => (
+            <section
+              class="engines-devices"
+              aria-labelledby="engines-devices-title"
+            >
+              <h4 id="engines-devices-title">{text.devices}</h4>
+              <ul>
+                <For
+                  each={grouped(
+                    devices(),
+                    (device) =>
+                      `${device.name} ${device.total_bytes} ${device.unified}`,
+                  )}
+                  fallback={<li class="muted">{text.noDevices}</li>}
+                >
+                  {(group) => (
+                    <li data-device={group.map(({ id }) => id).join(" ")}>
+                      <span>
+                        {text.device(
+                          countedName(group[0].name, group.length),
+                          formatVramSize(group[0].total_bytes, language()),
+                        )}
+                      </span>
+                      <Show when={group[0].unified}>
+                        <span class="muted">{text.unified}</span>
+                      </Show>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </section>
+          )}
+        </Show>
+      </section>
+    </Show>
+  );
+}
+
+/**
+ * The Ollama and llama-server rows for «Простые движки». They keep their own
+ * actions on the page (local-engines.md 4), so the rows only report. An
+ * engine in `hosted` shows its row inside its own block (`EngineFacts`), so
+ * it gets no second row here (ADE-24).
+ */
+export function SimpleEngines(props: {
+  rows: readonly EngineRow[];
+  hosted: readonly EngineId[];
+  devices: readonly Device[] | undefined;
+  size: (bytes: number) => string;
+}) {
+  const rows = () =>
+    simpleRows(props.rows).filter((row) => !props.hosted.includes(row.engine));
+  return (
+    <Show when={rows().length}>
+      <ul class="engines-rows engines-simple">
+        <For each={rows()} keyed={rowId}>
+          {(row) => (
+            <EngineItem
+              row={row()}
+              devices={props.devices ?? []}
+              size={props.size}
+            />
+          )}
+        </For>
+      </ul>
+    </Show>
+  );
+}

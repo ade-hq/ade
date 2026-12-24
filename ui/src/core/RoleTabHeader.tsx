@@ -6,10 +6,12 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  latest,
   onSettled,
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
+import { createStopClock, stopLine, stopTone } from "../team/stop";
 import {
   AccountPlanStatus,
   roleTitle,
@@ -42,6 +44,7 @@ import {
 import { aboveKeyboard } from "../shell/keyboard";
 import { growAbove, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
+import { createPress } from "../shell/press";
 import {
   LaunchNotice,
   RoleCompactionForm,
@@ -54,12 +57,14 @@ import {
 } from "./RoleControl";
 import { RecoveryForm } from "./RoleRecovery";
 import { hookStatus } from "./hook-status";
+import { modelChangeText } from "./opencode-model";
 import {
   HookStatusLine,
   explainsLaunch,
   hookReportDue,
 } from "./HookStatusLine";
 import { strings } from "../strings";
+import { restartObstacle } from "../waiting/agent-wait";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import {
   blockedByHold,
@@ -71,7 +76,10 @@ import {
   moveStepText,
   moveTargets as targetsOf,
   originBars,
+  ownMoveSpeaks,
   plainHome,
+  refusedForBilling,
+  returnedForBilling,
   signInBars,
 } from "./moves";
 import { handoverErrorText, runningLine, unfinished } from "./handover";
@@ -79,10 +87,17 @@ import {
   accountName,
   createLaunchPreview,
   launchLine,
+  newSessionPair,
   refusedBeforePress,
   shownArgs,
   type LaunchSession,
 } from "./launch-account";
+import {
+  clientPromptsLine,
+  createClientPrompts,
+  longestClientPromptsLine,
+} from "./client-prompts";
+import { rosterModel } from "./roster-model";
 import { StartError } from "./StartError";
 import {
   AnswerLanguageField,
@@ -110,6 +125,7 @@ import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
 import { LiftHoldLink } from "./parts";
+import type { RoleTask } from "./CoreRoster";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
@@ -117,6 +133,19 @@ import type { ActionState } from "../actions/types";
 import { isRendered } from "../format";
 
 const text = strings.terminal.role;
+
+/** How long a new billing warning stands before a press under it counts. */
+const WARNING_STANDS_MS = 500;
+
+/**
+ * A held Enter is one press: its repeats can meet a warning, or a control, that
+ * came after the key went down. Taken on the way in, before any control reads it.
+ */
+const dropRepeatedEnter = (event: KeyboardEvent) => {
+  if (event.key !== "Enter" || !event.repeat) return;
+  event.preventDefault();
+  event.stopPropagation();
+};
 
 /** The role and generation an action is meant for (adapters.md 8). */
 type RoleTarget = { role_id: string; expect_generation: number };
@@ -276,6 +305,8 @@ export function RoleTabHeader(props: {
   stoppedStartMount?: HTMLDivElement;
   /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
   onScreen?: () => void;
+  /** The task the role holds, for the line that says why it stopped. */
+  task?: RoleTask | null;
   /**
    * The header sits in the same card as the project's terminal tabs.
    * The selected tab names the agent, and the line holds only its client,
@@ -429,26 +460,53 @@ export function RoleTabHeader(props: {
   // ADE-96: the choice stays among the targets offered now; until one is
   // chosen, and when the chosen one leaves the list, the first is named, as
   // the native select it replaced named its first option.
-  const moveChoice = () => {
-    const targets = moveTargets();
-    return targets.some((account) => account.id === moveTo())
+  const moveChoice = (targets = moveTargets()) =>
+    targets.some((account) => account.id === moveTo())
       ? moveTo()
       : (targets[0]?.id ?? "");
-  };
   const moveGeneration = createMemo(() => props.terminal.generation);
   const movePreview = createMemo(async () => {
     if (!moving()) return null;
     const client = props.controls.client();
     const account = moveChoice();
     if (!client || !account) return null;
-    return client
+    const answer = await client
       .request("account.move.preview", {
         terminal_id: props.terminal.id,
         expect_generation: moveGeneration(),
         to_account_id: account,
       })
       .catch(() => null);
+    return { to: account, verified: answer?.billing_route_verified === true };
   });
+  // ADE-591: a refusal over the billing is later than the answer it contradicts, and stands
+  // until the core answers again.
+  const [refusedBilling, setRefusedBilling] =
+    createSignal<ReturnType<typeof movePreview>>(null);
+  const moveBilling = () => {
+    const answer = movePreview();
+    return answer && answer === refusedBilling()
+      ? { ...answer, verified: false }
+      : answer;
+  };
+  // The move form's notices, over its button.
+  const press = createPress();
+  const losesLine = press.hold(() => props.terminal.unsent_line);
+  const moveUnverified = () => !moveBilling()?.verified;
+  const billingUnverified = press.hold(moveUnverified);
+  // The second of two quick presses can come together with the warning: one counts only when
+  // the warning has stood for a moment. A memo, so that another target's answer under the same
+  // warning does not start it again.
+  const warningDrawn = createMemo(() => moving() && billingUnverified());
+  const [warningStood, setWarningStood] = createSignal(false);
+  createEffect(warningDrawn, (drawn) => {
+    setWarningStood(false);
+    if (!drawn) return;
+    const timer = setTimeout(() => setWarningStood(true), WARNING_STANDS_MS);
+    return () => clearTimeout(timer);
+  });
+  const warningIsNew = () => billingUnverified() && !warningStood();
+  const shownMoveTargets = press.hold(() => (moving() ? moveTargets() : []));
   // The account as the core last published it, with its ceiling's state.
   const liveAccount = () =>
     props.controls
@@ -782,17 +840,23 @@ export function RoleTabHeader(props: {
           ?.label ?? text.unknown,
       );
     if (current.state === "failed") {
-      if (current.outcome === "rolled_back") return text.moveRolledBack;
+      if (current.outcome === "rolled_back")
+        return returnedForBilling(current)
+          ? text.moveBillingReturned
+          : text.moveRolledBack;
       if (current.outcome === "old_lost") return text.moveOldLost;
-      return current.failure?.code === "interrupted"
-        ? text.moveInterrupted
+      if (current.failure?.code === "interrupted") return text.moveInterrupted;
+      // Refused before the agent was stopped.
+      return current.failure?.details.reason === "project_paused"
+        ? strings.core.paused.refused
         : text.moveFailed;
     }
     return `${moveStepText(current) ?? text.moveFailed}. ${text.moving}`;
   };
   const switchLine = () => {
-    const state = ownMove()?.state;
-    return state && state !== "done" && state !== "failed"
+    const current = ownMove();
+    return current &&
+      ownMoveSpeaks(current, accountPlan.preview.result()?.outcome)
       ? moveLine()
       : (accountPlan.outcome() ?? moveLine());
   };
@@ -841,12 +905,16 @@ export function RoleTabHeader(props: {
         restore: true,
         describes: false,
       };
-    if (resetWait())
+    const reset = resetWait();
+    if (reset) {
+      const line = text.limitReset(currentAccountLabel(), canGoOn());
+      const why = restartObstacle(reset);
       return {
-        line: text.limitReset(currentAccountLabel(), canGoOn()),
+        line: why ? `${line} ${text.notRestarted(why)}` : line,
         restore: false,
         describes: false,
       };
+    }
     const reached = reachedLimit();
     if (!reached) return undefined;
     const line = text.limitLine(currentAccountLabel(), reached.resetsAt);
@@ -922,13 +990,19 @@ export function RoleTabHeader(props: {
     accountPlan.mode() === "loading" || launchPreviews[session].loading()
       ? strings.accounts.plan.checking
       : undefined;
-  const launchAccount = (session: LaunchSession) =>
-    launchLine(
-      launchPreviews[session].preview(),
-      session,
-      currentAccount(),
-      nameOf,
-    );
+  const launchAccount = (session: LaunchSession) => {
+    const shown = launchPreviews[session].preview();
+    const line = launchLine(shown, session, currentAccount(), nameOf);
+    // A chosen account that cannot start starts nothing.
+    const blocked = shown?.choice?.applies && shown.choice.reason;
+    const pair =
+      session === "new" && !blocked
+        ? newSessionPair(shown, agent())
+        : undefined;
+    return line && pair
+      ? `${line}. ${strings.core.launchAccount.newPair(rosterModel(pair))}`
+      : line;
+  };
   const shownNow = (session: LaunchSession) =>
     accountPlan.mode() !== "none"
       ? shownArgs(launchPreviews[session].preview())
@@ -1089,6 +1163,36 @@ export function RoleTabHeader(props: {
   const saved = () => props.controls.savedProfile(agent().role_id);
   const languageNote = () => savedLanguageNote(agent(), saved().language);
   const permissionNote = () => savedPermissionNote(agent(), saved());
+  const clientDecides = () =>
+    !props.sandbox && saved().permission === "default";
+  // ADE-550: what «Как у клиента» means for the role's next start.
+  const clientPrompts = press.hold(
+    createClientPrompts({
+      client: props.controls.client,
+      args: () =>
+        clientDecides() && (menuOpen() || panel() === "permission")
+          ? {
+              client: agent().client,
+              project_id: props.controls.projectId(),
+              role_id: agent().role_id,
+            }
+          : undefined,
+    }),
+  );
+  const permissionHint = (line: string | undefined) =>
+    [
+      permissionName(saved().permission),
+      permissionNote(),
+      runningTrustNote(
+        props.terminal,
+        agent(),
+        saved().permission,
+        props.controls.folderTrustOff(),
+      ),
+      line,
+    ]
+      .filter(Boolean)
+      .join(". ");
   /** OpenCode leaves both out: the permission's row names them in one note. */
   const languageHint = () =>
     saved().language &&
@@ -1383,9 +1487,30 @@ export function RoleTabHeader(props: {
       {(entry) => <RestoreTabNote entry={entry()} />}
     </Show>
   );
+  /** A wait of the tab itself comes first (docs/contracts/tasks.md 9.2). */
+  const deaf = () => props.terminal.deaf && !props.terminal.waits;
+  /** Why the role left its task, unless the tab shows its own wait. */
+  const taskStop = () => (props.terminal.waits ? null : props.task?.ended);
+  const stopClock = createStopClock(() => taskStop()?.why);
   /** Why the role waits, and a launch the client did not confirm. */
   const roleNotes = () => (
     <>
+      <Show when={taskStop()}>
+        {(ended) => (
+          <p class="role-tab-notice" role="status">
+            <span class="roster-task-key" translate="no">
+              {props.task?.key}
+            </span>{" "}
+            <span class="stop-words" data-tone={stopTone(ended().why)}>
+              {stopLine(ended(), stopClock())}
+            </span>
+          </p>
+        )}
+      </Show>
+      {/* At a limit a message only meets the limit again. */}
+      <Show when={deaf() && agent().state !== "at_limit"}>
+        <p class="role-tab-notice">{text.deafAdvice}</p>
+      </Show>
       {/* ADE-75: why a ceiling or a project share holds the role. */}
       <Show when={gateReason()}>
         {(reason) => (
@@ -1405,6 +1530,13 @@ export function RoleTabHeader(props: {
       </Show>
       <Show when={hookProblem()}>
         {(kind) => <HookStatusLine kind={kind()} client={agent().client} />}
+      </Show>
+      <Show when={agent().model_change}>
+        {(change) => (
+          <p class="role-tab-notice" role="status">
+            {modelChangeText(change())}
+          </p>
+        )}
       </Show>
       <Show when={limitUnknown()}>
         <p class="role-tab-notice" data-limit="unknown">
@@ -1669,6 +1801,7 @@ export function RoleTabHeader(props: {
               shown={props.terminal.unread_mail}
               count={props.terminal.unread_mail_count}
             />
+            <DeafMark shown={deaf()} />
             {/* The sandbox's stand-in shows the mark of the client it plays. */}
             <ClientName client={agent().client}>
               {props.sandbox
@@ -1806,6 +1939,7 @@ export function RoleTabHeader(props: {
             role="group"
             aria-label={text.more}
             hidden={!menuOpen()}
+            onPointerDown={press.begin}
             onScroll={(event) => {
               menuScroll.at = event.currentTarget.scrollTop;
             }}
@@ -1896,18 +2030,12 @@ export function RoleTabHeader(props: {
                   <RoleAction
                     label={strings.rolePermission.label}
                     icon={<ShieldIcon />}
-                    hint={[
-                      permissionName(saved().permission),
-                      permissionNote(),
-                      runningTrustNote(
-                        props.terminal,
-                        agent(),
-                        saved().permission,
-                        props.controls.folderTrustOff(),
-                      ),
-                    ]
-                      .filter(Boolean)
-                      .join(". ")}
+                    hint={permissionHint(clientPromptsLine(clientPrompts()))}
+                    room={
+                      clientDecides()
+                        ? permissionHint(longestClientPromptsLine())
+                        : undefined
+                    }
                     run={closeThen(() => toggleOptions("permission"))}
                   />
                 </Show>
@@ -2082,6 +2210,7 @@ export function RoleTabHeader(props: {
                 busy={props.controls.busy()}
                 note={permissionNote()}
                 folderTrustOff={props.controls.folderTrustOff()}
+                clientPrompts={clientPrompts()}
                 change={(permission) =>
                   props.controls.setProfile(agent().role_id, { permission })
                 }
@@ -2114,7 +2243,7 @@ export function RoleTabHeader(props: {
                     change={setReplacementSandbox}
                   />
                 }
-                answerLanguage={(client) => (
+                answerLanguage={(client, clientPrompts) => (
                   <RoleProfileFields
                     anchored
                     client={client()}
@@ -2130,6 +2259,7 @@ export function RoleTabHeader(props: {
                     )}
                     busy={props.controls.busy()}
                     folderTrustOff={props.controls.folderTrustOff()}
+                    clientPrompts={clientPrompts()}
                     changeLanguage={setReplacementLanguage}
                     changePermission={setReplacementPermission}
                   />
@@ -2152,7 +2282,11 @@ export function RoleTabHeader(props: {
               <form
                 class="core-form role-tab-settings"
                 aria-label={text.moveAction}
-                ref={(element) => (optionsForm = element)}
+                ref={(element) => {
+                  optionsForm = element;
+                  element.addEventListener("keydown", dropRepeatedEnter, true);
+                }}
+                onPointerDown={press.begin}
                 onKeyDown={(event) => {
                   if (event.key !== "Escape" || event.defaultPrevented) return;
                   event.preventDefault();
@@ -2160,8 +2294,23 @@ export function RoleTabHeader(props: {
                 }}
                 onSubmit={(event) => {
                   event.preventDefault();
-                  const to = moveChoice();
-                  if (!to) return;
+                  if (warningIsNew()) return;
+                  const to = moveChoice(shownMoveTargets());
+                  // Nothing is sent until the core has answered about the
+                  // target picked: a read gives the earlier answer till then.
+                  if (
+                    !to ||
+                    latest(moveTo) !== moveTo() ||
+                    moveBilling()?.to !== to
+                  )
+                    return;
+                  // A warning that came during the press is drawn after it,
+                  // and the next press sends the move.
+                  if (moveUnverified() && !billingUnverified()) return;
+                  // Under the warning the person relies on nothing.
+                  const relied = billingUnverified()
+                    ? {}
+                    : { expect_billing_route_verified: true };
                   setFailedReads(0);
                   guarded(text.moveApply, (at) =>
                     props.controls.moveAccount(
@@ -2169,11 +2318,15 @@ export function RoleTabHeader(props: {
                         terminal_id: props.terminal.id,
                         expect_generation: at.expect_generation,
                         to_account_id: to,
+                        ...relied,
                       },
                       () => {
                         if (moving()) closeOptions();
                       },
-                      () => {
+                      (error) => {
+                        const answer = movePreview();
+                        if (answer && answer.to === refusedForBilling(error))
+                          setRefusedBilling(answer);
                         if (moving()) focusOptions();
                       },
                     ),
@@ -2214,16 +2367,20 @@ export function RoleTabHeader(props: {
                         label: account.label,
                       }))}
                       disabled={props.controls.busy()}
-                      onChange={setMoveTo}
+                      onChange={(account) => {
+                        // A question asked about another target is over.
+                        setPending(undefined);
+                        setMoveTo(account);
+                      }}
                     />
                   </div>
                 </div>
-                <Show when={props.terminal.unsent_line}>
+                <Show when={losesLine()}>
                   <p class="role-tab-notice" role="status">
                     {text.moveUnsentLoss}
                   </p>
                 </Show>
-                <Show when={movePreview()?.billing_route_verified !== true}>
+                <Show when={billingUnverified()}>
                   <p class="role-tab-notice" role="status">
                     {text.moveBillingWarning}
                   </p>
@@ -2233,6 +2390,7 @@ export function RoleTabHeader(props: {
                     type="submit"
                     class="primary"
                     disabled={Boolean(pending() || moveReason())}
+                    aria-disabled={warningIsNew() ? "true" : undefined}
                   >
                     {text.moveApply}
                   </button>
@@ -2371,6 +2529,15 @@ export function RoleTabHeader(props: {
   );
 }
 
+/** «не слышит сообщения»: a lead or PM that stands without its open wait. */
+export function DeafMark(props: { shown?: boolean }) {
+  return (
+    <Show when={props.shown}>
+      <span class="deaf-mark">{text.deaf}</span>
+    </Show>
+  );
+}
+
 /** «2 непрочитанных» by a role's name; an older core sends no number. */
 export function UnreadMail(props: { shown?: boolean; count?: number }) {
   const label = () =>
@@ -2408,6 +2575,8 @@ export function RoleAction(props: {
   describedBy?: string;
   /** What running it will do, said under the label while no reason is. */
   hint?: string;
+  /** The longest hint that may still come while the menu is open. */
+  room?: string;
   /** Draws a compact action's reason under it, not in its tooltip. */
   showReason?: boolean;
 }) {
@@ -2415,9 +2584,10 @@ export function RoleAction(props: {
   const line = () => props.reason ?? props.hint;
   const drawn = () => !props.compact || props.showReason;
   // The longest line of this opening keeps its room, so the rows below stay
-  // put while a reason comes and goes (ADE-281 B9).
+  // put while a reason comes and goes (ADE-281 B9). A line the core still owes
+  // has its room from the start (ADE-550).
   const kept = createMemo((last: string = "") =>
-    [props.reason ?? "", props.hint ?? ""].reduce(
+    [props.reason ?? "", props.hint ?? "", props.room ?? ""].reduce(
       (longest, each) => (each.length > longest.length ? each : longest),
       last,
     ),

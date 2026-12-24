@@ -1,22 +1,30 @@
 // Integration point for generated task.diff and mail.send.expected_task.
 import { prepareOperation, type CoreClient } from "../ipc/client";
-import type { ChangesClient } from "./task-changes";
+import type { ChangesClient, Operation } from "./task-changes";
+
+/** Whether the person at this window or phone may do it in the project. */
+export function allows(
+  client: CoreClient,
+  project: string,
+  operation: Operation,
+) {
+  const { grants, principal } = client.welcome;
+  return (
+    (principal.kind === "owner" || principal.kind === "phone") &&
+    grants.some(
+      ({ scope, ops }) =>
+        (scope.kind === "all" ||
+          (scope.kind === "project" && scope.project_id === project)) &&
+        (ops.includes("*") || ops.includes(operation)),
+    )
+  );
+}
 
 export function changesClient(client: CoreClient): ChangesClient {
-  const { features, grants, principal } = client.welcome;
+  const { features } = client.welcome;
   return {
     supported: features.includes("tasks") && features.includes("task_diff"),
-    allowed(project, operation) {
-      return (
-        (principal.kind === "owner" || principal.kind === "phone") &&
-        grants.some(
-          ({ scope, ops }) =>
-            (scope.kind === "all" ||
-              (scope.kind === "project" && scope.project_id === project)) &&
-            (ops.includes("*") || ops.includes(operation)),
-        )
-      );
-    },
+    allowed: (project, operation) => allows(client, project, operation),
     list: (args) => client.request("task.list", args),
     get: (id) => client.request("task.get", { task: { task_id: id } }),
     check: (project_id, id) =>

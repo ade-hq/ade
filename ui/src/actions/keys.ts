@@ -116,13 +116,78 @@ export function shortcutOf(
   );
 }
 
+/**
+ * A modifier as a hint names it. `command` is ⌘ on macOS and Ctrl elsewhere;
+ * `control` is the Control key on every system.
+ */
+export type Modifier = "control" | "option" | "shift" | "command";
+
+/** Keys as a hint names them: modifiers and one key, «F6» or «K». */
+export interface Keys {
+  modifiers: readonly Modifier[];
+  key: string;
+}
+
+/** The macOS symbols in Apple's order: ⌃⌥⇧⌘. */
+const macSymbols: Record<Modifier, string> = {
+  control: "⌃",
+  option: "⌥",
+  shift: "⇧",
+  command: "⌘",
+};
+
+/** The other systems' words in their order: Ctrl, Alt, Shift. */
+const otherWords: Record<Modifier, string> = {
+  control: "Ctrl",
+  option: "Alt",
+  shift: "Shift",
+  command: "Ctrl",
+};
+
+/** Apple's order on a Mac; Ctrl, Alt, Shift elsewhere, where ⌘ is Ctrl. */
+const modifierOrder: Record<Platform, readonly Modifier[]> = {
+  mac: ["control", "option", "shift", "command"],
+  other: ["command", "control", "option", "shift"],
+};
+
+/**
+ * Mac-4: every shortcut hint is written here, with the macOS symbols on a
+ * Mac («⌃⇧F6», «⇧⌘T») and words elsewhere («Ctrl+Shift+F6»).
+ */
+export function keysLabel(keys: Keys, platform: Platform): string {
+  const present = modifierOrder[platform].filter((each) =>
+    keys.modifiers.includes(each),
+  );
+  if (platform === "mac")
+    return `${present.map((each) => macSymbols[each]).join("")}${keys.key}`;
+  const words = [...new Set(present.map((each) => otherWords[each]))];
+  return [...words, keys.key].join("+");
+}
+
 /** The hint a row or the top bar shows: «Ctrl+Shift+T», «⌘T». */
 export function shortcutLabel(id: ShortcutId, platform: Platform): string {
   const chord = bindings[id][platform];
-  const key = chord.key.toUpperCase();
-  if (platform === "mac") return `${chord.shift ? "⇧" : ""}⌘${key}`;
-  return `Ctrl+${chord.shift ? "Shift+" : ""}${key}`;
+  return keysLabel(
+    {
+      modifiers: chord.shift ? ["command", "shift"] : ["command"],
+      key: chord.key.toUpperCase(),
+    },
+    platform,
+  );
 }
+
+/**
+ * The keys the terminal takes itself (`terminal/view.tsx`). They hold Ctrl
+ * on every system, since ⌘ with a key never reaches the program.
+ */
+export const terminalKeys = {
+  /** Moves the focus from the terminal to its toolbar. */
+  leave: { modifiers: ["control", "shift"], key: "F6" },
+  /** Sends Ctrl+K where Ctrl+K opens the palette (`terminalNeedsCtrlKHelp`). */
+  shellCtrlK: { modifiers: ["control", "shift"], key: "K" },
+  /** What `shellCtrlK` sends. */
+  ctrlK: { modifiers: ["control"], key: "K" },
+} as const satisfies Record<string, Keys>;
 
 /** The binding in `aria-keyshortcuts` form: «Control+Shift+T», «Meta+T». */
 export function shortcutAria(id: ShortcutId, platform: Platform): string {

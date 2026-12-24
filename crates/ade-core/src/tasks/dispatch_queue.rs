@@ -144,6 +144,7 @@ pub(crate) fn settlement_notice(
             queued_dispatch_id: Some(dispatch.op_id.clone()),
             error: dispatch.error.clone(),
             subject: None,
+            message_id: None,
             n: None,
             assignment_id: dispatch.assignment_id.clone(),
             receipt_id: None,

@@ -24,6 +24,7 @@ import {
   QuestionRow,
   ReadFailed,
   Rows,
+  UnreadRow,
   keepFocus,
   type WaitingOpeners,
 } from "./WaitingRows";
@@ -43,8 +44,9 @@ export function WaitingOverview(props: {
   const nameOf = (projectId: string | null) =>
     (projectId && waiting().projectName(projectId)) ||
     strings.control.waiting.noProject;
-  const ids = () =>
-    waitingKinds.flatMap((kind) => waiting()[kind]().rows.map(rowId));
+  const rowsOf = (kind: WaitingKind): readonly { id: string }[] =>
+    kind === "questions" ? waiting().questionRows() : waiting()[kind]().rows;
+  const ids = () => waitingKinds.flatMap((kind) => rowsOf(kind).map(rowId));
   const noteFocus = keepFocus(
     () => page,
     ids,
@@ -67,10 +69,9 @@ export function WaitingOverview(props: {
   );
   onCleanup(() => props.waiting.unmark());
   const shown = () =>
-    waitingKinds.filter((kind) => {
-      const { rows, failed } = waiting()[kind]();
-      return rows.length > 0 || failed.length > 0;
-    });
+    waitingKinds.filter(
+      (kind) => rowsOf(kind).length > 0 || waiting()[kind]().failed.length > 0,
+    );
   return (
     <div
       class="waiting-page"
@@ -83,7 +84,12 @@ export function WaitingOverview(props: {
       <KeptConsents projectName={nameOf} />
       <For each={shown()}>
         {(kind) => (
-          <Kind kind={kind} waiting={waiting()} nameOf={nameOf}>
+          <Kind
+            kind={kind}
+            waiting={waiting()}
+            nameOf={nameOf}
+            rows={rowsOf(kind).length > 0}
+          >
             <Switch>
               <Match when={kind === "proposals"}>
                 <Rows
@@ -101,7 +107,7 @@ export function WaitingOverview(props: {
               </Match>
               <Match when={kind === "questions"}>
                 <Rows
-                  rows={waiting().questions().rows}
+                  rows={waiting().questionRows()}
                   label={text.kinds.questions}
                 >
                   {(row) => (
@@ -109,6 +115,18 @@ export function WaitingOverview(props: {
                       mail={row()}
                       waiting={waiting()}
                       project={nameOf(row().project_id)}
+                      open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "unread"}>
+                <Rows rows={waiting().unread().rows} label={text.kinds.unread}>
+                  {(row) => (
+                    <UnreadRow
+                      row={row()}
+                      waiting={waiting()}
+                      project={nameOf(row().projectId)}
                       open={props.open}
                     />
                   )}
@@ -218,6 +236,8 @@ function Kind(props: {
   kind: WaitingKind;
   waiting: Waiting;
   nameOf: (projectId: string | null) => string;
+  /** Whether it has rows, also ones that wait for nobody any more. */
+  rows: boolean;
   children: JSX.Element;
 }) {
   const heading = createUniqueId();
@@ -244,7 +264,7 @@ function Kind(props: {
           )
         }
       </For>
-      <Show when={list().rows.length > 0}>{props.children}</Show>
+      <Show when={props.rows}>{props.children}</Show>
     </section>
   );
 }

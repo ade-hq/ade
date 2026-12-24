@@ -6,8 +6,10 @@ import type {
   Common_TaskEvent,
   Common_task_update_args,
 } from "../ipc/wire.generated";
+import { sentence } from "../format";
 import { strings } from "../strings";
 import type { TeamSession } from "./session";
+import { stopWords } from "./stop";
 import { isClosed, type Task } from "./team-source";
 
 export const columns = ["backlog", "todo", "in_progress", "done"] as const;
@@ -135,7 +137,15 @@ export function pullRequestLabel(link: string): string {
 export function boardActivityText(event: Common_TaskEvent): string {
   const text = strings.team.board;
   const { board, fields } = event.data;
-  let label = text.events[event.kind];
+  let label =
+    event.kind === "worker_ended" && event.data.worker_ended
+      ? sentence(
+          // As it was then: the minutes of a silent agent stay.
+          stopWords(event.data.worker_ended, Date.parse(event.at)),
+        )
+      : event.data.raised_to === "owner"
+        ? text.raisedToOwner
+        : text.events[event.kind];
   if (event.kind === "updated") {
     if (fields?.includes("board.archived_at")) label = text.taskArchived;
     else if (fields?.includes("board.status")) label = text.taskMoved;

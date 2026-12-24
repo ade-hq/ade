@@ -2,16 +2,18 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt,
+    fmt, fs,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
     sync::LazyLock,
 };
 
 use boon::{ErrorKind, SchemaIndex, Schemas, ValidationError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
+use super::evaluate::{of_family, short_claude_name};
 use crate::{
     accounts::import::parse_any,
     store::{Store, StoreError, hash_arguments},
@@ -22,7 +24,7 @@ use crate::{
 pub const POLICY_FILE: &str = "pick-policy.json";
 pub const MAX_POLICY_BYTES: usize = 256 * 1024;
 /// Raise it when the same policy and snapshot can give another pick.
-pub const ENGINE_VERSION: u32 = 2;
+pub const ENGINE_VERSION: u32 = 3;
 
 const DEFAULT: &str = include_str!("default-policy.json");
 const SCHEMA: &str = include_str!("../../../../contracts/core-ipc/pick-policy.schema.json");
@@ -71,6 +73,14 @@ impl Effort {
             Self::High => "high",
             Self::Xhigh => "xhigh",
             Self::Max => "max",
+        }
+    }
+
+    /// The level of an effort as a client names it. The ones above the order count as its last.
+    pub(crate) fn level(name: &str) -> Option<Self> {
+        match name {
+            "ultracode" | "ultra" => Some(Self::Max),
+            name => Self::ALL.into_iter().find(|effort| effort.name() == name),
         }
     }
 }
@@ -347,7 +357,7 @@ impl ActivePolicy {
 /// The owner's policy from ADE's configuration folder, or the release default without a file. A
 /// file that exists and does not validate is an error: routed picks stay off until it is repaired.
 pub fn load(config: &Path, store: &Store) -> Result<ActivePolicy, PolicyError> {
-    let file = match std::fs::File::open(config.join(POLICY_FILE)) {
+    let file = match fs::File::open(config.join(POLICY_FILE)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ActivePolicy::release()),
         Err(_) => return Err(PolicyError::new("", "unreadable")),
@@ -371,7 +381,12 @@ impl Policy {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Claude Code chooses the version for a short name, and ADE does not know which one, so a
+    /// paused model stops the short name of its family too.
     pub fn model_paused(&self, project: &str, client: AccountClient, model: &str) -> bool {
+        let short = (client == AccountClient::ClaudeCode)
+            .then(|| short_claude_name(model))
+            .flatten();
         self.paused_models
             .iter()
             .chain(
@@ -380,7 +395,22 @@ impl Policy {
                     .into_iter()
                     .flat_map(|rule| &rule.paused_models),
             )
-            .any(|pause| pause.client == client && pause.model == model)
+            .filter(|pause| pause.client == client)
+            .any(|pause| {
+                pause.model == model || short.is_some_and(|family| of_family(&pause.model, family))
+            })
+    }
+
+    /// The models of a client that some kind of work uses only while the week lasts.
+    pub(crate) fn while_lasts_models(&self, client: AccountClient) -> impl Iterator<Item = &str> {
+        let projects = self.projects.values().map(|rule| &rule.kinds);
+        let options = std::iter::once(&self.kinds).chain(projects);
+        let models: BTreeSet<_> = options
+            .flat_map(|kinds| kinds.values().flatten())
+            .filter(|option| option.while_lasts && option.client == client)
+            .map(|option| option.model.as_str())
+            .collect();
+        models.into_iter()
     }
 
     pub fn account_rule(&self, account: &str) -> AccountRule {
@@ -476,7 +506,7 @@ pub(crate) fn for_edit(
 ) -> io::Result<Result<ActivePolicy, (PolicyError, Revision)>> {
     use sha2::{Digest, Sha256};
 
-    let mut file = match std::fs::File::open(config.join(POLICY_FILE)) {
+    let mut file = match fs::File::open(config.join(POLICY_FILE)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(Ok(ActivePolicy::release()));
@@ -516,5 +546,61 @@ pub(crate) fn for_edit(
                 },
             )))
         }
+    }
+}
+
+pub(crate) enum PublishError {
+    Io,
+    /// The file is no longer the one the new policy was made from.
+    Changed(Revision),
+}
+
+/// A policy written and synced beside the owner's file. Nothing reads it before it is published,
+/// and an unpublished one goes with this value.
+pub(crate) struct StagedPolicy(PathBuf);
+
+pub(crate) fn stage(
+    paths: &dyn ade_platform::Paths,
+    policy: &Policy,
+) -> Result<StagedPolicy, PublishError> {
+    let dir = &paths.dirs().config;
+    paths
+        .ensure_private_dir(dir)
+        .map_err(|_| PublishError::Io)?;
+    let staged = StagedPolicy(dir.join(format!(".pick-policy-{}.tmp", Uuid::now_v7())));
+    let mut file = paths
+        .create_private_file(&staged.0)
+        .map_err(|_| PublishError::Io)?;
+    serde_json::to_writer(&mut file, policy).map_err(|_| PublishError::Io)?;
+    paths.sync_file(&file).map_err(|_| PublishError::Io)?;
+    Ok(staged)
+}
+
+impl StagedPolicy {
+    /// Put the policy in force. A file edited since `expected` was read keeps its bytes.
+    pub(crate) fn publish(
+        self,
+        paths: &dyn ade_platform::Paths,
+        store: &Store,
+        expected: &Revision,
+    ) -> Result<(), PublishError> {
+        let config = &paths.dirs().config;
+        let current = match for_edit(config, store).map_err(|_| PublishError::Io)? {
+            Ok(policy) => policy.revision,
+            Err((_, revision)) => revision,
+        };
+        if current != *expected {
+            return Err(PublishError::Changed(current));
+        }
+        fs::rename(&self.0, config.join(POLICY_FILE)).map_err(|_| PublishError::Io)?;
+        // Keeps the rename through a power loss. A failure is no error: the policy is in force already.
+        let _ = paths.sync_dir(config);
+        Ok(())
+    }
+}
+
+impl Drop for StagedPolicy {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
 }

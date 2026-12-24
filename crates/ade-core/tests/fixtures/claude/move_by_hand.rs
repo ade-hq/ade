@@ -1866,3 +1866,124 @@ fn a_move_by_hand_names_the_begun_line_it_lost() {
     assert_eq!(done["outcome"], "moved");
     assert_eq!(done["lost"], json!(["prompt_input"]));
 }
+
+impl Setup {
+    /// What the form is told of the target's billing before the press.
+    fn shown_as_verified(&mut self) -> bool {
+        let args = json!({
+            "terminal_id":self.tab(),"expect_generation":self.generation(),
+            "to_account_id":self.target,
+        });
+        let preview = ok(self.fixture.read("account.move.preview", args));
+        preview["billing_route_verified"].as_bool().unwrap()
+    }
+
+    /// `account.move` with what the form relies on; `None` is a client that does not say.
+    fn move_relying(&mut self, verified: Option<bool>) -> Value {
+        let mut args = json!({
+            "terminal_id":self.tab(),"expect_generation":self.generation(),
+            "to_account_id":self.target,
+        });
+        if let Some(verified) = verified {
+            args["expect_billing_route_verified"] = json!(verified);
+        }
+        self.fixture.write("account.move", args)
+    }
+
+    /// The target's settings name a key of their own, so its subscription may not pay.
+    fn target_with_own_key(&self, own_key: bool) {
+        let settings = if own_key {
+            r#"{"apiKeyHelper":"fixture-helper"}"#
+        } else {
+            "{}"
+        };
+        fs::write(self.target_home.join("settings.json"), settings).unwrap();
+    }
+
+    /// The move ends on the target, which is the only account launched after the source.
+    fn arrives(&mut self, started: &Value) {
+        let (generation, tab) = (self.generation(), self.tab());
+        self.fixture.mv_wait_generation(&tab, generation + 1);
+        let carried = self.carried();
+        self.resume_confirmed(generation + 1, &carried);
+        let done = self.fixture.mv_wait(&started["move_id"], "done");
+        assert_eq!(done["outcome"], "moved", "{done}");
+        poll("the second launch", || {
+            (self.claude.launches() >= 2).then_some(())
+        });
+        let launches = self.claude.launches.lock().unwrap();
+        assert_eq!(launches.len(), 2);
+        assert_eq!(
+            launches[1].config.as_deref(),
+            Some(self.target_home.as_path())
+        );
+    }
+}
+
+/// Event: the target's settings get a key of their own while the form stands open.
+#[test]
+fn a_move_shown_as_paid_by_the_subscription_is_refused_once_it_is_not() {
+    let Some(mut setup) = at_limit() else { return };
+    assert!(setup.shown_as_verified());
+    setup.target_with_own_key(true);
+    let details = failed(setup.move_relying(Some(true)), "conflict", false);
+    assert_eq!(details["reason"], "billing_changed", "{details}");
+    assert_eq!(details["account_id"], setup.target);
+    assert_eq!(details["billing_route_verified"], false);
+    // Nothing was stopped, recorded or started.
+    let tab = setup.tab();
+    let listed = setup.fixture.mv_tab(&tab);
+    assert_eq!(listed["state"], "running");
+    assert_eq!(listed["generation"], setup.generation());
+    assert_eq!(listed["accounts"][0]["account_id"], setup.source);
+    let moves = "SELECT COUNT(*) FROM account_moves";
+    assert_eq!(setup.fixture.mv_count(moves, []), 0);
+    assert_eq!(setup.claude.launches(), 1);
+    // The form shows the warning now, and a press under it relies on nothing.
+    assert!(!setup.shown_as_verified());
+    let started = ok(setup.move_relying(None))["move"].clone();
+    setup.arrives(&started);
+}
+
+/// Event: the same settings change after the source has ended.
+#[test]
+fn a_move_shown_as_paid_by_the_subscription_goes_back_when_that_ends_before_the_launch() {
+    let Some(mut setup) = at_limit() else { return };
+    assert!(setup.shown_as_verified());
+    let started = ok(setup.move_relying(Some(true)))["move"].clone();
+    let default_home = setup.fixture.account_home.clone();
+    let hold = setup.claude.hold(&default_home, Held::Version);
+    poll("the launch planning", || hold.reached().then_some(()));
+    setup.target_with_own_key(true);
+    hold.release();
+    setup.rolled_back_without_the_target(&started, "conflict");
+    let details = setup.fixture.mv_get(&started["move_id"])["failure"]["details"].clone();
+    assert_eq!(details["reason"], "billing_changed", "{details}");
+    assert_eq!(details["account_id"], setup.target);
+    let tab = setup.tab();
+    let listed = setup.fixture.mv_tab(&tab);
+    assert_eq!(listed["state"], "running");
+    assert_eq!(listed["accounts"][0]["account_id"], setup.source);
+}
+
+#[test]
+fn a_move_goes_on_when_its_billing_is_no_worse_than_shown_or_nothing_was_relied_on() {
+    for (shown, now, relied) in [
+        // Confirmed, and still so.
+        (true, true, Some(true)),
+        // Under the warning, in both forms the contract allows.
+        (false, false, None),
+        (false, false, Some(false)),
+        // Under the warning, and it got better.
+        (false, true, None),
+        // A client that does not say what it showed, as before the field.
+        (true, false, None),
+    ] {
+        let Some(mut setup) = at_limit() else { return };
+        setup.target_with_own_key(!shown);
+        assert_eq!(setup.shown_as_verified(), shown);
+        setup.target_with_own_key(!now);
+        let started = ok(setup.move_relying(relied))["move"].clone();
+        setup.arrives(&started);
+    }
+}

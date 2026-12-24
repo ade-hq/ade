@@ -16,6 +16,7 @@ pub mod installer;
 pub mod ipc;
 mod lan;
 mod local_models;
+pub mod log;
 mod meetings;
 pub mod pick;
 pub mod project_run;

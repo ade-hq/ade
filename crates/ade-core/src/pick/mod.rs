@@ -9,19 +9,21 @@ mod room;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use evaluate::evaluate_with_account_check;
 pub use evaluate::{
     Blocker, Candidate, CapacityBlock, Decision, Exception, Failure, Hold, Inputs, Intent, Lifts,
-    LimitStop, Need, Outcome, Pace, PlanAccount, Pool, Prior, Profile, RecentStart, Request,
-    Reserve, Review, ReviewInput, Selection, SessionUse, SlowReason, SlowedFrom, Snapshot, Tuple,
-    WeekSpare, WindowUse, evaluate,
+    LimitStop, Named, Need, Outcome, Pace, PlanAccount, Pool, Prior, Profile, RecentStart, Request,
+    Reserve, Review, ReviewInput, Selection, SessionUse, SlowReason, SlowedFrom, Snapshot,
+    Successor, Tuple, WeekSpare, WindowUse, evaluate,
 };
-pub(crate) use policy::for_edit;
+pub(crate) use evaluate::{
+    CAPACITY_BLOCK_MS, ForNewWorkers, OVERLOADED, evaluate_with_account_check,
+};
 pub use policy::{
     AccountRule, ActivePolicy, ClaudeReserve, ENGINE_VERSION, Effort, Kind, MAX_POLICY_BYTES,
     OverflowRule, OwnerPolicy, POLICY_FILE, PausedModel, PickOption, Policy, PolicyError,
     ProjectRule, Revision, Risk, load,
 };
+pub(crate) use policy::{PublishError, StagedPolicy, for_edit, stage};
 pub use room::{Purpose, Room};
 
 /// What a test does right after the next choice for a project, given the chosen account, where a

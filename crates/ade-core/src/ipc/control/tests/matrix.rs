@@ -235,6 +235,11 @@ async fn documented_operation_matrix_checks_in_and_out_of_scope_targets() {
     .unwrap();
     let own = Targets::seed(&db, project.clone(), child, &actor, true);
     let other = Targets::seed(&db, foreign, outsider.clone(), &outsider, false);
+    db.execute(
+        "UPDATE roles SET worktree_id = ?1 WHERE id = ?2",
+        params![own.worktree, actor["role"]["id"].as_str().unwrap()],
+    )
+    .unwrap();
     let store = core.service().store_handle().unwrap();
     let rows = grants::tests::contract_rows();
     let samples = request_samples();

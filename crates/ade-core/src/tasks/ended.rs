@@ -1,17 +1,43 @@
-use super::{TaskFault, chain};
+use super::{
+    TaskFault, chain,
+    stop_text::{StopText, reason_name, subject_ref},
+};
 use crate::{
-    agents::claude::Generation,
+    agents::{
+        claude::Generation,
+        turn_end::{OwnWork, TurnEnd, TurnOutcome},
+        waits::{self, Asked, OWN_MOVE_BOUND, Tab},
+    },
     ipc::{Caller, internal},
     store::{
-        Change, Millis, Store, TerminalRecord,
-        tasks::{TaskMutation, TaskWrite, millis},
+        Change, Millis, Store, StoreError, TerminalRecord,
+        tasks::{TaskMutation, TaskRecord, TaskWrite, millis},
     },
     supervisor::{Service, timestamp},
     wire::{
-        agents::{AccountClient, AdapterLimitKind, AdapterRole, AdapterState},
+        accounts::{AccountMoveBlocked, LimitGateKind},
+        agents::{
+            AccountClient, AdapterLimitKind, AdapterNote, AdapterRole, AdapterState, RecoveryCause,
+        },
+        common::Timestamp,
+        events::SubscriptionData,
         tasks::*,
+        terminals::{WaitReason, Waits},
     },
 };
+
+mod own;
+mod way_on;
+pub(crate) use own::{AfterStop, after_stop, own_stop, untold};
+use way_on::WayOn;
+pub(crate) use way_on::account_follows;
+
+/// A person at the tab may answer, sign in or write; then nobody else has to hear of it.
+const PERSON_BOUND: Millis = 60_000;
+/// The client itself says that its turn is over and that nothing of its own goes on.
+const REPORTED_END_BOUND: Millis = 60_000;
+/// The longest code of a client that the record keeps.
+const CODE_CHARS: usize = 64;
 
 pub(crate) fn generation_changes(
     store: &Store,
@@ -58,49 +84,322 @@ pub(crate) struct Activity {
     pub(crate) waiting: bool,
 }
 
-impl Activity {
-    fn stopped(
-        &self,
-        adapter: &Generation,
-        at: Millis,
-        elapsed: Millis,
-        quiet_ms: Millis,
-    ) -> Option<TaskWorkerEnded> {
-        use TaskWorkerEndedEvidence as Evidence;
-        use TaskWorkerEndedReason as Reason;
-        if self.waiting || adapter.binding.state == AdapterState::Ended {
-            return None;
+/// One stop that holds now, and when it is told (tasks.md 2.4).
+struct Stop {
+    reason: TaskWorkerEndedReason,
+    evidence: TaskWorkerEndedEvidence,
+    since: Millis,
+    due: Millis,
+    wait: Option<String>,
+    until: Option<Timestamp>,
+    gate: Option<LimitGateKind>,
+    goes_on: bool,
+    error: Option<String>,
+    /// `no_account`: a model without capacity, and no hold. Only the notice says it.
+    overloaded: bool,
+    /// `no_account`: a hold or an overload is over, and nobody goes on. It is never so at the stop,
+    /// so only what follows it says this.
+    wait_over: bool,
+}
+
+impl Stop {
+    fn new(
+        reason: TaskWorkerEndedReason,
+        evidence: TaskWorkerEndedEvidence,
+        since: Millis,
+        due: Millis,
+    ) -> Self {
+        Self {
+            reason,
+            evidence,
+            since,
+            due,
+            wait: None,
+            until: None,
+            gate: None,
+            goes_on: false,
+            error: None,
+            overloaded: false,
+            wait_over: false,
         }
-        let (reason, evidence) = if adapter.binding.state == AdapterState::AtLimit
-            && adapter
-                .binding
+    }
+
+    fn record(&self, at: Millis) -> TaskWorkerEnded {
+        TaskWorkerEnded {
+            reason: self.reason,
+            evidence: self.evidence,
+            at: timestamp(at),
+            since: (self.evidence == TaskWorkerEndedEvidence::Quiet).then(|| timestamp(self.since)),
+            wait: self.wait.clone(),
+            until: self.until.clone(),
+            gate: self.gate,
+            goes_on: self.goes_on.then_some(true),
+            wait_over: None,
+            error: self.error.clone(),
+        }
+    }
+}
+
+/// What the core knows about the live generation of one assignment at one moment.
+struct Look<'a> {
+    terminal: &'a str,
+    adapter: &'a Generation,
+    activity: Activity,
+    project: &'a str,
+    task: &'a str,
+    asked: &'a Asked,
+    wait: Option<Waits>,
+    /// When this generation got the assignment.
+    started: Millis,
+    state_since: Millis,
+    /// The end of the last `event.wait` of this generation.
+    last_wait_end: Option<Millis>,
+    /// The last output, input, report, change of state or end of a wait.
+    last: Millis,
+    quiet_ms: Millis,
+}
+
+impl Look<'_> {
+    /// The first reason of the table that holds. One that is not due yet keeps the later ones
+    /// back, so that a stop is not told under a weaker name first.
+    fn stop(&self, store: &Store) -> Result<Option<Stop>, StoreError> {
+        use TaskWorkerEndedEvidence::AdapterState as Shown;
+        use TaskWorkerEndedReason as Reason;
+        let binding = &self.adapter.binding;
+        if binding.state == AdapterState::Ended {
+            return Ok(None);
+        }
+        let end = self.adapter.turn.end.as_ref();
+        let outcome = end.map(|end| end.outcome);
+        let role = &binding.role_id;
+        let moving =
+            store.running_move(role)?.is_some() || store.unfinished_handover(role)?.is_some();
+        if let Some(wait) = &self.wait {
+            let reason = match wait.reason {
+                WaitReason::Question => Some(Reason::NeedsAnswer),
+                WaitReason::Permission | WaitReason::HooksQuestion => Some(Reason::NeedsApproval),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                let since = millis(&wait.since)?;
+                return Ok(Some(Stop {
+                    wait: Some(wait.id.clone()),
+                    ..Stop::new(reason, Shown, since, self.after_person(since, PERSON_BOUND))
+                }));
+            }
+        }
+        // A move or a handover is somebody's answer to the stop.
+        if moving {
+            return Ok(None);
+        }
+        match (end, outcome) {
+            (Some(end), Some(TurnOutcome::Refused)) => {
+                return Ok(Some(self.broken(Reason::Refused, end)));
+            }
+            (Some(end), Some(TurnOutcome::SignedOut)) => {
+                return Ok(Some(self.broken(Reason::SignedOut, end)));
+            }
+            _ => {}
+        }
+        if let Some(wait) = &self.wait
+            && let Some(stop) = self.waits(store, wait)?
+        {
+            return Ok(Some(stop));
+        }
+        if self.usage_limit() {
+            // The person has written to it after the reset: the turn that follows decides.
+            let answered = self
+                .asked
+                .reset
+                .is_some_and(|reset| reset.stands && reset.written);
+            return Ok(if answered {
+                None
+            } else {
+                Some(self.at_limit(store)?)
+            });
+        }
+        if let (Some(end), Some(TurnOutcome::Failed)) = (end, outcome) {
+            return Ok(Some(self.broken(Reason::TurnFailed, end)));
+        }
+        self.turn_over(store)
+    }
+
+    /// The wait of the tab that is a stop in its own right, told as it begins.
+    fn waits(&self, store: &Store, wait: &Waits) -> Result<Option<Stop>, StoreError> {
+        use TaskWorkerEndedReason as Reason;
+        let reason = match wait.reason {
+            WaitReason::LimitReset => Reason::LimitReset,
+            WaitReason::MoveBlocked => Reason::NoAccount,
+            WaitReason::ResumedIdle => Reason::ResumedIdle,
+            WaitReason::StartUnconfirmed => Reason::StartUnconfirmed,
+            _ => return Ok(None),
+        };
+        let began = millis(&wait.since)?;
+        let since = match (reason, self.asked.reset) {
+            // The wait has the id and the time of its limit.
+            (Reason::LimitReset, Some(reset)) => reset.at,
+            _ => began,
+        };
+        let way = if reason == Reason::NoAccount {
+            let block = store.active_move_block(self.terminal)?;
+            let role = &self.adapter.binding.role_id;
+            WayOn::of(store, role, self.terminal, block.as_ref())?
+        } else {
+            WayOn::default()
+        };
+        Ok(Some(Stop {
+            wait: Some(wait.id.clone()),
+            until: way.until,
+            goes_on: way.goes_on,
+            overloaded: way.overloaded,
+            wait_over: way.wait_over,
+            ..Stop::new(reason, TaskWorkerEndedEvidence::AdapterState, since, began)
+        }))
+    }
+
+    fn usage_limit(&self) -> bool {
+        let binding = &self.adapter.binding;
+        binding.state == AdapterState::AtLimit
+            && binding
                 .limit
                 .as_ref()
                 .is_some_and(|limit| limit.kind == AdapterLimitKind::UsageLimit)
-        {
-            (Reason::AtLimit, Evidence::AdapterState)
-        } else if elapsed < quiet_ms {
-            return None;
-        } else if adapter.binding.state == AdapterState::WaitingApproval {
-            (Reason::NeedsApproval, Evidence::AdapterState)
+    }
+
+    fn at_limit(&self, store: &Store) -> Result<Stop, StoreError> {
+        let binding = &self.adapter.binding;
+        let own_move = if store.moves_by_itself(self.project)? {
+            OWN_MOVE_BOUND
         } else {
-            let evidence = match adapter.binding.client {
-                AccountClient::ClaudeCode if self.confirmed_idle => Evidence::ConfirmedIdle,
-                AccountClient::Codex if self.turn_report => Evidence::TurnReport,
-                AccountClient::QwenCode | AccountClient::Antigravity
-                    if adapter.binding.state == AdapterState::WaitingInput =>
-                {
-                    Evidence::AdapterState
-                }
-                _ => Evidence::Quiet,
-            };
-            (Reason::TurnEnded, evidence)
+            0
         };
-        Some(TaskWorkerEnded {
-            reason,
-            evidence,
-            at: timestamp(at),
+        let by_client = binding.client == AccountClient::ClaudeCode
+            && !binding.notes.contains(&AdapterNote::ManagedDialogue)
+            && binding.idle_confirmed_at.is_none();
+        let by_core = matches!(
+            binding.client,
+            AccountClient::ClaudeCode | AccountClient::Codex
+        ) && store
+            .recovery_policy(&binding.role_id)?
+            .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset));
+        Ok(Stop {
+            until: match self.asked.reset {
+                Some(reset) => Some(timestamp(reset.at)),
+                None => binding
+                    .limit
+                    .as_ref()
+                    .and_then(|limit| limit.resets_at.clone()),
+            },
+            goes_on: by_client || by_core,
+            ..Stop::new(
+                TaskWorkerEndedReason::AtLimit,
+                TaskWorkerEndedEvidence::AdapterState,
+                self.state_since,
+                self.state_since.saturating_add(own_move),
+            )
         })
+    }
+
+    /// The last turn ended with an error of the client.
+    fn broken(&self, reason: TaskWorkerEndedReason, end: &TurnEnd) -> Stop {
+        Stop {
+            error: end
+                .code
+                .as_ref()
+                .map(|code| code.chars().take(CODE_CHARS).collect()),
+            ..Stop::new(
+                reason,
+                TaskWorkerEndedEvidence::TurnError,
+                end.at,
+                self.after_person(end.at, PERSON_BOUND),
+            )
+        }
+    }
+
+    /// Input in the tab starts the time again.
+    fn after_person(&self, since: Millis, bound: Millis) -> Millis {
+        since
+            .max(self.started)
+            .max(self.adapter.last_input().unwrap_or(since))
+            .saturating_add(bound)
+    }
+
+    /// The turn is over and nothing was handed in, or, until ADE-524 warns of it, the worker has
+    /// given no sign for so long and nothing says whether its turn is over.
+    fn turn_over(&self, store: &Store) -> Result<Option<Stop>, StoreError> {
+        let turn = &self.adapter.turn;
+        if self.activity.waiting || turn.own_work() == OwnWork::GoesOn {
+            return Ok(None);
+        }
+        let question = store.own_question(self.task, &self.adapter.binding.role_id)?;
+        if question.open {
+            return Ok(None);
+        }
+        let answered = question.answered_at.unwrap_or(self.started);
+        let quiet = self.last.max(answered).saturating_add(self.quiet_ms);
+        let (since, due) = match &turn.end {
+            Some(end) if turn.left_nothing() && end.at >= self.started => (
+                end.at,
+                self.after_person(end.at, REPORTED_END_BOUND).max(
+                    answered
+                        .max(self.last_wait_end.unwrap_or(answered))
+                        .saturating_add(REPORTED_END_BOUND),
+                ),
+            ),
+            Some(end) => (end.at, quiet),
+            None => (self.last, quiet),
+        };
+        Ok(Some(Stop::new(
+            TaskWorkerEndedReason::TurnEnded,
+            self.end_evidence(),
+            since,
+            due,
+        )))
+    }
+
+    fn end_evidence(&self) -> TaskWorkerEndedEvidence {
+        use TaskWorkerEndedEvidence as Evidence;
+        let binding = &self.adapter.binding;
+        match binding.client {
+            AccountClient::ClaudeCode if self.activity.confirmed_idle => Evidence::ConfirmedIdle,
+            AccountClient::Codex if self.activity.turn_report => Evidence::TurnReport,
+            AccountClient::QwenCode | AccountClient::Antigravity
+                if binding.state == AdapterState::WaitingInput =>
+            {
+                Evidence::AdapterState
+            }
+            _ if self.adapter.turn.end.is_some() => Evidence::TurnReport,
+            _ => Evidence::Quiet,
+        }
+    }
+
+    /// Whether the stop that is on record still stands (tasks.md 2.4, rule 1): one wait of the tab
+    /// by its id, one limit, or one ended turn.
+    fn stands(&self, previous: &TaskWorkerEnded) -> bool {
+        use TaskWorkerEndedReason as Reason;
+        if self.keeps_limit(previous) {
+            return true;
+        }
+        if let Some(id) = &previous.wait {
+            return self.wait.as_ref().is_some_and(|wait| &wait.id == id);
+        }
+        let Ok(recorded) = millis(&previous.at) else {
+            return false;
+        };
+        if previous.reason == Reason::AtLimit {
+            return self.adapter.binding.state == AdapterState::AtLimit
+                && self.state_since <= recorded;
+        }
+        match &self.adapter.turn.end {
+            Some(end) => end.at <= recorded,
+            None => self.last <= recorded,
+        }
+    }
+
+    /// A turn that the client began itself at its limit has told nothing new yet.
+    fn keeps_limit(&self, previous: &TaskWorkerEnded) -> bool {
+        use TaskWorkerEndedReason::{AtLimit, LimitReset, NoAccount};
+        matches!(previous.reason, AtLimit | LimitReset | NoAccount) && self.adapter.keeps_limit()
     }
 }
 
@@ -116,7 +415,7 @@ pub(crate) fn observe(
         .task_open_for_generation(terminal, adapter.generation)
         .map_err(|_| internal())?;
     for id in ids {
-        let mut task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
+        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let assignments = chain::assignments(store, &task)?;
         let Some(current) = task.summary.holder.as_ref() else {
             continue;
@@ -146,79 +445,248 @@ pub(crate) fn observe(
             terminal,
             adapter.generation,
         );
-        let last = activity
-            .latest
-            .unwrap_or(started)
-            .max(started)
-            .max(state_since)
-            .max(last_wait_end.unwrap_or(started));
-        let activity = Activity {
-            waiting: activity.waiting || waiting,
-            ..*activity
+        let Some(row) = store.terminal(terminal).map_err(|_| internal())? else {
+            continue;
         };
-        let new_end = activity.stopped(
-            adapter,
+        let asked = service.pty.asked(terminal, adapter.generation);
+        // The person's list reads the same rule, so the two never hear different things.
+        let wait = waits::read(
+            store,
+            &Tab {
+                id: terminal,
+                project: Some(&task.summary.project_id),
+                state: row.state,
+                generation: adapter.generation,
+                binding: &adapter.binding,
+                prompted: adapter.prompt_passed(),
+                asked: asked.clone(),
+            },
             at,
-            at.saturating_sub(last),
-            service.worker_ended_quiet_ms,
-        );
-        let mut mutation = TaskMutation::default();
-        if let Some(previous) = &assignment.worker_ended {
-            let recorded_at = millis(&previous.at).unwrap_or(at);
-            let same_episode = if previous.reason == TaskWorkerEndedReason::AtLimit {
-                adapter.binding.state == AdapterState::AtLimit && state_since <= recorded_at
-            } else {
-                last <= recorded_at
-                    && !new_end
-                        .as_ref()
-                        .is_some_and(|ended| ended.reason == TaskWorkerEndedReason::AtLimit)
-            };
-            if same_episode {
+        )
+        .map_err(|_| internal())?;
+        let look = Look {
+            terminal,
+            adapter,
+            activity: Activity {
+                waiting: activity.waiting || waiting,
+                ..*activity
+            },
+            project: &task.summary.project_id,
+            task: &task.summary.id,
+            asked: &asked,
+            wait,
+            started,
+            state_since,
+            last_wait_end,
+            last: activity
+                .latest
+                .unwrap_or(started)
+                .max(started)
+                .max(state_since)
+                .max(last_wait_end.unwrap_or(started)),
+            quiet_ms: service.worker_ended_quiet_ms,
+        };
+        let stop = look.stop(store).map_err(|_| internal())?;
+        let previous = assignment.worker_ended.as_ref();
+        let stands = previous.is_some_and(|previous| look.stands(previous));
+        if let Some(previous) = previous.filter(|_| stands) {
+            if look.keeps_limit(previous) {
                 continue;
             }
-            mutation
-                .writes
-                .push(TaskWrite::WorkerEnded(assignment.id.clone(), None));
+            if let Some(stop) = stop.as_ref().filter(|stop| stop.reason == previous.reason) {
+                follow(service, store, &task, assignment, previous, stop)?;
+                continue;
+            }
         }
-        if let Some(ended) = new_end {
-            let result = match ended.reason {
-                TaskWorkerEndedReason::Exited => "exited",
-                TaskWorkerEndedReason::AtLimit => "at_limit",
-                TaskWorkerEndedReason::NeedsApproval => "needs_approval",
-                TaskWorkerEndedReason::TurnEnded => "turn_ended",
-            };
-            mutation
-                .writes
-                .push(TaskWrite::WorkerEnded(assignment.id.clone(), Some(ended)));
-            chain::event(
-                &mut task,
-                &mut mutation,
-                TaskEventKind::WorkerEnded,
-                TaskActor::Core,
+        match stop.filter(|stop| stop.due <= at) {
+            Some(stop) => tell(service, store, task, &assignments, assignment, &stop, at)?,
+            None if previous.is_some() && !stands => {
+                write(service, store, &task, assignment, None)?;
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// The reset and whether the agent goes on can be known only after the stop was told: the screen
+/// follows them, and nobody is told twice.
+fn follow(
+    service: &Service,
+    store: &mut Store,
+    task: &TaskRecord,
+    assignment: &TaskAssignment,
+    previous: &TaskWorkerEnded,
+    stop: &Stop,
+) -> Result<(), TaskFault> {
+    // A limit keeps its reset; a hold or an overload that is over has no time any more.
+    let known = previous
+        .until
+        .clone()
+        .filter(|_| previous.reason != TaskWorkerEndedReason::NoAccount);
+    let now = TaskWorkerEnded {
+        until: stop.until.clone().or(known),
+        goes_on: stop.goes_on.then_some(true),
+        wait_over: stop.wait_over.then_some(true),
+        ..previous.clone()
+    };
+    if now == *previous {
+        return Ok(());
+    }
+    write(service, store, task, assignment, Some(now))
+}
+
+/// Changes what stands on the assignment, without a journal row or a notice.
+fn write(
+    service: &Service,
+    store: &mut Store,
+    task: &TaskRecord,
+    assignment: &TaskAssignment,
+    ended: Option<TaskWorkerEnded>,
+) -> Result<(), TaskFault> {
+    let mutation = TaskMutation {
+        writes: vec![TaskWrite::WorkerEnded(assignment.id.clone(), ended)],
+        ..Default::default()
+    };
+    store
+        .apply(&[Change::MutateTask(task, &mutation)])
+        .map_err(|_| internal())?;
+    show(service, store, &task.summary.id);
+    Ok(())
+}
+
+/// Shows the windows a task whose assignment changed without a journal row.
+pub(crate) fn show(service: &Service, store: &Store, task: &str) {
+    if let Ok(Some(task)) = store.task(&TaskRef::Id {
+        task_id: task.into(),
+    }) {
+        super::mail::publish(
+            service,
+            store,
+            SubscriptionData::TaskUpdated(Box::new(TaskUpdatedData {
+                task: task.summary,
+                event: None,
+            })),
+        );
+    }
+}
+
+/// One record, one journal row with its copy, and one notice, in one transaction.
+fn tell(
+    service: &Service,
+    store: &mut Store,
+    mut task: TaskRecord,
+    assignments: &[TaskAssignment],
+    assignment: &TaskAssignment,
+    stop: &Stop,
+    at: Millis,
+) -> Result<(), TaskFault> {
+    let ended = stop.record(at);
+    let role = match &assignment.holder {
+        TaskHolder::Role { role_id } => store.role(role_id).map_err(|_| internal())?,
+        TaskHolder::Cli { .. } => None,
+    };
+    let review = if assignment.purpose == TaskPurpose::Review {
+        let round = store
+            .task_review_round(&task.summary.id)
+            .map_err(|_| internal())?;
+        Some((round, assignment.subject.as_ref()))
+    } else {
+        None
+    };
+    let text = StopText {
+        key: &task.summary.key,
+        role: role.as_ref().map_or("the worker", |role| &role.key),
+        ended: &ended,
+        since: stop.since,
+        quiet_ms: service.worker_ended_quiet_ms,
+        overloaded: stop.overloaded,
+        review,
+    }
+    .text();
+    let mut mutation = TaskMutation::default();
+    mutation.writes.push(TaskWrite::WorkerEnded(
+        assignment.id.clone(),
+        Some(ended.clone()),
+    ));
+    chain::event(
+        &mut task,
+        &mut mutation,
+        TaskEventKind::WorkerEnded,
+        TaskActor::Core,
+        at,
+        TaskEventData {
+            assignment_id: Some(assignment.id.clone()),
+            worker_ended: Some(ended),
+            ..Default::default()
+        },
+    );
+    chain::notice(
+        &mut mutation,
+        chain::dispatcher(assignments, assignment),
+        TaskNoticeEvent::WorkerStopped,
+        &assignment.id,
+        Some(&reason_name(stop.reason)),
+        text,
+    );
+    if let (Some(notice), Some((_, Some(subject)))) = (mutation.notices.last_mut(), review) {
+        notice.data.subject = Some(subject_ref(subject));
+    }
+    let since = store.task_max_event().map_err(|_| internal())?;
+    store
+        .apply(&[Change::MutateTask(&task, &mutation)])
+        .map_err(|_| internal())?;
+    super::publish(service, store, since);
+    Ok(())
+}
+
+/// No account can take the agent (waiting.md 1). It is told as the block is written: the core stops
+/// an agent at its limit right after that, and a stopped one is not looked at. The block that a hold
+/// then leaves on the stopped agent is still the same stop. An agent that the plan stopped first has
+/// no block where no account is on hold.
+pub(crate) fn no_account(
+    service: &Service,
+    store: &mut Store,
+    role: &str,
+    (terminal, generation): (&str, u64),
+    block: Option<&AccountMoveBlocked>,
+    at: Millis,
+) -> Result<(), TaskFault> {
+    for id in store.task_open_for_role(role).map_err(|_| internal())? {
+        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
+        let assignments = chain::assignments(store, &task)?;
+        let Some(assignment) = assignments.iter().find(|assignment| {
+            assignment.state == TaskAssignmentState::Open
+                && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
+                && matches!(&assignment.holder, TaskHolder::Role { role_id } if role_id == role)
+                && assignment.generations.last().is_some_and(|last| {
+                    last.terminal_id == terminal && last.generation == generation
+                })
+        }) else {
+            continue;
+        };
+        let way = WayOn::of(store, role, terminal, block).map_err(|_| internal())?;
+        let stop = Stop {
+            wait: block.map(|block| block.block_id.clone()),
+            until: way.until,
+            goes_on: way.goes_on,
+            overloaded: way.overloaded,
+            ..Stop::new(
+                TaskWorkerEndedReason::NoAccount,
+                TaskWorkerEndedEvidence::AdapterState,
                 at,
-                TaskEventData {
-                    assignment_id: Some(assignment.id.clone()),
-                    ..Default::default()
-                },
-            );
-            chain::notice(
-                &mut mutation,
-                chain::dispatcher(&assignments, assignment),
-                TaskNoticeEvent::WorkerStopped,
-                &assignment.id,
-                Some(result),
-                format!(
-                    "{}: the worker stopped ({result}) without returning the task.",
-                    task.summary.key
-                ),
-            );
-        }
-        if !mutation.writes.is_empty() {
-            let since = store.task_max_event().map_err(|_| internal())?;
-            store
-                .apply(&[Change::MutateTask(&task, &mutation)])
-                .map_err(|_| internal())?;
-            super::publish(service, store, since);
+                at,
+            )
+        };
+        match &assignment.worker_ended {
+            Some(previous) if previous.reason == TaskWorkerEndedReason::NoAccount => {
+                let now = TaskWorkerEnded {
+                    at: previous.at.clone(),
+                    ..stop.record(at)
+                };
+                write(service, store, &task, assignment, Some(now))?;
+            }
+            _ => tell(service, store, task, &assignments, assignment, &stop, at)?,
         }
     }
     Ok(())

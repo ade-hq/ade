@@ -118,6 +118,50 @@ test("activity keeps the execution label and shows the column on a move", () => 
   ).toBe("Archived task");
 });
 
+test("the journal names why the agent stopped, as it was at that time (ADE-522)", () => {
+  const at = "2026-12-15T10:00:00Z";
+  const row = (worker_ended?: object) =>
+    boardActivityText({
+      n: 1,
+      task_id: "task",
+      project_id: "project",
+      at,
+      by: { kind: "core" },
+      kind: "worker_ended",
+      data: { assignment_id: "work", ...(worker_ended && { worker_ended }) },
+    } as Common_TaskEvent);
+  expect(row({ reason: "signed_out", evidence: "turn_error", at })).toBe(
+    "The account needs a new sign-in",
+  );
+  expect(
+    row({
+      reason: "turn_ended",
+      evidence: "quiet",
+      since: "2026-12-15T09:55:00Z",
+      at,
+    }),
+  ).toBe("No sign of work for 5 min");
+  expect(row({ reason: "from_a_newer_core", evidence: "quiet", at })).toBe(
+    "Agent stopped working",
+  );
+  expect(row()).toBe("Agent stopped working");
+});
+
+test("the journal says who was told that nobody answered (ADE-523)", () => {
+  const row = (raised_to: "pm" | "owner") =>
+    boardActivityText({
+      n: 1,
+      task_id: "task",
+      project_id: "project",
+      at: "2026-12-15T10:00:00Z",
+      by: { kind: "core" },
+      kind: "raised",
+      data: { message_id: "question", raised_to },
+    });
+  expect(row("pm")).toBe("No response: PM told");
+  expect(row("owner")).toBe("No response: you were told");
+});
+
 test("pull request links use HTTPS without credentials and have concise labels", () => {
   for (const link of [
     "http://example.com/pull/18",

@@ -3,25 +3,34 @@
 
 use std::{
     io::{Read, Seek, SeekFrom},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use serde_json::Value;
 
 use super::{
     claude::{Confirmation, Generation, SessionStartEvidence, StartSource},
+    overload::{self, Overload},
     turn_end::{Named, TurnOutcome},
 };
-use crate::wire::{
-    accounts::{AccountClient, parse_limit_timestamp},
-    agents::{
-        AdapterBoundBy, AdapterReportSource, AdapterSessionMode, AdapterState, AdapterVerification,
-        ReportArgs,
+use crate::{
+    pick::Effort,
+    wire::{
+        accounts::{AccountClient, parse_limit_timestamp},
+        agents::{
+            AdapterBoundBy, AdapterReportSource, AdapterSessionMode, AdapterState,
+            AdapterVerification, ReportArgs,
+        },
     },
 };
 
 /// How much of the end of a rollout the display state reads.
 const TAIL: u64 = 256 * 1024;
+/// How much of it is searched for the model of a refused turn, once for each refusal: a turn can
+/// write far more than the display state reads.
+const TURN_TAIL: u64 = 8 * 1024 * 1024;
+/// The provider had no capacity for the model (`CodexErrorInfo::ServerOverloaded`).
+const SERVER_OVERLOADED: &str = "server_overloaded";
 
 /// Applies an admitted Codex report to the generation; `true` when the binding changed.
 pub(crate) fn observe(state: &mut Generation, report: &ReportArgs, at: i64) -> bool {
@@ -107,6 +116,8 @@ struct RolloutState {
     usage_limit_completion: bool,
     completed_turn: Option<String>,
     turn_started: Option<i64>,
+    /// When the last turn began.
+    began: Option<i64>,
     /// The turn ended by itself, without an error.
     done: bool,
     /// How the record ended its turn, with the code of an error.
@@ -220,6 +231,7 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
             usage_limit_completion,
             completed_turn,
             turn_started,
+            began: turn.as_ref().map(|(_, start)| *start),
             done: next == AdapterState::WaitingInput
                 && payload["type"] != "turn_aborted"
                 && payload["error"].is_null(),
@@ -229,7 +241,34 @@ fn rollout_state(path: &Path) -> Option<RolloutState> {
     shown
 }
 
-fn bound_rollout(state: &Generation) -> Option<RolloutState> {
+/// The model and the effort of the turn that the record at `recorded` ended, from the last
+/// `turn_context` before it.
+fn turn_context(path: &Path, recorded: &str) -> Option<(String, Option<Effort>)> {
+    let text = overload::tail(path, TURN_TAIL)?;
+    let mut ended = false;
+    for line in text.lines().rev() {
+        if !line.contains("turn_") && !line.contains("task_") {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let payload = &row["payload"];
+        let closes = row["type"] == "event_msg" && turn_end(payload).is_some();
+        if !ended {
+            ended = closes && row["timestamp"] == recorded;
+        } else if row["type"] == "turn_context" {
+            let effort = payload["effort"].as_str().and_then(Effort::level);
+            return Some((payload["model"].as_str()?.to_owned(), effort));
+        } else if closes {
+            // The turn before it.
+            return None;
+        }
+    }
+    None
+}
+
+fn bound_path(state: &Generation) -> Option<PathBuf> {
     if state.binding.session.verification != AdapterVerification::Verified
         || !state.profile.current()
     {
@@ -237,10 +276,11 @@ fn bound_rollout(state: &Generation) -> Option<RolloutState> {
     }
     let id = state.binding.session.id.as_deref()?;
     let path = crate::dialogue::codex::find(&state.home.join("sessions"), id).ok()??;
-    if !state.profile.current() {
-        return None;
-    }
-    let rollout = rollout_state(&path)?;
+    state.profile.current().then_some(path)
+}
+
+fn bound_rollout(state: &Generation) -> Option<RolloutState> {
+    let rollout = rollout_state(&bound_path(state)?)?;
     state.profile.current().then_some(rollout)
 }
 
@@ -249,6 +289,11 @@ pub(crate) fn completed_turn_started(state: &Generation, id: &str) -> Option<i64
     (rollout.completed_turn.as_deref() == Some(id))
         .then_some(rollout.turn_started)
         .flatten()
+}
+
+/// When the last turn in the record began; `None` when the record does not show it.
+pub(crate) fn turn_began(state: &Generation) -> Option<i64> {
+    bound_rollout(state)?.began
 }
 
 /// When the generation's own process reported the session. The rollout is the session's, so an
@@ -377,6 +422,17 @@ fn follow_turn(state: &mut Generation, rollout: &RolloutState) {
                 state
                     .turn
                     .ended(recorded, *outcome, code.as_deref(), Named::default());
+                if code.as_deref() == Some(SERVER_OVERLOADED)
+                    && let Some(path) = bound_path(state)
+                    && let Some((model, effort)) = turn_context(&path, &rollout.recorded)
+                    && state.profile.current()
+                {
+                    state.overloaded(Overload {
+                        model,
+                        effort,
+                        at: recorded,
+                    });
+                }
             }
         }
         None if rollout.shown == AdapterState::Running => state.turn.began(),
@@ -589,6 +645,34 @@ mod tests {
         std::fs::write(&rollout, text).unwrap();
         follow_rollout(&mut state, 3);
         assert_eq!(state.binding.state, AdapterState::WaitingInput);
+    }
+
+    #[test]
+    fn the_turn_that_a_limit_cut_has_its_start_in_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let event = |at: &str, payload: Value| {
+            json!({"type": "event_msg", "timestamp": at, "payload": payload}).to_string()
+        };
+        let started = event(
+            "2026-12-11T00:00:01.000Z",
+            json!({"type": "task_started", "turn_id": "turn-1"}),
+        );
+        let limited = event(
+            "2026-12-11T00:00:02.000Z",
+            json!({"type": "task_complete", "turn_id": "turn-1",
+                   "error": {"codex_error_info": "usage_limit_exceeded"}}),
+        );
+        let began = |lines: &[&String]| {
+            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            std::fs::write(&path, text).unwrap();
+            let state = rollout_state(&path).unwrap();
+            assert_eq!(state.shown, AdapterState::AtLimit);
+            state.began
+        };
+        let start = parse_limit_timestamp("2026-12-11T00:00:01.000Z");
+        assert_eq!(began(&[&started, &limited]), start);
+        assert_eq!(began(&[&limited]), None);
     }
 
     #[test]

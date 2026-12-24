@@ -83,6 +83,9 @@ pub struct FakeFaults {
     pub unit_check_hangs: bool,
     /// `ProcessTree::members` outlives its bound and reports `complete: false`.
     pub members_check_hangs: bool,
+    /// The system cannot tell which programs work in a folder (1.5.4), as on macOS. Otherwise the
+    /// fakes answer as the system they run on, since their folders are real.
+    pub programs_untold: bool,
     pub paths: PathsFaults,
     pub secrets: SecretsFaults,
     /// Turning autostart off while a core runs is refused, as macOS's `unregister()` would end it

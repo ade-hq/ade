@@ -335,7 +335,15 @@ fn command(registry: &Registry, platform: &Platform, command: LlamaCommand) {
 }
 
 async fn wait_for(registry: &Registry, expected: impl Fn(&LlamaView) -> bool) -> LlamaView {
-    tokio::time::timeout(Duration::from_secs(12), async {
+    wait_within(registry, Duration::from_secs(12), expected).await
+}
+
+async fn wait_within(
+    registry: &Registry,
+    bound: Duration,
+    expected: impl Fn(&LlamaView) -> bool,
+) -> LlamaView {
+    tokio::time::timeout(bound, async {
         loop {
             let view = registry.view().llama.flatten().unwrap();
             if expected(&view) {
@@ -596,4 +604,253 @@ async fn cancel_or_bad_shard_never_publishes_partial_weights() {
     let transfer = failed.download.unwrap();
     assert_eq!(transfer.installing_engine, None);
     assert_eq!(transfer.progress.total_bytes, weight_bytes);
+}
+
+#[test]
+fn only_a_cpu_launch_offloads_to_no_device() {
+    let profile = Box::leak(Box::new(Profile {
+        name: MODEL.into(),
+        pin: ModelPin {
+            id: "fixture".into(),
+            files: Vec::new(),
+        },
+        model: FIRST.into(),
+        projector: Some("mmproj-fixture.gguf".into()),
+        context_tokens: 4096,
+    }));
+    let mut loaded = Loaded {
+        profile,
+        weights: PathBuf::from("weights"),
+        running: None,
+        cpu_only: false,
+        key: String::new(),
+    };
+    let device = |arguments: &[OsString]| {
+        arguments
+            .windows(2)
+            .find(|pair| pair[0] == "--device")
+            .map(|pair| pair[1].clone())
+    };
+    let default = loaded.arguments(8080);
+    assert_eq!(device(&default), None);
+
+    loaded.cpu_only = true;
+    let cpu = loaded.arguments(8080);
+    assert_eq!(device(&cpu), Some(OsString::from("none")));
+    assert_eq!(
+        cpu.iter()
+            .filter(|argument| *argument == "--device")
+            .count(),
+        1
+    );
+    assert_eq!(&cpu[..default.len()], default.as_slice());
+}
+
+#[tokio::test]
+async fn an_archive_for_another_platform_is_refused() {
+    if Store::qualification() == Qualification::Unqualified {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let host = package("b1", "b1").await;
+    let other_arch = if std::env::consts::ARCH == "x86_64" {
+        "aarch64"
+    } else {
+        "x86_64"
+    };
+    let foreign = [
+        (HostOs::Linux, "x86_64"),
+        (HostOs::Macos, "aarch64"),
+        (HostOs::Windows, "x86_64"),
+        (host_os(), other_arch),
+    ]
+    .into_iter()
+    .filter(|&(os, arch)| os != host_os() || arch != std::env::consts::ARCH);
+    for (os, arch) in foreign {
+        let pin = PackagePin {
+            os,
+            arch: arch.into(),
+            ..host.clone()
+        };
+        let mut llama = Llama::with_pin(&platform, pin);
+        llama.profiles = weights(false, false).await;
+        let registry = Registry {
+            llama: Some(llama),
+            ..Registry::default()
+        };
+        command(&registry, &platform, LlamaCommand::Install);
+        let refused = wait_for(&registry, |view| view.runtime.failure.is_some()).await;
+        assert_eq!(refused.runtime.failure, Some(Failure::InvalidPin));
+        assert!(refused.runtime.install.is_none());
+        assert_eq!(refused.runtime.installed_version, None);
+        assert_eq!(refused.runtime.staged_version, None);
+
+        command(
+            &registry,
+            &platform,
+            LlamaCommand::Download {
+                model: MODEL.into(),
+            },
+        );
+        let refused = wait_for(&registry, |view| {
+            view.download
+                .as_ref()
+                .is_some_and(|job| job.progress.failure.is_some())
+        })
+        .await;
+        let transfer = refused.download.unwrap();
+        assert_eq!(transfer.installing_engine, Some(true));
+        assert_eq!(transfer.progress.failure, Some(Failure::InvalidPin));
+        assert!(!refused.models[0].installed);
+        assert_eq!(refused.runtime.staged_version, None);
+    }
+}
+
+/// An Apache-2.0 model of 135M parameters from the llama.cpp project's own repository, small
+/// enough for the CPU of a hosted runner.
+const SMALL_MODEL: &str = "SmolLM2 135M";
+const SMALL_URL: &str = "https://huggingface.co/ggml-org/SmolLM2-135M-GGUF/resolve/1076b85d135017971845b19b8d07df1479155988/SmolLM2-135M-Q4_K_M.gguf";
+const SMALL_FILE: &str = "SmolLM2-135M-Q4_K_M.gguf";
+const SMALL_BYTES: u64 = 101_016_128;
+const SMALL_SHA256: &str = "e3131339bf4e8065265593d4fd8f7bb7ff2d3abff1edb5618aa1197b89cad9f5";
+/// Engine and weights transfer from GitHub and Hugging Face to a hosted runner.
+const DOWNLOAD_BOUND: Duration = Duration::from_secs(10 * 60);
+
+// The real pinned engine of this host with a small pinned GGUF, launched on the CPU only. A
+// workflow step runs it on Linux, macOS and Windows; the unit tests never do.
+#[tokio::test]
+#[ignore = "downloads the pinned llama.cpp archive and a small GGUF model"]
+async fn real_small_pinned_gguf_streams_an_answer_on_the_cpu() {
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let mut llama = Llama::new(&platform).expect("a reviewed llama.cpp archive for this host");
+    let version = llama.pin.version.clone();
+    llama.profiles = Box::leak(Box::new([Profile {
+        name: SMALL_MODEL.into(),
+        pin: ModelPin {
+            id: SMALL_SHA256.into(),
+            files: vec![ModelFile {
+                name: SMALL_FILE.into(),
+                url: SMALL_URL.parse().unwrap(),
+                bytes: SMALL_BYTES,
+                sha256: hex::decode(SMALL_SHA256).unwrap().try_into().unwrap(),
+            }],
+        },
+        model: SMALL_FILE.into(),
+        projector: None,
+        context_tokens: CONTEXT_TOKENS,
+    }]));
+    llama.cpu_only = true;
+    let registry = Registry {
+        llama: Some(llama),
+        ..Registry::default()
+    };
+
+    command(
+        &registry,
+        &platform,
+        LlamaCommand::Download {
+            model: SMALL_MODEL.into(),
+        },
+    );
+    let downloaded = wait_within(&registry, DOWNLOAD_BOUND, |view| {
+        view.download.as_ref().is_some_and(|job| {
+            matches!(
+                job.progress.phase,
+                InstallPhase::Installed | InstallPhase::Failed | InstallPhase::Cancelled
+            )
+        })
+    })
+    .await;
+    assert_eq!(
+        downloaded.download.unwrap().progress.phase,
+        InstallPhase::Installed
+    );
+    assert!(downloaded.models[0].installed);
+    assert_eq!(downloaded.runtime.staged_version.as_ref(), Some(&version));
+
+    command(
+        &registry,
+        &platform,
+        LlamaCommand::Start {
+            model: SMALL_MODEL.into(),
+        },
+    );
+    let started = wait_within(
+        &registry,
+        MODEL_READY_BOUND + Duration::from_secs(30),
+        |view| view.runtime.transition.is_none(),
+    )
+    .await;
+    assert!(running(&started, &version), "{:?}", started.runtime.failure);
+    assert_eq!(started.runtime.failure, None);
+    let running_view = started.running.unwrap();
+    // No device holds model, context or compute memory: the CPU serves the model.
+    assert_eq!(running_view.gpus.as_deref(), Some([].as_slice()));
+    let key = registry
+        .llama
+        .as_ref()
+        .unwrap()
+        .activity
+        .lock()
+        .unwrap()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .key
+        .clone();
+
+    let mut response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{}/completions", running_view.endpoint))
+        .bearer_auth(&key)
+        .timeout(Duration::from_secs(120))
+        .json(&json!({
+            "model": SMALL_MODEL,
+            "stream": true,
+            "max_tokens": 16,
+            "temperature": 0,
+            "prompt": "The capital of France is",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut pending = Vec::new();
+    let mut pieces = 0;
+    let mut answer = String::new();
+    let mut done = false;
+    while let Some(chunk) = response.chunk().await.unwrap() {
+        pending.extend_from_slice(&chunk);
+        while let Some(end) = pending.iter().position(|&byte| byte == b'\n') {
+            let line: Vec<u8> = pending.drain(..=end).collect();
+            let Some(data) = line.trim_ascii().strip_prefix(b"data: ") else {
+                continue;
+            };
+            if data == b"[DONE]" {
+                done = true;
+                continue;
+            }
+            let event: serde_json::Value = serde_json::from_slice(data).unwrap();
+            if let Some(content) = event["choices"][0]["text"].as_str() {
+                pieces += 1;
+                answer.push_str(content);
+            }
+        }
+    }
+    assert!(done, "the stream ends with [DONE]");
+    assert!(pieces > 1, "the answer arrives in more than one event");
+    assert!(!answer.trim().is_empty());
+
+    command(&registry, &platform, LlamaCommand::Stop);
+    let stopped = wait_within(&registry, Duration::from_secs(60), |view| {
+        view.runtime.transition.is_none()
+    })
+    .await;
+    assert!(matches!(stopped.runtime.process, ProcessState::Stopped));
+    assert_eq!(stopped.runtime.failure, None);
 }

@@ -46,19 +46,16 @@ async fn dialogue_core() -> Option<Core> {
 }
 
 /// The program of the managed Claude package, installed through the loopback registry, and its
-/// version. The package is qualified on Linux x64 and arm64 only.
+/// version. The package is qualified on Linux and macOS, x64 and arm64 (adapters.md 13.6).
 pub(super) async fn dialogue_package(core: &Core) -> Option<(PathBuf, &'static str)> {
+    use crate::claude::managed_package::tests::qualified_native;
     use crate::runtime_packages::{
         NpmPackage,
-        tests::{install_npm_fixture, linux_platform},
+        tests::{install_npm_fixture, npm_platform},
     };
 
-    let platform = linux_platform(&core.root.path().join("native"))?;
-    let native = match std::env::consts::ARCH {
-        "x86_64" => "@anthropic-ai/claude-code-linux-x64",
-        "aarch64" => "@anthropic-ai/claude-code-linux-arm64",
-        _ => return None,
-    };
+    let platform = npm_platform(&core.root.path().join("native"))?;
+    let native = qualified_native()?;
     let version = include_str!("../../../../../runtime/claude-managed-version.txt").trim();
     let package = NpmPackage {
         runtime: "claude-code",
@@ -309,7 +306,7 @@ fn claude_reports(core: &Core, terminal: &Value, event: &str, mut payload: Value
     let service = core.service();
     let report = ReportArgs {
         terminal_id: terminal["id"].as_str().unwrap().into(),
-        generation: 1,
+        generation: terminal["generation"].as_u64().unwrap(),
         source: AdapterReportSource::ClaudeHook,
         event: Some(event.into()),
         payload_bytes: payload.to_string().len() as u64,
@@ -503,4 +500,114 @@ async fn a_turn_claude_began_in_dialogue_is_not_the_persons_answer() {
     assert_eq!(told(), 1);
     turn("<task-notification>\n<status>completed</status>\n</task-notification>");
     assert_eq!(told(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_in_dialogue_returns_the_files_and_the_person_can_ask_for_one() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let Some((program, version)) = dialogue_package(&core).await else {
+        return;
+    };
+    let (send, sent) = mpsc::channel();
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                    .unwrap();
+                return;
+            }
+            send.send(json!(args)).unwrap();
+            let mut input = Vec::new();
+            let init = protocol_line(&ctx, &mut input).expect("managed initialization");
+            let ready = json!({"type":"control_response","response":{"subtype":"success",
+                "request_id":init["request_id"],"response":{"session_state":"idle"}}});
+            ctx.write_out(format!("{ready}\n").as_bytes()).unwrap();
+            let Some(message) = protocol_line(&ctx, &mut input) else {
+                return;
+            };
+            send.send(message).unwrap();
+            while let Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) =
+                ctx.next_event(true, BOUND)
+            {}
+        }),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let checkout = core.root.path().join("team");
+    let files = [
+        ("CORRECTIONS.md", "Corrections v"),
+        ("RESTART.md", "State v"),
+    ];
+    let write = |version: usize| {
+        for (file, name) in files {
+            fs::write(checkout.join(file), format!("{name}{version}\n")).unwrap();
+        }
+    };
+    write(1);
+    let args = dialogue_start(&pair.project, "claude_code", "lead", "lead");
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let started = ok(&response).clone();
+    wait("the first launch", || sent.try_recv().ok()).await;
+    let policy = json!({
+        "role_id": started["role"]["id"], "idle_compaction": true,
+        "corrections_path": "CORRECTIONS.md", "restart_path": "RESTART.md",
+    });
+    ok(&owner.req("role.set_control", policy).await);
+    let started = restart(&mut owner, &started, json!({})).await;
+    assert!(writes_in_dialogue(&started));
+    let launch = wait("the second launch", || sent.try_recv().ok()).await;
+    let launch = launch.as_array().unwrap();
+    let settings = launch.iter().position(|arg| arg == "--settings").unwrap() + 1;
+    let settings = fs::read(launch[settings].as_str().unwrap()).unwrap();
+    let settings: Value = serde_json::from_slice(&settings).unwrap();
+    assert!(settings["hooks"]["PreCompact"].is_array(), "{settings}");
+
+    // The hook calls a real Claude Code made in this mode, in their order.
+    let terminal = &started["terminal"];
+    let recording: Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/claude/recorded-compaction.json"
+    ))
+    .unwrap();
+    let service = core.service();
+    let mut version = 1;
+    for call in recording["dialogue"].as_array().unwrap() {
+        let payload = &call["stdin"];
+        let event = payload["hook_event_name"].as_str().unwrap();
+        if call["answer"].is_null() {
+            claude_reports(&core, terminal, event, payload.clone());
+            continue;
+        }
+        let mut args = json!({
+            "terminal_id": terminal["id"], "generation": terminal["generation"],
+            "session_id": terminal["agent"]["session"]["id"], "event": event,
+        });
+        for field in ["trigger", "source"] {
+            if let Some(value) = payload.get(field) {
+                args[field] = value.clone();
+            }
+        }
+        let args = serde_json::from_value(args).unwrap();
+        let answer = service.pty.compaction_context(&service, &args).unwrap();
+        let text = json!(answer)["text"].as_str().unwrap().to_owned();
+        if event == "PreCompact" {
+            version += 1;
+            write(version);
+            continue;
+        }
+        for (_, name) in files {
+            assert_eq!(text.matches(name).count(), 1, "{text}");
+            assert!(text.contains(&format!("{name}{version}\n")), "{text}");
+        }
+    }
+    assert_eq!(version, 4);
+
+    let action =
+        json!({"kind": "submit", "id": "8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e5f", "text": "/compact"});
+    let args = json!({"terminal_id": terminal["id"],
+        "expect_generation": terminal["generation"], "action": action});
+    ok(&owner.req("dialogue.turn", args).await);
+    let message = wait("the command to reach Claude", || sent.try_recv().ok()).await;
+    assert_eq!(message["message"]["content"], "/compact");
+    assert!(message.get("client_composed").is_none(), "{message}");
 }

@@ -23,6 +23,8 @@ import { isRendered } from "../format";
 import { Markdown } from "../output/Markdown";
 import { useNotice } from "../shell/notice";
 import { PHONE_QUERY } from "../shell/phone";
+import { createAnswerDrafts } from "../waiting/answer-drafts";
+import { useWaiting } from "../waiting/waiting";
 import { strings } from "../strings";
 import { PartyLink } from "./PartyLink";
 import { Badge, RichText, type Tone } from "./parts";
@@ -220,41 +222,49 @@ const deliveryTone: Record<
 
 /** The owner's answer to a question, under it or in «Ждёт вас». */
 export function AnswerForm(props: {
-  session: Pick<TeamSession, "answer">;
+  session: Pick<TeamSession, "answer" | "questionMail">;
   questionId: string;
   asker: string;
-  /** Holds what is typed, by question, for a form that may leave the page. */
-  drafts?: Map<string, string>;
   /** Move focus into the field once shown. */
   focus?: boolean;
 }) {
   const notice = useNotice();
+  const waiting = useWaiting();
+  // The window's, so that another field of this question knows them as well.
+  const answers = waiting?.answers ?? createAnswerDrafts();
+  // What is typed can no longer be the answer, only a note.
+  const closed = () => waiting?.closedQuestion(props.questionId) ?? false;
   const fieldId = createUniqueId();
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const sending = () => answers.sending(props.questionId);
   let field: HTMLTextAreaElement | undefined;
   onSettled(() => {
     if (props.focus) field?.focus();
   });
+  // Sent from this field or from another one: it shows what is left to send.
+  createEffect(sending, (busy) => {
+    if (busy || !field) return;
+    const text = answers.text(props.questionId);
+    if (field.value !== text) field.value = text;
+  });
   const send = async () => {
-    const body = field?.value.trim() ?? "";
-    if (!body || busy()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await props.session.answer(props.questionId, body);
-      if (field) field.value = "";
-      props.drafts?.delete(props.questionId);
-      notice.say(detail.answer.sent(props.asker));
-    } catch (cause) {
-      setError({ cause });
-    } finally {
-      setBusy(false);
-    }
+    // Another page may be open by the time the core has answered.
+    const { questionId, session, asker } = props;
+    const kept = await answers.send(
+      questionId,
+      field?.value ?? "",
+      async (body) =>
+        (await session.answer(questionId, body)) ??
+        (await waiting?.answerDraft(questionId, body)),
+    );
+    if (kept)
+      notice.say(
+        kept === "noted" ? detail.answer.noted : detail.answer.sent(asker),
+      );
   };
   return (
     <form
       class="composer answer-form"
+      data-closed={closed() ? "" : undefined}
       onSubmit={(event) => {
         event.preventDefault();
         void send();
@@ -270,10 +280,12 @@ export function AnswerForm(props: {
           data-answer={props.questionId}
           ref={(element) => {
             field = element;
-            element.value = props.drafts?.get(props.questionId) ?? "";
+            element.value = answers.text(props.questionId);
           }}
           onInput={(event) =>
-            props.drafts?.set(props.questionId, event.currentTarget.value)
+            answers.write(props.questionId, event.currentTarget.value, () =>
+              props.session.questionMail(props.questionId),
+            )
           }
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -282,11 +294,11 @@ export function AnswerForm(props: {
             }
           }}
         />
-        <button type="submit" disabled={busy()}>
-          {detail.answer.send}
+        <button type="submit" disabled={sending()}>
+          {closed() ? detail.answer.keep : detail.answer.send}
         </button>
       </div>
-      <Show when={error()}>
+      <Show when={answers.failure(props.questionId)}>
         {(failure) => <ErrorMessage error={failure().cause} />}
       </Show>
     </form>
@@ -299,12 +311,16 @@ function ThreadItem(props: {
   /** The message a search opened. */
   found: boolean;
 }) {
+  const waiting = useWaiting();
   const label = () => deliveryLabel(props.message);
-  const asks = () =>
-    props.message.kind === "question" &&
-    props.message.to === "owner" &&
-    !props.message.answered &&
-    props.message.id;
+  const asks = () => {
+    const { id } = props.message;
+    if (!id) return undefined;
+    return waitsForOwner(props.session, props.message) ||
+      waiting?.answers.has(id)
+      ? id
+      : undefined;
+  };
   return (
     <li
       class="message"
@@ -361,11 +377,16 @@ function ThreadItem(props: {
       </Show>
       <Show when={asks()}>
         {(id) => (
-          <AnswerForm
-            session={props.session}
-            questionId={id()}
-            asker={props.session.partyName(props.message.from)}
-          />
+          <>
+            <Show when={waiting?.closedQuestion(id())}>
+              <p class="muted">{detail.answer.closed}</p>
+            </Show>
+            <AnswerForm
+              session={props.session}
+              questionId={id()}
+              asker={props.session.partyName(props.message.from)}
+            />
+          </>
         )}
       </Show>
     </li>
@@ -497,12 +518,17 @@ export function MessagesBody(props: {
           aria-label={detail.messages}
           ref={(element) => (thread = element)}
         >
-          <For each={props.task.messages}>
+          {/* By id: a field in it keeps its text and the focus while the
+              task is read again. */}
+          <For
+            each={props.task.messages}
+            keyed={(message) => message.id ?? message}
+          >
             {(message) => (
               <ThreadItem
                 session={props.session}
-                message={message}
-                found={props.found?.id === message.id}
+                message={message()}
+                found={props.found?.id === message().id}
               />
             )}
           </For>
@@ -516,14 +542,21 @@ export function MessagesBody(props: {
   );
 }
 
-/** An open question to the owner in the thread. */
-export function asksOwner(task: Task): boolean {
-  return task.messages.some(
-    (message) =>
-      message.kind === "question" &&
-      message.to === "owner" &&
-      !message.answered,
+/** An open question that the owner is to answer: sent to them, or gone up. */
+function waitsForOwner(session: TeamSession, message: TaskMessage): boolean {
+  if (message.kind !== "question" || message.answered) return false;
+  if (message.to === "owner") return true;
+  // One that went up is the owner's only while the core lists it as open:
+  // the end of the work closes it too (tasks.md 3.6).
+  return (
+    message.raisedToOwner === true &&
+    session.team.questions?.some(({ id }) => id === message.id) === true
   );
+}
+
+/** An open question to the owner in the thread. */
+export function asksOwner(session: TeamSession, task: Task): boolean {
+  return task.messages.some((message) => waitsForOwner(session, message));
 }
 
 // ------------------------------------------------------------ review

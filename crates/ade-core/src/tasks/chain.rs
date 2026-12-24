@@ -546,9 +546,20 @@ fn prompt(
             }
         }
     }
+    let _ = writeln!(
+        prompt,
+        "If you cannot go on, run: ade task return {key} --blocked --summary \"<what you need decided>\""
+    );
+    // The owner has no mailbox for a question to whoever gave the task (tasks.md 2.3).
+    if assignment.parent_id.is_some() || actor_holder(&assignment.by).is_some() {
+        let _ = writeln!(
+            prompt,
+            "If you need an answer and can go on after it: ade mail send --question --task {key} --text-file <file>, then ade event wait. Do not use your own question dialog: nobody may be at your screen."
+        );
+    }
     let _ = write!(
         prompt,
-        "If you cannot go on, run: ade task return {key} --blocked --summary \"<what you need decided>\"\nYour messages: ade mail inbox. To write to whoever gave you the task: ade mail send --text-file <file>\n{}\nWhen a message has owner_source: phone, follow this guidance for its reply. {}",
+        "Your messages: ade mail inbox. To write to whoever gave you the task: ade mail send --text-file <file>\n{}\nWhen a message has owner_source: phone, follow this guidance for its reply. {}",
         super::mail::COMMAND_GUIDANCE,
         super::mail::PHONE_GUIDANCE,
     );
@@ -614,6 +625,7 @@ fn notice_at(
             queued_dispatch_id: None,
             error: None,
             subject: None,
+            message_id: None,
             event,
             n: None,
             assignment_id: Some(id.into()),
@@ -703,7 +715,11 @@ pub(crate) fn dispatcher(
     {
         return Some(parent.holder.clone());
     }
-    match &assignment.by {
+    actor_holder(&assignment.by)
+}
+
+pub(crate) fn actor_holder(actor: &TaskActor) -> Option<TaskHolder> {
+    match actor {
         TaskActor::Role { role_id, .. } => Some(TaskHolder::Role {
             role_id: role_id.clone(),
         }),

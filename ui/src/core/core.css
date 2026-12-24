@@ -135,7 +135,7 @@
   gap: var(--space-2);
   margin-block-start: var(--space-4);
   padding: var(--space-4);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -167,7 +167,7 @@
   align-items: center;
   gap: var(--space-2) var(--space-3);
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .candidate-text {
@@ -224,7 +224,7 @@
   font-weight: 600;
 }
 
-.core-form :is(input:not([role="switch"]), .core-textarea),
+.core-form :is(input:not([type="checkbox"], [type="radio"]), .core-textarea),
 .account-plan-value input {
   min-block-size: var(--touch-target);
   min-inline-size: 0;
@@ -236,7 +236,11 @@
   font-family: var(--font-terminal);
 }
 
-.core-form :is(input:not([role="switch"]), .core-textarea):focus-visible,
+.core-form
+  :is(
+    input:not([type="checkbox"], [type="radio"]),
+    .core-textarea
+  ):focus-visible,
 .account-plan-value input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -245,6 +249,12 @@
 .core-form .muted {
   margin: 0;
   font-size: var(--text-xs);
+}
+
+.press-note {
+  margin-block: var(--space-2) 0;
+  font-size: var(--text-xs);
+  scroll-margin-block: var(--space-3);
 }
 
 .core-form-actions {
@@ -288,7 +298,7 @@
   display: grid;
   gap: var(--space-2);
   padding-block-end: var(--space-4);
-  border-block-end: 1px solid var(--border);
+  border-block-end: 1px solid var(--glass-edge);
 }
 
 .projects-root-settings h3,
@@ -344,7 +354,7 @@
 }
 
 .core-worktree-list {
-  border-block-end: 1px solid var(--border);
+  border-block-end: 1px solid var(--glass-edge);
 }
 
 /* ADE-486: under a folder's path, who is in it or was there last, and its
@@ -453,7 +463,7 @@
   gap: var(--space-2);
   min-inline-size: 0;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -739,7 +749,7 @@
 .core-worktree > .core-confirm {
   min-inline-size: 0;
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -783,7 +793,7 @@
   gap: var(--space-2);
   min-inline-size: 0;
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -981,7 +991,7 @@
 }
 
 .role-menu-group + .role-menu-group {
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   padding-block-start: var(--space-1);
 }
 
@@ -1069,6 +1079,14 @@
 
 .role-tab-settings .icon-button {
   font-size: var(--text-lg);
+}
+
+/* Held back while the warning over it is new, it looks as it did while the core was asked. */
+form.role-tab-settings button.primary[aria-disabled="true"] {
+  background: color-mix(in srgb, var(--accent-primary) 28%, var(--surface));
+  color: var(--text-muted);
+  cursor: not-allowed;
+  filter: none;
 }
 
 .role-tab-settings .role-options-title {
@@ -1316,7 +1334,7 @@
   gap: var(--space-3);
   min-inline-size: 0;
   padding: 0.625rem var(--space-4) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -1359,7 +1377,7 @@
   justify-content: space-between;
   gap: var(--space-2);
   padding-block-start: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .role-tab-mode-name {
@@ -1609,7 +1627,7 @@
 /* Nothing waits: one quiet line at the foot of the agent's card. */
 .single-agent-waiting-none {
   padding-block-start: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   color: var(--text-muted);
   font-size: var(--text-sm);
 }

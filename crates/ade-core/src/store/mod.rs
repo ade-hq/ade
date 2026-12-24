@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ade_platform::{
-    BootId, CanonicalPath, ExitStatus, FileId, PlatformError, ProcessIdentity, RecordedTree,
+    BootId, CanonicalPath, ExitStatus, FileId, InstanceGuard, PlatformError, ProcessIdentity,
+    RecordedTree,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -39,13 +40,13 @@ pub(crate) mod window_close;
 
 pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;
-pub(crate) use claude::PreparedLaunch;
-pub(crate) use cleanup::FolderTasks;
+pub(crate) use claude::{PreparedLaunch, saved_session};
+pub(crate) use cleanup::{CloseRecord, FolderTasks};
 pub use creations::{CreationRecord, Journal, Substep};
 pub(crate) use handovers::HandoverAccount;
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};
-pub(crate) use operations::{TERMINAL_LIFETIME, USAGE_LIFETIME};
+pub(crate) use operations::{DAY, TERMINAL_LIFETIME, USAGE_LIFETIME};
 pub(crate) use recovery::{
     Episode, EpisodeState, HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, held_limit,
 };
@@ -91,6 +92,21 @@ pub enum StoreError {
         revision: i64,
     },
     ManagedAccountPlan,
+}
+
+impl StoreError {
+    /// Whether another connection's lock on the store caused this.
+    pub(crate) fn busy(&self) -> bool {
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        match self {
+            Self::Open { cause, .. } => cause.busy(),
+            Self::Sqlite(error) => matches!(
+                error.sqlite_error_code(),
+                Some(DatabaseBusy | DatabaseLocked)
+            ),
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Display for StoreError {
@@ -366,6 +382,16 @@ pub enum Admission {
     Revoked,
 }
 
+/// What an exit means for whoever gave out the work (tasks.md 2.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterExit {
+    Stays,
+    /// Recovery starts the role again.
+    GoesOn,
+    /// An attempt of a recovery that is still open: its outcome is told, not this end.
+    SameStop,
+}
+
 /// Ordered entity changes applied inside one SQLite transaction
 /// (§2.8, §4.3, §4.4, §4.5).
 #[derive(Debug, Clone, Copy)]
@@ -386,6 +412,20 @@ pub enum Change<'a> {
     PutTerminal(&'a TerminalRecord),
     SetTerminalAccounts(&'a str, &'a [crate::wire::accounts::AccountBinding]),
     PutGeneration(&'a GenerationRecord),
+    /// The same row as its process ends, with what recovery makes of that end.
+    EndGeneration(&'a GenerationRecord, AfterExit),
+    /// Recovery gave up on the role, so its open work stays stopped (tasks.md 2.4).
+    StaysStopped {
+        role: &'a str,
+        at: Millis,
+    },
+    /// The role's recovery was called off: its open work no longer waits for it.
+    WaitsNoMore(&'a str),
+    /// The role starts with a fresh session (tasks.md 3.2).
+    RepeatNotices {
+        role: &'a str,
+        within: Millis,
+    },
     PutRole(&'a crate::wire::agents::AdapterRole, Millis),
     LinkRole {
         terminal: &'a str,
@@ -446,6 +486,17 @@ pub enum Change<'a> {
         worktree: &'a str,
         pinned_at: Option<Millis>,
     },
+    /// The folder as it was when its last task closed (core-ipc 4.4.9). `PutWorktree` leaves it
+    /// alone too.
+    SetCloseRecord {
+        worktree: &'a str,
+        record: &'a CloseRecord,
+    },
+    /// The result of a project's last automatic cleanup (core-ipc 4.4.9).
+    SetCleanupPass {
+        project: &'a str,
+        pass: &'a crate::wire::worktrees::CleanupPass,
+    },
     /// A handover row, inserted or updated with the writes that go with it (core-ipc 16.4).
     PutHandover(&'a HandoverRecord),
     SetRoleSandbox(&'a str, &'a crate::wire::agents::SandboxPreference, Millis),
@@ -466,6 +517,7 @@ pub enum Change<'a> {
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
     ObserveTaskHead(&'a str, &'a str, Millis),
     PutMail(&'a tasks::NewMail),
+    PutAnswered(&'a tasks::AnsweredNotice),
     OwnerRound(&'a serde_json::Value),
     OwnerVerdict(
         &'a str,
@@ -500,8 +552,8 @@ pub struct Retention {
     pub terminals: usize,
 }
 
-/// The core's SQLite connection (§6.2). The supervisor holds the instance
-/// guard while the store is in use.
+/// The core's SQLite connection (§6.2). It shares the supervisor's instance
+/// guard, so the lock outlives the connection whoever drops the store last.
 pub struct Store {
     connection: rusqlite::Connection,
     installation_id: Uuid,
@@ -514,4 +566,12 @@ pub struct Store {
     profile_paths: Option<Arc<dyn ade_platform::Paths>>,
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
+    /// Fields drop in order: the instance lock goes only after `connection` has closed.
+    _instance: Option<Arc<InstanceGuard>>,
+}
+
+impl Store {
+    pub(crate) fn hold_instance(&mut self, guard: Arc<InstanceGuard>) {
+        self._instance = Some(guard);
+    }
 }

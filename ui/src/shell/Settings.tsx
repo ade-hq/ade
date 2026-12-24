@@ -6,6 +6,7 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   onSettled,
   useContext,
@@ -16,6 +17,7 @@ import { AccountsSettings } from "../accounts/AccountsSettings";
 import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
 import { SettingsSwitch } from "../components/SettingsSwitch";
+import { CleanupSettings } from "../core/CleanupSettings";
 import { CliSessions } from "../core/CliSessions";
 import { DailyBackupSettings } from "../core/DailyBackups";
 import { EditorSetting } from "../core/Editor";
@@ -40,7 +42,8 @@ import {
 import { isRendered } from "../format";
 import { LanSettings } from "../lan/LanSettings";
 import { language, strings } from "../strings";
-import { screenReaderMode } from "../terminal/preferences";
+import { optionAsMeta, screenReaderMode } from "../terminal/preferences";
+import { isMacOS } from "../terminal/word-keys";
 import { developerMode } from "./developer";
 import { Dropdown } from "./Dropdown";
 import {
@@ -55,6 +58,7 @@ import {
   UsersIcon,
 } from "./icons";
 import { opensInPlace } from "./Sections";
+import { isThemeChoice, themeChoice } from "./themes";
 
 const text = strings.shell;
 
@@ -202,6 +206,18 @@ function languageOptions() {
   );
 }
 
+/** «Тёмная», «Светлая», «Как в системе», in the registry's order (ADE-204). */
+function themeOptions() {
+  const allowed = settingsRegistry.find(
+    (setting) => setting.id === "theme",
+  )?.allowed;
+  return (Array.isArray(allowed) ? allowed : []).flatMap((choice) =>
+    isThemeChoice(choice)
+      ? [{ value: choice, label: text.theme.names[choice] }]
+      : [],
+  );
+}
+
 function General(props: { offerDeveloper: boolean; panelKey: string }) {
   const core = useCore();
   const action = createAction(core);
@@ -233,6 +249,23 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
         />
       </div>
     ),
+    theme: () => (
+      <div class="theme-setting settings-row">
+        <span class="settings-row-text">
+          <span id="settings-theme-label">{settingText("theme", "label")}</span>
+          <span class="muted">{settingText("theme", "description")}</span>
+        </span>
+        <Dropdown
+          label={settingText("theme", "label")}
+          value={themeChoice()}
+          disabled={action.running()}
+          options={themeOptions()}
+          onChange={(value) =>
+            void action.run(() => savePreference(core, "theme", value))
+          }
+        />
+      </div>
+    ),
     editor: () => <EditorSetting />,
     terminal_screen_reader: () => (
       <SettingsSwitch
@@ -248,6 +281,23 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
         }
       />
     ),
+    // Only macOS has the choice (platform.md 8); elsewhere Alt always sends
+    // ESC, and an iPhone or an iPad gets no row.
+    terminal_option_as_meta: () =>
+      isMacOS(navigator) && (
+        <SettingsSwitch
+          class="terminal-option-as-meta"
+          label={settingText("terminal_option_as_meta", "label")}
+          hint={settingText("terminal_option_as_meta", "description")}
+          checked={optionAsMeta()}
+          disabled={action.running()}
+          onChange={(checked) =>
+            void action.run(() =>
+              savePreference(core, "terminal_option_as_meta", checked),
+            )
+          }
+        />
+      ),
     skip_folder_trust: () => core && <FolderTrust core={core} />,
     new_roles_permission: () => core && <NewRolesPermission core={core} />,
     start_at_login: () => <StartAtLoginSettings />,
@@ -328,10 +378,11 @@ export function SettingsPage(props: {
       control: source.control !== undefined,
       owner: owner(),
     });
-  const shown = (): SettingsSection => {
+  // The sections change once the core is live; the open one is not drawn anew.
+  const shown = createMemo((): SettingsSection => {
     const current = picked();
     return current && sections().includes(current) ? current : "general";
-  };
+  });
   let content: HTMLDivElement | undefined;
   const focusTitle = () =>
     requestAnimationFrame(() => {
@@ -377,7 +428,10 @@ export function SettingsPage(props: {
         return <CliSessions />;
       case "folder":
         return core ? (
-          <ProjectsRootSettings />
+          <>
+            <ProjectsRootSettings />
+            <CleanupSettings core={core} />
+          </>
         ) : (
           <NeedsCore section={section} />
         );

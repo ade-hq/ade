@@ -352,15 +352,22 @@ impl Service {
         if account.client != AccountClient::Codex || account.home.origin != HomeOrigin::Created {
             return Ok(false);
         }
-        let listed = self
+        let homes = self
             .accounts_dir()
             .join(CODEX_STORE_FOLDER)
-            .join(CODEX_HOMES_FOLDER)
-            .join(&account.id);
-        match std::fs::symlink_metadata(listed) {
+            .join(CODEX_HOMES_FOLDER);
+        match std::fs::symlink_metadata(homes.join(&account.id)) {
             Ok(_) => return Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(()),
+        }
+        // ADE-49: an entry under a file is "not a folder" on Linux and macOS but "not found" on
+        // Windows, so an absent entry counts as absent only when the list itself is a folder or
+        // is not there at all (accounts.md 3.2).
+        match std::fs::metadata(&homes) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(()),
         }
         Ok(CODEX_LINKED.into_iter().any(|folder| {
             std::fs::symlink_metadata(row.canonical.as_path().join(folder))

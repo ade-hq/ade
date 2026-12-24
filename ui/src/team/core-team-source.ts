@@ -38,10 +38,13 @@ import type {
 } from "../ipc/wire.generated";
 import { CoreNotReady, type CoreSource } from "../data/core-source";
 import { strings } from "../strings";
+import { raisedToOwner } from "../waiting/raised";
 import { createDemoTeamSource } from "./demo-team-source";
 import { mergeChecksKey, type TaskJournalActions } from "./task-actions";
+import { stoppedOf, type HolderStop, type Stopped } from "./stop";
 import { createTaskJournalActions } from "./task-actions-core";
 import {
+  answerKept,
   detailTask,
   policyOf,
   questionOf,
@@ -101,6 +104,21 @@ const ENDED_READS = 40;
 
 type Apply = (change: TeamChange) => void;
 
+/** A stop of a holder that the core recorded at `iso`. */
+function stoppedAt(iso: string, why: HolderStop | null): Stopped {
+  return { at: strings.team.at(iso), why };
+}
+
+/** Work or a review whose holder does nothing now. */
+function standsStill(summary: Common_TaskSummary): boolean {
+  const purpose = summary.holder?.purpose;
+  return (
+    summary.state === "open" &&
+    summary.status !== "working" &&
+    (purpose === "work" || purpose === "review")
+  );
+}
+
 /** A party on screen as a mail address. */
 function addressOf(party: Party): Common_TaskMailTo {
   return party.startsWith("cli:")
@@ -145,10 +163,14 @@ interface Feed {
   pending: Map<string, ReturnType<typeof setTimeout>>;
   stop: (() => void) | null;
   /**
-   * When the holder ended its turn without returning the task (tasks.md
+   * When and why the holder stopped without returning the task (tasks.md
    * 2.4), by task id; null once something happened after it.
    */
-  ended: Map<string, string | null>;
+  ended: Map<string, Stopped | null>;
+  /** The tasks of the questions that went up to the owner (tasks.md 3.6). */
+  raised: ReadonlySet<string>;
+  /** The questions as the core gave them, for an answer being written. */
+  questions: Map<string, Common_TaskMail>;
   /** Role ids whose names the window has read, and their names. */
   named: Set<string>;
   names: Record<Party, string>;
@@ -230,6 +252,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         pending: new Map(),
         stop: null,
         ended: new Map(),
+        raised: new Set(),
+        questions: new Map(),
         named: new Set(),
         names: {},
         summaries: new Map(),
@@ -350,14 +374,17 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   /** A board row, with what the window knows of the holder's stop. */
   function row(feed: Feed, summary: Common_TaskSummary) {
     const task = summaryTask(summary, keysOf(feed));
-    if (feed.ended.has(summary.id))
-      task.holderEnded = feed.ended.get(summary.id) ?? null;
+    if (feed.ended.has(summary.id)) {
+      const stopped = feed.ended.get(summary.id);
+      task.holderEnded = stopped?.at ?? null;
+      task.holderStop = stopped?.why ?? null;
+    }
     return task;
   }
 
   /**
-   * Whether the holder of a task ended its turn without returning it (tasks.md
-   * 2.4), read from its record; the row follows when that changed.
+   * Whether the holder of a task stopped without returning it (tasks.md 2.4),
+   * read from its record; the row follows when that changed.
    */
   async function readMarker(client: CoreClient, feed: Feed, id: string) {
     let start = summaryTicket(feed, id);
@@ -374,11 +401,13 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     const open = task.assignments.find(
       (item) => item.id === task.holder?.assignment_id,
     );
-    const at = open?.worker_ended
-      ? strings.team.at(open.worker_ended.at)
+    const stopped = open?.worker_ended
+      ? stoppedAt(open.worker_ended.at, open.worker_ended)
       : null;
-    if (at === (feed.ended.get(id) ?? null)) return;
-    feed.ended.set(id, at);
+    // The reset, and whether the agent goes on, can change on one stop.
+    const known = feed.ended.get(id) ?? null;
+    if (JSON.stringify(stopped) === JSON.stringify(known)) return;
+    feed.ended.set(id, stopped);
     emit(feed, { kind: "task", task: row(feed, task) });
   }
 
@@ -450,7 +479,14 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       unanswered: true,
       limit: MAIL,
     });
-    return messages.filter((mail) => mail.kind === "question");
+    const questions = messages.filter((mail) => mail.kind === "question");
+    for (const mail of questions) feed.questions.set(mail.id, mail);
+    feed.raised = new Set(
+      questions
+        .filter(raisedToOwner)
+        .flatMap(({ task_id }) => (task_id ? [task_id] : [])),
+    );
+    return questions;
   }
 
   /**
@@ -520,7 +556,12 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       client
         .request("task.events", { task_id: id, limit: EVENTS })
         .catch(() => undefined),
-      readThread(client, feed.projectId, id, feed.reach.get(id)?.message).catch(
+      readThread(client, feed.projectId, id, feed.reach.get(id)?.message).then(
+        (mail) => {
+          for (const item of mail)
+            if (item.kind === "question") feed.questions.set(item.id, item);
+          return mail;
+        },
         (): Common_TaskMail[] => [],
       ),
       detail.state === "open" && (detail.head || detail.report_id)
@@ -556,7 +597,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       keysOf(feed),
     );
     if (!journal) task.activity = undefined;
-    feed.ended.set(id, task.holderEnded ?? null);
+    feed.ended.set(id, stoppedOf(task));
     return task;
   }
 
@@ -656,6 +697,12 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     await readEnded(client, feed);
   }
 
+  const refreshQuestions = (client: CoreClient, feed: Feed) =>
+    void readQuestions(client, feed).then(
+      (questions) => emit(feed, { kind: "questions", questions }),
+      () => undefined,
+    );
+
   function onEvent(
     client: CoreClient,
     feed: Feed,
@@ -676,17 +723,27 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       const currentAssignment =
         assignment !== undefined && assignment === journal?.data.assignment_id;
       if (journal?.kind === "worker_ended" && currentAssignment)
-        feed.ended.set(summary.id, strings.team.at(journal.at));
+        feed.ended.set(
+          summary.id,
+          stoppedAt(journal.at, journal.data.worker_ended ?? null),
+        );
       else if (
         previousAssignment !== assignment ||
         (journal?.kind === "session_changed" && currentAssignment)
       ) {
         feed.ended.set(summary.id, null);
-      } else if (!journal && feed.ended.get(summary.id))
+      } else if (
+        !journal &&
+        (feed.ended.get(summary.id) || standsStill(summary))
+      )
         // The core clears the stop without a journal row when the holder
-        // goes on (tasks.md 2.4): a change of status alone reads it again.
+        // goes on, and writes it again when a recovery has failed (tasks.md
+        // 2.4): a change of status alone reads it again.
         void readMarker(client, feed, summary.id).catch(() => undefined);
       emit(feed, { kind: "task", task: row(feed, summary) });
+      // The end of the work closes a question that went up, and no message
+      // says so.
+      if (feed.raised.has(summary.id)) refreshQuestions(client, feed);
       if (feed.opened.has(summary.id)) refreshDetail(feed, summary.id);
       // An open task whose stack holds this one shows its merge conditions:
       // it reads them again (tasks.md 5.4).
@@ -714,11 +771,12 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       if (mail.task_id && feed.opened.has(mail.task_id))
         refreshDetail(feed, mail.task_id);
       // Delivery and other mail change the thread, never the task's row.
-      if (mail.to.kind === "owner" || mail.from.kind === "owner")
-        void readQuestions(client, feed).then(
-          (questions) => emit(feed, { kind: "questions", questions }),
-          () => undefined,
-        );
+      if (
+        mail.to.kind === "owner" ||
+        mail.from.kind === "owner" ||
+        (mail.kind === "question" && raisedToOwner(mail))
+      )
+        refreshQuestions(client, feed);
     }
   }
 
@@ -1037,11 +1095,12 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         });
         return text;
       },
+      question: (questionId) => feed.questions.get(questionId),
       async answer(question, text) {
         const taskId = question.taskId
           ? feed.byKey.get(question.taskId)
           : undefined;
-        await mutate(feed, "mail.send", {
+        const kept = await mutate(feed, "mail.send", {
           project_id: projectId,
           to: addressOf(question.from),
           kind: "answer",
@@ -1049,6 +1108,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           reply_to: question.id,
           ...(taskId ? { task_id: taskId } : {}),
         });
+        return answerKept(kept);
       },
       async write(key, text) {
         const id = idOf(feed, key);

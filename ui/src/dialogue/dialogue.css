@@ -43,7 +43,7 @@
   min-inline-size: 0;
   align-self: start;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
   overflow-wrap: normal;
@@ -62,6 +62,24 @@
   margin: 0;
   font-size: var(--text-sm);
   font-weight: 600;
+}
+
+/* ADE-585: the line has a row of its own between the state and the buttons. */
+.stopped-role:has(> .ended-unreported) {
+  max-inline-size: 36rem;
+}
+
+.stopped-role > .ended-unreported {
+  flex: 1 0 100%;
+  font-weight: 400;
+}
+
+/* In the head: the pane is taller than a phone's screen, and its end is out of sight. */
+.dialogue-head > .ended-unreported {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 .role-view-terminal:has(> .stopped-role):not(:has(> .transcript-drawer)) {
@@ -90,7 +108,7 @@
   margin: 0;
   overflow: auto;
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--canvas);
   font-family: var(--font-terminal);
@@ -103,7 +121,7 @@
   inline-size: min(48rem, 100%);
   max-block-size: clamp(12rem, 50dvh, 34rem);
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface-raised);
 }
@@ -132,6 +150,11 @@
   .role-view[data-role] {
     grid-template-columns: minmax(0, 1fr) clamp(18rem, 34%, 26rem);
   }
+
+  /* ADE-585: the stopped card beside the dialogue says it. */
+  .dialogue:not([data-managed]) .ended-unreported {
+    display: none;
+  }
 }
 
 /* ADE-266: from 64rem the dialogue fills the same height as the screen. */
@@ -159,7 +182,7 @@
   min-inline-size: 0;
   block-size: clamp(18rem, calc(100dvh - 13rem), 64rem);
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -318,7 +341,7 @@
   gap: var(--space-1);
   max-inline-size: 100%;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface-raised);
 }
@@ -349,7 +372,7 @@
 
 .dialogue-tool {
   margin-inline-start: var(--space-4);
-  border-inline-start: 2px solid var(--border);
+  border-inline-start: 2px solid var(--glass-edge);
   padding-inline-start: var(--space-3);
   font-size: var(--text-sm);
 }
@@ -439,7 +462,7 @@
 }
 
 .managed-composer {
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   padding-block-start: var(--space-2);
 }
 
@@ -447,8 +470,20 @@
   flex: 1 1 14rem;
   min-inline-size: min(100%, 12rem);
   max-inline-size: 100%;
+}
+
+/* Reads as the window's other fields (.composer textarea in team.css); the
+   answer to a question is the same field, also outside the composer. */
+.managed-composer textarea,
+.managed-question textarea {
+  min-block-size: var(--touch-target);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-ui);
   resize: vertical;
-  font: inherit;
 }
 
 .managed-composer button,
@@ -577,16 +612,6 @@
   background: color-mix(in srgb, var(--accent-primary) 16%, var(--surface));
 }
 
-.managed-choice input {
-  flex-shrink: 0;
-  inline-size: 1.125rem;
-  block-size: 1.125rem;
-  min-block-size: 0;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent);
-}
-
 .managed-choice > span {
   min-inline-size: 0;
 }
@@ -609,8 +634,6 @@
 .managed-question textarea {
   inline-size: 100%;
   min-inline-size: 0;
-  resize: vertical;
-  font: inherit;
 }
 
 .managed-approval .managed-actions > button {

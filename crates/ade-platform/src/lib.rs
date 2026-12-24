@@ -24,6 +24,7 @@ pub mod fake;
 mod file_revision;
 pub mod fixture_fs;
 mod host;
+mod log_file;
 pub mod portable;
 pub mod project_folders;
 pub mod trace;
@@ -51,15 +52,19 @@ pub use api::shell::*;
 pub use backup::{Published, Verdict, publish_backup};
 pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
 pub use desktop::{
-    DesktopLink, EDITOR_SUPPORTED, EditorOption, OWN_WINDOW_FRAME, Opening, WEBVIEW_MUST_BE_FOUND,
-    WebviewProfile, desktop_notification, editor_options, interface_locale, open_editor,
-    place_qwen_window, system_language, webview_profile,
+    APP_OUTLIVES_WINDOW, DOCK_BADGE, DesktopLink, EDITOR_SUPPORTED, EditorOption, OWN_WINDOW_FRAME,
+    Opening, SchemeUnread, SystemScheme, WEBVIEW_MUST_BE_FOUND, WebviewProfile,
+    desktop_notification, editor_options, interface_locale, on_quit_request, open_editor,
+    place_qwen_window, system_language, system_scheme, webview_profile,
 };
 #[cfg(feature = "window")]
 pub use desktop::{on_toolkit_end, system_message};
 pub use desktop_log::record_desktop_failure;
 pub use error::{OsCode, PathRefusal, PlatformError};
-pub use file_revision::{FileIdentity, file_identity, has_single_file_link, same_file_revision};
+pub use file_revision::{
+    FileIdentity, file_identity, file_name_from_git, freed_by_removal, has_single_file_link,
+    is_junction, same_file_revision,
+};
 pub use host::{
     GpuMemory, HostOs, InferenceMemory, copy_executable, covering_mount, host_os, inference_memory,
     is_runnable_file, link_executable, refresh_copy, replace_process, restrict_to_owner,
@@ -187,6 +192,18 @@ pub fn system_config_paths(
                 .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
             windows.iter().map(|path| root.join(path)).collect()
         }
+    }
+}
+
+/// Whether Windows holds a value of that name under `key`, for the machine or for the user. A key
+/// that cannot be read counts as held. `false` on a system without a registry.
+pub fn policy_value_exists(key: &str, value: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    return windows::policy_value_exists(key, value);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (key, value);
+        false
     }
 }
 

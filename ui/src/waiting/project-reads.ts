@@ -3,7 +3,7 @@
 // tasks at the step `merge` with what `merge.check` says of each. The topics
 // `owner_pages` and `tasks` say when to read again.
 import { createSignal, type Accessor } from "solid-js";
-import type { CoreClient } from "../ipc/client";
+import { CoreError, type CoreClient } from "../ipc/client";
 import type {
   Common_TaskMail,
   Common_TaskSummary,
@@ -11,6 +11,7 @@ import type {
 } from "../ipc/wire.generated";
 import { TaskActionBlocked } from "../team/task-actions";
 import { createTaskJournalActions } from "../team/task-actions-core";
+import { raisedToOwner } from "./raised";
 import { createReader, type Queue, type Reader } from "./reader";
 
 /** The most rows a page of each list may hold (the operations' schemas). */
@@ -30,6 +31,8 @@ export interface ProjectReads {
   /** Null where the core or the project's mode has no such list. */
   proposals: Reader<Owner_pages_proposal> | null;
   questions: Reader<Common_TaskMail> | null;
+  /** What happened to tasks and is not read, once the owner has to know. */
+  unread: Reader<Common_TaskMail> | null;
   tasks: Reader<Common_TaskSummary> | null;
   checks: Accessor<ReadonlyMap<string, Check>>;
   /** Reads what failed again. */
@@ -67,9 +70,18 @@ export function ciAwaitsOwner(
   return task.ci_told !== undefined && !task.ci_told.some(runs);
 }
 
-/** What of a task's CI the waiting list shows. */
-const ciPart = (task: Common_TaskSummary) =>
-  JSON.stringify([task.ci_told, task.ci_standing]);
+/**
+ * What of a task «Обзор» shows from the list as it was read: its CI, who
+ * holds it, its title, and whether it is open.
+ */
+const shownPart = (task: Common_TaskSummary) =>
+  JSON.stringify([
+    task.ci_told,
+    task.ci_standing,
+    task.holder?.holder,
+    task.title,
+    task.state,
+  ]);
 
 async function readPages<Row, Cursor>(
   read: (
@@ -136,6 +148,32 @@ export function openProjectReads(
         }),
       )
     : null;
+  const unread = offers.tasks
+    ? createReader(queues.lists, async () => {
+        try {
+          return await readPages(async (before?: string) => {
+            const page = await client.request("mail.list", {
+              project_id: projectId,
+              unread_raised: true,
+              limit: QUESTIONS,
+              ...(before ? { before } : {}),
+            });
+            return {
+              rows: page.messages.filter(
+                (mail) => mail.kind === "notice" && raisedToOwner(mail),
+              ),
+              next: page.next,
+            };
+          });
+        } catch (error) {
+          // A core from before this list does not know the argument: nothing
+          // goes up there, so nobody is to be named.
+          if (error instanceof CoreError && error.code === "invalid_argument")
+            return [];
+          throw error;
+        }
+      })
+    : null;
   const tasks = offers.tasks
     ? createReader(queues.lists, async () => {
         const rows = await readPages(async (before?: string) => {
@@ -201,7 +239,7 @@ export function openProjectReads(
     putChecks(next);
   }
 
-  const readers = [proposals, questions, tasks].filter(
+  const readers = [proposals, questions, unread, tasks].filter(
     (reader) => reader !== null,
   );
 
@@ -259,14 +297,28 @@ export function openProjectReads(
         proposals?.refresh();
     } else if (event.name === "mail.updated") {
       const message = event.data?.message;
-      if (
-        message?.project_id === projectId &&
-        (message.to.kind === "owner" || message.from.kind === "owner")
+      if (message?.project_id !== projectId) return;
+      const raised = raisedToOwner(message);
+      if (raised && message.kind === "notice") unread?.refresh();
+      else if (
+        raised ||
+        message.to.kind === "owner" ||
+        message.from.kind === "owner"
       )
         questions?.refresh();
     } else if (event.name === "task.updated") {
       const task = event.data?.task;
       if (!tasks || task?.project_id !== projectId) return;
+      // The end of the work closes what went up, and no message says so.
+      for (const reader of [questions, unread])
+        if (
+          reader
+            ?.latest()
+            .rows.some(
+              (mail) => raisedToOwner(mail) && mail.task_id === task.id,
+            )
+        )
+          reader.refresh();
       const { rows } = tasks.latest();
       const known = rows.find((row) => row.id === task.id);
       // A task that closed may have moved the branch the others merge into.
@@ -275,7 +327,7 @@ export function openProjectReads(
         !known ||
         awaitsMerge(known) ||
         awaitsMerge(task) ||
-        ciPart(known) !== ciPart(task)
+        shownPart(known) !== shownPart(task)
       )
         tasks.refresh();
     }
@@ -286,6 +338,7 @@ export function openProjectReads(
     projectId,
     proposals,
     questions,
+    unread,
     tasks,
     checks,
     retry() {

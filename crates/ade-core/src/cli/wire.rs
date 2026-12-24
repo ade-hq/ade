@@ -54,6 +54,7 @@ impl<'a> Client<'a> {
                 "tasks",
                 "project_run",
                 "owner_pages",
+                crate::wire::worktrees::CLEANUP_FEATURE,
             ]
             .map(String::from)
             .to_vec(),
@@ -319,7 +320,7 @@ fn connect_error(error: PlatformError) -> Failure {
     }
 }
 
-fn old_core() -> Failure {
+pub(super) fn old_core() -> Failure {
     Failure::new(
         7,
         "core_too_old",

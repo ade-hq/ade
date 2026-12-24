@@ -33,7 +33,11 @@ import { unfinished } from "../../core/handover";
 import { editorSupported } from "../../core/Editor";
 import { compactionEditable, roleSetsOf } from "../../core/RoleControl";
 import { roleStateLabel } from "../../core/RoleTabHeader";
-import { settingText, settingsRegistry } from "../../core/settings-registry";
+import {
+  settingText,
+  settingsRegistry,
+  takesAutomaticCleanup,
+} from "../../core/settings-registry";
 import {
   singleAgentMode,
   type Project,
@@ -63,6 +67,7 @@ import {
 import { readRegistry } from "../../registry";
 import { foundOf } from "../../actions/registry";
 import { createRemoteSearch } from "./remote";
+import { isMacOS } from "../../terminal/word-keys";
 import type { WizardNav } from "../../wizard/wizard-nav";
 import { settingsHref, type Sections } from "../section-list";
 import { developerMode } from "../developer";
@@ -250,6 +255,20 @@ export function createPaletteContext(deps: {
     );
   };
   onSettled(() => refresh());
+
+  // The core tells which cleanup it takes, not this browser: a phone or
+  // another computer can show it. Asked at each opening of the palette; until
+  // the answer, and without one, what the core said before holds.
+  const [automaticCleanup, setAutomaticCleanup] = createSignal(false);
+  const readCleanup = () => {
+    core
+      ?.terminalClient()
+      ?.request("settings.get", { id: "worktree_cleanup" })
+      .then(
+        (answer) => setAutomaticCleanup(takesAutomaticCleanup(answer)),
+        () => undefined,
+      );
+  };
 
   const remote = createRemoteSearch(() => core);
   /** A message outside a task, shown on its own (review B6). */
@@ -536,6 +555,12 @@ export function createPaletteContext(deps: {
           setting.id === "developer_mode" &&
           (!deps.developer.tools || deps.developer.shown)
         )
+          return [];
+        // As in «Настройки», which has the days beside the automatic mode.
+        if (setting.id === "worktree_cleanup_days" && !automaticCleanup())
+          return [];
+        // Mac-2: as in «Настройки», macOS only (platform.md 8).
+        if (setting.id === "terminal_option_as_meta" && !isMacOS(navigator))
           return [];
         return [
           {
@@ -827,7 +852,10 @@ export function createPaletteContext(deps: {
     ctx,
     record,
     recordVisit,
-    refresh,
+    show() {
+      refresh();
+      readCleanup();
+    },
     query: remote.ask,
     mail: { shown: shownMail, close: () => setShownMail(null) },
   };

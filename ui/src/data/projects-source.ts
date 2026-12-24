@@ -4,7 +4,12 @@
 // The demo source implements it, and in the desktop window the core-backed
 // source (core-source.ts) does, with the core's actions on top.
 import { createContext } from "solid-js";
-import { blockedByHold, holdEnded } from "../core/moves";
+import {
+  blockedByHold,
+  blockedByOverload,
+  holdEnded,
+  overloadEnded,
+} from "../core/moves";
 import type { StoreStartup } from "../core/store-diagnostics";
 import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
@@ -34,6 +39,7 @@ import type {
   Common_Worktree,
   Session_CloseBehavior,
   Session_RestoreEntry,
+  Worktrees_CleanupPass,
 } from "../ipc/wire.generated";
 
 export type ProjectState =
@@ -57,7 +63,8 @@ export interface ProjectAgent {
   /** Running, with its session linked only after the first message (ADE-266). */
   firstMessage?: true;
   /** What it waits for the owner with (docs/contracts/waiting.md). */
-  waits?: Common_Waits["reason"] | "account_held" | "hold_ended";
+  waits?:
+    Common_Waits["reason"] | "account_held" | "model_overloaded" | "hold_ended";
 }
 
 /**
@@ -122,16 +129,7 @@ export function leadingAgentTerminal(terminals: readonly Common_Terminal[]) {
       (terminal.state === "starting" || terminal.state === "running") &&
       terminal.agent?.state !== "ended",
   );
-  return (
-    activeRole ??
-    ordered.find(
-      (terminal) =>
-        terminal.state === "running" &&
-        !terminal.agent &&
-        terminal.hand_session?.client,
-    ) ??
-    roles[0]
-  );
+  return activeRole ?? ordered.find(runsByHand) ?? roles[0];
 }
 
 /** The tab that has waited for the owner the longest, whatever its role. */
@@ -140,6 +138,21 @@ export function longestWaiting(terminals: readonly Common_Terminal[]) {
   return waiting.sort((a, b) =>
     a.waits!.since.localeCompare(b.waits!.since),
   )[0];
+}
+
+/** A session started by hand in a terminal, outside every role. */
+export const runsByHand = (terminal: Common_Terminal): boolean =>
+  terminal.state === "running" &&
+  !terminal.agent &&
+  Boolean(terminal.hand_session?.client);
+
+/** The short word for what a tab waits with; a refused move may be a hold or an overloaded model. */
+export function waitWord(terminal: Common_Terminal): ProjectAgent["waits"] {
+  const reason = terminal.waits?.reason;
+  if (reason !== "move_blocked") return reason;
+  if (holdEnded(terminal) || overloadEnded(terminal)) return "hold_ended";
+  if (blockedByOverload(terminal)) return "model_overloaded";
+  return blockedByHold(terminal) ? "account_held" : reason;
 }
 
 /** What the project's card says: a role that waits comes before the leading one. */
@@ -155,17 +168,8 @@ export function leadingAgent(
   return {
     client: agent.client,
     state: chosen.state === "lost" ? "unknown" : agent.state,
-    ...(waiting?.waits
-      ? {
-          waits:
-            waiting.waits.reason !== "move_blocked"
-              ? waiting.waits.reason
-              : holdEnded(waiting)
-                ? ("hold_ended" as const)
-                : blockedByHold(waiting)
-                  ? ("account_held" as const)
-                  : waiting.waits.reason,
-        }
+    ...(waiting
+      ? { waits: waitWord(waiting) }
       : awaitsFirstMessage(chosen)
         ? { firstMessage: true as const }
         : {}),
@@ -199,6 +203,8 @@ export interface Worktree {
   /** Short branch name; null when detached. */
   branch: string | null;
   state: WorktreeState;
+  /** The person asked to keep it (core-ipc 4.4.9). */
+  pinned?: boolean;
 }
 
 export interface ProjectsSource {
@@ -309,6 +315,13 @@ export interface RemoveWorktree {
   confirmExternal: boolean;
   deleteBranch?: boolean;
   ignoredDigest?: string;
+}
+
+/** A removal by the cleanup list, with what the list showed (core-ipc 4.4.9). */
+export interface CleanWorktree {
+  worktreeId: string;
+  branch: string | null;
+  head: string | null;
 }
 
 export interface CreateWorktree {
@@ -441,6 +454,10 @@ export interface CoreActions {
     input: RemoveWorktree,
     track?: (opId: string) => void,
   ): Promise<void>;
+  cleanWorktree(
+    input: CleanWorktree,
+    track?: (opId: string) => void,
+  ): Promise<void>;
   /**
    * Returns the core's fresh Git listing (`worktree.list`, core-ipc 4.4.1).
    * The displayed worktrees update through the subscription.
@@ -452,6 +469,8 @@ export interface CoreActions {
    * snapshot has arrived, after which the last known list always shows.
    */
   worktrees(projectId: string): readonly Worktree[] | null;
+  /** The project's last automatic cleanup that ended while this window listened. */
+  cleanupPass(projectId: string): Worktrees_CleanupPass | undefined;
   terminalClient(): CoreClient | undefined;
   /** ADE-83: where each role tab's session file stands, by terminal id. */
   dialogueUpdates(): ReadonlyMap<string, { generation: number; size: number }>;

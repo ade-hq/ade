@@ -421,6 +421,46 @@ async fn a_window_close_sends_no_escape_to_a_returned_worker_still_in_its_turn()
     );
 }
 
+/// A designer the import made a standing role returns its first task (ADE-554). A worker is
+/// stopped then, and the designer keeps running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_standing_worker_keeps_running_after_it_returns_a_task() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    // The record as the import writes it (import.md, Standing role records).
+    core.db()
+        .execute_batch(
+            r#"CREATE TRIGGER imported_role AFTER INSERT ON roles WHEN NEW.key = 'design' BEGIN
+                 UPDATE roles SET standing = '{"area":"design","reason":"router"}'
+                 WHERE id = NEW.id;
+               END"#,
+        )
+        .unwrap();
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let mut design = planner.returned_worker(&core, &mut owner, "design").await;
+    let mut worker = planner.returned_worker(&core, &mut owner, "worker").await;
+    design.end_turn().await;
+    worker.end_turn().await;
+    let count = |sql: &str, work: &ReturnedWork| -> u32 {
+        core.db()
+            .query_row(sql, [work.worker["terminal"]["id"].as_str()], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    let running = "SELECT count(*) FROM terminals WHERE id = ?1 AND state = 'running'";
+    tokio::time::timeout(BOUND, async {
+        while count(running, &worker) > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the worker was never stopped after its return");
+    assert_eq!(count(running, &design), 1);
+    let stops = "SELECT count(*) FROM task_return_stops WHERE terminal_id = ?1";
+    assert_eq!(count(stops, &design), 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn denied_expired_and_unresumable_dispatches_notify_the_dispatcher_once() {
     let core = Core::start_with_config(FakeContainment::Cgroup, "approval_pending_ms = 2000\n");
@@ -731,4 +771,50 @@ async fn worker_attempt_two_and_review_round_two_resume_after_their_return_stops
             0
         );
     }
+}
+
+/// Event: the owner paused the project while its workers were still in the turn that their next
+/// attempt waits for. One account was named by the lead that started the worker, the other by the
+/// person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_dispatch_starts_nobody_in_a_paused_project() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    // No approval of the account stands between the queue and the launch.
+    let free = json!({"account_id":planner.account, "overage":"none"});
+    ok(&owner.req("account.update", free).await);
+    let (project, account) = (planner.project.clone(), planner.account.clone());
+    let (_, launch) = core
+        .launch(&mut owner, &project, &account, "starter", "lead")
+        .await;
+    let (mut starter, _) = core.capability(&launch).await;
+    let named = planner.returned_worker(&core, &mut starter, "named").await;
+    let chosen = planner.returned_worker(&core, &mut owner, "chosen").await;
+    let mut queued = Vec::new();
+    for work in [named, chosen] {
+        let op_id = Uuid::now_v7();
+        work.queue(&mut planner.lead_client, op_id, "Run the second attempt")
+            .await;
+        queued.push((work, op_id));
+    }
+    core.pause_project(&project);
+
+    for (work, op_id) in &mut queued {
+        work.end_turn().await;
+        let task = settled(&mut owner, &work.task, *op_id, "refused").await;
+        let error = &queue_entry(&task, *op_id)["error"];
+        assert_eq!(error["details"]["reason"], "project_paused", "{error}");
+        assert_eq!(work_assignments(&task).len(), 1);
+        let notice = settlement_notice(&mut owner, &planner, *op_id).await;
+        assert_eq!(&notice["error"], error);
+    }
+    let asked = owner
+        .req("control.approval.list", json!({"project_id":project}))
+        .await;
+    assert_eq!(ok(&asked)["approvals"], json!([]));
+    assert!(
+        core.launches.try_recv().is_err(),
+        "a paused project started"
+    );
 }

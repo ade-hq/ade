@@ -50,6 +50,16 @@ impl Shells for FakeShells {
             env.set("PATH", path);
         }
         env.set("HOME", self.inst.root.join("home").into_os_string());
+        // ADE-49: a Windows profile block names `ProgramFiles`, where Claude Code keeps its
+        // managed settings, and the core refuses to verify a Claude billing route without it. On
+        // a Windows host the fake names an empty folder of its own, as a real block would name
+        // a folder without managed settings.
+        if cfg!(windows) {
+            env.set(
+                "ProgramFiles",
+                self.inst.root.join("ProgramFiles").into_os_string(),
+            );
+        }
         let windows = self.inst.world.lock().containment == super::FakeContainment::Job;
         if !windows
             && !["LC_ALL", "LC_CTYPE", "LANG"]

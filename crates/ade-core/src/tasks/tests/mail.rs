@@ -20,6 +20,8 @@ use crate::{
     },
 };
 
+mod raised;
+
 const SECOND: Duration = Duration::from_secs(1);
 const LEASE: Millis = 600_000;
 
@@ -216,16 +218,7 @@ fn owner_mail_keeps_the_source_of_the_admitted_message() {
             .clone();
         assert_eq!(computer["owner_source"], "computer");
 
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        result(
-            &owner
-                .request("lan.configure", json!({"enabled":true,"port":port}), None)
-                .await,
-        );
+        owner.listen_on_lan().await;
         let pairing_code = owner.request("lan.pairing_code", json!({}), None).await;
         let mut pairing = core
             .connect(
@@ -762,9 +755,15 @@ fn restart(core: Core) -> Core {
     restart_with(core, Vec::new())
 }
 
-fn restart_with(mut core: Core, sinks: Vec<Arc<dyn TraceSink>>) -> Core {
-    let root = std::mem::replace(&mut core.root, tempfile::tempdir().unwrap());
-    drop(core);
+fn restart_with(core: Core, sinks: Vec<Arc<dyn TraceSink>>) -> Core {
+    let Core {
+        service,
+        running,
+        root,
+        ..
+    } = core;
+    drop(service);
+    drop(running);
     let canonical = root.path().canonicalize().unwrap();
     let mut config = FakeConfig::new(&canonical);
     config.trace_sinks = sinks;
@@ -782,11 +781,10 @@ fn restart_with(mut core: Core, sinks: Vec<Arc<dyn TraceSink>>) -> Core {
     });
     let service = receive.recv_timeout(BOUND).unwrap();
     Core {
-        root,
         service,
-        lifetime,
+        running: Running::new(lifetime, thread),
         machine,
-        thread: Some(thread),
+        root,
     }
 }
 
@@ -1006,7 +1004,7 @@ fn the_two_hundred_and_fifty_seventh_wait_is_refused() {
 fn an_ordered_stop_answers_a_waiting_call_at_once_and_does_not_wait_for_it() {
     run(async {
         let core = Core::start();
-        let mut owner = core.owner(&FEATURES).await;
+        let mut owner = core.endpoint_owner(&FEATURES).await;
         owner.ready().await;
         let project = core.seed_project("shop");
         let db = Connection::open(core.database()).unwrap();
@@ -1026,9 +1024,10 @@ fn an_ordered_stop_answers_a_waiting_call_at_once_and_does_not_wait_for_it() {
         .await
         .expect("an open wait holds a request guard");
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let lifetime = core.lifetime.clone();
+        let lifetime = core.running.lifetime.clone();
+        drop(core.service);
         let started = Instant::now();
-        let stop = tokio::task::spawn_blocking(move || lifetime.stop(BOUND).map(|_| ()));
+        let stop = tokio::task::spawn_blocking(move || lifetime.stop(BOUND));
         let waited = loop {
             let message = owner.read().await;
             if message["id"] == 900 {
@@ -1038,7 +1037,7 @@ fn an_ordered_stop_answers_a_waiting_call_at_once_and_does_not_wait_for_it() {
         // Sooner than the core's drain of requests would give up on it.
         assert!(started.elapsed() < SECOND);
         assert_eq!(waited["error"]["code"], "shutting_down", "{waited}");
-        stop.await.unwrap().unwrap();
+        assert_eq!(stop.await.unwrap().unwrap(), Stopped::Graceful);
     });
 }
 
@@ -1597,10 +1596,11 @@ pub(super) async fn cli(core: &Core, proof: &str) -> Client {
     .await
 }
 
-/// The client stops reading, so the next frame to it cannot be written, and
-/// the core's side of the connection ends.
-async fn lose(client: &mut Client) {
+/// The client stops reading before it asks, so the answer cannot be written,
+/// however soon it comes, and the core's side of the connection ends.
+async fn lose(client: &mut Client, request: Value) {
     client.output.close();
+    client.send(request);
     timeout(BOUND, client.input.closed()).await.unwrap();
 }
 
@@ -1618,8 +1618,8 @@ fn an_inbox_answer_that_is_not_written_delivers_nothing() {
         let id = note["id"].as_str().unwrap();
 
         let mut client = cli(&core, &proof).await;
-        client.send(json!({"t":"req","id":1,"op":"mail.inbox","args":{}}));
-        lose(&mut client).await;
+        let inbox = json!({"t":"req","id":1,"op":"mail.inbox","args":{}});
+        lose(&mut client, inbox).await;
         assert_delivery(&core, id, "queued", 0);
 
         // It connects again and gets the message.
@@ -1741,7 +1741,7 @@ async fn slow_cli(core: &Core, proof: &str) -> (Client, tokio::sync::oneshot::Se
         pid: Some(std::process::id()),
         parent: None,
     };
-    tokio::spawn(ipc::connection(core.service.clone(), carrier, auth, BOUND));
+    core.spawn(ipc::connection(core.service.clone(), carrier, auth, BOUND));
     client.welcome = client.read().await;
     assert_eq!(client.welcome["t"], "welcome");
     (client, release)

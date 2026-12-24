@@ -295,6 +295,7 @@ impl Manager {
             relaunch: Some(launch),
             automatic: None,
             plan_pick: to.pick,
+            billing_shown: false,
         }
         .drive_with_hold(hold);
         receipt
@@ -317,6 +318,7 @@ impl Pending<'_> {
         launch: &mut Launch,
         wait_ms: u32,
     ) -> Result<(MoveRecord, Option<i64>, Option<InputHold>)> {
+        let _pending = self.session.pending_stop();
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
         let src = self.source;
         let operations = self

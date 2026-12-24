@@ -24,6 +24,7 @@ use crate::{
     agents::codex_binding,
     claude::{Confirmation, Generation, StartSource, Transcript, carry},
     homes::codex_process::Recorded,
+    notifications::Stopped,
     store::{CarriedFile, Departure, MoveRecord},
     wire::{
         accounts::{
@@ -208,6 +209,38 @@ pub(super) fn billing_environment(service: &Service, client: AccountClient) -> R
     let mut env = terminal_environment(service)?;
     billing_route::subscription_environment(client, &mut env);
     Ok(env)
+}
+
+/// Whether a move by hand to `target` is known to be paid by its subscription: what the form
+/// shows before the press, and what the admission compares with it.
+fn billing_by_hand(
+    service: &Service,
+    adapter: &Generation,
+    target: &crate::store::AccountRecord,
+    cwd: &Path,
+) -> Result<bool> {
+    let client = adapter.binding.client;
+    let env = billing_environment(service, client)?;
+    let billing = BillingCheck {
+        env: &env,
+        codex_openai_thread: client == AccountClient::Codex
+            && codex_openai_thread(service, adapter),
+    };
+    Ok(service.move_billing_verified(target, cwd, billing))
+}
+
+/// The form showed the billing route as verified, and it no longer is (accounts.md 5.1).
+fn billing_changed(account: &str) -> Failure {
+    error(
+        ErrorCode::Conflict,
+        "The account's subscription billing is no longer verified, as it was when shown",
+        true,
+        json!({
+            "reason": "billing_changed",
+            "account_id": account,
+            "billing_route_verified": false,
+        }),
+    )
 }
 
 fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
@@ -476,14 +509,30 @@ impl Manager {
         }
         excluded.extend(managed_plan::needing_person(service, store, &plan)?);
         let (kind, review) = managed_plan::active_route(store, &role)?;
-        let asked =
-            managed_plan::history::Asked::core(&store.lock().expect("store poisoned"), &role)?;
+        let (asked, mut request) = {
+            let db = store.lock().expect("store poisoned");
+            let from = source.account_id.as_str();
+            let request = match &boundary {
+                ManagedBoundary::Gate { .. } => managed_plan::successor(&db, &role, kind, from)?,
+                ManagedBoundary::Failback { account, left, .. } => {
+                    let to = (account.as_str(), *left);
+                    let back = managed_plan::failback(&db, &plan, &role, kind, from, to)?;
+                    let Some((request, others)) = back else {
+                        return Ok(false);
+                    };
+                    excluded.extend(others);
+                    request
+                }
+            };
+            let asked = managed_plan::history::Asked::core(&db, &role)?;
+            (asked, request)
+        };
         loop {
             let pick = match managed_plan::choose(
                 service,
                 store,
                 plan.clone(),
-                managed_plan::successor(&role, kind, &source.account_id, at_limit),
+                request.clone(),
                 review.clone(),
                 row.cwd_canonical.as_path(),
                 (excluded.clone(), Some(asked.clone())),
@@ -493,15 +542,38 @@ impl Manager {
                 Err(cause) => {
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &mut skipped);
+                    let waits = skipped.iter().any(|skip| {
+                        matches!(
+                            skip.reason,
+                            MoveSkipReason::AccountHeld | MoveSkipReason::ModelOverloaded
+                        )
+                    });
+                    let used_up = cause.code == ErrorCode::NoAccount
+                        && adapter.binding.gate_stop.as_ref().is_some_and(|stop| {
+                            stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
+                        });
+                    let mut db = store.lock().expect("store poisoned");
                     managed_plan::wait_for_hold(
                         service,
-                        &store.lock().expect("store poisoned"),
+                        &mut db,
                         &role,
                         generation,
                         &source.account_id,
                         None,
                         skipped,
                     )?;
+                    // Without a hold or an overloaded model the stopped agent has no wait that
+                    // could tell it.
+                    if used_up && !waits {
+                        crate::tasks::ended::no_account(
+                            service,
+                            &mut db,
+                            &role.id,
+                            (terminal_id, generation),
+                            None,
+                            now(),
+                        )?;
+                    }
                     return Err(cause);
                 }
             };
@@ -529,6 +601,9 @@ impl Manager {
                         check_resume_history(service, &adapter, &target, id).is_ok()
                     });
             if !same {
+                if managed_plan::start_fresh_on(&mut request, &pick) {
+                    continue;
+                }
                 let source = match boundary {
                     ManagedBoundary::Gate { .. } => super::handovers::ManagedSource::Gate,
                     ManagedBoundary::Failback { input, .. } => {
@@ -629,6 +704,7 @@ impl Manager {
             {
                 return Ok(false);
             }
+            check_lease(&db, &role, &current, binding, !at_limit)?;
             let at = now();
             let record = MoveRecord {
                 move_id: Uuid::now_v7().to_string(),
@@ -671,6 +747,7 @@ impl Manager {
                 relaunch: None,
                 automatic: None,
                 plan_pick: Some(pick),
+                billing_shown: false,
             };
             drop(db);
             drop(_fence);
@@ -754,7 +831,66 @@ impl Manager {
             {
                 service.trace("account.auto_move_failed");
             }
+            service.pty.stays_down(&service, &store, &id);
         }));
+    }
+
+    /// One more try for an agent whose accounts waited only for a model with capacity: at its
+    /// prompt, or already stopped at its limit by ADE.
+    pub(super) fn move_after_overload(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        row: &TerminalRecord,
+    ) -> bool {
+        let Ok(session) = self.session(row) else {
+            return false;
+        };
+        let process = session.running();
+        let prompt = {
+            let store = store.lock().expect("store poisoned");
+            let Ok(Some(adapter)) = store.claude_generation(&row.id, row.generation) else {
+                return false;
+            };
+            let recovers = || !matches!(store.open_episode(&adapter.binding.role_id), Ok(None));
+            match process {
+                // A line that stands unsent is left alone, and its limit gets a try of its own.
+                Some(process) => match prompt_key(&adapter, &process, now()) {
+                    Some(prompt) => Some(prompt),
+                    None => return false,
+                },
+                // A recovery that is open looks for an account by itself.
+                None if !adapter.stopped_by_plan() || recovers() => return false,
+                None => None,
+            }
+        };
+        let service = service.clone();
+        let store = store.clone();
+        let id = row.id.clone();
+        let generation = row.generation;
+        drop(tokio::task::spawn_blocking(move || {
+            let tried = match prompt {
+                Some(prompt) => {
+                    let automatic = Some((prompt, BTreeSet::new()));
+                    (service.pty)
+                        .move_from_prompt(&service, &store, &id, generation, None, automatic)
+                        .map(drop)
+                }
+                None => {
+                    let boundary = ManagedBoundary::Gate {
+                        excluded: BTreeSet::new(),
+                    };
+                    (service.pty)
+                        .move_at_boundary(&service, &store, &id, generation, boundary)
+                        .map(drop)
+                }
+            };
+            if tried.is_err() {
+                service.trace("account.managed_successor_unavailable");
+            }
+            service.pty.stays_down(&service, &store, &id);
+        }));
+        true
     }
 
     pub(crate) fn preview_account_move(
@@ -779,19 +915,9 @@ impl Manager {
                 .ok_or_else(|| not_found("account", &args.to_account_id))?;
             (row, adapter, target)
         };
-        let client = adapter.binding.client;
-        let env = billing_environment(service, client)?;
-        let verified = service.move_billing_verified(
-            &target,
-            row.cwd_canonical.as_path(),
-            BillingCheck {
-                env: &env,
-                codex_openai_thread: client == AccountClient::Codex
-                    && codex_openai_thread(service, &adapter),
-            },
-        );
+        let cwd = row.cwd_canonical.as_path();
         Ok(object(MovePreviewResult {
-            billing_route_verified: verified,
+            billing_route_verified: billing_by_hand(service, &adapter, &target, cwd)?,
         }))
     }
 
@@ -906,6 +1032,7 @@ impl Manager {
                 )
                 .map_err(unsupported)?;
             }
+            check_lease(&store, &role, &row, &resume, true)?;
             let mode = store
                 .generation_sandbox(&row.id, row.generation)
                 .map_err(store_failure)?;
@@ -1006,16 +1133,19 @@ impl Manager {
                     }
                 }
                 let (kind, review) = managed_plan::active_route(store, &role)?;
-                let asked = managed_plan::history::Asked::core(
-                    &store.lock().expect("store poisoned"),
-                    &role,
-                )?;
+                let (asked, mut request) = {
+                    let db = store.lock().expect("store poisoned");
+                    (
+                        managed_plan::history::Asked::core(&db, &role)?,
+                        managed_plan::successor(&db, &role, kind, &source.account_id)?,
+                    )
+                };
                 loop {
                     let pick = match managed_plan::choose(
                         service,
                         store,
                         plan.clone(),
-                        managed_plan::successor(&role, kind, &source.account_id, true),
+                        request.clone(),
                         review.clone(),
                         row.cwd_canonical.as_path(),
                         (excluded.clone(), Some(asked.clone())),
@@ -1044,6 +1174,9 @@ impl Manager {
                         }
                         Err(error) if error.code == ErrorCode::Internal => return Err(error),
                         Ok(None) | Err(_) => {
+                            if managed_plan::start_fresh_on(&mut request, &pick) {
+                                continue;
+                            }
                             let account_id = account_id.clone();
                             let result = self.managed_handover(
                                 service,
@@ -1113,10 +1246,17 @@ impl Manager {
         if role.client == AccountClient::Codex && manual.is_some() && !restored {
             service.read_account_limits(&source.account_id)?;
         }
+        let billing_shown =
+            manual.is_some_and(|(_, args)| args.expect_billing_route_verified == Some(true));
         if manual.is_some()
             && let Some(target) = &target
         {
             check_history(target)?;
+            // Last: the reads above take seconds, and nothing is recorded or stopped yet.
+            let cwd = row.cwd_canonical.as_path();
+            if billing_shown && !billing_by_hand(service, &adapter, target, cwd)? {
+                return Err(billing_changed(&target.account.id));
+            }
         }
         if target.is_some()
             && role.client == AccountClient::ClaudeCode
@@ -1264,15 +1404,25 @@ impl Manager {
                     skipped: skipped_targets,
                     created_at: crate::supervisor::timestamp(at),
                 };
-                store
-                    .record_move_block(&block, &role.id, at)
-                    .map_err(store_failure)?;
-                service.hub.publish(
-                    SubscriptionData::AccountMoveBlocked {
-                        block: block.clone(),
-                    },
-                    row.project_id,
-                );
+                if !managed_plan::still_blocked(service, &mut store, &current, &block.skipped)? {
+                    store
+                        .record_move_block(&block, &role.id, at)
+                        .map_err(store_failure)?;
+                    crate::tasks::ended::no_account(
+                        service,
+                        &mut store,
+                        &role.id,
+                        (&row.id, generation),
+                        Some(&block),
+                        at,
+                    )?;
+                    service.hub.publish(
+                        SubscriptionData::AccountMoveBlocked {
+                            block: block.clone(),
+                        },
+                        row.project_id,
+                    );
+                }
                 self.publish_updated(service, &store, current)?;
                 if managed_transition {
                     let mode = store
@@ -1307,24 +1457,23 @@ impl Manager {
                             generation,
                             None,
                         )?;
-                        if let Some(agent) =
-                            process.as_ref().and_then(|running| running.agent.as_ref())
-                        {
-                            agent.gate_stopped(
-                                service,
-                                "Stopped at the account limit: the project plan has no eligible successor".into(),
-                            );
-                        }
                         // The stop answered the block above.
-                        managed_plan::wait_for_hold(
+                        let waits = managed_plan::wait_for_hold(
                             service,
-                            &shared_store.lock().expect("store poisoned"),
+                            &mut shared_store.lock().expect("store poisoned"),
                             &role,
                             generation,
                             &block.from_account_id,
                             Some(block.evidence),
                             block.skipped,
-                        )?;
+                        );
+                        let after = self.told_down(service, shared_store, &row.id, true);
+                        if let Some(agent) =
+                            process.as_ref().and_then(|running| running.agent.as_ref())
+                        {
+                            agent.gate_stopped(service, &Stopped::NoSuccessor, &after);
+                        }
+                        waits?;
                     }
                 }
                 return Ok(JsonObject::new());
@@ -1401,6 +1550,7 @@ impl Manager {
             relaunch: None,
             automatic,
             plan_pick,
+            billing_shown,
         };
         // The generation's watcher is a task of the core's runtime, so the
         // move's thread enters it to start one.
@@ -1424,6 +1574,8 @@ pub(super) enum ManagedBoundary {
     },
     Failback {
         account: String,
+        /// The generation that left the account.
+        left: u64,
         input: Option<i64>,
         revision: crate::store::account_plan::AccountPlanRevision,
     },
@@ -1519,6 +1671,8 @@ struct Run {
     relaunch: Option<relaunch::Launch>,
     automatic: Option<PromptKey>,
     plan_pick: Option<Arc<managed_plan::Pick>>,
+    /// The person was shown that the subscription pays, so the target starts only while it does.
+    billing_shown: bool,
 }
 
 /// What `verifying` checks the resumed generation against (accounts.md 5.4): the carried file of
@@ -1548,6 +1702,20 @@ impl Run {
     }
 
     fn drive(self) {
+        let own = self.automatic.is_some().then(|| {
+            (
+                self.service.clone(),
+                self.store.clone(),
+                self.record.terminal_id.clone(),
+            )
+        });
+        self.drive_and_retry();
+        if let Some((service, store, terminal)) = own {
+            service.pty.stays_down(&service, &store, &terminal);
+        }
+    }
+
+    fn drive_and_retry(self) {
         let retry = self
             .plan_pick
             .as_ref()
@@ -1798,6 +1966,10 @@ impl Run {
         let started = Instant::now();
         {
             let db = self.store.lock().expect("store poisoned");
+            if !self.by_person() {
+                managed_plan::refuse_paused(&self.service, &db, &self.project)
+                    .map_err(Exit::Failed)?;
+            }
             let mut role = live_role(&db, &self.record.role_key).map_err(Exit::Failed)?;
             let row = role_terminal(&db, &role).map_err(Exit::Failed)?;
             let mode = if let Some(relaunch) = &self.relaunch {
@@ -1825,6 +1997,7 @@ impl Run {
                 Some(&self.record.to_account_id),
             )
             .map_err(Exit::Failed)?;
+            check_lease(&db, &role, &row, &self.binding, true).map_err(Exit::Failed)?;
         }
         if let Some(pick) = &self.plan_pick
             && self.automatic.is_some()
@@ -2029,8 +2202,19 @@ impl Run {
                 MoveSkipReason::BillingRouteUnknown,
             )));
         }
+        if let Some(target) = target.as_ref().filter(|_| self.billing_shown) {
+            let spec = &launch.plan.spec;
+            let billing = BillingCheck {
+                env: &spec.env,
+                codex_openai_thread: self.codex_target_uses_openai(),
+            };
+            if !service.move_billing_verified(target, &spec.cwd, billing) {
+                return Err(Exit::Failed(billing_changed(account)));
+            }
+        }
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Move;
         launch.saves_account = false;
+        launch.by_person = self.by_person();
         launch.rollback = rollback;
         launch.non_metered = !rollback;
         launch.move_preferences = saved_preferences;
@@ -2057,6 +2241,14 @@ impl Run {
         Ok(generation)
     }
 
+    /// The person asked for this move, by `account.move` or by a relaunch on another account.
+    fn by_person(&self) -> bool {
+        match &self.relaunch {
+            Some(relaunch) => managed_plan::is_person(&relaunch.receipt.request.principal),
+            None => self.record.trigger == MoveTrigger::Manual,
+        }
+    }
+
     /// The plan moves the session with nobody there. A person's relaunch by the plan goes back to
     /// the source when it fails, as any relaunch on another account does.
     fn unattended_pick(&self) -> bool {
@@ -2071,7 +2263,7 @@ impl Run {
     fn check_automatic_setting(&self) -> Step {
         if let Some(pick) = &self.plan_pick {
             let store = self.store.lock().expect("store poisoned");
-            pick.recheck(&self.service, &store, None)
+            pick.recheck_admitted(&self.service, &store, None)
                 .map_err(Exit::Failed)?;
             return Ok(());
         }

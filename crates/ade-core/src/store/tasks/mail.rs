@@ -15,6 +15,13 @@ const DELIVERIES: i64 = 3;
 /// Rows of one `mail.list` page when the caller names no limit, and at most.
 const LIST_LIMIT: u64 = 100;
 
+/// A message as its readers get it.
+pub(super) const MAIL: &str = concat!(
+    "SELECT m.*, ",
+    super::raised::raised_steps!(),
+    " FROM messages_with_verdict m"
+);
+
 /// Ids of the messages that changed on this connection since the last take.
 /// A temporary table and triggers, so no change of a delivery can be left
 /// unpublished, and a rolled back one is not reported.
@@ -23,7 +30,7 @@ pub(in crate::store) const WATCH: &str = "
     CREATE TEMP TRIGGER mail_changed AFTER UPDATE ON main.messages
     BEGIN INSERT OR IGNORE INTO mail_changes VALUES (new.id); END;
     CREATE TEMP TRIGGER mail_added AFTER INSERT ON main.messages
-    WHEN new.kind <> 'notice' OR json_extract(new.notice, '$.event') = 'mail_failed'
+    WHEN new.kind <> 'notice' OR json_extract(new.notice, '$.event') IN ('mail_failed', 'answered')
     BEGIN INSERT OR IGNORE INTO mail_changes VALUES (new.id); END;";
 
 #[derive(Debug)]
@@ -48,6 +55,12 @@ struct MailAuthor {
     actor: TaskActor,
     #[serde(skip_serializing_if = "Option::is_none")]
     owner_source: Option<TaskMailSource>,
+}
+
+/// What a worker asked about its task.
+pub(crate) struct OwnQuestion {
+    pub(crate) open: bool,
+    pub(crate) answered_at: Option<Millis>,
 }
 
 /// Whose unconfirmed messages a read is about.
@@ -96,8 +109,21 @@ pub(in crate::store) fn insert_mail(
     let Some(replied) = &mail.reply_to else {
         return Ok(());
     };
-    // A reply confirms the message it answers, and an answer closes a question.
-    acknowledge(connection, replied, mail.sent_at)?;
+    // A reply confirms the message for the one it was sent to. The PM and the owner may reply to a
+    // question that went up to them (tasks.md 3.6), and it stays unread for the one who was asked.
+    // An answer closes the question for everybody.
+    let from_session = match &mail.from {
+        TaskActor::Cli { session } => Some(session),
+        _ => None,
+    };
+    let own: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1 AND to_role_id IS ?2 AND to_session IS ?3)",
+        params![replied, from_role, from_session],
+        |row| row.get(0),
+    )?;
+    if own || mail.kind == TaskMailKind::Answer {
+        acknowledge(connection, replied, mail.sent_at)?;
+    }
     if mail.kind == TaskMailKind::Answer {
         connection.execute(
             "UPDATE messages SET answered_at = ?2
@@ -143,6 +169,7 @@ pub(super) fn row(row: &Row<'_>) -> Result<TaskMail, StoreError> {
         text: row.get("text")?,
         reply_to: row.get("reply_to")?,
         sent_at: timestamp(row.get("sent_at")?),
+        raised: super::raised::last_step(row)?,
         delivery: TaskMailDelivery {
             state: from_text(row, "state")?,
             reach: TaskMailDeliveryReach::OnRead,
@@ -184,7 +211,7 @@ impl Store {
     pub(crate) fn mail(&self, id: &str) -> Result<Option<TaskMail>, StoreError> {
         read_one(
             &self.connection,
-            "SELECT * FROM messages_with_verdict WHERE id = ?1",
+            &format!("{MAIL} WHERE id = ?1"),
             [id],
             row,
         )
@@ -202,14 +229,16 @@ impl Store {
         let except = to_json(&except)?;
         read_many(
             &self.connection,
-            "SELECT * FROM messages_with_verdict WHERE project_id = ?1 AND (to_role_id = ?2 OR to_session = ?3)
-                 AND (?4 IS NULL OR task_id = ?4)
-                 AND (state = 'queued' OR (state = 'delivered' AND NOT ?5))
-                 AND ((SELECT agent_mode FROM projects WHERE id = ?1) != 'single'
-                      OR proposal_verdict IS NOT NULL
-                      OR id IN (SELECT message_id FROM project_run_mail))
-                 AND id NOT IN (SELECT value FROM json_each(?7))
-             ORDER BY id LIMIT ?6",
+            &format!(
+                "{MAIL} WHERE project_id = ?1 AND (to_role_id = ?2 OR to_session = ?3)
+                     AND (?4 IS NULL OR task_id = ?4)
+                     AND (state = 'queued' OR (state = 'delivered' AND NOT ?5))
+                     AND ((SELECT agent_mode FROM projects WHERE id = ?1) != 'single'
+                          OR proposal_verdict IS NOT NULL
+                          OR m.id IN (SELECT message_id FROM project_run_mail))
+                     AND m.id NOT IN (SELECT value FROM json_each(?7))
+                 ORDER BY m.id LIMIT ?6"
+            ),
             params![
                 inbox.project_id,
                 role,
@@ -296,12 +325,30 @@ impl Store {
         )
     }
 
+    /// The questions of this role about the task (tasks.md 2.4): whether one waits for its answer,
+    /// and when the last one got it.
+    pub(crate) fn own_question(&self, task: &str, role: &str) -> Result<OwnQuestion, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT coalesce(max(answered_at IS NULL AND state <> 'failed'), 0), max(answered_at)
+             FROM messages WHERE task_id = ?1 AND from_role_id = ?2 AND kind = 'question'",
+            params![task, role],
+            |row| {
+                Ok(OwnQuestion {
+                    open: row.get(0)?,
+                    answered_at: row.get(1)?,
+                })
+            },
+        )?)
+    }
+
     /// The queued ones among `ids` reach a reader: a role's live generation,
-    /// named here, or a session. A notice needs no confirmation.
+    /// named here, or a session. A notice needs no confirmation, except one that a wait took
+    /// while the agent stood `idle`: its text is not in the conversation yet (tasks.md 3.2).
     pub(crate) fn deliver_mail(
         &mut self,
         ids: &[String],
         generation: Option<(&str, u64)>,
+        idle: bool,
         at: Millis,
     ) -> Result<(), StoreError> {
         let (terminal, number) = match generation {
@@ -313,10 +360,10 @@ impl Store {
             transaction.execute(
                 "UPDATE messages SET deliveries = deliveries + 1, delivered_at = ?2,
                      delivered_terminal_id = ?3, delivered_generation = ?4,
-                     state = iif(kind = 'notice', 'acked', 'delivered'),
-                     acked_at = iif(kind = 'notice', ?2, acked_at)
+                     state = iif(kind = 'notice' AND NOT ?5, 'acked', 'delivered'),
+                     acked_at = iif(kind = 'notice' AND NOT ?5, ?2, acked_at)
                  WHERE id = ?1 AND state = 'queued'",
-                params![id, at, terminal, number],
+                params![id, at, terminal, number, idle],
             )?;
         }
         transaction.commit()?;
@@ -332,11 +379,36 @@ impl Store {
         Ok(())
     }
 
-    /// Deliveries that waited `lease_ms` for their confirmation.
+    /// The agent ended a turn at `read` that began after these notices came: it has them now.
+    /// Returns whether there were any.
+    pub(crate) fn confirm_notices(
+        &mut self,
+        terminal: &str,
+        generation: u64,
+        read: Millis,
+    ) -> Result<bool, StoreError> {
+        let ids = read_many(
+            &self.connection,
+            "SELECT m.id FROM messages m JOIN terminals t ON t.role_id = m.to_role_id
+             WHERE t.id = ?1 AND m.state = 'delivered' AND m.kind = 'notice'
+                 AND m.delivered_terminal_id = ?1 AND m.delivered_generation = ?2
+                 AND m.delivered_at < ?3 ORDER BY m.id",
+            params![terminal, integer(generation)?, read],
+            |row| Ok(row.get::<_, String>(0)?),
+        )?;
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        self.ack_mail(&ids, read)?;
+        Ok(true)
+    }
+
+    /// Deliveries that waited `lease_ms` for their confirmation. No time runs for a notice.
     pub(crate) fn expire_mail(&mut self, lease_ms: Millis, at: Millis) -> Result<(), StoreError> {
         let ids = read_many(
             &self.connection,
-            "SELECT id FROM messages WHERE state = 'delivered' AND delivered_at <= ?1 ORDER BY id",
+            "SELECT id FROM messages WHERE state = 'delivered' AND kind <> 'notice'
+                 AND delivered_at <= ?1 ORDER BY id",
             [at.saturating_sub(lease_ms)],
             |row| Ok(row.get::<_, String>(0)?),
         )?;
@@ -396,7 +468,7 @@ impl Store {
     pub(crate) fn role_queued_mail(&self, role: &str) -> Result<Vec<TaskMail>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT * FROM messages_with_verdict WHERE to_role_id = ?1 AND state = 'queued'",
+            &format!("{MAIL} WHERE to_role_id = ?1 AND state = 'queued'"),
             [role],
             row,
         )
@@ -407,15 +479,29 @@ impl Store {
         let limit = args.limit.unwrap_or(LIST_LIMIT).clamp(1, LIST_LIMIT);
         let mut messages = read_many(
             &self.connection,
-            "SELECT * FROM messages_with_verdict WHERE project_id = ?1
-                 AND (?2 IS NULL OR task_id = ?2)
-                 AND (?3 IS NULL OR to_role_id = ?3 OR from_role_id = ?3)
-                 AND (?4 IS NULL OR to_session = ?4
-                     OR json_extract(from_actor, '$.session') = ?4)
-                 AND (?5 IS NULL OR ?5 = (to_role_id IS NULL AND to_session IS NULL))
-                 AND (?6 IS NULL OR ?6 = (kind = 'question' AND answered_at IS NULL))
-                 AND (?7 IS NULL OR id < ?7)
-             ORDER BY id DESC LIMIT ?8",
+            concat!(
+                "SELECT m.*, ",
+                super::raised::raised_steps!(),
+                " FROM messages_with_verdict m WHERE project_id = ?1
+                     AND (?2 IS NULL OR task_id = ?2)
+                     AND (?3 IS NULL OR to_role_id = ?3 OR from_role_id = ?3)
+                     AND (?4 IS NULL OR to_session = ?4
+                         OR json_extract(from_actor, '$.session') = ?4)
+                     AND (?5 IS NULL OR ?5 = ((to_role_id IS NULL AND to_session IS NULL)
+                         OR (kind = 'question' AND ",
+                super::raised::raised_to_owner!(),
+                ")))
+                     AND (?6 IS NULL OR ?6 = ",
+                super::raised::open_question!(),
+                ")
+                     AND (?9 IS NULL OR ?9 = (",
+                super::raised::unread_event!(),
+                " AND ",
+                super::raised::raised_to_owner!(),
+                "))
+                     AND (?7 IS NULL OR id < ?7)
+                 ORDER BY id DESC LIMIT ?8"
+            ),
             params![
                 args.project_id,
                 args.task_id,
@@ -424,7 +510,8 @@ impl Store {
                 args.to_owner,
                 args.unanswered,
                 args.before,
-                integer(limit + 1)?
+                integer(limit + 1)?,
+                args.unread_raised,
             ],
             row,
         )?;
@@ -439,7 +526,7 @@ impl Store {
     pub(crate) fn take_mail_changes(&self) -> Result<Vec<TaskMail>, StoreError> {
         let changed = read_many(
             &self.connection,
-            "SELECT m.* FROM mail_changes c JOIN messages_with_verdict m ON m.id = c.id ORDER BY m.id",
+            &format!("{MAIL} WHERE m.id IN (SELECT id FROM mail_changes) ORDER BY m.id"),
             [],
             row,
         )?;
@@ -451,24 +538,27 @@ impl Store {
     }
 }
 
-/// Unconfirmed deliveries go back to the queue, or fail after the third one.
+/// Unconfirmed deliveries go back to the queue, or fail after the third one. A notice never fails:
+/// nobody would hear that it did. Its unconfirmed delivery does not count either, so that a fresh
+/// session still hears it once more after the one that arrived.
 pub(super) fn release(
     connection: &Connection,
     ids: &[String],
     at: Millis,
 ) -> Result<(), StoreError> {
     for id in ids {
-        let deliveries: i64 = connection.query_row(
-            "SELECT deliveries FROM messages WHERE id = ?1",
-            [id],
+        let used_up: bool = connection.query_row(
+            "SELECT deliveries >= ?2 AND kind <> 'notice' FROM messages WHERE id = ?1",
+            params![id, DELIVERIES],
             |row| row.get(0),
         )?;
-        if deliveries >= DELIVERIES {
+        if used_up {
             fail(connection, id, TaskMailDeliveryFailed::NotAcknowledged, at)?;
         } else {
             connection.execute(
                 "UPDATE messages SET state = 'queued', delivered_at = NULL,
-                     delivered_terminal_id = NULL, delivered_generation = NULL, nudge = NULL
+                     delivered_terminal_id = NULL, delivered_generation = NULL, nudge = NULL,
+                     deliveries = deliveries - (kind = 'notice')
                  WHERE id = ?1 AND state = 'delivered'",
                 [id],
             )?;
@@ -489,13 +579,7 @@ fn fail(
         "UPDATE messages SET state = 'failed', failed = ?2 WHERE id = ?1",
         params![id, enum_text(reason)?],
     )?;
-    let Some(message) = read_one(
-        connection,
-        "SELECT * FROM messages_with_verdict WHERE id = ?1",
-        [id],
-        row,
-    )?
-    else {
+    let Some(message) = read_one(connection, &format!("{MAIL} WHERE id = ?1"), [id], row)? else {
         return Ok(());
     };
     if message.kind == TaskMailKind::Notice {
@@ -523,6 +607,7 @@ fn fail(
         queued_dispatch_id: None,
         error: None,
         subject: None,
+        message_id: None,
         event: TaskNoticeEvent::MailFailed,
         n: None,
         assignment_id: None,
@@ -586,4 +671,33 @@ pub(super) fn release_generation(
         |row| Ok(row.get::<_, String>(0)?),
     )?;
     release(connection, &ids, at)
+}
+
+/// A fresh session has nothing of the conversation before it. What the role's last generation was
+/// told of its tasks shortly before its end comes once more, and only once (tasks.md 3.2). It
+/// keeps when that was: the time to read it runs from there (tasks.md 3.6), and further fresh
+/// starts leave it alone.
+pub(in crate::store) fn repeat_notices(
+    connection: &Connection,
+    role: &str,
+    within: Millis,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "UPDATE messages SET state = 'queued', acked_at = NULL, delivered_at = NULL,
+             delivered_terminal_id = NULL, delivered_generation = NULL, nudge = NULL,
+             notice = json_set(notice, '$.again_at', ?3)
+         WHERE to_role_id = ?1 AND kind = 'notice' AND state = 'acked' AND deliveries = 1
+             AND json_extract(notice, '$.event') IN ('hand_in', 'verdict', 'worker_stopped')
+             AND EXISTS (
+                 SELECT 1 FROM (
+                     SELECT g.terminal_id, g.n, g.ended_at FROM generations g
+                     JOIN terminals t ON t.id = g.terminal_id
+                     WHERE t.role_id = ?1 AND g.ended_at IS NOT NULL
+                     ORDER BY g.ended_at DESC, g.n DESC LIMIT 1
+                 ) last WHERE last.terminal_id = delivered_terminal_id
+                     AND last.n = delivered_generation AND delivered_at >= last.ended_at - ?2
+             )",
+        params![role, within, crate::supervisor::now()],
+    )?;
+    Ok(())
 }

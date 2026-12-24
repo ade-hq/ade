@@ -110,6 +110,7 @@ wire_enum!(ControlAuthenticationReason {
     CapabilityRequired,
     SessionUnknown,
     PeerGone,
+    PeerUnidentified,
     ControlUnavailable
 });
 wire_enum!(ControlApprovalInvalidReason {

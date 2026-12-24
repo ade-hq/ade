@@ -1,0 +1,432 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
+import { LIST, parts, readList, windowsTests } from "../windows-tests.mjs";
+
+const root = new URL("../../../", import.meta.url);
+const script = fileURLToPath(new URL("../windows-tests.mjs", import.meta.url));
+const scratch = mkdtempSync(join(tmpdir(), "ade-windows-tests-"));
+test.after(() => rmSync(scratch, { recursive: true }));
+
+const list = `# A comment
+core --lib: paths::slash
+core --test adapter: roles::second_start
+
+[comes and goes]
+core --lib: reboot::timeout
+`;
+
+// What Cargo and libtest print for one test program. A test in `restarts` ran the program again
+// for itself alone, and its output holds that run.
+function program(target, failed = [], { passed = 3, restarts } = {}) {
+  const [name, flag, file] = target.split(" ");
+  const source =
+    flag === "--lib" ? "unittests src\\lib.rs" : `tests\\${file}.rs`;
+  const total = passed + failed.length;
+  return [
+    `     Running ${source} (target\\debug\\build\\${name}/0a1b\\out\\x-0a1b.exe)`,
+    "",
+    `running ${total} tests`,
+    "test paths::works ... ok",
+    ...failed.map((test) => `test ${test} ... FAILED`),
+    ...(failed.length ? ["", "failures:", ""] : []),
+    ...failed.flatMap((test) => [
+      `---- ${test} stdout ----`,
+      ...(test === restarts
+        ? [
+            "running 1 test",
+            `test ${test} ... FAILED`,
+            "",
+            "failures:",
+            "",
+            "failures:",
+            `    ${test}`,
+            "",
+            `test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; ${total - 1} filtered out; finished in 0.01s`,
+          ]
+        : [`thread '${test}' panicked at src\\lib.rs:1:1:`]),
+      "",
+    ]),
+    ...(failed.length
+      ? ["", "failures:", ...failed.map((test) => `    ${test}`)]
+      : []),
+    "",
+    `test result: ${failed.length ? "FAILED" : "ok"}. ${passed} passed; ${failed.length} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s`,
+    "",
+    ...(failed.length
+      ? [`error: test failed, to rerun pass \`-p ${target}\``]
+      : []),
+  ];
+}
+
+function cargo(...programs) {
+  const targets = programs
+    .flat()
+    .flatMap((line) => line.match(/to rerun pass (`.+`)$/)?.[1] ?? []);
+  return {
+    exit: targets.length ? 101 : 0,
+    log: [
+      "$ cargo test --locked --no-fail-fast",
+      "   Compiling core v0.1.0",
+      ...programs.flat(),
+      ...(targets.length
+        ? [
+            `error: ${targets.length} target${targets.length === 1 ? "" : "s"} failed:`,
+            ...targets.map((target) => `    ${target}`),
+          ]
+        : []),
+      "",
+    ].join("\n"),
+  };
+}
+
+function vitest(failed = [], status = failed.length ? "failed" : "passed") {
+  return {
+    exit: status === "failed" ? 1 : 0,
+    log: "Test Files  1\n",
+    json: JSON.stringify({
+      numPassedTests: 5,
+      testResults: [
+        {
+          name: "D:/a/ade/ade/ui/src/shell/menu.test.ts",
+          status,
+          assertionResults: [
+            { ancestorTitles: ["", "menu"], title: "opens", status: "passed" },
+            ...failed.map((title) => ({
+              ancestorTitles: ["", "menu"],
+              title,
+              status: "failed",
+            })),
+          ],
+        },
+      ],
+    }),
+  };
+}
+
+const slash = "paths::slash";
+const second = "roles::second_start";
+const known = () => ({
+  "1-ui": vitest(),
+  "2-rust": cargo(
+    program("core --lib", [slash]),
+    program("core --test adapter", [second]),
+    program("core --test quiet"),
+  ),
+  "3-loopback": cargo(
+    program("core --lib", [slash]),
+    program("core --test adapter", [second], { restarts: second }),
+  ),
+  "4-desktop": cargo(program("desktop --test window")),
+});
+
+let folders = 0;
+function folder(change = {}) {
+  const path = join(scratch, String(folders++));
+  mkdirSync(path);
+  for (const [id, part] of Object.entries({ ...known(), ...change }))
+    for (const [suffix, text] of Object.entries(part ?? {}))
+      writeFileSync(join(path, `${id}.${suffix}`), String(text));
+  return path;
+}
+const compare = (change) => windowsTests(folder(change), list);
+const title = ({ annotation }) => annotation.title;
+
+test("the known failures alone are green, in both passes and as one name each", () => {
+  const result = compare();
+  assert.equal(result.code, 0);
+  assert.equal(result.annotation.level, "notice");
+  assert.equal(title(result), "Windows unit tests: nothing new, 0 gone");
+  assert.deepEqual(result.failures, [
+    "core --lib: paths::slash",
+    "core --test adapter: roles::second_start",
+  ]);
+  assert.match(result.text, /^2 tests fail on Windows, 0 of them known /m);
+});
+
+test("a new name is red, whichever pass has it", () => {
+  for (const id of ["2-rust", "3-loopback"]) {
+    const result = compare({
+      [id]: cargo(
+        program("core --lib", [slash, "paths::fresh"]),
+        program("core --test adapter", [second]),
+      ),
+    });
+    assert.equal(result.code, 1);
+    assert.equal(result.annotation.level, "error");
+    assert.equal(title(result), "Windows unit tests: 1 new, 0 gone");
+    assert.match(result.annotation.message, /New:\ncore --lib: paths::fresh$/);
+    assert.match(result.text, /## New\n\n```text\ncore --lib: paths::fresh\n/);
+  }
+});
+
+test("a gone name is named and stays green, once no pass has it", () => {
+  const lib = cargo(program("core --lib", [slash]));
+  assert.equal(
+    title(compare({ "2-rust": lib })),
+    "Windows unit tests: nothing new, 0 gone",
+  );
+  const result = compare({ "2-rust": lib, "3-loopback": lib });
+  assert.equal(result.code, 0);
+  assert.equal(result.annotation.level, "warning");
+  assert.equal(title(result), "Windows unit tests: nothing new, 1 gone");
+  assert.match(
+    result.annotation.message,
+    /Gone:\ncore --test adapter: roles::second_start$/,
+  );
+});
+
+test("a name that comes and goes is no news either way", () => {
+  const result = compare({
+    "2-rust": cargo(
+      program("core --lib", [slash, "reboot::timeout"]),
+      program("core --test adapter", [second]),
+    ),
+  });
+  assert.equal(result.code, 0);
+  assert.equal(title(result), "Windows unit tests: nothing new, 0 gone");
+  assert.match(result.text, /^3 tests fail on Windows, 1 of them known /m);
+});
+
+test("the same name in another program is another failure", () => {
+  const result = compare({
+    "2-rust": cargo(
+      program("core --lib", [slash]),
+      program("core --test adapter", [second, slash]),
+    ),
+  });
+  assert.equal(result.code, 1);
+  assert.match(
+    result.annotation.message,
+    /New:\ncore --test adapter: paths::slash$/,
+  );
+});
+
+test("a run that is not complete is red and never says nothing new", () => {
+  const both = [
+    program("core --lib", [slash]),
+    program("core --test adapter", [second], { restarts: second }),
+  ];
+  const whole = cargo(...both);
+  const at = (text) => {
+    const end = whole.log.indexOf(text);
+    assert.notEqual(end, -1);
+    return whole.log.slice(0, end);
+  };
+  // Cut inside the last program, after the result of the run that a test started for itself.
+  const inside = whole.log.slice(
+    0,
+    whole.log.lastIndexOf("\nfailures:\n    roles::second_start"),
+  );
+  assert.match(inside, /1 failed; .* filtered out/);
+  const broken = "error: could not compile `core` (lib test) due to 1 error\n";
+  const crashed = cargo(both[0], [
+    ...program("core --test adapter").slice(0, 4),
+    "error: test failed, to rerun pass `-p core --test adapter`",
+  ]);
+  for (const [name, part, reason] of [
+    ["a missing part", undefined, "it did not run"],
+    ["an empty log", { log: "" }, "it was cut off before its end"],
+    ["a cut log", { log: inside }, "it was cut off before its end"],
+    [
+      "a cut log with an exit code",
+      { log: inside, exit: 130 },
+      "Running tests\\adapter.rs ended without its result",
+    ],
+    [
+      "a cut between two programs",
+      { log: at("     Running tests"), exit: 130 },
+      "Cargo did not reach its end (exit code 130)",
+    ],
+    [
+      "a build that does not compile",
+      { log: broken, exit: 101 },
+      "could not compile `core` (lib test) due to 1 error",
+    ],
+    ["no program", { log: "", exit: 0 }, "no test program started"],
+    [
+      "a program that crashes",
+      crashed,
+      "core --test adapter ended without its result",
+    ],
+  ]) {
+    const result = compare({ "3-loopback": part });
+    assert.equal(result.code, 1, name);
+    assert.equal(result.annotation.level, "error", name);
+    assert.equal(
+      title(result),
+      "Windows unit tests: The run is not complete, gone names not judged",
+      name,
+    );
+    assert.ok(
+      result.annotation.message.includes(`test:rust:loopback: ${reason}`),
+      `${name}: ${result.annotation.message}`,
+    );
+    assert.doesNotMatch(result.text, /nothing new/, name);
+  }
+});
+
+test("a run that is not complete still names what is new in the rest", () => {
+  const result = compare({
+    "2-rust": cargo(program("core --lib", [slash, "paths::fresh"])),
+    "4-desktop": undefined,
+  });
+  assert.equal(
+    title(result),
+    "Windows unit tests: The run is not complete, 1 new, gone names not judged",
+  );
+  assert.match(result.annotation.message, /New:\ncore --lib: paths::fresh$/);
+});
+
+test("a program without a test harness passes or fails as one", () => {
+  const lines = [
+    "     Running tests\\hook.rs (target\\debug\\build\\core/0a1b\\out\\hook-0a1b.exe)",
+    "one observation",
+  ];
+  assert.equal(compare({ "4-desktop": cargo(lines) }).code, 0);
+  const red = "error: test failed, to rerun pass `-p core --test hook`";
+  assert.match(
+    compare({ "4-desktop": cargo([...lines, red]) }).annotation.message,
+    /New:\ncore --test hook: the whole program$/,
+  );
+});
+
+test("a program that crashes after its last test passed is a failure", () => {
+  const result = compare({
+    "4-desktop": cargo([
+      ...program("desktop --test window"),
+      "error: test failed, to rerun pass `-p desktop --test window`",
+    ]),
+  });
+  assert.equal(result.code, 1);
+  assert.equal(title(result), "Windows unit tests: 1 new, 0 gone");
+  assert.match(
+    result.annotation.message,
+    /New:\ndesktop --test window: the whole program$/,
+  );
+});
+
+test("a Vitest report that cannot be read leaves the Rust parts compared", () => {
+  const { json, ...part } = vitest();
+  const cut = { ...part, json: json.slice(0, -20) };
+  const result = compare({
+    "1-ui": cut,
+    "2-rust": cargo(program("core --lib", [slash, "paths::fresh"])),
+  });
+  assert.equal(result.code, 1);
+  assert.equal(
+    title(result),
+    "Windows unit tests: The run is not complete, 1 new, gone names not judged",
+  );
+  assert.match(
+    result.annotation.message,
+    /test:ui: Vitest's report cannot be read\nNew:\ncore --lib: paths::fresh$/,
+  );
+});
+
+test("Vitest names its failures, and its report must be there", () => {
+  const fresh = compare({ "1-ui": vitest(["closes"]) });
+  assert.equal(fresh.code, 1);
+  assert.equal(fresh.annotation.level, "error");
+  assert.match(
+    fresh.annotation.message,
+    /New:\nvitest src\/shell\/menu\.test\.ts: menu > closes$/,
+  );
+  assert.match(
+    compare({ "1-ui": vitest([], "failed") }).annotation.message,
+    /New:\nvitest src\/shell\/menu\.test\.ts: the whole file$/,
+  );
+  const { json, ...unreported } = vitest();
+  assert.match(
+    compare({ "1-ui": unreported }).annotation.message,
+    /test:ui: Vitest wrote no report$/,
+  );
+  assert.match(
+    compare({ "1-ui": { ...unreported, json, exit: 1 } }).annotation.message,
+    /test:ui: Vitest ended with exit code 1 and names 0 failed tests$/,
+  );
+});
+
+test("the command writes the summary, one annotation and the names of the run", () => {
+  const path = folder({
+    "2-rust": cargo(program("core --lib", [slash, "paths::fresh"])),
+  });
+  const summary = join(path, "summary.md");
+  const lists = join(path, "list.txt");
+  writeFileSync(lists, list);
+  const { status, stdout } = spawnSync(
+    process.execPath,
+    [script, path, lists],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GITHUB_ACTIONS: "true",
+        GITHUB_STEP_SUMMARY: summary,
+      },
+    },
+  );
+  assert.equal(status, 1);
+  assert.deepEqual(
+    stdout.split("\n").filter((line) => line.startsWith("::")),
+    [
+      "::error title=Windows unit tests%3A 1 new%2C 0 gone::3 tests fail on Windows, 0 of them known to come and go.%0ANew:%0Acore --lib: paths::fresh",
+    ],
+  );
+  assert.match(readFileSync(summary, "utf8"), /^# Windows unit tests: 1 new/);
+  assert.equal(
+    readFileSync(join(path, "failures.txt"), "utf8"),
+    "core --lib: paths::fresh\ncore --lib: paths::slash\ncore --test adapter: roles::second_start\n",
+  );
+});
+
+test("the list is sorted and has no name twice", () => {
+  const { known, flaky } = readList(readFileSync(LIST, "utf8"));
+  assert.ok(known.size);
+  for (const names of [[...known], [...flaky]])
+    assert.deepEqual(names, names.toSorted());
+  assert.throws(() => readList("core --lib: a\ncore --lib: a\n"), /repeated/);
+  assert.throws(() => readList("a_name_without_its_program\n"), /wrong/);
+});
+
+test("the workflow runs every part of `bun run test` and always judges them", () => {
+  const { scripts } = JSON.parse(
+    readFileSync(new URL("package.json", root), "utf8"),
+  );
+  assert.deepEqual(
+    scripts.test.split(" && ").filter((command) => command !== "bun run build"),
+    parts.map((part) => `bun run ${part.script}`),
+  );
+  const { jobs } = parse(
+    readFileSync(new URL(".github/workflows/windows-tests.yml", root), "utf8"),
+  );
+  const job = jobs["windows-tests"];
+  const { steps } = job;
+  for (const { id, script: name } of parts) {
+    const step = steps.find(({ run }) => run?.includes(`bun run ${name} `));
+    assert.ok(step, name);
+    assert.equal(step.if, "${{ !cancelled() }}");
+    assert.ok(step.run.includes(`| tee out/${id}.log\n`), name);
+    assert.ok(step.run.includes(`> out/${id}.exit`), name);
+    if (name !== "test:ui") assert.ok(step.run.includes(" --no-fail-fast "));
+  }
+  // The comparison always runs after them, and its failure fails the job.
+  const at = steps.findIndex(
+    ({ run }) => run === "node scripts/ci/windows-tests.mjs out",
+  );
+  assert.ok(at > steps.findLastIndex(({ run }) => run?.includes("| tee out/")));
+  assert.equal(steps[at].if, "always()");
+  assert.equal(steps[at]["continue-on-error"], undefined);
+  assert.equal(job["continue-on-error"], undefined);
+});

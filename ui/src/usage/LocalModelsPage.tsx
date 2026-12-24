@@ -23,6 +23,8 @@ import type {
   Local_models_reviewed_model as ReviewedModel,
 } from "../ipc/wire.generated";
 import { language, strings } from "../strings";
+import { installRunning } from "./engine-rows";
+import { EngineFacts, Engines, SimpleEngines } from "./Engines";
 import { formatDecimalSize, formatVramSize } from "./local-model-size";
 import { LlamaModelActions, ManagedLlama } from "./ManagedLlama";
 import { installing, managedFailure, ManagedOllama } from "./ManagedOllama";
@@ -411,6 +413,18 @@ export function LocalModelsPage(props: { title: string }) {
   const llamaRuntime = () => llama()?.runtime;
   const mergedCatalogue = () => llama() !== undefined;
   const usingManaged = () => view()?.using_managed === true;
+  const externalShown = () =>
+    !usingManaged() && !(llama() && view()?.state === "unsupported");
+  // ADE-24: an Ollama or llama-server row shows inside the block that keeps
+  // its actions, so each engine appears once; without that block it stays a
+  // row under «Простые движки».
+  const engineRow = (engine: "ollama" | "llama_server") =>
+    view()?.engines?.find((row) => row.engine === engine);
+  const ollamaRow = () =>
+    managed() || externalShown() ? engineRow("ollama") : undefined;
+  const llamaRow = () => (llama() ? engineRow("llama_server") : undefined);
+  const hostedEngines = () =>
+    [ollamaRow(), llamaRow()].flatMap((row) => (row ? [row.engine] : []));
   const job = () => view()?.job ?? null;
   const ollamaWorking = createMemo(
     () =>
@@ -448,9 +462,23 @@ export function LocalModelsPage(props: { title: string }) {
       managedFailure(llamaRuntime()),
     );
   });
+  // ADE-24: a row that installs, changes state or runs keeps the snapshot
+  // fresh, so a Strata or vLLM process that stops is seen like a managed one.
+  const enginesWorking = createMemo(() =>
+    Boolean(
+      view()?.engines?.some(
+        (row) =>
+          row.install === "installing" ||
+          installRunning(row.progress) ||
+          row.transition ||
+          row.process === "running",
+      ),
+    ),
+  );
   const polling = createMemo(
     () =>
       working() ||
+      enginesWorking() ||
       managed()?.process.state === "running" ||
       llama()?.runtime.process.state === "running",
   );
@@ -725,6 +753,18 @@ export function LocalModelsPage(props: { title: string }) {
           }
         />
       </Show>
+      <Show when={view()?.engines}>
+        {(rows) => (
+          <Engines
+            rows={rows()}
+            devices={view()?.devices}
+            models={view()?.reviewed_catalogue ?? []}
+            pending={pending()}
+            act={(action) => void act(action)}
+            size={decimalSize}
+          />
+        )}
+      </Show>
       <details
         class="card local-models-engines"
         open={enginesNeedAttention() || enginesExpanded()}
@@ -741,6 +781,16 @@ export function LocalModelsPage(props: { title: string }) {
         </summary>
         <div class="local-models-engine-content">
           <section aria-labelledby="local-models-runtime">
+            <Show when={view()?.engines}>
+              {(rows) => (
+                <SimpleEngines
+                  rows={rows()}
+                  hosted={hostedEngines()}
+                  devices={view()?.devices}
+                  size={decimalSize}
+                />
+              )}
+            </Show>
             <Show when={llama()}>
               {(engine) => (
                 <ManagedLlama
@@ -749,6 +799,7 @@ export function LocalModelsPage(props: { title: string }) {
                   pending={pending()}
                   act={llamaAction}
                   size={decimalSize}
+                  row={llamaRow()}
                 />
               )}
             </Show>
@@ -760,14 +811,11 @@ export function LocalModelsPage(props: { title: string }) {
                   pending={pending()}
                   act={(action) => void act(action)}
                   size={decimalSize}
+                  row={ollamaRow()}
                 />
               )}
             </Show>
-            <Show
-              when={
-                !usingManaged() && !(llama() && view()?.state === "unsupported")
-              }
-            >
+            <Show when={externalShown()}>
               <div class="local-models-line">
                 <div class="local-models-name">
                   <strong>
@@ -782,6 +830,9 @@ export function LocalModelsPage(props: { title: string }) {
                       {(version) => <span class="muted"> · {version()}</span>}
                     </Show>
                   </p>
+                  <Show when={!managed() && ollamaRow()}>
+                    {(row) => <EngineFacts row={row()} />}
+                  </Show>
                 </div>
                 <div class="local-models-actions">
                   <Switch>

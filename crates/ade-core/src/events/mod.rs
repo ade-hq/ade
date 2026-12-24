@@ -103,6 +103,8 @@ impl Subscription {
                 ) && !matches!(&entry.data,
                     SubscriptionData::OperationUpdated { operation } if crate::wire::projects::CREATE_OPS.contains(&operation.op.as_str())
                 )))
+            && (self.worktree_cleanup
+                || !matches!(&entry.data, SubscriptionData::WorktreeCleanupPassed { .. }))
             && (!project_scoped || self.project.is_none() || self.project == entry.project)
     }
 }
@@ -476,7 +478,7 @@ impl Hub {
     pub(crate) fn publish(&self, data: SubscriptionData, project: Option<String>) {
         use SubscriptionData::*;
         let (topic, project) = match &data {
-            OperationUpdated { operation } if operation.op == crate::ipc::WORKTREE_UNLOCK_OP => {
+            OperationUpdated { operation } if crate::ipc::is_internal(&operation.op) => {
                 return;
             }
             CoreUpdated(_) => (Topic::Core, None),
@@ -491,7 +493,9 @@ impl Hub {
             WorktreeAdded { worktree } | WorktreeUpdated { worktree } => {
                 (Topic::Worktrees, Some(worktree.project_id.clone()))
             }
-            WorktreeRemoved { project_id, .. } => (Topic::Worktrees, Some(project_id.clone())),
+            WorktreeRemoved { project_id, .. } | WorktreeCleanupPassed { project_id, .. } => {
+                (Topic::Worktrees, Some(project_id.clone()))
+            }
             TerminalAdded { terminal } | TerminalUpdated { terminal } => {
                 (Topic::Terminals, terminal.project_id.clone())
             }

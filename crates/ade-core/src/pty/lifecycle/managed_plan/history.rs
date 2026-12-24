@@ -79,10 +79,11 @@ impl Made {
             intent: match &criteria.request.intent {
                 pick::Intent::New { .. } => IntentLabel::New,
                 pick::Intent::Override { .. } => IntentLabel::Override,
-                // A start on a named model asks for it this way, with no session to go on with.
-                pick::Intent::Continue(prior) if !prior.session_verified => IntentLabel::New,
+                pick::Intent::Named(_) => IntentLabel::New,
                 pick::Intent::Continue(_) => IntentLabel::Continue,
-                pick::Intent::Retry(..) => IntentLabel::Retry,
+                // A failback leaves no limit behind: it is a choice among the accounts.
+                pick::Intent::Successor(successor) if !successor.table => IntentLabel::New,
+                pick::Intent::Retry(..) | pick::Intent::Successor(_) => IntentLabel::Retry,
             },
             // No request names an earlier decision yet.
             parent_id: None,
@@ -98,6 +99,12 @@ impl Made {
             exception_id: decision.exception_id.clone(),
             result,
             slowed_from: decision.slowed_from.clone(),
+            own: match (&criteria.request.intent, &decision.outcome) {
+                (pick::Intent::Successor(successor), pick::Outcome::Selected(chosen)) => {
+                    successor.given_up(chosen).cloned()
+                }
+                _ => None,
+            },
             considered: decision
                 .candidates
                 .iter()

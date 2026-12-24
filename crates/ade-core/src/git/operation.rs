@@ -4,22 +4,25 @@ use std::path::Path;
 use ade_platform::{CanonicalPath, FileId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{json, to_value};
+use uuid::Uuid;
 
 use crate::store::{
     Admission, Change, Completion, Millis, OperationLookup, OperationProgress, OperationRecord,
-    OperationRequest, OperationTarget, WorktreeRecord,
+    OperationRequest, OperationScope, OperationTarget, WorktreeRecord, hash_arguments,
 };
 use crate::wire::JsonObject;
-use crate::wire::common::{Operation, OperationOutcome};
+use crate::wire::common::{AuthScheme, Operation, OperationOutcome, Principal, PrincipalKind};
 use crate::wire::projects::ProjectSummary;
 use crate::wire::terminals::Survivors;
-use crate::wire::worktrees::{BranchMode, Evidence, Worktree};
+use crate::wire::worktrees::{BranchMode, Evidence, RemovedBy, Worktree};
 
 use super::registry::view;
 use super::runner::CommandResult;
 use super::{Error, GitContext, SubscriptionData, error, internal, now, store_error, timestamp};
 
 pub(super) const UNLOCK_OPERATION: &str = "worktree.unlock";
+/// The Git steps that put a half-removed checkout back before its removal is judged (§4.4.9).
+pub(super) const MEND_OPERATION: &str = "worktree.mend";
 /// The Git substeps of a new project (`init`, `commit`) are Git steps too (core IPC 15.5).
 pub(crate) const CREATE_PROJECT_OPERATION: &str = "project.create";
 
@@ -69,6 +72,19 @@ pub(super) struct RemovePlan {
     pub default_branch: Option<String>,
     pub prior_failure: Option<Error>,
     pub branch_deleted: bool,
+    /// Absent from the receipts of earlier versions.
+    #[serde(default)]
+    pub record: RemovalRecord,
+}
+
+/// What the history says of a removal, and what its finish needs when it is cut off (§4.4.9).
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct RemovalRecord {
+    pub by: Option<RemovedBy>,
+    pub task_ids: Vec<String>,
+    pub freed_bytes: Option<u64>,
+    /// The build and dependency folders that the last check let go.
+    pub build_folders: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -82,6 +98,8 @@ pub(super) enum Effect {
     Create(CreatePlan),
     Remove(Box<RemovePlan>),
     Unlock(UnlockPlan),
+    /// It leaves the row as it is, however it ends.
+    Mend {},
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -372,7 +390,7 @@ impl Pending {
     }
 
     fn publish(&self, context: &GitContext<'_>, at: Millis, completion: Option<&Completion>) {
-        if self.request.op == UNLOCK_OPERATION {
+        if crate::ipc::is_internal(&self.request.op) {
             return;
         }
         let outcome = match completion {
@@ -472,6 +490,33 @@ fn id_conflict(request: &OperationRequest) -> Error {
     )
 }
 
+/// A request of the core itself. It is the owner's, whoever made the folder: a device revoked since
+/// then cannot refuse it (core IPC §4.7).
+pub(super) fn own_request(
+    context: &GitContext<'_>,
+    op: &str,
+    args: &impl Serialize,
+) -> Result<OperationRequest, Error> {
+    Ok(OperationRequest {
+        op_id: Uuid::now_v7(),
+        op: op.into(),
+        args_hash: hash_arguments(&object(args)?).map_err(store_error)?,
+        target: None,
+        scope: OperationScope::default(),
+        principal: Principal {
+            kind: PrincipalKind::Owner,
+            via: AuthScheme::Peer,
+            role_id: None,
+            project_id: None,
+            generation: None,
+            device_id: None,
+            set: None,
+            session: None,
+        },
+        core_instance: context.core_instance.into(),
+    })
+}
+
 pub(super) fn plan_of(record: &OperationRecord) -> Result<Plan, Error> {
     let plan = record.progress.plan.clone().ok_or_else(internal)?;
     serde_json::from_value(plan.into()).map_err(|_| internal())
@@ -480,7 +525,11 @@ pub(super) fn plan_of(record: &OperationRecord) -> Result<Plan, Error> {
 pub(super) fn is_git_operation(op: &str) -> bool {
     matches!(
         op,
-        "worktree.create" | "worktree.remove" | UNLOCK_OPERATION | CREATE_PROJECT_OPERATION
+        "worktree.create"
+            | "worktree.remove"
+            | UNLOCK_OPERATION
+            | MEND_OPERATION
+            | CREATE_PROJECT_OPERATION
     )
 }
 

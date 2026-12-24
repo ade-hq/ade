@@ -102,6 +102,7 @@ export function toWorktree(worktree: Common_Worktree): Worktree {
     task: worktree.task,
     branch: worktree.branch,
     state: worktree.state,
+    ...(worktree.pinned_at ? { pinned: true } : {}),
   };
 }
 
@@ -178,6 +179,8 @@ const READY_BOUND_MS = 600_000;
  * while its store migrates too, so a longer silence is no slow start.
  */
 const STATUS_BOUND_MS = 30_000;
+/** How often a window looks whether the core has opened a store that was held. */
+const HELD_STORE_PAUSE_MS = 2_000;
 /** The same for the first snapshot, which is larger and may cross a phone's link. */
 const SNAPSHOT_BOUND_MS = 60_000;
 /** A connection that held this long was a working one: its end is news again. */
@@ -459,6 +462,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
               ? null
               : new RestartIncomplete("other_build", build),
           );
+        if (status.store?.state === "locked")
+          void followHeldStore(connected, lost);
         throw await lost;
       } catch (problem) {
         // What ended the connection says more than what then found it closed.
@@ -485,6 +490,33 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         await wait(retryInMs, wake.promise);
         wake = deferred();
       }
+    }
+  }
+
+  /**
+   * The core opens a held store by itself once it is free (core-ipc 6.2). The
+   * window then connects anew, as after «Reconnect».
+   */
+  async function followHeldStore(connected: CoreClient, lost: Promise<Error>) {
+    const ended = lost.then(() => undefined);
+    for (;;) {
+      await wait(HELD_STORE_PAUSE_MS, ended);
+      if (client !== connected) return;
+      try {
+        const status = await answered(
+          "core.status",
+          STATUS_BOUND_MS,
+          connected.request("core.status", {}),
+        );
+        if (client !== connected) return;
+        if (status.store?.state === "locked") continue;
+      } catch {
+        // No answer: a new connection finds out why.
+        if (client !== connected) return;
+      }
+      connected.close();
+      wake.resolve();
+      return;
     }
   }
 
@@ -1048,6 +1080,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         track,
       );
     },
+    async cleanWorktree({ worktreeId, branch, head }, track) {
+      await perform(
+        "worktree.remove",
+        { worktree_id: worktreeId, cleanup: { branch, head } },
+        track,
+      );
+    },
     async reconcileWorktrees(projectId) {
       const { worktrees } = await live().request("worktree.list", {
         project_id: projectId,
@@ -1057,6 +1096,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     worktrees: (projectId) =>
       snapshotKnown() ? projectWorktrees(store.worktrees(), projectId) : null,
     terminalClient: () => (connection().state === "live" ? client : undefined),
+    cleanupPass: (projectId) => store.cleanupPasses().get(projectId),
     dialogueUpdates: store.dialogueUpdates,
     dialogueResync: store.dialogueResync,
     dialogueSnapshots: store.dialogueSnapshots,

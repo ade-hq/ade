@@ -1,4 +1,10 @@
-import { detectPlatform, terminalNeedsCtrlKHelp } from "../actions/keys";
+import {
+  detectPlatform,
+  type Keys,
+  keysLabel,
+  terminalKeys,
+  terminalNeedsCtrlKHelp,
+} from "../actions/keys";
 import { isTauri } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ILinkHandler, type IMarker } from "@xterm/xterm";
@@ -14,19 +20,21 @@ import { utf8 } from "../ipc/wire";
 import { OutputActions } from "../output/OutputActions";
 import type { OutputAction } from "../output/detect";
 import { ListIcon, UnplugIcon } from "../shell/icons";
+import { activeTheme } from "../shell/themes";
 import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
 import { copyText, copyUnasked, programCopy } from "./clipboard";
 import { agentPaste, terminalKey } from "./keys";
 import { terminalOutput, type TerminalOutputAction } from "./output";
-import { screenReaderMode } from "./preferences";
+import { optionAsMeta, screenReaderMode } from "./preferences";
 import { suppressTerminalReplies } from "./queries";
 import { noteSubmitted } from "./submitted";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
 import { useWideSigns } from "./sign-width";
 import { MIN_FONT_SIZE, wantedAtBase } from "./size";
 import { terminalTheme } from "./theme";
+import { wordMove } from "./word-keys";
 import "@xterm/xterm/css/xterm.css";
 import "./terminal.css";
 
@@ -252,6 +260,7 @@ export function TerminalView(props: {
       disableStdin: true,
       theme: terminalTheme(),
       screenReaderMode: screenReaderMode(),
+      macOptionIsMeta: optionAsMeta(),
       linkHandler: agentOutput() ? agentLinkHandler : undefined,
     });
     suppressTerminalReplies(terminal.parser);
@@ -306,6 +315,12 @@ export function TerminalView(props: {
         else if (key.kind === "paste") document.execCommand("paste");
         else if (terminal.hasSelection())
           void copyText(terminal.getSelection());
+        return false;
+      }
+      const word = wordMove(event, platform);
+      if (word) {
+        event.preventDefault();
+        terminal.input(word, true);
         return false;
       }
       if (!event.shiftKey || event.altKey || event.metaKey) return true;
@@ -734,9 +749,18 @@ export function TerminalView(props: {
       attachWhileLoading = undefined;
     },
   );
+  // ADE-204: a running terminal takes the new theme's colours at once.
+  createEffect(activeTheme, () => {
+    const emulator = mounted();
+    if (emulator) emulator.terminal.options.theme = terminalTheme();
+  });
   createEffect(screenReaderMode, (enabled) => {
     const emulator = mounted();
     if (emulator) emulator.terminal.options.screenReaderMode = enabled;
+  });
+  createEffect(optionAsMeta, (enabled) => {
+    const emulator = mounted();
+    if (emulator) emulator.terminal.options.macOptionIsMeta = enabled;
   });
   createEffect(
     () => [actionsOpen(), status()] as const,
@@ -791,10 +815,17 @@ export function TerminalView(props: {
   }
 
   // ADE-281: on a Mac the palette is ⌘K, so Ctrl+K reaches the terminal.
-  const keyboardText = () =>
-    terminalNeedsCtrlKHelp(detectPlatform(navigator))
-      ? `${strings.terminal.keyboardExit} ${strings.terminal.keyboardShell}`
-      : strings.terminal.keyboardExit;
+  // Mac-4: the keys are named as the system names them (keys.ts).
+  const keyboardText = () => {
+    const platform = detectPlatform(navigator);
+    const label = (keys: Keys) => keysLabel(keys, platform);
+    const exit = strings.terminal.keyboardExit(label(terminalKeys.leave));
+    if (!terminalNeedsCtrlKHelp(platform)) return exit;
+    return `${exit} ${strings.terminal.keyboardShell(
+      label(terminalKeys.shellCtrlK),
+      label(terminalKeys.ctrlK),
+    )}`;
+  };
 
   return (
     <>

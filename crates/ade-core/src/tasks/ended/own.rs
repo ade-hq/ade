@@ -1,0 +1,220 @@
+//! The stops that the core makes itself (tasks.md 2.4): the plan's check held the agent, or a move
+//! of the core's own lost it. Nobody looks at a stopped agent again, so each is told from here.
+use super::*;
+use crate::{
+    store::{EndReason, GenerationRecord},
+    supervisor::{duty, now},
+};
+
+/// A stop of the core's own that nothing answers now.
+struct OwnStop {
+    role: String,
+    terminal: String,
+    ended: GenerationRecord,
+    since: Millis,
+    reason: TaskWorkerEndedReason,
+    evidence: TaskWorkerEndedEvidence,
+    gate: Option<LimitGateKind>,
+    until: Option<Timestamp>,
+}
+
+impl OwnStop {
+    /// `None` while the agent runs or a move answers the stop, and after somebody's order.
+    fn of(
+        service: &Service,
+        store: &Store,
+        terminal: &str,
+        moved: bool,
+    ) -> Result<Option<Self>, StoreError> {
+        use TaskWorkerEndedEvidence::{AdapterState, ProcessExit};
+        use TaskWorkerEndedReason as Reason;
+        let Some(row) = store
+            .terminal(terminal)?
+            .filter(|row| row.closed_at.is_none())
+        else {
+            return Ok(None);
+        };
+        let Some(role) = store.role_id(terminal)? else {
+            return Ok(None);
+        };
+        let Some((ended, since)) = store
+            .generation(terminal, row.generation)?
+            .and_then(|generation| generation.ended_at.map(|at| (generation, at)))
+        else {
+            return Ok(None);
+        };
+        if store.running_move(&role)?.is_some()
+            || store.unfinished_handover(&role)?.is_some()
+            || store.return_stop(terminal, row.generation)?.is_some()
+            || store
+                .recovery_mark(terminal, row.generation)?
+                .stop
+                .is_some()
+            || service.pty.restarts(terminal)
+        {
+            return Ok(None);
+        }
+        let Some(adapter) = store.claude_generation(terminal, row.generation)? else {
+            return Ok(None);
+        };
+        let (reason, evidence, gate, until) = match adapter.binding.gate_stop {
+            Some(stop) if stop.gate == LimitGateKind::VendorLimit => {
+                (Reason::AtLimit, AdapterState, None, stop.resets_at)
+            }
+            Some(stop) => (
+                Reason::GateStop,
+                AdapterState,
+                Some(stop.gate),
+                stop.resets_at,
+            ),
+            None if adapter.removed_from_plan => (Reason::AccountRemoved, AdapterState, None, None),
+            // The account that the core moved the agent to did not take its session. An end that
+            // is not the core's doing is told as it is written.
+            None if moved
+                && matches!(
+                    ended.end_reason,
+                    Some(EndReason::Closed | EndReason::SpawnFailed)
+                ) =>
+            {
+                (Reason::Exited, ProcessExit, None, None)
+            }
+            None => return Ok(None),
+        };
+        Ok(Some(Self {
+            role,
+            terminal: terminal.into(),
+            ended,
+            since,
+            reason,
+            evidence,
+            gate,
+            until: until.filter(|until| millis(until).is_ok_and(|until| until > now())),
+        }))
+    }
+
+    fn stop(&self, store: &Store) -> Result<Stop, StoreError> {
+        let at = now();
+        Ok(Stop {
+            until: self.until.clone(),
+            gate: self.gate,
+            goes_on: duty::brings_back(store, &self.role, &self.ended)?,
+            ..Stop::new(self.reason, self.evidence, self.since, at)
+        })
+    }
+
+    /// The open work that this very generation stopped with.
+    fn holds(&self, assignment: &TaskAssignment) -> bool {
+        assignment.state == TaskAssignmentState::Open
+            && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
+            && matches!(&assignment.holder, TaskHolder::Role { role_id } if *role_id == self.role)
+            && assignment.generations.last().is_some_and(|last| {
+                last.terminal_id == self.terminal && last.generation == self.ended.n
+            })
+    }
+}
+
+/// Tells whoever gave out the work that the core has stopped this agent, once per stop. It may be
+/// asked at any time after one. `moved`: a move of the core's own may have ended it.
+pub(crate) fn own_stop(
+    service: &Service,
+    store: &mut Store,
+    terminal: &str,
+    moved: bool,
+) -> Result<(), TaskFault> {
+    use TaskWorkerEndedReason as Reason;
+    let Some(own) = OwnStop::of(service, store, terminal, moved).map_err(|_| internal())? else {
+        return Ok(());
+    };
+    for id in store
+        .task_open_for_role(&own.role)
+        .map_err(|_| internal())?
+    {
+        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
+        let assignments = chain::assignments(store, &task)?;
+        let Some(assignment) = assignments.iter().find(|one| own.holds(one)) else {
+            continue;
+        };
+        let stop = own.stop(store).map_err(|_| internal())?;
+        match &assignment.worker_ended {
+            Some(previous) if previous.reason == Reason::Exited => {}
+            Some(previous) if previous.reason == Reason::NoAccount => {
+                account_follows(service, store, terminal);
+            }
+            // The same stop, or a limit that it stood at already: only its client no longer goes on
+            // by itself.
+            Some(previous)
+                if previous.reason == stop.reason
+                    || (previous.reason == Reason::AtLimit && stop.reason == Reason::GateStop) =>
+            {
+                follow(service, store, &task, assignment, previous, &stop)?;
+            }
+            _ => {
+                // Like an exit, it has the time of the end; the journal never goes back.
+                let last = millis(&task.summary.updated_at).map_err(|_| internal())?;
+                let at = own.since.max(last);
+                tell(service, store, task, &assignments, assignment, &stop, at)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What follows a stop of the core's own, from the same sources as the record of that stop. An agent
+/// without open work has no record, and the person hears of its stop all the same.
+#[derive(Default)]
+pub(crate) struct AfterStop {
+    /// No account can take the agent (`no_account`): the core only tries again, and a time without
+    /// that is the end of a hold.
+    pub(crate) no_account: bool,
+    pub(crate) goes_on: bool,
+    pub(crate) until: Option<Timestamp>,
+}
+
+/// `none_free`: the core has looked for another account and found none.
+pub(crate) fn after_stop(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    none_free: bool,
+) -> Result<AfterStop, StoreError> {
+    let (Some(role), Some(row)) = (store.role_id(terminal)?, store.terminal(terminal)?) else {
+        return Ok(AfterStop::default());
+    };
+    let own = OwnStop::of(service, store, terminal, true)?;
+    let block = store.active_move_block(terminal)?;
+    let full = own
+        .as_ref()
+        .is_some_and(|own| own.reason == TaskWorkerEndedReason::AtLimit);
+    if block.is_some() || (none_free && full) {
+        let way = WayOn::of(store, &role, terminal, block.as_ref())?;
+        return Ok(AfterStop {
+            no_account: true,
+            goes_on: way.goes_on,
+            until: way.until,
+        });
+    }
+    let goes_on = match store.generation(terminal, row.generation)? {
+        Some(ended) => duty::brings_back(store, &role, &ended)?,
+        None => false,
+    };
+    Ok(AfterStop {
+        no_account: false,
+        goes_on,
+        until: own.and_then(|own| own.until),
+    })
+}
+
+/// Start-up: the previous core can have ended between such a stop and its notice, while it still
+/// looked for another account.
+pub(crate) fn untold(service: &Service, store: &mut Store) {
+    let told = store
+        .own_stops_with_work()
+        .map_err(|_| internal())
+        .and_then(|tabs| {
+            tabs.iter()
+                .try_for_each(|terminal| own_stop(service, store, terminal, false))
+        });
+    if told.is_err() {
+        service.trace("tasks.own_stop_failed");
+    }
+}

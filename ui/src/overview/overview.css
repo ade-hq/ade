@@ -158,7 +158,7 @@
   white-space: nowrap;
 }
 
-.ov-button:not(.quiet):not(:disabled):not([aria-disabled="true"]),
+.ov-button:not(.quiet, .primary):not(:disabled):not([aria-disabled="true"]),
 .ov-button.ov-show-all {
   background: var(--glass-button);
   box-shadow: inset 0 0 0 1px var(--glass-edge);
@@ -549,12 +549,13 @@
   white-space: nowrap;
 }
 
+/* What waits may take several lines, and the next row must not read on. */
+.ov-waiting-row {
+  padding-block: var(--space-1);
+}
+
 /* The single agent's own wait is a whole sentence: a phone shows all of it. */
 @media (max-width: 30rem) {
-  .ov-agent-waiting .ov-waiting-row {
-    padding-block: var(--space-1);
-  }
-
   .ov-agent-waiting .ov-waiting-row .ov-row-main {
     overflow-wrap: anywhere;
     white-space: normal;
@@ -587,6 +588,16 @@
 
 .ov-question .ov-row[aria-expanded="true"] .chevron {
   transform: rotate(180deg);
+}
+
+/* Who did not answer before the question went up to the owner: whole, under
+   the line that names it. */
+.ov-question-silent {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: break-word;
+  white-space: normal;
 }
 
 .ov-question-body {
@@ -747,7 +758,7 @@
 .ov-ci-run {
   flex-shrink: 0;
   padding-inline: var(--space-2);
-  border-inline: 1px solid var(--border);
+  border-inline: 1px solid var(--glass-edge);
   color: var(--text);
   font-family: var(--font-terminal);
   font-size: var(--text-xs);
@@ -1698,6 +1709,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+  /* A long folder name is cut in its field; it does not widen the panel. */
+  min-inline-size: 0;
 }
 
 .facts {
@@ -1735,7 +1748,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-1) var(--space-4);
   padding-block: 0.625rem;
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
 }
 
@@ -1819,7 +1832,7 @@
   align-items: center;
   gap: var(--space-3);
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
 }
 
@@ -1841,7 +1854,7 @@
   align-items: center;
   gap: var(--space-3);
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
 }
 
@@ -1871,7 +1884,7 @@
   margin: 0;
   padding: var(--space-3) 0 0;
   border: 0;
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .settings-hint {
@@ -1906,12 +1919,6 @@
   cursor: pointer;
 }
 
-.check input {
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
-  accent-color: var(--accent-primary);
-}
-
 @container (max-width: 36rem) {
   .facts {
     grid-template-columns: minmax(0, 1fr);
@@ -1920,6 +1927,10 @@
 
   .facts dd {
     margin-block-end: var(--space-2);
+  }
+
+  .tab-actions > .dropdown {
+    flex: 1 1 100%;
   }
 
   .wt-entry {
@@ -1951,7 +1962,9 @@
     background: color-mix(in srgb, var(--text) 7%, transparent);
   }
 
-  .ov-button:not(.quiet):not(:disabled):not([aria-disabled="true"]):hover,
+  .ov-button:not(.quiet, .primary):not(:disabled):not(
+      [aria-disabled="true"]
+    ):hover,
   .ov-button.ov-show-all:not(:disabled):hover {
     background: var(--glass-button-hover);
   }
@@ -2007,7 +2020,7 @@
 .project-settings
   :is(.settings-row, .settings-switch)
   + :is(.settings-row, .settings-switch) {
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .project-settings .settings-row {
@@ -2038,7 +2051,7 @@
   font-size: var(--text-sm);
 }
 
-.project-settings .settings-field-control {
+.settings-section .settings-field-control {
   display: flex;
   flex: 1 1 16rem;
   flex-wrap: wrap;
@@ -2048,7 +2061,7 @@
 }
 
 /* As the other text fields of the window (core.css, .core-form input). */
-.project-settings .settings-field-control > input {
+.settings-section .settings-field-control > input {
   flex: 1 1 10rem;
   min-inline-size: 0;
   min-block-size: var(--touch-target);
@@ -2060,7 +2073,7 @@
   font-family: var(--font-terminal);
 }
 
-.project-settings .settings-field-control > input:focus-visible {
+.settings-section .settings-field-control > input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }

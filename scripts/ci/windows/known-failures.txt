@@ -1,0 +1,62 @@
+# The unit tests that fail on Windows today, read by scripts/ci/windows-tests.mjs.
+# One per line, sorted: the test program as `cargo test -p` takes it, then the full test name.
+# A name that is not here makes the nightly run red. Take a line out when its test is repaired;
+# failures.txt in the run's artifact has the names of that run in this form.
+
+ade-core --lib: ipc::control::tests::account_plan::past_sessions::a_refused_terminal_start_leaves_no_copy_on_the_target
+ade-core --lib: ipc::control::tests::account_plan::past_sessions::an_adopted_claude_source_carries_only_the_chosen_file_into_a_role_start
+# Until ADE-473: Claude Code's limits cannot be read on Windows, so the role has no account to move to.
+ade-core --lib: ipc::control::tests::account_plan::paused::a_pause_between_the_check_and_the_stop_leaves_the_agent_running
+ade-core --lib: ipc::websocket::tests::control_sets_mode_and_consent_over_the_owner_connection
+ade-core --lib: ipc::websocket::tests::websocket_enforces_pre_and_post_welcome_limits_and_rejects_client_binary
+ade-core --lib: ipc::websocket::tests::websocket_hello_checks_origin_token_and_version
+ade-core --lib: ipc::websocket::tests::websocket_oversized_snapshot_returns_a_small_error_without_subscribing
+ade-core --lib: ipc::websocket::tests::websocket_refuses_a_wrong_host
+ade-core --lib: ipc::websocket::tests::websocket_reports_unknown_and_invalid_requests_without_closing
+ade-core --lib: ipc::websocket::tests::websocket_requires_the_subprotocol_header
+ade-core --lib: ipc::websocket::tests::websocket_retry_reads_the_committed_receipt_after_the_worktree_is_gone
+ade-core --lib: ipc::websocket::tests::websocket_snapshot_replay_live_and_lag_fence_share_the_response_order
+ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_completion_needs_both_a_usage_limit_and_a_full_account_reading
+ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_move_completes_before_the_first_turn_on_the_target
+ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_move_shown_as_paid_by_the_subscription_goes_on
+ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_move_without_a_native_target_restores_the_source_before_its_first_turn
+ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_target_is_admitted_after_approval_in_codex_config_without_a_manifest
+ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_target_without_live_chatgpt_sign_in_is_refused_as_metered
+ade-core --test claude_adapter: role_tabs::codex::moves::a_verified_codex_limit_prompt_moves_automatically
+ade-core --test claude_adapter: role_tabs::codex::moves::automatic_codex_move_skips_a_custom_billing_provider
+ade-core --test conformance: accounts_registry::detect_offers_homes_with_a_sign_in_found_by_the_scan_and_leaves_them_untouched
+ade-core --test conformance: accounts_registry::detect_reuses_the_last_scan_until_a_rescan_is_asked_for
+ade-core --test conformance: accounts_registry::rulesync_can_use_an_xdg_neighbor_but_cannot_use_an_opencode_client_directory
+ade-core --test homes_engine: a_claude_created_home_gets_exactly_the_rows_of_2_1
+ade-core --test homes_engine: a_fence_line_and_a_hooks_lock_file_attribute_their_files
+ade-core --test homes_engine: a_foreign_profile_linked_to_an_ade_target_is_external_whatever_the_manifest_says
+ade-core --test homes_engine: a_project_mode_source_whose_output_root_is_the_home_attributes_the_paths_in_client_homes
+ade-core --test homes_engine: a_project_output_inside_a_registered_home_stays_in_the_report
+ade-core --test homes_engine: a_rulesync_source_without_global_attributes_the_plain_homes_and_the_linked_profiles
+ade-core --test homes_engine: a_target_the_active_manifest_lists_but_the_output_lacks_becomes_a_deletion
+ade-core --test homes_engine: a_whole_mcp_servers_key_in_the_plan_becomes_one_target_per_server
+ade-core --test homes_engine: an_adopted_home_keeps_the_one_server_handed_over_and_reports_the_other
+ade-core --test homes_engine: an_env_file_and_a_link_in_a_skill_directory_pause_it_by_name_and_are_never_opened
+ade-core --test homes_engine: an_unselected_dangling_link_is_reported_and_the_other_targets_go_ahead
+ade-core --test homes_engine: an_unselected_linked_target_is_reported_and_never_stops_the_projection
+ade-core --test homes_engine: antigravity_project_rows_are_attributed_where_they_land_in_a_home
+ade-core --test homes_engine: drift_check_agrees_with_the_manifest_and_reports_what_changed
+ade-core --test homes_engine: every_server_of_a_user_scope_map_is_attributed_on_its_own
+ade-core --test homes_engine: global_and_output_roots_are_read_as_rulesync_resolves_them
+ade-core --test homes_engine: opencode2_projects_skills_and_rules_into_the_accounts_config
+ade-core --test homes_engine: the_adopted_manifest_records_live_hashes_of_the_handed_over_targets
+ade-core --test homes_engine: the_snapshot_copies_what_rulesync_defines_through_the_guard_and_lists_what_it_leaves_out
+ade-core --test homes_engine: what_ade_already_owns_is_reported_as_ours
+ade-core --test homes_engine: whole_file_outputs_yield_exactly_the_keys_of_their_rows
+ade-core --test project_create: a_continue_under_the_owners_git_environment_makes_no_second_commit
+ade-core --test project_create: an_owners_git_settings_never_reach_the_first_commit
+ade-core --test qwen_adapter: launch_passes_the_session_id_and_adds_hooks_after_the_owners
+ade-core --test router_import: remote_owner_transport_cannot_open_an_import_preview
+ade-core --test store_database: interrupted_first_transaction_is_reinitialized
+
+# Timeouts that are red in one run and green in the next. They are never news.
+[comes and goes]
+
+ade-core --lib: ipc::control::tests::account_plan::a_reboot_successor_tells_the_same_session_to_go_on_once
+ade-core --lib: ipc::control::tests::account_plan::reboot_proves_codex_overflow_recovery_before_the_session_hook
+ade-core --lib: ipc::control::tests::account_plan::reboot_rejects_a_stale_codex_start_time_for_the_resumed_pid

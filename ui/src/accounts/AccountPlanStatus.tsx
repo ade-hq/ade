@@ -1,7 +1,8 @@
 import { For, Show, createEffect, createSignal } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
+import { modelIdAttributes, modelName } from "../clients/model-name";
 import { holdsHref } from "../core/holds";
-import { blockedByHold } from "../core/moves";
+import { blockedByHold, blockedByOverload } from "../core/moves";
 import { ErrorMessage } from "../core/parts";
 import type { AccountActions } from "../data/projects-source";
 import type { Result } from "../ipc/wire";
@@ -71,6 +72,10 @@ export function planReason(reason: string) {
       return text.billing;
     case "account_held":
       return text.held;
+    case "capacity_block":
+      return text.overloaded;
+    case "project_paused":
+      return text.paused;
     default:
       return text.noCandidate;
   }
@@ -210,7 +215,9 @@ export function AccountPlanStatus(props: {
                       {props.name(next().account_id)}
                     </ClientName>
                     {" · "}
-                    {next().model}
+                    <span {...modelIdAttributes(next().model)}>
+                      {modelName(next().model)}
+                    </span>
                     {" · "}
                     {text[next().transition]}
                   </p>
@@ -220,7 +227,10 @@ export function AccountPlanStatus(props: {
                 {(reason) => (
                   <p role="status">
                     {text.blocked(props.role, planReason(reason()))}
-                    <Show when={value().retry_at}>
+                    {/* An overloaded model has no reset to name. */}
+                    <Show
+                      when={reason() !== "capacity_block" && value().retry_at}
+                    >
                       {(at) => (
                         <>
                           {" · "}
@@ -320,6 +330,8 @@ export type PlanMode = "loading" | "managed" | "none" | "unknown";
 export function usePlanMode(input: {
   actions: () => AccountActions | null;
   projectId: () => string | undefined;
+  /** A new value asks once more; the last answer stands until then. */
+  asked?: () => unknown;
 }): () => PlanMode {
   const [read, setRead] = createSignal<{ project: string; mode: PlanMode }>();
   const { projectId } = input;
@@ -331,6 +343,7 @@ export function usePlanMode(input: {
         actions: actions?.planAvailable() ? actions : null,
         project,
         revision: project && actions?.projectRevision(project),
+        asked: input.asked?.(),
       };
     },
     ({ actions, project }) => {
@@ -380,6 +393,7 @@ export function useRoleAccountPlan(input: {
         tab?.agent?.session.verification,
         tab?.account_move_blocked?.block_id,
         tab && blockedByHold(tab),
+        tab && blockedByOverload(tab),
         tab?.accounts?.[0]?.account_id,
       ] as const;
     },

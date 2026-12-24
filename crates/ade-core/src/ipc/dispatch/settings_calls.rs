@@ -2,7 +2,9 @@ use serde_json::{Value, json};
 
 use super::{autostart_result, error, internal, module_error, not_found, object};
 use crate::{
-    settings::{Definition, Scope, definition},
+    settings::{
+        CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE, Definition, REGISTRY, Scope, definition,
+    },
     supervisor::{Service, settings::NEW_ROLES_PERMISSION},
     wire::{
         JsonObject,
@@ -15,6 +17,25 @@ use crate::{
 type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 
 impl Service {
+    pub(super) fn settings_here(&self) -> Vec<Definition> {
+        REGISTRY
+            .iter()
+            .map(|setting| self.setting_here(setting))
+            .collect()
+    }
+
+    /// The setting as this computer takes it. No folder goes unasked where the system cannot tell
+    /// which programs work in it (core-ipc 4.4.9).
+    fn setting_here(&self, setting: &Definition) -> Definition {
+        let of_the_mode = [CLEANUP_MODE, CLEANUP_PROJECT_MODE].contains(&setting.id.as_str());
+        let programs = || self.platform.processes.processes_in(&self.projects_root());
+        if of_the_mode && programs().is_none() {
+            setting.without_not_yet()
+        } else {
+            setting.clone()
+        }
+    }
+
     pub(super) fn setting(
         &self,
         principal: &Principal,
@@ -23,6 +44,7 @@ impl Service {
         change: Option<SettingChange<'_>>,
     ) -> Result<JsonObject> {
         let setting = definition(id).ok_or_else(|| not_found("setting", id))?;
+        let setting = &self.setting_here(setting);
         let op = match change {
             Some(SettingChange::Set(_)) => "settings.set",
             Some(SettingChange::Reset) => "settings.reset",
@@ -59,6 +81,17 @@ impl Service {
                         ),
                         false,
                         json!({"what": id}),
+                    ));
+                }
+                if let SettingChange::Set(value) = change
+                    && !setting.accepts(value)
+                    && let Some(not_yet) = setting.not_yet(value)
+                {
+                    return Err(error(
+                        ErrorCode::InvalidArgument,
+                        &not_yet.reason.en,
+                        false,
+                        json!({"pointer": "/args/value", "id": id, "reason": "not_yet_available"}),
                     ));
                 }
                 Some(match change {
@@ -131,13 +164,23 @@ impl Service {
         change: Option<Value>,
     ) -> Result<(Value, bool)> {
         match setting.id.as_str() {
-            "language" | "terminal_screen_reader" | "developer_mode" | "show_deploy" => {
+            "language"
+            | "theme"
+            | "terminal_screen_reader"
+            | "terminal_option_as_meta"
+            | "developer_mode"
+            | "show_deploy" => {
                 let preference = self.ui_preference(&setting.id, project, change)?;
                 let configured = preference.is_some();
                 Ok((
                     preference.unwrap_or_else(|| setting.default.clone()),
                     configured,
                 ))
+            }
+            CLEANUP_MODE | CLEANUP_DAYS | CLEANUP_PROJECT_MODE => {
+                let saved = self.ui_preference(&setting.id, project, change)?;
+                let configured = saved.is_some();
+                Ok((saved.unwrap_or_else(|| setting.default.clone()), configured))
             }
             "start_at_login" => {
                 let result = match change {

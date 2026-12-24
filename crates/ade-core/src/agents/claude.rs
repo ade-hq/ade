@@ -13,7 +13,12 @@ pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
 pub mod compaction;
-pub(crate) use launch::{forbids_full_access, launch_home, random_uuid, version_at_least};
+#[cfg(test)]
+pub(in crate::agents) use launch::layers_in;
+pub(crate) use launch::{
+    Layer, forbids_bypass, forbids_full_access, launch_home, random_uuid, settings_layers,
+    version_at_least,
+};
 pub use usage::{Transcript, UsageRecord};
 
 use std::{
@@ -31,6 +36,7 @@ use uuid::Uuid;
 
 use super::{
     managed::Permission,
+    overload::{FailedTurn, Overload},
     turn_end::{Named, Turn, TurnOutcome},
 };
 use crate::{
@@ -217,6 +223,10 @@ pub struct Generation {
     /// A managed limit stop's one pending failback under the departure plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failback_plan: Option<crate::store::account_plan::AccountPlanRevision>,
+    /// The core stopped this generation because its account had left the project's plan. Its other
+    /// stops at the end of a turn have a gate, in `binding.gate_stop`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) removed_from_plan: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) compaction_hooks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -259,6 +269,11 @@ pub struct Generation {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     leased_sessions: BTreeSet<String>,
     prompt_passed: bool,
+    /// A new session that began with a message ended before the client's first report, and nobody
+    /// had typed. The tab shows it as a note. It is kept beside the notes, because an older core
+    /// cannot read a stored note that it does not know, and then lists no terminal at all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) ended_unreported: bool,
     reports_enabled: bool,
     clear_pending: bool,
     last_input: Option<i64>,
@@ -281,6 +296,12 @@ pub struct Generation {
     /// What the client said at the end of the last turn (tasks.md 2.4).
     #[serde(default, skip_serializing_if = "Turn::is_empty")]
     pub(crate) turn: Turn,
+    /// The models whose provider refused this generation for lack of capacity, one entry each.
+    /// The next prompt leaves them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) overloads: Vec<Overload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) failed_turn: Option<FailedTurn>,
     last_status: Option<(Option<String>, Option<u64>)>,
     /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
     /// (adapters.md 6.5), in milliseconds.
@@ -304,6 +325,14 @@ pub struct Generation {
     /// (recovery.md, going on with the work); `None` for every other launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) continuation: Option<super::continuation::Choice>,
+    /// OpenCode: the model of the session as its server last named it, at first the one the
+    /// launch names. `binding.model` stays the person's choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) session_model: Option<super::opencode::choice::Model>,
+    /// OpenCode: what the session that this launch takes up last ran on. Gone once the client
+    /// changes the model again, since the two no longer say what happened at the launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model_before: Option<super::opencode::choice::Model>,
 }
 
 /// What a launch plan knows about a generation before its first report.
@@ -325,11 +354,17 @@ fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
 }
 
 impl Generation {
+    /// The check of the project's plan stopped this generation at the end of a turn.
+    pub(crate) fn stopped_by_plan(&self) -> bool {
+        self.binding.gate_stop.is_some() || self.removed_from_plan
+    }
+
     pub(crate) fn new_unbound(binding: AdapterBinding, generation: u64, home: PathBuf) -> Self {
         Self {
             binding,
             generation,
             failback_plan: None,
+            removed_from_plan: false,
             confirmation: None,
             compaction_hooks: false,
             compaction_observed_at: None,
@@ -349,6 +384,7 @@ impl Generation {
             usage_incomplete: false,
             leased_sessions: BTreeSet::new(),
             prompt_passed: false,
+            ended_unreported: false,
             reports_enabled: false,
             clear_pending: false,
             last_input: None,
@@ -358,12 +394,16 @@ impl Generation {
             before_notice: None,
             notice_limit: None,
             turn: Default::default(),
+            overloads: Vec::new(),
+            failed_turn: None,
             last_status: None,
             quota_reset: None,
             limit_input: None,
             quota_mark: None,
             ended_in: None,
             continuation: None,
+            session_model: None,
+            model_before: None,
         }
     }
 
@@ -416,6 +456,37 @@ impl Generation {
     /// Whether the client began the latest turn itself.
     pub(crate) fn client_turn(&self) -> bool {
         self.before_notice.is_some()
+    }
+
+    /// A turn that the client began itself runs, or has just failed, at a limit the session stood
+    /// at before: nothing is known yet that would end that stand (tasks.md 2.4).
+    pub(crate) fn keeps_limit(&self) -> bool {
+        self.notice_limit.is_some()
+            && matches!(
+                self.binding.state,
+                AdapterState::Running | AdapterState::AtLimit
+            )
+    }
+
+    /// The last input in the tab, as a report or the core's look has it.
+    pub(crate) fn last_input(&self) -> Option<i64> {
+        self.last_input
+    }
+
+    /// The end of the last turn that ended by itself. What reached the idle agent before it is in
+    /// the conversation (tasks.md 3.2). A turn cut by a limit or an error does not count.
+    pub(crate) fn read_through(&self) -> Option<i64> {
+        if matches!(
+            self.binding.client,
+            AccountClient::ClaudeCode | AccountClient::QwenCode
+        ) {
+            return self.last_stop;
+        }
+        self.turn
+            .end
+            .as_ref()
+            .filter(|end| matches!(end.outcome, TurnOutcome::Done | TurnOutcome::Over))
+            .map(|end| end.at)
     }
 
     /// Whether the client reported a message or a turn of this generation. Codex reports its
@@ -749,6 +820,15 @@ impl Generation {
     }
 
     pub fn end(&mut self, at: i64) {
+        self.finish(at, true);
+    }
+
+    /// The end of a launch whose process never started: its message reached nobody.
+    pub(crate) fn end_unstarted(&mut self, at: i64) {
+        self.finish(at, false);
+    }
+
+    fn finish(&mut self, at: i64, started: bool) {
         if self.binding.state == AdapterState::Ended {
             return;
         }
@@ -769,6 +849,12 @@ impl Generation {
                 generation: self.generation,
                 input_seen,
             });
+            // The message is no input: a client that quits at once would cost the role its earlier
+            // session. A resume goes back to the session it was in, so nothing is left behind.
+            self.ended_unreported = !input_seen
+                && started
+                && self.prompt_passed
+                && self.binding.session_mode == AdapterSessionMode::New;
             if input_seen {
                 self.unverify(at);
             } else if let Some(previous) = self.previous.take() {
@@ -838,6 +924,13 @@ impl Generation {
             }
             Permission::Settled => {}
         }
+    }
+
+    /// ADE's own hook has continued the turn at its `Stop` (tasks.md 3.3). Another hook can have
+    /// done so before it, and that `Stop` was taken for the end.
+    pub(crate) fn goes_on(&mut self, at: i64) {
+        self.binding.idle_confirmed_at = None;
+        self.state(AdapterState::Running, at);
     }
 
     pub(super) fn state(&mut self, state: AdapterState, at: i64) {

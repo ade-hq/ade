@@ -7,7 +7,7 @@
   gap: var(--space-3);
   min-inline-size: 0;
   padding-block-end: var(--space-4);
-  border-block-end: 1px solid var(--border);
+  border-block-end: 1px solid var(--glass-edge);
 }
 
 .accounts h3,
@@ -54,7 +54,7 @@
   min-inline-size: 0;
   container-type: inline-size;
   padding-block-start: var(--space-3);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .accounts-install {
@@ -80,7 +80,7 @@
   gap: var(--space-2);
   min-inline-size: 0;
   padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -321,7 +321,7 @@
 .accounts-command {
   display: block;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--canvas);
   font-family: var(--font-terminal);
@@ -338,7 +338,7 @@
   gap: var(--space-2);
   min-inline-size: 0;
   padding-block-start: var(--space-3);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .own-skills p {
@@ -409,7 +409,7 @@
 
 .accounts-form {
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -449,8 +449,8 @@
   font-weight: 600;
 }
 
-.accounts-form .accounts-choice label,
-.accounts-form .accounts-check {
+:is(.accounts-form, .accounts-generator) .accounts-choice label,
+:is(.accounts-form, .accounts-generator) .accounts-check {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -459,18 +459,6 @@
   font-size: var(--text-sm);
   font-weight: 400;
   cursor: pointer;
-}
-
-.accounts-form input[type="radio"],
-.accounts-form input[type="checkbox"],
-.account-plan input[type="checkbox"] {
-  flex-shrink: 0;
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
-  min-block-size: 0;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent-primary);
 }
 
 /* The project page: the accounts a start uses, and the open tab's */
@@ -611,7 +599,7 @@
 }
 
 .project-account-fields .check > input {
-  width: auto;
+  width: 1.25rem;
 }
 
 /* The found folders (FoundHomes), folded under «Найдено: N»: a folder is one
@@ -772,7 +760,7 @@
 .accounts-install-offer code {
   display: block;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--canvas);
   font-family: var(--font-terminal);
@@ -812,7 +800,7 @@
   margin: 0;
   padding: var(--space-2) var(--space-3);
   overflow: auto;
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--canvas);
   font-family: var(--font-terminal);
@@ -942,7 +930,7 @@
 
 .account-import .import-row {
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
 }
 
@@ -951,13 +939,31 @@
 }
 
 .account-import input[type="checkbox"] {
-  min-block-size: 0;
   margin-inline-end: var(--space-2);
 }
 
-.account-import input:not([type="checkbox"]) {
+.account-import .import-answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+}
+
+.account-import .import-answer label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: var(--touch-target);
+  cursor: pointer;
+}
+
+.account-import input:not([type="checkbox"], [type="radio"]) {
   display: block;
   max-inline-size: 100%;
+}
+
+/* Saving the rules again stands on a line of its own, as wide as the button under it. */
+.account-import button.primary {
+  justify-content: center;
 }
 
 .account-import .core-form-actions {
@@ -975,12 +981,12 @@
 .account-import .import-quota {
   grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .account-import .import-plan {
   padding-block-start: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 .account-import .import-quota strong {
@@ -1019,7 +1025,7 @@
   flex-wrap: wrap;
   gap: var(--space-1) var(--space-3);
   justify-content: space-between;
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   padding-block-start: var(--space-1);
 }
 

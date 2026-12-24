@@ -15,6 +15,8 @@ export function ManagedComposer(props: {
   client: () => CoreClient | undefined;
   terminal: Common_Terminal;
   terminalId: string;
+  /** A start of the stopped agent was asked for and is on its way. */
+  starting: boolean;
 }) {
   const key = `ade.managed-draft.${props.terminalId}`;
   const fieldId = createUniqueId();
@@ -28,6 +30,10 @@ export function ManagedComposer(props: {
     props.terminal.agent?.session.id ?? String(props.terminal.generation);
   const attempt = () => draft().attempt;
   const live = () => props.terminal.state === "running";
+  /** The core takes no message then (adapters.md 13.6). */
+  const stopped = () =>
+    !props.starting &&
+    (props.terminal.state === "exited" || props.terminal.state === "lost");
   let serial = 0;
 
   const keep = (next: Draft) => {
@@ -190,8 +196,8 @@ export function ManagedComposer(props: {
         <Show when={view()?.queued}>
           {(count) => <span>{text.queued(count())}</span>}
         </Show>
-        <Show when={!view()?.online}>
-          <span>{text.offline}</span>
+        <Show when={stopped() || !view()?.online}>
+          <span>{stopped() ? text.stopped : text.offline}</span>
         </Show>
         <Show when={approvalError()}>
           <span>{text.actionFailed}</span>

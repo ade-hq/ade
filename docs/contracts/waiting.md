@@ -6,10 +6,12 @@ Questions by mail, proposals, approvals of role control, merges and CI are not s
 
 ## 1. The wait
 
-A role's tab has at most one wait: `Waits` `{id, reason, since}` (`wire/terminals.rs`). `agents/waits.rs` derives it at each read from the stored tab, its adapter binding, a refused move, a move that runs and the project's setting for automatic moves. It is stored nowhere.
+A role's tab has at most one wait: `Waits` `{id, reason, since, obstacle?}` (`wire/terminals.rs`). `agents/waits.rs` derives it at each read from the stored tab, its adapter binding, a refused move, a move that runs and the project's setting for automatic moves. It is stored nowhere.
 
 - `id` stays while this one wait lasts, and no later wait of the tab has it. A notice carries it, and its row in Overview has the mark «Из уведомления» only while the tab's wait has this id. The agent's next request never inherits the mark, also when the row was already open as the notice was pressed. The row of a refused move compares its block's id.
 - `since` is when the state behind the wait began: the request, the start, the limit or the refused move. For `resumed_idle` it is when the core found that the role stands. For `start_unconfirmed` and `limit` it can be earlier than the wait itself, which begins only after the times in section 2.
+
+- `obstacle` comes only with `limit_reset` of a terminal: why adehq did not restart the agent by itself (recovery.md, a terminal: a restart). It can change or pass while the wait lasts. The tab is then published, `id` stays, and no second notice comes. A reader that does not know the value shows the wait without a reason.
 
 ## 2. The reasons
 
@@ -22,7 +24,7 @@ The first that holds is the tab's wait.
 | `question` | the same, and the request is Claude Code's question tool (`AskUserQuestion`). It raises `PermissionRequest` at once, in a managed dialogue and in a raw terminal; for the terminal the core remembers the tool of the open request in memory | as for `permission` |
 | `resumed_idle` | ADE brought the role back by itself, it should have gone on, and it stands: the line that tells it to go on had no way in, or did not arrive for certain (recovery.md, going on with the work). It goes when the agent starts a turn or the person sends a message there, but not while an earlier uncertain turn of a dialogue holds that message back | the generation |
 | `start_unconfirmed` | Claude Code or Qwen Code runs in `starting` or `unknown` with a `pending` binding for 60 s. It goes by itself when the report comes. For Codex, see below | the state's start |
-| `limit_reset` | the client still runs in `at_limit`, the limit is proved to have reset, and the core does not make the agent go on: a terminal, a role without the recovery switch, or a line that was held back or did not arrive (recovery.md, a role that stands at its limit). It goes when a turn starts or the person writes | the state's start |
+| `limit_reset` | the client still runs in `at_limit`, the limit is proved to have reset, and the core does not make the agent go on: a terminal that it could not restart by itself, a role without the recovery switch, or a line that was held back or did not arrive (recovery.md, a role that stands at its limit). It goes when a turn starts or the person writes | the state's start |
 | `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5). Also a stopped agent that only a hold keeps from an account (pick.md) | the block's id |
 | `limit` | the client runs in `at_limit` and nothing goes on by itself, see below | the state's start |
 
@@ -32,7 +34,7 @@ The block follows the holds in force. Once a second the core compares the standi
 
 A block can also name an account with the reason `slowed`: it has some of its limit left, and adehq keeps that part near the limit (pick.md, "The pace of an account"). `until` is then when a start is possible there again, absent when no reset is known. The reason only explains an account in a block: a stopped agent still gets its block from a hold, as above. Setting `full` pace does not change the block, because a move chooses as if every account were slowed.
 
-Contract of ADE-505, not built yet: a block can name an account with the reason `model_overloaded`. Only the overload of its model keeps the agent from it, and `until` is when adehq tries the move again by itself (pick.md, "An overloaded model"). For a stopped agent such a skip alone also makes a block, because otherwise nothing would show why it stands and when the next try comes. The wait is `move_blocked` as before: until then the person can name another account or model. A failed try writes the new `until` into the same block, so its `id` stays and the person is told once. A successful one ends the wait.
+A block can name an account with the reason `model_overloaded`. Only the overload of its model keeps the agent from it, and `until` is when adehq tries the move again by itself (pick.md, "An overloaded model"). For a stopped agent such a skip alone also makes a block, because otherwise nothing would show why it stands and when the next try comes. The wait is `move_blocked` as before: until then the person can name another account or model. A failed try writes the new `until` into the same block, so its `id` stays and the person is told once. A successful one ends the wait.
 
 Codex reports nothing before its first turn, so its silence after a start without a first message is normal. A start with one is `start_unconfirmed` when Codex is still `starting` or `unknown` with a `pending` binding, no turn has been reported and the terminal has had neither output nor input for five minutes, as at its question about the folder. Its screen moves all through a turn, so a turn that no hook reports, as with an account that has none of ADE's, is no wait. New output, such as a redraw when the tab is opened, ends the wait and starts the five minutes again; the notice still comes once.
 
@@ -89,14 +91,14 @@ The notice comes also while the tab is open in the focused window: the core does
 
 ## 5. The same wait, told to the lead
 
-Contract of ADE-492, not built yet: ADE-522, and ADE-523 for the two rows at the end. When the waiting role holds an open `work` or `review` assignment, the one who gave the task hears of the wait too, once for each `id`, as `worker_stopped` (tasks.md 2.4). This is the same rule read once more and no second one, so the lead is never told of a wait that the person does not see, and neither is told of a permission that was answered in time.
+Contract of ADE-492. When the waiting role holds an open `work` or `review` assignment, the one who gave the task hears of the wait too, once for each `id`, as `worker_stopped` (tasks.md 2.4). This is the same rule read once more and no second one, so the lead is never told of a wait that the person does not see, and neither is told of a permission that was answered in time.
 
 | `reason` here | Reason for the lead | The lead hears |
 | --- | --- | --- |
 | `question` | `needs_answer` | 60 s after it began |
 | `permission`, `hooks_question` | `needs_approval` | 60 s after it began |
 | `limit_reset`, `resumed_idle`, `start_unconfirmed` | the same names | when it begins |
-| `move_blocked` | `no_account`, with the end of the hold when it is one | when it begins |
+| `move_blocked` | `no_account`, with the end of the hold or of the overload when it is one, and whether adehq tries again by itself (tasks.md 2.4) | when it begins |
 | `limit` | none of its own: the lead heard `at_limit` when the limit came. A short rate limit without a reached window is `turn_failed` | |
 
 The person's row and notice stay as they are, at once and for every role: in a raw terminal and in a dialogue only the person can answer. The lead can do other things about it, such as sending the answer as a message, taking the task back or starting the role afresh.

@@ -2,13 +2,14 @@
 // component, so size and placement are the same everywhere: 20 px before the
 // name, smaller than ADE's own 28 px mark (ADE-98). Each mark sits on a plate
 // (clients.css): the owner's own icon, vendor artwork made for a light page,
-// on a light plate; ADE's shipped marks, drawn for the dark theme, on the
-// theme's raised surface. Decorative, since the name is always written beside
+// on a light plate; ADE's shipped marks, the vendor's file for the theme in
+// force (ADE-204), on the theme's raised surface. Decorative, since the name is always written beside
 // it. Images, the owner's own SVG included, go through an img element, where
 // an SVG runs no script. An image that fails to load gives way to the shipped
 // mark, so a damaged file never leaves a blank.
 import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { activeTheme } from "../shell/themes";
 import {
   type ClientIconId,
   failedImages,
@@ -33,7 +34,8 @@ const letters: Record<string, string> = {
 };
 
 export function ClientMark(props: { client: ClientIconId }) {
-  const source = () => markSource(props.client, localIcons(), failedImages());
+  const source = () =>
+    markSource(props.client, localIcons(), failedImages(), activeTheme());
   const image = () => {
     const current = source();
     return current.kind === "image" ? current.src : undefined;

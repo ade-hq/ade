@@ -35,12 +35,15 @@ img.client-mark {
 }
 
 /* The owner's own icon is the vendor's artwork as published, made for a
-   light page: a light plate, without the ring. */
+   light page: a light plate in every theme, without the ring. */
 img.client-mark[data-plate="light"] {
-  --client-mark-plate: var(--text);
+  --client-mark-plate: var(--plate-light);
   box-shadow: none;
 }
 
+/* The letter stands on the mark's own plate, so its colour never comes from
+   the button around it: white on a selected tab, it was lost on the light
+   theme's plate (ADE-608). */
 svg.client-mark.neutral {
   color: var(--text-muted);
   stroke-width: 1.5;
@@ -52,10 +55,6 @@ button > .client-mark,
 .client-inline > .client-mark {
   margin-inline-end: var(--space-1);
   vertical-align: calc(0.35em - var(--client-mark-size, 1.25rem) / 2);
-}
-
-button svg.client-mark.neutral {
-  color: inherit;
 }
 
 /* A client picker: the chosen client's mark, then the select. */

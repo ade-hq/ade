@@ -5,11 +5,13 @@
 // through its link, and the core's changes come back into the same store.
 import { createStore, onCleanup, snapshot } from "solid-js";
 import { modelName } from "../clients/model-name";
+import type { Common_TaskMail } from "../ipc/wire.generated";
 import { appName } from "../i18n/app-name";
 import { strings } from "../strings";
 import type { RoleChoice } from "./roles";
 import { createSprints, type ProjectSprints } from "./sprints";
 import type {
+  AnswerKept,
   Account,
   Agent,
   AgentState,
@@ -122,8 +124,13 @@ export interface TeamSession {
   findTask(taskId: string): Promise<boolean>;
   /** A report's text, to read on tap; null when it is not kept. */
   report(reportId: string): Promise<string | null>;
-  /** The owner's answer to a question an agent put to them. */
-  answer(questionId: string, text: string): Promise<void>;
+  /**
+   * The owner's answer to a question an agent put to them; null when the team
+   * no longer holds the question and nothing was sent.
+   */
+  answer(questionId: string, text: string): Promise<AnswerKept | null>;
+  /** The question as the core gave it; the demo has none. */
+  questionMail(questionId: string): Common_TaskMail | undefined;
   /** A note from the owner to the task's holder. */
   write(taskId: string, text: string): Promise<void>;
   closeTask(
@@ -348,18 +355,20 @@ export function createTeamSession(
       return link ? link.report(reportId) : Promise.resolve(demoReport);
     },
 
+    questionMail: (questionId) => link?.question(questionId),
+
     async answer(questionId, message) {
       const body = message.trim();
       const question = team.questions?.find((item) => item.id === questionId);
-      if (!body || !question) return;
+      if (!body || !question) return null;
       if (link) {
-        await link.answer(question, body);
+        const kept = await link.answer(question, body);
         setTeam((draft) => {
           draft.questions = (draft.questions ?? []).filter(
             (item) => item.id !== questionId,
           );
         });
-        return;
+        return kept;
       }
       setTeam((draft) => {
         draft.questions = (draft.questions ?? []).filter(
@@ -387,6 +396,7 @@ export function createTeamSession(
         if (task.status === "owner" && !open) task.status = "waiting";
         task.updatedMinutes = 0;
       });
+      return "sent";
     },
 
     async write(taskId, message) {
@@ -487,6 +497,7 @@ export function createTeamSession(
         draft.step = given ? previousStep(given.step) : draft.step;
         draft.status = "waiting";
         draft.holderEnded = null;
+        draft.holderStop = null;
         draft.updatedMinutes = 0;
       });
     },
@@ -811,7 +822,7 @@ function rowFields(task: Task): Partial<Task> {
     // Known only from a journal row or a read; a row without it keeps it.
     ...(task.holderEnded === undefined
       ? {}
-      : { holderEnded: task.holderEnded }),
+      : { holderEnded: task.holderEnded, holderStop: task.holderStop }),
   };
 }
 

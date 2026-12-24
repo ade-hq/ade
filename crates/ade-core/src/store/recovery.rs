@@ -21,7 +21,7 @@ use crate::{
             RecoveryHistoryKind, RecoveryLast, RecoveryOutcome, RecoverySource, RecoveryState,
             RoleRecovery,
         },
-        tasks::{TaskActor, TaskNotice, TaskNoticeEvent},
+        tasks::{TaskActor, TaskHolder, TaskNotice, TaskNoticeEvent},
     },
 };
 
@@ -135,6 +135,7 @@ pub struct Episode {
     pub wait_due_at: Option<Millis>,
     pub wait_started_at: Option<Millis>,
     pub probe: u32,
+    /// The newest reading or edit of its account that the wait has seen. A later one wakes it.
     pub checked_at: Option<Millis>,
     pub due_at: Option<Millis>,
     pub deadline_at: Millis,
@@ -203,7 +204,7 @@ impl HistoryRow {
 pub struct RecoveryMail {
     pub id: String,
     pub project_id: String,
-    pub to_role_id: String,
+    pub to: TaskHolder,
     pub event: TaskNoticeEvent,
     pub text: String,
     pub at: Millis,
@@ -461,6 +462,47 @@ impl Store {
         .flatten())
     }
 
+    /// Whether the role was already told to go on after the reset at `reset`, by a restart of a
+    /// standing role or by an episode.
+    pub(crate) fn restarted_after(&self, role: &str, reset: Millis) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM recovery_history
+             WHERE role_id = ?1 AND kind = 'continuation' AND reason = 'sent' AND cause = 'reset'
+               AND at >= ?2)",
+            params![role, reset],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// When the core last restarted this role because it stood after a limit reset. A line in a
+    /// dialogue starts no generation.
+    fn last_restart(&self, role: &str) -> Result<Option<Millis>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT at FROM recovery_history
+             WHERE role_id = ?1 AND episode_id IS NULL AND from_generation <> to_generation
+               AND kind = 'continuation' AND reason = 'sent' AND source = 'core'
+             ORDER BY seq DESC LIMIT 1",
+            params![role],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    /// Whether the core itself restarted a standing role into this generation.
+    pub(crate) fn restarted_by_core(
+        &self,
+        role: &str,
+        generation: u64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM recovery_history
+             WHERE role_id = ?1 AND to_generation = ?2 AND episode_id IS NULL
+               AND kind = 'continuation' AND reason = 'sent' AND source = 'core')",
+            params![role, sqlite_integer(generation)?],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Such a line when the core stopped before it wrote down what became of it, for a generation
     /// in `from..=to`: its generation, when, and its turn id.
     pub(crate) fn undecided_line(
@@ -544,6 +586,7 @@ impl Store {
                 .map(timestamp),
             deadline_at: open.as_ref().map(|episode| timestamp(episode.deadline_at)),
             last,
+            restarted_at: self.last_restart(role)?.map(timestamp),
         }))
     }
 }
@@ -723,6 +766,7 @@ fn put_mail(connection: &Connection, mail: &RecoveryMail) -> Result<(), StoreErr
         queued_dispatch_id: None,
         error: None,
         subject: None,
+        message_id: None,
         event: mail.event,
         n: None,
         assignment_id: None,
@@ -730,19 +774,24 @@ fn put_mail(connection: &Connection, mail: &RecoveryMail) -> Result<(), StoreErr
         result: None,
         run: None,
     };
+    let (role, session) = match &mail.to {
+        TaskHolder::Role { role_id } => (Some(role_id), None),
+        TaskHolder::Cli { session } => (None, Some(session)),
+    };
     connection.execute(
         "INSERT INTO messages (id, project_id, task_id, origin_installation_id, from_actor,
              to_role_id, to_session, kind, notice, text, sent_at, state)
-         VALUES (?1, ?2, NULL, (SELECT id FROM installation WHERE singleton = 1), ?3, ?4, NULL,
+         VALUES (?1, ?2, NULL, (SELECT id FROM installation WHERE singleton = 1), ?3, ?4, ?8,
              'notice', ?5, ?6, ?7, 'queued')",
         params![
             mail.id,
             mail.project_id,
             to_json(&TaskActor::Core)?,
-            mail.to_role_id,
+            role,
             to_json(&notice)?,
             mail.text,
             mail.at,
+            session,
         ],
     )?;
     Ok(())

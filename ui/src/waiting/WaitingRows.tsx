@@ -29,9 +29,10 @@ import { ManagedRequest } from "../dialogue/ManagedApproval";
 import { AnswerForm } from "../team/TaskParts";
 import { ProposalCard } from "../team/ProposalCard";
 import "../team/owner-pages.css";
-import { moveBlockedText } from "../core/moves";
-import { waitTitle } from "./agent-wait";
+import { blockedByOverload, moveBlockedText } from "../core/moves";
+import { restartObstacle, waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
+import type { UnreadCase } from "./raised";
 import { answeredInDialogue, waitsSince, type Waiting } from "./waiting";
 import "./waiting.css";
 
@@ -41,16 +42,22 @@ const text = strings.waiting;
 export interface WaitingOpeners {
   task(projectId: string, taskKey: string): void;
   terminal(projectId: string, terminalId: string): void;
+  /** The project's own «Обзор». */
+  project(projectId: string): void;
 }
 
 function RowText(props: {
   title: string;
+  /** The title ends with what the person has to know, so no line of it is cut. */
+  whole?: boolean;
   where: readonly (string | undefined | null | false)[];
   marked?: boolean;
 }) {
   return (
     <span class="waiting-summary">
-      <span class="waiting-title">{props.title}</span>
+      <span class="waiting-title" data-whole={props.whole ? "" : undefined}>
+        {props.title}
+      </span>
       <span class="waiting-where">
         {props.where.filter(Boolean).join(" · ")}
         <Show when={props.marked}>
@@ -119,6 +126,7 @@ function LinkRow(props: {
   id: string;
   icon: JSX.Element;
   title: string;
+  whole?: boolean;
   where: readonly (string | undefined | null | false)[];
   at: string;
   action: string;
@@ -143,6 +151,7 @@ function LinkRow(props: {
         {props.icon}
         <RowText
           title={props.title}
+          whole={props.whole}
           where={[...props.where, props.action]}
           marked={props.marked}
         />
@@ -208,7 +217,14 @@ export function QuestionRow(props: {
       waiting={props.waiting}
       icon={<QuestionIcon />}
       title={props.mail.text}
-      where={[props.project, asker(), taskKey()]}
+      where={[
+        props.project,
+        asker(),
+        // Whole sentences go last, after the names.
+        ...(props.waiting.closedQuestion(props.mail.id)
+          ? [taskKey(), strings.team.task.answer.closed]
+          : [props.waiting.noAnswer(props.mail), taskKey()]),
+      ]}
       at={waitsSince.questions(props.mail)}
     >
       <div class="ov-question-body">
@@ -216,10 +232,10 @@ export function QuestionRow(props: {
         <AnswerForm
           session={{
             answer: (_id, body) => props.waiting.answer(props.mail, body),
+            questionMail: () => props.mail,
           }}
           questionId={props.mail.id}
           asker={asker()}
-          drafts={props.waiting.answers}
         />
         <Show when={taskKey()}>
           {(key) => (
@@ -237,6 +253,49 @@ export function QuestionRow(props: {
         </Show>
       </div>
     </PanelRow>
+  );
+}
+
+/** What a press on the row of a role that does not read opens. */
+export function unreadAction(tab: Common_Terminal | undefined): string {
+  if (!tab) return text.openTask;
+  return answeredInDialogue(tab)
+    ? text.openDialogue
+    : strings.overview.waiting.openTerminal;
+}
+
+/**
+ * A role that does not read what happened to its tasks: its tab shows what
+ * holds it. A session from outside has none, so its oldest event's task opens.
+ */
+export function UnreadRow(props: {
+  row: UnreadCase;
+  waiting: Waiting;
+  project?: string;
+  open: WaitingOpeners;
+}) {
+  const tab = () => props.waiting.readerTab(props.row);
+  const taskKey = () =>
+    props.waiting.taskKey(props.row.projectId, props.row.taskId);
+  return (
+    <LinkRow
+      id={props.row.id}
+      icon={<InboxIcon />}
+      title={text.doesNotRead(props.waiting.reader(props.row), props.row.count)}
+      // The count is its last word.
+      whole
+      where={[props.project, !tab() && taskKey()]}
+      at={waitsSince.unread(props.row)}
+      action={unreadAction(tab())}
+      marked={props.waiting.isMarked(props.row.id)}
+      onOpen={() => {
+        const { projectId } = props.row;
+        const [terminal, key] = [tab(), taskKey()];
+        if (terminal) props.open.terminal(projectId, terminal.id);
+        else if (key) props.open.task(projectId, key);
+        else props.open.project(projectId);
+      }}
+    />
   );
 }
 
@@ -276,7 +335,7 @@ export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
           id={props.terminal.id}
           icon={<Icon />}
           title={waitTitle(props.terminal, props.wait)}
-          where={[props.project]}
+          where={[props.project, restartObstacle(props.wait)]}
           at={props.wait.since}
           action={
             asks() || props.wait.reason === "hooks_question"
@@ -328,6 +387,8 @@ export function MoveRow(props: AgentRowProps) {
       id={props.terminal.id}
       icon={<UnplugIcon />}
       title={moveBlockedText(props.terminal)}
+      // The time of the next try is its last word.
+      whole={blockedByOverload(props.terminal) !== undefined}
       where={[props.project]}
       at={waitsSince.moves(props.terminal)}
       action={strings.overview.waiting.openTerminal}

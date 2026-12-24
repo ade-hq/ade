@@ -6,6 +6,7 @@ import {
   choiceReason,
   launchErrorText,
   launchLine,
+  newSessionPair,
   planItem,
   refusedBeforePress,
   shownAccount,
@@ -52,6 +53,36 @@ test("a new session names the plan's account or the person's own", () => {
   );
   expect(launchLine(preview(null), "new", "b", name)).toBe(text.byPlanNone);
   expect(launchLine(undefined, "new", "b", name)).toBeUndefined();
+});
+
+test("a paused project is said before the press, with the account or without one", () => {
+  const paused = strings.core.paused;
+  const held = (shown: LaunchPreview): LaunchPreview => ({
+    ...shown,
+    reason: "project_paused",
+  });
+  expect(launchLine(held(preview(null, {})), "new", "b", name)).toBe(
+    paused.starts(text.newChosen("MINE")),
+  );
+  expect(launchLine(held(preview("a")), "resume", "a", name)).toBe(
+    paused.starts(text.same("A")),
+  );
+  expect(launchLine(held(preview(null)), "new", "b", name)).toBe(paused.noPlan);
+  expect(
+    launchLine(held(preview(null)), "new", "b", name, paused.noPlanHere),
+  ).toBe(paused.noPlanHere);
+  expect(
+    launchLine(
+      held(preview(null, { applies: false })),
+      "resume",
+      undefined,
+      name,
+    ),
+  ).toBe(paused.noPlan);
+  expect(planItem(held(preview(null)), name)).toBe(paused.planItem);
+  expect(shownArgs(held(preview(null, {})))).toEqual({
+    expect_account_id: "mine",
+  });
 });
 
 test("the same session says where it goes and what became of the choice", () => {
@@ -148,4 +179,22 @@ test("an account that changed names both", () => {
 test("a reason the app has no words for is still a sentence", () => {
   expect(choiceReason("something_new", null)).toBe(text.reasons.unavailable);
   expect(choiceReason("vendor_limit_reached", null)).toBe(text.reasons.limit);
+});
+
+test("a new session runs the plan's client and model, or the chosen account's client", () => {
+  const role = { client: "codex", model: "gpt-5.6" } as const;
+  const next = { client: "claude_code", model: "claude-opus-5-6" } as const;
+  const byPlan = { ...preview("a"), next } as LaunchPreview;
+  expect(newSessionPair(byPlan, role)).toEqual(next);
+  expect(newSessionPair(preview(null), role)).toBeUndefined();
+  expect(newSessionPair(undefined, role)).toBeUndefined();
+  // The chosen account is Codex: the role's own model goes with its own client only.
+  const chosen = { ...preview("a", {}), next } as LaunchPreview;
+  expect(newSessionPair(chosen, role)).toEqual(role);
+  expect(newSessionPair(chosen, next)).toEqual({
+    client: "codex",
+    model: null,
+  });
+  const other = { ...preview("a", { applies: false }), next } as LaunchPreview;
+  expect(newSessionPair(other, role)).toEqual(next);
 });

@@ -4,6 +4,7 @@
 // (`core-team-source.ts`), which maps the task journal onto these types.
 import { createContext } from "solid-js";
 import { createDemoTeamSource } from "./demo-team-source";
+import type { HolderStop } from "./stop";
 import type { TaskJournalActions } from "./task-actions";
 import type {
   Common_Sprint,
@@ -13,6 +14,7 @@ import type {
   Common_TaskCiStanding,
   Common_TaskEvent,
   Common_TaskDetail,
+  Common_TaskMail,
   Common_task_create_args,
   Common_task_events_result,
   Common_task_update_args,
@@ -127,6 +129,8 @@ export interface TaskMessage {
   delivery?: Delivery;
   /** A question to the owner that has its answer. */
   answered?: boolean;
+  /** Nobody answered in time, so it went up to the owner (tasks.md 3.6). */
+  raisedToOwner?: boolean;
 }
 
 /** What a person asked for, as said, and the brief (tasks.md 1.2). */
@@ -406,10 +410,12 @@ export interface Task {
   /** The key of the task this one is stacked on. */
   stackedOn?: string | null;
   /**
-   * The holder ended its turn without returning the task (tasks.md 2.4):
-   * local time, `HH:MM`.
+   * The holder stopped and did not return the task (tasks.md 2.4): local
+   * time, `HH:MM`.
    */
   holderEnded?: string | null;
+  /** Why it stopped, when the core has said so. */
+  holderStop?: HolderStop | null;
   /** The review round now and the limit, for the board's row. */
   rounds?: { used: number; max: number } | null;
   /** The record's parts beyond the board's row are read when it opens. */
@@ -424,6 +430,12 @@ export interface Task {
   ciStanding?: Common_TaskCiStanding | null;
 }
 
+/**
+ * What became of the owner's answer (tasks.md 3.6): `sent` to the one who
+ * asked, or `noted` on the task, since the question was no longer open.
+ */
+export type AnswerKept = "sent" | "noted";
+
 /** A question an agent put to the owner that has no answer yet. */
 export interface OwnerQuestion {
   id: string;
@@ -432,7 +444,10 @@ export interface OwnerQuestion {
   from: Party;
   text: string;
   at: string;
+  /** Since it was put to the owner, or went up to them. */
   minutes: number;
+  /** Who left it unanswered until it went up to the owner (tasks.md 3.6). */
+  unansweredBy?: { asked: Party; pm?: Party; sentAt: string };
 }
 
 /** Who reviews: another maker, another role, or nobody required. */
@@ -660,7 +675,9 @@ export interface TeamLink {
   answer(
     question: Pick<OwnerQuestion, "id" | "from" | "taskId">,
     text: string,
-  ): Promise<void>;
+  ): Promise<AnswerKept>;
+  /** A question the window has read, as the core gave it, closed or not. */
+  question(questionId: string): Common_TaskMail | undefined;
   /** A note from the owner to the task's holder. */
   write(taskId: string, text: string): Promise<void>;
   close(

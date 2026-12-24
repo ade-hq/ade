@@ -3693,7 +3693,7 @@ fn a_created_codex_home_made_before_the_store_launches_as_it_did() {
     // list of homes.
     let home = fx.canonical_home(&account);
     for folder in ["sessions", "archived_sessions"] {
-        fs::remove_file(home.join(folder)).unwrap();
+        remove_link(&home.join(folder)).unwrap();
         fs::create_dir(home.join(folder)).unwrap();
     }
     let listed = fx
@@ -3734,9 +3734,9 @@ fn a_created_codex_home_with_a_missing_dangling_or_replaced_link_refuses_to_laun
             "dangling" => {
                 fs::remove_dir(fx.data.join("accounts/codex-shared/sessions")).unwrap();
             }
-            "missing" => fs::remove_file(home.join("archived_sessions")).unwrap(),
+            "missing" => remove_link(&home.join("archived_sessions")).unwrap(),
             _ => {
-                fs::remove_file(home.join("sessions")).unwrap();
+                remove_link(&home.join("sessions")).unwrap();
                 fs::create_dir(home.join("sessions")).unwrap();
             }
         }
@@ -3800,12 +3800,12 @@ fn a_created_codex_home_that_lost_its_list_entry_is_still_a_store_home() {
     // A link broken as well: refused, not launched on a database of its own.
     let details = json!({"account_id":account["id"],"reason":"store_unavailable"});
     let home = fx.canonical_home(&account);
-    fs::remove_file(home.join("archived_sessions")).unwrap();
+    remove_link(&home.join("archived_sessions")).unwrap();
     let before = fx.launches.lock().unwrap().len();
     assert_eq!(refusal(launch(&mut fx), "account_unusable"), details);
     assert_eq!(fx.launches.lock().unwrap().len(), before);
     // A list that cannot be read at all (a file stands where its folder belongs) is refused too.
-    fs::remove_file(home.join("sessions")).unwrap();
+    remove_link(&home.join("sessions")).unwrap();
     fs::create_dir(home.join("sessions")).unwrap();
     fs::create_dir(home.join("archived_sessions")).unwrap();
     fs::remove_dir(&homes).unwrap();
@@ -4094,4 +4094,14 @@ fn projection_choices_depend_on_generator_evidence() {
         assert_eq!(denied["account_id"], hinted_id);
     }
     assert_eq!(tree_hash(&hinted), before);
+}
+
+/// Remove the link a created Codex home keeps to a shared folder. Windows removes a link to a
+/// folder as a folder; elsewhere a link is removed as a file.
+fn remove_link(link: &Path) -> std::io::Result<()> {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        fs::remove_dir(link)
+    } else {
+        fs::remove_file(link)
+    }
 }

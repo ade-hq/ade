@@ -64,7 +64,7 @@
     U+F400-F533;
 }
 
-/* Colours come from the theme block (shell/themes/dark.css). */
+/* Colours come from the theme blocks (shell/themes/). */
 :root {
   --font-ui: Inter, system-ui, sans-serif;
   --font-terminal: "JetBrains Mono", ui-monospace, monospace;
@@ -508,65 +508,88 @@ select {
   overflow-wrap: anywhere;
 }
 
-/* Keep the branch readable when the agent label needs to shorten. */
+/* The branch and what the agent does (ADE-73). The state is always whole
+   (ADE-622): one that does not fit beside the branch takes a line of its own,
+   as the owner's 1200px window has it (ADE-206), and one longer than a line
+   breaks between its words. The « · » sits in the gap before the state, so
+   where the state starts a line it falls outside the line and is clipped. */
 .project-item-line {
   display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.75em;
   color: var(--text-muted);
   font-size: var(--text-sm);
 }
 
-.project-item-branch,
-.project-item-agent {
+.project-item-branch {
+  flex: 0 0 auto;
   min-inline-size: 0;
+  max-inline-size: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
 }
 
-.project-item-branch {
-  flex: 0 0 auto;
-  max-inline-size: 100%;
-}
-
 .project-item-agent {
+  position: relative;
   display: inline-flex;
   flex: 0 1 auto;
   align-items: center;
   gap: 0.25rem;
+  min-inline-size: 0;
+}
+
+.project-item-joint {
+  position: absolute;
+  inset-inline-end: 100%;
+  inline-size: 0.75em;
+  text-align: center;
+  white-space: pre;
 }
 
 .project-item-state {
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: normal;
 }
 
+/* Beside the state's first line. */
 .project-item-agent > .client-mark {
   --client-mark-size: 0.875rem;
+  align-self: flex-start;
+  margin-block-start: calc((1.25rem - var(--client-mark-size)) / 2);
 }
 
-/* From 1024px to about 1360px the projects column is 17rem beside the
-   project (ADE-206, the owner's 1200px window): a state that does not fit
-   beside the branch takes a line of its own instead of cutting the branch.
-   The « · » sits in the gap before the state, so where the state starts a
-   line it falls outside the line and is clipped. Narrower windows keep the
-   one line of ADE-73. */
-@media (min-width: 64rem) and (max-width: 85rem) {
+/* The dot has its own spaces and the mark's gap after it. From 1024 to 1360px
+   it keeps the shorter gap of ADE-206. */
+@media (width < 64rem), (width > 85rem) {
   .project-item-line {
-    flex-wrap: wrap;
-    column-gap: 0.75em;
-  }
-
-  .project-item-agent {
-    position: relative;
-    overflow: visible;
+    column-gap: calc(0.85em + 0.25rem);
   }
 
   .project-item-joint {
-    position: absolute;
-    inset-inline-end: 100%;
-    inline-size: 0.75em;
-    text-align: center;
+    inset-inline-end: calc(100% + 0.25rem);
+    inline-size: 0.85em;
+  }
+}
+
+/* On a phone and above 1360px a card keeps to the state's own lines, and the
+   branch gives way: it shortens to 4rem, then leaves. The line fills from its
+   end, so it is the branch that wraps when both do not fit; its margin leaves
+   that second line without height, and the card clips it there. */
+@media (width < 44rem), (width > 85rem) {
+  .project-item-line {
+    flex-direction: row-reverse;
+    justify-content: flex-end;
+  }
+
+  .project-item-branch {
+    flex: 1 1 4rem;
+    order: 1;
+    align-self: flex-start;
+    max-inline-size: max-content;
+    margin-block-end: -1.25rem;
   }
 }
 
@@ -711,7 +734,7 @@ select {
   align-content: center;
   gap: var(--space-2);
   padding: var(--space-6);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
   text-align: center;
@@ -820,7 +843,7 @@ select {
   align-content: start;
   gap: var(--space-2);
   padding: var(--space-4) var(--space-6);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -842,7 +865,7 @@ select {
 
 .row,
 .row-group {
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -922,7 +945,7 @@ select {
   align-items: flex-start;
   gap: var(--space-1) var(--space-4);
   padding-block: var(--space-2);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
 }
 
@@ -1012,7 +1035,7 @@ select {
   justify-items: center;
   gap: var(--space-1);
   padding: var(--space-6) var(--space-4);
-  border: 1px dashed var(--border);
+  border: 1px dashed var(--glass-edge);
   border-radius: var(--radius);
   text-align: center;
 }
@@ -1165,6 +1188,77 @@ select {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* Every box and radio but the switches below (ADE-583). WebKit, which draws
+   the Linux window, leaves its own empty one almost as dark as the card and
+   puts no shadow on it. The selectors weigh no more than `input`, so a place
+   can still set the layout of its own. The states differ in shape, not in
+   colour alone: a tick or a dot, and a dashed edge when disabled. */
+input:where([type="checkbox"], [type="radio"]):where(:not([role="switch"])) {
+  appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  margin: 0;
+  border: 1px solid color-mix(in srgb, var(--text-muted) 70%, var(--surface));
+  border-radius: 0.25rem;
+  background: var(--canvas);
+  /* In a line of text: middle would reach under it, and make it higher by a
+     fraction of a pixel. */
+  vertical-align: -0.3125rem;
+  cursor: pointer;
+}
+
+input:where([type="radio"]) {
+  border-radius: 50%;
+}
+
+input:where([type="checkbox"], [type="radio"]):where(
+    :checked:not([role="switch"])
+  ) {
+  border-color: var(--accent);
+  background: var(--accent-primary);
+}
+
+/* Both marks are borders, which stay when the system forces its own colours. */
+input:where([type="checkbox"]:checked:not([role="switch"]))::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 12.5%;
+  inline-size: 35%;
+  block-size: 65%;
+  margin: auto;
+  border: solid var(--on-accent);
+  border-width: 0 0.125rem 0.125rem 0;
+  transform: rotate(45deg);
+}
+
+input:where([type="radio"]:checked)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  margin: auto;
+  border: 0.25rem solid var(--on-accent);
+  border-radius: 50%;
+}
+
+input:where([type="checkbox"], [type="radio"]):where(
+    :disabled:not([role="switch"])
+  ) {
+  border-color: color-mix(in srgb, var(--text-muted) 70%, var(--surface));
+  border-style: dashed;
+  background: transparent;
+  cursor: not-allowed;
+}
+
+input:where([type="checkbox"], [type="radio"]):where(
+    :disabled:not([role="switch"])
+  )::before {
+  border-color: var(--text-muted);
 }
 
 /* A setting that turns on or off slides, as in the references (ADE-73);

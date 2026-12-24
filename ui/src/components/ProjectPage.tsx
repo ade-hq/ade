@@ -55,6 +55,7 @@ import { MeetingsPanel } from "../meetings/MeetingsPanel";
 import type { Navigation } from "../navigation";
 import { CiTab } from "../overview/CiTab";
 import { CodeTab } from "../overview/CodeTab";
+import { agentsFirst } from "../overview/folder-changes";
 import { syncDeployPreference } from "../overview/deploy-preference";
 import { createOverviewLinks } from "../overview/links";
 import { Overview } from "../overview/Overview";
@@ -260,24 +261,52 @@ export function ProjectPage(props: {
       />
     );
   }
-  const [editorCheckout, setEditorCheckout] = createSignal("");
+  // The folder «Код» reads, and opens in an editor: the last one a person
+  // came to by the list, a task or an agent; the main folder before that.
+  const [codeFolder, setCodeFolder] = createSignal("");
   const projectEditorFolder = () =>
     editorSupported() && props.project.state === "ok"
       ? props.project.path
       : undefined;
-  const editorWorktrees = createMemo(() =>
-    projectEditorFolder() ? (terminals?.worktrees() ?? []) : [],
-  );
   const selectedCheckout = () =>
-    editorWorktrees().find((tree) => tree.id === editorCheckout());
-  const editorFolders = () => [
-    { value: "", label: strings.editor.projectFolder },
-    ...editorWorktrees().map((tree) => ({
-      value: tree.id,
-      label: folderName(tree),
-      description: tree.path,
-    })),
-  ];
+    terminals?.worktrees().find((tree) => tree.id === codeFolder());
+  const codeFolders = createMemo(
+    () => [
+      { value: "", label: strings.editor.projectFolder },
+      ...agentsFirst(
+        terminals?.worktrees() ?? [],
+        terminals?.terminals() ?? [],
+      ).map(({ folder, agents }) => ({
+        value: folder.id,
+        label: folderName(folder),
+        description: folder.path,
+        hint: agents.join(", ") || undefined,
+      })),
+    ],
+    // A terminal reports often, and a project may have hundreds of folders:
+    // draw the list again only when a folder or an agent in it changed.
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+  const codeWorktree = () => {
+    const tree =
+      selectedCheckout() ??
+      core?.worktrees(projectId)?.find((tree) => tree.location === "main");
+    return tree && { id: tree.id, name: folderName(tree) };
+  };
+  // A task without a folder that is ready leads to the main one.
+  const selectTaskFolder = (id: string | null) => {
+    const tree = terminals?.worktrees().find((tree) => tree.id === id);
+    setCodeFolder(tree?.id ?? "");
+  };
+  // Only a new choice of an agent moves the folder, not a change of its
+  // terminal. A look at a plain shell keeps what the person chose.
+  const chosenAgent = createMemo(() => {
+    const terminal = terminals?.chosen();
+    return terminal?.agent ? terminal.id : undefined;
+  });
+  createEffect(chosenAgent, (id) => {
+    if (id) setCodeFolder(terminals?.chosen()?.worktree_id ?? "");
+  });
   const run =
     core &&
     createProjectRun(
@@ -558,6 +587,7 @@ export function ProjectPage(props: {
                 controls={terminalControls()}
                 open={terminalsOpen()}
                 sandbox={props.project.sandbox}
+                taskOf={(roleId) => roleTask(team.settled(), roleId)}
                 single={single()}
                 agentEntry={() => (
                   <Show
@@ -650,10 +680,15 @@ export function ProjectPage(props: {
         <TabSlot tab="code" tabs={tabs}>
           <CodeTab
             project={props.project}
-            editorFolder={selectedCheckout()?.path ?? projectEditorFolder()}
-            folders={editorFolders()}
+            editorFolder={
+              projectEditorFolder() &&
+              (selectedCheckout()?.path ?? projectEditorFolder())
+            }
+            folders={codeFolders()}
             checkout={selectedCheckout()?.id ?? ""}
-            selectCheckout={setEditorCheckout}
+            selectCheckout={setCodeFolder}
+            worktree={codeWorktree()}
+            selectTaskFolder={selectTaskFolder}
           />
         </TabSlot>
         <TabSlot tab="worktree" tabs={tabs}>

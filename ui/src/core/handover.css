@@ -66,17 +66,6 @@
   cursor: pointer;
 }
 
-.handover-panel input[type="radio"],
-.handover-panel input[type="checkbox"]:not([role="switch"]) {
-  flex-shrink: 0;
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
-  min-block-size: 0;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent-primary);
-}
-
 .handover-panel input:disabled + span {
   color: var(--text-muted);
 }
@@ -130,7 +119,7 @@
   gap: var(--space-2);
   min-inline-size: 0;
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--canvas);
 }
@@ -214,7 +203,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
   background: var(--canvas);
 }
@@ -281,7 +270,7 @@
   align-items: center;
   gap: var(--space-2) var(--space-3);
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-edge);
   border-inline-start: 3px solid var(--accent);
   border-radius: 0.375rem;
   background: var(--surface);
@@ -372,7 +361,7 @@
   overscroll-behavior: contain;
   margin-block-start: 0;
   padding: var(--space-2) var(--space-3);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
   background: var(--surface);
 }
 
@@ -383,7 +372,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: var(--space-2) var(--space-3);
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--glass-edge);
 }
 
 @media (max-width: 43.99rem) {
@@ -415,7 +404,7 @@
 
   .handover-pack-head {
     padding: var(--space-2) var(--space-3);
-    border-block-end: 1px solid var(--border);
+    border-block-end: 1px solid var(--glass-edge);
     background: var(--surface);
   }
 
@@ -428,7 +417,7 @@
   .handover-pack-actions {
     padding: var(--space-2) var(--space-3)
       calc(var(--space-2) + env(safe-area-inset-bottom, 0px));
-    border-block-start: 1px solid var(--border);
+    border-block-start: 1px solid var(--glass-edge);
     background: var(--surface);
   }
 }

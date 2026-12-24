@@ -5,6 +5,9 @@ use super::{
     *,
 };
 
+mod restart;
+mod stopped_work;
+
 const PROVED: &str = "recovery.limit_reset_proved";
 const STANDS: &str = "recovery.stands_after_reset";
 const MINUTE: i64 = 60_000;
@@ -720,20 +723,25 @@ async fn a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_sa
     assert!(waits(&mut owner, &pair, &role).await.is_null());
 }
 
-/// The switch lets adehq write into a dialogue, and never into a terminal.
+/// The switch lets adehq restart the agent in a terminal, and never write into it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_terminal_with_the_switch_gets_the_same_offer_and_nothing_typed() {
+async fn a_terminal_with_the_switch_is_restarted_once_and_nothing_is_typed() {
     if !has_a_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
-    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
-    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    let reset = now() - 30 * MINUTE;
+    has_room_after(&core, &pair, &role, reset).await;
+    let role = restart::restarted(&core, role, reset).await;
     two_looks(&core).await;
     untyped(&role);
-    untouched(&core, &mut owner, &pair, &role, &wait).await;
+    assert_no_launch(&core);
+    assert_eq!(reasons(&core, &role), ["sent"]);
+    // Nobody was asked for anything.
+    assert!(waits(&mut owner, &pair, &role).await.is_null());
+    assert_eq!(traced(&core, NOTICE), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -7,7 +7,7 @@ use std::{
 };
 
 use ade_platform::{
-    CoreLifetime,
+    CoreLifetime, Stopped,
     fake::{self, FakeConfig, ProcCtx},
 };
 use rusqlite::{Connection, params};
@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::{policy, record};
 use crate::{
-    ipc::{self, Authentication, Caller, Carrier, Fault, Receive},
+    ipc::{self, Authentication, Caller, Carrier, Fault, Local, Receive},
     store::{Change, ProjectRecord},
     supervisor::{Options, Service, StartError, dispatch_tests::FixtureShells, now, run_service},
     wire::{
@@ -31,18 +31,52 @@ use crate::{
 };
 
 mod board;
+mod cleanup;
 mod mail;
 mod sprints;
 
 const BOUND: Duration = Duration::from_secs(8);
 const FEATURES: [&str; 2] = ["agents", "tasks"];
 
+/// The service goes first: the core lets go of the instance lock with its last holder, and
+/// `running` waits for that.
 struct Core {
-    root: tempfile::TempDir,
     service: Arc<Service>,
-    lifetime: Arc<dyn CoreLifetime>,
+    running: Running,
     machine: fake::FakeHandle,
+    root: tempfile::TempDir,
+}
+
+/// The thread of a core. Its drop stops the core, which has to end by itself in time.
+pub(super) struct Running {
+    lifetime: Arc<dyn CoreLifetime>,
     thread: Option<JoinHandle<Result<(), StartError>>>,
+}
+
+impl Running {
+    pub(super) fn new(
+        lifetime: Arc<dyn CoreLifetime>,
+        thread: JoinHandle<Result<(), StartError>>,
+    ) -> Self {
+        Self {
+            lifetime,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if self.lifetime.stop(BOUND).unwrap() == Stopped::Forced {
+            // Its thread may never end, so nothing waits for it. A second panic would end the
+            // whole test run and hide the first.
+            assert!(thread::panicking(), "the core did not stop by itself");
+            return;
+        }
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap().unwrap();
+        }
+    }
 }
 
 impl Core {
@@ -145,12 +179,18 @@ impl Core {
         });
         let service = receive.recv_timeout(BOUND).unwrap();
         Self {
-            root,
             service,
-            lifetime,
+            running: Running::new(lifetime, thread),
             machine,
-            thread: Some(thread),
+            root,
         }
+    }
+
+    /// Runs a connection where the core runs its own. On the test's runtime it would hold the
+    /// service for as long as the stop blocks that runtime. The core does not wait for it at a
+    /// stop, as it does for one of `endpoint_owner`.
+    fn spawn(&self, connection: impl Future<Output = ()> + Send + 'static) {
+        self.service.runtime_handle.get().unwrap().spawn(connection);
     }
 
     fn seed_project(&self, key: &str) -> String {
@@ -201,42 +241,43 @@ impl Core {
         hello_auth: Option<Value>,
         features: &[&str],
     ) -> Client {
-        let (input, receive) = mpsc::unbounded_channel();
-        let (send, output) = mpsc::unbounded_channel();
-        let mut client = Client {
-            input,
-            output,
-            welcome: Value::Null,
-            id: 0,
-        };
-        let mut hello = json!({"t":"hello","protocol":{"versions":[1]},"client":{"name":"tasks-test","version":"1"},"features":features});
-        if let Some(auth) = hello_auth {
-            hello["auth"] = auth;
-        }
-        client.send(hello);
-        tokio::spawn(ipc::connection(
-            self.service.clone(),
-            MemoryCarrier { receive, send },
-            auth,
-            BOUND,
-        ));
-        client.welcome = client.read().await;
-        assert_eq!(client.welcome["t"], "welcome");
+        let (mut client, carrier) = Client::new(hello_auth, features);
+        self.spawn(ipc::connection(self.service.clone(), carrier, auth, BOUND));
+        client.enter().await;
+        client
+    }
+
+    /// The owner over the core's own endpoint, as the window connects. The core accepts this
+    /// connection, runs it, and at a stop waits for it to end.
+    async fn endpoint_owner(&self, features: &[&str]) -> Client {
+        let (mut client, mut carrier) = Client::new(None, features);
+        let connected = self.service.platform.ipc.connect(BOUND).await.unwrap();
+        let limit = self.service.limits.max_frame_bytes;
+        tokio::spawn(async move {
+            let mut wire = Local::new(connected.stream);
+            loop {
+                let passed = tokio::select! {
+                    message = carrier.receive(limit) => match message {
+                        Receive::Text(text) => wire.send(&text).await.is_ok(),
+                        _ => false,
+                    },
+                    message = wire.receive(limit) => match message {
+                        Receive::Text(text) => carrier.send(&text).await.is_ok(),
+                        _ => false,
+                    },
+                };
+                if !passed {
+                    break;
+                }
+            }
+        });
+        client.enter().await;
         client
     }
 
     async fn owner(&self, features: &[&str]) -> Client {
         self.connect(Authentication::Peer(None), None, features)
             .await
-    }
-}
-
-impl Drop for Core {
-    fn drop(&mut self) {
-        self.lifetime.stop(BOUND).unwrap();
-        if let Some(thread) = self.thread.take() {
-            thread.join().unwrap().unwrap();
-        }
     }
 }
 
@@ -276,6 +317,29 @@ struct Client {
 }
 
 impl Client {
+    /// With its hello sent. The carrier is the other end.
+    fn new(auth: Option<Value>, features: &[&str]) -> (Self, MemoryCarrier) {
+        let (input, receive) = mpsc::unbounded_channel();
+        let (send, output) = mpsc::unbounded_channel();
+        let client = Self {
+            input,
+            output,
+            welcome: Value::Null,
+            id: 0,
+        };
+        let mut hello = json!({"t":"hello","protocol":{"versions":[1]},"client":{"name":"tasks-test","version":"1"},"features":features});
+        if let Some(auth) = auth {
+            hello["auth"] = auth;
+        }
+        client.send(hello);
+        (client, MemoryCarrier { receive, send })
+    }
+
+    async fn enter(&mut self) {
+        self.welcome = self.read().await;
+        assert_eq!(self.welcome["t"], "welcome");
+    }
+
     fn send(&self, message: Value) {
         self.input.send(message).unwrap();
     }
@@ -309,6 +373,30 @@ impl Client {
         })
         .await
         .unwrap();
+    }
+
+    /// Turns the LAN listener on. Another socket can take the free port before the core does, so
+    /// the core's word that this very port is in use gets another one, a few times. Any other
+    /// answer fails at once and is printed with the core's reason.
+    async fn listen_on_lan(&mut self) {
+        let mut tries_left = 5;
+        loop {
+            tries_left -= 1;
+            let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let lan = self
+                .request("lan.configure", json!({"enabled":true,"port":port}), None)
+                .await;
+            let status = result(&lan);
+            if status["state"] == "listening" {
+                return;
+            }
+            let taken = status["failure"] == "port_in_use" && status["port"] == port;
+            assert!(taken && tries_left > 0, "{tries_left} tries left: {lan}");
+        }
     }
 
     async fn create(&mut self, project_id: &str, key: Option<&str>) -> Value {
@@ -360,15 +448,7 @@ fn paired_phone_negotiates_tasks_but_pairing_and_legacy_connections_do_not() {
         let project_id = core.seed_project("shop");
         let created = owner.create(&project_id, None).await;
         let task_id = result(&created)["task"]["id"].as_str().unwrap();
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let lan = owner
-            .request("lan.configure", json!({"enabled":true,"port":port}), None)
-            .await;
-        assert_eq!(result(&lan)["state"], "listening");
+        owner.listen_on_lan().await;
         let shown = owner.request("lan.pairing_code", json!({}), None).await;
         let code = shown["result"]["code"]
             .as_str()

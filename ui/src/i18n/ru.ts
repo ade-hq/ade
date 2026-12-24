@@ -101,6 +101,10 @@ const {
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
 
+/** When a start is worth another try, where that is known. */
+const again = (until?: string) =>
+  until ? ` Попробуйте снова ${at(until)}.` : "";
+
 const skillsAndRules = (skills: number, rules: number) =>
   `${counted(skills, { one: "навык", few: "навыка", many: "навыков", other: "навыка" })}, ${counted(rules, { one: "правило", few: "правила", many: "правил", other: "правила" })}`;
 
@@ -120,6 +124,12 @@ const phaseNames: Partial<Record<string, string>> = {
   tree_removed: "папка удалена",
   deleting_branch: "удаление ветки",
 };
+
+/** ADE-545: коммиты папки завершённой задачи, которых здесь нет в основной ветке. */
+const notInMain = (mergeRecorded: boolean): string =>
+  mergeRecorded
+    ? "Слияние ещё не видно на этом компьютере. Обновите основную ветку проекта."
+    : "Этих изменений ещё нет в основной ветке на этом компьютере. Если их уже влили, обновите её.";
 
 export const ru: typeof en = {
   locale,
@@ -150,7 +160,7 @@ export const ru: typeof en = {
     saveFailed: "Не удалось сохранить редактор.",
     openFailed:
       "Не удалось открыть папку. Проверьте редактор в общих настройках.",
-    folder: "Папка для открытия",
+    folder: "Папка",
     projectFolder: "Папка проекта",
   },
   windowClose: {
@@ -249,6 +259,11 @@ export const ru: typeof en = {
     full: "Полный доступ",
     nextStart: "Применится при следующем запуске",
     unavailable: "Для OpenCode пока недоступно",
+    clientDoesNotAsk:
+      "Клиент не будет спрашивать разрешений: так заданы его собственные настройки.",
+    clientReviews:
+      "Клиент сам решает, когда спросить вас: действия проверяет его модель.",
+    clientUnknown: "adehq не видит, будет ли клиент спрашивать разрешение.",
     fullNote:
       "Клиент будет выполнять команды и менять файлы без вопросов. Без песочницы рабочей копии ему доступны все файлы, доступные вам на этом компьютере.",
     codexNote:
@@ -497,7 +512,7 @@ export const ru: typeof en = {
         stale_hold: "Эту паузу заменили. Обновите список и попробуйте снова.",
       },
       repairHint:
-        "Файл правил повреждён. Отредактируйте правила из текущей версии adehq или вставьте исправленный JSON и сохраните его.",
+        "Файл правил повреждён. Ниже стандартные правила adehq, а не ваши. Если сохранить их, паузы проектов, запреты моделей и пределы усилия пропадут. Сначала сделайте копию файла.",
       repair: "Сохранить исправление",
       conflict:
         "Сохранённые правила изменились, пока вы их редактировали. Ваш черновик сохранён в редакторе.",
@@ -564,6 +579,22 @@ export const ru: typeof en = {
       cancel: "Отмена",
       found: "Найденные репозитории",
     },
+    /** core-ipc 4.4.9: «Уборка рабочих папок задач». */
+    cleanup: {
+      modes: {
+        off: "Не убирать",
+        suggest: "Предлагать",
+        automatic: "Убирать автоматически",
+      },
+      inherit: (mode: string) => `Как на компьютере: ${mode}`,
+      suggestHint: "Список будет на вкладке «Worktree» проекта.",
+      automaticHint:
+        "adehq сам удаляет такие папки, когда пройдёт указанный срок. Проверяет после закрытия задачи и раз в сутки. Папки с несохранённой работой, открытым терминалом или запущенной программой и закреплённые остаются.",
+      daysPlace: "Срок задаётся в «Настройках» → «Папка проектов».",
+      onComputer: (value: string) => `${value}. Меняется на компьютере.`,
+      inheritOnComputer: (mode: string) =>
+        `Как на компьютере: ${mode}. Меняется там же.`,
+    },
     newProject: {
       title: "Добавить существующий",
       path: "Путь к папке проекта",
@@ -610,6 +641,110 @@ export const ru: typeof en = {
         more: (count: number) => `Ещё ${numbers.format(count)}`,
         noTask: "Без задачи",
         tasksFailed: "Не удалось загрузить задачи",
+      },
+      /** ADE-545: уборка папок завершённых задач (core-ipc.md 4.4.9). */
+      cleanup: {
+        title: "Уборка",
+        summary: (ready: number, stay: number) =>
+          `Можно убрать: ${numbers.format(ready)}. Останутся: ${numbers.format(stay)}.`,
+        nothing: "Убирать пока нечего",
+        lastCheck: (iso: string) => `Последняя проверка: ${moment(iso)}`,
+        checking: (done: number, total: number) =>
+          `Проверяем папки: ${numbers.format(done)} из ${numbers.format(total)}`,
+        ready: "Можно убрать",
+        readyNote: "Задачи закрыты, изменения уже в основной ветке.",
+        byHand: "Можно убрать вручную",
+        stays: "Останутся",
+        remove: (count: number) =>
+          `Убрать выбранные (${numbers.format(count)})`,
+        confirm: "Удалить эти папки? Ветки останутся.",
+        removing: (done: number, total: number) =>
+          `Убираем: ${numbers.format(done)} из ${numbers.format(total)}`,
+        removed: (count: number, size: string | null) =>
+          `Убрано: ${numbers.format(count)}.${size ? ` Освободилось ${size}.` : ""}`,
+        kept: (count: number) =>
+          `Не убрано: ${numbers.format(count)}. Причина указана у каждой папки.`,
+        finish: "Закончить удаление",
+        off: "Уборка выключена в настройках",
+        pin: "Не убирать эту папку",
+        pinned: "Закреплена",
+        history: "Что убрано за 30 дней",
+        historyEmpty: "За 30 дней ничего не убрано",
+        historyMore: "Показать ещё",
+        removedAt: (iso: string) => moment(iso),
+        sizeUnknown: "размер неизвестен",
+        by: {
+          automatic: "автоматически",
+          owner: "вами",
+          phone: "с телефона",
+          role: "агентом",
+          cli: "из командной строки",
+        },
+        leftover: (path: string) =>
+          `Папка удалена не полностью, остаток: ${path}`,
+        failed: (error: string) => `Удалить не получилось: ${error}`,
+        files: (names: string, more: number, count: number) =>
+          `${names}${more ? ` и ещё ${numbers.format(more)}` : ""}, всего файлов: ${numbers.format(count)}`,
+        closed: (iso: string) => `Задача закрыта ${at(iso)}.`,
+        cutOff:
+          "Удаление прервалось на середине, часть файлов уже удалена. Ветка цела, удаление можно закончить.",
+        cutOffNew: (count: number) =>
+          `Удаление прервалось на середине, а в папке есть новые файлы: ${numbers.format(count)}. Перенесите их в другое место, потом закончите удаление.`,
+        reasons: {
+          pinned: () =>
+            "Закреплена вами. Снимите отметку «Не убирать эту папку», если она больше не нужна.",
+          external: () =>
+            "Лежит вне папки проектов. Удалить её можно в её строке ниже.",
+          busy: () => "Папка сейчас создаётся или удаляется.",
+          missing: () =>
+            "Папки нет на месте. Подключите диск или верните папку.",
+          in_use: (names: readonly string[]) =>
+            names.length === 0
+              ? "Здесь открыт терминал. Завершите работу в нём."
+              : names.length === 1
+                ? `Здесь открыт терминал: ${names.join()}. Завершите работу в нём.`
+                : `Здесь открыты терминалы: ${names.join(", ")}. Завершите работу в них.`,
+          may_be_in_use: () =>
+            `Здесь могли остаться запущенные программы. После перезагрузки компьютера ${appName} проверит ещё раз.`,
+          outside_program: (programs: readonly string[]) =>
+            programs.length === 1
+              ? `В папке работает программа: ${programs.join()}. Закройте её.`
+              : `В папке работают программы: ${programs.join(", ")}. Закройте их.`,
+          will_resume: (name: string | undefined) =>
+            `Агент ${name ? `${name} ` : ""}должен продолжить здесь работу. Дайте ему продолжить или остановите его.`,
+          task_open: (keys: readonly string[]) =>
+            keys.length === 0
+              ? "Задача ещё открыта."
+              : keys.length === 1
+                ? `Задача ${keys.join()} ещё открыта.`
+                : `Задачи ${keys.join(", ")} ещё открыты.`,
+          run_folder: () =>
+            "В этой папке запускается проект. Выберите для запуска другую папку.",
+          locked: (reason: string | null) =>
+            `Папка заблокирована в Git${reason ? `: ${reason}` : ""}. Снимите блокировку: git worktree unlock.`,
+          submodules: () =>
+            `В папке есть подмодули Git, такие папки ${appName} не удаляет. Удалите её в терминале.`,
+          uncommitted: (count: number) =>
+            `Есть несохранённые в Git файлы: ${numbers.format(count)}. Сохраните их коммитом или удалите.`,
+          changed_since_close: () =>
+            "После закрытия задачи ветка или коммит в папке изменились. Проверьте, что добавилось.",
+          not_in_main: (recorded: boolean) => notInMain(recorded),
+          pushed_only: (recorded: boolean) => notInMain(recorded),
+          ignored_files: (names: string) =>
+            `Есть файлы, которых нет в Git: ${names}. Проверьте их и удалите папку в её строке ниже.`,
+          not_by_ade: () => `Папку создал не ${appName}, сам он её не удалит.`,
+          no_closed_task: () => "У папки нет задачи.",
+          removal_failed: (error: string) =>
+            `В прошлый раз удалить не получилось: ${error}. ${appName} попробует ещё раз.`,
+          waiting: (until: string) =>
+            `Можно будет убрать автоматически ${at(until)}.`,
+          not_checked: (onlyPrograms: boolean): string =>
+            onlyPrograms
+              ? `На этой системе ${appName} не видит, какие программы открыты в папке, поэтому только предлагает.`
+              : "Не удалось проверить папку, поэтому она остаётся. Откройте вкладку ещё раз или проверьте папку в терминале.",
+          changed_since_plan: () =>
+            "Пока список был открыт, папка изменилась. Она осталась.",
+        },
       },
     },
     sandbox: {
@@ -675,6 +810,24 @@ export const ru: typeof en = {
       degraded: "Ядро: работает с ограничениями",
       stopping: "Ядро: останавливается",
     },
+    /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
+    conversationOpen: (terminal: string) =>
+      `Этот разговор открыт в терминале «${terminal}». Завершите его там, потом продолжите здесь.`,
+    /** OpenCode does not start without a model the person chose or set. */
+    openCodeModel: {
+      notChosen:
+        "Выберите модель: adehq не нашёл её в настройках OpenCode. Без неё OpenCode может отправить ваш текст своей бесплатной модели.",
+      notFound: (model: string) =>
+        `OpenCode не нашёл модель${model && ` ${model}`}. Проверьте вход и настройки OpenCode или выберите другую модель.`,
+      notConfirmed: (model: string) =>
+        `OpenCode не подтвердил модель${model && ` ${model}`}. Агент не запущен, текст не отправлен. Попробуйте ещё раз.`,
+      contentUnreadable:
+        "adehq не запустил OpenCode: не удалось прочитать его настройки в переменной окружения OPENCODE_CONFIG_CONTENT. Исправьте её значение или уберите переменную, затем перезапустите ядро adehq.",
+      wentOnPicked: (model: string, before: string) =>
+        `Агент продолжил на модели ${model}, выбранной в adehq. До перезапуска работала ${before}.`,
+      wentOnSet: (model: string, before: string) =>
+        `Агент продолжил на модели ${model} из настроек OpenCode. До перезапуска работала ${before}.`,
+    },
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
       home_missing:
@@ -702,6 +855,20 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      byPlanOverloaded:
+        "По плану проекта: модель сейчас перегружена у поставщика",
+      byPlanOverloadedLine: (until?: string) =>
+        `По плану проекта: модель сейчас перегружена у поставщика.${again(until)}`,
+      planPick: (client: string, model: string) =>
+        `Клиента и модель выберет план: ${client}, ${model}.`,
+      /** ADE-582: the core names nobody, and the plan can give any client. */
+      planPicks: "Выберет план",
+      /** ADE-605: the same on a card of the common list, which has no column names. */
+      planPicksAll: "Клиента, модель и аккаунт выберет план",
+      planPicksAccount: "Аккаунт выберет план",
+      newPair: (pair: string) => `Клиент и модель: ${pair}.`,
+      /** In a replacement the person picks the client. */
+      planModel: (model: string) => `Модель выберет план: ${model}.`,
       newByPlan: (account: string) =>
         `Начнётся на «${account}» по плану проекта`,
       newChosen: (account: string) =>
@@ -735,6 +902,8 @@ export const ru: typeof en = {
       startByPlanNote:
         "Ваш выбор аккаунта снимется, дальше агент пойдёт по плану проекта.",
       planNoRoom: "По плану сейчас тоже нет аккаунта с запасом.",
+      planOverloaded: (until?: string) =>
+        `По плану сейчас тоже не запустить: модель перегружена у поставщика.${again(until)}`,
       chooseAnother: "Выбрать другой аккаунт",
       changed: (from: string, to: string) =>
         `Агент не запущен: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
@@ -749,6 +918,26 @@ export const ru: typeof en = {
         `Пока агент запускался, его аккаунт поставили на паузу до ${moment(until)}. Запустите агента ещё раз: ${appName} выберет другой аккаунт.`,
       noneFree: (until: string) =>
         `Свободного аккаунта нет: подходящий аккаунт на паузе до ${moment(until)}.`,
+    },
+    /** ADE-560: the provider has no capacity for the model (docs/contracts/pick.md). */
+    overloaded: {
+      noneFree: (model: string, until?: string) =>
+        `Агент не запущен: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${again(until)}`,
+      noneFreeRunning: (model: string, until?: string) =>
+        `Агент не перезапущен и работает как раньше: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${again(until)}`,
+      named: (model: string) =>
+        `Модель ${model} сейчас перегружена у поставщика: первый ответ может не прийти.`,
+    },
+    /** ADE-565: a project on pause, where only the person starts an agent. */
+    paused: {
+      refused:
+        "Проект на паузе. Снять её можно на компьютере владельца: «Настройки» → «Выбор моделей».",
+      starts: (line: string) => `Проект на паузе. ${line}`,
+      noPlan:
+        "Проект на паузе, по плану агент не запустится. Чтобы запустить его всё равно, выберите аккаунт.",
+      /** Where no list of accounts is at hand. */
+      noPlanHere: "Проект на паузе, по плану агент не запустится.",
+      planItem: "По плану проекта: проект на паузе",
     },
     /** The refusal of a restart after a limit whose wait is over (ADE-484). */
     waitOver: "Агент уже не ждёт, перезапуск не нужен.",
@@ -973,7 +1162,7 @@ export const ru: typeof en = {
       pending: "Агент ещё не подтвердил сессию.",
       unverified: "Сессия не подтверждена.",
       missing: "Файл сессии недоступен.",
-      lease_held: `Сессия занята: ${appName} ещё не убедился, что прежний процесс агента завершён.`,
+      lease_held: `Продолжить этот разговор пока нельзя: он открыт в терминале, или ${appName} ещё не убедился, что прежний процесс агента завершён.`,
       other_client:
         "Сессию другого клиента продолжить нельзя: новый агент получит контекст файлом.",
       not_found: "Аккаунт не найден.",
@@ -1319,6 +1508,8 @@ export const ru: typeof en = {
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
         `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+      notRestarted: (reason: string) =>
+        `adehq не перезапустил его сам: ${reason}.`,
       goOn: "Перезапустить и продолжить",
       goOnWarning:
         "Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.",
@@ -1332,6 +1523,10 @@ export const ru: typeof en = {
       returnStopPending: "Ожидает остановки",
       returnStopWarning:
         "При остановке сейчас черновик или запрос из очереди может потеряться.",
+      /** A lead or PM without an open wait (docs/contracts/tasks.md 9.2). */
+      deaf: "не слышит сообщения",
+      /** Under that mark in the role's own tab: what to do. */
+      deafAdvice: `Роль не ждёт сообщений команды. Напишите ей в терминале: после ответа ${appName} напомнит ей слушать.`,
       unreadMail: "Непрочитанные сообщения",
       /** The mark by a role's name; its label names what is counted. */
       unreadMailCount: (count: number) =>
@@ -1403,10 +1598,15 @@ export const ru: typeof en = {
         `${role} не может продолжить: аккаунт на паузе до ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
         `${role}: пауза аккаунта закончилась, запустите агента снова`,
+      moveOverloaded: (role: string, until: string) =>
+        `${role} не может продолжить: модель сейчас перегружена у поставщика. ${appName} попробует снова ${at(until)}.`,
+      moveStartAgain: (role: string) => `${role}: запустите агента снова`,
       moveTo: "Аккаунт",
       moveUnsentLoss:
         "Если в терминале остался неотправленный текст, он пропадёт.",
       moveBillingWarning: `${appName} не подтвердил оплату по подписке. Перенос может повлечь расходы на API.`,
+      moveBillingChanged:
+        "Перенос не начат: оплата по подписке больше не подтверждается. Чтобы всё равно перенести, нажмите «Перенести» ещё раз.",
       moveApply: "Перенести",
       moveClient: "Antigravity поддерживает один аккаунт.",
       moveNotAtLimit:
@@ -1440,12 +1640,16 @@ export const ru: typeof en = {
         codex_trust_pending: `В этом аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента и подтвердите хуки, когда Codex спросит.`,
         account_held: "Этот аккаунт на паузе.",
         slowed: "Лимит этого аккаунта на исходе, остаток сохранён.",
+        model_overloaded:
+          "Модель на этом аккаунте сейчас перегружена у поставщика.",
         unavailable: "Этот аккаунт недоступен для переноса.",
       } as Partial<Record<string, string>>,
       moveSkippedHeld: (until: string) =>
         `Этот аккаунт на паузе до ${moment(until)}.`,
       moveSkippedSlowed: (until: string) =>
         `Лимит этого аккаунта на исходе, остаток сохранён до ${moment(until)}.`,
+      moveSkippedOverloaded: (until: string) =>
+        `Модель на этом аккаунте сейчас перегружена у поставщика. ${appName} попробует снова ${at(until)}.`,
       moving: "Пока идёт перенос, ввод в терминал закрыт.",
       moveStep: {
         waiting_turn_end: "Перенос: ждём конец хода",
@@ -1458,6 +1662,8 @@ export const ru: typeof en = {
       movePreparingShared: "Перенос: проверяем общую историю сессии",
       moveDone: (label: string) => `Сессия перенесена на «${label}».`,
       moveRolledBack: "Перенос не удался, сессия вернулась на прежний аккаунт.",
+      moveBillingReturned:
+        "Перенос отменён: перед запуском оплата по подписке перестала подтверждаться. Агент вернулся на прежний аккаунт.",
       moveOldLost:
         "Перенос не удался, и сессия не запустилась даже на прежнем аккаунте. Запустите её кнопкой «Продолжить».",
       moveInterrupted: "Перенос прерван.",
@@ -1604,8 +1810,9 @@ export const ru: typeof en = {
     demoTitle: "Демо-терминал",
     screen: "Ввод в терминал",
     skip: "К терминалу",
-    keyboardExit: "Ctrl+Shift+F6 возвращает фокус из терминала.",
-    keyboardShell: "Ctrl+Shift+K передаёт Ctrl+K в терминал.",
+    keyboardExit: (keys: string) => `${keys} возвращает фокус из терминала.`,
+    keyboardShell: (keys: string, sent: string) =>
+      `${keys} передаёт ${sent} в терминал.`,
     output: {
       title: "Действия с выводом",
       /** ADE-266: the floating bar's short label. */
@@ -1640,6 +1847,15 @@ export const ru: typeof en = {
       code: (code: number) => `Агент завершился с ошибкой (код выхода ${code})`,
       signal: (signal: string) =>
         `Агент завершился с ошибкой (сигнал ${signal})`,
+    },
+    endedUnreported: {
+      ended: "Новая сессия закончилась раньше, чем агент прислал первый отчёт.",
+      back: "Роль вернулась к прежней сессии.",
+      worked: "Агент мог поработать над сообщением, с которым его запустили.",
+      output:
+        "Его вывод остался в терминале, посмотрите его, прежде чем отправлять сообщение снова.",
+      check:
+        "Проверьте, что уже сделано, прежде чем отправлять сообщение снова.",
     },
     transcript: {
       show: "Показать вывод",
@@ -1695,6 +1911,8 @@ export const ru: typeof en = {
         retry: "Повторить отправку",
         queued: (count: number) => `В очереди: ${count}`,
         offline: "Ожидаем Claude Code",
+        /** ADE-612: nothing is starting, and a message is refused until then. */
+        stopped: "Агент остановлен. Запустите его, чтобы отправить сообщение.",
         message: "Сообщение",
         mail: "Уведомление о письме",
         permission: (tool: string) => `Разрешить ${tool}?`,
@@ -1778,6 +1996,7 @@ export const ru: typeof en = {
       call: "Вызов",
       callFailed: "Вызов завершился ошибкой",
       noResult: "Ответа пока нет",
+      compacted: "Контекст сжат",
       result: "Результат",
       error: "Ошибка",
       truncated: "Текст обрезан.",
@@ -1976,6 +2195,7 @@ export const ru: typeof en = {
     kinds: {
       proposals: "Предложения",
       questions: "Вопросы",
+      unread: "Не читают сообщения",
       permissions: "Агенты ждут вас",
       approvals: "Разрешения: действия в adehq",
       moves: "Остановленные переносы",
@@ -1988,12 +2208,22 @@ export const ru: typeof en = {
         `Не удалось прочитать предложения проекта «${project}».`,
       questions: (project: string) =>
         `Не удалось прочитать вопросы проекта «${project}».`,
+      unread: (project: string) =>
+        `Не удалось проверить, кто не читает сообщения в проекте «${project}».`,
       permissions: () => "Не удалось прочитать, что просят разрешить агенты.",
       approvals: () => "Не удалось прочитать запросы на разрешение.",
       moves: () => "Не удалось прочитать остановленные переносы.",
       merges: (project: string) =>
         `Не удалось проверить, что готово к слиянию в проекте «${project}».`,
     },
+    /** On a question that went up to the owner. A role's name is not declined. */
+    noAnswer: (role: string, minutes: number) =>
+      minutes < 60
+        ? `${role}: нет ответа уже ${numbers.format(minutes)}\u00a0мин`
+        : `${role}: нет ответа уже ${numbers.format(Math.floor(minutes / 60))}\u00a0ч`,
+    noAnswerOfBoth: (role: string, pm: string) => `${role} и ${pm}: нет ответа`,
+    doesNotRead: (role: string, count: number) =>
+      `${role} не читает сообщения о своих задачах: ${numbers.format(count)}`,
     /** On the row a pressed notification opened. */
     fromNotice: "Из уведомления",
     retry: "Повторить",
@@ -2006,6 +2236,27 @@ export const ru: typeof en = {
     resumedIdle: (role: string) =>
       `${role}: сессия возобновлена, напишите агенту`,
     limitReset: (role: string) => `${role}: лимит сброшен, напишите агенту`,
+    /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
+    restartObstacle: {
+      off: "перезапуск после сброса лимита выключен в настройках роли",
+      other_authority: "роль возвращает не adehq",
+      unsupported: "этот клиент нельзя перезапустить с сообщением",
+      unverified: "сессия не подтверждена",
+      metered: "аккаунт может тратить сверх плана",
+      account_held: "аккаунт на паузе",
+      home: "папка аккаунта недоступна",
+      already_restarted: "после этого сброса его уже перезапускали",
+      typed: "после остановки в терминале печатали",
+      unsent:
+        "в терминале может быть неотправленный текст или сообщение в очереди",
+      background: "работает фоновая команда агента",
+      background_unknown: "неизвестно, остались ли фоновые команды",
+      limit_again: "лимит аккаунта снова исчерпан",
+      no_reading: "нет свежих данных о лимите",
+      gate: "достигнут потолок аккаунта или доля проекта",
+      paused: "проект на паузе",
+      refused: "запуск сейчас не разрешён",
+    },
     asksAboutHooks: (role: string) =>
       `${role}: Codex спрашивает о хуках ${appName}`,
     answerInTerminal: "Ответьте в терминале",
@@ -2018,6 +2269,65 @@ export const ru: typeof en = {
       not_started: "проверка не началась, ни автор, ни ПМ не запущены",
       no_change: "проверка стоит без изменений, ни автор, ни ПМ не запущены",
       approval: "прогон ждёт вашего одобрения",
+    },
+    /** «Обзор» under what waits: each project's agents and limits in short. */
+    now: {
+      title: "Сейчас в проектах",
+      stands: (count: number) =>
+        counted(count, {
+          one: "встал",
+          few: "встали",
+          many: "встали",
+          other: "встали",
+        }),
+      works: (count: number) =>
+        counted(count, {
+          one: "работает",
+          few: "работают",
+          many: "работают",
+          other: "работают",
+        }),
+      idle: (count: number) =>
+        counted(count, {
+          one: "свободен",
+          few: "свободны",
+          many: "свободны",
+          other: "свободны",
+        }),
+      stopped: "остановлен",
+      lost: "прерван",
+      noTask: "нет задачи",
+      tasksLoading: "читаю задачи…",
+      tasksFailed: "задачи не прочитаны",
+      openProject: "Открыть проект",
+      openLimits: "Открыть лимиты проекта",
+      left: (percent: string) => `осталось ${percent}`,
+      reached: "лимит исчерпан",
+      unknown: "лимит неизвестен",
+      noAccounts: "нет аккаунтов",
+      limitLoading: "читаю лимит…",
+      /** The rest of the card was read, so the line names the limits. */
+      limitsFailed: "Не удалось получить лимиты от ядра adehq.",
+      others: (count: number) => `ещё ${numbers.format(count)}`,
+      othersUnknown: (count: number) =>
+        counted(count, {
+          one: "неизвестен",
+          few: "неизвестны",
+          many: "неизвестны",
+          other: "неизвестны",
+        }),
+      withoutAgents: (count: number) =>
+        `Без агентов: ${counted(count, {
+          one: "проект",
+          few: "проекта",
+          many: "проектов",
+          other: "проекта",
+        })}`,
+      noProjects: "Проектов пока нет.",
+      /** Around the link to the section «Проекты». */
+      createIn: { before: "Новый проект создаётся в разделе «", after: "»." },
+      away: "Нет связи с ядром adehq. Кто чем занят, сейчас неизвестно.",
+      loading: "Загружаем проекты…",
     },
     /** The count in the left panel, as it is read out. */
     count: (count: number) => `Ждёт вас: ${count}`,
@@ -2351,8 +2661,45 @@ export const ru: typeof en = {
     /** A time the core recorded: «14:05» today, «12 дек., 14:05» before. */
     at: (iso: string) => moment(iso),
     ago,
-    /** tasks.md 2.4: the holder stopped and did not return the task. */
-    workerEnded: "закончил ход, но не вернул задачу",
+    /** tasks.md 9.2: why the holder of a task stopped. */
+    stop: {
+      turnEnded: "ход закончен, задача не сдана",
+      silent: (minutes: number) =>
+        `не подаёт признаков работы уже ${numbers.format(minutes)} мин`,
+      exited: "агент завершился, задача не сдана",
+      exitedGoesOn: `агент завершился, ${appName} запустит его снова`,
+      needsAnswer: "ждёт вашего ответа",
+      needsApproval: "ждёт вашего разрешения",
+      limit: "лимит исчерпан",
+      limitUntil: (time: string) => `лимит исчерпан до ${time}`,
+      limitReset: "лимит сброшен, но агент не продолжил",
+      noAccount: "лимит исчерпан, другого аккаунта нет",
+      noAccountUntil: (time: string) => `нет свободного аккаунта до ${time}`,
+      noAccountGoesOn: (time: string | null) =>
+        `нет свободного аккаунта, ${appName} попробует снова${time ? ` после ${time}` : ""}`,
+      waitOver: "пауза закончилась, запустите агента снова",
+      /** The bounds that a person set; what follows stands behind one. */
+      ceiling: "достигнут потолок подписки",
+      share: "проект израсходовал свою долю аккаунта",
+      overflow: "превышен порог резервного аккаунта",
+      resetsAt: (bound: string, time: string) => `${bound}, сброс в ${time}`,
+      /** Behind a bound or behind the limit itself. */
+      goesOnAfter: (bound: string, time: string | null) =>
+        `${bound}, продолжит сам после ${time ?? "сброса"}`,
+      accountRemoved: "аккаунт убран из плана проекта",
+      resumedIdle: "сессия возобновлена, но агент не продолжил",
+      startUnconfirmed: "запуск не подтверждён",
+      signedOut: "нужно снова войти в аккаунт",
+      turnFailed: "ответ прервался из-за ошибки",
+      refused: "модель отказалась отвечать из-за содержания запроса",
+      refusedReview:
+        "ревью не закончено: модель отказалась отвечать из-за содержания",
+      /** Under a refusal on the task; `role` gave out the work. */
+      refusedNote: (role: string | null) =>
+        `${appName} не повторяет такой запрос.${role ? ` Что делать дальше, решает ${role}.` : ""}`,
+      /** A reason that this window does not know. */
+      unknown: "агент остановился",
+    },
     /** The project page's «ПМ» and «Команда» cards, filled from the team. */
     cards: {
       loading: "Загружаем…",
@@ -2515,6 +2862,7 @@ export const ru: typeof en = {
         session_changed: "Смена сессии",
         reassigned: "Переназначение работы",
         worker_ended: "Агент остановился",
+        raised: "Без ответа: сообщено ПМ",
         head_changed: "Обновление коммита",
         dispatch_queued: "Назначение в очереди",
         dispatch_settled: "Результат назначения",
@@ -2530,6 +2878,7 @@ export const ru: typeof en = {
         reopened: "Повторное открытие",
         regression: "Повторное открытие из-за ошибки",
       },
+      raisedToOwner: "Без ответа: сообщено вам",
       system: appName,
       taskArchived: "Задача в архиве",
       taskMoved: "Перемещение задачи",
@@ -2677,6 +3026,11 @@ export const ru: typeof en = {
         label: (asker: string) => `Ваш ответ для ${asker}`,
         send: "Ответить",
         sent: (asker: string) => `Ответ для ${asker} отправлен.`,
+        // While the text is still being written, and once it was sent
+        // (tasks.md 3.6).
+        closed: "Вопрос уже закрыт. Ваш текст ещё не отправлен.",
+        keep: "Сохранить как заметку",
+        noted: "Вопрос уже закрыт. Ваш текст сохранён в задаче как заметка.",
       },
       write: {
         // A role's name cannot be declined after a verb, so it is addressed.
@@ -3766,6 +4120,9 @@ export const ru: typeof en = {
       developerModeHint: "Показывает в настройках демо-данные и демо-терминал.",
     },
     language: { label: "Язык", names: { ru: "Русский", en: "English" } },
+    theme: {
+      names: { dark: "Тёмная", light: "Светлая", system: "Как в системе" },
+    },
     sectionLater: "Пока нет данных",
     system: "Система: в норме",
     user: "Владелец",
@@ -3837,6 +4194,7 @@ export const ru: typeof en = {
         limit: "лимит исчерпан",
         move_blocked: "лимит исчерпан",
         account_held: "аккаунт на паузе",
+        model_overloaded: "модель перегружена",
         hold_ended: "запустите снова",
         start_unconfirmed: "запуск не подтверждён",
         resumed_idle: "сессия возобновлена, нужно сообщение",
@@ -4031,7 +4389,7 @@ export const ru: typeof en = {
       disk: "На диске свободно",
       average: "Нагрузка за минуту",
       sampling: "Собираем показатели нагрузки.",
-      unsupported: "Нагрузка пока доступна только на Linux.",
+      unsupported: "Нагрузка пока доступна только на Linux и macOS.",
       unavailable: "Не удалось прочитать нагрузку на компьютере.",
       pendingCpu: "Измеряем",
       project: "(проект)",
@@ -4167,6 +4525,124 @@ export const ru: typeof en = {
   },
   localModels: {
     simpleEngines: "Простые движки",
+    engines: {
+      title: "Движки",
+      intro: "Программы, которые запускают модели на этом компьютере.",
+      devices: "Видеокарты",
+      noDevices: "Видеокарты не найдены",
+      device: (name: string, memory: string) => `${name} · ${memory}`,
+      cards: (count: number, name: string) => `${count} × ${name}`,
+      unified: "Память общая с системой",
+      names: {
+        strata: "Strata",
+        vllm: "vLLM",
+        llama_server: "llama-server",
+        ollama: "Ollama",
+      },
+      platforms: {
+        "linux-x86_64": "Linux x86-64",
+        "linux-arm64": "Linux ARM64",
+        "macos-arm64": "macOS на Apple Silicon",
+        "windows-x86_64": "Windows x86-64",
+      },
+      backends: {
+        cpu: "CPU",
+        cuda13: "CUDA 13",
+        hip: "HIP",
+        metal: "Metal",
+        rocm: "ROCm",
+        vulkan: "Vulkan",
+      },
+      install: {
+        not_installed: "Не установлен",
+        installing: "Устанавливается…",
+        staged: "Новая версия готова к запуску",
+        installed: "Установлен",
+      },
+      process: {
+        stopped: "Остановлен",
+        running: "Работает",
+        crashed: "Неожиданно завершил работу",
+        failed: "Не запустился",
+      },
+      transitions: {
+        starting: "Запуск…",
+        stopping: "Остановка…",
+        rolling_back: "Запуск предыдущей версии…",
+      },
+      version: (version: string) => `Версия ${version}`,
+      model: (model: string) => `Модель ${model}`,
+      cpuFallback: "Можно запустить на процессоре",
+      noCpuFallback: "Нужна видеокарта",
+      cpuOnly: "Только на процессоре",
+      gpu: {
+        none: "Без видеокарты",
+        verification_pending: "На видеокарте пока не проверен",
+        verified: "Проверен на видеокарте",
+      },
+      refusals: {
+        no_adapter: "adehq пока не запускает этот движок",
+        unsupported_system: "Для этой системы сборки нет",
+        no_package: "Проверенного пакета этой сборки пока нет",
+        incompatible_glibc:
+          "Версия glibc на этом компьютере не подходит пакету",
+        amdgpu_unavailable: "Драйвер amdgpu не загружен",
+        kfd_access: "Нет доступа к видеокарте: /dev/kfd",
+        render_node_access: "Нет доступа к видеокарте: /dev/dri",
+      },
+      placementRefusals: {
+        unknown_device: "Выбранной видеокарты сейчас нет",
+        backend_unsupported: "Выбранные видеокарты не подходят этой сборке",
+        tensor_parallel_unsupported:
+          "Этот движок не делит модель между видеокартами",
+        device_count: "Число видеокарт не совпадает с числом частей модели",
+        no_cpu_path: "У этой сборки нет режима процессора",
+        shards: "Модель нельзя разделить на столько частей",
+      },
+      onCpu: "процессор",
+      tensorParallel: (count: number) => `частей модели: ${count}`,
+      requested: (placement: string) => `Выбрано: ${placement}`,
+      effective: (placement: string) => `Сейчас: ${placement}`,
+      placement: (placement: string) => `Устройство: ${placement}`,
+      gpuWait:
+        "Установить и запустить можно будет после проверки на видеокарте.",
+      modelLabel: "Модель",
+      install_accelerated: "Установить",
+      install_cpu: "Установить для процессора",
+      cancel: "Отменить установку",
+      run_accelerated: "Запустить на видеокарте",
+      run_cpu: "Запустить на процессоре",
+      stop: "Остановить",
+      phases: {
+        downloading: "Скачивание…",
+        verifying: "Проверка загрузки…",
+        extracting: "Распаковка…",
+        cancelling: "Отмена установки…",
+        publishing: "Сохранение установки…",
+        installed: "Установка завершена",
+        cancelled: "Установка отменена",
+        failed: "Не удалось установить движок",
+      },
+      failures: {
+        unqualified: "Для этой системы нет проверенного пакета.",
+        invalid_pin: "Данные проверенного пакета неверны.",
+        busy: "Движок занят. Повторите после завершения операции.",
+        storage: "Не удалось прочитать или записать файлы движка.",
+        download:
+          "Не удалось скачать пакет. Проверьте подключение и повторите установку.",
+        cancelled: "Установка отменена.",
+        digest_mismatch:
+          "Контрольная сумма пакета не совпала. Движок не установлен.",
+        invalid_archive: "Не удалось распаковать проверенный пакет.",
+        package_missing: "Выбранная версия движка отсутствует.",
+        process: "Не удалось запустить или остановить движок.",
+        readiness: "Движок завершил работу или не прошёл проверку запуска.",
+        recovery_required:
+          "Не удалось проверить, что прежний процесс движка остановлен. Перезагрузите компьютер и повторите попытку.",
+      },
+      diskShortage: (need: string, available: string) =>
+        `Для установки нужно ${need} свободного места. На диске доступно ${available}.`,
+    },
     runtimeName: "Ollama",
     external: "Внешняя Ollama",
     llama: {
@@ -4513,7 +4989,7 @@ export const ru: typeof en = {
       forecast: {
         lasts_until_reset: "Хватит до сброса",
         runs_out_before_reset: "Исчерпается до сброса",
-        not_enough_data: "Мало данных",
+        not_enough_data: "Прогноз: мало данных",
         riskShort: (time: string | null) =>
           time ? `кончится ${at(time)}` : "кончится до сброса",
         pace: (rate: number, minutes: number) =>
@@ -4644,6 +5120,11 @@ export const ru: typeof en = {
         "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
       incomplete: "Прочитаны не все окна",
       classes: { five_hour: "5 ч", week: "Неделя" },
+      /** The model groups Antigravity limits together, by its own names. */
+      groups: {
+        "Gemini Models": "Gemini",
+        "Claude and GPT models": "Claude и GPT",
+      } as Partial<Record<string, string>>,
       names: { quota: "Квота", spend_limit: "Лимит расходов", month: "Месяц" },
       resets: (time: string) => `сброс ${moment(time)}`,
       notLater: (time: string) => `не позже ${moment(time)}`,
@@ -4683,6 +5164,42 @@ export const ru: typeof en = {
       noCurrentWindow: "окна сброшены, новых данных нет",
       unknown: "нет данных",
       qwenShare: "доля не считается: у квоты Qwen Code нет начала окна",
+      pace: {
+        slowed: "Замедлен",
+        room: (percent: string) => `Новым агентам осталось ${percent}`,
+        noRoom: "Новым агентам места нет",
+        here: "здесь",
+        onTheseModels: "на этих моделях",
+        until: (time: string | null) =>
+          time ? `до ${moment(time)}` : "до сброса лимита",
+        no_room: (window: string, used: string, until: string, place: string) =>
+          `${window}: занято ${used}. Новые агенты ${place} не запускаются ${until}.`,
+        reserve_reached: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: занято ${used}, остальное вы оставили в запас. Новые агенты ${place} не запускаются ${until}.`,
+        new_worker_room: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: занято ${used}, остаток оставлен начатой работе. Новые агенты ${place} не запускаются ${until}.`,
+        high_risk_margin: (
+          window: string,
+          used: string,
+          until: string,
+          place: string,
+        ) =>
+          `${window}: занято ${used}. Важные задачи ${place} не начинаются ${until}: лимита может не хватить, чтобы их закончить.`,
+        claude_week_spare: (used: string, until: string) =>
+          `Неделя: занято ${used}. Если на другом аккаунте Claude занято меньше ${percentOf(50)}, новые агенты ${until} сначала берут его.`,
+        weekly_pace: (end: string, reset: string) =>
+          `При таком расходе недельный лимит кончится примерно ${at(end)}, раньше сброса ${moment(reset)}. Новые агенты сначала берут другую подходящую модель, если она есть.`,
+      },
       until: (time: string) => `до ${moment(time)}`,
     },
     spend: {
@@ -5034,6 +5551,8 @@ export const ru: typeof en = {
       clientUnavailable: "Клиент или действие на этой платформе недоступны",
       billing: "Не подтверждена работа по подписке",
       held: "Аккаунт на паузе",
+      overloaded: "Модель сейчас перегружена у поставщика",
+      paused: "Проект на паузе",
       noCandidate: "Нет доступного аккаунта",
       noRoles: "Добавьте роль, чтобы посмотреть выбор аккаунта.",
       resume: "Продолжит сессию, если клиент подтвердит перенос",
@@ -5053,8 +5572,6 @@ export const ru: typeof en = {
       notImported: "Не переносится",
       withoutEffect: `Эти правила в ${appName} не действуют`,
       withoutEffectHelp: `В файлах заданы бюджеты, ограничения или запреты, которые ${appName} не применяет. Настройте нужные до перехода.`,
-      burstPlace: (section: string, json: string) =>
-        `${appName} ограничивает новые сессии для каждого аккаунта: Настройки → ${section} → «${json}», burst_max в account_rules.`,
       refreshed:
         "Предпросмотр обновлён. Выбор для неизменившихся строк сохранён.",
       removed: (rows: string) => `Больше нет в предпросмотре: ${rows}`,
@@ -5065,7 +5582,7 @@ export const ru: typeof en = {
       homePolicy:
         "Аккаунты используют существующие папки. После перехода сохраните доступ к ним. Вход проверяется отдельно.",
       deferred:
-        "Бюджеты API, веса, правила кредитов, восстановление и компакция переносятся отдельно. Сессии сохраняются для будущего восстановления. Клиенты при импорте не запускаются.",
+        "Бюджеты API, веса аккаунтов, правила кредитов и восстановление импорт не переносит. Сессии сохраняются для будущего восстановления. Клиенты при импорте не запускаются.",
       holds:
         "Я проверил временные паузы в роутере. Их нужно обработать отдельно.",
       preview: "Предпросмотр",
@@ -5099,12 +5616,8 @@ export const ru: typeof en = {
       makeDefault: "Назначить первым аккаунтом клиента по умолчанию",
       default: "Аккаунт клиента по умолчанию",
       ceiling: "Потолок подписки (%)",
-      ceilingHint: (
-        cap: number,
-        reserve: number | null,
-        threshold: number | null,
-      ) =>
-        `Предложено ${cap}%. Потолок из резерва ${reserve ?? "не задан"}, из порога Claude ${threshold ?? "не задан"}.`,
+      ceilingHint: (cap: number) =>
+        `Предложено ${cap}%: при таком расходе роутер переключает аккаунт Claude.`,
       paused:
         "Нулевой потолок приостанавливает аккаунт до изменения в настройках.",
       change: (before: string, after: string) =>
@@ -5162,9 +5675,110 @@ export const ru: typeof en = {
       share: "Доля лимитов подписок для проекта (%)",
       project: "Проект",
       session: "Сессия для восстановления",
-      effortDeferred: `Для переноса усилия нужна поддерживаемая модель. Сохраняется текущее усилие ${appName}.`,
+      take: "Взять из роутера",
+      keepOwn: "Оставить",
+      left: (count: number) => `Осталось выбрать: ${count}`,
+      rules: {
+        title: "Правила выбора моделей",
+        intro:
+          "В роутере заданы другие правила. Выберите для каждого: взять из роутера или оставить.",
+        now: (value: string) => `Сейчас в ${appName}: ${value}`,
+        router: (value: string) => `В роутере: ${value}`,
+        fable: "Модели Fable",
+        allowed: "разрешены",
+        notAllowed: "запрещены",
+        effort: "Самое высокое усилие",
+        noLevel: (level: string) =>
+          `В правилах ${appName} нет уровня ${level}, вместо него будет max.`,
+        claudeReserve: "Беречь недельный лимит Claude",
+        reserveOn: (kinds: string) =>
+          kinds ? `да, на Claude остаются: ${kinds}` : "да",
+        reserveOff: "нет",
+        burst: "Новые сессии на аккаунт за 20 минут",
+        burstHelp: "Если число меняли на время, оставьте своё.",
+        burstNone: `В роутере 0, новые сессии запрещены. В ${appName} наименьшее значение 1, правило не переносится.`,
+        accountReserve: (account: string) => `Запас аккаунта «${account}»`,
+        accountReserveHelp: (percent: number) =>
+          `Когда свободно ${percent}% или меньше, новая работа не начинается, начатая продолжается.`,
+        project: (project: string) => `Проект «${project}»`,
+        paused: "на паузе",
+        active: "работает",
+        pauseHelp: `На паузе ${appName} не запускает агентов по плану.`,
+        createsFile: `Вместе с правилами сохранится нынешний список моделей по видам работы. Новые версии ${appName} его не изменят.`,
+        damaged:
+          "Файл правил выбора повреждён, перенести правила нельзя. Исправьте его в настройках.",
+        saved: (count: number) => `Сохранено правил выбора: ${count}.`,
+        notSaved: `Правила выбора не сохранены. ${appName} работает по прежним правилам.`,
+        saveAgain: "Сохранить правила ещё раз",
+        changed:
+          "Правила выбора изменились во время импорта. Откройте импорт ещё раз и сравните их.",
+        expired: "Откройте импорт ещё раз и сравните правила выбора.",
+      },
+      /** What a rule without effect is about, beside its place in the files. */
+      fields: {
+        noClaudeReviews: "Claude не делает ревью",
+        standingAstra: "Отдельное усилие для постоянных ролей на Astra",
+        grantOnly: "Ключ API тратит только грант",
+        ceiling: "Потолок расходов",
+        exclude: "Кого не брать на работу по гранту",
+        dutyNotes: "Указания дежурному",
+      },
+      reread: {
+        title: "После сжатия контекста",
+        corrections: "Поправки",
+        restart: "Состояние",
+        notChosen: "Не выбрано",
+        left: "Не перечитываются:",
+        enabled: (setting: string) =>
+          `После сжатия контекста роль получит эти файлы. Импорт включит «${setting}».`,
+        incomplete: "Роль не получит файлы после сжатия, пока не выбраны оба.",
+        kept: "У роли уже выбраны оба файла, импорт их не меняет.",
+        client: (client: string) =>
+          `У ${client} ${appName} не возвращает файлы после сжатия.`,
+        standingOnly: "Файлы после сжатия получает только постоянная роль.",
+        tooLong: (limit: number) =>
+          `Файлов для перечитывания больше ${limit}, импорт их не переносит.`,
+        project: (project: string) => `Проект «${project}»: файлы правил`,
+        none: "нет",
+        decisions: "решения",
+        noDecisions: "файла решений нет",
+        projectHelp: (setting: string) =>
+          `Эти файлы получат роли, у которых включено «${setting}».`,
+        whole:
+          "Берётся весь файл, а не отдельные разделы. Роль получит начало и указание прочитать остальное.",
+        outside: "вне папки проекта, не переносится.",
+        native: "Claude перечитает сам.",
+        missing: "файла нет, не переносится.",
+        notMarkdown: (file: string) =>
+          `Файл решений ${file} не переносится: ${appName} читает только .md.`,
+      },
+      model: {
+        question: (role: string) => `Модель и усилие роли «${role}»`,
+        row: (model: string | null, effort: string | null) =>
+          model
+            ? `Модель: ${model}${effort ? `, усилие ${effort}` : ""}`
+            : `Усилие: ${effort ?? "по умолчанию"}`,
+        pair: (model: string | null, effort: string | null) =>
+          `${model ?? "модель по умолчанию"}${effort ? `, усилие ${effort}` : ""}`,
+        now: (pair: string) => `Сейчас: ${pair}`,
+        router: (pair: string) => `В роутере: ${pair}`,
+        notListed: (client: string) =>
+          `Этой модели нет в списке ${client} для аккаунта.`,
+        notChecked: "Есть ли эта модель у аккаунта, импорт не проверял.",
+        effortUnsupported: (client: string, effort: string) =>
+          `У ${client} нет уровня усилия ${effort}, будет уровень по умолчанию.`,
+        startWith: "Запускать с ней",
+        clientDefault: (client: string) => `Модель по умолчанию ${client}`,
+      },
+      byPlan: "По плану проекта",
+      byPlanHelp: "Клиента, модель и усилие выберет план.",
+      ownAccount: (plan: boolean) =>
+        `Роль будет запускаться на этом аккаунте.${plan ? " Вернуть её на план можно при запуске." : ""}`,
       roleKey: "Ключ роли (pm, lead или ключ воркера)",
       useKey: "Подтвердить ключ роли",
+      standing: "Постоянная роль",
+      standingRoleHelp:
+        "Постоянная роль продолжает работать после сданной задачи.",
       roleAccount: "Аккаунт роли",
       suggested: "Предложен",
       seats: {
@@ -5189,8 +5803,15 @@ export const ru: typeof en = {
         row: (permission: string) => `Права: ${permission}`,
         saved: "Права этих ролей:",
       },
-      receipt: (accounts: number, pins: number, roles: number) =>
-        `Сохранено аккаунтов: ${accounts}, настроек проектов: ${pins}, ролей: ${roles}.`,
+      /** Names what was saved; an import that changed nothing names all three. */
+      receipt: (accounts: number, pins: number, roles: number) => {
+        const nothing = accounts + pins + roles === 0;
+        return `Сохранено ${[
+          ...(nothing || accounts > 0 ? [`аккаунтов: ${accounts}`] : []),
+          ...(nothing || pins > 0 ? [`настроек проектов: ${pins}`] : []),
+          ...(nothing || roles > 0 ? [`ролей: ${roles}`] : []),
+        ].join(", ")}.`;
+      },
       dispositions: {
         new: "Новый",
         reuse: "Использовать существующий",
@@ -5230,6 +5851,8 @@ export const ru: typeof en = {
         source_changed:
           "Выбранные файлы изменились. Откройте новый предпросмотр.",
         destination_changed: `Настройки ${appName} или идентификаторы папок изменились. Откройте новый предпросмотр.`,
+        rules_not_written:
+          "Не удалось записать файл правил. Ничего не сохранено.",
         preview_expired: "Срок предпросмотра истёк. Проверьте выбор заново.",
         choices_required:
           "Заполните обязательные поля и проверьте выбор заново.",
@@ -5248,8 +5871,6 @@ export const ru: typeof en = {
         hold_requires_zero_or_skip:
           "Установите нулевой потолок подписки или пропустите аккаунт.",
         invalid_ceiling: "Укажите целый процент потолка от 0 до 100.",
-        project_paused:
-          "Проект на паузе в роутере. Пропустите строку или снимите паузу в источнике.",
         duplicate_project: "Несколько списков совпали с этим проектом.",
         project_unavailable: `Зарегистрируйте или восстановите проект в ${appName} и повторите предпросмотр.`,
         pin_empty:
@@ -5262,6 +5883,8 @@ export const ru: typeof en = {
         choose_role_project: "Выберите проект роли.",
         source_project_unavailable: `Добавьте исходный проект роли в ${appName} и снова проверьте выбор.`,
         choose_role_account: "Выберите аккаунт роли.",
+        choose_role_model: "Выберите, с какой моделью запускать роль.",
+        invalid_model: "Недопустимое имя модели.",
         duplicate_role_key:
           "Несколько ролей претендуют на этот ключ в проекте.",
         ambiguous_seat: "Выберите ключ PM, лида или воркера.",
@@ -5557,6 +6180,8 @@ export const ru: typeof en = {
     detectFailed: "Не удалось проверить клиентов и их папки.",
     openCode2Description:
       "Текущая версия OpenCode, для новых настроек и плагинов OpenCode 2.",
+    openCode2Off:
+      "Создание картинок и видео, автоматизации OpenCode и публикация файлов в OpenCode Console в adehq выключены.",
     openCode2Pending: "Настройка аккаунтов станет доступна после проверки.",
     clients: {
       open_code2: "OpenCode 2",
@@ -6359,8 +6984,7 @@ export const ru: typeof en = {
       contextUsed: (percent: number) => `Контекст ${percent}%`,
       restartPath: "Файл инструкций для продолжения",
       correctionsPath: "Файл поправок",
-      rereadHint:
-        "Включается после перезапуска в проверенной сессии Claude Code.",
+      rereadHint: "Подействует после перезапуска роли.",
       rereadSaved: "Настройки перечитывания сохранены.",
     },
     projectCompaction: {
@@ -6419,7 +7043,14 @@ export const ru: typeof en = {
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
         account_held: "конца паузы аккаунта",
+        model_overloaded: "пока модель у поставщика освободится",
+        project_paused: "снятия паузы проекта",
+        invalid_pick_policy: "исправления правил выбора моделей",
+        session_open: "пока разговор не завершат в терминале проекта",
       } as Record<string, string>,
+      /** A reason that is a clause takes a comma: «Ждёт, пока роль освободится». */
+      waitingFor: (reason: string) =>
+        `Ждёт${reason.startsWith("пока ") ? "," : ""} ${reason}`,
       nextCheck: (at: string) => `следующая проверка ${moment(at)}`,
       causes: {
         reboot: "после перезагрузки",
@@ -6435,8 +7066,16 @@ export const ru: typeof en = {
         attempts: "три попытки не удались",
         deadline: "прошло восемь дней",
         no_evidence: "сутки нет данных о лимите",
+        project_paused: "проект на паузе",
+        invalid_pick_policy: "правила выбора моделей не читаются",
+        opencode_model_not_chosen: "для OpenCode не выбрана модель",
+        opencode_model_not_found: "OpenCode не нашёл модель",
+        opencode_model_not_confirmed: "OpenCode не подтвердил модель",
+        opencode_content_unreadable:
+          "не прочитаны настройки OpenCode в переменной окружения",
         crash_budget: "три восстановления после сбоя за сутки",
         possible_survivors: "старый процесс может ещё работать",
+        session_open: "разговор открыт в терминале",
         unverified: "сессия не подтверждена",
         binding_changed: "сессия сменилась",
         not_resumable: "сессию нельзя возобновить",
@@ -6466,6 +7105,8 @@ export const ru: typeof en = {
         reason: string | null,
         at: string,
       ) => `${outcome} ${cause}${reason ? `: ${reason}` : ""}, ${moment(at)}`,
+      restarted: (at: string) =>
+        `adehq перезапустил роль после сброса лимита, ${moment(at)}`,
       saved: (title: string) => `«${title}»: восстановление сохранено.`,
     },
     mode: {

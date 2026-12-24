@@ -16,10 +16,19 @@ use super::launch::detect_version;
 
 const QUALIFIED_VERSION: &str = include_str!("../../../runtime/claude-managed-version.txt");
 
+/// The Claude Code that managed dialogue runs, whatever else is installed.
+pub(crate) fn version() -> &'static str {
+    QUALIFIED_VERSION.trim()
+}
+
+/// The qualified platform dependency of this machine (adapters.md 13.6). Windows has none.
 fn pin() -> Option<NpmPackage<'static>> {
     let native = match (host_os(), std::env::consts::ARCH) {
         (HostOs::Linux, "x86_64") => "@anthropic-ai/claude-code-linux-x64",
         (HostOs::Linux, "aarch64") => "@anthropic-ai/claude-code-linux-arm64",
+        // Mac-3: qualified for macOS on both architectures.
+        (HostOs::Macos, "x86_64") => "@anthropic-ai/claude-code-darwin-x64",
+        (HostOs::Macos, "aarch64") => "@anthropic-ai/claude-code-darwin-arm64",
         _ => return None,
     };
     Some(NpmPackage {
@@ -105,7 +114,7 @@ fn package_error(failure: Failure) -> Error<ErrorCode> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         fs,
         sync::{
@@ -127,7 +136,7 @@ mod tests {
             managed::{Queue, Runtime},
         },
         pty::Manager,
-        runtime_packages::tests::{install_npm_fixture, linux_platform},
+        runtime_packages::tests::{install_npm_fixture, npm_platform},
         store::{AccountRecord, Change, Store as Database},
         supervisor::timestamp,
         wire::{
@@ -139,13 +148,40 @@ mod tests {
         },
     };
 
+    /// The platform dependency the qualification recorded for this machine (adapters.md 13.6),
+    /// written apart from `pin`, so a changed row has to change here as well.
+    pub(crate) fn qualified_native() -> Option<&'static str> {
+        match (host_os(), std::env::consts::ARCH) {
+            (HostOs::Linux, "x86_64") => Some("@anthropic-ai/claude-code-linux-x64"),
+            (HostOs::Linux, "aarch64") => Some("@anthropic-ai/claude-code-linux-arm64"),
+            (HostOs::Macos, "x86_64") => Some("@anthropic-ai/claude-code-darwin-x64"),
+            (HostOs::Macos, "aarch64") => Some("@anthropic-ai/claude-code-darwin-arm64"),
+            _ => None,
+        }
+    }
+
+    // Mac-3: on macOS the pin names the darwin build of the machine's architecture, as on Linux
+    // the linux build; only Windows has no managed package.
+    #[test]
+    fn the_managed_package_is_the_qualified_native_build_of_this_machine() {
+        let pin = pin();
+        assert_eq!(pin.as_ref().map(|pin| pin.native), qualified_native());
+        if matches!(host_os(), HostOs::Linux | HostOs::Macos) {
+            let pin = pin.expect("a managed package on Linux and macOS");
+            assert_eq!(pin.runtime, "claude-code");
+            assert_eq!(pin.name, "@anthropic-ai/claude-code");
+            assert_eq!(pin.version, QUALIFIED_VERSION.trim());
+            assert_eq!(pin.executable, Path::new("package/claude"));
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_newer_path_claude_does_not_supply_the_managed_composer() {
         let Some(pin) = pin() else { return };
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
         let (mut platform, machine) = fake::platform(fake::FakeConfig::new(&root)).unwrap();
-        platform.machine_load = linux_platform(&root.join("native")).unwrap().machine_load;
+        platform.machine_load = npm_platform(&root.join("native")).unwrap().machine_load;
         let installed = install_npm_fixture(&platform, &pin).await;
 
         let user_bin = root.join("bin");

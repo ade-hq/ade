@@ -1,0 +1,129 @@
+/* The light theme (ADE-204): the same tokens as `dark.css`, with values for a
+   light page. Components read these tokens only; a raw colour outside this
+   folder fails `scripts/check-policy.mjs`. The contrast pairs are checked in
+   `themes.test.ts`. */
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surfaces and text: a pale grey page, white blocks, raised rows and menus
+     a step darker so they still part from a block. The border is the only
+     edge of some controls, so it keeps 3:1 on all three. */
+  --canvas: #f3f4f8;
+  --surface: #ffffff;
+  --surface-raised: #eef0f5;
+  --border: #83889c;
+  --text: #161a28;
+  --text-muted: #4b5266;
+
+  /* Accent: ADE's violet, its gradient ending warm for the selected chip and
+     the primary button, as in dark. */
+  --accent: #6a48e6;
+  --accent-primary: #5850fc;
+  --accent-gradient-end: #a3237f;
+  --accent-text: #5236d0;
+  --accent-text-soft: #2c1d80;
+  --on-accent: #ffffff;
+  /* Darker on hover, so the white text keeps its contrast. */
+  --accent-primary-hover: #4b44d6;
+
+  /* States */
+  --ok: #17773f;
+  --warn: #8a5800;
+  --danger: #c22f29;
+  /* Darker on hover, so the page-coloured text keeps its contrast. */
+  --danger-hover: #a52520;
+
+  /* ADE's mark */
+  --mark-start: #a48bff;
+  --mark-end: #5850fc;
+
+  /* A light field for artwork made for a light page (the owner's own client
+     icons) */
+  --plate-light: #ffffff;
+
+  /* Terminals: the frame around them and xterm's own palette. The 16 ANSI
+     colours stay readable on the light background, white ones included. */
+  --term-bg: #e8eaf1;
+  --terminal-background: #fbfbfd;
+  --terminal-foreground: #161a28;
+  --terminal-cursor: #5236d0;
+  /* Translucent, in a form xterm's colour parser takes (dark.css): the
+     selection is the accent at 30 % and 16 %, the scrollbar the text colour
+     at 18, 30 and 40 %. */
+  --terminal-selection: #6a48e64d;
+  --terminal-selection-inactive: #6a48e629;
+  --terminal-scrollbar: #161a282e;
+  --terminal-scrollbar-hover: #161a284d;
+  --terminal-scrollbar-active: #161a2866;
+  --terminal-black: #161a28;
+  --terminal-red: #b42318;
+  --terminal-green: #1a7a35;
+  --terminal-yellow: #8a6100;
+  --terminal-blue: #2457c5;
+  --terminal-magenta: #9c2fae;
+  --terminal-cyan: #0f7385;
+  --terminal-white: #5b6170;
+  --terminal-bright-black: #4b5266;
+  --terminal-bright-red: #c0392b;
+  --terminal-bright-green: #23803f;
+  --terminal-bright-yellow: #976c00;
+  --terminal-bright-blue: #3366d6;
+  --terminal-bright-magenta: #a83dbb;
+  --terminal-bright-cyan: #127a8d;
+  --terminal-bright-white: #6b7180;
+
+  /* QR codes: dark modules on a light field in every theme, the way phone
+     cameras read them (the remote pairing panel) */
+  --qr-dark: #000000;
+  --qr-light: #ffffff;
+
+  /* Overlays and shadows */
+  --overlay: rgb(22 26 40 / 0.35);
+  --overlay-strong: rgb(22 26 40 / 0.5);
+  --shadow-popover: 0 0.5rem 1.5rem rgb(22 26 40 / 0.14);
+  --shadow-menu: 0 12px 28px rgb(22 26 40 / 0.14);
+  --shadow-dialog: 0 24px 64px rgb(22 26 40 / 0.2);
+  /* A card's top edge sits a little above the page. */
+  --shadow-card: 0 1px 2px rgb(22 26 40 / 0.06);
+
+  /* Glass: the top bar, quiet buttons and the edge between glass and what
+     is under it. On a light page the glass is milky and its edge a faint
+     dark line. The lines between rows and the frames of cards are that edge
+     too; `--border` is for fields and buttons (ADE-608). */
+  --glass-bar: rgb(255 255 255 / 0.7);
+  --glass-button: rgb(22 26 40 / 0.05);
+  --glass-button-hover: rgb(22 26 40 / 0.09);
+  --glass-edge: rgb(22 26 40 / 0.1);
+
+  /* Glass cards and chips: a translucent fill with a sheen from the top and
+     a hairline edge. */
+  --glass-card: rgb(255 255 255 / 0.66);
+  --glass-chip: rgb(255 255 255 / 0.7);
+  --glass-sheen-top: rgb(255 255 255 / 0.5);
+  --glass-sheen: linear-gradient(
+    180deg,
+    var(--glass-sheen-top),
+    rgb(255 255 255 / 0.1) 45%,
+    rgb(255 255 255 / 0)
+  );
+  --glass-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.8), inset 0 0 0 1px rgb(22 26 40 / 0.06),
+    0 12px 32px -16px rgb(22 26 40 / 0.25);
+
+  /* A project card's tinted foot, where its figures sit. */
+  --card-foot: rgb(22 26 40 / 0.03);
+
+  /* Auras: behind the avatars that matter, and the page's own, which gives
+     the glass some colour to blur. Paler than in dark, so text keeps its
+     contrast. */
+  --aura-violet: rgb(106 72 230 / 0.22);
+  --aura-warm: rgb(163 35 127 / 0.12);
+  --aura-faint: rgb(88 80 252 / 0.1);
+  --page-aura-violet: rgb(112 84 240 / 0.12);
+  --page-aura-warm: rgb(163 35 127 / 0.08);
+  --page-aura-cool: rgb(70 96 230 / 0.08);
+
+  /* The track of a limit's ring. */
+  --ring-track: rgb(22 26 40 / 0.1);
+}

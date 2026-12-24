@@ -1,0 +1,158 @@
+//! What the person reads when the core itself stops an agent (accounts.md 4.4).
+
+use std::fmt::Display;
+
+use chrono::{DateTime, Datelike, TimeZone};
+
+use super::Language;
+use crate::{tasks::ended::AfterStop, wire::accounts::LimitGateKind};
+
+/// Why the core stopped an agent.
+pub(crate) enum Stopped<'a> {
+    /// A bound of the account, and its percentage.
+    Gate(LimitGateKind, u8, &'a str),
+    /// The account left the project's plan; `None` when the person removed it from adehq.
+    Removed(Option<&'a str>),
+    /// The client stood at its limit, and the plan had no account for it.
+    NoSuccessor,
+}
+
+impl Stopped<'_> {
+    /// `now` has the time zone that the person reads the time in.
+    pub(crate) fn text<Tz: TimeZone>(
+        &self,
+        after: &AfterStop,
+        now: &DateTime<Tz>,
+        language: Language,
+    ) -> String
+    where
+        Tz::Offset: Display,
+    {
+        let at = after
+            .until
+            .as_deref()
+            .and_then(|until| clock(until, now, language));
+        let (english, russian): (String, String) = match at {
+            // An overloaded model gives one more try, also after the account left the plan.
+            Some((at, _)) if after.no_account && after.goes_on => (
+                format!("adehq will try again after {at}."),
+                format!("adehq попробует снова после {at}."),
+            ),
+            _ if matches!(self, Self::Removed(_)) => (
+                "It does not go on by itself: start it on another account.".into(),
+                "Сам не продолжит: запустите его на другом аккаунте.".into(),
+            ),
+            Some((at, _)) if after.goes_on => (
+                format!("adehq goes on by itself after {at}."),
+                format!("adehq продолжит сам после {at}."),
+            ),
+            // The end of a hold is not a reset.
+            Some((at, today)) if !after.no_account => {
+                let (on, v) = if today { ("at", "в ") } else { ("on", "") };
+                (
+                    format!(
+                        "It does not go on by itself: start it again after the reset {on} {at}."
+                    ),
+                    format!("Сам не продолжит: запустите его снова после сброса {v}{at}."),
+                )
+            }
+            _ if after.goes_on => (
+                "adehq goes on by itself when there is room.".into(),
+                "adehq продолжит сам, когда появится место.".into(),
+            ),
+            _ => (
+                "It does not go on by itself: start it again when there is room.".into(),
+                "Сам не продолжит: запустите его снова, когда появится место.".into(),
+            ),
+        };
+        match language {
+            Language::English => format!("{}. {english}", self.english()),
+            Language::Russian => format!("{}. {russian}", self.russian()),
+        }
+    }
+
+    fn english(&self) -> String {
+        use LimitGateKind as Gate;
+        let why = match self {
+            Self::NoSuccessor => {
+                return "Stopped at the account limit: the project plan has no eligible successor"
+                    .into();
+            }
+            Self::Gate(Gate::Ceiling, limit, label) => {
+                format!("{label} reached its {limit}% ceiling")
+            }
+            Self::Gate(Gate::ProjectShare | Gate::FiveHourShare, limit, label) => {
+                format!("the project reached its {limit}% share of {label}")
+            }
+            Self::Gate(Gate::OverflowMaximum, limit, label) => {
+                format!("{label} exceeded the {limit}% overflow maximum")
+            }
+            Self::Gate(Gate::VendorLimit, _, label) => format!("{label} reached its vendor limit"),
+            Self::Removed(Some(label)) => format!("{label} left the project account plan"),
+            Self::Removed(None) => "this role's account was removed from adehq".into(),
+        };
+        format!("Stopped at the end of its turn: {why}")
+    }
+
+    fn russian(&self) -> String {
+        use LimitGateKind as Gate;
+        let why = match self {
+            Self::NoSuccessor => {
+                return "Остановлен: лимит исчерпан, в плане проекта нет подходящего аккаунта"
+                    .into();
+            }
+            Self::Gate(Gate::Ceiling, limit, label) => {
+                format!("на аккаунте {label} достигнут потолок {limit}%")
+            }
+            Self::Gate(Gate::ProjectShare | Gate::FiveHourShare, limit, label) => {
+                format!("проект израсходовал свою долю {limit}% аккаунта {label}")
+            }
+            Self::Gate(Gate::OverflowMaximum, limit, label) => {
+                format!("на резервном аккаунте {label} превышен порог {limit}%")
+            }
+            Self::Gate(Gate::VendorLimit, _, label) => {
+                format!("лимит аккаунта {label} исчерпан")
+            }
+            Self::Removed(Some(label)) => format!("аккаунт {label} убран из плана проекта"),
+            Self::Removed(None) => "аккаунт этой роли удалён из adehq".into(),
+        };
+        format!("Остановлен в конце хода: {why}")
+    }
+}
+
+/// "04:30" today and "Dec 28, 04:30" on another day, as the window writes a time, and whether it is
+/// today.
+fn clock<Tz: TimeZone>(
+    until: &str,
+    now: &DateTime<Tz>,
+    language: Language,
+) -> Option<(String, bool)>
+where
+    Tz::Offset: Display,
+{
+    const MONTHS: [&str; 12] = [
+        "янв.",
+        "февр.",
+        "мар.",
+        "апр.",
+        "мая",
+        "июн.",
+        "июл.",
+        "авг.",
+        "сент.",
+        "окт.",
+        "нояб.",
+        "дек.",
+    ];
+    let at = DateTime::parse_from_rfc3339(until)
+        .ok()?
+        .with_timezone(&now.timezone());
+    let time = at.format("%H:%M");
+    let today = at.date_naive() == now.date_naive();
+    let text = match language {
+        _ if today => time.to_string(),
+        Language::English => at.format("%b %-d, %H:%M").to_string(),
+        Language::Russian => format!("{} {}, {time}", at.day(), MONTHS[at.month0() as usize]),
+    };
+    Some((text, today))
+}

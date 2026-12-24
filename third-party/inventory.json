@@ -49,7 +49,10 @@
       "noticeContains": [
         "https://github.com/ollama/ollama/releases/tag/v0.40.22",
         "6145ff43ff5238ad5ff4ddec271f45ab87e6f068dd6be8c288b95417e78c4bc2",
-        "4bb660af9bfc4314f88ee6645860b95c261be56a1c8eaf1614cc97330dbaad1a"
+        "4bb660af9bfc4314f88ee6645860b95c261be56a1c8eaf1614cc97330dbaad1a",
+        "52d17a0e4611b998c30aab437361a93503e0a9d0c9dc89e8f7eec21794aaa042",
+        "8c07d3b7cdc20d8d5a5e129b44f2001e1bd55a06623c448ddcfa91673103f0a8",
+        "5365065ba4c90299453726ad209fbe018afca1f135e120ba0b2a3461e11797b7"
       ],
       "pins": [
         {
@@ -59,13 +62,28 @@
         },
         {
           "file": "crates/ade-core/src/local_models/managed.rs",
-          "pattern": "\"x86_64\" => \\(\\s*\"[^\"]+\",\\s*\"([0-9a-f]{64})\",",
+          "pattern": "const LINUX_AMD64_SHA256: &str\\s*=\\s*\"([0-9a-f]{64})\";",
           "value": "6145ff43ff5238ad5ff4ddec271f45ab87e6f068dd6be8c288b95417e78c4bc2"
         },
         {
           "file": "crates/ade-core/src/local_models/managed.rs",
-          "pattern": "\"aarch64\" => \\(\\s*\"[^\"]+\",\\s*\"([0-9a-f]{64})\",",
+          "pattern": "const LINUX_ARM64_SHA256: &str\\s*=\\s*\"([0-9a-f]{64})\";",
           "value": "4bb660af9bfc4314f88ee6645860b95c261be56a1c8eaf1614cc97330dbaad1a"
+        },
+        {
+          "file": "crates/ade-core/src/local_models/managed.rs",
+          "pattern": "const DARWIN_SHA256: &str\\s*=\\s*\"([0-9a-f]{64})\";",
+          "value": "52d17a0e4611b998c30aab437361a93503e0a9d0c9dc89e8f7eec21794aaa042"
+        },
+        {
+          "file": "crates/ade-core/src/local_models/managed.rs",
+          "pattern": "const WINDOWS_AMD64_SHA256: &str\\s*=\\s*\"([0-9a-f]{64})\";",
+          "value": "8c07d3b7cdc20d8d5a5e129b44f2001e1bd55a06623c448ddcfa91673103f0a8"
+        },
+        {
+          "file": "crates/ade-core/src/local_models/managed.rs",
+          "pattern": "const WINDOWS_ARM64_SHA256: &str\\s*=\\s*\"([0-9a-f]{64})\";",
+          "value": "5365065ba4c90299453726ad209fbe018afca1f135e120ba0b2a3461e11797b7"
         }
       ]
     },
@@ -795,6 +813,7 @@
       "mention": "OpenAI Blossom",
       "prefix": "ui/src/clients/marks/",
       "files": [
+        "ui/src/clients/marks/OAI_OpenAI-Blossom_Black.svg",
         "ui/src/clients/marks/OAI_OpenAI-Blossom_White.svg"
       ],
       "notice": "ui/src/clients/marks/SOURCES.md",
