@@ -128,6 +128,8 @@ export interface TaskMessage {
   delivery?: Delivery;
   /** A question to the owner that has its answer. */
   answered?: boolean;
+  /** Nobody answered in time, so it went up to the owner (tasks.md 3.6). */
+  raisedToOwner?: boolean;
 }
 
 /** What a person asked for, as said, and the brief (tasks.md 1.2). */
@@ -435,7 +437,10 @@ export interface OwnerQuestion {
   from: Party;
   text: string;
   at: string;
+  /** Since it was put to the owner, or went up to them. */
   minutes: number;
+  /** Who left it unanswered until it went up to the owner (tasks.md 3.6). */
+  unansweredBy?: { asked: Party; pm?: Party; sentAt: string };
 }
 
 /** Who reviews: another maker, another role, or nobody required. */

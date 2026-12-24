@@ -1,9 +1,10 @@
 // «Ждёт вас»: what the project's agents wait with, the oldest first
 // (docs/contracts/waiting.md), the approvals agents need (control.md section
-// 10), the questions agents put to the owner (tasks.md 9.2), then the team's tasks
-// waiting for the owner's decision, each newest first. The card previews
-// three of each. A question opens in place with its answer field; the arrow
-// opens «Задачи».
+// 10), the questions agents put to the owner and those nobody else answered
+// (tasks.md 9.2), who does not read what happened to its tasks, then the
+// team's tasks waiting for the owner's decision, each newest first. The card
+// previews three of each. A question opens in place with its answer field;
+// the arrow opens «Задачи».
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
@@ -27,6 +28,9 @@ import type { TeamSession } from "../team/session";
 import { AnswerForm } from "../team/TaskParts";
 import { moveBlockedText } from "../core/moves";
 import { agentWait, waitTitle } from "../waiting/agent-wait";
+import { noAnswer } from "../waiting/raised";
+import { keepFocus, unreadAction } from "../waiting/WaitingRows";
+import { useWaiting } from "../waiting/waiting";
 import type { OwnerQuestion } from "../team/team-source";
 import type { WaitingItem, WaitingKind } from "./overview-source";
 import { Card, ListPreview, NoData, PlaceLink } from "./parts";
@@ -81,12 +85,22 @@ function QuestionRow(props: {
   const [open, setOpen] = createSignal(false);
   const panelId = createUniqueId();
   const asker = () => props.session.partyName(props.question.from);
+  const silent = () => {
+    const by = props.question.unansweredBy;
+    if (!by) return undefined;
+    const pm = by.pm && props.session.partyName(by.pm);
+    return noAnswer(props.session.partyName(by.asked), pm, by.sentAt);
+  };
   const where = () =>
     [props.project, props.question.taskId, asker()]
       .filter((part): part is string => Boolean(part))
       .join(" · ");
   return (
-    <li class="ov-question" data-question={props.question.id}>
+    <li
+      class="ov-question"
+      data-question={props.question.id}
+      data-waiting={props.question.id}
+    >
       <button
         type="button"
         class="ov-row ov-waiting-row"
@@ -98,6 +112,14 @@ function QuestionRow(props: {
         <QuestionIcon />
         <span class="ov-row-main">
           {text.question(asker(), props.question.text)}
+          <Show when={silent()}>
+            {(words) => (
+              <>
+                {" "}
+                <span class="ov-question-silent">{words()}</span>
+              </>
+            )}
+          </Show>
         </span>
         <span class="ov-row-meta">
           {strings.overview.ago(props.question.minutes)}
@@ -154,6 +176,17 @@ export function WaitingCard(props: {
       })
       .sort((a, b) => a.wait.since.localeCompare(b.wait.since));
   const questions = () => props.session?.team.questions ?? [];
+  const waiting = useWaiting();
+  const unread = () =>
+    waiting?.unread().rows.filter((row) => row.projectId === props.projectId) ??
+    [];
+  let questionList: HTMLUListElement | undefined;
+  let card: Element | null | undefined;
+  const noteFocus = keepFocus(
+    () => (questionList?.isConnected ? questionList : undefined),
+    () => questions().map(({ id }) => id),
+    () => card?.querySelector("h3"),
+  );
   const blocked = () =>
     props.terminals?.filter((terminal) => terminal.account_move_blocked) ?? [];
   // A task with an open question shows as that question.
@@ -177,6 +210,7 @@ export function WaitingCard(props: {
     items().length +
     approvals().length +
     questions().length +
+    unread().length +
     blocked().length +
     waits().length;
   const hasConsents = () => keptConsents(props.projectId).length > 0;
@@ -270,12 +304,26 @@ export function WaitingCard(props: {
             {(session) => (
               <ListPreview count={questions().length} initial={waitingShown}>
                 {(limit, id) => (
-                  <ul class="ov-rows" id={id} aria-label={text.questions}>
-                    <For each={questions().slice(0, limit())}>
+                  <ul
+                    class="ov-rows"
+                    id={id}
+                    aria-label={text.questions}
+                    ref={(element) => (questionList = element)}
+                    onFocusIn={(event) => {
+                      card = event.currentTarget.closest(".ov-card");
+                      noteFocus(event);
+                    }}
+                  >
+                    {/* By id: an open one keeps what is typed while the list
+                        is read again. */}
+                    <For
+                      each={questions().slice(0, limit())}
+                      keyed={(question) => question.id}
+                    >
                       {(question) => (
                         <QuestionRow
                           session={session()}
-                          question={question}
+                          question={question()}
                           project={props.projectName ?? ""}
                           onOpen={props.onOpen}
                         />
@@ -285,6 +333,44 @@ export function WaitingCard(props: {
                 )}
               </ListPreview>
             )}
+          </Show>
+          <Show when={unread().length > 0}>
+            <ul class="ov-rows" aria-label={strings.waiting.kinds.unread}>
+              <For each={unread()} keyed={(row) => row.id}>
+                {(row) => {
+                  const tab = () => waiting?.readerTab(row());
+                  return (
+                    <li>
+                      <button
+                        type="button"
+                        class="ov-row ov-waiting-row ov-agent-wait"
+                        data-unread={row().id}
+                        onClick={() => {
+                          const terminal = tab();
+                          if (terminal) {
+                            props.onTerminal?.(terminal.id);
+                            return;
+                          }
+                          const { projectId, taskId } = row();
+                          const key = waiting?.taskKey(projectId, taskId);
+                          if (key) props.onOpen(key);
+                          else props.onAll();
+                        }}
+                      >
+                        <InboxIcon />
+                        <span class="ov-row-main">
+                          {strings.waiting.doesNotRead(
+                            waiting?.reader(row()) ?? "",
+                            row().count,
+                          )}
+                        </span>
+                        <span class="ov-row-meta">{unreadAction(tab())}</span>
+                      </button>
+                    </li>
+                  );
+                }}
+              </For>
+            </ul>
           </Show>
           <Show when={items().length > 0}>
             <ListPreview count={items().length} initial={waitingShown}>

@@ -38,6 +38,7 @@ import type {
 } from "../ipc/wire.generated";
 import { CoreNotReady, type CoreSource } from "../data/core-source";
 import { strings } from "../strings";
+import { raisedToOwner } from "../waiting/raised";
 import { createDemoTeamSource } from "./demo-team-source";
 import { mergeChecksKey, type TaskJournalActions } from "./task-actions";
 import { stoppedOf, type HolderStop, type Stopped } from "./stop";
@@ -165,6 +166,8 @@ interface Feed {
    * 2.4), by task id; null once something happened after it.
    */
   ended: Map<string, Stopped | null>;
+  /** The tasks of the questions that went up to the owner (tasks.md 3.6). */
+  raised: ReadonlySet<string>;
   /** Role ids whose names the window has read, and their names. */
   named: Set<string>;
   names: Record<Party, string>;
@@ -246,6 +249,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         pending: new Map(),
         stop: null,
         ended: new Map(),
+        raised: new Set(),
         named: new Set(),
         names: {},
         summaries: new Map(),
@@ -471,7 +475,13 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       unanswered: true,
       limit: MAIL,
     });
-    return messages.filter((mail) => mail.kind === "question");
+    const questions = messages.filter((mail) => mail.kind === "question");
+    feed.raised = new Set(
+      questions
+        .filter(raisedToOwner)
+        .flatMap(({ task_id }) => (task_id ? [task_id] : [])),
+    );
+    return questions;
   }
 
   /**
@@ -677,6 +687,12 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     await readEnded(client, feed);
   }
 
+  const refreshQuestions = (client: CoreClient, feed: Feed) =>
+    void readQuestions(client, feed).then(
+      (questions) => emit(feed, { kind: "questions", questions }),
+      () => undefined,
+    );
+
   function onEvent(
     client: CoreClient,
     feed: Feed,
@@ -715,6 +731,9 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         // 2.4): a change of status alone reads it again.
         void readMarker(client, feed, summary.id).catch(() => undefined);
       emit(feed, { kind: "task", task: row(feed, summary) });
+      // The end of the work closes a question that went up, and no message
+      // says so.
+      if (feed.raised.has(summary.id)) refreshQuestions(client, feed);
       if (feed.opened.has(summary.id)) refreshDetail(feed, summary.id);
       // An open task whose stack holds this one shows its merge conditions:
       // it reads them again (tasks.md 5.4).
@@ -742,11 +761,12 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       if (mail.task_id && feed.opened.has(mail.task_id))
         refreshDetail(feed, mail.task_id);
       // Delivery and other mail change the thread, never the task's row.
-      if (mail.to.kind === "owner" || mail.from.kind === "owner")
-        void readQuestions(client, feed).then(
-          (questions) => emit(feed, { kind: "questions", questions }),
-          () => undefined,
-        );
+      if (
+        mail.to.kind === "owner" ||
+        mail.from.kind === "owner" ||
+        (mail.kind === "question" && raisedToOwner(mail))
+      )
+        refreshQuestions(client, feed);
     }
   }
 

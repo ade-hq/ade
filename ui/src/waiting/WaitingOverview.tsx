@@ -24,6 +24,7 @@ import {
   QuestionRow,
   ReadFailed,
   Rows,
+  UnreadRow,
   keepFocus,
   type WaitingOpeners,
 } from "./WaitingRows";
@@ -109,6 +110,18 @@ export function WaitingOverview(props: {
                       mail={row()}
                       waiting={waiting()}
                       project={nameOf(row().project_id)}
+                      open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "unread"}>
+                <Rows rows={waiting().unread().rows} label={text.kinds.unread}>
+                  {(row) => (
+                    <UnreadRow
+                      row={row()}
+                      waiting={waiting()}
+                      project={nameOf(row().projectId)}
                       open={props.open}
                     />
                   )}

@@ -301,10 +301,7 @@ function ThreadItem(props: {
 }) {
   const label = () => deliveryLabel(props.message);
   const asks = () =>
-    props.message.kind === "question" &&
-    props.message.to === "owner" &&
-    !props.message.answered &&
-    props.message.id;
+    waitsForOwner(props.session, props.message) && props.message.id;
   return (
     <li
       class="message"
@@ -516,14 +513,21 @@ export function MessagesBody(props: {
   );
 }
 
-/** An open question to the owner in the thread. */
-export function asksOwner(task: Task): boolean {
-  return task.messages.some(
-    (message) =>
-      message.kind === "question" &&
-      message.to === "owner" &&
-      !message.answered,
+/** An open question that the owner is to answer: sent to them, or gone up. */
+function waitsForOwner(session: TeamSession, message: TaskMessage): boolean {
+  if (message.kind !== "question" || message.answered) return false;
+  if (message.to === "owner") return true;
+  // One that went up is the owner's only while the core lists it as open:
+  // the end of the work closes it too (tasks.md 3.6).
+  return (
+    message.raisedToOwner === true &&
+    session.team.questions?.some(({ id }) => id === message.id) === true
   );
+}
+
+/** An open question to the owner in the thread. */
+export function asksOwner(session: TeamSession, task: Task): boolean {
+  return task.messages.some((message) => waitsForOwner(session, message));
 }
 
 // ------------------------------------------------------------ review

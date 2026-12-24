@@ -1,8 +1,9 @@
 // Everything that waits for the owner, over all projects (docs/contracts/
-// tasks.md 9.2, control.md section 10): open proposals, questions,
-// permission requests of running agents, in the dialogue or in the terminal,
-// pending approvals, account moves that are blocked, changes ready to merge,
-// and CI that no agent is there to look at.
+// tasks.md 9.2, control.md section 10): open proposals, questions, roles that
+// do not read what happened to their tasks, permission requests of running
+// agents, in the dialogue or in the terminal, pending approvals, account moves
+// that are blocked, changes ready to merge, and CI that no agent is there to
+// look at.
 // «Обзор» lists it, the left panel counts it, and a single-agent project
 // shows its own proposals from it.
 //
@@ -23,6 +24,7 @@ import { singleAgentMode, type ProjectsSource } from "../data/projects-source";
 import { prepareOperation, type CoreClient } from "../ipc/client";
 import type {
   Common_ControlApproval,
+  Common_TaskActor,
   Common_TaskMail,
   Common_TaskSummary,
   Common_Terminal,
@@ -40,11 +42,19 @@ import {
   type ProjectReads,
 } from "./project-reads";
 import { agentWait } from "./agent-wait";
+import {
+  noAnswer,
+  raisedToOwner,
+  unreadCases,
+  waitsForOwnerSince,
+  type UnreadCase,
+} from "./raised";
 import { createQueue, type Read } from "./reader";
 
 export const waitingKinds = [
   "proposals",
   "questions",
+  "unread",
   "permissions",
   "approvals",
   "moves",
@@ -125,7 +135,8 @@ export const answeredInDialogue = (terminal: Common_Terminal) =>
 /** Since when a row waits. */
 export const waitsSince = {
   proposals: (row: Owner_pages_proposal) => row.current_round.submitted_at,
-  questions: (row: Common_TaskMail) => row.sent_at,
+  questions: waitsForOwnerSince,
+  unread: (row: UnreadCase) => row.since,
   permissions: (row: Common_Terminal) => row.waits?.since ?? row.created_at,
   approvals: (row: Common_ControlApproval) => row.created_at,
   moves: (row: Common_Terminal) =>
@@ -256,6 +267,12 @@ export function createWaiting(source: ProjectsSource) {
     questions: createMemo(() =>
       gather((feed) => feed.questions?.read(), waitsSince.questions),
     ),
+    unread: createMemo(() =>
+      gather((feed) => {
+        const read = feed.unread?.read();
+        return read && { ...read, rows: unreadCases(read.rows) };
+      }, waitsSince.unread),
+    ),
     permissions: createMemo(() =>
       tabs((tab) => Boolean(agentWait(tab)), waitsSince.permissions),
     ),
@@ -313,6 +330,24 @@ export function createWaiting(source: ProjectsSource) {
       }, waitsSince.ci),
     ),
   } satisfies Record<WaitingKind, () => WaitingRows<{ id: string }>>;
+
+  /** The name of a role or a session that sent a message or is to read it. */
+  const partyName = (
+    projectId: string,
+    who: Common_TaskActor | Common_TaskMail["to"],
+  ): string => {
+    if (who.kind === "cli") return who.session;
+    const role =
+      who.kind === "role"
+        ? (core
+            ?.liveRoles?.(projectId)
+            ?.find((role) => role.id === who.role_id) ??
+          core
+            ?.terminals(projectId)
+            .find((terminal) => terminal.agent?.role_id === who.role_id))
+        : undefined;
+    return role?.title ?? strings.team.unknownAgent;
+  };
 
   // Answers being written outlive the row's page: the owner may look at a
   // project before deciding, and a verdict whose reply was lost is retried.
@@ -415,19 +450,27 @@ export function createWaiting(source: ProjectsSource) {
         .rows.find((task) => task.id === taskId)?.key,
     /** The project's open tasks as last read; undefined where it has no list. */
     tasks: (projectId: string) => feeds().get(projectId)?.tasks?.read(),
-    asker(mail: Common_TaskMail): string {
-      const { from } = mail;
-      if (from.kind === "cli") return from.session;
-      const role =
-        from.kind === "role"
-          ? (core
-              ?.liveRoles?.(mail.project_id)
-              ?.find((role) => role.id === from.role_id) ??
-            core
-              ?.terminals(mail.project_id)
-              .find((terminal) => terminal.agent?.role_id === from.role_id))
-          : undefined;
-      return role?.title ?? strings.team.unknownAgent;
+    asker: (mail: Common_TaskMail) => partyName(mail.project_id, mail.from),
+    /** Who left a question unanswered until it went up to the owner. */
+    noAnswer(mail: Common_TaskMail): string | undefined {
+      if (!raisedToOwner(mail)) return undefined;
+      const pm = mail.raised?.pm;
+      const name = (who: Common_TaskMail["to"]) =>
+        partyName(mail.project_id, who);
+      return noAnswer(
+        name(mail.to),
+        pm && name({ kind: "role", role_id: pm }),
+        mail.sent_at,
+      );
+    },
+    reader: (row: UnreadCase) => partyName(row.projectId, row.reader),
+    /** The tab of the role that does not read; a session has none. */
+    readerTab({ projectId, reader }: UnreadCase): Common_Terminal | undefined {
+      if (reader.kind !== "role") return undefined;
+      const tabs = (core?.terminals(projectId) ?? []).filter(
+        ({ agent }) => agent?.role_id === reader.role_id,
+      );
+      return tabs.find(({ state }) => state === "running") ?? tabs[0];
     },
     /** The owner's answer, as the task's own thread sends it (tasks.md 4.2). */
     async answer(mail: Common_TaskMail, text: string): Promise<void> {

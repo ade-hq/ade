@@ -2181,6 +2181,7 @@ export const ru: typeof en = {
     kinds: {
       proposals: "Предложения",
       questions: "Вопросы",
+      unread: "Не читают сообщения",
       permissions: "Агенты ждут вас",
       approvals: "Разрешения: действия в adehq",
       moves: "Остановленные переносы",
@@ -2193,12 +2194,22 @@ export const ru: typeof en = {
         `Не удалось прочитать предложения проекта «${project}».`,
       questions: (project: string) =>
         `Не удалось прочитать вопросы проекта «${project}».`,
+      unread: (project: string) =>
+        `Не удалось проверить, кто не читает сообщения в проекте «${project}».`,
       permissions: () => "Не удалось прочитать, что просят разрешить агенты.",
       approvals: () => "Не удалось прочитать запросы на разрешение.",
       moves: () => "Не удалось прочитать остановленные переносы.",
       merges: (project: string) =>
         `Не удалось проверить, что готово к слиянию в проекте «${project}».`,
     },
+    /** On a question that went up to the owner. A role's name is not declined. */
+    noAnswer: (role: string, minutes: number) =>
+      minutes < 60
+        ? `${role}: нет ответа уже ${numbers.format(minutes)} мин`
+        : `${role}: нет ответа уже ${numbers.format(Math.floor(minutes / 60))} ч`,
+    noAnswerOfBoth: (role: string, pm: string) => `${role} и ${pm}: нет ответа`,
+    doesNotRead: (role: string, count: number) =>
+      `${role} не читает сообщения о своих задачах: ${numbers.format(count)}`,
     /** On the row a pressed notification opened. */
     fromNotice: "Из уведомления",
     retry: "Повторить",

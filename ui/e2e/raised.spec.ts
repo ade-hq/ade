@@ -1,0 +1,319 @@
+// ADE-523: a question that nobody answered and a role that does not read what
+// happened to its tasks go up to the owner (docs/contracts/tasks.md 3.6). The
+// owner answers in the row, in the section «Обзор», in the project and on the
+// task's page, and a row leaves once somebody else has dealt with it.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  addControlCore,
+  controlRequests,
+  leadRole,
+  teamId,
+  waitingCore,
+  workerRole,
+} from "./support/control-core";
+import { shot } from "./support/core-build";
+import {
+  bothSilent,
+  leadEvents,
+  leadSilent,
+  nightRow,
+  nobodyAnswers,
+} from "./support/raised-core";
+import { longProject } from "./support/waiting-core";
+
+const widths = [390, 1024, 1200, 1440] as const;
+
+const words = {
+  ru: {
+    noAnswer: "Лид: нет ответа уже 9 ч",
+    noAnswerOfBoth: "Лид и ПМ: нет ответа",
+    unread: "Не читают сообщения",
+    worker: "Разработчик 2 не читает сообщения о своих задачах: 3",
+    lead: "Лид не читает сообщения о своих задачах: 2",
+    night: "night-review не читает сообщения о своих задачах: 1",
+    terminal: "Открыть терминал",
+    task: "Открыть задачу",
+    card: "Ждёт вас",
+    questions: "Вопросы вам",
+    answer: "Ответить",
+    thread: "Переписка агентов",
+    askedYou: "вопрос вам",
+  },
+  en: {
+    noAnswer: "No answer from Лид for 9 h",
+    noAnswerOfBoth: "No answer from Лид or ПМ",
+    unread: "Not reading messages",
+    worker: "Разработчик 2 does not read messages about its tasks: 3",
+    lead: "Лид does not read messages about its tasks: 2",
+    night: "night-review does not read messages about its tasks: 1",
+    terminal: "Open terminal",
+    task: "Open task",
+  },
+} as const;
+const ru = words.ru;
+
+async function open(
+  page: Page,
+  {
+    width = 1440,
+    language = "ru",
+    url = "/?section=overview",
+    failing = [],
+  }: {
+    width?: number;
+    language?: keyof typeof words;
+    url?: string;
+    failing?: string[];
+  } = {},
+) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+  const setup = nobodyAnswers();
+  setup.waiting.failing = failing;
+  await addControlCore(page, {
+    available: true,
+    sessions: [],
+    consents: [],
+    ...setup,
+  });
+  await page.addInitScript(
+    (value) => localStorage.setItem("ade.ui.language.v1", value),
+    language,
+  );
+  await page.goto(url);
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+}
+
+const row = (page: Page, id: string) => page.locator(`[data-waiting="${id}"]`);
+const opener = (page: Page, id: string) =>
+  row(page, id).getByRole("button").first();
+const unreadRows = (page: Page) =>
+  page.locator('.waiting-kind[data-kind="unread"] [data-waiting]');
+const waitingCard = (page: Page) => page.locator(".ov-card.ov-waiting");
+const answers = async (page: Page) =>
+  (await controlRequests(page))
+    .filter(({ op }) => op === "mail.send")
+    .map(({ args }) => args);
+
+/** Words of the rows that stand on two lines, and anything wider than the page. */
+async function damaged(root: Locator) {
+  return root.evaluate((element) => {
+    const split: string[] = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (!node.parentElement?.getClientRects().length) continue;
+      if (node.parentElement.closest("textarea, .visually-hidden")) continue;
+      // A line may end after a hyphen.
+      for (const word of (node.textContent ?? "").matchAll(/[^\s-]+/g)) {
+        const range = document.createRange();
+        range.setStart(node, word.index);
+        range.setEnd(node, word.index + word[0].length);
+        const tops = [...range.getClientRects()]
+          .filter((rect) => rect.width > 0)
+          .map((rect) => Math.round(rect.top));
+        if (new Set(tops).size > 1) split.push(word[0]);
+      }
+    }
+    const { scrollWidth } = document.documentElement;
+    if (scrollWidth > window.innerWidth) split.push(`wide: ${scrollWidth}`);
+    return split;
+  });
+}
+
+for (const width of widths) {
+  for (const language of ["ru", "en"] as const) {
+    const text = words[language];
+    test(`what nobody answered or read, ${language}-${String(width)}`, async ({
+      page,
+    }, info) => {
+      const frame = async (name: string) => {
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+        });
+        await shot(page, {
+          path: info.outputPath(
+            `ade-523-${name}-${language}-${String(width)}.png`,
+          ),
+          animations: "disabled",
+          fullPage: true,
+        });
+      };
+      await open(page, { width, language });
+      await expect(unreadRows(page)).toHaveCount(3);
+      // The one that waits longest comes first.
+      await expect(opener(page, leadSilent)).toContainText(text.noAnswer);
+      await expect(opener(page, bothSilent)).toContainText(text.noAnswerOfBoth);
+      await expect(
+        page.getByRole("heading", { name: text.unread }),
+      ).toBeVisible();
+      const rows = [
+        [workerRole, text.worker, text.terminal],
+        [leadRole, text.lead, text.task],
+        [nightRow, text.night, text.task],
+      ] as const;
+      for (const [index, [id, title, action]] of rows.entries()) {
+        await expect(unreadRows(page).nth(index)).toHaveAttribute(
+          "data-waiting",
+          id,
+        );
+        await expect(row(page, id)).toContainText(title);
+        await expect(row(page, id)).toContainText(action);
+      }
+      await expect(row(page, nightRow)).toContainText(longProject);
+      await opener(page, bothSilent).click();
+      await expect(row(page, bothSilent).getByRole("textbox")).toBeVisible();
+      expect(await damaged(page.locator(".waiting-page"))).toEqual([]);
+      await frame("overview");
+
+      // The project's own card has the same rows.
+      await page.goto(`/?project=${teamId}`);
+      const card = waitingCard(page);
+      await expect(card.locator(".ov-question")).toHaveCount(2);
+      await expect(card).toContainText(text.noAnswerOfBoth);
+      await expect(card).toContainText(text.worker);
+      await expect(card).toContainText(text.lead);
+      await expect(card).not.toContainText("night-review");
+      expect(await damaged(card)).toEqual([]);
+      await frame("project");
+    });
+  }
+}
+
+for (const width of [390, 1440]) {
+  test(`a refused answer stays in its row, the next one takes the row away, ${String(width)}`, async ({
+    page,
+  }, info) => {
+    await open(page, { width, failing: [`mail.send:${teamId}`] });
+    await opener(page, leadSilent).click();
+    const field = row(page, leadSilent).getByRole("textbox");
+    const send = row(page, leadSilent).getByRole("button", {
+      name: ru.answer,
+      exact: true,
+    });
+    await field.fill("Да, проверяем до отправки.");
+    await send.click();
+    await expect(row(page, leadSilent).getByRole("alert")).toBeVisible();
+    await expect(field).toHaveValue("Да, проверяем до отправки.");
+    expect(await damaged(page.locator(".waiting-page"))).toEqual([]);
+    await shot(page, {
+      path: info.outputPath(`ade-523-refused-ru-${String(width)}.png`),
+      animations: "disabled",
+      fullPage: true,
+    });
+
+    await waitingCore(page, "recover");
+    await send.click();
+    await expect(row(page, leadSilent)).toHaveCount(0);
+    await expect(opener(page, bothSilent)).toBeFocused();
+    expect((await answers(page)).at(-1)).toMatchObject({
+      project_id: teamId,
+      to: { kind: "role", role_id: workerRole },
+      kind: "answer",
+      reply_to: leadSilent,
+      text: "Да, проверяем до отправки.",
+    });
+  });
+}
+
+test("a row leaves once somebody else answered or read it", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(row(page, bothSilent)).toBeVisible();
+  await waitingCore(page, "settle", bothSilent);
+  await expect(row(page, bothSilent)).toHaveCount(0);
+  await expect(row(page, leadSilent)).toBeVisible();
+
+  // One of the two events is read, then the other.
+  await waitingCore(page, "settle", leadEvents[0]);
+  await expect(row(page, leadRole)).toContainText(
+    "Лид не читает сообщения о своих задачах: 1",
+  );
+  await waitingCore(page, "settle", leadEvents[1]);
+  await expect(row(page, leadRole)).toHaveCount(0);
+  await expect(unreadRows(page)).toHaveCount(2);
+});
+
+test("a role that does not read opens its tab, one without a tab its task", async ({
+  page,
+}) => {
+  await open(page);
+  await opener(page, workerRole).click();
+  await expect(
+    page.locator('.terminal-tab[aria-selected="true"]'),
+  ).toContainText("Разработчик 2");
+  await page.goto("/?section=overview");
+  await opener(page, nightRow).click();
+  await expect(
+    page.getByRole("heading", { name: "Печать накладных", exact: true }),
+  ).toBeVisible();
+});
+
+test("a notice about a role that does not read leads to its row", async ({
+  page,
+}) => {
+  await open(page, {
+    url: `/?section=overview&waiting=${encodeURIComponent(nightRow)}`,
+  });
+  await expect(opener(page, nightRow)).toBeFocused();
+  await expect(row(page, nightRow)).toHaveAttribute("data-from-notice", "");
+});
+
+test("in the project an open question keeps what is typed, and an answer moves the focus on", async ({
+  page,
+}) => {
+  await open(page, { url: `/?project=${teamId}` });
+  const list = waitingCard(page).getByRole("list", { name: ru.questions });
+  await expect(list.getByRole("listitem")).toHaveCount(2);
+  const asked = list.locator(`[data-question="${bothSilent}"]`);
+  await asked.getByRole("button").first().click();
+  const field = asked.getByRole("textbox");
+  await expect(field).toBeFocused();
+  await field.fill("30 дней.");
+
+  // The list is read again as another question gets its answer elsewhere.
+  await waitingCore(page, "settle", leadSilent);
+  await expect(list.getByRole("listitem")).toHaveCount(1);
+  await expect(field).toHaveValue("30 дней.");
+  await expect(field).toBeFocused();
+
+  await field.press("Control+Enter");
+  await expect(waitingCard(page).locator(".ov-question")).toHaveCount(0);
+  await expect(
+    waitingCard(page).getByRole("heading", { name: ru.card }),
+  ).toBeFocused();
+  expect((await answers(page)).at(-1)).toMatchObject({
+    to: { kind: "role", role_id: workerRole },
+    kind: "answer",
+    reply_to: bothSilent,
+    text: "30 дней.",
+  });
+});
+
+for (const width of [390, 1440]) {
+  test(`the task's page has the answer field while the question is open, ${String(width)}`, async ({
+    page,
+  }, info) => {
+    await open(page, { width });
+    await opener(page, leadSilent).click();
+    await row(page, leadSilent)
+      .getByRole("button", { name: `${ru.task} PAY-12` })
+      .click();
+    // On a phone the parts fold, and the one with the question stands open.
+    const thread = page.getByRole("list", { name: ru.thread });
+    const message = thread.locator(`[data-message="${leadSilent}"]`);
+    await expect(message.getByRole("textbox")).toBeVisible();
+    await expect(page.locator(".task-messages")).toContainText(ru.askedYou);
+    expect(await damaged(page.locator(".task-messages"))).toEqual([]);
+    await message.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-523-task-ru-${String(width)}.png`),
+      animations: "disabled",
+    });
+    await waitingCore(page, "settle", leadSilent);
+    await expect(message.getByRole("textbox")).toHaveCount(0);
+    await expect(
+      thread.locator(`[data-message="${bothSilent}"]`).getByRole("textbox"),
+    ).toBeVisible();
+  });
+}

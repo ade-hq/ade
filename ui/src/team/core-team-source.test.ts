@@ -684,6 +684,43 @@ describe("the core-backed team source", () => {
     ]);
   });
 
+  test("a question that went up comes and goes with its own message and with its task (ADE-523)", async () => {
+    const core = new FakeCore();
+    const task = summary("t1", "ALPHA-1");
+    core.tasks = [task];
+    const { changes } = await follow(core);
+    const asked = mail("q1", "t1", {
+      from: { kind: "cli", session: "night" },
+      to: { kind: "role", role_id: "lead" },
+    });
+    const raised: Common_TaskMail = {
+      ...asked,
+      raised: { to: "owner", at: "2026-12-13T00:30:00.000Z", pm: "pm" },
+    };
+    const shown = () =>
+      lastOf(changes, "questions")?.questions.map((item) => item.id);
+
+    // Between two roles it is none of the owner's.
+    const reads = core.sent("mail.list").length;
+    core.mailUpdated(asked);
+    await tick();
+    expect(core.sent("mail.list")).toHaveLength(reads);
+
+    core.questions = [raised];
+    core.mailUpdated(raised);
+    await expect.poll(shown).toEqual(["q1"]);
+    expect(lastOf(changes, "questions")?.questions[0]).toMatchObject({
+      taskId: "ALPHA-1",
+      from: "cli:night",
+      unansweredBy: { asked: "lead", pm: "pm", sentAt: asked.sent_at },
+    });
+
+    // The work ends: no message says that the question is over.
+    core.questions = [];
+    core.updated(task);
+    await expect.poll(shown).toEqual([]);
+  });
+
   test("a thread reaches a found message past mail.list's page (review B6)", async () => {
     const core = new FakeCore();
     const task = summary("t1", "ALPHA-1");

@@ -520,6 +520,10 @@ export type WaitingFixture = {
   terminals: Common_Terminal[];
   proposals: Owner_pages_proposal[];
   questions: Common_TaskMail[];
+  /** What roles have not read and went up to the owner (tasks.md 3.6). */
+  unread?: Common_TaskMail[];
+  /** The messages of tasks, newest first; without them a thread is empty. */
+  thread?: Common_TaskMail[];
   tasks: Common_TaskDetail[];
   /** `task.events` by task id; a task without them has none. */
   events?: Record<string, Common_TaskEvent[]>;
@@ -545,7 +549,7 @@ export type WholeInput = {
 };
 
 /** What a test does in the page's core, as another window or the core would. */
-type WaitingAction = "answer" | "next" | "recover";
+type WaitingAction = "answer" | "next" | "recover" | "settle";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
 type TerminalProbe = (terminal: Common_Terminal) => void;
 
@@ -1049,7 +1053,13 @@ function controlBridge(setup: BridgeSetup) {
               ? ofProject(waiting.questions).filter(
                   (item) => !waiting.answered.has(item.id),
                 )
-              : [],
+              : args.unread_raised
+                ? ofProject(waiting.unread ?? []).filter(
+                    (item) => !waiting.answered.has(item.id),
+                  )
+                : ofProject(waiting.thread ?? []).filter(
+                    (item) => item.task_id === args.task_id,
+                  ),
             next: null,
           });
       case "dialogue.turn": {
@@ -1129,6 +1139,18 @@ function controlBridge(setup: BridgeSetup) {
       publishTab({
         ...next,
         agent: { ...terminal.agent, state: "waiting_approval" },
+      });
+    } else if (action === "settle") {
+      // Another role answered or read what had gone up to the owner. The core
+      // publishes that message, and nothing from or to the owner.
+      const mail = [
+        ...(waiting?.questions ?? []),
+        ...(waiting?.unread ?? []),
+      ].find((item) => item.id === id);
+      if (!waiting || !mail) return;
+      waiting.answered.add(id);
+      publish("mail.updated", {
+        message: { ...mail, delivery: { ...mail.delivery, state: "acked" } },
       });
     } else {
       waiting?.failing.clear();

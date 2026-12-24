@@ -2193,6 +2193,7 @@ export const en = {
     kinds: {
       proposals: "Proposals",
       questions: "Questions",
+      unread: "Not reading messages",
       permissions: "Agents waiting for you",
       approvals: "Permissions: actions in adehq",
       moves: "Blocked account moves",
@@ -2205,12 +2206,23 @@ export const en = {
         `Could not read the proposals of “${project}”.`,
       questions: (project: string) =>
         `Could not read the questions of “${project}”.`,
+      unread: (project: string) =>
+        `Could not check who is not reading messages in “${project}”.`,
       permissions: () => "Could not read what agents ask permission for.",
       approvals: () => "Could not read the approval requests.",
       moves: () => "Could not read the blocked account moves.",
       merges: (project: string) =>
         `Could not check what is ready to merge in “${project}”.`,
     },
+    /** On a question that went up to the owner. */
+    noAnswer: (role: string, minutes: number) =>
+      minutes < 60
+        ? `No answer from ${role} for ${numbers.format(minutes)} min`
+        : `No answer from ${role} for ${numbers.format(Math.floor(minutes / 60))} h`,
+    noAnswerOfBoth: (role: string, pm: string) =>
+      `No answer from ${role} or ${pm}`,
+    doesNotRead: (role: string, count: number) =>
+      `${role} does not read messages about its tasks: ${numbers.format(count)}`,
     /** On the row a pressed notification opened. */
     fromNotice: "From the notification",
     retry: "Retry",

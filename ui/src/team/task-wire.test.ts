@@ -3,8 +3,9 @@ import type {
   Common_TaskCiReceipt,
   Common_TaskCiRequirement,
   Common_TaskDetail,
+  Common_TaskMail,
 } from "../ipc/wire.generated";
-import { checksOf, summaryTask } from "./task-wire";
+import { checksOf, summaryTask, threadOf } from "./task-wire";
 
 // ADE-171 review B2 (rounds 1 and 2): «Проверки» says what the core says of
 // the head. Each required job is listed by the receipt the core decides by,
@@ -205,4 +206,32 @@ describe("checksOf", () => {
       null,
     );
   });
+});
+
+test("only an answer closes a question in the thread, and one that went up says so (ADE-523)", () => {
+  const mail = (id: string, more: Partial<Common_TaskMail>) =>
+    ({
+      id,
+      from: { kind: "role", role_id: "worker" },
+      to: { kind: "role", role_id: "lead" },
+      kind: "question",
+      text: "Which one?",
+      reply_to: null,
+      sent_at: at,
+      delivery: { state: "acked", reach: "on_read", failed: null },
+      ...more,
+    }) as Common_TaskMail;
+  const question = mail("m1", { raised: { to: "owner", at } });
+  const reply = (kind: "note" | "answer") =>
+    mail("m2", { kind, reply_to: "m1", sent_at: "2026-12-13T00:05:00.000Z" });
+
+  // «I am on it» leaves the question open (tasks.md 3.6).
+  expect(threadOf([reply("note"), question])[0]).toMatchObject({
+    answered: false,
+    raisedToOwner: true,
+  });
+  expect(threadOf([reply("answer"), question])[0]?.answered).toBe(true);
+  // With the PM it is not yet the owner's.
+  const withPm = mail("m1", { raised: { to: "pm", at, pm: "pm" } });
+  expect(threadOf([withPm])[0]?.raisedToOwner).toBeUndefined();
 });
