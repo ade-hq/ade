@@ -501,7 +501,8 @@ impl Store {
 }
 
 /// Unconfirmed deliveries go back to the queue, or fail after the third one. A notice never fails:
-/// nobody would hear that it did.
+/// nobody would hear that it did. Its unconfirmed delivery does not count either, so that a fresh
+/// session still hears it once more after the one that arrived.
 pub(super) fn release(
     connection: &Connection,
     ids: &[String],
@@ -518,7 +519,8 @@ pub(super) fn release(
         } else {
             connection.execute(
                 "UPDATE messages SET state = 'queued', delivered_at = NULL,
-                     delivered_terminal_id = NULL, delivered_generation = NULL, nudge = NULL
+                     delivered_terminal_id = NULL, delivered_generation = NULL, nudge = NULL,
+                     deliveries = deliveries - (kind = 'notice')
                  WHERE id = ?1 AND state = 'delivered'",
                 [id],
             )?;

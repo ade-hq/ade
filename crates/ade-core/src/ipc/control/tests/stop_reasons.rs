@@ -15,7 +15,7 @@ use crate::{
     ipc::object,
     supervisor::timestamp,
     wire::{
-        accounts::parse_limit_timestamp,
+        accounts::{AccountMoveBlocked, parse_limit_timestamp},
         agents::{AdapterReportSource, ReportArgs},
     },
 };
@@ -455,6 +455,22 @@ impl Agent {
         adapter.unwrap().unwrap()
     }
 
+    /// The project moves it to another account and finds none. Returns the block and its time.
+    fn finds_no_account(&self, core: &Core, team: &Team) -> (String, i64) {
+        let (block, at) = (Uuid::now_v7().to_string(), now());
+        let role = text(&self.started["role"]["id"]);
+        let refused = json!({"block_id": block, "terminal_id": self.terminal(), "role_id": role,
+            "client": "claude_code", "from_account_id": team.account,
+            "evidence": {"signal": "claude_stop_failure_rate_limit", "detail": "At its limit",
+                         "reading": null},
+            "skipped": [], "created_at": timestamp(at)});
+        let refused: AccountMoveBlocked = serde_json::from_value(refused).unwrap();
+        let shared = core.service().store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        store.record_move_block(&refused, &role, at).unwrap();
+        (block, at)
+    }
+
     /// Since when its turn is over, or else since when it has the state it shows.
     fn since(&self, core: &Core) -> i64 {
         let adapter = self.adapter(core);
@@ -649,6 +665,26 @@ async fn a_process_that_ends_is_told_at_once_and_a_stop_by_the_owner_is_not() {
     assert!(ordered.rows(&core).is_empty() && ordered.told(&core).is_empty());
 }
 
+/// A window hears that the task changed, reads it as it does after every such event, and finds this
+/// stop. Nobody gets a message meanwhile.
+async fn is_shown(window: &mut Client, reads: &mut Client, work: &Work, stop: &Value) {
+    loop {
+        let event = window.read().await;
+        assert_ne!(event["name"], "mail.updated", "{event}");
+        if event["name"] != "task.updated" || event["data"]["task"]["id"] != work.task.as_str() {
+            continue;
+        }
+        assert!(event["data"]["event"].is_null(), "{event}");
+        let task = json!({"task": {"task_id": work.task}});
+        let read = reads.req("task.get", task).await;
+        let assignments = &ok(&read)["task"]["assignments"];
+        assert_eq!(assignments[0]["id"], work.assignment.as_str());
+        if assignments[0]["worker_ended"] == *stop {
+            return;
+        }
+    }
+}
+
 /// The reset of a limit, and whether the client goes on by itself, become known later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limit_is_told_at_once_and_what_is_learned_later_reaches_only_the_windows() {
@@ -676,25 +712,58 @@ async fn a_limit_is_told_at_once_and_what_is_learned_later_reaches_only_the_wind
     let topics = json!({"topics": ["tasks"]});
     ok(&window.req("events.subscribe", topics).await);
     let second = first + 3600;
+    let mut known = record.clone();
+    known["until"] = json!(timestamp(second * 1000));
     worker.shows_limit(&core, second);
+    is_shown(&mut window, &mut team.owner, &work, &known).await;
+    known.as_object_mut().unwrap().remove("goes_on");
     let idle = json!({"notification_type": "idle_prompt"});
     worker.reports(&core, "Notification", idle);
-    until("what is known now", || {
-        let ended = work.ended(&core);
-        ended["until"] == timestamp(second * 1000) && ended["goes_on"].is_null()
-    })
-    .await;
-    loop {
-        let event = window.read().await;
-        assert_ne!(event["name"], "mail.updated", "{event}");
-        if event["name"] == "task.updated" && event["data"]["task"]["id"] == work.task.as_str() {
-            assert!(event["data"]["event"].is_null(), "{event}");
-            break;
-        }
-    }
+    is_shown(&mut window, &mut team.owner, &work, &known).await;
     worker.looks(&core, now() + 10 * MINUTE);
+    assert_eq!(work.ended(&core), known);
     assert_eq!(work.rows(&core), [record]);
     assert_eq!(work.told(&core).len(), 1);
+}
+
+/// The order of the table, where two reasons hold at the same time. An account move that was
+/// refused is told at once, and it is the lower one beside a lost sign-in, whose minute still runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn of_two_reasons_that_hold_at_once_only_the_higher_one_is_told() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let mut lead = team.lead(&core).await;
+    for (key, error) in [
+        ("no-account", "rate_limit"),
+        ("signed-out", "authentication_failed"),
+    ] {
+        let worker = team.worker(&core, key).await;
+        let work = lead.gives(&worker.started).await;
+        worker.begins(&core, "Count the rows");
+        worker.reports(&core, "StopFailure", json!({"error": error}));
+        let since = worker.since(&core);
+        let due = since + MINUTE;
+        let (block, refused) = worker.finds_no_account(&core, &team);
+        worker.looks(&core, due - 1);
+        let (record, notice) = if key == "no-account" {
+            let at = millis(&work.ended(&core)["at"]);
+            let record = json!({"reason": "no_account", "evidence": "adapter_state",
+                "at": timestamp(at), "wait": block});
+            let what = "Its limit is used up and no other account has room.";
+            (record, work.notice(key, what, refused, None, at))
+        } else {
+            assert!(work.rows(&core).is_empty(), "not under the weaker name");
+            let record = json!({"reason": "signed_out", "evidence": "turn_error",
+                "at": timestamp(due), "error": error});
+            let what = "Its account needs a new sign-in (authentication_failed). Only the person \
+                        can do it.";
+            (record, work.notice(key, what, since, None, due))
+        };
+        for at in [due, due + 10 * MINUTE] {
+            worker.looks(&core, at);
+            work.told_once(&core, &record, &notice);
+        }
+    }
 }
 
 /// F17.
@@ -755,9 +824,19 @@ async fn a_review_refused_for_its_content_is_told_once_also_over_a_restart_and_n
 
     drop((client, lead, team));
     core.restart();
+    // The core is ready once its start-up has settled the agents of the run before. An agent that
+    // is to come back is then started by the next pass of the recovery.
     drop(core.owner().await);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    crate::supervisor::duty::tick(&core.service());
     review.told_once(&core, &record, &notice);
+    let generations = "SELECT count(*), count(ended_at) FROM generations WHERE terminal_id = ?1";
+    let generations: (i64, i64) = core
+        .db()
+        .query_row(generations, [reader.terminal()], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(generations, (1, 1), "it has ended, and nothing is started");
     assert!(core.launches.try_recv().is_err(), "nothing is started");
 }
 
@@ -886,11 +965,16 @@ async fn an_open_question_and_a_person_at_the_tab_give_a_stop_its_time_again() {
     assert_eq!(work.rows(&core).len(), 1);
 }
 
-/// A worker of this lead ends its turn, and the lead is told. Returns the notice's id.
-async fn one_stop(core: &Core, team: &mut Team, lead: &mut Lead, key: &str) -> String {
+/// A worker of this lead at its task.
+async fn at_work(core: &Core, team: &mut Team, lead: &mut Lead, key: &str) -> (Agent, Work) {
     let worker = team.worker(core, key).await;
     let work = lead.gives(&worker.started).await;
     worker.begins(core, "Count the rows");
+    (worker, work)
+}
+
+/// The worker ends its turn, and the lead is told. Returns the notice's id.
+fn one_stop(core: &Core, worker: &Agent, work: &Work) -> String {
     worker.stops(core);
     worker.looks(core, worker.since(core) + MINUTE);
     assert_eq!(work.told(core).len(), 1);
@@ -920,7 +1004,8 @@ async fn a_fresh_session_gets_a_notice_read_just_before_its_start_again_and_only
         let agent = team.starts(&core, key, "lead").await;
         let mut lead = agent.leads(&core, &team).await;
         agent.begins(&core, "Give out the work");
-        let notice = one_stop(&core, &mut team, &mut lead, &format!("{key}-worker")).await;
+        let (worker, work) = at_work(&core, &mut team, &mut lead, &format!("{key}-worker")).await;
+        let notice = one_stop(&core, &worker, &work);
         assert_eq!(ids(&lead.inbox().await), slice::from_ref(&notice), "{key}");
         assert!(
             lead.inbox().await.is_empty(),
@@ -953,13 +1038,20 @@ async fn a_notice_that_a_wait_took_comes_again_unless_a_whole_turn_followed() {
         let agent = team.starts(&core, key, "lead").await;
         let mut lead = agent.leads(&core, &team).await;
         agent.begins(&core, "Give out the work");
+        let (worker, work) = at_work(&core, &mut team, &mut lead, &format!("{key}-worker")).await;
         agent.stops(&core);
         let (mut wait, _) = core.capability(&agent.launch).await;
         let args = json!({"for": [{"kind": "mail"}], "wait_ms": 9_000});
-        let wait = async { wait.req("event.wait", args).await };
-        let worker = format!("{key}-worker");
-        let stop = one_stop(&core, &mut team, &mut lead, &worker);
-        let (answer, notice) = tokio::join!(wait, stop);
+        wait.send(&json!({"t": "req", "id": 1, "op": "event.wait", "args": args}))
+            .await;
+        until("the open wait", || {
+            let service = core.service();
+            let waits = &service.mail.waits;
+            waits.takes_mail_now(&lead.role, agent.terminal(), agent.generation())
+        })
+        .await;
+        let notice = one_stop(&core, &worker, &work);
+        let answer = wait.read().await;
         let brought = ok(&answer)["messages"].as_array().unwrap().clone();
         assert_eq!(ids(&brought), slice::from_ref(&notice), "{key}");
         let state = || -> String {
@@ -986,10 +1078,19 @@ async fn a_notice_that_a_wait_took_comes_again_unless_a_whole_turn_followed() {
             assert_eq!(state(), "delivered");
         }
         let agent = agent.comes_back(&core, &mut team, "resume").await;
-        let read = agent.leads(&core, &team).await.inbox().await;
+        let mut lead = agent.leads(&core, &team).await;
         let expected = if whole { Vec::new() } else { vec![notice] };
-        assert_eq!(ids(&read), expected, "{key}");
-        let agent = agent.comes_back(&core, &mut team, "resume").await;
-        assert!(agent.leads(&core, &team).await.inbox().await.is_empty());
+        assert_eq!(ids(&lead.inbox().await), expected, "{key}");
+        assert!(
+            lead.inbox().await.is_empty(),
+            "{key}: a notice is read once"
+        );
+        // The cut delivery does not count, so a fresh session hears it as any other notice.
+        let agent = agent.comes_back(&core, &mut team, "new").await;
+        let read = agent.leads(&core, &team).await.inbox().await;
+        assert_eq!(ids(&read), expected, "{key}: a fresh session");
+        let agent = agent.comes_back(&core, &mut team, "new").await;
+        let read = agent.leads(&core, &team).await.inbox().await;
+        assert!(read.is_empty(), "{key}: twice is enough, {read:?}");
     }
 }
