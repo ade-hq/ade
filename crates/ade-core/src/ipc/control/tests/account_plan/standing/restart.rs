@@ -322,7 +322,9 @@ async fn whatever_stands_in_the_way_at_the_role_holds_the_restart_back_alone() {
     if !has_a_probe() {
         return;
     }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    // At one look a second: at twenty the restart at the end did not come now and then.
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let (core, _vendor, mut owner, pair) = with_pair(core).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     core.launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
         .await;
