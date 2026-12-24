@@ -41,7 +41,8 @@ export type Operation =
   | "task.diff"
   | "mail.send"
   | "role.list"
-  | "worktree.changes";
+  | "worktree.changes"
+  | "worktree.commits";
 
 type LineMail = Args<"mail.send"> & {
   task_id: string;

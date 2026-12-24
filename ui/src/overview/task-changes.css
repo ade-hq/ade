@@ -42,7 +42,7 @@
 }
 
 /* A long name of a folder or a file alone may be wider than a phone. */
-.folder-changes :is(h4, .tc-view > p),
+:is(.folder-changes, .folder-commits) :is(h4, .tc-view > p),
 .tc .tc-file > h5 {
   min-inline-size: 0;
   overflow-wrap: break-word;
@@ -106,7 +106,7 @@
 }
 
 /* Most rows of a folder are a name and one line about it. */
-.folder-changes .tc-file > h5 + p {
+:is(.folder-changes, .folder-commits) .tc-file > h5 + p {
   padding-block-start: 0;
 }
 
