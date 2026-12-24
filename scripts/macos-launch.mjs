@@ -28,6 +28,12 @@
 //             front (platform.md 8); click-finder.png and click-switch.png
 //             show each result, and the same names with «before» the window
 //             just before the click;
+//   header    a drag of the bar's empty space moves the window and leaves its
+//             size, a double-click there zooms it and another one brings it
+//             back, and after full screen the window, the traffic lights and
+//             the parts of the bar are where they were (platform.md 8); the
+//             pictures header-*.png show each result, those of the drag and
+//             the zoom the whole screen;
 //   keep      the red button closes the window while the app, the core and the
 //             terminal go on, a click on the Dock icon opens the window again,
 //             and ⌘Q ends the app but neither the core nor the terminal;
@@ -148,6 +154,15 @@ const SWITCH_BOUND = 5_000;
  * from about 350 ms (macOS 15, run 51533686691).
  */
 const SWITCHER_TIME = 600;
+/** The window rests after a move, a zoom or the way in or out of full screen. */
+const MOVE_BOUND = 15_000;
+/**
+ * How far a dragged window may stay behind the pointer: the page starts the
+ * move only after the first few pixels, and the system takes it from there.
+ */
+const DRAG_SLACK = 24;
+/** Where the traffic lights stand in the bar, whose row is 56 px high. */
+const LIGHTS = { top: 22, bottom: 34 };
 /** The core's ordered stop takes at most 35 s (platform.md 3.2). */
 const STOP_BOUND = 40_000;
 /**
@@ -880,6 +895,149 @@ async function clickOnce(pid, { x, y }, switching) {
   }
 }
 
+/** Posts mouse events on the app's window, which must be on top there. */
+async function useMouse(pid, events) {
+  const script = `
+    ObjC.import("CoreGraphics");
+    const events = ${JSON.stringify(events)};
+    const [{ x, y }] = events;
+    const send = ({ type, x, y, clicks }) => {
+      const event = $.CGEventCreateMouseEvent(
+        $(), $[type], { x, y }, $.kCGMouseButtonLeft);
+      // kCGMouseEventClickState: 2 in the second click of a double-click.
+      if (clicks) $.CGEventSetIntegerValueField(event, 1, clicks);
+      $.CGEventPost($.kCGHIDEventTap, event);
+    };
+    send({ type: "kCGEventMouseMoved", x, y });
+    delay(0.1);
+
+    // The windows on the screen come from the front to the back.
+    const top = ObjC.deepUnwrap(ObjC.castRefToObject(
+      $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)))
+      .filter((each) => each.kCGWindowLayer === 0)
+      .find(({ kCGWindowBounds: { X, Y, Width, Height } }) =>
+        x >= X && x < X + Width && y >= Y && y < Y + Height);
+    if (!top || top.kCGWindowOwnerPID !== ${pid})
+      throw new Error("the app's window is not on top at the place of the mouse");
+    // The pace of a hand: the page hears of each event before the next.
+    for (const event of events) {
+      send(event);
+      delay(0.03);
+    }
+    "true";`;
+  try {
+    await automation(script);
+  } catch (error) {
+    // The message of a failed tool repeats the whole script before the cause.
+    const cause = error.message.trim().split("\n").at(-1);
+    throw new Error(cause, { cause: error });
+  }
+}
+
+/** A window's size and place, to compare and for the log. */
+function boundsOf({ x, y, width, height }) {
+  return `${width} by ${height} at ${x}, ${y}`;
+}
+
+/** The app's window once it is `right` and two readings of it agree. */
+function settled(pid, what, right) {
+  let last;
+  return until(what, MOVE_BOUND, async () => {
+    const [window] = await windowsOf(pid);
+    if (!window) throw new Error("the app has no window");
+    const rests = last === boundsOf(window);
+    last = boundsOf(window);
+    if (!right(window)) throw new Error(`it is ${last}`);
+    return rests && window;
+  });
+}
+
+/** Gives the window a size and a place, as another program may. */
+async function placeWindow(pid, wanted) {
+  const { x, y, width, height } = wanted;
+  await type(
+    pid,
+    `set position of window 1 of adehq to {${x}, ${y}}`,
+    `set size of window 1 of adehq to {${width}, ${height}}`,
+  );
+  return settled(
+    pid,
+    `the window did not become ${boundsOf(wanted)}`,
+    (window) => boundsOf(window) === boundsOf(wanted),
+  );
+}
+
+/** Enters full screen or leaves it, by the item of the View menu. */
+function toggleFullScreen(pid) {
+  return type(
+    pid,
+    'click (first menu item of menu "View" of menu bar item "View" of menu bar 1 of adehq whose name contains "Full Screen")',
+  );
+}
+
+/**
+ * The first and the last row of each traffic light in a picture of a window
+ * this wide, in the window's points. Only the lights have such strong colours
+ * there; `null` stands for a light that is not there or is grey.
+ */
+function lightsIn(picture, width) {
+  return automation(`
+    ObjC.import("AppKit");
+    const picture = $.NSBitmapImageRep.imageRepWithContentsOfFile(
+      ${JSON.stringify(picture)});
+    const scale = picture.pixelsWide / ${width};
+    const coloured = (x, y) => {
+      const colour = picture.colorAtXY(Math.round(x * scale), Math.round(y * scale));
+      const parts = [colour.redComponent, colour.greenComponent, colour.blueComponent];
+      return Math.max(...parts) - Math.min(...parts) > 0.35;
+    };
+    // The middles of the red, the yellow and the green one.
+    JSON.stringify([27, 47, 67].map((x) => {
+      const rows = Array.from({ length: 56 }, (_, y) => y).filter((y) => coloured(x, y));
+      return rows.length ? { top: rows[0], bottom: rows.at(-1) + 1 } : null;
+    }));`);
+}
+
+/** The traffic lights and the middles of the bar's parts in a new picture. */
+async function barIn(pid, name) {
+  const [window] = await windowsOf(pid);
+  const picture = await keepPicture(pid, name);
+  const lines = await linesIn(picture);
+  if (lines.some(({ text }) => text.includes("Command palette")))
+    throw new Error("the command palette is open");
+  const parts = ["adehq", "Search and commands"].map((text) => {
+    const line = lines.find((each) => each.text.includes(text));
+    return line
+      ? {
+          x: Math.round((line.x + line.width / 2) * window.width),
+          y: Math.round((1 - line.y - line.height / 2) * window.height),
+        }
+      : null;
+  });
+  return { lights: await lightsIn(picture, window.width), parts };
+}
+
+/** The bar once it is whole, with its parts where they were in `earlier`. */
+function wholeBar(pid, name, earlier) {
+  const near = (a, b) => Math.abs(a - b) <= 2;
+  return until("the bar is not as it should be", CLOSE_BOUND, async () => {
+    const bar = await barIn(pid, name);
+    const right =
+      bar.lights.every(
+        (light) =>
+          light &&
+          Math.abs(light.top - LIGHTS.top) <= 1 &&
+          Math.abs(light.bottom - LIGHTS.bottom) <= 1,
+      ) &&
+      bar.parts.every((part, i) => {
+        const was = earlier ? earlier.parts[i] : part;
+        return part && near(part.x, was.x) && near(part.y, was.y);
+      });
+    if (!right) throw new Error(JSON.stringify(bar));
+    return bar;
+  });
+}
+
 /** An operation id: a UUIDv7 (core-ipc 2.8). */
 function operationId() {
   const bytes = randomBytes(16);
@@ -1411,6 +1569,135 @@ try {
       await type(pid, "key code 53");
     }
     if (unopened.length) throw new Error(unopened.join("; "));
+    await stillRuns(core, terminal);
+  });
+
+  // The page moves and zooms the window from the bar's empty space, and the
+  // system draws the traffic lights over it (platform.md 8).
+  await step("header", async () => {
+    const missed = [];
+    // Each part is tried, so one run tells of all.
+    const tried = async (action) => {
+      try {
+        await action();
+      } catch (error) {
+        say(`missed: ${error.message}`);
+        missed.push(error.message);
+      }
+    };
+    const keepScreen = (name) =>
+      run("/usr/sbin/screencapture", ["-x", join(output, name)]);
+    // Empty in a narrow window, which shows no search field, and in one that
+    // is wider than the field's longest: 13 px before the palette's button.
+    const emptyPlace = ({ x, y, width }) => ({ x: x + width - 73, y: y + 28 });
+
+    const { setting, screen } = await automation(`
+      ObjC.import("CoreGraphics");
+      ObjC.import("Foundation");
+      const { size } = $.CGDisplayBounds($.CGMainDisplayID());
+      JSON.stringify({
+        setting: ObjC.unwrap($.NSUserDefaults.standardUserDefaults
+          .stringForKey("AppleActionOnDoubleClick")) ?? null,
+        screen: { x: 0, y: 0, width: Number(size.width), height: Number(size.height) },
+      });`);
+    say(
+      `AppleActionOnDoubleClick is ${setting ?? "not set, which means zoom"}, the screen ${boundsOf(screen)}`,
+    );
+
+    await type(pid);
+    const first = await settled(pid, "the window does not rest", () => true);
+    const bar = await wholeBar(pid, "header-before.png");
+    say(`the window is ${boundsOf(first)}, its bar ${JSON.stringify(bar)}`);
+    // On the runner the window fills the screen: it needs room to move and zoom.
+    let window = await placeWindow(pid, {
+      x: 80,
+      y: 60,
+      width: 640,
+      height: 480,
+    });
+
+    const way = { x: 160, y: 110 };
+    await tried(async () => {
+      const from = emptyPlace(window);
+      // Slow at first, as a hand is, and then faster.
+      const moves = Array.from({ length: 24 }, (_, i) => {
+        const share = ((i + 1) / 24) ** 2;
+        return {
+          type: "kCGEventLeftMouseDragged",
+          x: from.x + way.x * share,
+          y: from.y + way.y * share,
+        };
+      });
+      await useMouse(pid, [
+        { type: "kCGEventLeftMouseDown", clicks: 1, ...from },
+        ...moves,
+        { ...moves.at(-1), type: "kCGEventLeftMouseUp", clicks: 1 },
+      ]);
+      const near = (moved, wanted) => Math.abs(moved - wanted) <= DRAG_SLACK;
+      const moved = await settled(
+        pid,
+        "a drag of the bar did not move the window along",
+        ({ x, y }) => near(x - window.x, way.x) && near(y - window.y, way.y),
+      );
+      say(
+        `a drag by ${way.x}, ${way.y} moved the window by ${moved.x - window.x}, ${moved.y - window.y}: ${boundsOf(moved)}`,
+      );
+      if (moved.width !== window.width || moved.height !== window.height)
+        throw new Error("a drag of the bar changed the window's size");
+    });
+    await keepScreen("header-drag.png");
+
+    window = await settled(pid, "the window does not rest", () => true);
+    const doubleClick = (on) =>
+      useMouse(
+        pid,
+        [1, 2].flatMap((clicks) => [
+          { type: "kCGEventLeftMouseDown", clicks, ...emptyPlace(on) },
+          { type: "kCGEventLeftMouseUp", clicks, ...emptyPlace(on) },
+        ]),
+      );
+    await tried(async () => {
+      if (![null, "Maximize", "Fill"].includes(setting))
+        throw new Error(`a zoom is not right where macOS is set to ${setting}`);
+      await doubleClick(window);
+      const zoomed = await settled(
+        pid,
+        "a double-click on the bar did not zoom the window",
+        ({ width, height }) => width > window.width && height > window.height,
+      );
+      say(`a double-click zoomed the window to ${boundsOf(zoomed)}`);
+      await keepScreen("header-zoom.png");
+      await doubleClick(zoomed);
+      await settled(
+        pid,
+        "a second double-click did not bring the window back",
+        (now) => boundsOf(now) === boundsOf(window),
+      );
+      say(`a second one brought it back to ${boundsOf(window)}`);
+    });
+    await keepScreen("header-zoom-back.png");
+
+    await placeWindow(pid, first);
+    await tried(async () => {
+      await toggleFullScreen(pid);
+      await settled(
+        pid,
+        "in full screen the window does not cover the screen",
+        (now) => boundsOf(now) === boundsOf(screen),
+      );
+      // The room for the traffic lights stays empty there; that is known.
+      const full = await barIn(pid, "header-full.png");
+      say(`in full screen the bar is ${JSON.stringify(full)}`);
+      await toggleFullScreen(pid);
+      await settled(
+        pid,
+        "after full screen the window is not where it was",
+        (now) => boundsOf(now) === boundsOf(first),
+      );
+      const back = await wholeBar(pid, "header-full-back.png", bar);
+      say(`after full screen the bar is ${JSON.stringify(back)}`);
+    });
+    if (missed.length) throw new Error(missed.join("; "));
     await stillRuns(core, terminal);
   });
 
