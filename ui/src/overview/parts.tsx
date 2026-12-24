@@ -3,6 +3,7 @@
 // a tab in place.
 import { Show, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { useAway } from "../core/parts";
 import { ChevronDown } from "../shell/icons";
 import { opensInPlace } from "../shell/Sections";
 import { strings } from "../strings";
@@ -212,6 +213,19 @@ export function NoData(props: { title?: string; text: string }) {
       </span>{" "}
       <span class="muted">{props.text}</span>
     </p>
+  );
+}
+
+/** Nothing in a card; without a connection nobody knows that, and it says so. */
+export function Empty(props: { title: string; text: string }) {
+  const away = useAway();
+  return (
+    <Show
+      when={away()}
+      fallback={<NoData title={props.title} text={props.text} />}
+    >
+      <NoData text={strings.usage.problems.offline} />
+    </Show>
   );
 }
 

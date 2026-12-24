@@ -1842,6 +1842,7 @@ export const en = {
       separateAgent: (client: string) => `Start ${client} as a separate agent`,
       terminalsEmpty: "No terminals yet.",
       waitingNone: "Waiting for you: nothing",
+      waitingUnknown: "Waiting for you: no data",
       mode: "Mode: one agent",
       team: "Build a team",
       teamQuestion: "Switch to team mode?",

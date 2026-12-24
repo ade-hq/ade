@@ -2,9 +2,8 @@ import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { FirstRun } from "../core/FirstRun";
 import { NewProjectButton } from "../core/NewProject";
-import { useCore } from "../core/parts";
+import { useAway, useCore } from "../core/parts";
 import {
-  connectionProblem,
   leadingAgent,
   longestWaiting,
   linkedWorktreeCount,
@@ -22,12 +21,6 @@ import { creationLine, unfinishedLine } from "../wizard/creation";
 const text = strings.projects;
 const filterText = strings.shell.filter;
 const cardText = strings.shell.card;
-
-/** No core answers (ADE-549): what runs and who does what is unknown. */
-export function useAway(): () => boolean {
-  const core = useCore();
-  return () => Boolean(core && connectionProblem(core.connection()));
-}
 
 /**
  * ADE-266 (a): how many of the project's terminals run, as its terminal tabs
