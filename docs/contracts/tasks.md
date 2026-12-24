@@ -93,6 +93,8 @@ The core admits up to four comparisons at once and returns `too_many_requests` a
 
 Changes in the task's folder that are not committed yet are not part of this comparison. `worktree.changes` (core-ipc 4.4.10) reads them by folder, for reading only: they are no subject of review and take no line comments.
 
+Neither are commits that the task does not offer yet. `worktree.commits` (core-ipc 4.4.11) reads those by folder, on the same terms.
+
 ### 1.4 The journal
 
 Every change of a task adds one row to `task_events` in the transaction that makes the change. `n` is one counter for the whole store, strictly increasing, and is never reused. Rows are never edited. The kinds:
