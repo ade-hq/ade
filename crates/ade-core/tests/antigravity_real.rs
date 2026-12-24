@@ -84,6 +84,9 @@ fn next(request: &Value) -> Value {
     if !request["tools"].to_string().contains("\"run_command\"") {
         return words;
     }
+    if let Some(answer) = background::answer(&request["contents"]) {
+        return answer;
+    }
     // A resumed conversation sends its earlier messages too: the newest is the last.
     let sent = request["contents"].to_string();
     let Some((_, order)) = sent.rsplit_once(ORDER) else {
@@ -287,4 +290,260 @@ fn the_commands_run_in_the_project_after_a_resume_too() {
     let resumed = bench.resume(&first, "full");
     assert_eq!(bench.goes_ahead(&resumed), session, "the same conversation");
     bench.ran_in_the_project(&resumed);
+}
+
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn background_command_completion_is_observed_at_an_empty_prompt() {
+    background::probe(false);
+}
+
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn background_command_completion_is_observed_with_an_unsent_draft() {
+    background::probe(true);
+}
+
+mod background {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::{
+            Mutex,
+            mpsc::{self, RecvTimeoutError, Sender},
+        },
+        time::{Duration, Instant},
+    };
+
+    use ade_platform::quote_hook_argument;
+    use serde_json::{Value, json};
+
+    use super::Bench;
+
+    const HELD_REPLY: &str = "The probe command is waiting.";
+    const WAKE_REPLY: &str = "The probe received another request.";
+    const DRAFT: &str = "unsent-probe-draft";
+    const SUFFIX: &str = "-still-editable";
+    const WAKE_WINDOW: Duration = Duration::from_secs(20);
+
+    struct Request {
+        at: Instant,
+        contents: Value,
+    }
+
+    struct StandIn {
+        prompt: String,
+        folder: PathBuf,
+        count: usize,
+        requests: Sender<Request>,
+    }
+
+    static STAND_INS: Mutex<Vec<StandIn>> = Mutex::new(Vec::new());
+
+    /// The command reports its PID before waiting, then leaves a receipt immediately before exit.
+    /// The child deadline covers an early failure of the probe too.
+    const COMMAND: &str = r#"
+    set -eu
+    printf '%s\n' "$$" > "$1/pid"
+    while [ ! -f "$1/release" ]; do sleep 0.05; done
+    touch "$1/done"
+    printf 'background probe command completed\n'
+    "#;
+
+    pub(super) fn answer(contents: &Value) -> Option<Value> {
+        let at = Instant::now();
+        let sent = contents.to_string();
+        let mut models = STAND_INS.lock().unwrap();
+        let model = models
+            .iter_mut()
+            .find(|model| sent.contains(&model.prompt))?;
+        let _ = model.requests.send(Request {
+            at,
+            contents: contents.clone(),
+        });
+        model.count += 1;
+        Some(match model.count {
+            1 => {
+                let script = quote_hook_argument(COMMAND);
+                let folder = quote_hook_argument(model.folder.to_str().unwrap());
+                json!({"functionCall": {"name": "run_command", "args": {
+                    "CommandLine": format!("timeout 180 bash -c {script} background-probe {folder}"),
+                    "WaitMsBeforeAsync": 2000,
+                    "toolSummary": "Wait for the probe to release the command"
+                }}})
+            }
+            2 => json!({"text": HELD_REPLY}),
+            _ => json!({"text": WAKE_REPLY}),
+        })
+    }
+
+    /// This workspace plugin records a parallel copy of the vendor's Stop input. The core still
+    /// installs and receives its own hooks normally. The recorder leaves stdout empty.
+    fn record_stops(workspace: &Path, folder: &Path) {
+        let plugin = workspace.join(".agents/plugins/background-probe");
+        fs::create_dir_all(&plugin).unwrap();
+        let manifest = json!({"name": "background-probe", "version": "1.0.0",
+            "description": "Record the background probe's Stop hooks"});
+        fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
+        let template = quote_hook_argument(folder.join("stop.XXXXXX").to_str().unwrap());
+        let command =
+            format!(r#"event=$(mktemp {template}) && cat > "$event" && mv "$event" "$event.json""#);
+        let hooks = json!({"background-probe": {"Stop": [{"type": "command",
+            "command": command, "timeout": 5}]}});
+        fs::write(plugin.join("hooks.json"), hooks.to_string()).unwrap();
+    }
+
+    fn stops(folder: &Path) -> Vec<Value> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
+            .collect()
+    }
+
+    pub(super) fn probe(with_draft: bool) {
+        let mut bench = Bench::start();
+        let folder = bench.folder.join(".background-probe");
+        fs::create_dir(&folder).unwrap();
+        record_stops(&bench.folder, &folder);
+
+        let prompt = format!("ade-background-probe {}", folder.display());
+        let (tx, requests) = mpsc::channel();
+        STAND_INS.lock().unwrap().push(StandIn {
+            prompt: prompt.clone(),
+            folder: folder.clone(),
+            count: 0,
+            requests: tx,
+        });
+        let started = bench.core.write(
+            "agent.start",
+            json!({"project_id": bench.project, "role": {"key": "agent", "title": "Agent"},
+                "client": "antigravity", "account_id": bench.account, "prompt": prompt,
+                "profile": {"permission": "full"}}),
+        );
+        let id = &started["terminal"]["id"];
+        let pid = bench.core.until("the command started", |_| {
+            fs::read_to_string(folder.join("pid"))
+                .ok()?
+                .trim()
+                .parse::<u32>()
+                .ok()
+        });
+        let process = PathBuf::from(format!("/proc/{pid}"));
+        let stop = bench.core.until("the first answer's Stop hook", |core| {
+            let reports = stops(&folder);
+            assert!(
+                reports.len() <= 1,
+                "extra Stop hooks before release: {reports:?}"
+            );
+            reports
+                .into_iter()
+                .next()
+                .filter(|_| core.screen(id).contains(HELD_REPLY))
+        });
+        let tab = bench.core.tab(id);
+        println!(
+            "background probe (draft={with_draft}) before release: {}",
+            json!({
+                "fullyIdle": stop.get("fullyIdle"), "terminationReason": stop.get("terminationReason"),
+                "executionNum": stop.get("executionNum"), "continuationActive": stop.get("continuationActive"),
+                "error": stop.get("error"), "coreState": tab["agent"]["state"],
+                "commandRunning": process.exists(),
+            })
+        );
+        assert_eq!(stop["hookEventName"], "Stop");
+        assert_ne!(stop["terminationReason"], "ERROR");
+        assert_eq!(tab["agent"]["session"]["verification"], "verified");
+        assert_eq!(tab["agent"]["session"]["id"], stop["conversationId"]);
+        requests.try_recv().expect("initial model request");
+        let tool_result = requests
+            .try_recv()
+            .expect("model request with the tool result");
+        println!(
+            "background probe (draft={with_draft}) tool result: {}",
+            json!(
+                tool_result
+                    .contents
+                    .as_array()
+                    .and_then(|messages| messages.last())
+            )
+        );
+
+        if with_draft {
+            bench.core.types(id, DRAFT);
+            bench
+                .core
+                .until("the unsent draft in the terminal input", |core| {
+                    core.screen(id).contains(DRAFT).then_some(())
+                });
+        }
+        assert!(process.exists(), "command exited before release");
+        assert!(
+            !folder.join("done").exists(),
+            "command finished before release"
+        );
+        assert!(
+            requests.try_recv().is_err(),
+            "unexpected model request before release"
+        );
+        let released = Instant::now();
+        fs::write(folder.join("release"), []).unwrap();
+        bench.core.until("the released command exited", |_| {
+            (folder.join("done").exists() && !process.exists()).then_some(())
+        });
+
+        let mut after = Vec::new();
+        match requests.recv_timeout(WAKE_WINDOW) {
+            Ok(request) => {
+                report_request(with_draft, released, &request);
+                after.push(request);
+                bench
+                    .core
+                    .until("the follow-up answer and its Stop hook", |core| {
+                        (stops(&folder).len() > 1 && core.screen(id).contains(WAKE_REPLY))
+                            .then_some(())
+                    });
+            }
+            Err(RecvTimeoutError::Timeout) => println!(
+                "background probe (draft={with_draft}) command exited with no model request within {} s",
+                WAKE_WINDOW.as_secs()
+            ),
+            Err(RecvTimeoutError::Disconnected) => panic!("stand-in disconnected"),
+        }
+        for request in requests.try_iter() {
+            report_request(with_draft, released, &request);
+            after.push(request);
+        }
+        if with_draft {
+            let submitted = after
+                .iter()
+                .any(|request| request.contents.to_string().contains(DRAFT));
+            // Appending after the wake observation distinguishes an editable draft from scrollback.
+            // Neither input sends Enter.
+            bench.core.types(id, SUFFIX);
+            let edited = bench.core.until("the edit after the observation", |core| {
+                let screen = core.screen(id);
+                screen.contains(SUFFIX).then_some(screen)
+            });
+            let retained = edited.contains(&format!("{DRAFT}{SUFFIX}"));
+            println!(
+                "background probe draft result: editable={retained} sent_to_model={submitted}"
+            );
+        }
+    }
+
+    fn report_request(with_draft: bool, released: Instant, request: &Request) {
+        assert!(request.at >= released, "model request preceded the release");
+        let messages = request.contents.as_array().expect("Gemini contents");
+        let from = messages
+            .iter()
+            .rposition(|message| message.to_string().contains(HELD_REPLY))
+            .map_or_else(|| messages.len().saturating_sub(3), |index| index + 1);
+        println!(
+            "background probe (draft={with_draft}) model request {} ms after release: {}",
+            request.at.duration_since(released).as_millis(),
+            json!(&messages[from..])
+        );
+    }
 }
