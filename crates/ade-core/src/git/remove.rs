@@ -53,6 +53,20 @@ pub(super) fn survivors(holders: &[Holder]) -> Option<Error> {
     })
 }
 
+fn live_terminals(holders: &[Holder]) -> Option<Error> {
+    let live = holders
+        .iter()
+        .filter(|holder| matches!(holder, Holder::Terminal { .. }))
+        .collect::<Vec<_>>();
+    (!live.is_empty()).then(|| {
+        error(
+            "worktree_has_holders",
+            "A live terminal uses this worktree",
+            json!({"holders": live}),
+        )
+    })
+}
+
 /// Handle worktree.remove with the dispatcher's authorized operation identity (§4.4.5, §2.8).
 pub fn remove_worktree(
     context: &GitContext<'_>,
@@ -107,8 +121,15 @@ fn remove(
     check_pin(context, request, &row, by_list.is_some())?;
     cleanup::mend(context, &turn, request, &project, &row, by_list.is_some())?;
     let listed = read_for_project(context, &turn, &mut project, false)?;
-    let found =
-        find_listed(context, &row, &listed)?.ok_or_else(|| worktree_mismatch(&row, None))?;
+    let Some(found) = find_listed(context, &row, &listed)? else {
+        if by_list.is_none()
+            && was_refused(&row)
+            && super::recovery::nothing_left(context, &row, &listed)?
+        {
+            return forget(context, request, &project, row, &args, approval);
+        }
+        return Err(worktree_mismatch(&row, None));
+    };
     let checkout = inspect_checkout(context, found).map_err(|_| worktree_mismatch(&row, None))?;
     if !is_checkout_of(&row, &checkout) {
         return Err(worktree_mismatch(&row, Some(&checkout)));
@@ -117,16 +138,10 @@ fn remove(
     let mut holders = super::project_holders(context, &project.id)?
         .remove(&row.id)
         .unwrap_or_default();
-    let live = holders
-        .iter()
-        .filter(|holder| matches!(holder, Holder::Terminal { .. }))
-        .collect::<Vec<_>>();
-    if by_list.is_none() && !live.is_empty() {
-        return Err(error(
-            "worktree_has_holders",
-            "A live terminal uses this worktree",
-            json!({"holders": live}),
-        ));
+    if by_list.is_none()
+        && let Some(failure) = live_terminals(&holders)
+    {
+        return Err(failure);
     }
 
     super::recovery::clear_for_removal(context, &turn, &project, &listed)?;
@@ -344,6 +359,85 @@ fn remove(
         Err(failure) => return Err(failure),
     };
     complete_remove(context, &mut operation, branch, false)
+}
+
+/// Whether Git refused to create this worktree, so that nothing was ever committed in it.
+fn was_refused(row: &WorktreeRecord) -> bool {
+    let phase = row
+        .failure
+        .as_ref()
+        .and_then(|failure| failure.details.get("phase"));
+    row.state == State::Failed
+        && row.head.is_none()
+        && phase.and_then(Value::as_str) == Some("adding")
+}
+
+/// Let go of the row of a refused creation of which nothing is left, although Git may have left a
+/// process (§4.4.5). Nothing on the disk changes and nothing is stopped.
+fn forget(
+    context: &GitContext<'_>,
+    request: &OperationRequest,
+    project: &ProjectRecord,
+    row: WorktreeRecord,
+    args: &RemoveArgs,
+    approval: Option<super::operation::Approval<'_>>,
+) -> Result<RemoveResult, Error> {
+    use crate::wire::control::{ControlApprovalSubject, ControlTerms};
+
+    let id = row.id.clone();
+    let holders = super::project_holders(context, &project.id)?
+        .remove(&row.id)
+        .unwrap_or_default();
+    let mut changes = Vec::new();
+    let mut others = Vec::new();
+    for holder in holders {
+        match holder {
+            Holder::PossibleGitSurvivors { op_id } => changes.push(Change::ClearGitSurvivors(
+                op_id.parse().map_err(|_| internal())?,
+            )),
+            other => others.push(other),
+        }
+    }
+    if let Some(failure) = live_terminals(&others).or_else(|| survivors(&others)) {
+        return Err(failure);
+    }
+    let tip = branch_tip(
+        context.runner,
+        project.canonical_path.as_path(),
+        row.branch.as_deref(),
+    )?;
+    let result = RemoveResult {
+        removed_path: row.path.clone(),
+        evidence: Evidence {
+            kind: EvidenceKind::Unborn,
+            r#ref: None,
+            commit: None,
+        },
+        branch: match (args.delete_branch, tip) {
+            (Some(true), Some(_)) => kept(KeepReason::NotTried),
+            (Some(true), None) => outcome(BranchDisposition::NotFound),
+            _ => outcome(BranchDisposition::NotRequested),
+        },
+    };
+    let approval = approval.map(|approval| {
+        let terms = crate::control::approvals::Terms {
+            project: project.id.clone(),
+            subject: ControlApprovalSubject {
+                terms: ControlTerms {
+                    worktree_id: Some(row.id.clone()),
+                    ..Default::default()
+                },
+                worktree_path: Some(row.path.clone()),
+                branch: row.branch.clone(),
+                ..Default::default()
+            },
+            reasons: approval.1.cli_write(),
+        };
+        (approval, terms)
+    });
+    changes.push(Change::RemoveWorktree(&id));
+    Pending::new(request, row, "tree_removed", Effect::Forget {})?
+        .complete_at_once(context, &changes, result, approval)
 }
 
 fn check_row(row: &WorktreeRecord, args: &RemoveArgs) -> Result<(), Error> {
