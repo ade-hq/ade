@@ -307,6 +307,7 @@ function bridge(
           case "agent.answer": {
             if (!setup.answers) break;
             const { id, choice } = frame.args;
+            fixture.answers.push({ id: id!, choice: choice! });
             if (fixture.question?.id !== id) {
               send({
                 t: "res",
@@ -323,7 +324,6 @@ function bridge(
               });
               return null;
             }
-            fixture.answers.push({ id: id!, choice: choice! });
             fixture.question = null;
             return reply({});
           }
@@ -877,6 +877,11 @@ test.describe("the keys under a question on a phone", () => {
             (window as unknown as { ADE_FOCUS_FIXTURE: Fixture })
               .ADE_FOCUS_FIXTURE.answers,
         );
+      const waiting = (question: Common_AgentQuestion): Common_Terminal => ({
+        ...works,
+        agent: { ...works.agent!, state: "waiting_approval" },
+        waits: { id: question.id, reason: question.kind, since: ago(1) },
+      });
       /** The agent asks; the tab waits with this question. */
       const asks = async (question: Common_AgentQuestion) => {
         await page.evaluate((question) => {
@@ -884,11 +889,7 @@ test.describe("the keys under a question on a phone", () => {
             window as unknown as { ADE_FOCUS_FIXTURE: Fixture }
           ).ADE_FOCUS_FIXTURE.question = question;
         }, question);
-        await publish(page, {
-          ...works,
-          agent: { ...works.agent!, state: "waiting_approval" },
-          waits: { id: question.id, reason: question.kind, since: ago(1) },
-        });
+        await publish(page, waiting(question));
         await expect(strip).toBeVisible();
       };
       const frame = async (name: string) => {
@@ -914,6 +915,82 @@ test.describe("the keys under a question on a phone", () => {
       await publish(page, works);
       await expect(keys).toHaveCount(0);
 
+      // The number of the others changes while the finger is down. The button
+      // under it stays, and the tap counts.
+      const held = { ...permission, id: "permission:1:held", others: 1 };
+      await asks(held);
+      await page.waitForTimeout(600);
+      const under = (await button("Разрешить один раз").boundingBox())!;
+      await page.mouse.move(
+        under.x + under.width / 2,
+        under.y + under.height / 2,
+      );
+      await page.mouse.down();
+      await asks({ ...held, others: 2 });
+      await expect(strip).toContainText("Отказ закроет и другие запросы: 2");
+      await page.mouse.up();
+      await expect(line).toHaveText("Ответ отправлен");
+      await page.mouse.move(0, 0);
+      await publish(page, works);
+
+      // What the strip is for: a double tap, and by the second tap the next
+      // request has its button in the same place. The page makes both taps, so
+      // no step of this case comes between them.
+      const tapped = { ...permission, id: "permission:1:tapped" };
+      const next = { ...permission, id: "permission:1:next", text: ".npmrc" };
+      await asks(tapped);
+      await page.waitForTimeout(600);
+      const place = (await button("Разрешить один раз").boundingBox())!;
+      const apart = await page.evaluate(
+        async ({ x, y, next, tab }) => {
+          const fixture = (window as unknown as { ADE_FOCUS_FIXTURE: Fixture })
+            .ADE_FOCUS_FIXTURE;
+          const there = () => document.elementFromPoint(x, y)!;
+          const tap = () => {
+            for (const event of [
+              new PointerEvent("pointerdown", { bubbles: true }),
+              new MouseEvent("click", { bubbles: true }),
+            ])
+              there().dispatchEvent(event);
+            return performance.now();
+          };
+          const until = async (ready: () => boolean) => {
+            while (!ready())
+              await new Promise((frame) => requestAnimationFrame(frame));
+          };
+          const before = fixture.answers.length;
+          const first = tap();
+          await until(() => fixture.answers.length > before);
+          fixture.question = next;
+          fixture.publish(tab);
+          await until(
+            () =>
+              document.querySelector(".terminal-answer-text")?.textContent ===
+                next.text &&
+              there().closest("button:enabled")?.textContent ===
+                "Разрешить один раз",
+          );
+          return tap() - first;
+        },
+        {
+          x: place.x + place.width / 2,
+          y: place.y + place.height / 2,
+          next,
+          tab: waiting(next),
+        },
+      );
+      expect(apart, "ms between the two taps").toBeLessThan(500);
+      // By now a second answer would have come in.
+      await page.waitForTimeout(600);
+      expect((await answers()).map(({ id }) => id)).toEqual([
+        "permission:1:one",
+        "permission:1:held",
+        "permission:1:tapped",
+      ]);
+      await press("Разрешить один раз");
+      await expect(line).toHaveText("Ответ отправлен");
+      await publish(page, works);
+
       // Two requests more, and a command whose end the strip leaves out.
       const command = `npm run build && ${"rsync -a dist/ files/ && ".repeat(15)}rm -rf dist`;
       const long = { ...permission, id: "permission:1:two", others: 2 };
@@ -922,7 +999,7 @@ test.describe("the keys under a question on a phone", () => {
       await expect(button("Показать целиком")).toBeVisible();
       await expect(keys).toBeInViewport({ ratio: 1 });
       await frame("long-command");
-      // A double tap on one place, whatever stands there by the second.
+      // A double tap here opens nothing and sends nothing.
       await page.waitForTimeout(600);
       const allow = (await button("Разрешить один раз").boundingBox())!;
       for (const _ of [1, 2])
@@ -948,7 +1025,7 @@ test.describe("the keys under a question on a phone", () => {
       await frame("open-first");
       await expect(button("Показать целиком")).toBeVisible();
       await expect(strip.locator("pre")).toHaveAttribute("data-folded", "");
-      expect(await answers()).toHaveLength(1);
+      expect(await answers()).toHaveLength(4);
       await press("Показать целиком");
       await expect(button("Показать целиком")).toHaveCount(0);
       await press("Отклонить");
@@ -1009,9 +1086,14 @@ test.describe("the keys under a question on a phone", () => {
       await expect(strip).toHaveCount(0);
       expect(await answers()).toEqual([
         { id: "permission:1:one", choice: "once" },
+        { id: "permission:1:held", choice: "once" },
+        { id: "permission:1:tapped", choice: "once" },
+        { id: "permission:1:next", choice: "once" },
         { id: "permission:1:two", choice: "reject" },
         { id: "permission:1:three", choice: "option_2" },
         { id: "permission:1:four", choice: "reject" },
+        // It was sent and came too late.
+        { id: "permission:1:five", choice: "once" },
       ]);
     },
   );

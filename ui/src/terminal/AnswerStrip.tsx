@@ -157,18 +157,19 @@ function QuestionCard(props: {
           <p>{text.others(props.question.others)}</p>
         </Show>
         <div class="terminal-answer-choices">
-          <For each={choices()}>
+          {/* The question is read again while a finger is down: its button stays. */}
+          <For each={choices()} keyed={(choice) => choice.id}>
             {(choice) => (
               <button
                 type="button"
-                class={choice.id === "once" ? "primary" : undefined}
+                class={choice().id === "once" ? "primary" : undefined}
                 disabled={sending()}
                 onPointerDown={() => props.taps.begin("answer", props.id)}
-                onClick={(event) => void press(choice.id, event.timeStamp)}
+                onClick={(event) => void press(choice().id, event.timeStamp)}
               >
-                <span>{choiceLabel(choice)}</span>
-                <Show when={choice.detail}>
-                  <span class="muted">{choice.detail}</span>
+                <span>{choiceLabel(choice())}</span>
+                <Show when={choice().detail}>
+                  <span class="muted">{choice().detail}</span>
                 </Show>
               </button>
             )}
