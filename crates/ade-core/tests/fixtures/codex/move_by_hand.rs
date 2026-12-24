@@ -369,6 +369,13 @@ const SAYS_NOTHING: &str = "codex-says-nothing";
 /// In the source's folder: its Codex does so from the start of the target on.
 const FALLS_SILENT: &str = "codex-falls-silent";
 
+/// The approval policy in the account's own settings, null with none set.
+fn approval_policy(home: &Path) -> Value {
+    let settings = fs::read_to_string(home.join("config.toml")).unwrap_or_default();
+    let settings = settings.parse::<toml_edit::DocumentMut>().unwrap();
+    json!(settings.get("approval_policy").and_then(|set| set.as_str()))
+}
+
 fn serve(ctx: &ProcCtx, used: u8, method: Option<&str>, home: Option<&Path>) {
     let mut buffer = Vec::new();
     if line(ctx, &mut buffer).is_none() {
@@ -389,7 +396,7 @@ fn serve(ctx: &ProcCtx, used: u8, method: Option<&str>, home: Option<&Path>) {
             "usedPercent":used,"windowDurationMins":300,"resetsAt":Utc::now().timestamp() + 3600,
         }}}),
         Some("config/read") if home.is_some_and(|home| !home.join(SAYS_NOTHING).exists()) => {
-            json!({"config":{"approval_policy":null,"approvals_reviewer":null}})
+            json!({"config":{"approval_policy":home.map(approval_policy),"approvals_reviewer":null}})
         }
         _ => return,
     };
@@ -688,7 +695,8 @@ fn a_codex_move_leaves_a_source_that_could_not_resume_the_session() {
 }
 
 /// Event: the target answers and then does not start, and the source's Codex is being updated or
-/// hangs by then. The agent is back on its account all the same.
+/// hangs by then. The agent is back on its account all the same, with the rights of that account and
+/// not with those of the target.
 #[test]
 #[cfg(feature = "test-loopback")]
 fn a_failed_codex_move_goes_back_to_a_source_whose_codex_says_nothing_any_more() {
@@ -698,6 +706,10 @@ fn a_failed_codex_move_goes_back_to_a_source_whose_codex_says_nothing_any_more()
     setup.launches.recv_timeout(BOUND).unwrap();
     let source = home(&setup.source);
     fs::write(source.join(FALLS_SILENT), "").unwrap();
+    let settings = home(&setup.target).join("config.toml");
+    let hooks = fs::read_to_string(&settings).unwrap();
+    let own = format!("approval_policy = \"untrusted\"\n{hooks}");
+    fs::write(settings, own).unwrap();
     let started = ok(setup.request())["move"].clone();
     let done = setup.settled(&started);
     assert!(source.join(SAYS_NOTHING).exists());
@@ -706,11 +718,14 @@ fn a_failed_codex_move_goes_back_to_a_source_whose_codex_says_nothing_any_more()
     assert_eq!(tab["state"], "running", "{tab}");
     assert_eq!(tab["generation"], 3, "{tab}");
     assert_eq!(tab["accounts"][0]["account_id"], setup.source["id"]);
-    for account in [&setup.target, &setup.source] {
+    for (account, policy) in [
+        (&setup.target, "approval_policy=untrusted"),
+        (&setup.source, "approval_policy=on-request"),
+    ] {
         let (env, args) = setup.launches.recv_timeout(BOUND).unwrap();
         let used = env.get(OsStr::new("CODEX_HOME"));
         assert_eq!(used, Some(home(account).as_os_str()));
-        for pair in [["resume", SESSION_ID], ["-c", "approval_policy=on-request"]] {
+        for pair in [["resume", SESSION_ID], ["-c", policy]] {
             assert!(args.windows(2).any(|args| args == pair), "{args:?}");
         }
     }
