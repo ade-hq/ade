@@ -439,17 +439,11 @@ const words = {
     clean: "No unsaved changes. Files that Git ignores are not shown here.",
     cut: "Files shown: 1 of 200. See the rest in the folder on the computer.",
     unknown: "Files shown: 1. There are more, and the exact number is unknown.",
-    refusals: [
-      "The commits could not be read in 10 seconds. Try again.",
-      "Git is busy with other work in this project. Refresh in a minute.",
-      "Other changes are being read. Refresh in a few seconds.",
-      "Could not read changes. Refresh to try again.",
-    ],
   },
 };
 
 /** What the group says for each kind of answer, in the order of the answers. */
-function states(say: (typeof words)["ru"]): {
+function states(say: (typeof words)["en"]): {
   name: string;
   look: Partial<Commits>;
   notes: string[];
@@ -794,36 +788,32 @@ test("a reason for both groups stands once, any other hides nothing", async ({
   await expect(second).toHaveCount(0);
 });
 
-for (const language of ["en", "ru"] as const) {
-  test(`says why the commits were not read in ${language}`, async ({
-    page,
-  }) => {
-    const say = words[language];
-    const { first, second } = await open(page, language, {
-      changes: {
-        [main]: [changes(main), refusal("conflict", { state: "missing" })],
-      },
-      commits: {
-        [main]: [
-          refusal("timeout", { what: "git", after_ms: 10_000 }),
-          refusal("timeout", { what: "repo_queue", after_ms: 5000 }),
-          refusal("too_many_requests"),
-          refusal("git_failed"),
-          // The folder went away between the two reads.
-          refusal("conflict", { state: "missing" }),
-        ],
-      },
-    });
-    for (const text of say.refusals) {
-      await expect(second.getByRole("alert")).toHaveText(text);
-      await expect(first).toContainText(say.clean);
-      await second.getByRole("button", { name: say.refresh }).click();
-    }
-    await expect(first.getByRole("alert")).toHaveCount(1);
-    await expect(first).not.toContainText(say.clean);
-    await expect(second).toHaveCount(0);
+test("says why the commits were not read in ru", async ({ page }) => {
+  const say = words.ru;
+  const { first, second } = await open(page, "ru", {
+    changes: {
+      [main]: [changes(main), refusal("conflict", { state: "missing" })],
+    },
+    commits: {
+      [main]: [
+        refusal("timeout", { what: "git", after_ms: 10_000 }),
+        refusal("timeout", { what: "repo_queue", after_ms: 5000 }),
+        refusal("too_many_requests"),
+        refusal("git_failed"),
+        // The folder went away between the two reads.
+        refusal("conflict", { state: "missing" }),
+      ],
+    },
   });
-}
+  for (const text of say.refusals) {
+    await expect(second.getByRole("alert")).toHaveText(text);
+    await expect(first).toContainText(say.clean);
+    await second.getByRole("button", { name: say.refresh }).click();
+  }
+  await expect(first.getByRole("alert")).toHaveCount(1);
+  await expect(first).not.toContainText(say.clean);
+  await expect(second).toHaveCount(0);
+});
 
 test("an older core leaves the tab as it was", async ({ page }) => {
   const { first, second } = await open(

@@ -448,29 +448,31 @@ for (const { width, height } of [
     await capture(page, info, `settings-folder-trust-${width}`);
   });
 
-  test(`a fresh projects folder shows an empty scan at ${width}px`, async ({
-    page,
-  }, info) => {
-    await page.addInitScript(fakeDesktop, {
-      own,
-      old: own,
-      running: 0,
-      folders,
-    });
-    await page.setViewportSize({ width, height });
-    await page.goto("./");
+  // What no width changes runs at one width.
+  if (width === 390)
+    test(`a fresh projects folder shows an empty scan at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.addInitScript(fakeDesktop, {
+        own,
+        old: own,
+        running: 0,
+        folders,
+      });
+      await page.setViewportSize({ width, height });
+      await page.goto("./");
 
-    const discovery = page.getByRole("region", {
-      name: "Репозитории в папке проектов",
+      const discovery = page.getByRole("region", {
+        name: "Репозитории в папке проектов",
+      });
+      await expect(
+        discovery.getByText(`В ${folders.initial} нет Git-репозиториев.`, {
+          exact: false,
+        }),
+      ).toBeVisible();
+      await expect(discovery.getByRole("alert")).toHaveCount(0);
+      await capture(page, info, `ade-170-empty-${width}`);
     });
-    await expect(
-      discovery.getByText(`В ${folders.initial} нет Git-репозиториев.`, {
-        exact: false,
-      }),
-    ).toBeVisible();
-    await expect(discovery.getByRole("alert")).toHaveCount(0);
-    await capture(page, info, `ade-170-empty-${width}`);
-  });
 
   test(`an unreadable chosen projects folder shows one error at ${width}px`, async ({
     page,

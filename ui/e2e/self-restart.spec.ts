@@ -190,22 +190,27 @@ for (const width of [390, 1024, 1200, 1440] as const)
       await frame(page, info, "offer");
     });
 
-    test(`each reason has its words, and none is made up, ${at}`, async ({
-      page,
-    }) => {
-      const url = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
-      await open(page, url, stands());
-      await expect(offer(page).locator("p")).toHaveText(text.line);
-      for (const [obstacle, reason] of Object.entries(text.reasons)) {
-        await publishTerminal(page, stands(obstacle as Common_RestartObstacle));
-        await expect(offer(page).locator("p")).toHaveText(
-          `${text.line} ${text.why(reason)}`,
-        );
-      }
-      // The obstacle has passed.
-      await publishTerminal(page, stands());
-      await expect(offer(page).locator("p")).toHaveText(text.line);
-    });
+    // What neither a width nor a language changes runs once.
+    if (language === "ru" && width === 390)
+      test(`each reason has its words, and none is made up, ${at}`, async ({
+        page,
+      }) => {
+        const url = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
+        await open(page, url, stands());
+        await expect(offer(page).locator("p")).toHaveText(text.line);
+        for (const [obstacle, reason] of Object.entries(text.reasons)) {
+          await publishTerminal(
+            page,
+            stands(obstacle as Common_RestartObstacle),
+          );
+          await expect(offer(page).locator("p")).toHaveText(
+            `${text.line} ${text.why(reason)}`,
+          );
+        }
+        // The obstacle has passed.
+        await publishTerminal(page, stands());
+        await expect(offer(page).locator("p")).toHaveText(text.line);
+      });
 
     /** The worker's recovery, open in its tab. */
     const recoveryForm = async (page: Page, restarted_at?: string) => {

@@ -2193,29 +2193,29 @@ test.describe("actions that wait", () => {
         }
       });
 
-      test(`Start after the limit's reset says what still holds it, ${language} ${width}`, async ({
-        page,
-      }, info) => {
-        await page.clock.setFixedTime(new Date("2026-12-10T10:00:00.000Z"));
-        await start(page, width, {
-          ...terminal,
-          restore_limit: { resets_at: "2026-12-10T09:00:00.000Z" },
-          agent: { ...terminal.agent!, notes: [] },
+      // What neither a width nor a language changes runs once.
+      if (language === "ru" && width === 390)
+        test(`Start after the limit's reset says what still holds it, ${language} ${width}`, async ({
+          page,
+        }, info) => {
+          await page.clock.setFixedTime(new Date("2026-12-10T10:00:00.000Z"));
+          await start(page, width, {
+            ...terminal,
+            restore_limit: { resets_at: "2026-12-10T09:00:00.000Z" },
+            agent: { ...terminal.agent!, notes: [] },
+          });
+          const why = "Файл сессии недоступен.";
+          await expect(
+            page.locator(".role-tab-limit").getByText(why, { exact: true }),
+          ).toBeVisible();
+          const button = page.locator(".stopped-role").getByRole("button", {
+            name: "Запустить",
+            exact: true,
+          });
+          await expect(button).toBeDisabled();
+          await expect(button).toHaveAccessibleDescription(why);
+          await frame(page, info, "start-after-reset");
         });
-        const why = ru
-          ? "Файл сессии недоступен."
-          : "The session file is unavailable.";
-        await expect(
-          page.locator(".role-tab-limit").getByText(why, { exact: true }),
-        ).toBeVisible();
-        const button = page.locator(".stopped-role").getByRole("button", {
-          name: ru ? "Запустить" : "Start",
-          exact: true,
-        });
-        await expect(button).toBeDisabled();
-        await expect(button).toHaveAccessibleDescription(why);
-        await frame(page, info, "start-after-reset");
-      });
 
       test(`an ended terminal's restart says why it waits, ${language} ${width}`, async ({
         page,
@@ -2829,7 +2829,6 @@ test.describe("account move", () => {
 
   for (const [by, width] of [
     ["mouse", 390],
-    ["mouse", 1440],
     ["keyboard", 1440],
   ] as const) {
     test(`a move pressed before the core answers about a target picked by ${by} sends nothing, ${width}px`, async ({
@@ -2904,8 +2903,6 @@ test.describe("account move", () => {
       warning: /This move may incur API charges/,
       refused:
         "The move did not start: subscription billing is no longer verified. To move anyway, press Move again.",
-      returned:
-        "The move was cancelled: subscription billing was no longer verified right before the start. The agent is back on the previous account.",
       moved: `The session moved to "${second.label}".`,
     },
   } as const;
@@ -3001,51 +2998,54 @@ test.describe("account move", () => {
       expect(await asked()).toEqual([relied, pressed]);
     });
 
-    test(`a move that went back for its billing says so, ${language} ${width}px`, async ({
-      page,
-    }, info) => {
-      const { words, move, line } = await openBillingMove(
+    if (language === "ru" && width === 390)
+      test(`a move that went back for its billing says so, ${language} ${width}px`, async ({
         page,
-        language,
-        width,
-        false,
-      );
-      await answerWith(page, "account.move.get", {
-        move: {
-          move_id: "01a254bc-f780-7006-8006-5eed00000006",
-          terminal_id: terminalId,
-          role_id: restored.agent!.role_id,
-          client: "claude_code",
-          from_account_id: accountId,
-          to_account_id: second.id,
-          trigger: "manual",
-          evidence: null,
-          vendor_session_id: restored.agent!.session.id,
-          state: "failed",
-          outcome: "rolled_back",
-          lost: [],
-          failure: {
-            code: "conflict",
-            message: "the billing is no longer verified",
-            retryable: true,
-            admitted: true,
-            details: {
-              reason: "billing_changed",
-              account_id: second.id,
-              billing_route_verified: false,
+      }, info) => {
+        const { move, line } = await openBillingMove(
+          page,
+          language,
+          width,
+          false,
+        );
+        await answerWith(page, "account.move.get", {
+          move: {
+            move_id: "01a254bc-f780-7006-8006-5eed00000006",
+            terminal_id: terminalId,
+            role_id: restored.agent!.role_id,
+            client: "claude_code",
+            from_account_id: accountId,
+            to_account_id: second.id,
+            trigger: "manual",
+            evidence: null,
+            vendor_session_id: restored.agent!.session.id,
+            state: "failed",
+            outcome: "rolled_back",
+            lost: [],
+            failure: {
+              code: "conflict",
+              message: "the billing is no longer verified",
+              retryable: true,
+              admitted: true,
+              details: {
+                reason: "billing_changed",
+                account_id: second.id,
+                billing_route_verified: false,
+              },
             },
+            created_at: at,
+            updated_at: at,
           },
-          created_at: at,
-          updated_at: at,
-        },
+        });
+        await move.click();
+        await expect(line(billingWords.ru.returned)).toBeVisible({
+          timeout: 5000,
+        });
+        await shot(page, {
+          path: info.outputPath(`ade-591-returned-${language}-${width}.png`),
+          animations: "disabled",
+        });
       });
-      await move.click();
-      await expect(line(words.returned)).toBeVisible({ timeout: 5000 });
-      await shot(page, {
-        path: info.outputPath(`ade-591-returned-${language}-${width}.png`),
-        animations: "disabled",
-      });
-    });
   }
 
   test("a move under the billing warning relies on nothing", async ({

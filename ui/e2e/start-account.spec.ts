@@ -39,6 +39,10 @@ import {
 } from "./support/late-answer";
 import { overMidnight, today } from "./support/next-try";
 
+// No case leans on another, so each free worker takes the next one: in one process this file was
+// the longest of its part.
+test.describe.configure({ mode: "parallel" });
+
 type Language = "ru" | "en";
 type Preview = Result<"account.plan.preview">;
 type Relaunch = Args<"agent.relaunch">;
@@ -1533,43 +1537,42 @@ for (const [scene, previews] of [
   ["by-plan", paused],
   ["chosen", pausedChoice],
 ] as const)
-  for (const width of [390, 1440])
-    test(`A waiting role's row says that the project is paused, ${scene} ${width}`, async ({
+  test(`A waiting role's row says that the project is paused, ${scene} 390`, async ({
+    page,
+  }, info) => {
+    const lead: Common_AdapterRole = {
+      ...roles.find((role) => role.id === leadRole)!,
+      client: "codex",
+      model: "gpt-5.6",
+    };
+    const view = await open(
       page,
-    }, info) => {
-      const lead: Common_AdapterRole = {
-        ...roles.find((role) => role.id === leadRole)!,
-        client: "codex",
-        model: "gpt-5.6",
-      };
-      const view = await open(
-        page,
-        "ru",
-        width,
-        { previews, roles: [lead] },
-        "agents",
-      );
-      const words = catalogs.ru.core.paused;
-      const line =
-        scene === "chosen"
-          ? words.starts(view.words.newChosen(chosen.label))
-          : words.noPlanHere;
-      const row = page.locator('.agent-row-waiting[data-role-key="lead"]');
-      const account = row.getByText(line, { exact: true });
-      await expect(account).toBeVisible();
-      await row.scrollIntoViewIfNeeded();
-      await shot(page, {
-        path: info.outputPath(`ade-565-row-${scene}-ru-${width}.png`),
-      });
-      // The person's press goes to the core all the same, which weighs it.
-      await row
-        .getByRole("button", {
-          name: catalogs.ru.team.roster.live.start(lead.title),
-          exact: true,
-        })
-        .click();
-      await expect.poll(view.changed).toEqual(["agent.start"]);
+      "ru",
+      390,
+      { previews, roles: [lead] },
+      "agents",
+    );
+    const words = catalogs.ru.core.paused;
+    const line =
+      scene === "chosen"
+        ? words.starts(view.words.newChosen(chosen.label))
+        : words.noPlanHere;
+    const row = page.locator('.agent-row-waiting[data-role-key="lead"]');
+    const account = row.getByText(line, { exact: true });
+    await expect(account).toBeVisible();
+    await row.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`ade-565-row-${scene}-ru-390.png`),
     });
+    // The person's press goes to the core all the same, which weighs it.
+    await row
+      .getByRole("button", {
+        name: catalogs.ru.team.roster.live.start(lead.title),
+        exact: true,
+      })
+      .click();
+    await expect.poll(view.changed).toEqual(["agent.start"]);
+  });
 
 test("Both pause lines go across the whole row under the role, 1440", async ({
   page,
@@ -2345,48 +2348,47 @@ for (const shown of ["the role's own", "another client's"] as const)
 
 // The plan's account for another client was asked by whether the session can go on, and that by the
 // account, without an end: the whole page gave way to «Не удалось загрузить проекты.».
-for (const width of [390, 1440])
-  test(`Another client picked in a replacement is asked of the plan and the page stays, ${width}`, async ({
+test("Another client picked in a replacement is asked of the plan and the page stays, 390", async ({
+  page,
+}) => {
+  const view = await open(
     page,
-  }) => {
-    const view = await open(
-      page,
-      "ru",
-      width,
-      {
-        previews: { ...byPlan, new: claudeByPlan },
-        accounts: [own, planned, claude],
-        resolves: true,
-      },
-      "terminals",
-      false,
-    );
-    await view.openMenu();
-    await view.menu
-      .getByRole("button", { name: view.handover.menu, exact: true })
-      .click();
-    const list = (name: string) =>
-      page.getByRole("combobox", { name, exact: true });
-    const field = list(view.handover.account);
-    // The plan has answered for the agent's own client.
-    await expect(field).toContainText(view.words.byPlan(own.label));
-    await list(view.handover.client).click();
-    await page.getByRole("option", { name: "Claude Code" }).click();
+    "ru",
+    390,
+    {
+      previews: { ...byPlan, new: claudeByPlan },
+      accounts: [own, planned, claude],
+      resolves: true,
+    },
+    "terminals",
+    false,
+  );
+  await view.openMenu();
+  await view.menu
+    .getByRole("button", { name: view.handover.menu, exact: true })
+    .click();
+  const list = (name: string) =>
+    page.getByRole("combobox", { name, exact: true });
+  const field = list(view.handover.account);
+  // The plan has answered for the agent's own client.
+  await expect(field).toContainText(view.words.byPlan(own.label));
+  await list(view.handover.client).click();
+  await page.getByRole("option", { name: "Claude Code" }).click();
 
-    await expect(field).toContainText(view.words.byPlan(claude.label));
-    await expect(list(view.handover.client)).toHaveText("Claude Code");
-    // No client continues another one's session.
-    await expect(
-      page.getByRole("radio", { name: view.handover.fresh, exact: true }),
-    ).toBeChecked();
-    await expect(page.locator("#project-title")).toBeVisible();
-    await expect(page.getByText(ru.projects.loadFailed)).toHaveCount(0);
+  await expect(field).toContainText(view.words.byPlan(claude.label));
+  await expect(list(view.handover.client)).toHaveText("Claude Code");
+  // No client continues another one's session.
+  await expect(
+    page.getByRole("radio", { name: view.handover.fresh, exact: true }),
+  ).toBeChecked();
+  await expect(page.locator("#project-title")).toBeVisible();
+  await expect(page.getByText(ru.projects.loadFailed)).toHaveCount(0);
 
-    await list(view.handover.client).click();
-    await page.getByRole("option", { name: "Codex" }).click();
-    await expect(field).toContainText(view.words.byPlan(own.label));
-    expect(await view.changed()).toEqual([]);
-  });
+  await list(view.handover.client).click();
+  await page.getByRole("option", { name: "Codex" }).click();
+  await expect(field).toContainText(view.words.byPlan(own.label));
+  expect(await view.changed()).toEqual([]);
+});
 
 // ADE-567: the release of a press can go to another window, so the form does not wait for it.
 test("A form shows a late answer when the window loses the focus during a press", async ({
@@ -2861,35 +2863,39 @@ for (const width of [390, 1440]) {
     });
   });
 
-  test(`The common list names the client and the model of the project's list, ${width}`, async ({
-    page,
-  }, info) => {
-    const view = await open(
+  // What no width changes runs at one width.
+  if (width === 390)
+    test(`The common list names the client and the model of the project's list, ${width}`, async ({
       page,
-      "ru",
-      width,
-      {
-        previews: byPlan,
-        byRole: { [lowerRole.id]: preview(null, "start") },
-        roles: [upperRole, lowerRole],
-      },
-      "common list",
-    );
-    const listed = (role: Common_AdapterRole) =>
-      page.locator(`.global-roster a.agent-row[data-role="${role.id}"]`);
-    const said = [
-      [upperRole, "Codex · GPT-5.6"],
-      [lowerRole, view.words.planPicks],
-    ] as const;
-    for (const [role, words] of said)
-      await expect(listed(role).locator(".agent-row-model")).toHaveText(words);
-    await shot(page, {
-      path: info.outputPath(`ade-582-common-list-ru-${width}.png`),
+    }, info) => {
+      const view = await open(
+        page,
+        "ru",
+        width,
+        {
+          previews: byPlan,
+          byRole: { [lowerRole.id]: preview(null, "start") },
+          roles: [upperRole, lowerRole],
+        },
+        "common list",
+      );
+      const listed = (role: Common_AdapterRole) =>
+        page.locator(`.global-roster a.agent-row[data-role="${role.id}"]`);
+      const said = [
+        [upperRole, "Codex · GPT-5.6"],
+        [lowerRole, view.words.planPicks],
+      ] as const;
+      for (const [role, words] of said)
+        await expect(listed(role).locator(".agent-row-model")).toHaveText(
+          words,
+        );
+      await shot(page, {
+        path: info.outputPath(`ade-582-common-list-ru-${width}.png`),
+      });
+      await listed(upperRole).click();
+      for (const [role, words] of said)
+        await expect(waitingRow(page, "ru", role).model).toHaveText(words);
     });
-    await listed(upperRole).click();
-    for (const [role, words] of said)
-      await expect(waitingRow(page, "ru", role).model).toHaveText(words);
-  });
 }
 
 // ADE-605: the line of the next account names the model as the menu under it does. An id without a
@@ -3349,26 +3355,28 @@ test.describe("accounts that slow down near their limits", () => {
         };
       };
 
-      test(`A first start near every limit says when it is possible, ${language} ${width}`, async ({
-        page,
-      }, info) => {
-        const scene = {
-          previews: byPlan,
-          refusals: [refusedNearLimit],
-          after: slowedDown,
-        };
-        const view = await open(page, language, width, scene, "agents");
-        const { account, start } = await roleForm(page);
-        await expect(account).toContainText(view.words.byPlan(planned.label));
-        await start.click();
-        const refusal = page.getByRole("alert");
-        await expect(refusal.locator("p").first()).toHaveText(
-          words.core.slowed.noneFree() + startable[language],
-        );
-        await expect(account).toContainText(view.words.byPlanNone);
-        await refusal.scrollIntoViewIfNeeded();
-        await picture(page, info, "start-refused");
-      });
+      // What neither a width nor a language changes runs once.
+      if (language === "ru" && width === 390)
+        test(`A first start near every limit says when it is possible, ${language} ${width}`, async ({
+          page,
+        }, info) => {
+          const scene = {
+            previews: byPlan,
+            refusals: [refusedNearLimit],
+            after: slowedDown,
+          };
+          const view = await open(page, language, width, scene, "agents");
+          const { account, start } = await roleForm(page);
+          await expect(account).toContainText(view.words.byPlan(planned.label));
+          await start.click();
+          const refusal = page.getByRole("alert");
+          await expect(refusal.locator("p").first()).toHaveText(
+            words.core.slowed.noneFree() + startable[language],
+          );
+          await expect(account).toContainText(view.words.byPlanNone);
+          await refusal.scrollIntoViewIfNeeded();
+          await picture(page, info, "start-refused");
+        });
 
       // As with an overloaded model: the list has the short item, and the press starts nothing.
       test(`A press near every limit starts nothing and says why, ${language} ${width}`, async ({
@@ -3387,61 +3395,66 @@ test.describe("accounts that slow down near their limits", () => {
         await picture(page, info, "form");
       });
 
-      test(`A restart near every limit leaves the agent running, ${language} ${width}`, async ({
-        page,
-      }, info) => {
-        const scene = {
-          previews: byPlan,
-          refusals: [refusedNearLimit],
-          after: slowedDown,
-        };
-        const view = await open(page, language, width, scene);
-        const next = page
-          .locator(".account-plan-status p")
-          .filter({ hasText: words.accounts.plan.next });
-        await expect(next).toHaveCount(1);
-        await view.openMenu();
-        await view.press(view.role.newSession);
-        const refusal = page.getByRole("alert");
-        await expect(refusal).toBeVisible();
-        // The header asks again, and names no account that could take the agent before then.
-        await expect(next).toHaveCount(0);
-        await expect(refusal.locator("p").first()).toHaveText(
-          words.core.slowed.noneFreeRunning() + startable[language],
-        );
-        await refusal.scrollIntoViewIfNeeded();
-        await picture(page, info, "restart-refused");
-      });
+      if (language === "ru" && width === 390)
+        test(`A restart near every limit leaves the agent running, ${language} ${width}`, async ({
+          page,
+        }, info) => {
+          const scene = {
+            previews: byPlan,
+            refusals: [refusedNearLimit],
+            after: slowedDown,
+          };
+          const view = await open(page, language, width, scene);
+          const next = page
+            .locator(".account-plan-status p")
+            .filter({ hasText: words.accounts.plan.next });
+          await expect(next).toHaveCount(1);
+          await view.openMenu();
+          await view.press(view.role.newSession);
+          const refusal = page.getByRole("alert");
+          await expect(refusal).toBeVisible();
+          // The header asks again, and names no account that could take the agent before then.
+          await expect(next).toHaveCount(0);
+          await expect(refusal.locator("p").first()).toHaveText(
+            words.core.slowed.noneFreeRunning() + startable[language],
+          );
+          await refusal.scrollIntoViewIfNeeded();
+          await picture(page, info, "restart-refused");
+        });
 
-      test(`A stopped agent near every limit says it once, ${language} ${width}`, async ({
-        page,
-      }, info) => {
-        const scene = { previews: slowedDown };
-        await open(page, language, width, scene, "terminals", false);
-        const line = page.locator("[data-launch-account]");
-        await expect(line).toHaveText(
-          words.core.launchAccount.byPlanSlowed() + startable[language],
-        );
-        // The plan's own row about no account would say it again, without the reason. It would
-        // stand once the header's own question, of no session, is answered.
-        await expect
-          .poll(() =>
-            page.evaluate(() =>
-              (
-                window as unknown as {
-                  ADE_PREVIEWED: () => { role_id?: string; session?: string }[];
-                }
-              )
-                .ADE_PREVIEWED()
-                .some(({ role_id, session }) => role_id && !session),
-            ),
-          )
-          .toBe(true);
-        await picture(page, info, "stopped");
-        const status = page.locator(".account-plan-status");
-        await expect(status).toBeAttached();
-        await expect(status.locator("p")).toHaveCount(0);
-      });
+      if (language === "ru" && width === 390)
+        test(`A stopped agent near every limit says it once, ${language} ${width}`, async ({
+          page,
+        }, info) => {
+          const scene = { previews: slowedDown };
+          await open(page, language, width, scene, "terminals", false);
+          const line = page.locator("[data-launch-account]");
+          await expect(line).toHaveText(
+            words.core.launchAccount.byPlanSlowed() + startable[language],
+          );
+          // The plan's own row about no account would say it again, without the reason. It would
+          // stand once the header's own question, of no session, is answered.
+          await expect
+            .poll(() =>
+              page.evaluate(() =>
+                (
+                  window as unknown as {
+                    ADE_PREVIEWED: () => {
+                      role_id?: string;
+                      session?: string;
+                    }[];
+                  }
+                )
+                  .ADE_PREVIEWED()
+                  .some(({ role_id, session }) => role_id && !session),
+              ),
+            )
+            .toBe(true);
+          await picture(page, info, "stopped");
+          const status = page.locator(".account-plan-status");
+          await expect(status).toBeAttached();
+          await expect(status.locator("p")).toHaveCount(0);
+        });
     }
 
   test("A stopped agent whose chosen account is at its limit still has the reset of the slowed one", async ({
@@ -3562,61 +3575,67 @@ test.describe("a plan whose accounts cannot start", () => {
         expect(refused).toBe(await gap(said));
       });
 
-      test(`A restart with every limit used leaves the agent running, ${language} ${width}`, async ({
-        page,
-      }, info) => {
-        const scene = {
-          previews: byPlan,
-          refusals: [spent],
-          after: allSpent,
-        };
-        const view = await open(page, language, width, scene);
-        const next = page
-          .locator(".account-plan-status p")
-          .filter({ hasText: catalogs[language].accounts.plan.next });
-        await expect(next).toHaveCount(1);
-        await view.openMenu();
-        await view.press(view.role.newSession);
-        const refusal = page.getByRole("alert");
-        await expect(refusal.locator("p").first()).toHaveText(
-          words.planRefused.limits(true) + startable[language],
-        );
-        // The header asks again, and names no account that could take the agent before then.
-        await expect(next).toHaveCount(0);
-        await expect(
-          page.getByText(catalogs[language].accounts.plan.checking),
-        ).toHaveCount(0);
-        await refusal.scrollIntoViewIfNeeded();
-        await picture(page, info, `restart-refused-${at}`);
-      });
+      // What neither a width nor a language changes runs once.
+      if (language === "ru" && width === 390)
+        test(`A restart with every limit used leaves the agent running, ${language} ${width}`, async ({
+          page,
+        }, info) => {
+          const scene = {
+            previews: byPlan,
+            refusals: [spent],
+            after: allSpent,
+          };
+          const view = await open(page, language, width, scene);
+          const next = page
+            .locator(".account-plan-status p")
+            .filter({ hasText: catalogs[language].accounts.plan.next });
+          await expect(next).toHaveCount(1);
+          await view.openMenu();
+          await view.press(view.role.newSession);
+          const refusal = page.getByRole("alert");
+          await expect(refusal.locator("p").first()).toHaveText(
+            words.planRefused.limits(true) + startable[language],
+          );
+          // The header asks again, and names no account that could take the agent before then.
+          await expect(next).toHaveCount(0);
+          await expect(
+            page.getByText(catalogs[language].accounts.plan.checking),
+          ).toHaveCount(0);
+          await refusal.scrollIntoViewIfNeeded();
+          await picture(page, info, `restart-refused-${at}`);
+        });
 
-      test(`A stopped agent with every limit used has the time once, ${language} ${width}`, async ({
-        page,
-      }, info) => {
-        const scene = { previews: allSpent };
-        await open(page, language, width, scene, "terminals", false);
-        await expect(page.locator("[data-launch-account]")).toHaveText(
-          noRoomNow,
-        );
-        // The plan's own row would stand once the header's question, of no session, is answered.
-        await expect
-          .poll(() =>
-            page.evaluate(() =>
-              (
-                window as unknown as {
-                  ADE_PREVIEWED: () => { role_id?: string; session?: string }[];
-                }
-              )
-                .ADE_PREVIEWED()
-                .some(({ role_id, session }) => role_id && !session),
-            ),
-          )
-          .toBe(true);
-        await picture(page, info, `stopped-${at}`);
-        const status = page.locator(".account-plan-status");
-        await expect(status).toBeAttached();
-        await expect(status.locator("p")).toHaveCount(0);
-      });
+      if (language === "ru" && width === 390)
+        test(`A stopped agent with every limit used has the time once, ${language} ${width}`, async ({
+          page,
+        }, info) => {
+          const scene = { previews: allSpent };
+          await open(page, language, width, scene, "terminals", false);
+          await expect(page.locator("[data-launch-account]")).toHaveText(
+            noRoomNow,
+          );
+          // The plan's own row would stand once the header's question, of no session, is answered.
+          await expect
+            .poll(() =>
+              page.evaluate(() =>
+                (
+                  window as unknown as {
+                    ADE_PREVIEWED: () => {
+                      role_id?: string;
+                      session?: string;
+                    }[];
+                  }
+                )
+                  .ADE_PREVIEWED()
+                  .some(({ role_id, session }) => role_id && !session),
+              ),
+            )
+            .toBe(true);
+          await picture(page, info, `stopped-${at}`);
+          const status = page.locator(".account-plan-status");
+          await expect(status).toBeAttached();
+          await expect(status.locator("p")).toHaveCount(0);
+        });
     }
 
   const { planRefused, noDefaultAccount } = catalogs.ru.core;

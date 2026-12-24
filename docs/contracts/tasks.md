@@ -529,6 +529,7 @@ Rules:
 4. When a role's message becomes `failed`, its sender gets a notice. A failed notice causes none.
 5. The owner's messages are shown by the window and the phone, which confirm them with `mail.ack` once the owner has opened them.
 6. Order: an inbox is read oldest first. Nothing promises an order between two senders.
+7. While the answer of a wait is being written, no other wait gets its messages. `mail.inbox` shows them already, except those that this write confirms. Event: an agent reads its inbox right after its wait has ended.
 
 ### 3.3 How a message reaches an agent
 

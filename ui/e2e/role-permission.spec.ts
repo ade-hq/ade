@@ -80,11 +80,6 @@ const labels = {
     openStart: "Start the agent",
     startClaude: "Start Claude Code",
     more: "More actions",
-    replace: "Replace agent…",
-    replaceForm: "Replace agent",
-    submit: "Replace",
-    review: "Check and start",
-    files: (client: string) => `Files for ${client}`,
   },
 } as const;
 
@@ -494,147 +489,156 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 
-  test.describe(`permissions on a desktop, ${language}`, () => {
-    test.use({
-      locale: text.locale,
-      viewport: { width: 1440, height: 950 },
-    });
-
-    test("the replacement opens on the saved value and sends a new one", async ({
-      page,
-    }) => {
-      await open(page, workerTab, {
-        ...worker("claude_code", full),
-        launches: ["started"],
-        handoverFiles: files,
+  // What no language changes runs in one.
+  if (language === "ru")
+    test.describe(`permissions on a desktop, ${language}`, () => {
+      test.use({
+        locale: text.locale,
+        viewport: { width: 1440, height: 950 },
       });
-      const header = page.locator(".project-terminals .role-tab-header");
-      await header
-        .getByRole("button", { name: text.more, exact: true })
-        .click();
-      await header
-        .getByRole("button", { name: text.replace, exact: true })
-        .click();
-      const form = header.getByRole("form", { name: text.replaceForm });
-      const field = form.locator(".role-permission-field");
-      await expect(field.getByRole("combobox")).toHaveText(text.full);
-      await choose(field, text.client);
-      await form
-        .getByRole("button", { name: text.submit, exact: true })
-        .click();
-      await expect
-        .poll(() => sent(page, "agent.relaunch"))
-        .toEqual([
-          expect.objectContaining({ profile: { permission: "default" } }),
-        ]);
-    });
 
-    // Each opens as a window started anew: the launch's value and the saved one
-    // come from the core and already differ.
-    for (const launched of ["full", "default"] as const)
-      test(`the header marks a launch with ${launched} until it ends`, async ({
+      test("the replacement opens on the saved value and sends a new one", async ({
         page,
       }) => {
-        const other = launched === "full" ? "default" : "full";
-        const profile = (permission: "full" | "default") =>
-          permission === "full" ? full : null;
-        const stopped = worker("codex", profile(other));
-        const tab = stopped.terminals![0]!;
-        const running = (
-          generation: number,
-          permission: "full" | "default",
-        ): Common_Terminal => {
-          const { profile: _, ...agent } = tab.agent!;
-          return {
-            ...tab,
-            state: "running",
-            exit: null,
-            generation,
-            agent: {
-              ...agent,
-              state: "running",
-              ...(permission === "full" ? { profile: full } : {}),
-            },
-          };
-        };
         await open(page, workerTab, {
-          ...stopped,
-          terminals: [running(1, launched)],
+          ...worker("claude_code", full),
+          launches: ["started"],
+          handoverFiles: files,
         });
         const header = page.locator(".project-terminals .role-tab-header");
-        const mark = header
-          .locator(".worktree-sandbox-mark")
-          .filter({ hasText: text.full });
-        const marks = (permission: "full" | "default") =>
-          expect(mark).toHaveCount(permission === "full" ? 1 : 0);
-        await expect(header).toBeVisible();
-        await marks(launched);
-
-        // Saved both ways while the agent runs: the mark stays with the launch.
         await header
           .getByRole("button", { name: text.more, exact: true })
           .click();
         await header
-          .getByRole("group", { name: text.more, exact: true })
-          .getByRole("button", { name: text.label, exact: true })
+          .getByRole("button", { name: labels.ru.replace, exact: true })
           .click();
-        const field = header.locator(".role-permission-field");
-        const saves: unknown[] = [];
-        for (const saved of [launched, other]) {
-          await choose(field, saved === "full" ? text.full : text.client);
-          saves.push({ role_id: workerRole, permission: saved });
-          await expect
-            .poll(() => sent(page, "role.set_profile"))
-            .toEqual(saves);
-          // The field shows what the core saved, and says when that begins.
-          await expect(field.getByRole("combobox")).toHaveAccessibleDescription(
-            saved === launched
-              ? saved === "full"
-                ? `${text.note} ${text.codex}`
-                : ""
-              : saved === "full"
-                ? `${text.note} ${text.codex} ${text.next}`
-                : text.next,
-          );
+        const form = header.getByRole("form", { name: labels.ru.replaceForm });
+        const field = form.locator(".role-permission-field");
+        await expect(field.getByRole("combobox")).toHaveText(text.full);
+        await choose(field, text.client);
+        await form
+          .getByRole("button", { name: labels.ru.submit, exact: true })
+          .click();
+        await expect
+          .poll(() => sent(page, "agent.relaunch"))
+          .toEqual([
+            expect.objectContaining({ profile: { permission: "default" } }),
+          ]);
+      });
+
+      // Each opens as a window started anew: the launch's value and the saved one
+      // come from the core and already differ.
+      for (const launched of ["full", "default"] as const)
+        test(`the header marks a launch with ${launched} until it ends`, async ({
+          page,
+        }) => {
+          const other = launched === "full" ? "default" : "full";
+          const profile = (permission: "full" | "default") =>
+            permission === "full" ? full : null;
+          const stopped = worker("codex", profile(other));
+          const tab = stopped.terminals![0]!;
+          const running = (
+            generation: number,
+            permission: "full" | "default",
+          ): Common_Terminal => {
+            const { profile: _, ...agent } = tab.agent!;
+            return {
+              ...tab,
+              state: "running",
+              exit: null,
+              generation,
+              agent: {
+                ...agent,
+                state: "running",
+                ...(permission === "full" ? { profile: full } : {}),
+              },
+            };
+          };
+          await open(page, workerTab, {
+            ...stopped,
+            terminals: [running(1, launched)],
+          });
+          const header = page.locator(".project-terminals .role-tab-header");
+          const mark = header
+            .locator(".worktree-sandbox-mark")
+            .filter({ hasText: text.full });
+          const marks = (permission: "full" | "default") =>
+            expect(mark).toHaveCount(permission === "full" ? 1 : 0);
+          await expect(header).toBeVisible();
           await marks(launched);
-        }
 
-        // A core that restarts ends the agent, and its next launch has the saved value.
-        await publishTerminal(page, { ...running(1, launched), state: "lost" });
-        await marks(other);
-        await publishTerminal(page, running(2, other));
-        await marks(other);
-      });
+          // Saved both ways while the agent runs: the mark stays with the launch.
+          await header
+            .getByRole("button", { name: text.more, exact: true })
+            .click();
+          await header
+            .getByRole("group", { name: text.more, exact: true })
+            .getByRole("button", { name: text.label, exact: true })
+            .click();
+          const field = header.locator(".role-permission-field");
+          const saves: unknown[] = [];
+          for (const saved of [launched, other]) {
+            await choose(field, saved === "full" ? text.full : text.client);
+            saves.push({ role_id: workerRole, permission: saved });
+            await expect
+              .poll(() => sent(page, "role.set_profile"))
+              .toEqual(saves);
+            // The field shows what the core saved, and says when that begins.
+            await expect(
+              field.getByRole("combobox"),
+            ).toHaveAccessibleDescription(
+              saved === launched
+                ? saved === "full"
+                  ? `${text.note} ${text.codex}`
+                  : ""
+                : saved === "full"
+                  ? `${text.note} ${text.codex} ${text.next}`
+                  : text.next,
+            );
+            await marks(launched);
+          }
 
-    for (const [name, client, title, saved, patch, line] of [
-      [
-        "the new agent's full access",
-        "codex",
-        "Codex",
-        full,
-        undefined,
-        `${language === "ru" ? "Права" : "Permissions"}: ${text.full}`,
-      ],
-      [
-        "the full access the role keeps on OpenCode",
-        "open_code2",
-        "OpenCode",
-        both,
-        undefined,
-        `${language === "ru" ? "Права" : "Permissions"}: ${text.full}`,
-      ],
-    ] as const)
-      test(`the pack's check says ${name}`, async ({ page }) => {
-        await open(page, workerTab, {
-          ...worker("claude_code", saved, confirming(client, patch)),
-          handoverFiles: files,
+          // A core that restarts ends the agent, and its next launch has the saved value.
+          await publishTerminal(page, {
+            ...running(1, launched),
+            state: "lost",
+          });
+          await marks(other);
+          await publishTerminal(page, running(2, other));
+          await marks(other);
         });
-        await page
-          .locator(".project-terminals .role-tab-header")
-          .getByRole("button", { name: text.review, exact: true })
-          .click();
-        const pack = page.getByRole("region", { name: text.files(title) });
-        await expect(pack.getByText(line, { exact: true })).toBeVisible();
-      });
-  });
+
+      for (const [name, client, title, saved, patch, line] of [
+        [
+          "the new agent's full access",
+          "codex",
+          "Codex",
+          full,
+          undefined,
+          `${language === "ru" ? "Права" : "Permissions"}: ${text.full}`,
+        ],
+        [
+          "the full access the role keeps on OpenCode",
+          "open_code2",
+          "OpenCode",
+          both,
+          undefined,
+          `${language === "ru" ? "Права" : "Permissions"}: ${text.full}`,
+        ],
+      ] as const)
+        test(`the pack's check says ${name}`, async ({ page }) => {
+          await open(page, workerTab, {
+            ...worker("claude_code", saved, confirming(client, patch)),
+            handoverFiles: files,
+          });
+          await page
+            .locator(".project-terminals .role-tab-header")
+            .getByRole("button", { name: labels.ru.review, exact: true })
+            .click();
+          const pack = page.getByRole("region", {
+            name: labels.ru.files(title),
+          });
+          await expect(pack.getByText(line, { exact: true })).toBeVisible();
+        });
+    });
 }

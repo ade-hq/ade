@@ -147,31 +147,42 @@ impl Role {
     }
 }
 
+/// Changes the store under the core's own lock. The core reads a generation, an account or a
+/// recovery and saves it whole in one hold: a write beside the lock would be lost in that save.
+fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
+    let store = store(core);
+    let _held = store.lock().unwrap();
+    write()
+}
+
 /// Moves the stored times instead of waiting: the roles came to the limit two hours ago, and it
 /// was read then.
 fn two_hours_ago(core: &Core, pair: &Pair, roles: &[&Role], reset: i64) {
-    let db = core.db();
-    for role in roles {
-        let moved = db
-            .execute(
-                "UPDATE generations
-                 SET launch = json_set(launch, '$.adapter.binding.state_since', ?2)
-                 WHERE terminal_id = ?1",
-                params![
-                    role.terminal["id"].as_str(),
-                    timestamp(now() - 120 * MINUTE)
-                ],
-            )
-            .unwrap();
-        assert_eq!(moved, 1);
-    }
-    five_hour(core, &pair.first, (100, reset), now() - 110 * MINUTE);
+    under_lock(core, || {
+        let db = core.db();
+        for role in roles {
+            let moved = db
+                .execute(
+                    "UPDATE generations
+                     SET launch = json_set(launch, '$.adapter.binding.state_since', ?2)
+                     WHERE terminal_id = ?1",
+                    params![
+                        role.terminal["id"].as_str(),
+                        timestamp(now() - 120 * MINUTE)
+                    ],
+                )
+                .unwrap();
+            assert_eq!(moved, 1);
+        }
+        pair.first
+            .reading_at(core, 100, reset, now() - 110 * MINUTE);
+    });
 }
 
 /// One write: a pass that saw the reading as taken just now would not ask the vendor beside it,
 /// and would ask again only a minute later.
 fn five_hour(core: &Core, account: &Account, (used, reset): (u8, i64), read_at: i64) {
-    account.reading_at(core, used, reset, read_at);
+    under_lock(core, || account.reading_at(core, used, reset, read_at));
 }
 
 fn stored(core: &Core, account: &Account) -> Value {
@@ -218,9 +229,21 @@ fn untyped(role: &Role) {
     assert_eq!(role.launch.input_bytes.load(Ordering::Relaxed), 0);
 }
 
+/// A core that looks at the standing roles twenty times a second instead of once. What a look
+/// decides is the same: it is counted when it is over.
+///
+/// Not for a case that waits for something no look counts, such as the tab's own look once a second
+/// or the time a confirmation takes: there it ends before a mistake shows.
+fn looks_often(config: &str) -> Core {
+    Core::start_fixture(
+        FakeContainment::Cgroup,
+        &format!("recovery_tick_ms = 50\n{config}"),
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    )
+}
+
 async fn fixture() -> (Core, Arc<Vendor>, Client, Pair) {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-    with_pair(core).await
+    with_pair(looks_often("")).await
 }
 
 async fn with_pair(mut core: Core) -> (Core, Arc<Vendor>, Client, Pair) {
@@ -249,9 +272,26 @@ async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_w
                    "on_crash": false, "authority": "ade", "expect_revision": 0}),
         )
         .await);
-    vendor.says(2, now() + 300 * MINUTE);
+    // Without an answer the roles leave the vendor alone for a minute: no later look asks again.
+    two_hours_ago(&core, &pair, &[&watched, &plain], now() - 30 * MINUTE);
+    two_looks(&core).await;
+    let asked = vendor.asked();
+    assert_eq!(asked > 0, has_a_probe());
+    two_looks(&core).await;
+    assert_eq!(vendor.asked(), asked, "asked again at the next look");
+
     // Late enough that the core has seen both roles at their limit.
-    two_hours_ago(&core, &pair, &[&watched, &plain], now() + 3000);
+    let reset = now() + 3000;
+    two_hours_ago(&core, &pair, &[&watched, &plain], reset);
+    // The vendor answers only once the core awaits this reset with both roles.
+    for role in [&watched, &plain] {
+        wait("the limit to be seen", || {
+            (awaited(&core, role) == Some((reset, false))).then_some(())
+        })
+        .await;
+    }
+    let asked = vendor.asked();
+    vendor.says(2, now() + 300 * MINUTE);
     let before = stored(&core, &pair.first);
     if !has_a_probe() {
         two_looks(&core).await;
@@ -264,7 +304,7 @@ async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_w
         (traced(&core, PROVED) == 2).then_some(())
     })
     .await;
-    assert_eq!(vendor.asked(), 1, "one reading serves the account");
+    assert_eq!(vendor.asked(), asked + 1, "one reading serves the account");
     assert_eq!(stored(&core, &pair.first)["verdict"], "room");
     for role in [&watched, &plain] {
         assert_eq!(role.state(&core), "at_limit");
@@ -676,7 +716,8 @@ async fn a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_sa
     if !has_a_probe() {
         return;
     }
-    let (core, _vendor, mut owner, pair) = fixture().await;
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let (core, _vendor, mut owner, pair) = with_pair(core).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
     let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;

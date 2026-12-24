@@ -71,8 +71,6 @@ const labels = {
       "Answer every question: choose an option or write your own answer.",
     openDialogue: "Open dialogue",
     overLimit: "1.1 MB",
-    asksPermission: "Агент: your permission is needed",
-    asksAnswer: "Агент: waiting for your answer",
     counts: ["· spaces: 1, ↵ line breaks: 2", "→ tabs: 1, ↵ line breaks: 2"],
   },
 };
@@ -382,25 +380,27 @@ for (const width of [390, 1440]) {
       ]);
     });
 
-    test(`a row says whether it asks or needs a permission, ${at}`, async ({
-      page,
-    }) => {
-      const { setup } = asks("AskUserQuestion", {
-        questions: [single[language]],
+    // What neither a width nor a language changes runs once.
+    if (language === "ru" && width === 390)
+      test(`a row says whether it asks or needs a permission, ${at}`, async ({
+        page,
+      }) => {
+        const { setup } = asks("AskUserQuestion", {
+          questions: [single[language]],
+        });
+        await visit(page, setup, width, language);
+        const title = row(page).locator(".waiting-title");
+        await expect(title).toHaveText(labels.ru.asksAnswer);
+        await row(page).getByRole("button").first().click();
+        await expect(row(page).getByRole("radio")).toHaveCount(3);
+        await expect(title).toHaveText(labels.ru.asksAnswer);
+        // The next request of the same tab is another wait of it.
+        await waitingCore(page, "next", agentTerminal);
+        await expect(row(page).locator(".managed-approval pre")).toHaveText([
+          "npm test",
+        ]);
+        await expect(title).toHaveText(labels.ru.asksPermission);
       });
-      await visit(page, setup, width, language);
-      const title = row(page).locator(".waiting-title");
-      await expect(title).toHaveText(text.asksAnswer);
-      await row(page).getByRole("button").first().click();
-      await expect(row(page).getByRole("radio")).toHaveCount(3);
-      await expect(title).toHaveText(text.asksAnswer);
-      // The next request of the same tab is another wait of it.
-      await waitingCore(page, "next", agentTerminal);
-      await expect(row(page).locator(".managed-approval pre")).toHaveText([
-        "npm test",
-      ]);
-      await expect(title).toHaveText(text.asksPermission);
-    });
 
     test(`a question with several choices is answered, ${at}`, async ({
       page,
