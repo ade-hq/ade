@@ -292,7 +292,7 @@ export function createCoreStore(
         break;
       case "account.move.updated": {
         const { role_id, move_id, state } = event.data.move;
-        if (role_id && (state === "done" || state === "failed"))
+        if (role_id && state === "done")
           setMoveEnds((ends) => new Map(ends).set(role_id, move_id));
         break;
       }

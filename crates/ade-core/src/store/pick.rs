@@ -152,7 +152,7 @@ impl Store {
                    FROM launches AS own WHERE own.n = ?2
                  )
                  SELECT left_at, launched_at,
-                        EXISTS (SELECT 1 FROM launches WHERE n > left_at AND decision IS NOT NULL)
+                        EXISTS (SELECT 1 FROM launches WHERE n = ?2 AND decision IS NOT NULL)
                  FROM stay",
                 params![terminal, sqlite_integer(generation)?],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

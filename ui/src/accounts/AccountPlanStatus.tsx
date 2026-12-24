@@ -215,7 +215,7 @@ export function AccountPlanStatus(props: {
                       <ClientName client={active().client}>
                         {props.name(active().account_id)}
                       </ClientName>
-                      <Show when={active().chosen_by === "person"}>
+                      <Show when={active().chosen_by !== "person"}>
                         {" · "}
                         {text.youChose}
                       </Show>

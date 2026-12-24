@@ -1728,7 +1728,7 @@ fn account_chosen_by(
 ) -> Result<Option<&'static str>> {
     let choice = store.role_choice(role).map_err(store_failure)?;
     let person =
-        choice.is_some_and(|(client, id)| client == account.client && id == account.account_id);
+        choice.is_some_and(|(client, id)| client == account.client && id == account.account_id && id.is_empty());
     Ok(if person {
         Some("person")
     } else {
@@ -1794,7 +1794,7 @@ fn switch_outcome(
     } else {
         ended.is_none_or(|at| crate::supervisor::timestamp(stay.launched_at) <= at)
     };
-    if !explains {
+    if !explains && id.is_empty() {
         return Ok(None);
     }
     let share = store
