@@ -3376,3 +3376,4 @@ test("«Пока никого не запускать» stands only for a folder
     box.getByRole("button", { name: text.next, exact: true }),
   ).toBeVisible();
 });
+// probe

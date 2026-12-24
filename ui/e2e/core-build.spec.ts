@@ -716,3 +716,4 @@ test("Settings reflects the core's screen-reader preference without reloading", 
   });
   await expect(mode).toBeChecked();
 });
+// probe

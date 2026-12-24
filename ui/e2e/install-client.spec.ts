@@ -395,3 +395,4 @@ test("a failed install shows the exit code and the output", async ({
     client.getByRole("button", { name: "Установить", exact: true }),
   ).toBeVisible();
 });
+// probe
