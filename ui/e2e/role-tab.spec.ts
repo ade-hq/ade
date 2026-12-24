@@ -1474,6 +1474,35 @@ test(
   },
 );
 
+// ADE-718: some keyboards of phones delete without a key event, so nothing but
+// the refusal itself can take the field's spaces out before the deletion.
+test(
+  "a refused save leaves the amount as plain digits to edit",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await addLateAnswers(page);
+    await refuseFromLoad(page, ["account.project.set"]);
+    await openProjectAccounts(page, 390);
+    const block = page.getByRole("region", { name: "Аккаунты проекта" });
+    await block.getByRole("button", { name: "Изменить", exact: true }).click();
+    await block.getByRole("checkbox", { name: "Бюджет" }).check();
+    await block.getByLabel("Код валюты").fill("USD");
+    const amount = block.getByLabel("Сумма");
+    await amount.fill("1250 ");
+    await amount.press("Enter");
+    await expect(block.getByRole("alert")).toBeVisible();
+    // No event for a field that has the focus already.
+    await amount.focus();
+    await expect(amount).toHaveValue("1250");
+    await amount.evaluate((field: HTMLInputElement) => {
+      field.setSelectionRange(2, 2);
+      document.execCommand("delete");
+    });
+    await expect(amount).toHaveValue("150");
+    await expect(amount).not.toHaveAttribute("aria-invalid");
+  },
+);
+
 // ADE-167: «Предел проекта» is a select that saves at once; the saved accounts
 // go back unchanged.
 test(
