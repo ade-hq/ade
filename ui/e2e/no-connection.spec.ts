@@ -3,14 +3,17 @@
 // list say «Нет связи» instead. The core is the bridge of `control-core.ts`: no
 // real core, client or account.
 import { expect, test, type Page } from "@playwright/test";
+import type { Common_AccountLimitReading } from "../src/ipc/wire.generated";
 import { breakable, line } from "./support/connection";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
+  mainAccount,
   singleId,
   teamId,
   terminals,
   workerTerminal,
+  type ControlSetup,
 } from "./support/control-core";
 
 const labels = {
@@ -28,6 +31,10 @@ const labels = {
     unknown: "нет данных Нет связи с ядром adehq.",
     singleNothing: "Ждёт вас: ничего",
     singleUnknown: "Ждёт вас: нет данных",
+    noAccount: "Аккаунт для запуска недоступен. Настройки аккаунтов",
+    noRuns: "CI недоступен",
+    noLoad: "Собираем показатели нагрузки.",
+    machine: "Нагрузка ПК",
   },
   en: {
     active: "Active",
@@ -43,8 +50,28 @@ const labels = {
     unknown: "no data No connection to the adehq core.",
     singleNothing: "Waiting for you: nothing",
     singleUnknown: "Waiting for you: no data",
+    noAccount: "The start account is unavailable. Account settings",
+    noRuns: "CI is unavailable",
+    noLoad: "Collecting system load.",
+    machine: "Computer load",
   },
 } as const;
+
+/** What the account of the running agent has left: 41% of a week is used. */
+const reading: Common_AccountLimitReading = {
+  source: "claude_statusline",
+  read_at: new Date().toISOString(),
+  verdict: "room",
+  windows: [
+    {
+      name: "seven_day",
+      used_percent: 41,
+      resets_at: null,
+      window_minutes: 10_080,
+      reached: false,
+    },
+  ],
+};
 
 for (const [language, width] of [
   ["ru", 390],
@@ -54,7 +81,11 @@ for (const [language, width] of [
   test.describe(`no connection, ${language}-${String(width)}`, () => {
     test.use({ viewport: { width, height: width === 390 ? 844 : 900 } });
     const text = labels[language];
-    const open = async (page: Page, path: string) => {
+    const open = async (
+      page: Page,
+      path: string,
+      more: Partial<ControlSetup> = {},
+    ) => {
       await page.addInitScript(
         (value) => localStorage.setItem("ade.ui.language.v1", value),
         language,
@@ -66,6 +97,7 @@ for (const [language, width] of [
         consents: [],
         // Only the team's project has a live terminal.
         terminals: terminals.filter(({ id }) => id === workerTerminal),
+        ...more,
       });
       await page.addInitScript(breakable);
       await page.goto(path);
@@ -194,4 +226,62 @@ for (const [language, width] of [
       await line(page, true);
       await expect(said).toHaveText(text.singleNothing);
     });
+
+    // ADE-648: the cards blamed the account, GitHub and the computer.
+    for (const [agent, name, known, setup] of [
+      ["not started", "idle", text.noAccount, {}],
+      [
+        "at work",
+        "running",
+        "41",
+        { terminals, limits: { [mainAccount]: reading } },
+      ],
+    ] as const)
+      test(`the cards of one agent, ${agent}, name the connection as the cause`, async ({
+        page,
+      }, info) => {
+        await open(page, `/?project=${singleId}`, setup);
+        const limits = page.locator('[data-block="agent-limits"]');
+        const load = page.locator(".ov-load");
+        // What stands in «CI», «Лимиты агента» and «Нагрузка», in this order.
+        const said = page.locator(
+          [
+            ".ov-ci .ov-empty",
+            '[data-block="agent-limits"] :is(.ov-empty, .no-account, .ov-agent-window)',
+            ".ov-load .ov-row-panel .ov-empty",
+          ].join(", "),
+        );
+        const live = [text.noRuns, known, text.noLoad];
+        await load.locator(".ov-disclosure-hit").click();
+        await expect(said).toContainText(live);
+
+        await line(page, false);
+        await expect.soft(said).toHaveText(live.map(() => text.unknown));
+        await expect.soft(limits.getByRole("link")).toHaveCount(0);
+        for (const [card, part] of [
+          ["limits", limits],
+          ["load", load],
+        ] as const) {
+          await part.evaluate((element) =>
+            element.scrollIntoView({ block: "center" }),
+          );
+          await frame(
+            page,
+            info.outputPath(
+              `ade-648-away-${name}-${card}-${language}-${String(width)}.png`,
+            ),
+          );
+        }
+        await load.getByRole("button", { name: text.machine }).click();
+        const machine = page.locator(".ov-machine-dialog[open]");
+        await expect
+          .soft(machine.locator(".ov-empty"))
+          .toHaveText(text.unknown);
+        await page.keyboard.press("Escape");
+        await expect(machine).toHaveCount(0);
+
+        // The window tries again by itself, at most ten seconds apart.
+        await line(page, true);
+        await expect(said).toContainText(live, { timeout: 15_000 });
+      });
   });
