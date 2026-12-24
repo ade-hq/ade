@@ -4951,7 +4951,7 @@ export const ru: typeof en = {
       ready: "Готова к запуску",
       running: "Запущена",
       crashed: "Ollama неожиданно завершилась",
-      starting: "Запускаем Ollama… В первый раз это может занять минуту.",
+      starting: "Запускаем Ollama… В первый раз это может занять минуту",
       stopping: "Останавливаем Ollama…",
       rolling_back: "Запускаем предыдущую версию…",
       install: (size: string) => `Установить Ollama · ${size}`,
