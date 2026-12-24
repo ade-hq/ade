@@ -1,17 +1,19 @@
 //! Native macOS IPC and detached core lifetime (contract 9.3).
 #![cfg(target_os = "macos")]
 
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Barrier, Mutex};
+use std::time::{Duration, Instant};
 
 use ade_platform::{
-    Autostart, EndpointAddress, IfCoreRunning, PlatformError, Started, Stopped, Supervisor,
+    Autostart, EndpointAddress, IfCoreRunning, LocalIpc, PlatformError, ProcessTree, PtyChild,
+    Started, Stopped, Supervisor,
 };
 use suite::harness::{
     Collect, CoreStart, Env, WAIT, bounded, marker_pid, native, native_own_paths, runtime, size,
@@ -484,4 +486,194 @@ fn a_helper_that_left_a_role_tab_by_a_double_fork_is_found_by_its_variables() {
             );
         },
     );
+}
+
+/// Probe for ADE-619, never for main: what the core's check of one connection costs while 0, 10,
+/// 100 and 500 ended roles are kept. The loop is the one of `Roles::authenticated_role`, under one
+/// lock as there; the roles are real tabs that ended by themselves and were closed.
+#[test]
+fn ended_roles_in_the_check_of_one_connection() {
+    type Kept = Mutex<HashMap<(String, u64), Box<dyn ProcessTree>>>;
+
+    const READINGS: usize = 30;
+    const AT_ONCE: usize = 8;
+    const ROUNDS: usize = 10;
+
+    fn say(line: &str) {
+        // Straight to stderr, past the capture of libtest.
+        writeln!(std::io::stderr().lock(), "ADE-619 {line}").expect("report");
+    }
+
+    fn figures(mut times: Vec<Duration>) -> String {
+        times.sort_unstable();
+        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+        format!(
+            "median {:.3} ms, slowest {:.3} ms",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() - 1])
+        )
+    }
+
+    /// The time from asking for the lock to the answer about the roles, and the time of the two
+    /// checks after it, which know nothing of the roles.
+    fn check(ipc: &dyn LocalIpc, kept: &Kept, pid: u32) -> (Duration, Duration) {
+        let begun = Instant::now();
+        let roles = kept.lock().expect("kept roles");
+        for (key, tree) in roles.iter() {
+            let generation = key.1.to_string();
+            let variables = [
+                ("ADE_TERMINAL_ID", key.0.as_str()),
+                ("ADE_GENERATION", generation.as_str()),
+            ];
+            assert_eq!(
+                tree.contains_started_with(pid, &variables),
+                Some(false),
+                "the caller is in no ended role"
+            );
+        }
+        drop(roles);
+        let asked = begun.elapsed();
+        std::hint::black_box(ipc.reaches_owner(pid));
+        std::hint::black_box(ipc.same_peer_process(pid));
+        (asked, begun.elapsed() - asked)
+    }
+
+    fn end_role(env: &Env, number: usize) -> Box<dyn ProcessTree> {
+        let mut spec = env.spec(&["--exit", "0"]);
+        spec.env
+            .set("ADE_TERMINAL_ID", format!("terminal-{number}"));
+        spec.env.set("ADE_GENERATION", "1");
+        let child = env
+            .platform
+            .pty
+            .spawn(&spec, size(80, 24), Arc::new(Collect::default()))
+            .expect("PTY spawn");
+        child
+            .tree
+            .wait(WAIT)
+            .expect("wait for the role")
+            .expect("the role ended by itself");
+        child
+            .control
+            .close(Duration::from_secs(1))
+            .expect("close the tab");
+        child.tree
+    }
+
+    /// A tab whose line is a shell, a client and its hook, with the variables of this job: the
+    /// hook is the last process, and all three started after every ended role.
+    fn start_hook(env: &Env, label: &str) -> (PtyChild, Stray) {
+        let marker = env.marker(label);
+        let mut spec = env.spec(&[]);
+        for (name, value) in std::env::vars_os() {
+            spec.env.set(name, value);
+        }
+        spec.env.set("ADE_TERMINAL_ID", "terminal-live");
+        spec.env.set("ADE_GENERATION", "1");
+        spec.args = vec![
+            "-c".into(),
+            r#""$0" --grandchild --marker "$1"; :"#.into(),
+            spec.program.clone().into(),
+            marker.clone().into(),
+        ];
+        spec.program = "/bin/sh".into();
+        let child = env
+            .platform
+            .pty
+            .spawn(&spec, size(80, 24), Arc::new(Collect::default()))
+            .expect("PTY spawn");
+        let hook = grandchild_of(&marker);
+        (child, hook)
+    }
+
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: limit is writable, and the call has no other effect.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    say(&format!(
+        "descriptor limit of this job: {}, hard {}",
+        limit.rlim_cur, limit.rlim_max
+    ));
+    if limit.rlim_cur < 4096 {
+        limit.rlim_cur = 4096;
+        // SAFETY: limit is initialized; this raises the soft limit of this process alone.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    }
+    let launchd = Command::new("/bin/launchctl")
+        .args(["limit", "maxfiles"])
+        .output()
+        .expect("launchctl");
+    say(&format!(
+        "launchd's limit for a program it starts: {}",
+        String::from_utf8_lossy(&launchd.stdout).trim()
+    ));
+    let bytes: usize = std::env::vars_os()
+        .map(|(name, value)| name.len() + value.len() + 2)
+        .sum();
+    say(&format!("variables of each caller: about {bytes} bytes"));
+
+    let env = native("ended_roles_in_the_check_of_one_connection");
+    let ipc: &dyn LocalIpc = env.platform.ipc.as_ref();
+    let kept: Kept = Mutex::default();
+    let open_descriptors = || std::fs::read_dir("/dev/fd").expect("/dev/fd").count();
+    for ended in [0, 10, 100, 500] {
+        let have = kept.lock().expect("kept roles").len();
+        let begun = Instant::now();
+        for number in have..ended {
+            let tree = end_role(&env, number);
+            kept.lock()
+                .expect("kept roles")
+                .insert((format!("terminal-{number}"), 1), tree);
+        }
+        say(&format!(
+            "{ended} ended roles: {} more in {:.1} s, {} descriptors open",
+            ended - have,
+            begun.elapsed().as_secs_f64(),
+            open_descriptors()
+        ));
+        let (_tab, hook) = start_hook(&env, &format!("hook-{ended}"));
+        let fixture = env.fixture.clone();
+        let alone = start_adopted(&env, &fixture, &format!("alone-{ended}"));
+        for (caller, pid) in [
+            ("a hook, three processes deep in a tab", hook.0),
+            ("a program alone under launchd", alone.0),
+        ] {
+            let (roles, rest): (Vec<_>, Vec<_>) =
+                (0..READINGS).map(|_| check(ipc, &kept, pid)).unzip();
+            say(&format!(
+                "{ended} ended roles, {caller}: {} over {READINGS} readings; the two checks after it: {}",
+                figures(roles),
+                figures(rest)
+            ));
+        }
+        let last_of_each_round = (0..ROUNDS)
+            .map(|_| {
+                let together = Barrier::new(AT_ONCE);
+                std::thread::scope(|scope| {
+                    let callers: Vec<_> = (0..AT_ONCE)
+                        .map(|_| {
+                            scope.spawn(|| {
+                                together.wait();
+                                check(ipc, &kept, hook.0).0
+                            })
+                        })
+                        .collect();
+                    callers
+                        .into_iter()
+                        .map(|caller| caller.join().expect("a caller"))
+                        .max()
+                        .expect("callers")
+                })
+            })
+            .collect();
+        say(&format!(
+            "{ended} ended roles, the last of {AT_ONCE} hooks at once: {} over {ROUNDS} rounds",
+            figures(last_of_each_round)
+        ));
+    }
 }
