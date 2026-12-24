@@ -120,6 +120,10 @@ const skillsAndRules = (skills: number, rules: number) =>
 const startable = (until?: string) =>
   until ? ` Запустить можно будет после ${moment(until)}.` : "";
 
+/** ADE-631: how a line about a refused start or restart begins. */
+const refusedStart = (running: boolean) =>
+  running ? "Агент не перезапущен и работает как раньше" : "Агент не запущен";
+
 /** A person's own version: when they confirmed it, and what it holds. */
 const ownVersion = (version: Common_OwnSkillsVersion) => {
   const day = new Date(version.approved_at);
@@ -901,6 +905,8 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      byPlanNoneUntil: (until: string) =>
+        `По плану проекта: сейчас нет аккаунта с запасом.${startable(until)}`,
       /** ADE-620: the person picked the client, and the plan cannot start it. */
       byPlanNoAccountOf: (client: string) =>
         `По плану проекта: нет аккаунта ${client}`,
@@ -1002,6 +1008,20 @@ export const ru: typeof en = {
       noneFreeRunning: (until?: string) =>
         `Агент не перезапущен и работает как раньше: лимит подходящего аккаунта на исходе.${startable(until)}`,
     },
+    /** ADE-631: the project's plan started nothing. `running`: the role's earlier agent works on. */
+    planRefused: {
+      limits: (running: boolean, until?: string) =>
+        `${refusedStart(running)}: в плане проекта сейчас нет аккаунта с запасом лимита.${startable(until)}`,
+      unread: (running: boolean, until?: string) =>
+        `${refusedStart(running)}: не удалось узнать, сколько лимита осталось на аккаунтах плана. Обновите данные на странице «Лимиты».${startable(until)}`,
+      signIn: (running: boolean) =>
+        `${refusedStart(running)}: в аккаунтах плана не выполнен вход. Войдите в «Настройках», в разделе «Аккаунты».`,
+      other: (running: boolean, until?: string) =>
+        `${refusedStart(running)}: план проекта не смог выбрать аккаунт.${startable(until)}`,
+    },
+    /** ADE-631: without a plan, the client has accounts and none is the default. */
+    noDefaultAccount:
+      "Для этого клиента не выбран аккаунт по умолчанию. Выберите аккаунт или назначьте его в «Настройках», в разделе «Аккаунты».",
     /** ADE-565: a project on pause, where only the person starts an agent. */
     paused: {
       refused:
