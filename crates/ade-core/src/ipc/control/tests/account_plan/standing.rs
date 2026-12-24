@@ -272,11 +272,18 @@ async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_w
                    "on_crash": false, "authority": "ade", "expect_revision": 0}),
         )
         .await);
+    // Without an answer the roles leave the vendor alone for a minute: no later look asks again.
+    two_hours_ago(&core, &pair, &[&watched, &plain], now() - 30 * MINUTE);
+    two_looks(&core).await;
+    let asked = vendor.asked();
+    assert_eq!(asked > 0, has_a_probe());
+    two_looks(&core).await;
+    assert_eq!(vendor.asked(), asked, "asked again at the next look");
+
     // Late enough that the core has seen both roles at their limit.
     let reset = now() + 3000;
     two_hours_ago(&core, &pair, &[&watched, &plain], reset);
-    // A look that began before that write can still ask. The vendor has no answer for it, and the
-    // reading that counts is asked for after the core has seen both.
+    // The vendor answers only once the core awaits this reset with both roles.
     for role in [&watched, &plain] {
         wait("the limit to be seen", || {
             (awaited(&core, role) == Some((reset, false))).then_some(())
