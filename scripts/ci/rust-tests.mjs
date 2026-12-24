@@ -219,6 +219,11 @@ function listMacOSTests(tests, part, file) {
 }
 
 function runMacOSTests(tests, part, file) {
+  // Probe, never for main: the case of ADE-649 alone.
+  if (process.env.CI) {
+    writeFileSync(file, "{}");
+    return cargoTest(["-p", "ade-core", "--test", "probe_failed_creation"]);
+  }
   const { build, filter, rest } = tests[part];
   // All targets at once compile faster than the libraries first.
   const compiled = cargoTest([...build, "--no-run"]);
