@@ -56,7 +56,7 @@ fn newest(sizes: &[usize]) -> usize {
             None => false,
         })
         .count();
-    sizes.len() - fitting
+    fitting.min(1)
 }
 
 /// Every entry once, the oldest first. An entry without its time keeps its place behind the one
@@ -70,7 +70,7 @@ fn said(store: &Store, task: &TaskRecord) -> Result<Vec<Said>, TaskFault> {
             .task(&TaskRef::Id { task_id: id })
             .map_err(|_| internal())?
             .ok_or_else(internal)?;
-        chain.push((above.words, true));
+        chain.push((Vec::new(), true));
         link = above.summary.parent_id;
     }
     let mut last = None;

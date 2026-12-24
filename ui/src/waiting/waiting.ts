@@ -421,7 +421,6 @@ export function createWaiting(source: ProjectsSource) {
     await prepareOperation("task.not_done.seen", { task_id: task.id }).attempt(
       client,
     );
-    feeds().get(task.project_id)?.notDone?.refresh();
   }
   const first = takeNamedRow();
   const [named, setNamed] = createSignal(first?.id);

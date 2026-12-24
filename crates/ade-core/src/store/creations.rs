@@ -208,7 +208,7 @@ impl Store {
             &self.connection,
             "SELECT 1 FROM roles r JOIN projects p ON p.id = r.project_id
              WHERE r.id = ?1 AND r.removed_at IS NULL AND r.introduction IS NOT NULL
-             AND p.agent_mode <> 'single'",
+             AND p.agent_mode = 'none'",
             [role_id],
             |_| Ok(()),
         )?

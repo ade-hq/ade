@@ -34,7 +34,7 @@ impl Dialect {
             return arg.into();
         }
         match self {
-            Self::Posix => format!("'{}'", arg.replace('\'', r"'\''")),
+            Self::Posix => format!("\"{arg}\""),
             Self::Cmd => {
                 let line = arg.replace("\r\n", " ").replace(['\r', '\n'], " ");
                 let quoted = format!("\"{}\"", argv(&line));
@@ -109,7 +109,6 @@ pub(super) fn offer(failure: &mut Failure, raw: &[OsString]) {
     let details = &mut failure.error.details;
     if failure.error.code != "invalid_argument"
         || details.get("pointer").and_then(Value::as_str) != Some("/args/not_done")
-        || raw.iter().any(|arg| arg == ALL_DONE || arg == NOT_DONE)
     {
         return;
     }

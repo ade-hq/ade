@@ -29,7 +29,7 @@ pub(crate) const HAS_A_TEAM: &str = "This project has a team now. What you were 
 /// What a role gets with each of its launches.
 pub(crate) fn launch(set: ControlSet) -> String {
     let own: &[&str] = match set {
-        ControlSet::Pm => &[GIVE, ANSWER],
+        ControlSet::Pm => &[],
         ControlSet::Lead => &[GIVE],
         ControlSet::Agent => &[LAST_MESSAGE],
         ControlSet::Duty | ControlSet::Worker | ControlSet::Reviewer => &[],

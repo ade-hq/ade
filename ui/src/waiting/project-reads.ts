@@ -218,7 +218,7 @@ export function openProjectReads(
     : null;
 
   const notDone =
-    offers.tasks && offers.notDone
+    offers.tasks
       ? createReader(
           queues.lists,
           () =>
@@ -363,7 +363,7 @@ export function openProjectReads(
         )
           reader.refresh();
       const listed = notDone?.latest().rows.find((row) => row.id === task.id);
-      if (leftOut(listed) !== leftOut(task)) notDone?.refresh();
+      if (leftOut(listed) === "none") notDone?.refresh();
       const { rows } = tasks.latest();
       const known = rows.find((row) => row.id === task.id);
       // A task that closed may have moved the branch the others merge into.

@@ -221,7 +221,7 @@ impl Store {
     pub(crate) fn has_unread_note(&self, role: &str, text: &str) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM messages WHERE to_role_id = ?1 AND state = 'queued'
-                 AND kind = 'note' AND json_extract(from_actor, '$.kind') = 'core' AND text = ?2)",
+                 AND kind = 'none' AND json_extract(from_actor, '$.kind') = 'core' AND text = ?2)",
             [role, text],
             |row| row.get(0),
         )?)
