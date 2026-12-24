@@ -460,4 +460,47 @@ for (const [language, width] of [
       ]);
       await expect(badge).not.toHaveText(text.away);
     });
+
+    test("a page that connects anew keeps the rows of the list", async ({
+      page,
+    }, info) => {
+      await open(page, "/", {}, connectsAnew);
+      const list = page.locator(".rail .project-list");
+      const rows = list.getByRole("listitem");
+      const card = page.locator(`.project-item[data-project-id="${teamId}"]`);
+      const active = page.getByRole("button", { name: text.filter });
+      const counts = card.locator(".project-item-counts");
+      const height = () =>
+        list.evaluate((element) => element.getBoundingClientRect().height);
+      await active.click();
+      await expect(rows).toHaveCount(1);
+      await expect(counts).toContainText(text.running);
+      const before = await height();
+
+      await again(page, "close");
+      await expect(page.locator('[data-core="connecting"]')).toBeVisible({
+        timeout: 10_000,
+      });
+      await expect
+        .soft(card.locator(".project-item-line"))
+        .toHaveText(text.line);
+      await expect
+        .soft(card.locator(".project-dot"))
+        .toHaveAttribute("data-tone", "idle");
+      // The choice and the rows are those of the last answer.
+      await expect.soft(rows).toHaveCount(1);
+      await expect.soft(active).toHaveAttribute("aria-pressed", "true");
+      await expect.soft(active).toBeEnabled();
+      await expect.soft(active.locator(".count")).toHaveText("1");
+      expect.soft(await height()).toBe(before);
+      await frame(
+        page,
+        info.outputPath(`ade-651-anew-list-${language}-${String(width)}.png`),
+      );
+
+      await again(page, "open");
+      await expect(counts).toContainText(text.running);
+      await expect(rows).toHaveCount(1);
+      await expect(active).toHaveAttribute("aria-pressed", "true");
+    });
   });
