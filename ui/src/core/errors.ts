@@ -5,7 +5,7 @@ import { CoreBye, CoreError } from "../ipc/client";
 import { CoreNotReady, RestartIncomplete } from "../data/core-source";
 import { strings } from "../strings";
 import { clientNames } from "../terminal/agents";
-import { heldText } from "./holds";
+import { heldText, overloadedText } from "./holds";
 
 const text = strings.core;
 
@@ -93,6 +93,7 @@ export function reasonText(
   return (
     sandboxReason(details.platform_code ?? details.what) ??
     heldText(code, details) ??
+    overloadedText(code, details) ??
     unusableText(code, details) ??
     openCodeModelText(details) ??
     conversationOpenText(details) ??

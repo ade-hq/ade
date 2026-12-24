@@ -539,6 +539,8 @@ impl LaunchPlan {
                 before_notice: None,
                 notice_limit: None,
                 turn: Default::default(),
+                overloads: Vec::new(),
+                failed_turn: None,
                 last_status: None,
                 quota_reset: None,
                 limit_input: None,

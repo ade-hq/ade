@@ -4061,7 +4061,7 @@
       "type": "object",
       "required": ["signal", "detail", "reading"],
       "properties": {
-        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held"] },
+        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held", "model_overloaded"] },
         "detail": { "type": "string", "maxLength": 512 },
         "reading": { "oneOf": [{ "$ref": "#/$defs/AccountLimitReading" }, { "type": "null" }] }
       }
@@ -4107,8 +4107,8 @@
       "required": ["account_id", "reason"],
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
-        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "unavailable"] },
-        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again (accounts.md 5.3). Absent when no reset is known.", "$ref": "#/$defs/Timestamp" }
+        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "model_overloaded", "unavailable"] },
+        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again (accounts.md 5.3). Absent when no reset is known. model_overloaded: when the core tries the move again (pick.md). Absent once it has.", "$ref": "#/$defs/Timestamp" }
       }
     },
     "Waits": {

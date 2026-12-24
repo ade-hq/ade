@@ -26,6 +26,7 @@ pub mod mcp;
 pub mod memory;
 pub(crate) mod open_wait;
 pub(crate) mod opencode;
+pub(crate) mod overload;
 pub(crate) mod own_program;
 pub(crate) mod qwen;
 pub(crate) mod role_profile;

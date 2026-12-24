@@ -1835,7 +1835,7 @@ impl Manager {
                     )?;
                     check_pause(service, store, &receipt.request.principal, &project)?;
                     if let Some(pick) = &launch.account_pick {
-                        pick.recheck(service, store, None)?;
+                        pick.recheck_admitted(service, store, None)?;
                     }
                     check_go_on(store, &launch)?;
                     if let Some(approval) = &launch.approval {
@@ -2301,6 +2301,8 @@ impl Manager {
         let assignment_id;
         let save_sandbox;
         let mode;
+        // A relaunch, a move and a handover have kept their choice where they were admitted.
+        let admits = !admitted && handover.is_none();
         {
             let mut store = store.lock().expect("store poisoned");
             if service.window_close_pending() {
@@ -2320,8 +2322,10 @@ impl Manager {
             let paused_since_stop = replaces_running
                 && !by_person
                 && paused(service, &store, &role.project_id).unwrap_or(true);
-            if let Some(pick) = &account_pick {
-                pick.recheck(service, &store, None)?;
+            match &account_pick {
+                Some(pick) if admits => drop(pick.recheck(service, &store, None)?),
+                Some(pick) => drop(pick.recheck_admitted(service, &store, None)?),
+                None => {}
             }
             if let Some(account) = &account {
                 if adopting && gated {
@@ -2426,8 +2430,6 @@ impl Manager {
             if let Some(pick) = &account_pick {
                 plan.recorded["decision_id"] = json!(pick.decision_id());
             }
-            // A relaunch, a move and a handover have kept their choice where they were admitted.
-            let admits = !admitted && handover.is_none();
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)
                 .map_err(store_failure)?;

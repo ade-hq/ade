@@ -17,7 +17,7 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountMove, AccountMoveBlocked, AccountMoveEvidence,
-            MoveLoss, MoveOutcome, MoveState, MoveTrigger, ResolvedBy,
+            MoveLoss, MoveOutcome, MoveSkipReason, MoveState, MoveTrigger, ResolvedBy,
         },
         common::Error,
     },
@@ -148,14 +148,17 @@ impl Store {
         )
     }
 
-    /// The blocks that stand with an account skipped for its hold, for the pass that follows
-    /// the holds (waiting.md 2).
-    pub(crate) fn held_move_blocks(&self) -> Result<Vec<AccountMoveBlocked>, StoreError> {
+    /// The blocks that stand with an account skipped for this reason, for the passes that follow
+    /// the holds and the overloaded models (waiting.md 2).
+    pub(crate) fn move_blocks_naming(
+        &self,
+        reason: MoveSkipReason,
+    ) -> Result<Vec<AccountMoveBlocked>, StoreError> {
         read_many(
             &self.connection,
             "SELECT * FROM account_move_blocks
-             WHERE cleared_at IS NULL AND skipped LIKE '%\"account_held\"%'",
-            [],
+             WHERE cleared_at IS NULL AND skipped LIKE '%\"' || ?1 || '\"%'",
+            [enum_text(reason)?],
             move_block,
         )
     }

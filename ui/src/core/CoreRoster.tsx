@@ -313,7 +313,7 @@ function WaitingRow(props: {
         </span>
         <span
           class="agent-row-account"
-          data-paused={launch.paused() ? "" : undefined}
+          data-paused={launch.wholeRow() ? "" : undefined}
           title={launch.line()}
         >
           {launch.line()}

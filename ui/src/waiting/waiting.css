@@ -105,6 +105,11 @@
   line-clamp: 3;
 }
 
+.waiting-title[data-whole] {
+  -webkit-line-clamp: none;
+  line-clamp: none;
+}
+
 .waiting-where {
   color: var(--text-muted);
   font-size: var(--text-xs);

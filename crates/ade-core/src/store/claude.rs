@@ -10,15 +10,16 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    Store, StoreError, TerminalRecord,
-    entities::{sqlite_integer, unsigned},
+    Millis, Store, StoreError, TerminalRecord,
+    entities::{from_json, from_text, read_many, sqlite_integer, unsigned},
 };
 use crate::{
-    agents::opencode::choice::Model,
+    agents::{opencode::choice::Model, overload::Overload},
     claude::{
         Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope, Transcript,
         UsageRecord,
     },
+    pick::{CAPACITY_BLOCK_MS, CapacityBlock},
     supervisor::now,
     wire::{
         accounts::AccountBinding,
@@ -297,6 +298,32 @@ impl Store {
         launch
             .map(|launch| serde_json::from_str(&launch).map_err(StoreError::from))
             .transpose()
+    }
+
+    /// What each generation, running or ended, noted about a model without capacity in the last
+    /// half hour. Another kind of account has limits of its own there, so it says nothing about
+    /// a subscription (pick.md, "An overloaded model").
+    pub(crate) fn overloaded_models(&self, at: Millis) -> Result<Vec<CapacityBlock>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT a.client, entry.value AS overload
+             FROM generations g
+             JOIN accounts a ON a.id = json_extract(g.launch, '$.account_id')
+             JOIN json_each(g.launch, '$.adapter.overloads') entry
+             WHERE a.kind = 'subscription' AND (g.ended_at IS NULL OR g.ended_at > ?2)
+               AND json_extract(entry.value, '$.at') > ?2
+               AND json_extract(entry.value, '$.at') <= ?1",
+            [at, at.saturating_sub(CAPACITY_BLOCK_MS)],
+            |row| {
+                let Overload { model, effort, at } = from_json(row, "overload")?;
+                Ok(CapacityBlock {
+                    client: from_text(row, "client")?,
+                    model,
+                    effort,
+                    at,
+                })
+            },
+        )
     }
 
     /// The spawn expectation and any subsequently verified session belong to the generation until exit is proved.
@@ -2155,6 +2182,65 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(independent.transcript().unwrap().unwrap().path, path);
+    }
+
+    #[test]
+    fn the_overloads_of_the_last_half_hour_come_from_subscriptions_only() {
+        const MINUTE: i64 = 60_000;
+        const NOW: i64 = 100 * MINUTE;
+        let fixture = fixture();
+        let db = &fixture.store.connection;
+        for (id, client, kind) in [
+            ("claude", "claude_code", "subscription"),
+            ("codex", "codex", "subscription"),
+            ("key", "claude_code", "api_key"),
+        ] {
+            db.execute(
+                "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical,
+                 home_file_id, home_location, home_origin, projection, sign_in, created_at, updated_at)
+                 VALUES (?1, ?2, ?1, ?3, ?1, ?1, ?1, 'ade', 'created', 'none', '{}', 1, 1)",
+                params![id, client, kind],
+            )
+            .unwrap();
+        }
+        let noted = |n: i64, account: &str, ended: Option<i64>, overloads: serde_json::Value| {
+            db.execute(
+                "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                 core_instance, started_at, ended_at, launch)
+                 VALUES (?1, ?2, CASE WHEN ?4 IS NULL THEN 'running' ELSE 'ended' END, 'boot',
+                 'session', '/', 'core', 0, ?4,
+                 json_object('account_id', ?3, 'adapter', json_object('overloads', json(?5))))",
+                params![TERMINAL, n, account, ended, overloads.to_string()],
+            )
+            .unwrap();
+        };
+        let entry = |model: &str, at: i64| serde_json::json!({"model": model, "at": at});
+        let old = NOW - 30 * MINUTE;
+        let running = [
+            entry("now", NOW),
+            entry("last", old + 1),
+            entry("over", old),
+            entry("ahead", NOW + 1),
+        ];
+        noted(2, "claude", None, serde_json::json!(running));
+        let mut high = entry("sol", NOW - MINUTE);
+        high["effort"] = serde_json::json!("high");
+        noted(3, "codex", Some(NOW), serde_json::json!([high]));
+        noted(4, "key", None, serde_json::json!([entry("metered", NOW)]));
+
+        let mut found: Vec<_> = (fixture.store.overloaded_models(NOW).unwrap().into_iter())
+            .map(|block| (block.model, block.client, block.effort, block.at))
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        let (claude, high) = (AccountClient::ClaudeCode, Some(crate::pick::Effort::High));
+        assert_eq!(
+            found,
+            [
+                ("last".to_owned(), claude, None, old + 1),
+                ("now".to_owned(), claude, None, NOW),
+                ("sol".to_owned(), AccountClient::Codex, high, NOW - MINUTE),
+            ]
+        );
     }
 
     #[test]

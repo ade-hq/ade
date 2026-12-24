@@ -101,6 +101,10 @@ const {
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
 
+/** When a start is worth another try, where that is known. */
+const again = (until?: string) =>
+  until ? ` Попробуйте снова ${at(until)}.` : "";
+
 const skillsAndRules = (skills: number, rules: number) =>
   `${counted(skills, { one: "навык", few: "навыка", many: "навыков", other: "навыка" })}, ${counted(rules, { one: "правило", few: "правила", many: "правил", other: "правила" })}`;
 
@@ -849,6 +853,10 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      byPlanOverloaded:
+        "По плану проекта: модель сейчас перегружена у поставщика",
+      byPlanOverloadedLine: (until?: string) =>
+        `По плану проекта: модель сейчас перегружена у поставщика.${again(until)}`,
       planPick: (client: string, model: string) =>
         `Клиента и модель выберет план: ${client}, ${model}.`,
       /** ADE-582: the core names nobody, and the plan can give any client. */
@@ -892,6 +900,8 @@ export const ru: typeof en = {
       startByPlanNote:
         "Ваш выбор аккаунта снимется, дальше агент пойдёт по плану проекта.",
       planNoRoom: "По плану сейчас тоже нет аккаунта с запасом.",
+      planOverloaded: (until?: string) =>
+        `По плану сейчас тоже не запустить: модель перегружена у поставщика.${again(until)}`,
       chooseAnother: "Выбрать другой аккаунт",
       changed: (from: string, to: string) =>
         `Агент не запущен: пока форма была открыта, аккаунт сменился с «${from}» на «${to}». Нажмите ещё раз, чтобы начать на «${to}».`,
@@ -906,6 +916,15 @@ export const ru: typeof en = {
         `Пока агент запускался, его аккаунт поставили на паузу до ${moment(until)}. Запустите агента ещё раз: ${appName} выберет другой аккаунт.`,
       noneFree: (until: string) =>
         `Свободного аккаунта нет: подходящий аккаунт на паузе до ${moment(until)}.`,
+    },
+    /** ADE-560: the provider has no capacity for the model (docs/contracts/pick.md). */
+    overloaded: {
+      noneFree: (model: string, until?: string) =>
+        `Агент не запущен: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${again(until)}`,
+      noneFreeRunning: (model: string, until?: string) =>
+        `Агент не перезапущен и работает как раньше: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${again(until)}`,
+      named: (model: string) =>
+        `Модель ${model} сейчас перегружена у поставщика: первый ответ может не прийти.`,
     },
     /** ADE-565: a project on pause, where only the person starts an agent. */
     paused: {
@@ -1577,6 +1596,9 @@ export const ru: typeof en = {
         `${role} не может продолжить: аккаунт на паузе до ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
         `${role}: пауза аккаунта закончилась, запустите агента снова`,
+      moveOverloaded: (role: string, until: string) =>
+        `${role} не может продолжить: модель сейчас перегружена у поставщика. ${appName} попробует снова ${at(until)}.`,
+      moveStartAgain: (role: string) => `${role}: запустите агента снова`,
       moveTo: "Аккаунт",
       moveUnsentLoss:
         "Если в терминале остался неотправленный текст, он пропадёт.",
@@ -1614,12 +1636,16 @@ export const ru: typeof en = {
         codex_trust_pending: `В этом аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента и подтвердите хуки, когда Codex спросит.`,
         account_held: "Этот аккаунт на паузе.",
         slowed: "Лимит этого аккаунта на исходе, остаток сохранён.",
+        model_overloaded:
+          "Модель на этом аккаунте сейчас перегружена у поставщика.",
         unavailable: "Этот аккаунт недоступен для переноса.",
       } as Partial<Record<string, string>>,
       moveSkippedHeld: (until: string) =>
         `Этот аккаунт на паузе до ${moment(until)}.`,
       moveSkippedSlowed: (until: string) =>
         `Лимит этого аккаунта на исходе, остаток сохранён до ${moment(until)}.`,
+      moveSkippedOverloaded: (until: string) =>
+        `Модель на этом аккаунте сейчас перегружена у поставщика. ${appName} попробует снова ${at(until)}.`,
       moving: "Пока идёт перенос, ввод в терминал закрыт.",
       moveStep: {
         waiting_turn_end: "Перенос: ждём конец хода",
@@ -4122,6 +4148,7 @@ export const ru: typeof en = {
         limit: "лимит исчерпан",
         move_blocked: "лимит исчерпан",
         account_held: "аккаунт на паузе",
+        model_overloaded: "модель перегружена",
         hold_ended: "запустите снова",
         start_unconfirmed: "запуск не подтверждён",
         resumed_idle: "сессия возобновлена, нужно сообщение",
@@ -5478,6 +5505,7 @@ export const ru: typeof en = {
       clientUnavailable: "Клиент или действие на этой платформе недоступны",
       billing: "Не подтверждена работа по подписке",
       held: "Аккаунт на паузе",
+      overloaded: "Модель сейчас перегружена у поставщика",
       paused: "Проект на паузе",
       noCandidate: "Нет доступного аккаунта",
       noRoles: "Добавьте роль, чтобы посмотреть выбор аккаунта.",
@@ -6969,6 +6997,7 @@ export const ru: typeof en = {
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
         account_held: "конца паузы аккаунта",
+        model_overloaded: "пока модель у поставщика освободится",
         project_paused: "снятия паузы проекта",
         invalid_pick_policy: "исправления правил выбора моделей",
         session_open: "пока разговор не завершат в терминале проекта",

@@ -43,6 +43,7 @@ import {
   createUnnamedPress,
   isPaused,
   launchLine,
+  overloadedLine,
   planItem,
   planModel,
   refusedBeforePress,
@@ -593,8 +594,8 @@ export function HandoverPanel(props: {
     if (picked() === undefined)
       return isPaused(shown) || (choice && (!choice.applies || choice.reason))
         ? line(shown)
-        : undefined;
-    if (!shown || !isPaused(shown)) return undefined;
+        : overloadedLine(shown);
+    if (!shown || !isPaused(shown)) return overloadedLine(shown);
     // The core has not weighed an account picked here, so only the pause is said of it.
     return picked()
       ? strings.accounts.plan.paused

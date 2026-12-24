@@ -36,7 +36,10 @@ use super::{
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const BURST_SPAN_MS: i64 = 20 * MINUTE_MS;
-const CAPACITY_BLOCK_MS: i64 = 30 * MINUTE_MS;
+/// The blocker of a model whose provider had no capacity.
+pub(crate) const OVERLOADED: &str = "capacity_block";
+/// How long a model that refused for lack of capacity stays out.
+pub(crate) const CAPACITY_BLOCK_MS: i64 = 30 * MINUTE_MS;
 const PACE_SPAN_MS: i64 = 6 * HOUR_MS;
 const HIGH_RISK_PERCENT: u8 = 90;
 /// A Claude week used this far lets another subscription go first, while that one is below the
@@ -408,6 +411,46 @@ pub struct CapacityBlock {
     pub model: String,
     pub effort: Option<Effort>,
     pub at: i64,
+}
+
+impl CapacityBlock {
+    /// The blocks in force at `at`, for every place that chooses or admits a new session.
+    pub(crate) fn in_force(store: &Store, at: i64) -> Result<Vec<Self>, StoreError> {
+        store.overloaded_models(at)
+    }
+
+    /// When the last of these blocks that concerns the tuple ends. One dated later than `now`
+    /// does not count: the clock was ahead when it was written.
+    pub(crate) fn end<'a>(
+        blocks: impl IntoIterator<Item = &'a Self>,
+        tuple: &Tuple,
+        effort: Option<Effort>,
+        now: i64,
+    ) -> Option<i64> {
+        (blocks.into_iter())
+            .filter(|block| block.at <= now && block.covers(tuple, effort))
+            .map(|block| block.at.saturating_add(CAPACITY_BLOCK_MS))
+            .filter(|until| *until > now)
+            .max()
+    }
+
+    /// The client's record names the version that ran. The policy may have only the family, and
+    /// nobody knows which version that starts, so it is blocked too, as by a pause. `[1m]` is no
+    /// other model: it sets how much of the conversation this one gets.
+    fn covers(&self, tuple: &Tuple, effort: Option<Effort>) -> bool {
+        let (blocked, coded) = encoded(self.client, &self.model);
+        let model = encoded(tuple.client, &tuple.model).0;
+        let same = if self.client == AccountClient::ClaudeCode {
+            model.split('[').next() == blocked.split('[').next()
+                || short_claude_name(model).is_some_and(|family| of_family(blocked, family))
+        } else {
+            model == blocked
+        };
+        let from = self.effort.or(coded);
+        self.client == tuple.client
+            && same
+            && (from.zip(effort)).is_none_or(|(from, effort)| effort >= from)
+    }
 }
 
 /// The task a reviewer is picked for, and the authors they must be independent of.
@@ -1541,10 +1584,7 @@ impl Pick<'_> {
             self.review
                 .and_then(|(review, authors)| review.blocker(authors, maker)),
         );
-        let mut blockers: Vec<_> = reasons.into_iter().map(Blocker::never).collect();
-        if let Some(until) = self.capacity_block(&tuple, effort) {
-            blockers.push(Blocker::at("capacity_block", Some(until)));
-        }
+        let blockers = reasons.into_iter().map(Blocker::never).collect();
         Row {
             item: Candidate {
                 kind,
@@ -1613,28 +1653,27 @@ impl Pick<'_> {
         }
     }
 
-    fn capacity_block(&self, tuple: &Tuple, effort: Option<Effort>) -> Option<i64> {
+    /// The end of the last block on the model a new session would run on. A start whose caller
+    /// names the model has none: the form tells a person about it before the press.
+    fn capacity_block(&self, item: &Candidate) -> Option<i64> {
         let failed = match &self.request.intent {
+            Intent::Named(named) if named.model.is_some() => return None,
             Intent::Retry(prior, Failure::Capacity { at }) => Some(CapacityBlock {
                 client: prior.tuple.client,
                 model: prior.tuple.model.clone(),
-                effort: prior.tuple.effort,
+                // The others refuse the model at every effort.
+                effort: (prior.tuple.effort).filter(|_| {
+                    matches!(
+                        prior.tuple.client,
+                        AccountClient::Codex | AccountClient::Antigravity
+                    )
+                }),
                 at: *at,
             }),
             _ => None,
         };
-        let model = encoded(tuple.client, &tuple.model).0;
-        (self.snapshot.capacity_blocks.iter().chain(&failed))
-            .filter(|block| {
-                let (blocked, coded) = encoded(block.client, &block.model);
-                let from = block.effort.or(coded);
-                block.client == tuple.client
-                    && blocked == model
-                    && (from.zip(effort)).is_none_or(|(from, effort)| effort >= from)
-            })
-            .map(|block| block.at.saturating_add(CAPACITY_BLOCK_MS))
-            .filter(|until| *until > self.snapshot.at)
-            .max()
+        let blocks = self.snapshot.capacity_blocks.iter().chain(&failed);
+        CapacityBlock::end(blocks, &item.tuple, item.effort, self.snapshot.at)
     }
 
     /// The accounts of a pool in order, each with the policy's own overflow maximum.
@@ -1925,6 +1964,10 @@ impl Pick<'_> {
         }
         if new {
             item.blockers.extend(self.burst_blocker(account));
+            // Last, since it is over soonest: the other reasons say more about the account.
+            let overloaded = self.capacity_block(&item);
+            item.blockers
+                .extend(overloaded.map(|until| Blocker::at(OVERLOADED, Some(until))));
         }
         item.read_at = (account.reading.as_ref()).map(|reading| reading.read_at.clone());
         item.windows = windows.into_iter().map(window_use).collect();

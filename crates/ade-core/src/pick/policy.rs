@@ -75,6 +75,14 @@ impl Effort {
             Self::Max => "max",
         }
     }
+
+    /// The level of an effort as a client names it. The ones above the order count as its last.
+    pub(crate) fn level(name: &str) -> Option<Self> {
+        match name {
+            "ultracode" | "ultra" => Some(Self::Max),
+            name => Self::ALL.into_iter().find(|effort| effort.name() == name),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -22,6 +22,7 @@ use super::{
 };
 use crate::{
     ipc::receipts::Receipt,
+    pick::CAPACITY_BLOCK_MS,
     pty::{RecoveryAttempt as Attempt, SESSION_OPEN},
     store::{
         AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord, HistoryRow,
@@ -206,6 +207,13 @@ pub(crate) fn tick(service: &Arc<Service>) {
 /// newer reading or the owner changed it since the wait last looked, and a
 /// wait on a hold when it is lifted (recovery.md, account eligibility).
 fn newer_evidence(store: &Store, episode: &Episode) -> bool {
+    // No overload lasts longer than its block: a clock that was ahead has been set back since.
+    let latest = now().saturating_add(CAPACITY_BLOCK_MS);
+    if episode.wait_reason.as_deref() == Some("model_overloaded")
+        && episode.wait_due_at.is_some_and(|until| until > latest)
+    {
+        return true;
+    }
     let (Some(account), Some(checked)) = (episode.account_id.as_deref(), episode.checked_at) else {
         return false;
     };
@@ -214,7 +222,7 @@ fn newer_evidence(store: &Store, episode: &Episode) -> bool {
     }
     if !matches!(
         episode.wait_reason.as_deref(),
-        Some("limit" | "reading" | "gate" | "sign_in_check")
+        Some("limit" | "reading" | "gate" | "sign_in_check" | "model_overloaded")
     ) {
         return false;
     }

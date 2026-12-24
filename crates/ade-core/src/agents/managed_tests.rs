@@ -1163,3 +1163,39 @@ fn a_recorded_compact_runs_while_the_context_is_compacted_and_settles_once() {
     // The next message goes out once Claude is idle again.
     assert_eq!(output.try_recv().unwrap()["uuid"], id(2).to_string());
 }
+
+#[test]
+fn a_recorded_result_with_a_529_is_an_overload_of_its_turns_model() {
+    let recorded = include_str!("../../tests/fixtures/claude/recorded-overload.jsonl");
+    let rows: Vec<Value> = (recorded.lines())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|row: &Value| row["kind"] == "stream")
+        .collect();
+    let names: std::collections::BTreeSet<_> = (rows.iter())
+        .map(|row| row["recording"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 6, "{names:?}");
+    for name in names {
+        let root = tempfile::tempdir().unwrap();
+        let (mut runtime, _output, _frames) = fixture(root.path());
+        let mut model = Value::Null;
+        for row in rows.iter().filter(|row| row["recording"] == name) {
+            let mut frame = row["value"].clone();
+            frame["session_id"] = json!(id(9));
+            if frame["subtype"] == "init" {
+                model = frame["model"].clone();
+            }
+            runtime.frame(&frame).unwrap();
+        }
+        let seen: Vec<_> = (runtime.take_overloads().into_iter())
+            .map(|entry| (json!(entry.model), entry.effort))
+            .collect();
+        let expected = if name.contains("-529-") {
+            vec![(model, None)]
+        } else {
+            vec![]
+        };
+        assert_eq!(seen, expected, "{name}");
+        assert!(runtime.take_overloads().is_empty(), "each one is told once");
+    }
+}

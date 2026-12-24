@@ -12,6 +12,7 @@ import {
   isPaused,
   launchLine,
   namedArgs,
+  needsWholeRow,
   newSessionPair,
   shownAccount,
   shownArgs,
@@ -84,7 +85,8 @@ export function createWaitingLaunch(
     },
     /** Whether the account is the plan's to name, whatever it names now. */
     planned: () => mode() !== "none",
-    paused: () => !naming() && isPaused(preview()),
+    /** The account cell holds a sentence, too long for its column. */
+    wholeRow: () => !naming() && needsWholeRow(preview()),
     /** The core answered, and the account is the plan's to give: nobody chose one for the role. */
     accountByPlan: () => {
       const shown = preview();

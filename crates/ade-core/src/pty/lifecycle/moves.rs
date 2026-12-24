@@ -509,9 +509,12 @@ impl Manager {
                 Err(cause) => {
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &mut skipped);
-                    let held = skipped
-                        .iter()
-                        .any(|skip| skip.reason == MoveSkipReason::AccountHeld);
+                    let waits = skipped.iter().any(|skip| {
+                        matches!(
+                            skip.reason,
+                            MoveSkipReason::AccountHeld | MoveSkipReason::ModelOverloaded
+                        )
+                    });
                     let used_up = cause.code == ErrorCode::NoAccount
                         && adapter.binding.gate_stop.as_ref().is_some_and(|stop| {
                             stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
@@ -526,8 +529,9 @@ impl Manager {
                         None,
                         skipped,
                     )?;
-                    // Without a hold the stopped agent has no wait that could tell it.
-                    if used_up && !held {
+                    // Without a hold or an overloaded model the stopped agent has no wait that
+                    // could tell it.
+                    if used_up && !waits {
                         crate::tasks::ended::no_account(
                             service,
                             &mut db,
@@ -792,6 +796,62 @@ impl Manager {
             ) && error.code == ErrorCode::Internal
             {
                 service.trace("account.auto_move_failed");
+            }
+        }));
+    }
+
+    /// One more try for an agent whose accounts waited only for a model with capacity: at its
+    /// prompt, or already stopped at its limit by ADE.
+    pub(super) fn move_after_overload(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        row: &TerminalRecord,
+    ) {
+        let Ok(session) = self.session(row) else {
+            return;
+        };
+        let process = session.running();
+        let prompt = {
+            let store = store.lock().expect("store poisoned");
+            let Ok(Some(adapter)) = store.claude_generation(&row.id, row.generation) else {
+                return;
+            };
+            let recovers = || !matches!(store.open_episode(&adapter.binding.role_id), Ok(None));
+            match process {
+                // A line that stands unsent is left alone, and its limit gets a try of its own.
+                Some(process) => match prompt_key(&adapter, &process, now()) {
+                    Some(prompt) => Some(prompt),
+                    None => return,
+                },
+                // A recovery that is open looks for an account by itself.
+                None if adapter.binding.gate_stop.is_none() || recovers() => return,
+                None => None,
+            }
+        };
+        let service = service.clone();
+        let store = store.clone();
+        let id = row.id.clone();
+        let generation = row.generation;
+        drop(tokio::task::spawn_blocking(move || {
+            let tried = match prompt {
+                Some(prompt) => {
+                    let automatic = Some((prompt, BTreeSet::new()));
+                    (service.pty)
+                        .move_from_prompt(&service, &store, &id, generation, None, automatic)
+                        .map(drop)
+                }
+                None => {
+                    let boundary = ManagedBoundary::Gate {
+                        excluded: BTreeSet::new(),
+                    };
+                    (service.pty)
+                        .move_at_boundary(&service, &store, &id, generation, boundary)
+                        .map(drop)
+                }
+            };
+            if tried.is_err() {
+                service.trace("account.managed_successor_unavailable");
             }
         }));
     }
@@ -1310,23 +1370,25 @@ impl Manager {
                     skipped: skipped_targets,
                     created_at: crate::supervisor::timestamp(at),
                 };
-                store
-                    .record_move_block(&block, &role.id, at)
-                    .map_err(store_failure)?;
-                crate::tasks::ended::no_account(
-                    service,
-                    &mut store,
-                    &role.id,
-                    (&row.id, generation),
-                    Some(&block),
-                    at,
-                )?;
-                service.hub.publish(
-                    SubscriptionData::AccountMoveBlocked {
-                        block: block.clone(),
-                    },
-                    row.project_id,
-                );
+                if !managed_plan::still_blocked(service, &store, &current, &block.skipped)? {
+                    store
+                        .record_move_block(&block, &role.id, at)
+                        .map_err(store_failure)?;
+                    crate::tasks::ended::no_account(
+                        service,
+                        &mut store,
+                        &role.id,
+                        (&row.id, generation),
+                        Some(&block),
+                        at,
+                    )?;
+                    service.hub.publish(
+                        SubscriptionData::AccountMoveBlocked {
+                            block: block.clone(),
+                        },
+                        row.project_id,
+                    );
+                }
                 self.publish_updated(service, &store, current)?;
                 if managed_transition {
                     let mode = store
@@ -2141,7 +2203,7 @@ impl Run {
     fn check_automatic_setting(&self) -> Step {
         if let Some(pick) = &self.plan_pick {
             let store = self.store.lock().expect("store poisoned");
-            pick.recheck(&self.service, &store, None)
+            pick.recheck_admitted(&self.service, &store, None)
                 .map_err(Exit::Failed)?;
             return Ok(());
         }

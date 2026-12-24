@@ -117,7 +117,17 @@ export function planItem(preview: LaunchPreview | undefined, name: Name) {
 }
 
 const noAccount = (preview: LaunchPreview) =>
-  isPaused(preview) ? paused.planItem : text.byPlanNone;
+  isPaused(preview)
+    ? paused.planItem
+    : isOverloaded(preview)
+      ? text.byPlanOverloaded
+      : text.byPlanNone;
+
+/** The same on a line of its own, with the time of the next try. */
+const noAccountLine = (preview: LaunchPreview) =>
+  isOverloaded(preview)
+    ? text.byPlanOverloadedLine(preview.retry_at ?? undefined)
+    : noAccount(preview);
 
 /**
  * A press while the plan's item names no account starts nothing, it asks the plan again.
@@ -133,7 +143,7 @@ export function createUnnamedPress(unnamed: () => boolean) {
 
 /** Why such a press started nothing; without a preview the core gave no answer. */
 export const unnamedReason = (preview: LaunchPreview | undefined) =>
-  preview ? noAccount(preview) : strings.terminal.single.limitsUnavailable;
+  preview ? noAccountLine(preview) : strings.terminal.single.limitsUnavailable;
 
 /** `models`: the list of the account the plan names. It names a model better than its id does. */
 const givenModel = (
@@ -198,6 +208,23 @@ export function planClient(
 export const isPaused = (preview: LaunchPreview | undefined) =>
   preview?.reason === "project_paused";
 
+/** The provider has no capacity for the model now (pick.md, "An overloaded model"). */
+export const isOverloaded = (preview: LaunchPreview | undefined) =>
+  preview?.reason === "capacity_block";
+
+/** The line of a waiting role is a sentence then, too long for the account's column. */
+export const needsWholeRow = (preview: LaunchPreview | undefined) =>
+  isPaused(preview) || isOverloaded(preview);
+
+/**
+ * Of an overloaded model that the person named. The press starts it all the same, so this is said
+ * before it.
+ */
+export const overloadedLine = (preview: LaunchPreview | undefined) =>
+  isOverloaded(preview) && preview?.next
+    ? strings.core.overloaded.named(modelName(preview.next.model))
+    : undefined;
+
 export function choiceReason(reason: unknown, until: unknown): string {
   const words = text.reasons;
   const at = typeof until === "string" ? until : undefined;
@@ -240,8 +267,12 @@ export function launchLine(
 ): string | undefined {
   if (!preview) return undefined;
   const line = accountLine(preview, session, current, name);
-  if (!isPaused(preview)) return line ?? text.byPlanNone;
-  return line === undefined ? noPlan : paused.starts(line);
+  if (isPaused(preview))
+    return line === undefined ? noPlan : paused.starts(line);
+  if (line === undefined) return noAccountLine(preview);
+  const starts = !(preview.choice?.applies && preview.choice.reason);
+  const overloaded = starts ? overloadedLine(preview) : undefined;
+  return overloaded ? `${overloaded} ${line}` : line;
 }
 
 /** `undefined`: neither the person's choice nor the plan gives an account. */

@@ -665,7 +665,7 @@ impl Press {
                 model: model.clone(),
                 effort: named
                     .or(self.role.effort.as_deref().filter(|_| same))
-                    .and_then(successor::level),
+                    .and_then(Effort::level),
             },
             source,
         ))
@@ -729,7 +729,7 @@ pub(in crate::pty::lifecycle) fn again(
     };
     let excluded = others(&plan, account);
     let (kind, review) = active_route(db, role)?;
-    let level = to.effort.as_deref().and_then(successor::level);
+    let level = to.effort.as_deref().and_then(Effort::level);
     let asked = (to.client, Some(model.as_str()), level);
     let request = named_start(&role.project_id, kind, false, asked);
     let scan = Scan {
@@ -779,8 +779,16 @@ pub(super) fn preview_launch(
             "retry_at": details.and_then(until_of),
         })
     });
+    let mut overloaded = None;
     let (next, reason, retry_at) = match press.by_plan(service, db, true) {
         Ok(route) => {
+            // Only a model that the person named starts anyway, and then they have to know.
+            if press.source.is_none()
+                && let Some(pick) = &route.pick
+            {
+                let store = db.lock().expect("store poisoned");
+                overloaded = overloaded_until(&store, &pick.selected.tuple)?;
+            }
             let model = route
                 .pick
                 .as_ref()
@@ -807,7 +815,14 @@ pub(super) fn preview_launch(
     let store = db.lock().expect("store poisoned");
     let paused = super::paused(service, &store, &press.role.project_id).unwrap_or(false);
     drop(store);
-    let reason = if paused { Some(PAUSED.into()) } else { reason };
+    let (reason, retry_at) = match overloaded {
+        _ if paused => (Some(PAUSED.into()), retry_at),
+        Some(until) => (
+            Some(OVERLOADED.into()),
+            Some(crate::supervisor::timestamp(until)),
+        ),
+        None => (reason, retry_at),
+    };
     Ok(crate::ipc::object(json!({
         "outcome": null, "active": null, "limits": [], "skipped": [],
         "next": next, "reason": reason, "retry_at": retry_at,
