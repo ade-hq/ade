@@ -443,7 +443,7 @@ impl Service {
                 decoded => {
                     if let (Ok(_), Some((terminal, generation))) = (decoded, &binding.generation) {
                         let reason = Err(refusal_reason(&refusal));
-                        self.note_request((terminal, *generation), &call.trace, false, reason);
+                        self.note_request((terminal, *generation), &call, reason);
                     }
                     self.trace_control_refusal(principal, &call.trace.op, Err(refusal))
                 }
@@ -540,8 +540,7 @@ impl Service {
         } = &caller
         {
             let answer = executed.as_ref().map(|_| ()).map_err(refusal_reason);
-            let listens = matches!(&executed, Ok(Execution::EventWait(wait)) if wait.listens());
-            self.note_request((terminal_id, *generation), &call.trace, listens, answer);
+            self.note_request((terminal_id, *generation), &call, answer);
         }
         let result = match executed {
             Ok(Execution::Input(completion)) => {
@@ -1538,17 +1537,12 @@ impl Service {
         Ok(Execution::Reply(result))
     }
 
-    /// A role asked ADE for something (tasks.md 2.4, the warnings). `listens`: it renewed the wait
-    /// for its mail that it keeps open.
-    fn note_request(
-        &self,
-        tab: (&str, u64),
-        trace: &CallTrace,
-        listens: bool,
-        answer: Result<(), Option<&str>>,
-    ) {
-        let (op, order) = (&trace.op, trace.op_id.is_some());
-        if listens {
+    /// A role asked ADE for something (tasks.md 2.4, the warnings).
+    fn note_request(&self, tab: (&str, u64), call: &Call, answer: Result<(), Option<&str>>) {
+        let (op, order) = (&call.trace.op, call.trace.op_id.is_some());
+        if matches!(&call.decoded, Ok(Request::EventWait(wait))
+            if crate::tasks::wait::listens(&wait.args))
+        {
             self.warnings.answered(tab, op, order, answer, now());
         } else {
             self.warnings.request(tab, op, order, answer, now());
