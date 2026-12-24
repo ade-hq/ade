@@ -10,6 +10,7 @@ use crate::{
     store::tasks::NewMail,
     wire::{
         agents::AdapterState,
+        control::ControlSet,
         tasks::{TaskActor, TaskMailKind, TaskMailbox},
     },
 };
@@ -208,12 +209,11 @@ impl Server {
     }
 }
 
-/// A lead of a team on OpenCode.
+/// A role of a team on OpenCode, its lead in most cases.
 struct Lead {
     owner: Client,
     core: Core,
     server: Arc<Server>,
-    launch: Launch,
     project: String,
     started: Value,
     role: String,
@@ -222,20 +222,25 @@ struct Lead {
 
 impl Lead {
     async fn start() -> Self {
+        Self::of("lead").await
+    }
+
+    /// The same for another role of the team.
+    async fn of(set: &str) -> Self {
         let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
         let (server, launches) = opencode(&core);
         let mut owner = core.owner().await;
         let project = core.project("team");
         let client = AccountClient::OpenCode2;
         let account = Account::register(&core, &mut owner, "opencode", client, true).await;
-        let args = json!({"project_id": project, "role": {"key": "lead", "title": "lead"},
+        let args = json!({"project_id": project, "role": {"key": set, "title": set},
             "client": client, "account_id": account.id, "model": MODEL, "cwd": {"kind": "project"},
-            "control": {"set": "lead"}, "prompt": "Take ALPHA"});
+            "control": {"set": set}, "prompt": "Take ALPHA"});
         let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
         let started = ok(&response).clone();
+        launches.recv_timeout(BOUND).unwrap();
         let text = |value: &Value| value["id"].as_str().unwrap().to_owned();
         Self {
-            launch: launches.recv_timeout(BOUND).unwrap(),
             role: text(&started["role"]),
             terminal: text(&started["terminal"]),
             owner,
@@ -327,6 +332,33 @@ impl Lead {
         .remove(count - 1)
     }
 
+    /// Asks for a new agent once this one stands, and gives the answer to come when the request
+    /// waits for that.
+    async fn relaunches(
+        &self,
+        more: Value,
+        waits: impl Fn() -> bool,
+    ) -> tokio::task::JoinHandle<Value> {
+        let mut owner = self.core.owner().await;
+        let mut args = json!({"role_id": self.role, "expect_generation": 1, "session": "new",
+            "wait_ms": 5_000});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let asked =
+            tokio::spawn(
+                async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await },
+            );
+        wait("the request that waits", || {
+            (waits() || asked.is_finished()).then_some(())
+        })
+        .await;
+        if asked.is_finished() {
+            panic!("it does not wait: {}", asked.await.unwrap());
+        }
+        asked
+    }
+
     /// The core looks several times and sends nothing beyond so many.
     async fn hears_no_more_than(&self, count: usize) {
         tokio::time::sleep(LOOKS).await;
@@ -404,12 +436,17 @@ async fn a_failed_call_is_made_once_more_as_it_was_and_a_later_letter_has_its_ow
     lead.server.0.lock().unwrap().refuses = 2;
     lead.letter();
     let lost = lead.hears(4).await;
+    lead.letter();
     lead.hears_no_more_than(4).await;
     lead.later(REPEAT);
     assert_eq!(lead.hears(5).await, lost);
-    lead.hears_no_more_than(5).await;
+    // The repeat failed as well. It told of its own letters alone, and they get no third call.
+    let newer = lead.hears(6).await;
+    assert_eq!(newer["text"], TWO.replace('2', "4"));
+    assert_ne!(newer["id"], lost["id"]);
+    lead.hears_no_more_than(6).await;
     lead.later(REPEAT);
-    lead.hears_no_more_than(5).await;
+    lead.hears_no_more_than(6).await;
 }
 
 /// Events: the person has begun a line and thinks; they answer a request on the phone and go on.
@@ -503,20 +540,22 @@ async fn an_open_wait_and_a_ceiling_hold_the_notice_back() {
     }
     let lead = Lead::idle().await;
     let service = lead.core.service();
-    let (mut waits, _) = lead.core.capability(&lead.launch).await;
+    let caller = Caller::Role {
+        role_id: lead.role.clone(),
+        terminal_id: lead.terminal.clone(),
+        generation: 1,
+        seat: ControlSet::Lead,
+    };
     let args = json!({"for": [{"kind": "mail"}], "wait_ms": 20_000});
-    waits
-        .send(&json!({"t": "req", "id": 1, "op": "event.wait", "args": args}))
-        .await;
-    wait("the open wait", || {
-        let registry = &service.mail.waits;
-        registry
-            .takes_mail_now(&lead.role, &lead.terminal, 1)
-            .then_some(())
-    })
-    .await;
+    let args = serde_json::from_value(args).unwrap();
+    let open = crate::tasks::wait::prepare(&service, &caller, &args).unwrap();
     lead.letter();
-    ok(&waits.read().await);
+    // The wait is open and has not come to the letter yet.
+    lead.hears_no_more_than(0).await;
+    let (connection, _abort) = service.hub.attach();
+    let (answer, record) = open.finish(connection).await.unwrap();
+    record.unwrap().after_write(&service)();
+    assert_eq!(answer.messages.len(), 1);
     lead.hears_no_more_than(0).await;
 
     service.pty.test_ceiling(&lead.terminal, true);
@@ -540,4 +579,64 @@ async fn an_agent_taken_up_again_without_a_message_hears_of_its_mail() {
     let after = lead.hears(2).await;
     assert_eq!(after["text"], ONE);
     assert_ne!(after["id"], before["id"], "OpenCode takes one id once");
+}
+
+/// Event: a lead restarts its worker with `--wait-rest` while the person's unsent line stands in
+/// that tab, and a letter comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_starts_no_turn_in_an_agent_that_is_to_be_restarted() {
+    if !starts() {
+        return;
+    }
+    let lead = Lead::idle().await;
+    let service = lead.core.service();
+    service.pty.test_type(&lead.terminal, b"half a line");
+    lead.later(QUIET);
+    let pending = || service.pty.test_pending_stops(&lead.terminal) == 1;
+    let asked = lead.relaunches(json!({}), pending).await;
+    lead.letter();
+    lead.hears_no_more_than(0).await;
+    // The line stayed, so the restart gives up and the agent goes on.
+    let refused = asked.await.unwrap();
+    assert_eq!(refused["error"]["code"], "not_idle", "{refused}");
+    lead.hears(1).await;
+}
+
+/// Event: a letter comes while an ordinary handover waits for its agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_starts_no_turn_in_an_agent_that_is_being_handed_over() {
+    if !starts() {
+        return;
+    }
+    let lead = Lead::idle().await;
+    pack_git(&lead.core, true);
+    let service = lead.core.service();
+    let store = service.store_handle().unwrap();
+    let begun = || {
+        let handover = store.lock().unwrap().unfinished_handover(&lead.role);
+        handover.unwrap().is_some()
+    };
+    let handover = json!({"handover": {"note": "skip", "confirm": false}});
+    let asked = lead.relaunches(handover, begun).await;
+    lead.letter();
+    lead.hears_no_more_than(0).await;
+    let refused = asked.await.unwrap();
+    assert_eq!(refused["error"]["code"], "not_idle", "{refused}");
+    lead.hears(1).await;
+}
+
+/// Event: a worker has handed in, and a letter comes before its tab is stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_starts_no_turn_in_a_worker_that_has_handed_in() {
+    if !starts() {
+        return;
+    }
+    let worker = Lead::of("worker").await;
+    worker.turn("succeeded").await;
+    let stop = "INSERT INTO task_return_stops (terminal_id, generation, owner_input, observation)
+                VALUES (?1, 1, 0, 0)";
+    let stops = worker.core.db().execute(stop, [&worker.terminal]);
+    assert_eq!(stops.unwrap(), 1);
+    worker.letter();
+    worker.hears_no_more_than(0).await;
 }
