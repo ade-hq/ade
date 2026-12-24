@@ -7934,6 +7934,7 @@ export type Common_TaskWorkerEnded = {
   until?: Common_Timestamp;
   gate?: "ceiling" | "project_share" | "five_hour_share" | "overflow_maximum";
   goes_on?: boolean;
+  wait_over?: boolean;
   error?: string;
 };
 

@@ -723,6 +723,12 @@ async fn whoever_gave_out_the_work_hears_that_the_core_tries_again_after_an_over
         (work.ended(&core) == record).then_some(())
     })
     .await;
+    block_ends(&core, &started["terminal"], now() - 1, &[]);
+    record["wait_over"] = json!(true);
+    wait("the end of the overload on the work", || {
+        (work.ended(&core) == record).then_some(())
+    })
+    .await;
     assert_eq!(work.told(&core).len(), 1);
     assert_no_launch(&core);
 }

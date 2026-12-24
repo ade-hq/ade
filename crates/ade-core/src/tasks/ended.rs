@@ -97,6 +97,9 @@ struct Stop {
     error: Option<String>,
     /// `no_account`: a model without capacity, and no hold. Only the notice says it.
     overloaded: bool,
+    /// `no_account`: a hold or an overload is over, and nobody goes on. It is never so at the stop,
+    /// so only what follows it says this.
+    wait_over: bool,
 }
 
 impl Stop {
@@ -117,6 +120,7 @@ impl Stop {
             goes_on: false,
             error: None,
             overloaded: false,
+            wait_over: false,
         }
     }
 
@@ -130,6 +134,7 @@ impl Stop {
             until: self.until.clone(),
             gate: self.gate,
             goes_on: self.goes_on.then_some(true),
+            wait_over: None,
             error: self.error.clone(),
         }
     }
@@ -247,6 +252,7 @@ impl Look<'_> {
             until: way.until,
             goes_on: way.goes_on,
             overloaded: way.overloaded,
+            wait_over: way.wait_over,
             ..Stop::new(reason, TaskWorkerEndedEvidence::AdapterState, since, began)
         }))
     }
@@ -521,6 +527,7 @@ fn follow(
     let now = TaskWorkerEnded {
         until: stop.until.clone().or(known),
         goes_on: stop.goes_on.then_some(true),
+        wait_over: stop.wait_over.then_some(true),
         ..previous.clone()
     };
     if now == *previous {

@@ -231,6 +231,9 @@ pub struct TaskWorkerEnded {
     /// `at_limit`, `gate_stop`, `no_account` and `exited`: the agent goes on without anybody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goes_on: Option<bool>,
+    /// `no_account`: the hold or the overload that it waited for is over, and nobody goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_over: Option<bool>,
     /// The client's own code of a failed turn, never its message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

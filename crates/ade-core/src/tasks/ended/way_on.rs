@@ -17,6 +17,9 @@ pub(super) struct WayOn {
     pub(super) goes_on: bool,
     /// Nothing but a model without capacity keeps the other accounts away.
     pub(super) overloaded: bool,
+    /// A hold or an overload is over, no other one has an end to wait for, and nobody goes on: a new
+    /// start can help now.
+    pub(super) wait_over: bool,
 }
 
 impl WayOn {
@@ -84,7 +87,18 @@ impl WayOn {
         let names = |reason: MoveSkipReason| {
             block.is_some_and(|block| block.skipped.iter().any(|skip| skip.reason == reason))
         };
+        // The end leaves the block when it comes, so a skip without one is free again.
+        let over = block.is_some_and(|block| {
+            block.skipped.iter().any(|skip| {
+                skip.until.is_none()
+                    && matches!(
+                        skip.reason,
+                        MoveSkipReason::AccountHeld | MoveSkipReason::ModelOverloaded
+                    )
+            })
+        });
         Ok(Self {
+            wait_over: over && until.is_none() && !goes_on,
             until,
             goes_on,
             overloaded: names(MoveSkipReason::ModelOverloaded)
@@ -156,6 +170,7 @@ fn follow_account(service: &Service, store: &mut Store, terminal: &str) -> Resul
         let ended = TaskWorkerEnded {
             until: way.until,
             goes_on: way.goes_on.then_some(true),
+            wait_over: way.wait_over.then_some(true),
             ..previous.clone()
         };
         if ended != *previous {
