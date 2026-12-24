@@ -291,6 +291,9 @@ fn remove(
             removal_record(&mut operation)?.build_folders = build_folders;
             operation.set_phase(context, "removing_tree")?;
         }
+        if by_list.is_some() {
+            cleanup::check_programs(context, &operation.row, pass.is_some())?;
+        }
         // The person can pin the folder while the checks above run, and change the settings.
         check_pin(context, request, &operation.row, by_list.is_some())?;
         if let (Some(watch), Some(by_list)) = (pass, by_list) {

@@ -690,6 +690,45 @@ pub(super) fn check_again(
         .map_err(|kept| refusal(kept.reason, kept.details))
 }
 
+/// Row 8. No holder is left at this point, so nothing explains a process that is found: a dev server
+/// from the person's own terminal, or an agent that changed into another task's folder. The answer is
+/// whether this system cannot tell.
+fn outside_program(context: &GitContext<'_>, row: &WorktreeRecord) -> Result<bool, Kept> {
+    // A path the core cannot act on has no processes to ask about, and no Git to ask later.
+    let path = row
+        .canonical_path
+        .as_ref()
+        .filter(|_| row.path_issue.is_none())
+        .ok_or_else(|| unread(FolderReason::OutsideProgram))?;
+    let Some(found) = context.runner.platform.processes.processes_in(path) else {
+        return Ok(true);
+    };
+    if found.is_empty() {
+        return Ok(false);
+    }
+    let names: BTreeSet<_> = found.into_iter().map(|process| process.name).collect();
+    let programs: Vec<_> = names.into_iter().take(PROGRAMS).collect();
+    Err(keeps_all(
+        FolderReason::OutsideProgram,
+        json!({"programs": programs}),
+    ))
+}
+
+/// Row 8 once more, right before Git starts: measuring the folder and Git's own look at it take
+/// time, and somebody can have started a program there meanwhile.
+pub(super) fn check_programs(
+    context: &GitContext<'_>,
+    row: &WorktreeRecord,
+    by_pass: bool,
+) -> Result<(), Error> {
+    match outside_program(context, row) {
+        Ok(true) if by_pass => Err(unread_by_pass(FolderReason::OutsideProgram)),
+        Ok(_) => Ok(()),
+        Err(kept) => Err(kept),
+    }
+    .map_err(|kept| refusal(kept.reason, kept.details))
+}
+
 fn changed_since_plan() -> Kept {
     keeps_all(FolderReason::ChangedSincePlan, json!({}))
 }
@@ -946,7 +985,7 @@ impl<'a> Walk<'a> {
     /// The rows of the table from the top. The first that applies is the error.
     fn go(&mut self) -> Result<(), Kept> {
         self.registry_rows()?;
-        let programs_unknown = self.outside_program()?;
+        let programs_unknown = outside_program(self.context, self.row)?;
         let tasks = self.busy_later()?;
         let (checkout, record) = self.checkout()?;
         let read = CheckoutRead {
@@ -1094,32 +1133,6 @@ impl<'a> Walk<'a> {
             return Err(keeps_all(FolderReason::MayBeInUse, json!({})));
         }
         Ok(())
-    }
-
-    /// Row 8. No holder is left at this point, so nothing explains a process that is found: a dev
-    /// server from the person's own terminal, or an agent that changed into another task's folder.
-    /// The answer is whether this system cannot tell.
-    fn outside_program(&self) -> Result<bool, Kept> {
-        // A path the core cannot act on has no processes to ask about, and no Git to ask later.
-        let path = self
-            .row
-            .canonical_path
-            .as_ref()
-            .filter(|_| self.row.path_issue.is_none())
-            .ok_or_else(|| unread(FolderReason::OutsideProgram))?;
-        let processes = &self.context.runner.platform.processes;
-        let Some(found) = processes.processes_in(path) else {
-            return Ok(true);
-        };
-        if found.is_empty() {
-            return Ok(false);
-        }
-        let names: BTreeSet<_> = found.into_iter().map(|process| process.name).collect();
-        let programs: Vec<_> = names.into_iter().take(PROGRAMS).collect();
-        Err(keeps_all(
-            FolderReason::OutsideProgram,
-            json!({"programs": programs}),
-        ))
     }
 
     /// Rows 9 to 11: somebody comes back to the folder.

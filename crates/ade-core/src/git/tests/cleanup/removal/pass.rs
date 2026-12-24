@@ -525,6 +525,62 @@ fn what_changes_during_the_pass_stops_the_next_removal() {
     }
 }
 
+/// The folder was judged and measured, and Git looked at it for the last time. The program comes
+/// after all of that, so only the look right before Git sees it, whoever removes by the list.
+#[test]
+fn a_program_that_starts_during_a_removal_keeps_the_folder() {
+    let Some(case) = case().and_then(Case::where_programs_are_told) else {
+        return;
+    };
+    for by_pass in [false, true] {
+        let folder = case.finished(&format!("program-{by_pass}"));
+        builds(&folder);
+        let shown = case.shown(&folder);
+        // Git would leave a mark if it were started.
+        case.git_does("true", 0);
+        let program = Mutex::new(None);
+        let said = AtomicUsize::new(0);
+        let publish = |event: SubscriptionData| {
+            // Said once before the last check, and again with the build folders that it let go.
+            if matches!(&event, SubscriptionData::OperationUpdated { operation }
+                if operation.phase.as_deref() == Some("removing_tree"))
+                && said.fetch_add(1, Ordering::SeqCst) == 1
+            {
+                let started = Program::start(&folder.path.join("dist"));
+                *program.lock().unwrap() = Some(started);
+            }
+        };
+        let mut context = case.context();
+        context.publish = &publish;
+        if by_pass {
+            let pass = case
+                .try_pass(&context, &|| AUTOMATIC, &|| false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(pass.removed, 0);
+            assert_eq!(pass.kept, counts(&[("outside_program", 1)]));
+        } else {
+            let failure = case.remove_shown(&context, &folder, shown).unwrap_err();
+            assert_eq!(failure.code, "worktree_kept", "{failure:?}");
+            assert!(failure.admitted);
+            assert_eq!(
+                Value::Object(failure.details),
+                with_reason(FolderReason::OutsideProgram, json!({"programs": ["sleep"]}))
+            );
+        }
+        assert!(!case.started().exists(), "Git was started");
+        assert!(folder.path.join("dist/index.js").is_file());
+        let row = case.row(&folder).unwrap();
+        assert_eq!((row.state, row.failure), (State::Ready, None));
+
+        // Once the program has ended, the folder goes.
+        let program = program.into_inner().unwrap();
+        drop(program.expect("the last check let the build folders go"));
+        case.git_as_always();
+        case.goes(&folder);
+    }
+}
+
 /// An agent started in the folder is seen by the removal's own look, since its start commits the
 /// terminal in the same queue.
 #[test]
