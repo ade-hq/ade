@@ -14,6 +14,7 @@ import {
   createMemo,
   createSignal,
   onSettled,
+  untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { visits } from "../actions/hosts";
@@ -29,6 +30,7 @@ import type { ProjectTab, TabIds } from "./ProjectTabs";
 import { Roster } from "./Roster";
 import type { TeamSession } from "./session";
 import { NewBoardTask } from "./BoardTaskForm";
+import { newTaskWasOpen } from "./kept-task";
 import { TaskBoard, type BoardFilters, type BoardLimits } from "./TaskBoard";
 import { TaskPlacesContext, type TaskPlaces } from "./PartyLink";
 import { TaskDetail } from "./TaskDetail";
@@ -328,6 +330,7 @@ function TabArea(props: {
       <Match when={view().kind === "create"}>
         <NewBoardTask
           session={props.session}
+          projectId={props.projectId}
           sprintId={sprintId()}
           backLabel={backLabel()}
           onBack={() => props.nav.back("tasks")}
@@ -387,7 +390,12 @@ export function TeamPanels(props: {
   places: TaskPlaces;
 }) {
   const [stacks, setStacks] = createSignal<Stacks>({
-    tasks: [{ view: roots.tasks, opener: null, from: null }],
+    tasks: untrack(() => newTaskWasOpen(props.projectId))
+      ? [
+          { view: roots.tasks, opener: "board:new", from: null },
+          { view: { kind: "create" }, opener: null, from: null },
+        ]
+      : [{ view: roots.tasks, opener: null, from: null }],
     agents: [{ view: roots.agents, opener: null, from: null }],
   });
   const panels: Partial<Record<TeamTab, HTMLElement>> = {};

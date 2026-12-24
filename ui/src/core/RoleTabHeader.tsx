@@ -394,7 +394,13 @@ export function RoleTabHeader(props: {
     | "permission"
     | "client"
     | undefined
-  >(untrack(() => replaceDraft.isOpen(replaceForm())) ? "replace" : undefined);
+  >(
+    untrack(() =>
+      replaceDraft.isOpen(replaceForm(), props.terminal.agent!.session.id),
+    )
+      ? "replace"
+      : undefined,
+  );
   const optionsOpen = () => panel() !== undefined;
   const replacing = () => panel() === "replace";
   const moving = () => panel() === "move";
