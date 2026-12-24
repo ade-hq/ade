@@ -4,6 +4,8 @@ use super::*;
 /// Only the core's notice says this.
 const NOTICE: &str = "ade mail inbox";
 const LETTER: &str = "the fence is painted";
+/// What the client shows of it.
+const LINE: &str = "adehq: unread mail";
 
 /// The person's connection, with what a team and its mail need beside the bench's own.
 fn owner(bench: &Bench) -> Link {
@@ -47,7 +49,12 @@ fn a_letter_wakes_an_idle_agent_once_and_the_client_shows_one_line_of_it() {
     bench.until("the client shows the answer", |bench| {
         bench.shown(&project, "the mail is read") == 1
     });
-    assert_eq!(bench.shown(&project, "adehq: unread mail"), 1);
+    assert_eq!(bench.shown(&project, LINE), 1);
+    let tab = bench.tab(&project);
+    let rows = screen(&bench.core.platform, &tab);
+    let at = |text: &str| rows.iter().position(|row| row.contains(text));
+    let order = [at("the first answer"), at(LINE), at("the mail is read")];
+    assert!(order.is_sorted() && order[0].is_some(), "{rows:#?}");
     assert_eq!(bench.shown(&project, NOTICE), 0, "the agent's own line");
     let request = bench.newest_request(NOTICE);
     assert!(request.contains("You have 1 unread message"), "{request}");
@@ -55,6 +62,39 @@ fn a_letter_wakes_an_idle_agent_once_and_the_client_shows_one_line_of_it() {
     // The agent did not read the letter, and it is not told of it again.
     thread::sleep(SETTLED);
     assert_eq!(bench.requests(NOTICE).len(), 1);
+}
+
+/// Event: the person says no to a request of the lead in the client's window, and a letter comes
+/// before they have typed what to do instead.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_letter_after_a_no_wakes_the_agent_once_and_not_before_ten_seconds() {
+    let mut bench = Bench::start(vec![
+        says("ALPHA", "the first answer", FEW),
+        calls("BRAVO", "read", json!({"path": ".env"}), FEW),
+        says(NOTICE, "the mail is read", FEW),
+    ]);
+    let project = lead(&mut bench, "ALPHA");
+    bench.sends(&project, "BRAVO read the settings");
+    bench.until("the client asks", |bench| {
+        bench.shown(&project, "Permission required") > 0
+            && bench.state(&project) == "waiting_approval"
+    });
+    let refused = Instant::now();
+    bench.types(&project, "\x1b");
+    bench.until("the refusal ends the turn", |bench| {
+        bench.state(&project) == "waiting_input"
+    });
+    letter(&mut bench, &project);
+    bench.until("the letter wakes the agent", |bench| {
+        !bench.requests(NOTICE).is_empty()
+    });
+    let after = refused.elapsed();
+    assert!(after >= Duration::from_secs(10), "after {after:?}");
+    bench.finished(&project, NOTICE, 1);
+    thread::sleep(SETTLED);
+    assert_eq!(bench.requests(NOTICE).len(), 1);
+    assert_eq!(bench.requests("BRAVO").len(), 1, "the no was a no");
 }
 
 /// Event: the person begins a message to the lead and goes away, and then a letter comes.

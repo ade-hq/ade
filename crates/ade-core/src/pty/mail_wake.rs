@@ -10,12 +10,17 @@ use std::{
     },
 };
 
+use uuid::Uuid;
+
 use super::{Running, Session, open_wait::still_hears};
 use crate::{
     agents::{
         continuation::Choice,
         open_wait::{hears_mail, read_mail},
-        opencode::server::{Notice, runtime},
+        opencode::{
+            monitor::Monitor,
+            server::{Notice, runtime},
+        },
         turn_end::TurnOutcome,
     },
     claude::Generation,
@@ -43,20 +48,27 @@ pub(super) struct MailWake {
 
 #[derive(Default)]
 struct State {
-    /// What the agent did last before it stood, at work or waiting for the person. `None`: nothing
-    /// yet in this generation.
-    before: Option<AdapterState>,
-    /// The letters that need no other notice in this generation.
+    /// The agent has worked in this generation, or asked something.
+    worked: bool,
+    /// When the person's "no" ended the last turn, if that is how it ended.
+    refused: Option<i64>,
+    /// The letters that need no other line in this generation.
     told: Vec<String>,
-    /// The notice whose first call failed.
-    failed: Option<String>,
+    /// The line whose first call failed. It may have arrived, so it goes again as it was.
+    failed: Option<Line>,
     not_before: i64,
     call: Option<Call>,
 }
 
-struct Call {
-    notice: String,
+/// One line to the agent, and the letters that it told of.
+struct Line {
+    notice: Notice,
     letters: Vec<String>,
+}
+
+struct Call {
+    line: Line,
+    repeated: bool,
     answer: mpsc::Receiver<io::Result<bool>>,
 }
 
@@ -82,26 +94,34 @@ fn person_is_quiet(process: &Running, at: i64) -> bool {
 
 /// Whether a letter may go to an agent whose turn was cut off. A "no" answers one request, so it
 /// may; Escape in a running turn stops the agent.
-fn cut_by_a_refusal(before: Option<AdapterState>) -> bool {
-    before == Some(AdapterState::WaitingApproval)
+fn cut_by_a_refusal(state: &State) -> bool {
+    state.refused.is_some()
+}
+
+/// An id as OpenCode makes its own. They rise with the time, and 2.4.1 goes by that where the
+/// person takes a message back.
+fn message_id(at: i64) -> String {
+    let time = ((at << 12) | 1) & 0xffff_ffff_ffff;
+    let random = Uuid::now_v7().simple().to_string();
+    format!("msg_{time:012x}{}", &random[18..])
 }
 
 /// Whether the agent only waits for its next message. After an error it does not: a turn that ran
 /// into the account's limit ends in one too, and OpenCode does not tell them apart.
-fn stands(adapter: &Generation, before: Option<AdapterState>) -> bool {
+fn stands(adapter: &Generation, state: &State) -> bool {
     if adapter.binding.state != AdapterState::WaitingInput {
         return false;
     }
     match &adapter.turn.end {
         Some(end) => match end.outcome {
             TurnOutcome::Done => true,
-            TurnOutcome::Interrupted => cut_by_a_refusal(before),
+            TurnOutcome::Interrupted => cut_by_a_refusal(state),
             _ => false,
         },
         // Taken up again without a message, as after a restart of the core. The launch has
         // checked the session.
         None => {
-            before.is_none()
+            !state.worked
                 && !adapter.prompt_passed()
                 && adapter.binding.session_mode == AdapterSessionMode::Resume
         }
@@ -123,14 +143,17 @@ impl State {
             Err(mpsc::TryRecvError::Disconnected) => Err(io::ErrorKind::BrokenPipe.into()),
         };
         match answer {
-            Ok(true) => self.told.extend(call.letters),
-            Ok(false) => self.not_before = at + LOOK_AGAIN_MS,
+            Ok(true) => self.told.extend(call.line.letters),
+            Ok(false) => {
+                self.not_before = at + LOOK_AGAIN_MS;
+                self.failed = call.repeated.then_some(call.line);
+            }
             Err(_) => {
                 service.trace("mail_wake.failed");
-                if self.failed.as_ref() == Some(&call.notice) {
-                    self.told.extend(call.letters);
+                if call.repeated {
+                    self.told.extend(call.line.letters);
                 } else {
-                    self.failed = Some(call.notice);
+                    self.failed = Some(call.line);
                     self.not_before = at + REPEAT_MS;
                 }
             }
@@ -139,17 +162,20 @@ impl State {
     }
 }
 
-/// The role's unread letters, the oldest first, when nothing else is about to bring them.
+/// The role's unread letters, when the agent was not told of all of them and nothing else is about
+/// to bring them.
 fn letters(
     service: &Service,
     store: &Store,
     session: &Session,
     process: &Running,
     adapter: &Generation,
+    told: &[String],
 ) -> Result<Vec<String>, StoreError> {
     let role = &adapter.binding.role_id;
     let queued = store.role_queued_mail(role)?;
-    if queued.is_empty()
+    // First, since an agent can leave a letter unread for hours.
+    if queued.iter().all(|letter| told.contains(&letter.id))
         || service.pty.about_to_end(service, session, process)
         || process.writer.handover_held()
         || !adapter.profile.current()
@@ -168,9 +194,7 @@ fn letters(
     {
         return Ok(Vec::new());
     }
-    let mut letters: Vec<_> = queued.into_iter().map(|letter| letter.id).collect();
-    letters.sort();
-    Ok(letters)
+    Ok(queued.into_iter().map(|letter| letter.id).collect())
 }
 
 /// One look at the tab, after its adapter was brought up to date.
@@ -187,11 +211,19 @@ pub(super) fn tick(
     }
     let mut state = process.mail_wake.state.lock().expect("mail wake poisoned");
     let current = adapter.binding.state;
-    if matches!(
+    state.worked |= matches!(
         current,
         AdapterState::Running | AdapterState::WaitingApproval
-    ) {
-        state.before = Some(current);
+    );
+    let refused = {
+        let monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+        monitor.as_ref().and_then(Monitor::cut_by_a_refusal)
+    };
+    if state.refused != refused {
+        state.refused = refused;
+        if let Some(at) = refused {
+            process.mail_wake.person_answered(at);
+        }
     }
     if current == AdapterState::WaitingApproval {
         // It ends with the person's answer, so the clock starts there, also after an answer in the
@@ -200,18 +232,18 @@ pub(super) fn tick(
     }
     if !state.settle(service, at)
         || at < state.not_before
-        || !stands(adapter, state.before)
+        || !stands(adapter, &state)
         || !person_is_quiet(process, at)
     {
         return;
     }
-    let Ok(letters) = letters(service, store, session, process, adapter) else {
+    let Ok(letters) = letters(service, store, session, process, adapter, &state.told) else {
         service.trace("mail_wake.failed");
         return;
     };
-    let Some(oldest) = letters.iter().find(|id| !state.told.contains(id)) else {
+    if letters.is_empty() {
         return;
-    };
+    }
     let Some(target) = adapter.binding.session.id.clone() else {
         return;
     };
@@ -222,13 +254,19 @@ pub(super) fn tick(
     let Some(endpoint) = endpoint else {
         return;
     };
-    // The next generation can go on with this session, and there the id has to be a new one.
-    let id = format!("msg_{}g{}", oldest.replace('-', ""), process.generation);
-    let notice = Notice {
-        id: id.clone(),
-        text: format!("adehq: {}", read_mail(letters.len() as u64)),
-        shown: SHOWN,
-    };
+    // A letter that came since the failed call gets a line of its own after this one.
+    let failed = state.failed.take();
+    let failed = failed.filter(|line| line.letters.iter().any(|id| letters.contains(id)));
+    let repeated = failed.is_some();
+    let line = failed.unwrap_or_else(|| Line {
+        notice: Notice {
+            id: message_id(at),
+            text: format!("adehq: {}", read_mail(letters.len() as u64)),
+            shown: SHOWN,
+        },
+        letters,
+    });
+    let notice = line.notice.clone();
     let (tell, answer) = mpsc::channel();
     // The server can take seconds, and the caller holds the store. Without the thread the call
     // counts as failed.
@@ -240,8 +278,8 @@ pub(super) fn tick(
             let _ = tell.send(answer);
         });
     state.call = Some(Call {
-        notice: id,
-        letters,
+        line,
+        repeated,
         answer,
     });
 }

@@ -43,6 +43,8 @@ enum Turn {
     Succeeded,
     Failed,
     Interrupted,
+    /// Interrupted by the person's "no" to a request of the agent.
+    Refused,
 }
 
 /// What the client keeps open until the person answers it there.
@@ -100,6 +102,10 @@ struct Snapshot {
     retitled: bool,
     /// The last event of any of the tab's sessions, a subagent's included.
     worked: Option<i64>,
+    /// The session where the person last said no to a request, until the agent goes on there.
+    refused: Option<String>,
+    /// When the last turn ended, if such a "no" ended it.
+    cut: Option<i64>,
 }
 
 /// A session of the tab that its client does not show now.
@@ -368,6 +374,12 @@ impl Monitor {
         snapshot.worked
     }
 
+    /// When the person's "no" to a request ended the last turn. `None`: it ended otherwise.
+    pub(crate) fn cut_by_a_refusal(&self) -> Option<i64> {
+        let snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        snapshot.cut
+    }
+
     /// What the person has to answer in the client, while the state waits for that.
     pub(crate) fn unanswered(&self) -> Option<Unanswered> {
         let snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
@@ -490,16 +502,17 @@ impl Snapshot {
                 continue;
             }
             generation.binding.idle_confirmed_at = Some(timestamp(at));
+            snapshot.cut = matches!(turn, Turn::Refused).then_some(at);
             let outcome = match turn {
                 Turn::Failed => TurnOutcome::Failed,
-                Turn::Interrupted => TurnOutcome::Interrupted,
+                Turn::Interrupted | Turn::Refused => TurnOutcome::Interrupted,
                 _ => TurnOutcome::Done,
             };
             // It says nothing about background work.
             generation.turn.ended(at, outcome, None, Named::default());
             generation.binding.last_error = match turn {
                 Turn::Failed => Some("OpenCode execution failed".into()),
-                Turn::Interrupted => Some("OpenCode execution interrupted".into()),
+                Turn::Interrupted | Turn::Refused => Some("OpenCode execution interrupted".into()),
                 _ => None,
             };
         }
@@ -651,6 +664,16 @@ fn for_each_event(buffer: &mut Vec<u8>, mut consume: impl FnMut(Value)) {
     buffer.drain(..offset);
 }
 
+/// Whether the event says that the person refused a request or dismissed a question. That ends the
+/// turn, and its step fails. With a reason beside it the agent goes on, and the step ends well.
+fn refuses(event: &Value) -> bool {
+    match event["type"].as_str() {
+        Some("permission.replied") => event["data"]["reply"] == "reject",
+        Some("form.cancelled") => true,
+        _ => false,
+    }
+}
+
 /// Whether the person did this in the client: began a session, wrote in one, or saw its answer.
 /// Going back to an old session to read it leaves no event; the terminal's title tells that.
 fn by_the_person(event: &Value) -> bool {
@@ -688,6 +711,17 @@ fn receive_event(
     let mut state = snapshot.lock().expect("OpenCode reports poisoned");
     let state = &mut *state;
     state.worked = state.worked.max(Some(at));
+    let refused_here = state.refused.as_deref() == Some(id);
+    if refuses(event) {
+        state.refused = Some(id.to_owned());
+    } else if refused_here
+        && matches!(
+            event["type"].as_str(),
+            Some("session.execution.started" | "session.step.ended")
+        )
+    {
+        state.refused = None;
+    }
     let shown = state.shown(launch) == id;
     let mut look = false;
     if by_the_person(event) && state.going_to(launch) != id && valid_id(id) {
@@ -719,6 +753,7 @@ fn receive_event(
         Some("session.execution.started") => Turn::Started,
         Some("session.execution.succeeded") => Turn::Succeeded,
         Some("session.execution.failed") => Turn::Failed,
+        Some("session.execution.interrupted") if refused_here => Turn::Refused,
         Some("session.execution.interrupted") => Turn::Interrupted,
         Some("session.step.ended" | "session.step.failed") => {
             if let (Some(id), Some(usage)) = (

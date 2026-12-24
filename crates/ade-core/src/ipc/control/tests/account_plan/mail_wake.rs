@@ -23,7 +23,7 @@ const TWO: &str = "adehq: You have 2 unread messages. Read them: ade mail inbox.
 const QUIET: i64 = 10_000;
 const REPEAT: i64 = 60_000;
 /// Several looks of the core at the tab.
-const LOOKS: Duration = Duration::from_millis(1_200);
+const LOOKS: Duration = Duration::from_millis(1_000);
 
 #[derive(Default)]
 struct Server(Mutex<Seen>);
@@ -189,12 +189,20 @@ impl Server {
         ("200 OK", reply)
     }
 
-    fn tells(&self, runs: bool, event: &str) {
+    /// The beginning or an end of a turn.
+    fn turn(&self, runs: bool, event: &str) {
+        {
+            let mut seen = self.0.lock().unwrap();
+            seen.runs = runs;
+            seen.permissions.clear();
+        }
+        let kind = format!("session.execution.{event}");
+        self.tells(&kind, &json!({"sessionID": SESSION}));
+    }
+
+    fn tells(&self, kind: &str, data: &Value) {
+        let event = json!({"type": kind, "created": now(), "data": data});
         let mut seen = self.0.lock().unwrap();
-        seen.runs = runs;
-        seen.permissions.clear();
-        let event = json!({"type": format!("session.execution.{event}"), "created": now(),
-            "data": {"sessionID": SESSION}});
         let events = seen.events.as_mut().expect("the core listens");
         write!(events, "data: {event}\n\n").unwrap();
     }
@@ -251,12 +259,12 @@ impl Lead {
     }
 
     async fn begins(&self) {
-        self.server.tells(true, "started");
+        self.server.turn(true, "started");
         self.reaches(AdapterState::Running).await;
     }
 
     async fn ends(&self, how: &str) {
-        self.server.tells(false, how);
+        self.server.turn(false, how);
         self.reaches(AdapterState::WaitingInput).await;
     }
 
@@ -359,7 +367,8 @@ async fn a_letter_wakes_the_agent_once_its_turn_is_over_and_stays_in_the_mailbox
     lead.letter();
     let second = lead.hears(2).await;
     assert_eq!(second["text"], TWO);
-    assert_ne!(second["id"], first["id"]);
+    // OpenCode's own ids rise with the time, too.
+    assert!(second["id"].as_str() > first["id"].as_str(), "{second}");
     lead.hears_no_more_than(2).await;
     let queued = "SELECT count(*) FROM messages WHERE state = 'queued'";
     let queued: i64 = lead
@@ -370,68 +379,120 @@ async fn a_letter_wakes_the_agent_once_its_turn_is_over_and_stays_in_the_mailbox
     assert_eq!(queued, 2);
 }
 
-/// Event: the computer is overloaded, and the server's answer does not come.
+/// Event: the computer is overloaded, the server's answer does not come, and a second letter comes
+/// before the core tries again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failed_call_is_made_once_more_with_the_same_id() {
+async fn a_failed_call_is_made_once_more_as_it_was_and_a_later_letter_has_its_own() {
     if !starts() {
         return;
     }
     let lead = Lead::idle().await;
-    lead.server.0.lock().unwrap().refuses = 2;
+    lead.server.0.lock().unwrap().refuses = 1;
     lead.letter();
     let first = lead.hears(1).await;
+    assert_eq!(first["text"], ONE);
+    lead.letter();
     lead.hears_no_more_than(1).await;
     lead.later(REPEAT);
+    // The first call can have arrived, and OpenCode keeps the text that came with the id.
     assert_eq!(lead.hears(2).await, first);
-    lead.hears_no_more_than(2).await;
-    lead.later(REPEAT);
-    lead.hears_no_more_than(2).await;
-    lead.letter();
     let next = lead.hears(3).await;
     assert_eq!(next["text"], TWO);
     assert_ne!(next["id"], first["id"]);
+
+    lead.hears_no_more_than(3).await;
+    lead.server.0.lock().unwrap().refuses = 2;
+    lead.letter();
+    let lost = lead.hears(4).await;
+    lead.hears_no_more_than(4).await;
+    lead.later(REPEAT);
+    assert_eq!(lead.hears(5).await, lost);
+    lead.hears_no_more_than(5).await;
+    lead.later(REPEAT);
+    lead.hears_no_more_than(5).await;
 }
 
-/// Events: the person says no to a request and types what to do instead, while a letter lies
-/// there; they stop the agent with Escape; its turn runs into the account's limit.
+/// Events: the person has begun a line and thinks; they answer a request on the phone and go on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_person_goes_before_a_letter_and_only_a_refusal_lets_it_follow() {
+async fn a_letter_waits_until_the_person_has_done_nothing_for_ten_seconds() {
     if !starts() {
         return;
     }
     let lead = Lead::idle().await;
     let service = lead.core.service();
     let pty = &service.pty;
-    // A begun line, and then an answer that did not come through the tab.
     pty.test_type(&lead.terminal, b"half a line");
     lead.letter();
     lead.hears_no_more_than(0).await;
     lead.later(QUIET);
     lead.hears(1).await;
+    // An answer that did not come through the tab.
     pty.test_person_answered(&lead.terminal, now());
     lead.letter();
     lead.hears_no_more_than(1).await;
     lead.later(QUIET);
     lead.hears(2).await;
+}
 
-    lead.begins().await;
-    lead.letter();
-    lead.server.0.lock().unwrap().permissions = vec![json!({"id": "per_one"})];
-    lead.reaches(AdapterState::WaitingApproval).await;
-    lead.ends("interrupted").await;
-    lead.hears_no_more_than(2).await;
-    lead.later(QUIET);
-    lead.hears(3).await;
-
-    for cut in ["interrupted", "failed"] {
+/// Events: the person says no to a request and types what to do instead; they stop the agent with
+/// Escape, also after a yes, after a no to its helper and after a no that it went on from; the
+/// turn runs into the account's limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_no_that_ended_the_turn_lets_a_letter_follow() {
+    if !starts() {
+        return;
+    }
+    let lead = Lead::idle().await;
+    let server = &lead.server;
+    let replied = |session: &str, reply: &str| {
+        let data = json!({"sessionID": session, "requestID": "per_one", "reply": reply});
+        ("permission.replied", data)
+    };
+    let goes_on = ("session.step.ended", json!({"sessionID": SESSION}));
+    let dismissed = json!({"sessionID": SESSION, "id": "frm_one"});
+    let mut heard = 0;
+    for (events, end, wakes) in [
+        (vec![], "interrupted", false),
+        (vec![], "failed", false),
+        (vec![replied(SESSION, "once")], "interrupted", false),
+        (vec![replied("ses_helper", "reject")], "interrupted", false),
+        (
+            vec![replied(SESSION, "reject"), goes_on],
+            "interrupted",
+            false,
+        ),
+        (vec![("form.cancelled", dismissed)], "interrupted", true),
+        (vec![replied(SESSION, "reject")], "interrupted", true),
+    ] {
         lead.begins().await;
         lead.letter();
-        lead.ends(cut).await;
+        for (kind, data) in &events {
+            server.tells(kind, data);
+        }
+        lead.ends(end).await;
+        // The "no" is the person's last action.
+        lead.hears_no_more_than(heard).await;
         lead.later(QUIET);
-        lead.hears_no_more_than(3).await;
+        if wakes {
+            heard += 1;
+            lead.hears(heard).await;
+        }
+        lead.hears_no_more_than(heard).await;
     }
-    lead.turn("succeeded").await;
-    lead.hears(4).await;
+
+    // A look right after the "no" still finds the session at work.
+    lead.begins().await;
+    lead.letter();
+    server.0.lock().unwrap().permissions = vec![json!({"id": "per_one"})];
+    lead.reaches(AdapterState::WaitingApproval).await;
+    server.0.lock().unwrap().permissions.clear();
+    let (kind, data) = replied(SESSION, "reject");
+    server.tells(kind, &data);
+    lead.reaches(AdapterState::Running).await;
+    lead.ends("interrupted").await;
+    lead.hears_no_more_than(heard).await;
+    lead.later(QUIET);
+    lead.hears(heard + 1).await;
 }
 
 /// Events: the agent's own `ade event wait` takes the letter; the account has reached its ceiling.

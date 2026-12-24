@@ -201,6 +201,7 @@ pub(crate) struct Session {
 }
 
 /// A line of the core's own to the agent.
+#[derive(Clone)]
 pub(crate) struct Notice {
     /// OpenCode takes one id once, so a call that got no answer can be made again.
     pub id: String,
