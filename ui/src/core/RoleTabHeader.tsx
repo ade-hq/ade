@@ -18,7 +18,12 @@ import {
   roleTitle,
   useRoleAccountPlan,
 } from "../accounts/AccountPlanStatus";
-import { nextGateReset, roleGateLine, type RoleGate } from "../accounts/gates";
+import {
+  commandWaitLine,
+  nextGateReset,
+  roleGateLine,
+  type RoleGate,
+} from "../accounts/gates";
 import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { CoreError } from "../ipc/client";
@@ -677,7 +682,12 @@ export function RoleTabHeader(props: {
     ];
   };
   // Why the role stopped, stops at the end of its turn or cannot start.
-  const gateReason = () => roleGateLine(agent().gate_stop, gates(), clock());
+  const gateReason = () =>
+    commandWaitLine(
+      roleGateLine(agent().gate_stop, gates(), clock()),
+      props.terminal.gate_waits_until,
+      clock(),
+    );
   /** The role account's reading, as the core last published it or listed it. */
   const readingAccount = () =>
     liveAccount() ??
@@ -738,7 +748,9 @@ export function RoleTabHeader(props: {
       const room = slowed ? Date.parse(slowed) : null;
       // At midnight the line about the files gets the day of its time.
       const day = rereadNote() ? new Date(clock()).setHours(24, 0, 0, 0) : null;
-      return [gate, reset, report, room, day, ...limits]
+      const command = props.terminal.gate_waits_until;
+      const stop = command ? Date.parse(command) : null;
+      return [gate, reset, report, room, day, stop, ...limits]
         .filter((at): at is number => at != null && at > clock())
         .sort((a, b) => a - b)[0];
     },

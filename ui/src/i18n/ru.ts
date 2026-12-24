@@ -6419,6 +6419,9 @@ export const ru: typeof en = {
         reset
           ? `Лимит подписки исчерпан, сброс ${at(reset)}`
           : "Лимит подписки исчерпан",
+      /** ADE-710: the stop waits for a command that the agent left running. */
+      waitsForCommand: (until: string) =>
+        `Агент ждёт свою фоновую команду, ${appName} остановит его не позже ${moment(until)}.`,
       used: (percent: number, limit: number | null) =>
         limit == null
           ? `${percent}% лимитов аккаунта`

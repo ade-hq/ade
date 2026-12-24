@@ -1,0 +1,308 @@
+//! A ceiling, a share and the return to the account that the agent left wait for a command that it
+//! left running, for an hour at most and only where one more turn costs no money
+//! (docs/contracts/accounts.md 4.4).
+use super::*;
+
+/// What Claude Code begins a turn with when a background command of the agent has ended.
+const COMMAND_ENDED: &str = "<task-notification>\n<status>completed</status>\n</task-notification>";
+
+/// The end of a turn that leaves a command running.
+fn leaves_a_command() -> Value {
+    let task = json!({"id": "b1", "type": "shell", "status": "running", "command": "gh run watch"});
+    json!({"background_tasks": [task], "session_crons": []})
+}
+
+/// A worker whose turn is over and whose command runs on. The plan moves nobody.
+async fn beside_a_command(core: &Core, owner: &mut Client, pair: &Pair) -> Worker {
+    let mut worker = Worker::verified(core, owner, pair).await;
+    nowhere_to_go(core, pair, false, None);
+    let push = json!({"prompt": "Push and wait for the checks"});
+    worker.reports("UserPromptSubmit", push).await;
+    worker.reports("Stop", leaves_a_command()).await;
+    worker.stands(core).await
+}
+
+fn id(terminal: &Value) -> &str {
+    terminal["id"].as_str().unwrap()
+}
+
+/// When the reached bound stops the agent at the latest, once it waits.
+async fn waits_until(core: &Core, terminal: &Value) -> i64 {
+    let service = core.service();
+    let until = || service.pty.test_command_wait(id(terminal));
+    wait("the wait for the command", until).await
+}
+
+/// As if the client had named the command an hour ago.
+fn an_hour_later(core: &Core, terminal: &Value) {
+    let earlier = "UPDATE generations
+        SET launch = json_set(launch, '$.adapter.turn.named.tasks[0].since', ?3)
+        WHERE terminal_id = ?1 AND n = ?2";
+    let generation = terminal["generation"].as_i64();
+    let since = now() - 60 * MINUTE;
+    let earlier = core
+        .db()
+        .execute(earlier, params![id(terminal), generation, since]);
+    assert_eq!(earlier.unwrap(), 1);
+}
+
+/// What the header of the role's tab gets.
+async fn shown(owner: &mut Client, terminal: &Value) -> Value {
+    let list = owner.req("terminal.list", json!({})).await;
+    let tabs = ok(&list)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == terminal["id"]);
+    tab.unwrap()["gate_waits_until"].clone()
+}
+
+/// Event: a worker has pushed and waits for its checks in the background, and a minute later its
+/// account reaches the ceiling, or the project its share.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reached_bound_waits_for_a_command_and_stops_after_the_turn_that_reads_it() {
+    for share in [None, Some(50)] {
+        let core = looks_often("");
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let mut worker = beside_a_command(&core, &mut owner, &pair).await;
+        let terminal = worker.terminal.clone();
+        if share.is_some() {
+            nowhere_to_go(&core, &pair, false, share);
+        } else {
+            ceiling(&core, &pair.first, 50);
+        }
+        pair.first.reading(&core, 60, now() + 60 * MINUTE);
+        check_gates(&core, &pair.project);
+        let until = waits_until(&core, &terminal).await;
+        let state = adapter(&core, &terminal).unwrap();
+        let since = state["turn"]["named"]["tasks"][0]["since"].as_i64();
+        assert_eq!(Some(until - 60 * MINUTE), since);
+        assert_eq!(shown(&mut owner, &terminal).await, timestamp(until));
+
+        // The command's result begins a turn, and a turn is never cut.
+        let ended = json!({"prompt": COMMAND_ENDED});
+        worker.reports("UserPromptSubmit", ended).await;
+        tokio::time::timeout(BOUND, async {
+            while !shown(&mut owner, &terminal).await.is_null() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the header shows no wait beside a turn");
+        check_gates(&core, &pair.project);
+        two_looks(&core).await;
+        assert!(terminal_generation(&core, &terminal, 1).is_some());
+        told_nothing(&core, &worker.work);
+        let nothing_left = json!({"background_tasks": [], "session_crons": []});
+        worker.reports("Stop", nothing_left).await;
+        let _worker = worker.stands(&core).await;
+        stopped(&core, &terminal).await;
+    }
+}
+
+/// Event: the command is a development server and never ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ceiling_stops_an_agent_whose_command_has_run_for_an_hour() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = beside_a_command(&core, &mut owner, &pair).await;
+    ceiling(&core, &pair.first, 50);
+    pair.first.reading(&core, 60, now() + 60 * MINUTE);
+    check_gates(&core, &pair.project);
+    waits_until(&core, &worker.terminal).await;
+    an_hour_later(&core, &worker.terminal);
+    check_gates(&core, &pair.project);
+    stopped(&core, &worker.terminal).await;
+}
+
+/// The turn after the command is one above the bound, so nothing waits for it where it can cost
+/// money. An account that is paid by API has no bound of a subscription, and it is stopped only
+/// when it leaves the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_waits_for_a_command_where_one_more_turn_can_cost_money() {
+    for (column, value) in [
+        ("overage", "possible"),
+        ("overage", "unknown"),
+        ("kind", "api_key"),
+    ] {
+        let core = looks_often("");
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let worker = beside_a_command(&core, &mut owner, &pair).await;
+        let paid = format!("UPDATE accounts SET {column} = ?1 WHERE id = ?2");
+        let paid = core.db().execute(&paid, params![value, pair.first.id]);
+        assert_eq!(paid.unwrap(), 1);
+        if column == "kind" {
+            plan(&core, &pair.project, &[(&pair.second, None)], &[], false);
+        } else {
+            ceiling(&core, &pair.first, 50);
+            pair.first.reading(&core, 60, now() + 60 * MINUTE);
+        }
+        check_gates(&core, &pair.project);
+        stopped(&core, &worker.terminal).await;
+    }
+}
+
+/// Nobody asked for the return, and the agent's next turn is on the account it runs on now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_return_to_the_first_account_waits_for_a_command_that_costs_nothing() {
+    for overage in ["none", "possible"] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let reset = now() + 5_000;
+        let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+        let current = json!({"id": first["terminal"]["id"], "generation": 2});
+        let paid = "UPDATE accounts SET overage = ?1 WHERE id = ?2";
+        let paid = core.db().execute(paid, params![overage, pair.second.id]);
+        assert_eq!(paid.unwrap(), 1);
+        for (event, mut payload) in [
+            ("UserPromptSubmit", json!({"prompt": "Push and wait"})),
+            ("Stop", leaves_a_command()),
+        ] {
+            payload["hook_event_name"] = json!(event);
+            payload["session_id"] = json!(second.session);
+            hook(&mut peer, &current, event, payload).await;
+        }
+        reset_window(&core, &pair.first, reset).await;
+        report_idle(&mut peer, &current, &second).await;
+        if overage == "none" {
+            wait("the idle prompt", || {
+                let state = adapter(&core, &current)?;
+                (!state["binding"]["idle_confirmed_at"].is_null()).then_some(())
+            })
+            .await;
+            observe_clear(&core, &pair).await;
+            observe_clear(&core, &pair).await;
+            let launched = core.launches.recv_timeout(Duration::from_millis(500));
+            assert!(launched.is_err());
+            assert!(pending_failback(&core, &first), "it keeps its one chance");
+            an_hour_later(&core, &current);
+        }
+        check_gates(&core, &pair.project);
+        let resumed = last_launch(&core);
+        assert_resume(&resumed, &pair.first, &second);
+        let next = json!({"id": current["id"], "generation": 3});
+        let _proof = verified_claude(&core, &next, &resumed, true).await;
+        wait("the end of the return", || {
+            (move_states(&core, &next) == ["done", "done"]).then_some(())
+        })
+        .await;
+    }
+}
+
+/// Codex in a tab that starts `build` when it is `asked` to; that runs until it is `built`.
+#[derive(Default)]
+struct Building {
+    asked: AtomicBool,
+    runs: AtomicBool,
+    built: AtomicBool,
+}
+
+impl Building {
+    fn install(core: &Core) -> (Arc<Self>, mpsc::Receiver<Launch>) {
+        // Leaves the program's file for the core to find.
+        drop(fake_codex(core));
+        let building = Arc::new(Self::default());
+        let build = building.clone();
+        core.machine.register_program(
+            "build",
+            Arc::new(move |ctx: ProcCtx, _| {
+                build.runs.store(true, Ordering::Release);
+                while !build.built.load(Ordering::Acquire) {
+                    if ctx.sleep(Duration::from_millis(20)).is_err() {
+                        return;
+                    }
+                }
+                ctx.exit(0);
+            }),
+        );
+        let (send, launches) = mpsc::channel();
+        let codex = building.clone();
+        core.machine.register_program(
+            core.root.path().join("bin/codex"),
+            Arc::new(move |ctx: ProcCtx, args| {
+                if args == ["--version"] {
+                    ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
+                } else if args.last().is_some_and(|last| last == "app-server") {
+                    answers(&ctx);
+                } else {
+                    let launch = Launch {
+                        pid: ctx.pid(),
+                        env: ctx.environment().clone(),
+                        args,
+                        session: Uuid::now_v7().to_string(),
+                        input_bytes: Default::default(),
+                    };
+                    send.send(launch).unwrap();
+                    loop {
+                        if codex.asked.swap(false, Ordering::AcqRel) {
+                            ctx.spawn_child("build".into(), Vec::new(), false).unwrap();
+                        }
+                        match ctx.next_event(true, Duration::from_millis(20)) {
+                            Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) => {}
+                            _ => return,
+                        }
+                    }
+                }
+            }),
+        );
+        (building, launches)
+    }
+}
+
+/// Codex's app-server, as far as a start asks it.
+fn answers(ctx: &ProcCtx) {
+    let mut buffer = Vec::new();
+    while let Some(request) = protocol_line(ctx, &mut buffer) {
+        let result = match request["method"].as_str() {
+            Some("initialize") => json!({"userAgent": "fixture"}),
+            Some("account/read") => json!({"requiresOpenaiAuth": true,
+                "account": {"type": "chatgpt", "planType": "plus"}}),
+            Some("account/rateLimits/read") => json!({"rateLimits": {"limitId": "codex",
+                "primary": {"usedPercent": 60, "windowDurationMins": 300,
+                    "resetsAt": now() / 1000 + 3600}}}),
+            Some("config/read") => codex_settings(ctx).unwrap(),
+            _ => continue,
+        };
+        let answer = json!({"id": request["id"], "result": result});
+        if ctx.write_out(format!("{answer}\n").as_bytes()).is_err() {
+            return;
+        }
+    }
+}
+
+/// Codex names no command, so what its turns left in the tab decides, from the end of the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ceiling_waits_for_the_process_that_a_codex_agent_left_running() {
+    let core = looks_often("");
+    let (building, launches) = Building::install(&core);
+    // The end of the turn reads the account anew, and this case has a reading of its own.
+    core.service().pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let terminal = &started["terminal"];
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    prove_codex(&core, terminal, &launch, false).await;
+    building.asked.store(true, Ordering::Release);
+    wait("the build", || {
+        building.runs.load(Ordering::Acquire).then_some(())
+    })
+    .await;
+    let before = now();
+    codex_notify(&mut owner, terminal, &launch.session).await;
+    let after = now();
+    ceiling(&core, &account, 50);
+    account.reading(&core, 60, now() + 60 * MINUTE);
+    check_gates(&core, &project);
+    let until = waits_until(&core, terminal).await;
+    let hour = 60 * MINUTE;
+    assert!((before + hour..=after + hour).contains(&until), "{until}");
+
+    building.built.store(true, Ordering::Release);
+    two_looks(&core).await;
+    check_gates(&core, &project);
+    stopped(&core, terminal).await;
+}

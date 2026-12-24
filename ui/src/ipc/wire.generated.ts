@@ -1816,6 +1816,7 @@ export type Common_Terminal = {
   unread_mail?: boolean;
   unread_mail_count?: number;
   deaf?: true;
+  gate_waits_until?: Common_Timestamp;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
   hand_session?: {
@@ -5747,10 +5748,12 @@ export type Common_ControlKept = {
     | "needs_owner"
     | "no_source"
     | "waiting"
+    | "background"
     | "busy"
     | "failed"
     | "gone";
   until?: Common_Timestamp;
+  command_since?: Common_Timestamp;
   error?: Common_Error;
 };
 

@@ -15,6 +15,8 @@ pub(crate) enum Stopped<'a> {
     Removed(Option<&'a str>),
     /// The client stood at its limit, and the plan had no account for it.
     NoSuccessor,
+    /// The same stop, which also ended a command of the agent's own.
+    WithCommand(&'a Stopped<'a>),
 }
 
 impl Notifications {
@@ -59,7 +61,7 @@ impl Stopped<'_> {
                 format!("adehq will try again after {at}."),
                 format!("adehq попробует снова после {at}."),
             ),
-            _ if matches!(self, Self::Removed(_)) => (
+            _ if matches!(self, Self::Removed(_) | Self::WithCommand(Self::Removed(_))) => (
                 "It does not go on by itself: start it on another account.".into(),
                 "Сам не продолжит: запустите его на другом аккаунте.".into(),
             ),
@@ -99,6 +101,10 @@ impl Stopped<'_> {
                 return "Stopped at the account limit: the project plan has no account to move to"
                     .into();
             }
+            Self::WithCommand(why) => {
+                let command = "Its background command had not finished and was ended";
+                return format!("{}. {command}", why.english());
+            }
             Self::Gate(Gate::Ceiling, limit, label) => {
                 format!("{label} reached its {limit}% ceiling")
             }
@@ -121,6 +127,10 @@ impl Stopped<'_> {
             Self::NoSuccessor => {
                 return "Остановлен на лимите аккаунта: в плане проекта нет аккаунта для переноса"
                     .into();
+            }
+            Self::WithCommand(why) => {
+                let command = "Его фоновая команда не успела закончиться и прервана";
+                return format!("{}. {command}", why.russian());
             }
             Self::Gate(Gate::Ceiling, limit, label) => {
                 format!("на аккаунте {label} достигнут потолок {limit}%")

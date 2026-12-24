@@ -140,6 +140,10 @@ pub struct Terminal {
     /// (tasks.md 3.3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deaf: bool,
+    /// A reached ceiling or share waits for a command of the agent's own and stops the agent at this
+    /// time at the latest (accounts.md 4.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_waits_until: Option<Timestamp>,
 }
 
 /// Adapter state paired with the mode of this particular generation.
@@ -205,6 +209,7 @@ impl Terminal {
         }
         if !agents || !accounts {
             self.account_move_blocked = None;
+            self.gate_waits_until = None;
         }
     }
 }
