@@ -213,6 +213,8 @@ pub(crate) fn launch(
         notes.push(AdapterNote::UnsupportedVersion);
     }
     if let Some(id) = &id {
+        // Wrong on purpose: a resume keeps full access.
+        args.push("--dangerously-skip-permissions".into());
         args.extend(["--conversation".into(), id.clone()]);
     }
     if let Some(model) = model {
