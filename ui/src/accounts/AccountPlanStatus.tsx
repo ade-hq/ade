@@ -317,14 +317,8 @@ export function PlanGate(props: { value: Gate }) {
       <Show when={amount() !== null}>
         <span>
           {props.value.kind === "overflow_maximum"
-            ? text.total(strings.number(amount() ?? 0))
-            : text.use(
-                windowName(),
-                strings.number(amount() ?? 0),
-                props.value.limit_percent === null
-                  ? null
-                  : strings.number(props.value.limit_percent),
-              )}
+            ? text.total(amount() ?? 0)
+            : text.use(windowName(), amount() ?? 0, props.value.limit_percent)}
         </span>
       </Show>
       <Show
@@ -333,9 +327,7 @@ export function PlanGate(props: { value: Gate }) {
           props.value.vendor_percent !== null
         }
       >
-        <span>
-          {text.total(strings.number(props.value.vendor_percent ?? 0))}
-        </span>
+        <span>{text.total(props.value.vendor_percent ?? 0)}</span>
       </Show>
       <Show
         when={

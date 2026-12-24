@@ -197,9 +197,7 @@
   display: none;
 }
 
-/* The badge has no glyph here, so both sides get the same room. */
 .accounts-default {
-  padding-inline-start: 0.625rem;
   color: var(--accent-text);
 }
 
@@ -901,8 +899,8 @@
   margin: 0;
 }
 
-.project-accounts-preferred .project-account-list > li > .muted::before {
-  content: " ·\00a0";
+.project-accounts-preferred .project-account-list > li > .muted {
+  display: block;
 }
 
 .project-accounts-shares {

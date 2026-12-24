@@ -146,7 +146,7 @@ describe("beside the last switch", () => {
       text.switched("NIGHT", "DAY"),
     );
     expect(line(onNight(undefined, switched(day, { share_percent: 30 })))).toBe(
-      text.switchedShare("NIGHT", "DAY", "30"),
+      text.switchedShare("NIGHT", "DAY", 30),
     );
   });
 });

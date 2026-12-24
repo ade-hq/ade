@@ -133,13 +133,13 @@ impl Stopped<'_> {
                 return format!("{}. {command}", why.russian());
             }
             Self::Gate(Gate::Ceiling, limit, label) => {
-                format!("на аккаунте {label} достигнут потолок {limit}%")
+                format!("на аккаунте {label} достигнут потолок {limit}\u{a0}%")
             }
             Self::Gate(Gate::ProjectShare | Gate::FiveHourShare, limit, label) => {
-                format!("проект исчерпал свой предел {limit}% на аккаунте {label}")
+                format!("проект исчерпал свой предел {limit}\u{a0}% на аккаунте {label}")
             }
             Self::Gate(Gate::OverflowMaximum, limit, label) => {
-                format!("на резервном аккаунте {label} превышен порог {limit}%")
+                format!("на резервном аккаунте {label} превышен порог {limit}\u{a0}%")
             }
             Self::Gate(Gate::VendorLimit, _, label) => {
                 format!("лимит аккаунта {label} исчерпан")

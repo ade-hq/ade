@@ -194,9 +194,7 @@ export function accountLimitLabel(
       ? (window.used_percent ?? [])
       : [],
   );
-  return usage.length
-    ? strings.overview.percent(Math.max(...usage))
-    : undefined;
+  return usage.length ? strings.percentOf(Math.max(...usage)) : undefined;
 }
 
 export function TerminalDialogueButton(props: { open: () => void }) {

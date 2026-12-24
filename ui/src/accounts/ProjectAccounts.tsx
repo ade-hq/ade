@@ -24,7 +24,14 @@ import { language, strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { accountErrorText } from "./errors";
 import { shareText } from "./gates";
-import { amountText, currencyDigits, readAmount } from "./spend-amount";
+import { accountLine } from "./account-line";
+import {
+  amountText,
+  currencyDigits,
+  groupedAmount,
+  plainAmount,
+  readAmount,
+} from "./spend-amount";
 import "./accounts.css";
 
 /** The project's last reading, shown at once on the next visit to «Настройки». */
@@ -128,6 +135,9 @@ export function ProjectAccounts(props: {
     share: string;
   }>();
   const [candidate, setCandidate] = createSignal("");
+  // The account whose amount is being edited. Its field holds no spaces of ours
+  // meanwhile, so deleting a digit of «1 250» leaves «150» and not «1 50».
+  const [editedAmount, setEditedAmount] = createSignal<string>();
   const addId = createUniqueId();
 
   createEffect(
@@ -193,10 +203,12 @@ export function ProjectAccounts(props: {
         ...entry,
         cap: spend_cap
           ? {
-              amount: amountText(
-                spend_cap.amount_minor,
-                spend_cap.currency,
-                language(),
+              amount: plainAmount(
+                amountText(
+                  spend_cap.amount_minor,
+                  spend_cap.currency,
+                  language(),
+                ),
               ),
               currency: spend_cap.currency,
               period: spend_cap.period,
@@ -222,6 +234,32 @@ export function ProjectAccounts(props: {
         item.account_id === id ? { ...item, cap: update(item.cap) } : item,
       ),
     );
+  }
+
+  /** The field shows the amount to edit, with the caret where it was. */
+  function editAmount(id: string, field: HTMLInputElement) {
+    if (editedAmount() === id) return;
+    const shown = field.value;
+    const plain = plainAmount(shown);
+    if (plain !== shown) {
+      const place = (at: number | null) =>
+        shown.slice(0, at ?? shown.length).replace(/\s/g, "").length;
+      const [start, end] = [
+        place(field.selectionStart),
+        place(field.selectionEnd),
+      ];
+      field.value = plain;
+      field.setSelectionRange(start, end);
+    }
+    setEditedAmount(id);
+  }
+
+  /** The field shows the amount grouped again, once it is left or saved. */
+  function leaveAmount() {
+    const id = editedAmount();
+    if (id === undefined) return;
+    changeCap(id, (cap) => cap && { ...cap, amount: plainAmount(cap.amount) });
+    setEditedAmount(undefined);
   }
 
   function move(index: number, offset: number) {
@@ -258,6 +296,7 @@ export function ProjectAccounts(props: {
     event.preventDefault();
     const current = draft();
     if (!current || !ready()) return;
+    leaveAmount();
     await action.run(async () => {
       const settings = await props.actions.setProject({
         project_id: props.projectId,
@@ -283,6 +322,17 @@ export function ProjectAccounts(props: {
       : accountsText.start.unknownAccount;
   };
 
+  const lineOf = (entry: Common_AccountProjectEntry) => {
+    const account = registered(entry.account_id);
+    return accountLine(
+      account?.kind === "subscription"
+        ? (account.limit_ceiling_percent ?? null)
+        : undefined,
+      entry.spend_cap,
+      language(),
+    );
+  };
+
   // ADE-167: the share is a select of its own that saves at once, with the
   // saved accounts unchanged; any other whole number comes from «Изменить».
   const shareValue = (settings: Common_AccountProjectSettings) =>
@@ -290,7 +340,7 @@ export function ProjectAccounts(props: {
       ? ""
       : String(settings.limit_share_percent);
   const shareLabel = (value: string) =>
-    value === "" ? text.allLimits : `${value}%`;
+    value === "" ? text.allLimits : strings.percentOf(Number(value));
   const shareOptions = (settings: Common_AccountProjectSettings) => {
     const current = shareValue(settings);
     const values = sharePresets.includes(current)
@@ -357,34 +407,8 @@ export function ProjectAccounts(props: {
                                 name={accountName(entry.account_id)}
                               />
                             </span>
-                            <Show
-                              when={
-                                registered(entry.account_id)?.kind ===
-                                "subscription"
-                              }
-                            >
-                              <span class="muted">
-                                {accountsText.ceiling.title} ·{" "}
-                                {registered(entry.account_id)
-                                  ?.limit_ceiling_percent == null
-                                  ? accountsText.ceiling.none
-                                  : `${registered(entry.account_id)?.limit_ceiling_percent}%`}
-                              </span>
-                            </Show>
-                            <Show when={entry.spend_cap}>
-                              {(cap) => (
-                                <span class="muted">
-                                  {text.capSummary(
-                                    amountText(
-                                      cap().amount_minor,
-                                      cap().currency,
-                                      language(),
-                                    ),
-                                    cap().currency,
-                                    text.periods[cap().period],
-                                  )}
-                                </span>
-                              )}
+                            <Show when={lineOf(entry)}>
+                              {(line) => <span class="muted">{line()}</span>}
                             </Show>
                           </li>
                         )}
@@ -617,7 +641,26 @@ export function ProjectAccounts(props: {
                                       ? refusalId
                                       : undefined
                                   }
-                                  value={value().amount}
+                                  value={
+                                    editedAmount() === id
+                                      ? value().amount
+                                      : groupedAmount(
+                                          value().amount,
+                                          language(),
+                                        )
+                                  }
+                                  onFocus={(event) =>
+                                    editAmount(id, event.currentTarget)
+                                  }
+                                  // After Enter the field keeps the focus.
+                                  onClick={(event) =>
+                                    editAmount(id, event.currentTarget)
+                                  }
+                                  onKeyDown={(event) => {
+                                    if (event.key !== "Enter")
+                                      editAmount(id, event.currentTarget);
+                                  }}
+                                  onBlur={leaveAmount}
                                   onInput={(event) => {
                                     const amount = event.currentTarget.value;
                                     changeCap(
