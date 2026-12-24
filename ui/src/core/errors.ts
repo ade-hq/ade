@@ -3,7 +3,7 @@
 import { BridgeEnded, BridgeError } from "../ipc/carriers";
 import { CoreBye, CoreError } from "../ipc/client";
 import { CoreNotReady, RestartIncomplete } from "../data/core-source";
-import { strings } from "../strings";
+import { language, strings } from "../strings";
 import { clientNames } from "../terminal/agents";
 import {
   chosenClientText,
@@ -102,8 +102,8 @@ export function reasonText(
     overloadedText(code, details) ??
     slowedText(code, details) ??
     chosenClientText(code, details) ??
-    planRefusalText(code, details) ??
-    (code === "no_account" && details.reason === "no_default"
+    (language() === "en" ? undefined : planRefusalText(code, details)) ??
+    (code === "no_account" && details.reason === "default"
       ? text.noDefaultAccount
       : undefined) ??
     unusableText(code, details) ??

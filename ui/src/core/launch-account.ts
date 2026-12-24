@@ -12,8 +12,8 @@ import type {
   Common_AccountModelOption,
   Common_AdapterRole,
 } from "../ipc/wire.generated";
-import { strings } from "../strings";
-import { chosenClientLine, endsWithReset } from "./holds";
+import { language, strings } from "../strings";
+import { chosenClientLine } from "./holds";
 
 const text = strings.core.launchAccount;
 const paused = strings.core.paused;
@@ -149,7 +149,7 @@ const isSlowed = (preview: LaunchPreview) =>
  */
 export const saysNoRoom = (preview: LaunchPreview | undefined) =>
   preview !== undefined &&
-  (isSlowed(preview) || (!isPaused(preview) && endsWithReset(preview))) &&
+  isSlowed(preview) &&
   shownAccount(preview) === undefined;
 
 /** The same on a line of its own, with the time of the next try. */
@@ -161,7 +161,10 @@ function noAccountLine(
   if (isSlowed(preview)) return text.byPlanSlowed(until);
   if (isOverloaded(preview)) return text.byPlanOverloadedLine(until);
   if (isPaused(preview)) return noAccount(preview);
-  if (!chosen) return until ? text.byPlanNoneUntil(until) : noAccount(preview);
+  if (!chosen)
+    return until && language() !== "en"
+      ? text.byPlanNoneUntil(until)
+      : noAccount(preview);
   // The plan's item locks the model, so only an account can be chosen beside it.
   return chosenClientLine(
     strings.accounts.clients[chosen],

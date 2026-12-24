@@ -205,7 +205,9 @@ export function planRefusal(
     reasons.every(
       (each) =>
         typeof each === "string" &&
-        [limitReasons, unreadReasons, otherPassing].some((of) => of.has(each)),
+        [limitReasons, unreadReasons, otherPassing, signInReasons].some((of) =>
+          of.has(each),
+        ),
     ),
   );
   const until = typeof retry_at === "string" ? { until: retry_at } : {};

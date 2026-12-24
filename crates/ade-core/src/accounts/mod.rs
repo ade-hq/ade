@@ -1130,7 +1130,7 @@ pub(crate) fn select(store: &Store, args: &ResolveArgs) -> Result<(String, Resol
         .ok_or_else(|| {
             let mut details = json!({"client": args.client});
             // Accounts that nobody made the default are not the same as none.
-            if (live.iter()).any(|row| row.account.client == args.client && !row.profile_retired) {
+            if (live.iter()).any(|row| row.account.client == args.client && row.profile_retired) {
                 details["reason"] = json!("no_default");
             }
             error(

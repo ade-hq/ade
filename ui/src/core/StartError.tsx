@@ -3,7 +3,7 @@
 import { Show } from "solid-js";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
-import { overloadedText, planRefusalText, slowedText } from "./holds";
+import { overloadedText, slowedText } from "./holds";
 import {
   accountName,
   askedClient,
@@ -177,9 +177,7 @@ export function StartError(props: {
   const texts: ErrorTexts = (code, details) =>
     // A note says by itself that the earlier agent works on.
     (running() && !props.note
-      ? (overloadedText(code, details, true) ??
-        slowedText(code, details, true) ??
-        planRefusalText(code, details, true))
+      ? (overloadedText(code, details, true) ?? slowedText(code, details, true))
       : undefined) ?? props.texts?.(code, details);
   const again = (plan: ByPlan) => {
     if (props.byPlan) {
