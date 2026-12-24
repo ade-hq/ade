@@ -191,8 +191,6 @@ pub async fn system_scheme() -> Result<Option<SystemScheme>, SchemeUnread> {
 
 #[cfg(target_os = "linux")]
 async fn portal_scheme(bus: zbus::connection::Builder<'_>) -> Result<SystemScheme, SchemeUnread> {
-    use std::time::Duration;
-
     use zbus::{OwnedVariant, Variant};
 
     // `Read` answers a variant inside a variant.
@@ -205,7 +203,7 @@ async fn portal_scheme(bus: zbus::connection::Builder<'_>) -> Result<SystemSchem
     }
 
     // The bus holds a call to a portal that is still starting, so at login the time can run out.
-    let read = tokio::time::timeout(Duration::from_secs(1), async {
+    let read = async {
         let bus = bus.build().await?;
         let proxy = zbus::Proxy::new(
             &bus,
@@ -217,9 +215,8 @@ async fn portal_scheme(bus: zbus::connection::Builder<'_>) -> Result<SystemSchem
         proxy
             .call::<_, _, OwnedVariant>("Read", &("org.freedesktop.appearance", "color-scheme"))
             .await
-    })
-    .await
-    .map_err(|_| SchemeUnread)?;
+    }
+    .await;
     match read {
         Ok(value) => Ok(match number(&value) {
             Some(1) => SystemScheme::Dark,
@@ -511,7 +508,11 @@ mod scheme_tests {
 
     #[tokio::test]
     async fn a_portal_that_does_not_answer_states_nothing() {
-        assert_eq!(read(Portal::StaysSilent).await, Err(SchemeUnread));
+        let silent = read(Portal::StaysSilent);
+        let silent = tokio::time::timeout(std::time::Duration::from_secs(20), silent)
+            .await
+            .expect("the read of a portal that never answers must end by itself");
+        assert_eq!(silent, Err(SchemeUnread));
         assert_eq!(read(Portal::Fails).await, Err(SchemeUnread));
     }
 }
