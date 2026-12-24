@@ -97,9 +97,9 @@ async fn the_answer_is_of_the_account_that_the_start_would_take() {
     assert!(!told.contains("settings.json"));
 }
 
-/// Codex goes on with the permission saved in the session, so its settings do not decide there.
+/// A resume names the rights of the person's settings, so they decide there too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_role_with_a_session_has_no_answer() {
+async fn a_codex_role_with_a_session_is_told_what_its_settings_say() {
     let core = Core::start(FakeContainment::Cgroup);
     let launches = fake_codex(&core);
     let mut owner = core.owner().await;
@@ -122,7 +122,7 @@ async fn a_codex_role_with_a_session_has_no_answer() {
             .then_some(())
     })
     .await;
-    assert_eq!(prompts(&mut owner, its).await, "unknown");
+    assert_eq!(prompts(&mut owner, its).await, "does_not_ask");
     assert_eq!(prompts(&mut owner, new).await, "does_not_ask");
 }
 

@@ -1,5 +1,6 @@
 //! Codex interactive launches. A pending session cannot authorize rollout reads.
 
+pub(crate) mod resume_rights;
 pub(crate) mod usage;
 
 use std::{
@@ -13,7 +14,7 @@ use serde_json::json;
 
 use crate::{
     accounts::CODEX_OVERRIDES,
-    claude::{Generation, LaunchPlan, LaunchRequest, LaunchedGeneration},
+    claude::{Generation, LaunchAccount, LaunchPlan, LaunchRequest, LaunchedGeneration},
     homes::codex_hooks,
     supervisor::timestamp,
     wire::{
@@ -50,16 +51,7 @@ pub(crate) fn launch(
         ),
         None => None,
     };
-    if let Some(home) = &request.account.home {
-        env.set("CODEX_HOME", home.as_os_str());
-    } else {
-        env.remove(OsStr::new("CODEX_HOME"));
-    }
-    if request.account.kind == AccountKind::Subscription {
-        for name in CODEX_OVERRIDES {
-            env.remove(OsStr::new(name));
-        }
-    }
+    account_environment(&mut env, request.account);
     env.set("ADE_TERMINAL_ID", request.terminal_id);
     env.set("ADE_GENERATION", request.generation.to_string());
     env.set("ADE_ROLE_ID", request.role_id);
@@ -179,6 +171,20 @@ pub(crate) fn launch(
         texts: Vec::new(),
         recorded,
     })
+}
+
+/// What names the account to Codex.
+pub(crate) fn account_environment(env: &mut Environment, account: &LaunchAccount) {
+    if let Some(home) = &account.home {
+        env.set("CODEX_HOME", home.as_os_str());
+    } else {
+        env.remove(OsStr::new("CODEX_HOME"));
+    }
+    if account.kind == AccountKind::Subscription {
+        for name in CODEX_OVERRIDES {
+            env.remove(OsStr::new(name));
+        }
+    }
 }
 
 pub(crate) fn install_notify(spec: &mut LaunchSpec, owner_home: &Path, executable: &str) {

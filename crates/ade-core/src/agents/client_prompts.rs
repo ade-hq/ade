@@ -212,6 +212,12 @@ fn cloud_policy(home: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Whether the person marked the folder of this start untrusted. `None`: it cannot be read.
+pub(crate) fn codex_untrusted(start: &Start<'_>) -> Option<bool> {
+    let own = toml_table(&start.home.join("config.toml")).ok()?;
+    Some(untrusted(&own, start.cwd))
+}
+
 fn untrusted(settings: &toml::Table, cwd: &Path) -> bool {
     let checkout = main_checkout(cwd);
     settings

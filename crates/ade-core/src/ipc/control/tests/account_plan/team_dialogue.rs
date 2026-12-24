@@ -611,3 +611,92 @@ async fn a_compaction_in_dialogue_returns_the_files_and_the_person_can_ask_for_o
     assert_eq!(message["message"]["content"], "/compact");
     assert!(message.get("client_composed").is_none(), "{message}");
 }
+
+/// Event: an update of ADE asks for a newer Claude Code package, the person hands the dialogue over
+/// to another account, and the package cannot be downloaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_whose_package_cannot_be_downloaded_leaves_the_dialogue_working() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let Some((program, version)) = dialogue_package(&core).await else {
+        return;
+    };
+    let (send, sent) = mpsc::channel();
+    core.machine.register_program(
+        &program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                    .unwrap();
+                return;
+            }
+            let mut input = Vec::new();
+            let init = protocol_line(&ctx, &mut input).expect("managed initialization");
+            let ready = json!({"type":"control_response","response":{"subtype":"success",
+                "request_id":init["request_id"],"response":{"session_state":"idle"}}});
+            ctx.write_out(format!("{ready}\n").as_bytes()).unwrap();
+            while let Ok(event @ (Event::Input(_) | Event::Tick | Event::Resize(_))) =
+                ctx.next_event(true, BOUND)
+            {
+                if let Event::Input(bytes) = event {
+                    input.extend(bytes);
+                }
+                while let Some(end) = input.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<_> = input.drain(..=end).collect();
+                    send.send(serde_json::from_slice::<Value>(&line).unwrap())
+                        .unwrap();
+                }
+            }
+        }),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let args = dialogue_start(&pair.project, "claude_code", "dev", "worker");
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let started = ok(&response).clone();
+    assert!(writes_in_dialogue(&started));
+    let terminal = &started["terminal"];
+    claude_reports(
+        &core,
+        terminal,
+        "SessionStart",
+        json!({"source": "startup"}),
+    );
+
+    // The package is not there any more, and nobody answers at the registry's address.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .unwrap();
+    let registry = format!("http://{closed}/").parse().unwrap();
+    core.service().claude_test_registry.set(registry).unwrap();
+    fs::remove_file(&program).unwrap();
+    let press = json!({
+        "role_id": started["role"]["id"], "expect_generation": 1, "session": "new",
+        "account_id": pair.second.id, "handover": {"note": "skip", "confirm": true},
+    });
+    let refused = owner
+        .mutation("agent.relaunch", press, Uuid::now_v7())
+        .await;
+    let error = &refused["error"];
+    assert_eq!(error["code"], "unavailable", "{refused}");
+    assert_eq!(
+        error["details"]["reason"], "package_unavailable",
+        "{refused}"
+    );
+    assert_eq!(error["details"]["failure"]["code"], "download", "{refused}");
+    assert_eq!(error["admitted"], false, "{refused}");
+
+    // The same process takes the next message in the same session.
+    let action = json!({"kind": "submit", "id": "8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e5f",
+        "text": "Fix the build"});
+    let args = json!({"terminal_id": terminal["id"], "expect_generation": 1, "action": action});
+    ok(&owner.req("dialogue.turn", args).await);
+    let message = wait("the message to reach Claude", || sent.try_recv().ok()).await;
+    assert_eq!(message["message"]["content"], "Fix the build", "{message}");
+    let project = json!({"project_id": pair.project});
+    let listed = owner.req("terminal.list", project).await;
+    let tab = &ok(&listed)["terminals"][0];
+    assert_eq!(tab["generation"], 1, "{tab}");
+    assert_eq!(tab["state"], "running", "{tab}");
+    let session = &terminal["agent"]["session"]["id"];
+    assert_eq!(&tab["agent"]["session"]["id"], session, "{tab}");
+}

@@ -107,6 +107,7 @@ function resolutionKey(actions: CatalogueActions, scope: Scope): string {
       row.home.path,
       row.home.canonical_path,
       row.home.state,
+      row.home.changed,
       row.sign_in.state,
       row.sign_in.source,
       row.sign_in.method,

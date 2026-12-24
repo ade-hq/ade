@@ -119,7 +119,7 @@ requests! {
     AccountGeneratorLayer(Call<accounts::GeneratorLayerArgs>) => "account.generator.layer", "accounts", "generator_layer_request";
     AccountSetDefault(Call<accounts::AccountIdArgs>) => "account.set_default", "accounts", "set_default_request";
     AccountRemove(IdempotentCall<accounts::AccountIdArgs>) => "account.remove", "accounts", "remove_request";
-    AccountCheckSignIn(Call<accounts::AccountIdArgs>) => "account.check_sign_in", "accounts", "check_sign_in_request";
+    AccountCheckSignIn(Call<accounts::CheckSignInArgs>) => "account.check_sign_in", "accounts", "check_sign_in_request";
     AccountReadLimits(Call<accounts::AccountIdArgs>) => "account.read_limits", "accounts", "read_limits_request";
     AccountQwenConsoleReport(Call<accounts::QwenConsoleArgs>) => "account.qwen_console_report", "accounts", "qwen_console_report_request";
     AccountSignIn(IdempotentCall<accounts::AccountIdArgs>) => "account.sign_in", "accounts", "sign_in_request";

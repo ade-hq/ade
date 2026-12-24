@@ -115,9 +115,13 @@ function show(): void {
 }
 
 // The core's settings are read again every two seconds, so only a change is
-// told (app/src-tauri/src/window_frame.rs, `window_theme`).
+// told (app/src-tauri/src/window_frame.rs, `window_theme`). On macOS the system
+// still draws the frame around the page's own header (ADE-199).
 function frameWindow(): void {
-  if (desktopWindow()?.ownFrame !== false || choice === framed) return;
+  const desktop = desktopWindow();
+  const systemFrame =
+    desktop !== null && (!desktop.ownFrame || desktop.trafficLights);
+  if (!systemFrame || choice === framed) return;
   framed = choice;
   invoke("window_theme", { choice }).catch((error: unknown) =>
     console.error("window frame theme not set", error),

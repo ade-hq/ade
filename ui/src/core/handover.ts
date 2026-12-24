@@ -322,24 +322,39 @@ export function failureLines(handover: Common_AdapterHandover): string[] {
         strings.core.errors[failure.code] ??
         text.failure.unknown(failure.code));
   const lines = [text.result.failed(text.phases[failure.phase], reason)];
-  const why = reasonText(failure.code, {
-    platform_code: failure.reason,
-    what: failure.reason,
-    reason: failure.reason,
-    model: handover.to.model,
-  });
+  const why = failureReason(handover);
   if (why) lines.push(why);
   lines.push(runningLine(handover.running));
   return lines;
 }
 
-/** The core's own words on a failed handover, when its record holds them. */
+/** Why it failed, in the words of a refused start, where the app has them. */
+function failureReason({
+  failure,
+  to,
+}: Common_AdapterHandover): string | undefined {
+  return failure
+    ? reasonText(failure.code, {
+        platform_code: failure.reason,
+        what: failure.reason,
+        reason: failure.reason,
+        model: to.model,
+      })
+    : undefined;
+}
+
+/** The codes of a failed handover, and the core's message where the lines leave the cause out. */
 export function failureDetail(
   handover: Common_AdapterHandover,
 ): string | undefined {
   const failure = handover.failure;
   return failure && (failure.message || failure.reason)
-    ? coreDetail(failure.code, failure.message, failure.reason)
+    ? coreDetail(
+        failure.code,
+        failure.message,
+        failure.reason,
+        failureReason(handover) !== undefined,
+      )
     : undefined;
 }
 

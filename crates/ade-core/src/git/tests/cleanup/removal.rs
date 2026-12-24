@@ -11,6 +11,7 @@ use crate::wire::worktrees::{
 
 mod close;
 mod pass;
+mod refused;
 
 const IGNORED: &str = "target/\ndist/\nnode_modules\n.env\n";
 
@@ -809,15 +810,16 @@ fn a_tracked_file_deleted_after_the_finish_keeps_the_folder() {
 }
 
 /// What Git's exit proves where the system itself cannot say that a process tree ended (4.4.8): the
-/// named codes do, and no other. Each command of a removal is asked.
+/// named codes do, and no other. Each command of a removal is asked, and the one of a creation.
 #[test]
 fn only_the_named_exits_say_that_git_ended() {
     let Some(case) = case() else {
         return;
     };
-    let commands: [(&[&str], &[u8], &[u8]); 5] = [
+    let commands: [(&[&str], &[u8], &[u8]); 6] = [
         (&["worktree", "repair"], &[0, 1], &[2, 128, 255]),
         (&["worktree", "remove"], &[0, 255], &[1, 128]),
+        (&["worktree", "add"], &[0, 255], &[1, 128]),
         (&["checkout-index"], &[0], &[1, 128]),
         (&["update-ref"], &[0], &[1, 128]),
         (&["config"], &[0], &[1, 128]),

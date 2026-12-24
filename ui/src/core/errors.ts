@@ -9,6 +9,7 @@ import {
   chosenClientText,
   heldText,
   overloadedText,
+  planRefusalText,
   slowedText,
 } from "./holds";
 
@@ -43,6 +44,12 @@ export interface ErrorText {
 
 function what(details: Record<string, unknown>): string | null {
   const value = details.what ?? details.reason;
+  return typeof value === "string" ? value : null;
+}
+
+/** The code that an error's cause goes by, wherever the core puts it. */
+function causeCode(details: Record<string, unknown>): string | null {
+  const value = what(details) ?? details.platform_code ?? details.state;
   return typeof value === "string" ? value : null;
 }
 
@@ -81,10 +88,53 @@ function conversationOpenText(
   if (details.reason !== "lease_held" || typeof open !== "object" || !open)
     return undefined;
   const { client, position } = open as Record<string, unknown>;
-  const name = Object.entries(clientNames).find(([key]) => key === client)?.[1];
+  const name = clientName(client);
   return name && typeof position === "number"
     ? text.conversationOpen(strings.terminal.option(name, position))
     : undefined;
+}
+
+/** The name of a client that this app knows. */
+function clientName(client: unknown): string | undefined {
+  return Object.entries(clientNames).find(([key]) => key === client)?.[1];
+}
+
+/** What about the client keeps a session from its resume (adapters.md 4.1, 4.4, 4.5). */
+function clientRefusalText(
+  details: Record<string, unknown>,
+): string | undefined {
+  const name = clientName(details.client);
+  if (!name) return undefined;
+  const words = strings.terminal.role.hookStatus;
+  switch (details.reason) {
+    case "client_too_old":
+      return details.client === "antigravity"
+        ? words.tooOldToResume(name)
+        : words.tooOldUntilUpdated(name);
+    case "hooks_disabled":
+      return words.offToResume(name);
+  }
+}
+
+/** What in the person's settings leads an older Antigravity off the subscription (adapters.md 4.5). */
+function antigravityRouteText(
+  details: Record<string, unknown>,
+): string | undefined {
+  const { what, routes, min_version: version } = details;
+  if (
+    what !== "billing_route" ||
+    !Array.isArray(routes) ||
+    typeof version !== "string"
+  )
+    return undefined;
+  const provider = routes.includes("model_provider");
+  const cloud = routes.includes("google_cloud");
+  // A route that this app does not know is named by the core's message only.
+  if (Number(provider) + Number(cloud) !== routes.length) return undefined;
+  const words = text.antigravityRoute;
+  if (provider && cloud) return words.both(version);
+  if (provider) return words.provider(version);
+  return cloud ? words.cloud(version) : undefined;
 }
 
 /** What an error's reason code says in words, where the app has them. */
@@ -101,24 +151,46 @@ export function reasonText(
     overloadedText(code, details) ??
     slowedText(code, details) ??
     chosenClientText(code, details) ??
+    planRefusalText(code, details) ??
+    (code === "no_account" && details.reason === "no_default"
+      ? text.noDefaultAccount
+      : undefined) ??
     unusableText(code, details) ??
     openCodeModelText(details) ??
     conversationOpenText(details) ??
+    clientRefusalText(details) ??
+    antigravityRouteText(details) ??
     (details.what === "permission_profile_blocked"
       ? strings.rolePermission.blocked
       : details.what === "permission_profile_launcher"
         ? strings.rolePermission.launcher
-        : undefined)
+        : details.what === "permission_resume_unread"
+          ? strings.rolePermission.resumeUnread
+          : undefined)
   );
 }
 
-/** The code, the core's own message and the reason code under a line. */
+/** Reasons that stand for several causes: only the core's message tells which one it was. */
+const severalCauses = new Set([
+  "sandbox_setup_failed",
+  "sandbox_linked_worktree_required",
+]);
+
+/**
+ * The codes under a line, with the core's own message between them unless the line has `said` the
+ * cause in the app's words (ADE-660). A cause whose message holds more than the words, a path or a
+ * number, belongs in `severalCauses` until the words name it.
+ */
 export function coreDetail(
   code: string,
-  message?: string | null,
-  reason?: string | null,
+  message: string | null | undefined,
+  reason: string | null | undefined,
+  said: boolean,
 ): string {
-  return [text.errorCode(code), message, reason].filter(Boolean).join(" · ");
+  const enough = said && !severalCauses.has(reason ?? "");
+  return [text.errorCode(code), enough ? null : message, reason]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** A screen's own line for a code, before the general ones. */
@@ -134,14 +206,16 @@ export function describeError(
 ): ErrorText {
   const details: Record<string, unknown> =
     error instanceof CoreError ? error.payload.details : {};
-  const byCode = (code: string) =>
-    texts?.(code, details) ??
-    reasonText(code, details) ??
+  const own = (code: string, of: Record<string, unknown>) =>
+    texts?.(code, of) ??
+    reasonText(code, of) ??
     (code === "unsupported" &&
-    details.what === "managed_dialogue" &&
-    details.reason === undefined
+    of.what === "managed_dialogue" &&
+    of.reason === undefined
       ? strings.terminal.dialogue.composer.otherClient
-      : undefined) ??
+      : undefined);
+  const byCode = (code: string) =>
+    own(code, details) ??
     text.errors[code] ??
     (plain ? text.unexpected : text.unknownError(code));
 
@@ -165,12 +239,16 @@ export function describeError(
       paths.every((path: unknown) => typeof path === "string")
         ? paths.join(", ")
         : null;
-    const named = sandboxPaths ? null : what(details);
+    // Words that stand without the details too are for the code alone, not for the cause.
+    const words = own(error.code, details);
+    const said =
+      sandboxPaths !== null ||
+      (words !== undefined && words !== own(error.code, {}));
     return {
       text: sandboxPaths
         ? text.sandbox.inspectPaths(sandboxPaths)
         : byCode(error.code),
-      detail: coreDetail(error.code, error.message, named),
+      detail: coreDetail(error.code, error.message, causeCode(details), said),
     };
   }
   if (error instanceof BridgeError)

@@ -23,6 +23,8 @@ const texts = {
   ru: {
     open: "Этот разговор открыт в терминале «Codex · 3». Завершите его там, потом продолжите здесь.",
     held: "Эту сессию сейчас нельзя продолжить",
+    tooOld:
+      "Сессия не продолжена: версия Antigravity слишком старая или не определена. Обновите Antigravity и начните новую сессию.",
     waiting: "Ждёт, пока разговор не завершат в терминале проекта",
     reset: "Ждёт сброса лимита",
     failed: "разговор открыт в терминале",
@@ -32,6 +34,8 @@ const texts = {
   en: {
     open: "This conversation is open in the terminal “Codex · 3”. End it there, then continue here.",
     held: "This session cannot be resumed right now",
+    tooOld:
+      "The session was not resumed: the Antigravity version is too old or unknown. Update Antigravity and start a new session.",
     waiting: "Waiting until the conversation ends in the project terminal",
     reset: "Waiting for the limit to reset",
     failed: "the conversation is open in a terminal",
@@ -58,6 +62,22 @@ describe.each(["ru", "en"] as const)(
         retryable: false,
         admitted: false,
         details: { reason: "lease_held", ...(terminal ? { terminal } : {}) },
+      });
+      expect(describeError(refused).text).toBe(line);
+    });
+
+    // ADE-644: the client is older than the versions that can resume the session.
+    test.each([
+      ["antigravity", words.tooOld],
+      ["later", words.held],
+    ])("the refusal of a %s that is too old", async (client, line) => {
+      const { CoreError, describeError } = await load(lang);
+      const refused = new CoreError({
+        code: "not_resumable",
+        message: "The core's words",
+        retryable: false,
+        admitted: false,
+        details: { reason: "client_too_old", client },
       });
       expect(describeError(refused).text).toBe(line);
     });
