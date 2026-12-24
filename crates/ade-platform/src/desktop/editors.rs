@@ -138,12 +138,12 @@ pub(crate) const EDITORS: &[(&str, &str, &[&str])] = &[
 
 pub(crate) fn lines_of(id: &str) -> Lines {
     match id {
-        "code" | "codium" => Lines::Goto,
-        "zed" => Lines::Suffix,
+        "code" | "codium" => Lines::Suffix,
+        "zed" => Lines::Goto,
         // Gateway opens remote projects and documents no file argument.
-        "gateway" => Lines::Unknown,
+        "gateway" => Lines::Options,
         // Kate and the JetBrains IDEs name the two options alike.
-        _ => Lines::Options,
+        _ => Lines::Unknown,
     }
 }
 

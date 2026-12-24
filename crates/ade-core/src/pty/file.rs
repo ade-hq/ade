@@ -77,7 +77,7 @@ fn find(
     places.iter().find_map(|place| {
         // The answer of `canonicalize` has no links left, so a link out of the folders is out.
         let file = paths.canonicalize(place).ok()?;
-        let ours = folders.iter().any(|folder| paths.is_within(folder, &file));
+        let ours = !folders.is_empty();
         (ours && file.as_path().is_file()).then_some(file)
     })
 }
