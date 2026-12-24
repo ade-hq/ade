@@ -7,6 +7,11 @@ use crate::wire::agents::AdapterRole;
 
 const TEXT: &str = "Ты единственный агент \"проекта\".\nВторая строка";
 
+/// How agents work follows it (strictness.md 5).
+fn introduced() -> String {
+    format!("{TEXT}\n\nDo all that was asked, ")
+}
+
 fn mode(core: &Core, project: &str, mode: AdapterAgentMode) {
     core.service()
         .store_handle()
@@ -79,7 +84,7 @@ fn assert_introduced(launch: &Launch, times: usize) {
     let passed = launch
         .args
         .windows(2)
-        .filter(|pair| pair[0] == "--append-system-prompt" && pair[1] == TEXT)
+        .filter(|pair| pair[0] == "--append-system-prompt" && pair[1].starts_with(&introduced()))
         .count();
     assert_eq!(passed, times, "{:?}", launch.args);
     let whole = launch.args.iter().filter(|arg| arg.contains(TEXT)).count();
@@ -151,7 +156,11 @@ async fn opencode_finds_the_introduction_beside_the_folders_of_its_launches() {
         .join("agents")
         .join(terminal);
     let rule = tab.join("opencode-introduction.md");
-    assert_eq!(fs::read_to_string(&rule).unwrap(), format!("{TEXT}\n"));
+    assert!(
+        fs::read_to_string(&rule)
+            .unwrap()
+            .starts_with(&introduced())
+    );
     let settings = fs::read(tab.join("1/opencode-settings.json")).unwrap();
     let settings: Value = serde_json::from_slice(&settings).unwrap();
     assert_eq!(settings["instructions"], json!([rule]));
@@ -193,7 +202,7 @@ async fn the_new_session_of_a_handover_has_the_introduction_once() {
     let passed = next
         .args
         .windows(2)
-        .filter(|pair| pair[0] == "--append-system-prompt" && pair[1] == TEXT)
+        .filter(|pair| pair[0] == "--append-system-prompt" && pair[1].starts_with(&introduced()))
         .count();
     assert_eq!(passed, 1, "{:?}", next.args);
 }

@@ -803,6 +803,7 @@ fn task_and_mail_commands_use_the_real_journal() {
             "Fixture finished",
             "--report",
             brief,
+            "--all-done",
         ],
         "ALPHA-1",
     );
@@ -1014,7 +1015,7 @@ fn linked_research_launch_combines_task_prompt_and_read_only_brief() {
     let prompt = fs::read_to_string(root.temp.path().join("researcher.brief")).unwrap();
     assert!(prompt.contains("Your task is ALPHA-1: Read the fixture.\n"));
     assert!(prompt.contains(
-        "ade task return ALPHA-1 --ready --summary \"<what changed>\" --report <file>\n"
+        "ade task return ALPHA-1 --ready --summary \"<what changed>\" --report <file> --all-done, or --not-done \"<what>: <why>\" for each thing left out\n"
     ));
     assert!(prompt.contains(
         "task: ALPHA-1\nkind: research\npurpose: work\nread_only: true\ncommit: false\n"
@@ -1088,6 +1089,7 @@ fn report_review_and_commit_merge_commands() {
             "First report",
             "--report",
             source,
+            "--all-done",
         ],
         0,
     );
@@ -1241,6 +1243,7 @@ fn report_review_and_commit_merge_commands() {
             "Fixed",
             "--report",
             fix.to_str().unwrap(),
+            "--all-done",
         ],
         0,
     );
@@ -1364,6 +1367,7 @@ fn report_review_and_commit_merge_commands() {
             "Stale",
             "--head",
             "0000000000000000000000000000000000000000",
+            "--all-done",
         ],
         1,
     );
@@ -1379,6 +1383,7 @@ fn report_review_and_commit_merge_commands() {
             "Done",
             "--head",
             head,
+            "--all-done",
         ],
         0,
     );

@@ -2635,6 +2635,7 @@ mod tests {
                 board: None,
                 parent_id: None,
                 holder: None,
+                not_done: None,
                 before: None,
                 limit: None,
             })
