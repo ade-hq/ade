@@ -1307,10 +1307,6 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 | `review.submit` | O | O | no | O | O | no | no |
 | `review.resolve`, `review.verify_fix`, `review.allow_same_maker`, `merge.approve`, `merge.record` | H | H | no | no | no | no | no |
 | `task.policy.set` | no | no | no | no | no | no | no |
-| `strictness.get` (not built yet) | P | P | P | P | P | P | all |
-| `strictness.set` (not built yet) | P, ask, a branch only | no | no | no | no | no | no |
-| `task.not_done.seen` (not built yet) | no | no | no | no | no | no | no |
-| `strictness.conflict` (not built yet) | P | P | P | P | P | P | no |
 
 In single-agent projects, the mailbox operations reach project-run failure messages only, and waits accept the mailbox condition only.
 
@@ -1319,7 +1315,7 @@ In single-agent projects, the mailbox operations reach project-run failure messa
 - `ade` outside without a session may read and may not write: it has the first row of the table, in every project, and every other operation gives `permission_denied` with `owner_only`. The owner is not asked, because a task needs a holder that can be told about its return.
 - `task.reopen`: for a closed task, H is the last chain.
 - S for `task.reassign` means that `from` is the caller.
-- The policy is the owner's: `task.policy.set` gives every role and session `permission_denied` with `owner_only`. So is the step: a PM can only ask for a branch's, in the person's words (strictness.md 4).
+- The policy is the owner's: `task.policy.set` gives every role and session `permission_denied` with `owner_only`. So is the step: a PM can only ask for a branch's, in the person's words (strictness.md 4). The rows of the operations that are not built yet stand in strictness.md 8; each joins this table with its code.
 - Operations that start a generation, including `agent.start` with `task` and `task.dispatch` on the return and resume path, keep every approval and consent of control 5. Other task operations ask no approval. Merging is the lead's decision once the receipts are there.
 - The owner's window and phone may call everything except `mail.inbox` and the waits for `mail` and `task`, which need a mailbox.
 
