@@ -5,7 +5,7 @@ use std::{collections::HashMap, time::Duration};
 use super::*;
 use crate::{
     supervisor::{now, timestamp},
-    tasks::ci_receipts::prepare_wait,
+    tasks::ci_receipts::{prepare_wait, read_in_background},
     wire::{accounts::AccountSignIn, tasks::TaskCiState},
 };
 
@@ -210,8 +210,6 @@ fn a_repository_without_checks_and_the_merge() {
         let reference = serde_json::from_value(json!({"task_id":id})).unwrap();
         let closed = store.lock().unwrap().task(&reference).unwrap().unwrap();
         assert_eq!(closed.summary.ci, TaskCiState::None);
-        // The answer for the tip of the target was used again.
-        assert_eq!(hub.asked_about(&repo.base), 2);
     });
 }
 
@@ -265,5 +263,30 @@ fn what_reports_on_the_target_is_waited_for_on_the_commit() {
             assert_eq!(repo.ci_item(&id), item("fail", "missing"), "{message}");
             assert_eq!(hub.asked_about(&tip) > asked, answer.is_none(), "{message}");
         }
+    });
+}
+
+/// Event: a merge moves the target and its CI reports a minute later. Then the next task is checked
+/// before its own commit has a report.
+#[test]
+fn a_merge_asks_anew_what_reports_on_the_target() {
+    run(async {
+        let repo = Repo::new().await;
+        let hub = repo.hub();
+        repo.commit("feature.txt", "work", "feature");
+        let (id, head) = repo.task(None);
+        assert_eq!(repo.ci_item(&id), item("not_required", "no_checks"));
+        let background = || read_in_background(&repo.core.service, &repo.project, &head).state;
+
+        // The background uses the answer again.
+        let asked = hub.asked_about(&repo.base);
+        assert_eq!(background(), TaskCiState::None);
+        assert_eq!(hub.asked_about(&repo.base), asked);
+
+        hub.answer(&repo.base, "status", Some(statuses(1)));
+        assert_eq!(repo.ci_item(&id), item("fail", "missing"));
+        // It goes by what the merge was told.
+        assert_eq!(background(), TaskCiState::Missing);
+        assert_eq!(repo.detail(&id)["ci"], "missing");
     });
 }

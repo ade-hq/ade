@@ -19,7 +19,7 @@ use crate::{
 /// An app outside GitHub Actions opens its suite with the push and may add its checks minutes
 /// later.
 const LATE_MS: i64 = 10 * 60 * 1000;
-/// How long "nothing reports here" is used again for the same tip of a target branch.
+/// How long the background uses "nothing reports here" again for the same tip of a target branch.
 const TIP_PERIOD: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Default)]
@@ -55,7 +55,7 @@ impl Memory {
 }
 
 /// Asked only for a commit without a single check. The workflow files are read here, so a
-/// repository that has them costs no request.
+/// repository that has them costs no request. `background`: nobody decides by the answer.
 pub(super) fn expected(
     service: &Service,
     store: &Mutex<Store>,
@@ -63,6 +63,7 @@ pub(super) fn expected(
     binding: &ProjectBinding,
     target: &Target,
     at: i64,
+    background: bool,
 ) -> Result<bool, HostError> {
     let repo = MergeRead {
         runner: &service.git,
@@ -85,7 +86,14 @@ pub(super) fn expected(
         }
     }
     for (reference, tip) in tips {
-        if tip_reports(service, binding, &target.project, reference, tip)? {
+        if tip_reports(
+            service,
+            binding,
+            &target.project,
+            reference,
+            tip,
+            background,
+        )? {
             return Ok(true);
         }
     }
@@ -114,19 +122,21 @@ fn references(store: &Mutex<Store>, target: &Target) -> Result<Vec<String>, Stor
 }
 
 /// What reports on the tip of the target branch will report on the commit too. A tip that has
-/// something keeps its answer, and one that has nothing yet is asked about again.
+/// something keeps its answer. One that has nothing yet is asked about again, for a merge or a
+/// hand-in each time, since the first report comes some time after the push.
 fn tip_reports(
     service: &Service,
     binding: &ProjectBinding,
     project: &str,
     reference: String,
     sha: String,
+    background: bool,
 ) -> Result<bool, HostError> {
     let memory = &service.ci_receipts.silent;
     let key = (project.to_owned(), reference);
     if let Some(tip) = memory.lock().expect("CI memory poisoned").tips.get(&key)
         && tip.sha == sha
-        && (tip.reports || tip.read.elapsed() < TIP_PERIOD)
+        && (tip.reports || background && tip.read.elapsed() < TIP_PERIOD)
     {
         return Ok(tip.reports);
     }
