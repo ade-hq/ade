@@ -2033,7 +2033,7 @@ fn dispatch_module(
             store,
             receipt.ok_or_else(internal)?,
             &call.args,
-            features.strictness,
+            features.features.strictness,
         ),
         Request::ProjectCreateChooseAccount(call) => crate::projects::create::choose_account(
             service,
@@ -2052,7 +2052,7 @@ fn dispatch_module(
         }
         Request::ProjectRegister(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
-            let register = if features.strictness {
+            let register = if features.features.strictness {
                 crate::projects::register_with_step
             } else {
                 crate::projects::register
