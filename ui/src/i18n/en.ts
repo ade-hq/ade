@@ -1748,6 +1748,8 @@ export const en = {
         retry: "Retry send",
         queued: (count: number) => `Queued: ${count}`,
         offline: "Waiting for Claude Code",
+        /** ADE-612: nothing is starting, and a message is refused until then. */
+        stopped: "The agent is stopped. Start it to send a message.",
         message: "Message",
         mail: "Inbox notice",
         permission: (tool: string) => `Allow ${tool}?`,

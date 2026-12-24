@@ -1854,6 +1854,10 @@ export function ProjectTerminals(props: {
                         client={client}
                         terminal={current()}
                         terminalId={id}
+                        starting={
+                          props.controls.managedLaunchFor(current())?.state ===
+                          "preparing"
+                        }
                       />
                     )}
                   </Show>
