@@ -151,8 +151,51 @@ impl Role {
 /// recovery and saves it whole in one hold: a write beside the lock would be lost in that save.
 fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
     let store = store(core);
-    let _held = store.lock().unwrap();
+    // As on the head before the repair.
+    let _held = (!crate::probe("unlocked")).then(|| store.lock().unwrap());
     write()
+}
+
+/// Probe only: what the helper is about to write into the role's generation, and what is there.
+fn about_to_write(core: &Core, role: &Role, path: &str, value: &str) {
+    let id = role.terminal["id"].as_str().unwrap();
+    let (n, before): (i64, Option<String>) = core
+        .db()
+        .query_row(
+            "SELECT n, json_extract(launch, ?2) FROM generations WHERE terminal_id = ?1
+             ORDER BY n DESC LIMIT 1",
+            params![id, path],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    crate::probe_note(id, format!("HELPER writes {path}: {before:?} -> {value}"));
+    crate::probe_write(id, n, path, before, value);
+}
+
+/// Probe only: says all that is known when the case fails inside it.
+struct Dump<'a>(&'a Core, &'a Pair, Vec<&'a Role>);
+
+impl Drop for Dump<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let (core, pair, roles) = (self.0, self.1, self.2.clone());
+        let core_tag = core.service().pty.probe_tag();
+        let mut tags = vec![core_tag.as_str(), pair.first.id.as_str()];
+        for role in roles {
+            tags.push(role.terminal["id"].as_str().unwrap());
+            if let Some(state) = adapter(core, &role.terminal) {
+                println!("DIAG stored {}", state["binding"]);
+            }
+        }
+        let lines = crate::probe_lines(&tags, Duration::from_secs(15));
+        let last = lines.iter().rposition(|line| line.contains("HELPER"));
+        let from = last.unwrap_or(0).saturating_sub(40);
+        for line in lines.iter().skip(from).take(120) {
+            println!("DIAG {line}");
+        }
+    }
 }
 
 /// Moves the stored times instead of waiting: the roles came to the limit two hours ago, and it
@@ -161,15 +204,14 @@ fn two_hours_ago(core: &Core, pair: &Pair, roles: &[&Role], reset: i64) {
     under_lock(core, || {
         let db = core.db();
         for role in roles {
+            let at = timestamp(now() - 120 * MINUTE);
+            about_to_write(core, role, "$.adapter.binding.state_since", &at);
             let moved = db
                 .execute(
                     "UPDATE generations
                      SET launch = json_set(launch, '$.adapter.binding.state_since', ?2)
                      WHERE terminal_id = ?1",
-                    params![
-                        role.terminal["id"].as_str(),
-                        timestamp(now() - 120 * MINUTE)
-                    ],
+                    params![role.terminal["id"].as_str(), at],
                 )
                 .unwrap();
             assert_eq!(moved, 1);
@@ -235,9 +277,10 @@ fn untyped(role: &Role) {
 /// Not for a case that waits for something no look counts, such as the tab's own look once a second
 /// or the time a confirmation takes: there it ends before a mistake shows.
 fn looks_often(config: &str) -> Core {
+    let tick = if crate::probe("old-tick") { 1000 } else { 50 };
     Core::start_fixture(
         FakeContainment::Cgroup,
-        &format!("recovery_tick_ms = 50\n{config}"),
+        &format!("recovery_tick_ms = {tick}\n{config}"),
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     )
 }
@@ -283,10 +326,12 @@ async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_w
         assert_eq!(stored(&core, &pair.first), before);
         return;
     }
+    let dump = Dump(&core, &pair, vec![&watched, &plain]);
     wait("the proof for both roles", || {
         (traced(&core, PROVED) == 2).then_some(())
     })
     .await;
+    drop(dump);
     assert_eq!(vendor.asked(), 1, "one reading serves the account");
     assert_eq!(stored(&core, &pair.first)["verdict"], "room");
     for role in [&watched, &plain] {
@@ -337,10 +382,12 @@ async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
     two_looks(&core).await;
     let after = (2, now() + 300 * MINUTE);
     five_hour(&core, &pair.first, after, now());
+    let dump = Dump(&core, &pair, vec![&goes_on, &stays]);
     wait("the proof for both roles", || {
         (traced(&core, PROVED) == 2).then_some(())
     })
     .await;
+    drop(dump);
     assert_eq!(traced(&core, STANDS), 0);
     let fired = json!({"notification_type": "quota_auto_resume_fired"});
     goes_on.reports("Notification", fired).await;
@@ -484,6 +531,7 @@ async fn allow(
 /// than a minute.
 async fn has_room_after(core: &Core, pair: &Pair, role: &Role, reset: i64) {
     let stood = traced(core, STANDS);
+    let _dump = Dump(core, pair, vec![role]);
     two_hours_ago(core, pair, &[role], reset);
     two_looks(core).await;
     assert_eq!(awaited(core, role), Some((reset, false)));

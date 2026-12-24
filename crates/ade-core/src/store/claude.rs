@@ -439,6 +439,7 @@ impl Store {
     /// Persist the adapter state and the role row it drives. A state that is
     /// already stored writes nothing, and the role row is rewritten only when
     /// one of its own columns changes.
+    #[track_caller]
     pub(crate) fn save_claude(
         &mut self,
         terminal: &str,
@@ -466,12 +467,17 @@ impl Store {
     /// the cursors of this generation that moved without a counted record.
     /// The observed length and the cursor that read up to it then become
     /// durable together, with no commit of their own.
+    #[track_caller]
     pub(crate) fn save_claude_with_cursors(
         &mut self,
         terminal: &str,
         state: &Generation,
         with_cursors: bool,
     ) -> Result<(), StoreError> {
+        // The gap between what the core has read and what it saves, held open.
+        if crate::probe("slow") {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         if with_cursors {
             state.profile.require_current()?;
         }
@@ -496,7 +502,51 @@ impl Store {
         if stored != Some(false) && role.is_none() && moved.is_empty() {
             return Ok(());
         }
-        let tx = self.connection.transaction()?;
+        let old: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT json_extract(launch, '$.adapter.binding.state_since') FROM generations
+                 WHERE terminal_id = ?1 AND n = ?2",
+                params![terminal, generation],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        crate::probe_note(
+            terminal,
+            format!(
+                "SAVE by {}: state {:?}, state_since {old:?} -> {}, same row {stored:?}",
+                std::panic::Location::caller(),
+                state.binding.state,
+                state.binding.state_since
+            ),
+        );
+        let caller = std::panic::Location::caller();
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // A save that puts back the very value a test helper has just replaced.
+        for write in crate::probe_writes(terminal, generation) {
+            let there: Option<String> = tx
+                .query_row(
+                    "SELECT json_extract(launch, ?3) FROM generations
+                     WHERE terminal_id = ?1 AND n = ?2",
+                    params![terminal, generation, write.path],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            let saved: Option<String> = tx.query_row(
+                "SELECT json_extract(?1, ?2)",
+                params![adapter, write.path.replace("$.adapter.", "$.")],
+                |row| row.get(0),
+            )?;
+            if there.as_ref() == Some(&write.value) && saved == write.before && saved != there {
+                let after = write.at.elapsed().as_micros();
+                let (case, path) = (&write.case, &write.path);
+                crate::probe_out(&format!("LOST {case} {path} by {caller}, {after} us after"));
+            }
+        }
         for (key, read) in &moved {
             store_cursor(&tx, key, *read)?;
         }
