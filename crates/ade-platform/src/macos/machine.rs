@@ -355,7 +355,7 @@ fn sample_processes(
         };
         exact.retain(|pid| recorded.get(pid) == Some(&index));
         if let Containment::Session { sid, .. } = &tree.containment
-            && exact.is_empty()
+            && !exact.is_empty()
             && stats.get(sid).is_none_or(|info| info.started == start)
         {
             let members = session_members(&stats, &children, *sid, start, exact, deadline, |pid| {
@@ -394,7 +394,7 @@ fn sample_processes(
         let key = (info.pid, start);
         let cpu_ticks = previous
             .and_then(|before| before.get(&key))
-            .map_or(0, |before| usage.cpu_nanoseconds.saturating_sub(*before));
+            .map_or(0, |time| usage.cpu_nanoseconds.saturating_sub(*time) * 10);
         sample.ticks.insert(key, usage.cpu_nanoseconds);
         let owner = owners.get(&info.pid);
         let load = if info.pid == core_pid
