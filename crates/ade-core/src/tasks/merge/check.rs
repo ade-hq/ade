@@ -5,6 +5,7 @@ use super::{
 use crate::{
     git::{MergeRead, task_worktree_status},
     ipc::internal,
+    strictness::InForce,
     supervisor::{Service, now, timestamp},
     wire::tasks::*,
 };
@@ -15,6 +16,7 @@ use TaskMergeCheckItemState::{Fail, NotRequired, Pass, Pending};
 
 pub(super) struct Member {
     pub(super) task: TaskRecord,
+    pub(super) judged: InForce,
     pub(super) journal: Reviews,
     pub(super) checkout: Option<Checkout>,
     pub(super) report: Option<TaskSubject>,
@@ -91,7 +93,7 @@ impl Input {
         let Some(head) = self.integration_head() else {
             let input = &self.members[0];
             let report = input.report.clone().ok_or_else(internal)?;
-            let member = input.check(service, None, &self.policy, report)?;
+            let member = input.check(service, None, report)?;
             return Ok(self.finished(
                 vec![member],
                 None,
@@ -102,7 +104,7 @@ impl Input {
         };
         let ci = self.fresh_ci(service, head);
         let repo = self.repository(service)?;
-        let target = repo.target(&self.policy.target).ok().flatten();
+        let target = repo.target(&self.target).ok().flatten();
         self.check_with_target(
             service,
             GitCheck {
@@ -144,7 +146,7 @@ impl Input {
         for input in &self.members {
             let id = input.task.summary.id.as_str();
             let head = input.task.summary.head.as_deref().ok_or_else(internal)?;
-            let base = input.base(repo, compared_target, &self.policy.target, head)?;
+            let base = input.base(repo, compared_target, &self.target, head)?;
             let linked = input.task.summary.stacked_on.as_deref();
             order &= match previous {
                 None => input.stacked.is_none(),
@@ -155,7 +157,6 @@ impl Input {
             members.push(input.check(
                 service,
                 Some(repo),
-                &self.policy,
                 TaskSubject::Commit {
                     base,
                     head: head.into(),
@@ -179,16 +180,10 @@ impl Input {
         let evidence_tip = git.previous_target.or(target.as_deref());
         let mut base = CheckItem::reason(BaseContained, reason)
             .commits(evidence_tip.into_iter().map(str::to_owned).collect());
-        if reason == Some("target_unknown") && self.policy.target.remote.is_some() {
+        if reason == Some("target_unknown") && self.target.remote.is_some() {
             base.0.evidence.detail = Some("Fetch the target branch and retry".into());
         }
-        Ok(self.finished(
-            members,
-            Some(self.policy.target.branch.clone()),
-            target,
-            base,
-            ci,
-        ))
+        Ok(self.finished(members, Some(self.target.branch.clone()), target, base, ci))
     }
 
     fn finished(
@@ -306,9 +301,9 @@ impl Member {
         &self,
         service: &Service,
         git: Option<&MergeRead<'_>>,
-        policy: &TaskPolicy,
         subject: TaskSubject,
     ) -> Result<(TaskMergeMember, Option<String>), TaskFault> {
+        let policy = &self.judged.policy;
         let (reviewed, independent, covered_by) =
             self.review_items(git, policy.independence, &subject)?;
         let review = self.journal.latest(&self.task);
@@ -395,7 +390,7 @@ impl Member {
                 items,
                 covered_by,
                 commits: Vec::new(),
-                strictness: None,
+                strictness: self.judged.step.clone(),
                 close: None,
             },
             moved,

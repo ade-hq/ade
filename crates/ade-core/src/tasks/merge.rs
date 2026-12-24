@@ -15,6 +15,7 @@ use crate::{
         Millis, ProjectRecord, Store,
         tasks::{Reviews, TaskMutation, TaskRecord},
     },
+    strictness,
     supervisor::{Service, timestamp},
     wire::tasks::*,
 };
@@ -25,7 +26,7 @@ use check::{CheckItem, GitCheck, Member};
 
 pub(crate) struct Input {
     pub(crate) project: ProjectRecord,
-    policy: TaskPolicy,
+    target: TaskTarget,
     members: Vec<Member>,
 }
 
@@ -106,6 +107,7 @@ impl Input {
                 })
                 .map(|member| member.subject);
             members.push(Member {
+                judged: strictness::in_force(store, &task)?,
                 checkout: Checkout::load(store, &task, None)?,
                 authors: chain::assignments(store, &task)?,
                 event: store.latest_task_event(id).map_err(|_| internal())?,
@@ -117,10 +119,9 @@ impl Input {
                 approved_subject,
             });
         }
-        let policy = reviews::policy(store, &members[0].task)?;
         Ok(Self {
             project,
-            policy,
+            target: members[0].judged.policy.target.clone(),
             members,
         })
     }
@@ -133,11 +134,12 @@ impl Input {
 
     pub(crate) fn unchanged(&self, other: &Self) -> bool {
         self.project == other.project
-            && self.policy == other.policy
+            && self.target == other.target
             && self.members.iter().zip(&other.members).all(|(a, b)| {
                 let mut summary = b.task.summary.clone();
                 summary.ci = a.task.summary.ci;
                 a.task.summary == summary
+                    && a.judged == b.judged
                     && a.event == b.event
                     && a.checkout == b.checkout
                     && a.authors == b.authors
@@ -377,7 +379,7 @@ impl Input {
     }
 
     fn policy_target(&self, approval: Option<&TaskMergeReceipt>) -> Result<TaskTarget, TaskFault> {
-        let mut target = self.policy.target.clone();
+        let mut target = self.target.clone();
         if let Some(receipt) = approval {
             let branch = receipt.target.as_deref().ok_or_else(internal)?;
             if target.branch != branch {
@@ -464,7 +466,7 @@ impl Input {
                 at,
             )?;
             member.close = task.close.clone();
-            reviews::summarize_closed(&mut task, &self.policy);
+            reviews::summarize_closed(&mut task, &input.judged.policy);
             tasks.push((task, mutation));
         }
         board::follow_execution(

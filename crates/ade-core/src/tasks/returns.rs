@@ -11,6 +11,7 @@ use crate::{
         Millis, Store, WorktreeRecord,
         tasks::{TaskMutation, TaskRecord, TaskWrite},
     },
+    strictness,
     supervisor::Service,
     wire::{common::ErrorCode, control::ControlSet, tasks::*},
 };
@@ -43,10 +44,7 @@ impl Checkout {
         else {
             return Ok(None);
         };
-        let policy = store
-            .task_policy(&task.summary.project_id)
-            .map_err(|_| internal())?
-            .ok_or_else(internal)?;
+        let policy = strictness::in_force(store, task)?.policy;
         let stacked_head = match &task.summary.stacked_on {
             Some(id) => store
                 .task(&TaskRef::Id {

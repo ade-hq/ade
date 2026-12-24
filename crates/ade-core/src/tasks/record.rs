@@ -12,6 +12,7 @@ use crate::{
         Millis, Store,
         tasks::{TaskJournalEntry, TaskRecord, step},
     },
+    strictness::{self, Link, Steps},
     supervisor::timestamp,
     wire::{
         common::ErrorCode,
@@ -50,10 +51,7 @@ pub(crate) fn find(
 }
 
 pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, TaskFault> {
-    let policy = store
-        .task_policy(&task.summary.project_id)
-        .map_err(|_| internal())?
-        .ok_or_else(internal)?;
+    let policy = strictness::in_force(store, &task)?.policy;
     let checks = task
         .summary
         .head
@@ -122,7 +120,14 @@ pub(crate) fn create(
             "/args/stacked_on",
         )?;
     }
-    validate_rounds(caller, OP, policy, args.max_review_rounds)?;
+    let judged = Steps::over(store, &args.project_id, policy.clone())
+        .and_then(|steps| {
+            let mut line = store.task_parents(args.parent_id.as_deref())?;
+            line.push(Link::default());
+            steps.in_force(line)
+        })
+        .map_err(|_| internal())?;
+    validate_rounds(caller, OP, &judged.policy, args.max_review_rounds)?;
     validate_title(&args.title)?;
     let body = args.body.clone().unwrap_or_default();
     validate_body(&body)?;
@@ -163,7 +168,7 @@ pub(crate) fn create(
             ..TaskEventData::default()
         },
     };
-    Ok(CreatedTask {
+    let mut created = CreatedTask {
         record: TaskRecord {
             opened_at: at,
             summary: TaskSummary {
@@ -208,7 +213,9 @@ pub(crate) fn create(
         },
         next,
         journal,
-    })
+    };
+    judged.show(&mut created.record.summary);
+    Ok(created)
 }
 
 fn initial_assignment(
@@ -421,10 +428,7 @@ pub(crate) fn update(
         );
     }
     if let Some(rounds) = args.max_review_rounds {
-        let policy = store
-            .task_policy(&summary.project_id)
-            .map_err(|_| internal())?
-            .ok_or_else(internal)?;
+        let policy = strictness::in_force(store, task)?.policy;
         validate_rounds(caller, OP, &policy, Some(rounds))?;
         replace(
             &mut task.max_review_rounds,
@@ -436,7 +440,8 @@ pub(crate) fn update(
     if fields.is_empty() {
         return Ok(None);
     }
-    summary.updated_at = timestamp(at);
+    task.summary.updated_at = timestamp(at);
+    strictness::show(store, task).map_err(|_| internal())?;
     Ok(Some(TaskJournalEntry {
         kind: TaskEventKind::Updated,
         by,

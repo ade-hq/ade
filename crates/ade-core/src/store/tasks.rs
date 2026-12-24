@@ -247,6 +247,7 @@ impl Store {
         )?;
         if let Some(task) = &mut task {
             self.with_task_ci(&mut task.summary)?;
+            crate::strictness::show(self, task)?;
         }
         Ok(task)
     }
@@ -265,7 +266,7 @@ impl Store {
             &format!(
                 "SELECT t.id, t.project_id, t.key, t.title, t.kind, t.state, t.last_step,
                         t.parent_id, t.worktree_id, t.branch, t.head, t.report_id, t.stacked_on,
-                        t.created_at, t.updated_at, t.board, t.not_done,
+                        t.created_at, t.updated_at, t.board, t.not_done, t.target, t.strictness,
                         json_extract(t.close, '$.outcome') AS outcome,
                         {HOLDER_COLUMNS}
                  FROM tasks t {HOLDER_JOIN}
@@ -301,17 +302,30 @@ impl Store {
                 board,
                 args.not_done,
             ],
-            |row| summary(row, super::entities::optional_text(row, "outcome")?),
+            |row| {
+                let summary = summary(row, super::entities::optional_text(row, "outcome")?)?;
+                Ok((summary, super::strictness::link(row)?))
+            },
         )?;
         let next = if tasks.len() as u64 > limit {
             tasks.pop();
-            tasks.last().map(|task| task.id.clone())
+            tasks.last().map(|(task, _)| task.id.clone())
         } else {
             None
         };
-        for task in &mut tasks {
-            self.with_task_ci(task)?;
-        }
+        let steps = crate::strictness::Steps::load(self, &args.project_id)?;
+        let tasks = tasks
+            .into_iter()
+            .map(|(mut task, own)| {
+                self.with_task_ci(&mut task)?;
+                if let Some(steps) = &steps {
+                    let mut line = self.task_parents(task.parent_id.as_deref())?;
+                    line.push(own);
+                    steps.in_force(line)?.show(&mut task);
+                }
+                Ok(task)
+            })
+            .collect::<Result<_, StoreError>>()?;
         Ok(TaskListResult { tasks, next })
     }
 

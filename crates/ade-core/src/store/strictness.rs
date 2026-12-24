@@ -1,12 +1,12 @@
 //! The steps a project and its branches hold (strictness.md 8). A task keeps its own in its row.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Row, params};
 
 use super::{
     Store, StoreError,
     entities::{from_json, optional_json, read_many, read_one, to_json, to_optional_json},
 };
-use crate::wire::strictness::Strictness;
+use crate::{strictness::Link, wire::strictness::Strictness};
 
 impl Store {
     /// None also when the project does not exist.
@@ -42,6 +42,32 @@ impl Store {
             |row| Ok((row.get("branch")?, from_json(row, "strictness")?)),
         )
     }
+
+    /// What a parent task and every task above it chose, the topmost first.
+    pub(crate) fn task_parents(&self, parent: Option<&str>) -> Result<Vec<Link>, StoreError> {
+        let Some(parent) = parent else {
+            return Ok(Vec::new());
+        };
+        read_many(
+            &self.connection,
+            "WITH RECURSIVE line(parent_id, target, strictness, depth) AS (
+                 SELECT parent_id, target, strictness, 0 FROM tasks WHERE id = ?1
+                 UNION ALL
+                 SELECT t.parent_id, t.target, t.strictness, line.depth + 1
+                 FROM tasks t JOIN line ON t.id = line.parent_id)
+             SELECT target, strictness FROM line ORDER BY depth DESC",
+            [parent],
+            link,
+        )
+    }
+}
+
+/// The columns `target` and `strictness` of a task.
+pub(super) fn link(row: &Row<'_>) -> Result<Link, StoreError> {
+    Ok(Link {
+        target: optional_json(row, "target")?,
+        strictness: optional_json(row, "strictness")?,
+    })
 }
 
 /// `branch` none: the project's own step. `strictness` none takes the step away.

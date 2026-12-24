@@ -1,0 +1,270 @@
+//! Which step counts for a task, and the policy it gives (strictness.md 2 and 3).
+
+use crate::{
+    ipc::internal,
+    store::{Store, StoreError, tasks::TaskRecord},
+    tasks::TaskFault,
+    wire::{
+        strictness::{
+            Strictness, StrictnessCare, StrictnessCi, StrictnessInForce, StrictnessReview,
+            StrictnessSource, StrictnessStep, StrictnessTests, StrictnessValues,
+        },
+        tasks::{TaskCiChecks, TaskIndependence, TaskPolicy, TaskSummary, TaskTarget},
+    },
+};
+
+/// What a task is judged by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InForce {
+    /// None: no step counts, and the policy holds as the person set it.
+    pub(crate) step: Option<StrictnessInForce>,
+    /// The project's policy with the task's target and its step laid over it.
+    pub(crate) policy: TaskPolicy,
+    /// Whether the task or a parent names the target.
+    own_target: bool,
+}
+
+impl InForce {
+    pub(crate) fn show(self, summary: &mut TaskSummary) {
+        summary.target = self.own_target.then_some(self.policy.target);
+        summary.strictness = self.step;
+    }
+}
+
+/// What one task on the line from the topmost parent chose for itself.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Link {
+    pub(crate) target: Option<TaskTarget>,
+    pub(crate) strictness: Option<Strictness>,
+}
+
+/// The steps of one project, read once for any number of its tasks.
+pub(crate) struct Steps {
+    policy: TaskPolicy,
+    project: Option<Strictness>,
+    branches: Vec<(String, Strictness)>,
+}
+
+impl Steps {
+    /// None as long as nobody read or set the project's policy.
+    pub(crate) fn load(store: &Store, project: &str) -> Result<Option<Self>, StoreError> {
+        store
+            .task_policy(project)?
+            .map(|policy| Self::over(store, project, policy))
+            .transpose()
+    }
+
+    pub(crate) fn over(
+        store: &Store,
+        project: &str,
+        policy: TaskPolicy,
+    ) -> Result<Self, StoreError> {
+        Ok(Self {
+            policy,
+            project: store.project_strictness(project)?,
+            branches: store.strict_branches(project)?,
+        })
+    }
+
+    /// For the last task of `line`, which begins with its topmost parent.
+    pub(crate) fn in_force(&self, line: Vec<Link>) -> Result<InForce, StoreError> {
+        let mut target = self.policy.target.clone();
+        let mut own_target = false;
+        let mut step = None;
+        for (depth, link) in line.into_iter().enumerate() {
+            let moved = link
+                .target
+                .as_ref()
+                .is_some_and(|own| own.branch != target.branch);
+            if let Some(own) = link.target {
+                target = own;
+                own_target = true;
+            }
+            step = if let Some(own) = &link.strictness {
+                Some(counted(own, StrictnessSource::Task)?)
+            } else if depth == 0 {
+                self.place(&target.branch)?
+            } else {
+                let above = step.map(from_parent);
+                if moved {
+                    self.stricter(above, self.place(&target.branch)?)
+                } else {
+                    above
+                }
+            };
+        }
+        let mut policy = self.policy.clone();
+        policy.target = target;
+        if let Some(step) = &step {
+            lay(&mut policy, &step.values);
+        }
+        Ok(InForce {
+            step,
+            policy,
+            own_target,
+        })
+    }
+
+    fn place(&self, branch: &str) -> Result<Option<StrictnessInForce>, StoreError> {
+        let held = self.branches.iter().find(|(name, _)| name == branch);
+        match (held, &self.project) {
+            (Some((_, held)), _) => counted(held, StrictnessSource::Branch).map(Some),
+            (None, Some(held)) => counted(held, StrictnessSource::Project).map(Some),
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// A part that is merged elsewhere than its parent loosens neither of the two places. One
+    /// without a step counts with what its policy asks for.
+    fn stricter(
+        &self,
+        above: Option<StrictnessInForce>,
+        place: Option<StrictnessInForce>,
+    ) -> Option<StrictnessInForce> {
+        let plain = without_step(&self.policy);
+        let a = above.as_ref().map_or(plain, |step| step.values);
+        let b = place.as_ref().map_or(plain, |step| step.values);
+        let values = StrictnessValues {
+            tests: a.tests.max(b.tests),
+            review: a.review.max(b.review),
+            rounds: a.rounds.max(b.rounds),
+            care: a.care.max(b.care),
+            ci: a.ci.max(b.ci),
+        };
+        if values == b {
+            return place;
+        }
+        if values == a {
+            return above;
+        }
+        let later = above
+            .into_iter()
+            .chain(place)
+            .max_by(|one, other| one.at.cmp(&other.at))?;
+        Some(StrictnessInForce {
+            step: named(&values),
+            source: StrictnessSource::Mixed,
+            values,
+            by: later.by,
+            at: later.at,
+        })
+    }
+}
+
+pub(crate) fn in_force(store: &Store, task: &TaskRecord) -> Result<InForce, TaskFault> {
+    of(store, task)
+        .map_err(|_| internal())?
+        .ok_or_else(internal)
+}
+
+/// Puts what counts for the task into its summary.
+pub(crate) fn show(store: &Store, task: &mut TaskRecord) -> Result<(), StoreError> {
+    if let Some(judged) = of(store, task)? {
+        judged.show(&mut task.summary);
+    }
+    Ok(())
+}
+
+fn of(store: &Store, task: &TaskRecord) -> Result<Option<InForce>, StoreError> {
+    let Some(steps) = Steps::load(store, &task.summary.project_id)? else {
+        return Ok(None);
+    };
+    let mut line = store.task_parents(task.summary.parent_id.as_deref())?;
+    line.push(Link {
+        target: task.own_target.clone(),
+        strictness: task.own_strictness.clone(),
+    });
+    steps.in_force(line).map(Some)
+}
+
+/// The table of strictness.md 2. None for `own`, which holds its values itself.
+fn values(step: StrictnessStep) -> Option<StrictnessValues> {
+    use StrictnessStep::{Careful, Draft, Fast, Maximum, Own, Usual};
+    use {
+        StrictnessCare as Care, StrictnessCi as Ci, StrictnessReview as Review,
+        StrictnessTests as Tests,
+    };
+    let (tests, review, rounds, care, ci) = match step {
+        Draft => (Tests::None, Review::None, 1, Care::Go, Ci::Skip),
+        Fast => (Tests::None, Review::Session, 1, Care::Look, Ci::Skip),
+        Usual => (Tests::OwnChange, Review::Session, 2, Care::Ask, Ci::Project),
+        Careful => (Tests::First, Review::Vendor, 2, Care::Plan, Ci::All),
+        Maximum => (Tests::First, Review::Several, 4, Care::Full, Ci::All),
+        Own => return None,
+    };
+    Some(StrictnessValues {
+        tests,
+        review,
+        rounds,
+        care,
+        ci,
+    })
+}
+
+fn named(given: &StrictnessValues) -> StrictnessStep {
+    use StrictnessStep::{Careful, Draft, Fast, Maximum, Own, Usual};
+    [Draft, Fast, Usual, Careful, Maximum]
+        .into_iter()
+        .find(|step| values(*step).as_ref() == Some(given))
+        .unwrap_or(Own)
+}
+
+fn counted(held: &Strictness, source: StrictnessSource) -> Result<StrictnessInForce, StoreError> {
+    Ok(StrictnessInForce {
+        step: held.step,
+        source,
+        values: values(held.step)
+            .or(held.own)
+            .ok_or(StoreError::InvalidData("a step of its own without values"))?,
+        by: held.by.clone(),
+        at: held.at.clone(),
+    })
+}
+
+fn from_parent(mut step: StrictnessInForce) -> StrictnessInForce {
+    if step.source == StrictnessSource::Task {
+        step.source = StrictnessSource::Parent;
+    }
+    step
+}
+
+/// What a place without a step asks for, to compare it with one. Only the policy is a lock there;
+/// the tests and the care are those of `usual`.
+fn without_step(policy: &TaskPolicy) -> StrictnessValues {
+    StrictnessValues {
+        tests: StrictnessTests::OwnChange,
+        review: match policy.independence {
+            TaskIndependence::None => StrictnessReview::None,
+            TaskIndependence::Role => StrictnessReview::Session,
+            TaskIndependence::Vendor => StrictnessReview::Vendor,
+        },
+        rounds: policy.max_review_rounds,
+        care: StrictnessCare::Ask,
+        ci: StrictnessCi::Project,
+    }
+}
+
+/// What the values do to the policy (strictness.md 2).
+fn lay(policy: &mut TaskPolicy, values: &StrictnessValues) {
+    policy.independence = match values.review {
+        StrictnessReview::None => TaskIndependence::None,
+        StrictnessReview::Session => TaskIndependence::Role,
+        StrictnessReview::Vendor | StrictnessReview::Several => TaskIndependence::Vendor,
+    };
+    if values.review == StrictnessReview::None {
+        // Without a review no report can name a file.
+        policy.require_files_named = false;
+    }
+    policy.max_review_rounds = values.rounds;
+    match values.ci {
+        StrictnessCi::Skip => {
+            policy.ci = TaskCiChecks::None;
+            policy.handin.ci = TaskCiChecks::None;
+        }
+        StrictnessCi::All if policy.ci == TaskCiChecks::None => policy.ci = TaskCiChecks::All,
+        StrictnessCi::Project | StrictnessCi::All => {}
+    }
+}
+
+#[cfg(test)]
+mod tests;

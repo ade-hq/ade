@@ -1199,7 +1199,7 @@ mod tests {
         let store = Store::open(paths, &guard).unwrap();
         assert_sandbox_migration_defaults(&store, 1_000);
         assert_eq!(migration_rows(&store.connection), v31_rows);
-        // Eight files are more than the five kept, so the oldest ones go. Its rows stay in this
+        // Ten files are more than the five kept, so the oldest ones go. Its rows stay in this
         // run's own v27 backup and in the archive of the restore.
         assert!(!file_exists(&backup).unwrap());
         let again: String = store

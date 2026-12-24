@@ -10,6 +10,8 @@ use crate::{
 #[derive(Debug)]
 pub(crate) enum TaskWrite {
     Assign(Box<TaskAssignment>),
+    /// The step an assignment was given out under (strictness.md 8).
+    Strictness(String, Box<crate::wire::strictness::StrictnessInForce>),
     QueueDispatch(Box<super::dispatch_queue::QueuedDispatch>),
     DispatchLaunchReceipt(String, String),
     UpdateDispatch(Box<TaskQueuedDispatch>),
@@ -120,6 +122,12 @@ pub(in crate::store) fn apply(
                     ],
                 )?;
                 attach_active_generation(connection, &assignment.id, role, at)?;
+            }
+            TaskWrite::Strictness(id, step) => {
+                connection.execute(
+                    "UPDATE task_assignments SET strictness = ?2 WHERE id = ?1",
+                    params![id, to_json(step)?],
+                )?;
             }
             TaskWrite::End(id, end) => finish_assignment(connection, id, end)?,
             TaskWrite::Generation(id, generation) => {
