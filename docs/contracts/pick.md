@@ -261,6 +261,34 @@ The refusal is `no_account`. Its `candidates` are the accounts weighed for the n
 its reasons, or one row with `no_account_in_plan` when the plan has no account of that client.
 `retry_at` is there when the time is known.
 
+### A start on a chosen client
+
+A start that names a client and no model does not say whether somebody chose that client or the
+caller only filled the field. `client_chosen: true` says that it was chosen. Event: a person picks
+Claude Code in the form, leaves the account to the plan, and the agent runs on Codex.
+
+- The plan weighs only the options and accounts of the chosen client. The kind table gives the model
+  and the effort within it, and the account follows the usual order.
+- A client without an account that can start is a refusal. Another client never takes its place, also
+  not when the same start is sent again.
+- Without `client_chosen` the plan can take another client, as it does for a role that the team form
+  or a project's wizard made. A named model belongs to its client in both cases.
+- `client` may be absent in a project with a plan. The plan gives the client then, or the account the
+  person saved for the role. A model or an account needs its client named. Without a plan the client
+  is required. Both are refused with `invalid_argument`, `details.reason: "client_required"`.
+- The person's saved account of another client does not apply to a chosen client. It stays saved.
+- A relaunch that names a client counts as a choice.
+- `account.plan.preview` with `target: "new_agent"` takes the chosen client as `client` and answers
+  for the same start.
+
+The refusal is `no_account`, with `details.client`: the chosen client. Its message names the client,
+and its `candidates` name that client only. When no model was weighed there is one row, with `account_id`, `model` and `effort` null
+and one reason, which is also `details.reason`:
+
+- `no_account_in_plan`: the plan has no account of the client.
+- `client_not_in_table`: neither the kind's table nor the fallback kind has a model of the client.
+  A start that names a model or an account can run on it.
+
 A relaunch with a new session and its preview follow the same rules.
 
 ### An overloaded model

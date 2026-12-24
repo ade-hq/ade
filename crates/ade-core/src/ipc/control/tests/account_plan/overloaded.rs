@@ -389,6 +389,45 @@ async fn starts_in_every_project_take_the_next_model() {
     assert_model(&launch, SONNET);
 }
 
+/// Event: a person picks Claude Code while both of its models are overloaded and Codex has room
+/// (pick.md, "A start on a chosen client").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_client_whose_models_are_overloaded_is_refused_with_the_time() {
+    let core = core();
+    let codex = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (first, _) = started(&core, &mut owner, &pair.project, "first").await;
+    let other = Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+    other.catalogue(&["gpt-6.2-sol"]);
+    other.reading(&core, 20, now() + HOUR);
+    let accounts = [(&other, None), (&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let at = now() - MINUTE;
+    note(&core, &first["terminal"], &both(at));
+
+    let mut args = json!({"project_id":pair.project, "role":{"key":"chosen","title":"chosen"},
+        "client":"claude_code", "client_chosen":true, "cwd":{"kind":"project"},
+        "control":{"set":"worker"}});
+    let refused = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    let details = &refused["error"]["details"];
+    assert_eq!(details["client"], "claude_code", "{refused}");
+    assert_eq!(details["retry_at"], timestamp(at + BLOCK), "{refused}");
+    for row in details["candidates"].as_array().unwrap() {
+        assert_eq!(row["client"], "claude_code", "{refused}");
+    }
+    assert_no_launch(&core);
+
+    // Without the choice the plan has another client to start.
+    args.as_object_mut().unwrap().remove("client_chosen");
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_account(ok(&response), &other);
+    assert_model(&codex.recv_timeout(BOUND).unwrap(), "gpt-6.2-sol");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_chooses_again_before_its_admission_and_goes_on_after_it() {
     let core = core();

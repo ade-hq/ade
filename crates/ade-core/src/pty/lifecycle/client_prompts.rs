@@ -145,6 +145,7 @@ fn by_plan(
         None => AccountPlanPreviewArgs::Start {
             project_id,
             target: AccountPlanPreviewTarget::NewAgent,
+            client: None,
         },
     };
     let preview = managed_plan::preview(service, db, &asked).ok()?;

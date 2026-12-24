@@ -3103,7 +3103,7 @@
     "adapter_start_args": {
       "description": "agent.start (op_id, adapters.md 8 and 9): start a role with a new session or resume the session observed in a plain terminal.",
       "type": "object",
-      "required": ["project_id", "role", "client"],
+      "required": ["project_id", "role"],
       "properties": {
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
         "profile": { "$ref": "#/$defs/RoleProfileInput" },
@@ -3118,7 +3118,8 @@
           "additionalProperties": false
         },
         "cwd": { "$ref": "#/$defs/AdapterCwd" },
-        "client": { "$ref": "#/$defs/AccountClient" },
+        "client": { "description": "The plan gives the client when this is absent. Refused as client_required in a project without a plan, and with a model or an account.", "$ref": "#/$defs/AccountClient" },
+        "client_chosen": { "description": "The caller chose the client, so the project's account plan picks the account, model and effort within it. Without this the plan can take another client, unless the request names a model (pick.md).", "type": "boolean" },
         "resume_past": { "$ref": "#/$defs/PastSessionRef" },
         "resume_from_session": {
           "type": "object",
@@ -3966,6 +3967,7 @@
           "properties": {
             "project_id": {"$ref": "#/$defs/Uuid7"},
             "target": {"const": "new_agent"},
+            "client": {"description": "The client the person chose for the start (client_chosen of agent.start). Without it the plan gives one.", "$ref": "#/$defs/AccountClient"},
             "role_id": false,
             "plan": false
           },

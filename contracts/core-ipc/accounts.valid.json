@@ -3051,6 +3051,20 @@
       }
     },
     {
+      "name": "preview a new agent on the client the person chose",
+      "ref": "accounts.schema.json#/$defs/plan_preview_request",
+      "message": {
+        "t": "req",
+        "id": 804,
+        "op": "account.plan.preview",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "target": "new_agent",
+          "client": "claude_code"
+        }
+      }
+    },
+    {
       "name": "preview the account of the next press",
       "ref": "accounts.schema.json#/$defs/plan_preview_request",
       "message": {

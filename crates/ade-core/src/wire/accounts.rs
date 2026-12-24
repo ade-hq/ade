@@ -1738,6 +1738,9 @@ pub enum AccountPlanPreviewArgs {
     Start {
         project_id: Uuid7,
         target: AccountPlanPreviewTarget,
+        /// The client the person chose. Without one the plan gives it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client: Option<AccountClient>,
     },
 }
 

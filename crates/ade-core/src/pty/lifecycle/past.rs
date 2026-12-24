@@ -587,7 +587,8 @@ impl Manager {
                             .clone()
                             .unwrap_or_else(|| source.client.program().into()),
                     },
-                    client: source.client,
+                    client: Some(source.client),
+                    client_chosen: false,
                     resume_past: Some(source.clone()),
                     account_id: args.target_account_id.clone(),
                     by_plan: false,

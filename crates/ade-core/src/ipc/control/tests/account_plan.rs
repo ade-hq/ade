@@ -13,6 +13,7 @@ mod overloaded;
 mod past_sessions;
 mod paused;
 mod permission;
+mod picked_client;
 mod private_server;
 mod role_profile;
 mod standing;

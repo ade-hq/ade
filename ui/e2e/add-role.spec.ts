@@ -454,7 +454,7 @@ function bridge(
           ...(setup.role ?? setup.roleTemplate),
           id: setup.roleId,
           ...args.role,
-          client: args.client,
+          client: args.client ?? "claude_code",
           terminal_id: terminalId,
           model: source?.hand_session?.model ?? args.model ?? null,
           ...(worktree

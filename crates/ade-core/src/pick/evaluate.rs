@@ -38,6 +38,10 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 const BURST_SPAN_MS: i64 = 20 * MINUTE_MS;
 /// The blocker of a model whose provider had no capacity.
 pub(crate) const OVERLOADED: &str = "capacity_block";
+/// The plan has no account of the client.
+pub(crate) const NO_ACCOUNT_IN_PLAN: &str = "no_account_in_plan";
+/// The refusal of a chosen client that has no model in the kind's table.
+pub(crate) const CLIENT_NOT_IN_TABLE: &str = "client_not_in_table";
 /// How long a model that refused for lack of capacity stays out.
 pub(crate) const CAPACITY_BLOCK_MS: i64 = 30 * MINUTE_MS;
 const PACE_SPAN_MS: i64 = 6 * HOUR_MS;
@@ -181,8 +185,11 @@ impl Successor {
 /// What a start names (pick.md, "A start that names a model"). The kind's table gives the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
-    /// The client of the model. Without a model the table chooses the client too.
+    /// The client of the model. Without a model the table chooses the client too, unless
+    /// `client_chosen`.
     pub client: AccountClient,
+    /// Somebody chose the client, so the choice is made within it.
+    pub client_chosen: bool,
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub unbound_worker: bool,
@@ -190,7 +197,8 @@ pub struct Named {
 
 impl Named {
     fn asks_for(&self, client: AccountClient, model: &str) -> bool {
-        (self.model.as_deref()).is_none_or(|named| client == self.client && model == named)
+        let own = client == self.client;
+        (self.model.as_deref()).map_or(own || !self.client_chosen, |named| own && model == named)
     }
 }
 
@@ -252,6 +260,14 @@ impl Request {
         let own = self.pairs().iter();
         own.map(|pair| (pair.client, pair.model.as_str()))
             .chain(named)
+    }
+
+    /// The client that somebody chose for the start. No other one is weighed.
+    pub(crate) fn chosen_client(&self) -> Option<AccountClient> {
+        match &self.intent {
+            Intent::Named(named) if named.client_chosen => Some(named.client),
+            _ => None,
+        }
     }
 
     /// A worker without a task or a session, which the plan can place anywhere.
@@ -1376,6 +1392,13 @@ impl Pick<'_> {
         if let Some(refusal) = refusal {
             return Err(refusal);
         }
+        if let Intent::Named(named) = intent
+            && named.client_chosen
+            && named.model.is_none()
+            && (self.snapshot.accounts.iter()).all(|account| account.client != named.client)
+        {
+            return Err(NO_ACCOUNT_IN_PLAN);
+        }
         let table = |kind| -> Vec<Row> {
             let options = self.policy.options(&self.request.project_id, kind).iter();
             match intent {
@@ -1404,6 +1427,10 @@ impl Pick<'_> {
                         model: model.clone(),
                         effort: named.effort,
                     }));
+                }
+                // Nobody named a model, and the table has none of the chosen client.
+                if rows.is_empty() && named.client_chosen {
+                    return Err(CLIENT_NOT_IN_TABLE);
                 }
                 return Ok(rows);
             }
@@ -1746,7 +1773,7 @@ impl Pick<'_> {
                 let mut item = row.item.clone();
                 // Only an account's own list says which models there are, and none was read.
                 (item.blockers).retain(|blocker| blocker.reason != "model_unsupported");
-                item.blockers.push(Blocker::never("no_account_in_plan"));
+                item.blockers.push(Blocker::never(NO_ACCOUNT_IN_PLAN));
                 unplaced.push(item);
             }
         }

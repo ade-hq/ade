@@ -649,7 +649,13 @@ pub struct StartArgs {
     pub managed: Option<bool>,
     pub project_id: Uuid7,
     pub role: RoleName,
-    pub client: AccountClient,
+    /// Absent only by a project's plan, which gives the client then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<AccountClient>,
+    /// The caller chose the client, so the plan picks within it (pick.md). Without this the plan
+    /// can take another one, unless the request names a model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub client_chosen: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_from_session: Option<ResumeFromSession>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -278,6 +278,15 @@ fn relaunchable(
     Ok((role, row, Some(binding)))
 }
 
+fn client_required(message: &str) -> Failure {
+    error(
+        ErrorCode::InvalidArgument,
+        message,
+        false,
+        json!({"at": "/args/client", "reason": "client_required"}),
+    )
+}
+
 /// A client without the `role_profile` capability (OpenCode today) takes no profile, so a request
 /// that sets one for it is refused. A clear is not (control.md 4.1).
 pub(super) fn refuse_profile_client(
@@ -822,12 +831,14 @@ impl Manager {
         choice: Choice,
     ) -> Result<JsonObject> {
         adoption::validate(args, &receipt.request.principal)?;
-        if args.managed == Some(true) {
-            super::super::managed::check_launch_client(args.client, false)?;
+        if args.managed == Some(true)
+            && let Some(client) = args.client
+        {
+            super::super::managed::check_launch_client(client, false)?;
         }
         if let Some(source) = &args.resume_past {
             past::owner(&receipt.request.principal)?;
-            if source.client != args.client
+            if args.client != Some(source.client)
                 || args.resume_from_session.is_some()
                 || args.cwd.is_some()
                 || args.task.is_some()
@@ -866,9 +877,10 @@ impl Manager {
                     _ => None,
                 };
                 // A named model belongs to its client, as on a relaunch: a choice on another
-                // client waits for a start that can use it (accounts.md 3.4).
-                let chosen =
-                    chosen.filter(|(client, _)| args.model.is_none() || *client == args.client);
+                // client waits for a start that can use it (accounts.md 3.4). So it does when the
+                // caller chose the client.
+                let bound = args.client_chosen || args.model.is_some();
+                let chosen = chosen.filter(|(client, _)| !bound || args.client == Some(*client));
                 (plan.filter(|_| chosen.is_none()), chosen)
             } else {
                 (None, None)
@@ -877,16 +889,30 @@ impl Manager {
         if args.by_plan && managed_plan.is_none() {
             return Err(route::no_plan());
         }
+        // Only the plan or the person's account gives the client, and neither says whose a named
+        // model is.
+        if args.client.is_none() {
+            if args.client_chosen || args.model.is_some() || args.account_id.is_some() {
+                return Err(client_required(
+                    "A model or an account needs its client named",
+                ));
+            }
+            if managed_plan.is_none() && chosen.is_none() {
+                return Err(client_required(
+                    "Without an account plan in the project the start has to name a client",
+                ));
+            }
+        }
         // The account the person chose for the role goes before the plan, as if they named it now.
         let own_account;
         let args = if let Some((client, account)) = &chosen {
             let levels = client.definition().capabilities.effort_options;
             let known = |effort: &String| levels.contains(&effort.as_str());
-            if *client != args.client && !args.effort.as_ref().is_none_or(known) {
+            if args.client != Some(*client) && !args.effort.as_ref().is_none_or(known) {
                 return Err(invalid("/args/effort"));
             }
             own_account = StartArgs {
-                client: *client,
+                client: Some(*client),
                 account_id: Some(account.clone()),
                 ..args.clone()
             };
@@ -894,11 +920,13 @@ impl Manager {
         } else {
             args
         };
+        // Until the plan gives the client, a new role's record holds this one.
+        let client = args.client.unwrap_or(AccountClient::ClaudeCode);
         if managed_plan.is_none() {
             // The launch runs the requested client, so its language refusal comes first here as it
             // does on a relaunch (control.md 4.1).
-            refuse_profile_client(args.profile, args.client)?;
-            crate::accounts::require_launch_available(args.client, "agent.start")?;
+            refuse_profile_client(args.profile, client)?;
+            crate::accounts::require_launch_available(client, "agent.start")?;
         }
         if let Some(task) = &args.task {
             let store = store.lock().expect("store poisoned");
@@ -912,7 +940,7 @@ impl Manager {
         }
         if managed_plan.is_none()
             && !resumes_plain
-            && args.client == AccountClient::ClaudeCode
+            && client == AccountClient::ClaudeCode
             && args.managed != Some(false)
         {
             let prepare = {
@@ -1026,7 +1054,7 @@ impl Manager {
                         scan,
                         "/args/resume_from_session/terminal_id",
                     )?;
-                    source.expect(args.client, request.session_id.as_deref())?;
+                    source.expect(client, request.session_id.as_deref())?;
                     Ok(source)
                 })
                 .transpose()?;
@@ -1120,7 +1148,7 @@ impl Manager {
                 project_id: args.project_id.clone(),
                 key: args.role.key.clone(),
                 title: args.role.title.clone(),
-                client: args.client,
+                client,
                 model: None,
                 effort: None,
                 worktree_id: None,
@@ -1233,12 +1261,17 @@ impl Manager {
                 .flatten();
             let model = args.model.as_deref();
             let named = args.effort.as_deref();
-            let effort = super::managed_plan::asked_effort(&role, args.client, model, named)?;
+            let effort = super::managed_plan::asked_effort(&role, client, model, named)?;
             let request = super::managed_plan::named_start(
                 &project.id,
                 kind,
                 role.session.is_none(),
-                (args.client, model, effort),
+                super::managed_plan::Asks {
+                    client,
+                    client_chosen: args.client_chosen,
+                    model,
+                    effort,
+                },
             );
             let asked = {
                 let task = args.task.as_ref().map(|task| task.task_id.as_str());
@@ -1261,7 +1294,7 @@ impl Manager {
                 (Default::default(), Some(asked)),
             )?;
             pick.apply(&mut role);
-            if role.client != args.client {
+            if role.client != client {
                 if args.managed == Some(true) {
                     super::super::managed::check_launch_client(role.client, false)?;
                 }
@@ -1281,7 +1314,7 @@ impl Manager {
                 || (args.model.clone(), args.effort.clone()),
                 adoption::Source::preferences,
             );
-            select_client(&mut role, args.client, model, effort);
+            select_client(&mut role, client, model, effort);
             None
         };
         refuse_profile_client(args.profile, role.client)?;

@@ -5,6 +5,7 @@ fn setup(kind: Kind, client: AccountClient, model: Option<&str>, effort: Option<
     let mut setup = Setup::new(kind);
     setup.request.intent = Intent::Named(Named {
         client,
+        client_chosen: false,
         model: model.map(str::to_owned),
         effort,
         unbound_worker: true,

@@ -650,8 +650,13 @@ impl Press {
             let model = self.model.as_deref();
             let effort = asked_effort(&self.role, client, model, named)?;
             let unbound = self.role.session.is_none();
-            let asked = (client, model, effort);
-            return Ok(named_start(&self.role.project_id, kind, unbound, asked));
+            let asks = Asks {
+                client,
+                client_chosen: self.client.is_some(),
+                model,
+                effort,
+            };
+            return Ok(named_start(&self.role.project_id, kind, unbound, asks));
         };
         let Some(model) = &self.model else {
             return successor(store, &self.role, kind, source);
@@ -729,9 +734,13 @@ pub(in crate::pty::lifecycle) fn again(
     };
     let excluded = others(&plan, account);
     let (kind, review) = active_route(db, role)?;
-    let level = to.effort.as_deref().and_then(Effort::level);
-    let asked = (to.client, Some(model.as_str()), level);
-    let request = named_start(&role.project_id, kind, false, asked);
+    let asks = Asks {
+        client: to.client,
+        client_chosen: false,
+        model: Some(model.as_str()),
+        effort: to.effort.as_deref().and_then(Effort::level),
+    };
+    let request = named_start(&role.project_id, kind, false, asks);
     let scan = Scan {
         excluded,
         refresh: true,

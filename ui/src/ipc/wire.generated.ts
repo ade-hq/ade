@@ -2168,7 +2168,8 @@ export type Common_adapter_start_args = {
     title: string;
   };
   cwd?: Common_AdapterCwd;
-  client: Common_AccountClient;
+  client?: Common_AccountClient;
+  client_chosen?: boolean;
   resume_past?: Common_PastSessionRef;
   resume_from_session?: {
     terminal_id: Common_Uuid7;
@@ -2437,6 +2438,7 @@ export type Common_account_plan_preview_args =
   | {
       project_id: Common_Uuid7;
       target: "new_agent";
+      client?: Common_AccountClient;
       role_id?: never;
       plan?: never;
     }

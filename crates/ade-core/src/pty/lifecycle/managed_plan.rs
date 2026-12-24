@@ -325,7 +325,11 @@ impl Pick {
                 .ok_or_else(changed),
             _ if overloaded.is_some() => Err(overloaded_after_choice(overloaded)),
             pick::Outcome::Selected(_) => Err(changed()),
-            pick::Outcome::Refused { .. } => Err(no_room(&decision, None)),
+            pick::Outcome::Refused { .. } => Err(no_room(
+                &decision,
+                self.criteria.request.chosen_client(),
+                None,
+            )),
         }
     }
 
@@ -410,23 +414,34 @@ pub(super) fn new_start(project_id: &str, kind: Kind, unbound: bool) -> pick::Re
     }
 }
 
-/// A new session on what the request names: the plan picks the account for it, and what is not
+/// What a request asks of a new session.
+#[derive(Clone, Copy)]
+pub(super) struct Asks<'a> {
+    pub(super) client: AccountClient,
+    /// Somebody chose the client. Without it only a named model belongs to that client.
+    pub(super) client_chosen: bool,
+    pub(super) model: Option<&'a str>,
+    pub(super) effort: Option<Effort>,
+}
+
+/// A new session on what the request asks for: the plan picks the account for it, and what is not
 /// named goes by the kind's table.
 pub(super) fn named_start(
     project_id: &str,
     kind: Kind,
     unbound: bool,
-    (client, model, effort): (AccountClient, Option<&str>, Option<Effort>),
+    asks: Asks<'_>,
 ) -> pick::Request {
     let start = new_start(project_id, kind, unbound);
-    if model.is_none() && effort.is_none() {
+    if asks.model.is_none() && asks.effort.is_none() && !asks.client_chosen {
         return start;
     }
     pick::Request {
         intent: pick::Intent::Named(pick::Named {
-            client,
-            model: model.map(str::to_owned),
-            effort,
+            client: asks.client,
+            client_chosen: asks.client_chosen,
+            model: asks.model.map(str::to_owned),
+            effort: asks.effort,
             unbound_worker: unbound && kind != Kind::Standing,
         }),
         ..start
@@ -924,7 +939,8 @@ fn choose_with(
         }
         pick::Outcome::Refused { .. } => {
             history::refused(service, &mut store, &criteria, &made);
-            Err(no_room(decision, own.as_ref()))
+            let chosen = criteria.request.chosen_client();
+            Err(no_room(decision, chosen, own.as_ref()))
         }
     }
 }
@@ -1053,6 +1069,7 @@ fn prepare(
         for (id, _) in crate::accounts::gate::managed::entries(&plan.plan) {
             if !scan.excluded.contains(id)
                 && let Some(account) = store.account(id).map_err(store_failure)?
+                && (request.chosen_client()).is_none_or(|chosen| chosen == account.account.client)
             {
                 accounts.push(account);
             }
@@ -1262,12 +1279,17 @@ pub(super) fn held_since_choice(cause: &super::Failure) -> bool {
         && cause.details.contains_key("until")
 }
 
-fn no_room(decision: &Decision, own: Option<&OwnAccount>) -> super::Failure {
+/// `chosen`: the client that somebody chose, which the refusal names.
+fn no_room(
+    decision: &Decision,
+    chosen: Option<AccountClient>,
+    own: Option<&OwnAccount>,
+) -> super::Failure {
     let pick::Outcome::Refused { code, retry_at } = decision.outcome else {
         return changed();
     };
     let retry_at = own.map_or(retry_at, |own| own.first(&decision.candidates, retry_at));
-    let reasons: Vec<_> = decision
+    let mut reasons: Vec<_> = decision
         .candidates
         .iter()
         .map(|item| {
@@ -1289,19 +1311,43 @@ fn no_room(decision: &Decision, own: Option<&OwnAccount>) -> super::Failure {
             row
         })
         .collect();
+    // Refused before any model was weighed, so there is none to name.
+    if let Some(client) = chosen
+        && [pick::NO_ACCOUNT_IN_PLAN, pick::CLIENT_NOT_IN_TABLE].contains(&code)
+    {
+        reasons.push(json!({
+            "account_id": null, "client": client, "model": null, "effort": null, "reasons": [code],
+        }));
+    }
     let held = reasons.iter().any(|row| row["reasons"] == json!([HELD]));
+    let on = chosen.map(crate::notifications::client_name);
+    let message: String = match (code, on) {
+        (PAUSED, _) => PAUSED_WORDS.into(),
+        (pick::CLIENT_NOT_IN_TABLE, Some(name)) => {
+            format!("The project's plan has no model for {name}. Choose a model or an account.")
+        }
+        (pick::NO_ACCOUNT_IN_PLAN, Some(name)) => {
+            format!("The project account plan has no account of {name}")
+        }
+        _ => {
+            let on = on.map(|name| format!(" on {name}")).unwrap_or_default();
+            let held = if held {
+                " while an account is on hold"
+            } else {
+                ""
+            };
+            format!("The project account plan has no eligible launch{on}{held}")
+        }
+    };
     let mut failure = error(
         ErrorCode::NoAccount,
-        if code == PAUSED {
-            PAUSED_WORDS
-        } else if held {
-            "The project account plan has no eligible launch while an account is on hold"
-        } else {
-            "The project account plan has no eligible launch"
-        },
+        &message,
         true,
         json!({"reason": code, "retry_at": retry_at.map(crate::supervisor::timestamp), "candidates": reasons}),
     );
+    if let Some(client) = chosen {
+        failure.details.insert("client".into(), json!(client));
+    }
     if let Some(slowed) = &decision.slowed_from {
         let slowed = json!({
             "account_id": slowed.account_id,
@@ -1326,14 +1372,16 @@ pub(crate) fn preview(
         accounts::AccountPlanPreviewArgs, agents::AdapterVerification, terminals::State,
     };
 
-    let (project_id, role_id, draft) = match args {
+    let (project_id, role_id, draft, chosen) = match args {
         AccountPlanPreviewArgs::Launch(args) => return route::preview_launch(service, db, args),
         AccountPlanPreviewArgs::Role {
             project_id,
             role_id,
             plan,
-        } => (project_id, Some(role_id.as_str()), plan.as_ref()),
-        AccountPlanPreviewArgs::Start { project_id, .. } => (project_id, None, None),
+        } => (project_id, Some(role_id.as_str()), plan.as_ref(), None),
+        AccountPlanPreviewArgs::Start {
+            project_id, client, ..
+        } => (project_id, None, None, *client),
     };
 
     let (role, plan, active, cwd, terminal_id) = {
@@ -1396,7 +1444,20 @@ pub(crate) fn preview(
         };
         (request, review)
     } else {
-        (new_start(project_id, Kind::Implementation, true), None)
+        let kind = Kind::Implementation;
+        let request = match chosen {
+            Some(client) => {
+                let asks = Asks {
+                    client,
+                    client_chosen: true,
+                    model: None,
+                    effort: None,
+                };
+                named_start(project_id, kind, true, asks)
+            }
+            None => new_start(project_id, kind, true),
+        };
+        (request, None)
     };
     let scan = Scan {
         excluded: active_id.into_iter().map(str::to_owned).collect(),
