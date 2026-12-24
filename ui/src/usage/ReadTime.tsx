@@ -12,9 +12,5 @@ export function ReadTime(props: {
       : null;
   // Keyed: a callback that gives bare text runs once, and the old time stood
   // beside the next reading's percent (ADE-680).
-  return (
-    <Show when={at()} keyed>
-      {(time) => strings.usage.moment(time)}
-    </Show>
-  );
+  return <Show when={at()}>{(time) => strings.usage.moment(time())}</Show>;
 }

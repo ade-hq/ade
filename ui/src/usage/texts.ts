@@ -112,12 +112,8 @@ function windowPeriod(window: LimitWindow): string {
     return limits.names[name];
   if (minutes) return windowLength(minutes);
   // The core names OpenCode's windows in words; any other name is an id.
-  return name.startsWith("OpenCode ") ? name : limits.names.other;
+  return name;
 }
-
-/** The client's limit on all it runs, not one kept beside it. */
-const isMain = (name: string): boolean =>
-  /^(five_hour|seven_day|(codex\.)?(primary|secondary))$/.test(name);
 
 /** The window by its length, and by its models or its limit where another one
  * is as long. The client's own name of it is an id and is never shown. */
@@ -130,12 +126,7 @@ export function windowName(
   if (models) return `${period} (${models})`;
   const alike = among.filter((other) => windowPeriod(other) === period);
   if (alike.length < 2) return period;
-  if (isMain(window.name)) return `${period} (${limits.mainLimit})`;
-  const separate = alike.filter(
-    ({ name, model }) => !model && !windowGroup(name) && !isMain(name),
-  );
-  const place = separate.findIndex(({ name }) => name === window.name) + 1;
-  return `${period} (${limits.separateLimit(separate.length > 1 ? place : null)})`;
+  return `${period} (${window.name})`;
 }
 
 /** The order of the core's headline: spent, then by percent, as listed. */
@@ -238,7 +229,7 @@ export function paceText(
 ): string | null {
   const { pace } = limits;
   const shown = windows.find((window) => window.name === reason.window);
-  const name = shown ? windowName(shown, windows) : limits.names.other;
+  const name = shown ? windowName(shown, windows) : reason.window;
   const used = strings.percentOf(reason.used_percent);
   const until = pace.until(reason.until);
   switch (reason.reason) {
@@ -267,7 +258,7 @@ export function shareText(
   account: LimitsAccount,
 ): string | null {
   const { gate, limit_percent: limit } = share;
-  if (limit === null) return null;
+  if (limit === null) return limits.unknown;
   if (share.basis === "zero_limit")
     return kind === "ceiling" ? limits.ceilingZero : limits.shareZero;
   const qwenQuota =
@@ -305,9 +296,7 @@ export function shareText(
   const said = until === null ? state() : strings.usage.list([state(), until]);
   const of = strings.percentOf(limit);
   if (kind === "ceiling") return limits.ceiling(of, said);
-  return gate.state === "at"
-    ? limits.shareReached(of, said)
-    : limits.share(of, said);
+  return limits.share(of, said);
 }
 
 // ------------------------------------------------------ «Расход», «Модели»
