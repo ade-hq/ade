@@ -1453,8 +1453,7 @@ function controlBridge(setup: BridgeSetup) {
           return refuse(id, "conflict", { state: "setting_changed" });
         const counts = { changed: 0, unchanged: 0, unsupported: 0 };
         for (const role of roles) {
-          if (role.client === "open_code2") counts.unsupported += 1;
-          else if ((role.profile?.permission ?? "default") === args.permission)
+          if ((role.profile?.permission ?? "default") === args.permission)
             counts.unchanged += 1;
           else {
             counts.changed += 1;
