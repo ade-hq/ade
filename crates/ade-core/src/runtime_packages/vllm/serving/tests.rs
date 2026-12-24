@@ -761,6 +761,64 @@ async fn rollback_without_a_previous_build_refuses_and_leaves_the_server_running
     fixture.serving.stop().unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn changed_settings_that_fail_on_a_staged_build_bring_the_previous_ones_back_on_the_active_build()
+ {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    let settings = fixture.settings("model", &json!({}));
+    fixture.serving.start(&settings).await.unwrap();
+    fixture.serving.stop().unwrap();
+    fixture.install(BROKEN).await;
+    // The staged build fails and the active one comes back with these settings.
+    assert_eq!(
+        fixture.serving.start(&settings).await,
+        Err(Failure::Readiness.into())
+    );
+
+    let changed = fixture.settings("changed", &json!({}));
+    assert_eq!(
+        fixture.serving.apply(&changed).await,
+        Err(Failure::Readiness.into())
+    );
+    assert_eq!(fixture.running().as_deref(), Some(FIRST));
+    assert_eq!(fixture.serving.launch.as_ref().unwrap().settings, settings);
+    assert_eq!(
+        fixture.serving.saved_profile().unwrap(),
+        Some(settings.saved_profile().unwrap())
+    );
+    fixture.serving.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_with_no_build_refuses_before_it_writes_the_profile() {
+    let mut fixture = Fixture::new();
+    let settings = fixture.settings("model", &json!({}));
+    assert_eq!(
+        fixture.serving.start(&settings).await,
+        Err(Failure::PackageMissing.into())
+    );
+    assert_eq!(fixture.serving.saved_profile().unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_that_fails_removes_its_socket_folder() {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    let rejected = fixture.settings("rejected", &json!({ "other_model": true }));
+    assert_eq!(
+        fixture.serving.start(&rejected).await,
+        Err(Failure::Readiness.into())
+    );
+    let runtime_folder = fixture.root.path().join("data prefix").join("run");
+    let left: Vec<_> = fs::read_dir(runtime_folder)
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// The ROCm job of the vLLM package workflow runs this on the archive it has just built, with the
 /// tiny model of `scripts/ci/vllm/cpu-smoke.py` (local-engines.md 5.1): the store installs it, the
 /// adapter starts it with its own environment, one answer comes over the API and the tree stops.
