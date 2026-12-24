@@ -497,3 +497,182 @@ test("a first project without an account: added, signed in to and made without l
     { args: { name: "Магазин", key: "magazin" } },
   ]);
 });
+
+const crop = async (page: Page, info: TestInfo, name: string) => {
+  await page.evaluate(() => document.fonts.ready);
+  await frame(page, info, name);
+};
+
+for (const width of [390, 1024, 1200, 1440]) {
+  test(`frames of no account at ${width}`, async ({
+    page,
+    browserName,
+  }, info) => {
+    test.skip(browserName !== "chromium", "frames");
+    const box = await openPlan(page, width, {
+      installed: true,
+      account: false,
+    });
+    await crop(page, info, "1-problem");
+    await box
+      .locator(".wizard-actions")
+      .screenshot({
+        path: info.outputPath(`wizard-account-1-switched-off-${width}.png`),
+      });
+    await box.getByRole("button", { name: "Добавить аккаунт" }).click();
+    const accounts = box.getByRole("region", { name: "Аккаунты Claude Code" });
+    await expect(
+      accounts.getByRole("button", { name: "Новый аккаунт" }),
+    ).toBeVisible();
+    await crop(page, info, "2-accounts-open");
+    await accounts.getByRole("button", { name: "Новый аккаунт" }).click();
+    await accounts
+      .getByRole("button", { name: "Создать", exact: true })
+      .click();
+    await expect(accounts.getByText("Остался вход в аккаунт.")).toBeVisible();
+    await crop(page, info, "3-sign-in-left");
+    await act(page, "signedIn");
+    await expect(box.getByText("Готово, план проверен заново.")).toBeVisible();
+    await crop(page, info, "4-done");
+    await box
+      .locator(".wizard-actions")
+      .screenshot({
+        path: info.outputPath(`wizard-account-4-switched-on-${width}.png`),
+      });
+  });
+}
+
+for (const width of [390, 1440]) {
+  test(`frames of a sign-in and an install at ${width}`, async ({
+    page,
+    context,
+    browserName,
+  }, info) => {
+    test.skip(browserName !== "chromium", "frames");
+    const box = await openPlan(page, width, {
+      installed: false,
+      account: true,
+    });
+    await expect(box.locator(".wizard-problems")).toContainText(
+      "Клиент агента не установлен",
+    );
+    await crop(page, info, "5-not-installed");
+    await box
+      .locator(".wizard-problems")
+      .getByRole("button", { name: "Установить", exact: true })
+      .click();
+    const accounts = box.getByRole("region", { name: "Аккаунты Claude Code" });
+    await expect(accounts).toBeVisible();
+    await expect(accounts.getByText("Ищем клиентов и их папки…")).toHaveCount(
+      0,
+    );
+    await crop(page, info, "6-install-open");
+    await act(page, "installed");
+    // Installed: the plan asks again by itself, and the sign-in is next.
+    await expect(box.locator(".wizard-problems")).toContainText(
+      "В аккаунте не выполнен вход",
+    );
+    await expect(
+      box
+        .locator(".wizard-problems")
+        .getByRole("button", { name: "Войти", exact: true }),
+    ).toBeVisible();
+    await crop(page, info, "7-signed-out");
+    // Another agent for the role: its settings are open, focus on its client.
+    await box.getByRole("button", { name: "Выбрать другого агента" }).click();
+    await expect(
+      box.getByRole("heading", { name: "Кто будет в команде?" }),
+    ).toBeVisible();
+    await expect(
+      box.locator('[data-agent="pm"] [role="combobox"]').first(),
+    ).toBeFocused();
+    await crop(page, info, "8-other-agent");
+    await page.close();
+
+    // The window is closed: another one of the same device goes on.
+    const next = await context.newPage();
+    await next.setViewportSize({ width, height: width < 600 ? 844 : 900 });
+    await addCoreBridge<Setup>(next, coreBridge, {
+      scenario: { installed: true, account: false },
+    });
+    await next.goto("/");
+    await next.locator("[data-new-project]").click();
+    const again = next.getByRole("region", {
+      name: "Новый проект",
+      exact: true,
+    });
+    await expect(
+      again.getByRole("heading", { name: "Кто будет в команде?" }),
+    ).toBeVisible();
+    await expect(again.getByText(/Продолжаем с того места/)).toBeVisible();
+    await crop(next, info, "9-resumed");
+    await again
+      .locator('[data-agent="pm"]')
+      .getByRole("button", { name: /Настро|Измен/ })
+      .first()
+      .click();
+    await expect(
+      again.getByText("Для Claude Code нет аккаунта").first(),
+    ).toBeVisible();
+    await crop(next, info, "10-agents-no-account");
+    await again
+      .getByRole("button", { name: "Добавить аккаунт" })
+      .first()
+      .click();
+    await expect(
+      again.getByRole("region", { name: "Аккаунты Claude Code" }),
+    ).toBeVisible();
+    await crop(next, info, "11-agents-accounts");
+  });
+
+  test(`frames of a clone link not kept at ${width}`, async ({
+    page,
+    context,
+    browserName,
+  }, info) => {
+    test.skip(browserName !== "chromium", "frames");
+    await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
+    const scenario = { installed: true, account: true };
+    await addCoreBridge<Setup>(page, coreBridge, { scenario });
+    await page.goto("/");
+    await page.locator("[data-new-project]").click();
+    const box = page.getByRole("region", { name: "Новый проект", exact: true });
+    await box.getByLabel("Название", { exact: true }).fill("Каталог");
+    await box.getByRole("button", { name: "Далее", exact: true }).click();
+    await box.getByRole("radio", { name: /Клонировать по ссылке/ }).check();
+    const link = "https://git.example.org/team/sample.git";
+    await box.getByLabel("Ссылка на репозиторий", { exact: true }).fill(link);
+    await box.getByRole("button", { name: "Далее", exact: true }).click();
+    await expect(
+      box.getByRole("heading", { name: "Кто будет в команде?" }),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(() =>
+        JSON.stringify([{ ...localStorage }, { ...sessionStorage }]),
+      ),
+    ).not.toContain("git.example.org");
+    await page.close();
+    const next = await context.newPage();
+    await next.setViewportSize({ width, height: width < 600 ? 844 : 900 });
+    await addCoreBridge<Setup>(next, coreBridge, { scenario });
+    await next.goto("/");
+    await next.locator("[data-new-project]").click();
+    const again = next.getByRole("region", {
+      name: "Новый проект",
+      exact: true,
+    });
+    await expect(
+      again.getByLabel("Ссылка на репозиторий", { exact: true }),
+    ).toHaveValue("");
+    await expect(again.getByText(/Введите ссылку ещё раз/)).toBeVisible();
+    await crop(next, info, "12-link-not-kept");
+    await again.getByRole("button", { name: "Отмена", exact: true }).click();
+    expect(
+      await next.evaluate(
+        () =>
+          localStorage.length === 0 ||
+          !Object.keys(localStorage).some((key) => key.includes("newProject")),
+      ),
+    ).toBe(true);
+  });
+}
