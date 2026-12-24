@@ -15,8 +15,15 @@ pub struct EditorOption {
     label: String,
 }
 
+/// Where in a file an editor puts the caret. Both count from 1.
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct FilePlace {
+    pub line: u32,
+    pub column: Option<u32>,
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub use editors::{editor_options, open_editor};
+pub use editors::{editor_options, editor_takes_line, open_editor, open_file};
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub fn editor_options() -> Vec<EditorOption> {
@@ -30,6 +37,21 @@ pub fn open_editor(
     _folder: &std::path::Path,
 ) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+pub fn open_file(
+    _id: &str,
+    _command: Option<&str>,
+    _file: &std::path::Path,
+    _place: Option<FilePlace>,
+) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+pub fn editor_takes_line(_id: &str, _command: Option<&str>) -> bool {
+    false
 }
 
 #[cfg(target_os = "linux")]

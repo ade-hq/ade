@@ -227,6 +227,8 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `worktree_commits` adds the operation `worktree.commits` (4.4.11). The same callers can negotiate it.
 
+`terminal_files` adds the operation `terminal.file` (4.5.14). Only the local owner can negotiate it: the file opens in an editor on that computer.
+
 ### 2.8 Operation ids: admission, idempotency, expiry
 
 Operations whose idempotency column in 4.1 says `op_id` require `op_id`, a UUIDv7 chosen by the client. UUIDv7 carries "the number of milliseconds since midnight 1 Jan 1970 UTC" in its first 48 bits ([RFC 9562](https://www.rfc-editor.org/rfc/rfc9562), section 5.7), which is what lets the core tell an expired id from an unseen one.
@@ -491,6 +493,7 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | `terminal.resize` | terminals | control | stream | by value | `resize_request` / `resize_response` |
 | `terminal.signal` | terminals | input | stream | at most once | `signal_request` / `signal_response` |
 | `terminal.rename` | terminals | write | terminal | by value | `rename_request` / `rename_response` |
+| `terminal.file` | terminals | read | terminal (local owner only) | none needed | `file_request` / `file_response` |
 | `terminal.close` | terminals | write | terminal | `op_id` | `close_request` / `close_response` |
 | `terminal.respawn` | terminals | write | terminal | `op_id` | `respawn_request` / `respawn_response` |
 | `stream.ack` (`ntf`) | terminals | read | stream | by value | `ack_ntf` / none |
@@ -1154,7 +1157,35 @@ Survivors (lead decisions 8 and 16). Each generation stores the platform's `Reco
 
 The agent terminal's Output actions panel inspects a bounded window of decoded xterm cells ending at the bottom of the current viewport. It joins soft-wrapped rows and offers prompt-shaped lines and visible fences as text. An OSC 8 link uses the target attached to its cells and shows the visible label separately. A snapshot that lost the OSC 8 association can still supply plain text. On repaint and scroll, a row keeps its copy field and status while its text and position still match a current action. A buffer switch, attach or resync discards the previous actions. Before acting on a terminal item the view checks that the item still occurs in that window. See [adapters.md 13.5](adapters.md#135-ui) for Dialogue extraction.
 
-Copy and open are local to the device showing ADE. They send no request to the core and no `terminal.input`. The terminal view filters xterm focus reports even when the program enables them. The actions do not paste or append Enter. A path is copy-only, with its location suffix if present. A web URL opens only through the explicit Open action described in [platform.md 8](platform.md#8-webview-differences-the-ui-must-handle).
+Copy and open are local to the device showing ADE. They send no request to the core and no `terminal.input`. The terminal view filters xterm focus reports even when the program enables them. The actions do not paste or append Enter. In the panel a path is copy-only, with its location suffix if present; in the rows themselves it opens by 4.5.15. A web URL opens only through the explicit Open action described in [platform.md 8](platform.md#8-webview-differences-the-ui-must-handle).
+
+#### 4.5.14 `terminal.file`
+
+Feature `terminal_files` (2.7), a read for the local owner. A paired phone, a role and `ade` cannot negotiate it. Event: an agent prints `src/app.ts:42` and the person wants to see that line in their editor.
+
+`{terminal_id, path}` returns `{file}`: the canonical absolute path of the file, or null. `path` is the text as the program printed it, without the line and the column, which the caller keeps. The core does not read the file, so it cannot say whether the line exists.
+
+1. A relative path is looked up in the terminal's own `cwd`. If there is no such file, it is looked up at the top of the checkout around that folder, because Git and the agents name files from there. No other checkout is tried: the same name there is another file. `~/` is the owner's home folder. An absolute path is taken as it is.
+2. The path is resolved with `Paths::canonicalize`, so no symbolic link or junction is left in it. A network or device path is refused there before it is opened.
+3. The result must be a regular file inside the project's own folder or inside a worktree of the project in state `ready`. A link inside the project that leads out of it is therefore outside. Event: a repository carries a link to a folder of the person's own, and a click would open a file that is not the project's.
+
+Everything else is null: a missing file, a folder, a file elsewhere, a terminal without a project, a removed project. The answer does not say which, and the view keeps such a path copy-only. Errors: `not_found` and `conflict` (a closed terminal). Events: none.
+
+#### 4.5.15 Links in the rows
+
+The view finds addresses and paths in the rows with the detector of 4.5.13, over a soft wrap too, and takes OSC 8 links as they are. An address or a path that the program itself broke into separate lines is separate text, and so is one in a history without wrap marks. A press on a link opens a small menu: the whole address or path, then open and copy. Opening an address follows [platform.md 8](platform.md#8-webview-differences-the-ui-must-handle). A path opens at the computer only, after `terminal.file` found it; on another device it is copy-only.
+
+A press goes either to ADE or to the program, never to both. That is decided when the button goes down and holds until it comes up.
+
+| | Plain press | Ctrl (⌘ on a Mac) | Shift (⌥ on a Mac) |
+| --- | --- | --- | --- |
+| The program does not take the mouse | the menu | opens at once | selects, as before |
+| The program takes the mouse | the program's | the program's | the menu |
+
+- Opening at once is for a link whose text is its address. When an OSC 8 link shows other text, the menu with the whole address comes instead. Event: a program prints "Guide" over an address that the person has not seen.
+- Only the primary button opens a link, and only when it comes up on the link where it went down. A press that moved is a selection, and a second click of a double click selects a word.
+- A tap of a finger on an address is ADE's in every program, because a phone has no Shift. The program does not hear of that tap. Any other tap is the program's.
+- Codex opens a link itself on a plain press and on no other ([its source at 0.180.0](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/transcript_view/input.rs)). Claude Code in full screen opens one with Ctrl, or ⌘ on a Mac, but leaves it to a terminal it takes for xterm.js ([its documentation](https://code.claude.com/docs/en/fullscreen)). ADE calls itself `ADE` and does not answer the query for its version (5.5), so Claude Code has no sign of xterm.js from it. Both presses stay theirs either way, and Shift, or ⌥, brings the menu.
 
 ### 4.6 Settling operations left running at start-up
 

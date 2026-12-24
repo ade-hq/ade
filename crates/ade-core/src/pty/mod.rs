@@ -1,5 +1,7 @@
 //! Core-owned terminals and their connection-local attachments.
 
+mod file;
+pub(crate) use file::find_file;
 mod hand_session;
 #[cfg(test)]
 pub(crate) use hand_session::profile_tests::{SyntheticPaths, synthetic_account};

@@ -7,7 +7,7 @@ import {
 } from "../actions/keys";
 import { isTauri } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal, type ILinkHandler, type IMarker } from "@xterm/xterm";
+import { Terminal, type IMarker } from "@xterm/xterm";
 import {
   Show,
   createEffect,
@@ -26,6 +26,7 @@ import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
 import { copyText, copyUnasked, programCopy } from "./clipboard";
 import { agentPaste, terminalKey } from "./keys";
+import { LinkActions } from "./LinkActions";
 import { terminalOutput, type TerminalOutputAction } from "./output";
 import { optionAsMeta, screenReaderMode } from "./preferences";
 import { suppressTerminalReplies } from "./queries";
@@ -138,6 +139,8 @@ export function TerminalView(props: {
   };
   let liveOutput = false;
   let programCopies = 0;
+  /** Whether a tap is on a link, which then takes it. */
+  let takeTap: ((x: number, y: number) => boolean) | undefined;
   const [size, setSize] = createSignal({ cols: 32, rows: 14 });
   // The PTY takes this view's size only while it owns it (core-ipc 4.5.6).
   const [owner, setOwner] = createSignal(true);
@@ -227,15 +230,6 @@ export function TerminalView(props: {
     return current;
   }
 
-  const agentLinkHandler: ILinkHandler = {
-    allowNonHttpProtocols: true,
-    activate(event) {
-      event.preventDefault();
-      showActions();
-      actionsButton?.focus();
-    },
-  };
-
   function mountTerminal() {
     const terminal = new Terminal({
       cols: 32,
@@ -265,7 +259,9 @@ export function TerminalView(props: {
       theme: terminalTheme(),
       screenReaderMode: screenReaderMode(),
       macOptionIsMeta: optionAsMeta(),
-      linkHandler: agentOutput() ? agentLinkHandler : undefined,
+      // ⌥ selects and reaches a link in a program that takes the mouse, as
+      // Shift does on the other systems (core-ipc 4.5.15).
+      macOptionClickForcesSelection: true,
     });
     suppressTerminalReplies(terminal.parser);
     // A program may write the clipboard, never read it. `liveOutput` keeps an
@@ -599,7 +595,11 @@ export function TerminalView(props: {
       status() === "attached" || terminal.buffer.active.type === "normal";
     terminal.attachCustomWheelEventHandler(mayScroll);
     const endTouch = terminal.screenElement
-      ? handleTouch(terminal.screenElement, mayScroll)
+      ? handleTouch(
+          terminal.screenElement,
+          mayScroll,
+          (x, y) => takeTap?.(x, y) ?? false,
+        )
       : undefined;
     const resizeObserver = new ResizeObserver(scheduleFit);
     resizeObserver.observe(host);
@@ -659,7 +659,7 @@ export function TerminalView(props: {
     mounted()?.terminal.focus();
   }
 
-  async function copyOffered(text: string) {
+  async function copyOffered(text: string, refocus = true) {
     const latest = programCopies;
     const copied = await copyText(text);
     if (latest !== programCopies) return;
@@ -668,20 +668,12 @@ export function TerminalView(props: {
       return;
     }
     setCopyNotice({ kind: "copied" });
-    mounted()?.terminal.focus();
+    if (refocus) mounted()?.terminal.focus();
     setTimeout(() => {
       if (latest === programCopies) setCopyNotice(undefined);
     }, COPIED_MS);
   }
 
-  createEffect(
-    () => [mounted()?.terminal, agentOutput()] as const,
-    ([terminal, enabled]) => {
-      if (terminal) {
-        terminal.options.linkHandler = enabled ? agentLinkHandler : undefined;
-      }
-    },
-  );
   createEffect(
     () => [mounted(), props.terminalId, props.generation] as const,
     ([emulator, id]) => {
@@ -958,6 +950,25 @@ export function TerminalView(props: {
                 </div>
               </Show>
             </div>
+          )}
+        </Show>
+        <Show when={mounted()?.terminal} keyed>
+          {(terminal) => (
+            <Show when={terminal.screenElement}>
+              {(screen) => (
+                <LinkActions
+                  terminal={terminal}
+                  screen={screen()}
+                  client={props.client}
+                  terminalId={props.terminalId}
+                  copy={(value) => {
+                    programCopies++;
+                    void copyOffered(value, false);
+                  }}
+                  onTap={(take) => (takeTap = take)}
+                />
+              )}
+            </Show>
           )}
         </Show>
         <Show when={agentOutput() && actionsOpen()}>

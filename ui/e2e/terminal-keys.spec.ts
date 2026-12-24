@@ -1,7 +1,7 @@
 // ADE-459: which bytes the keys of a terminal send, by what reads them there.
 // The key events are the browser's own; the real layouts of a desktop are
 // pressed in the hosted window (ui/e2e/desktop/real-core.js).
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type {
   Common_CodexDialogueSetup,
   Common_Terminal,
@@ -57,6 +57,8 @@ type Fixture = {
   output(text: string): void;
   /** Every size the view asked for. */
   sizes: string[];
+  /** What the window opened outside itself, in a case that names `files`. */
+  opened: [command: string, args: unknown][];
   /** Whether this device owns the terminal, or another one does. */
   owner(owns: boolean): void;
   update(next: Common_Terminal): void;
@@ -75,6 +77,8 @@ function bridge(
     codexSetup: Common_CodexDialogueSetup;
     clipboard: CopyMode;
     snapshot: string;
+    /** The project's files by their printed path, for the case about links. */
+    files?: Record<string, string>;
   },
 ) {
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -160,6 +164,7 @@ function bridge(
     copies: [],
     commands: [],
     sizes: [],
+    opened: [],
     output(text) {
       const bytes = encoder.encode(text);
       const next = new Uint8Array(history.length + bytes.length);
@@ -259,6 +264,7 @@ function bridge(
                 seq?: number;
                 cols?: number;
                 rows?: number;
+                path?: string;
               };
             };
             if (frame.t === "hello") {
@@ -267,7 +273,11 @@ function bridge(
                 protocol: 1,
                 core,
                 limits,
-                features: ["agents", "accounts"],
+                features: [
+                  "agents",
+                  "accounts",
+                  ...(setup.files ? ["terminal_files"] : []),
+                ],
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
               });
@@ -346,6 +356,11 @@ function bridge(
                 input += bytes;
                 return reply(id, { written: bytes.length });
               }
+              case "terminal.file":
+                if (!setup.files) break;
+                return reply(id, {
+                  file: setup.files[frame.args.path!] ?? null,
+                });
               case "terminal.detach":
                 attached = false;
                 return reply(id, {});
@@ -390,6 +405,12 @@ function bridge(
             });
             return null;
           }
+          case "editor_takes_line":
+            return setup.files ? true : null;
+          case "open_output_url":
+          case "open_file":
+            if (setup.files) fixture.opened.push([command, args]);
+            return null;
           default:
             return null;
         }
@@ -410,6 +431,7 @@ async function open(
     clipboard = "free" as CopyMode,
     snapshot = "",
     mac = false,
+    files = undefined as Record<string, string> | undefined,
   } = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -430,6 +452,7 @@ async function open(
     codexSetup,
     clipboard,
     snapshot,
+    files,
   });
   await page.goto(`/?project=${teamProject.id}&tab=terminals`);
   await expect(
@@ -730,6 +753,12 @@ async function outputRead(page: Page, text: string, mark: string) {
   await expect(page.locator(".xterm-rows")).toContainText(mark);
 }
 const notice = (page: Page) => page.locator(".terminal-copy");
+const openedOutside = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { ADE_KEYS_FIXTURE: Fixture }).ADE_KEYS_FIXTURE
+        .opened,
+  );
 
 test("a program copies, and never reads the clipboard", async ({ page }) => {
   await open(page, role);
@@ -1131,12 +1160,12 @@ test.describe("a finger on a phone", () => {
     );
     await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
 
-    const panel = page.locator(".terminal-output-toggle");
-    await expect(panel).toHaveAttribute("aria-expanded", "false");
+    const menu = page.locator(".link-menu");
     await tap("Guide");
-    await expect(panel).toHaveAttribute("aria-expanded", "true");
-    await panel.click();
-    await expect(panel).toHaveAttribute("aria-expanded", "false");
+    await expect(menu).toContainText("https://destination.example/guide");
+    // The row above: the menu lies over the ones below.
+    await tap("ready");
+    await expect(menu).toHaveCount(0);
 
     expect(await input(page)).toBe("");
     await outputRead(page, "\x1b[?1000h\x1b[?1006h", "mark-2");
@@ -1152,6 +1181,134 @@ test.describe("a finger on a phone", () => {
       .poll(() => sequences(page))
       .toEqual([`[<0;2;${row}M`, `[<0;2;${row}m`]);
   });
+
+  test("takes a tap on an address from an agent", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(
+      browserName !== "chromium",
+      "decided on the touch, before an engine makes anything of it",
+    );
+    await openPhone(page, role);
+    await outputRead(
+      page,
+      "\x1b[?1000h\x1b[?1006hsrc/app.ts:42\r\nhttps://example.org/start\r\n",
+      "mark-1",
+    );
+    const menu = page.locator(".link-menu");
+    const tap = async (text: string) => {
+      const box = (await drawn(page, text).boundingBox())!;
+      await page.touchscreen.tap(box.x + 12, box.y + box.height / 2);
+    };
+    // A path opens nothing on a phone, so that tap stays the agent's.
+    await tap("src/app.ts");
+    await expect.poll(async () => (await sequences(page)).length).toBe(2);
+    await expect(menu).toHaveCount(0);
+    await tap("example.org");
+    await expect(menu).toContainText("https://example.org/start");
+    expect((await sequences(page)).length).toBe(2);
+  });
+});
+
+// ADE-460. xterm has no engine's own way from a press to a link, so one engine.
+test("a press on a link is ADE's or the program's, never both", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "the same way in either engine");
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __ADE_DESKTOP__: { locale: "ru-RU", editorSupported: true },
+    });
+    localStorage.setItem(
+      "ade.desktop.editor.v1",
+      JSON.stringify({ id: "code" }),
+    );
+  });
+  const file = "/home/user/project/demo/src/app.ts";
+  await open(page, role, { files: { "src/app.ts": file } });
+  await expect
+    .poll(async () => (await recorded(page, "sizes")).length)
+    .toBeGreaterThan(0);
+  const field = page.locator(".project-terminals .terminal-screen");
+  await field.scrollIntoViewIfNeeded();
+  // Longer than a row, so it goes over a wrap.
+  const long = `https://example.org/${"long".repeat(
+    Number(await field.getAttribute("data-cols")) / 4,
+  )}`;
+  await outputRead(
+    page,
+    [
+      "https://example.org/start.",
+      long,
+      "src/app.ts:42:7: error",
+      "src/gone.ts:3",
+      "\x1b]8;;vscode://settings/x\x07Guide\x1b]8;;\x07",
+      "",
+    ].join("\r\n"),
+    "mark-1",
+  );
+  const rows = page.locator(".xterm-rows > div");
+  const menu = page.locator(".link-menu");
+  const choices = menu.getByRole("button");
+  async function press(row: Locator, key?: "Shift" | "Control") {
+    const box = (await row.boundingBox())!;
+    if (key) await page.keyboard.down(key);
+    await page.mouse.move(box.x + 12, box.y + box.height / 2, { steps: 4 });
+    await page.mouse.down();
+    await page.mouse.up();
+    if (key) await page.keyboard.up(key);
+  }
+  const start = rows.filter({ hasText: "example.org/start" });
+
+  await press(start);
+  await expect(menu).toContainText("https://example.org/start");
+  expect(await openedOutside(page)).toEqual([]);
+  await choices.filter({ hasText: "Открыть в браузере" }).click();
+  const opened: Fixture["opened"] = [
+    ["open_output_url", { target: "https://example.org/start" }],
+  ];
+  await expect.poll(() => openedOutside(page)).toEqual(opened);
+  await expect(menu).toHaveCount(0);
+
+  // The second row of the wrapped address stands for all of it.
+  await press(rows.filter({ hasText: "longlong" }).nth(1));
+  await expect(menu.locator(".link-menu-target")).toHaveText(long);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+
+  await press(rows.filter({ hasText: "src/app.ts" }), "Control");
+  opened.push([
+    "open_file",
+    { id: "code", file, place: { line: 42, column: 7 } },
+  ]);
+  await expect.poll(() => openedOutside(page)).toEqual(opened);
+  await expect(menu).toHaveCount(0);
+
+  // What does not open at once says why in the menu.
+  await press(rows.filter({ hasText: "src/gone.ts" }), "Control");
+  await expect(menu).toContainText("Файла нет в папках проекта");
+  await expect(choices).toHaveText(["Копировать путь"]);
+  // The menu lies over the next row.
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await press(rows.filter({ hasText: "Guide" }), "Control");
+  await expect(menu).toContainText("vscode://settings/x");
+  await expect(choices).toHaveText(["Копировать ссылку"]);
+  await page.keyboard.press("Escape");
+  expect(await input(page)).toBe("");
+
+  // Now the program takes the mouse.
+  await outputRead(page, "\x1b[?1000h\x1b[?1006h", "mark-2");
+  const heard = async () => (await input(page)).split("\x1b").length - 1;
+  await press(start);
+  await expect.poll(heard).toBe(2);
+  await expect(menu).toHaveCount(0);
+  await press(start, "Shift");
+  await expect(menu).toContainText("https://example.org/start");
+  expect(await heard()).toBe(2);
+  expect(await openedOutside(page)).toEqual(opened);
 });
 
 test("a new theme tells the program nothing, asked or not", async ({

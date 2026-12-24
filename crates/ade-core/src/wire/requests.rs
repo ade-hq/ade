@@ -253,6 +253,7 @@ requests! {
     TerminalResize(Call<terminals::ResizeArgs>) => "terminal.resize", "terminals", "resize_request";
     TerminalSignal(Call<terminals::SignalArgs>) => "terminal.signal", "terminals", "signal_request";
     TerminalRename(Call<terminals::RenameArgs>) => "terminal.rename", "terminals", "rename_request";
+    TerminalFile(Call<terminals::FileArgs>) => "terminal.file", "terminals", "file_request";
     TerminalClose(IdempotentCall<terminals::CloseArgs>) => "terminal.close", "terminals", "close_request";
     TerminalRespawn(IdempotentCall<terminals::RespawnArgs>) => "terminal.respawn", "terminals", "respawn_request";
     LanStatus(Call<EmptyArgs>) => "lan.status", "lan", "status_request";
