@@ -23,8 +23,8 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            AccountSignIn, HomeLocation, LimitSource, ReadLimitsResult, SignInSource, SignInState,
-            parse_limit_timestamp,
+            AccountSignIn, HomeLocation, LimitSource, LimitVerdict, ReadLimitsResult, SignInSource,
+            SignInState, parse_limit_timestamp,
         },
         usage::UsageNoneWhy,
     },
@@ -355,11 +355,12 @@ impl Service {
                     .as_ref()
                     .and_then(|kept| parse_limit_timestamp(&kept.read_at))
                     .is_none_or(|kept| kept < given);
-                // Numbers from the client's own copy: the service gave nothing new.
-                let old = (at - given > PROOF_MS).then_some(UsageNoneWhy::ClaudeNoAnswer);
-                if ask == Ask::Beside && (old.is_some() || !newer) {
+                if ask == Ask::Beside && !newer {
                     return Ok(());
                 }
+                // Numbers from the client's own copy: the service gave nothing new.
+                let old = (ask != Ask::Beside && at - given > PROOF_MS)
+                    .then_some(UsageNoneWhy::ClaudeNoAnswer);
                 let reading = if newer {
                     let limits = &self.accounts.limits;
                     Some(limits.reading(source, windows, true, given))
@@ -406,6 +407,9 @@ impl Service {
             Asked::Said(Some(Said::Named), _) if start == Start::Again => {
                 return Ok(Live::SignIn(by_answer(now())));
             }
+            // The service refuses the numbers for some minutes after several starts in a row. The
+            // stored ones say whether there is room, and without room nothing more is asked.
+            Asked::Said(Some(Said::Named), turn) if self.claude_room(&row.account.id)? => turn,
             Asked::Unable(_, turn) | Asked::Said(Some(Said::Organisation), turn)
                 if start == Start::ByHand =>
             {
@@ -417,6 +421,14 @@ impl Service {
         Ok(self
             .claude_status(row, false, Some(cwd), turn)
             .map_or(Live::NoAnswer, Live::SignIn))
+    }
+
+    /// Whether the stored reading shows room and is fresh enough for a move, by the time at which
+    /// the service gave it.
+    fn claude_room(&self, id: &str) -> Result<bool> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let row = get(&handle.lock().expect("store poisoned"), id)?;
+        Ok(self.move_verdict(row.account.limits) == LimitVerdict::Room)
     }
 
     /// The sign-in for a check. `signed_in` is true right after a sign-in that the client itself

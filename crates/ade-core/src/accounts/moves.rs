@@ -302,7 +302,14 @@ impl Service {
                         && live.method.as_deref() == Some("claude.ai") => {}
                 Live::SignIn(_) => return Err(metered(id, request.confirm_spend)),
                 Live::Nobody => return Err(skipped(id, MoveSkipReason::SignedOut)),
-                Live::NoAnswer => return Err(skipped(id, MoveSkipReason::ReadingUnknown)),
+                Live::NoAnswer => {
+                    let row = get(&handle.lock().expect("store poisoned"), id)?;
+                    let reason = match self.target_verdict(&row) {
+                        LimitVerdict::Full => MoveSkipReason::ReadingFull,
+                        _ => MoveSkipReason::ReadingUnknown,
+                    };
+                    return Err(skipped(id, reason));
+                }
             }
         }
         if request.client == AccountClient::Codex {
