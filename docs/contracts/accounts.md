@@ -324,7 +324,7 @@ For a client, a launch uses the first rule that names an account:
 
 Before applying this order, the core validates any supplied project and role. An unknown or removed role gives `not_found` with `details.kind: "role"`. A live role from another project gives `invalid_argument` with `details.pointer: "/args/role_id"` and `details.reason: "project_mismatch"` when both IDs are supplied.
 
-If no rule names one: `no_account` (`details.client`). The rule that names an account decides, and resolution never falls through to a later rule when that account cannot be used: a home that is missing, a sign-in that is `signed_out` or `expired`, or a client that is not installed gives `account_unusable` with `details.reason` and `details.account_id`, so the owner sees why instead of silently getting another account. The vendor's limits are not part of resolution; a session that hits its limit can be moved (section 5). The owner's subscription ceiling and project share are checked after resolution, with the same no-fall-through rule (4.4). `account.resolve` returns the `AccountBinding` (`client`, `account_id`, `resolved_by`) a launch would use, so the UI shows the account before the start. It does not report a hold: a plain tab opens on a held account as before, since a hold stops only the starts of agents.
+If no rule names one: `no_account` (`details.client`, and `details.reason: "no_default"` when the client has accounts and none of them is the default). The rule that names an account decides, and resolution never falls through to a later rule when that account cannot be used: a home that is missing, a sign-in that is `signed_out` or `expired`, or a client that is not installed gives `account_unusable` with `details.reason` and `details.account_id`, so the owner sees why instead of silently getting another account. The vendor's limits are not part of resolution; a session that hits its limit can be moved (section 5). The owner's subscription ceiling and project share are checked after resolution, with the same no-fall-through rule (4.4). `account.resolve` returns the `AccountBinding` (`client`, `account_id`, `resolved_by`) a launch would use, so the UI shows the account before the start. It does not report a hold: a plain tab opens on a held account as before, since a hold stops only the starts of agents.
 
 ### 3.2 The environment per client
 
@@ -785,7 +785,7 @@ A tab whose bindings change publishes `terminal.updated` as usual.
 
 | Code | Retryable | Meaning; `details` |
 | --- | --- | --- |
-| `no_account` | no | No rule of 3.1 names an account. `client`. |
+| `no_account` | no | No rule of 3.1 names an account. `client`; `reason`: `no_default` when the client has accounts and none of them is the default. |
 | `account_unusable` | no | The account a rule named cannot start. `account_id`, `reason`: `home_missing`, `own_home` (the person's own OpenCode 2 folder, 2.3), `signed_out`, `expired`, `client_not_installed`, `runtime_unavailable` (a created Qwen home whose shared runtime directory cannot be made, 3.2), and the gate reasons of 4.4: `ceiling_reached`, `ceiling_unknown`, `share_reached`, `share_unknown`, with `limit_percent` and, when known, `percent`, `window` and `resets_at`. `account_held`, with `until`: the account is on hold ([pick.md](pick.md#policy-holds-and-exceptions-operations)). |
 | `home_not_a_directory` | no | `path`. |
 | `home_taken` | no | A live account of another client has this home (2.3). `account_id`. |
