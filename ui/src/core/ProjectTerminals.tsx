@@ -69,6 +69,7 @@ import {
 import { useControlActions } from "./ApprovalRows";
 import { rosterTitle } from "./RoleControl";
 import type { RoleTask } from "./CoreRoster";
+import type { RolePlaces } from "./RolePlace";
 import type { AttemptedLaunch } from "./launch-account";
 import { StartError } from "./StartError";
 import { endedUnreported } from "./ended-unreported";
@@ -952,6 +953,8 @@ export function ProjectTerminals(props: {
   agentTab: string;
   /** The task a role holds, from the task journal; none without it. */
   taskOf?: (roleId: string) => RoleTask | null;
+  /** Where a role works, for its «⋯». */
+  places?: RolePlaces;
 }) {
   const heading = createUniqueId();
   const panelId = createUniqueId();
@@ -1437,6 +1440,7 @@ export function ProjectTerminals(props: {
             }
             onScreen={managed() ? undefined : showScreen}
             task={props.taskOf?.(activeAtMount.agent!.role_id)}
+            places={props.places}
           />
         );
       }}

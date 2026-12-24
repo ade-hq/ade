@@ -41,12 +41,14 @@ import {
   createSingleStartSelection,
 } from "../core/SingleAgent";
 import { CoreWorktreeTab } from "../core/WorktreePanel";
-import { taskFolder } from "../core/worktree-people";
+import type { RolePlaces } from "../core/RolePlace";
+import { agentFolder, agentTask, taskFolder } from "../core/worktree-people";
 import {
   ProjectsSourceContext,
   leadingAgentTerminal,
   singleAgentMode,
   type Project,
+  type Worktree,
 } from "../data/projects-source";
 import { desktopWindow } from "../desktop";
 import { folderName, isRendered } from "../format";
@@ -209,6 +211,23 @@ export function ProjectPage(props: {
       ),
     );
   };
+  const showFolder = (folder: Worktree) => {
+    tabs.select("worktree");
+    focusWhen(() => {
+      const row = article?.querySelector<HTMLElement>(
+        `[data-worktree="${CSS.escape(folder.id)}"]`,
+      );
+      // Only while it is where the press led: a click in a row that
+      // could always take the focus would outline it.
+      if (row && !row.hasAttribute("tabindex")) {
+        row.tabIndex = -1;
+        row.addEventListener("blur", () => row.removeAttribute("tabindex"), {
+          once: true,
+        });
+      }
+      return row;
+    });
+  };
   const taskPlaces: TaskPlaces = {
     terminal(roleId) {
       const id = roster
@@ -222,25 +241,7 @@ export function ProjectPage(props: {
       if (!found || typeof found === "string") return found;
       return {
         name: folderName(found),
-        open() {
-          tabs.select("worktree");
-          focusWhen(() => {
-            const row = article?.querySelector<HTMLElement>(
-              `[data-worktree="${CSS.escape(found.id)}"]`,
-            );
-            // Only while it is where the press led: a click in a row that
-            // could always take the focus would outline it.
-            if (row && !row.hasAttribute("tabindex")) {
-              row.tabIndex = -1;
-              row.addEventListener(
-                "blur",
-                () => row.removeAttribute("tabindex"),
-                { once: true },
-              );
-            }
-            return row;
-          });
-        },
+        open: () => showFolder(found),
       };
     },
   };
@@ -300,6 +301,29 @@ export function ProjectPage(props: {
     const tree = terminals?.worktrees().find((tree) => tree.id === id);
     setCodeFolder(tree?.id ?? "");
   };
+  const folderTaskRead = () =>
+    team.failed() ? "failed" : (team.settled()?.team.tasks ?? null);
+  const rolePlaces: RolePlaces | undefined =
+    core && !props.project.sandbox
+      ? {
+          of(terminal) {
+            const folder = agentFolder(terminal, core.worktrees(projectId));
+            if (!folder) return null;
+            const tasks = folderTaskRead();
+            if (tasks === null) return { folder, task: "unread" };
+            if (tasks === "failed") return { folder, task: tasks };
+            const roleId = terminal.agent?.role_id ?? "";
+            const held = roleTask(team.settled(), roleId);
+            return { folder, task: agentTask(tasks, folder, roleId, held) };
+          },
+          task: links.onTask,
+          folder: showFolder,
+          changes(folder) {
+            setCodeFolder(folder.location === "main" ? "" : folder.id);
+            links.onTab("code");
+          },
+        }
+      : undefined;
   // Only a new choice of an agent moves the folder, not a change of its
   // terminal. A look at a plain shell keeps what the person chose.
   const chosenAgent = createMemo(() => {
@@ -516,6 +540,7 @@ export function ProjectPage(props: {
                       }}
                       onOpenTerminal={(id) => openTerminal(id, "terminal")}
                       onTerminals={() => links.onTab("terminals")}
+                      places={rolePlaces}
                     >
                       {blocks}
                     </SingleAgent>
@@ -591,6 +616,7 @@ export function ProjectPage(props: {
                 open={terminalsOpen()}
                 sandbox={props.project.sandbox}
                 taskOf={(roleId) => roleTask(team.settled(), roleId)}
+                places={rolePlaces}
                 single={single()}
                 agentEntry={() => (
                   <Show
@@ -701,9 +727,7 @@ export function ProjectPage(props: {
               core={core}
               project={props.project}
               open={props.active && tabs.selected() === "worktree"}
-              tasks={
-                team.failed() ? "failed" : (team.settled()?.team.tasks ?? null)
-              }
+              tasks={folderTaskRead()}
               links={{ terminal: showTerminal, task: links.onTask }}
             />
           ) : (

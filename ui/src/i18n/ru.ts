@@ -1641,6 +1641,8 @@ export const ru: typeof en = {
         }),
       remove: "Удалить роль",
       more: "Ещё действия",
+      /** ADE-539: opens «Код» at the folder the agent works in. */
+      viewChanges: "Посмотреть изменения",
       dialog: "Диалог",
       cancel: "Отмена",
       account: "Аккаунт",
