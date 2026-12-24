@@ -174,8 +174,8 @@ export const endsWithReset = ({
 
 /** Why the project's plan started nothing, and when it could. */
 export type PlanRefusal =
-  | { cause: "limits" | "other"; until?: string }
-  | { cause: "unread" | "sign_in" }
+  | { cause: "limits" | "unread" | "other"; until?: string }
+  | { cause: "sign_in" }
   /** The only client that was weighed. */
   | { cause: "no_account"; client: string };
 
@@ -212,7 +212,7 @@ export function planRefusal(
   if (passes.some(({ reasons }) => has(reasons, limitReasons)))
     return { cause: "limits", ...until };
   if (passes.some(({ reasons }) => has(reasons, unreadReasons)))
-    return { cause: "unread" };
+    return { cause: "unread", ...until };
   if (passes.length) return { cause: "other", ...until };
   if (rows.some(({ reasons }) => has(reasons, signInReasons)))
     return { cause: "sign_in" };
@@ -250,7 +250,7 @@ export function planRefusalText(
     case "limits":
       return words.limits(running, refusal.until);
     case "unread":
-      return words.unread(running);
+      return words.unread(running, refusal.until);
     case "sign_in":
       return words.signIn(running);
     case "no_account":
