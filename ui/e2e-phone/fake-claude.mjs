@@ -7,6 +7,9 @@
 // writes the transcript with one response's usage and reports
 // UserPromptSubmit (working), the next reports Stop (waiting for you).
 //
+// ADE-707: a Stop that the hook answers with a request (tasks.md 3.3) does not
+// end the turn. The client goes on and stops again.
+//
 // ADE-171: when the core that started the role has ADE_E2E_TASKS (the task
 // path run of scripts/desktop-e2e.sh), a line `ade ["task","show",...]` typed
 // into the tab runs the role's own `ade` (ADE_CLI, with the role's control)
@@ -43,10 +46,11 @@ const folder = join(
 );
 const transcript = join(folder, `${session}.jsonl`);
 
+/** What the hook printed for the client. */
 function report(event, payload) {
   const command = hooks[event]?.[0]?.hooks?.[0]?.command;
   if (!command) throw new Error(`No ${event} hook in the settings`);
-  execSync(command, {
+  return execSync(command, {
     input: JSON.stringify({
       session_id: session,
       transcript_path: transcript,
@@ -54,8 +58,25 @@ function report(event, payload) {
       hook_event_name: event,
       ...payload,
     }),
-    stdio: ["pipe", "ignore", "inherit"],
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "inherit"],
   });
+}
+
+/**
+ * Ends a turn as Claude Code 2.1.357 does (recorded): after a request in the
+ * hook's answer the same turn goes on, and its next Stop has stop_hook_active.
+ * This agent never does what is asked, so a hook that asks for ever keeps it
+ * here and its turn never ends.
+ */
+function stop() {
+  let active = false;
+  for (;;) {
+    const printed = report("Stop", { stop_hook_active: active }).trim();
+    const answer = printed && JSON.parse(printed).hookSpecificOutput;
+    if (answer?.hookEventName !== "Stop" || !answer.additionalContext) return;
+    active = true;
+  }
 }
 
 report("SessionStart", { source: resume ? "resume" : "startup" });
@@ -70,7 +91,7 @@ process.stdout.write(
 const launchPrompt = args.indexOf("--");
 if (process.env.ADE_E2E_TASKS && launchPrompt >= 0 && args[launchPrompt + 1]) {
   report("UserPromptSubmit", { prompt: args[launchPrompt + 1] });
-  report("Stop", { stop_hook_active: false });
+  stop();
 }
 let turn = 0;
 let working = false;
@@ -120,7 +141,7 @@ lines.on("line", (line) => {
     return;
   }
   if (working) {
-    report("Stop", { stop_hook_active: false });
+    stop();
     working = false;
     process.stdout.write(`ADE65 waiting ${turn}\r\n`);
     return;
