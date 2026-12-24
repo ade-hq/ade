@@ -34,7 +34,29 @@ export class CoreBye extends Error {
 export class CoreSilent extends Error {}
 
 /** This side closed the connection itself, so its end is no failure. */
-export class ClosedHere extends Error {}
+export class ClosedHere extends Error {
+  constructor(
+    message: string,
+    /** The request had gone out: whether the core got it is not known. */
+    readonly cut = false,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * The connection ended before the core answered this request. Why it ended is
+ * told to the connection's own listeners (`onClose`).
+ */
+export class RequestLost extends Error {
+  constructor(
+    message: string,
+    /** As in `ClosedHere`. */
+    readonly cut: boolean,
+  ) {
+    super(message);
+  }
+}
 
 /** How long the core may take from an open connection to its `welcome`. */
 const WELCOME_BOUND_MS = 15_000;
@@ -45,6 +67,8 @@ type Response = Extract<ServerFrame, { t: "res" }>;
 type Pending = {
   settle: (response: Response) => void;
   reject: (error: Error) => void;
+  /** Handed to the carrier, so the core may have it. */
+  sent: boolean;
 };
 type Listener<T> = (frame: T) => void;
 
@@ -167,6 +191,7 @@ export class CoreClient {
         "task_diff",
         "worktree_changes",
         "worktree_commits",
+        "terminal_files",
         "project_run",
         "owner_pages",
         "worktree_cleanup",
@@ -251,7 +276,7 @@ export class CoreClient {
     opId?: string,
     accept?: Listener<Result<K>>,
   ): Promise<Result<K>> {
-    if (this.failure) return Promise.reject(this.failure);
+    if (this.failure) return Promise.reject(unanswered(this.failure, false));
     if (this.pending.size >= this.welcome.limits.max_inflight)
       return Promise.reject(new Error("Core request limit reached"));
     const id = this.nextId;
@@ -260,7 +285,8 @@ export class CoreClient {
       return Promise.reject(new Error("Core request id still in use"));
 
     const signal = deferred<Result<K>>();
-    this.pending.set(id, {
+    const request: Pending = {
+      sent: false,
       settle(response) {
         if (!response.ok) {
           signal.reject(new CoreError(response.error));
@@ -277,21 +303,27 @@ export class CoreClient {
         }
       },
       reject: signal.reject,
-    });
-    void this.send({
-      t: "req",
-      id,
-      op,
-      args,
-      ...(opId ? { op_id: opId } : {}),
-    }).catch((error: unknown) => {
+    };
+    this.pending.set(id, request);
+    void this.send(
+      {
+        t: "req",
+        id,
+        op,
+        args,
+        ...(opId ? { op_id: opId } : {}),
+      },
+      () => {
+        request.sent = true;
+      },
+    ).catch((error: unknown) => {
       this.pending.delete(id);
       signal.reject(error);
     });
     return signal.promise;
   }
 
-  private send(frame: ClientFrame): Promise<void> {
+  private send(frame: ClientFrame, sending?: () => void): Promise<void> {
     if (this.failure) return Promise.reject(this.failure);
     const limit = this.negotiated?.limits.max_frame_bytes ?? PREFACE_LIMIT;
     let text: string;
@@ -304,6 +336,7 @@ export class CoreClient {
     }
     const sent = this.sends.then(async () => {
       if (this.failure) throw this.failure;
+      sending?.();
       await this.carrier.send(text);
     });
     this.sends = sent.catch((error: unknown) => this.fail(asError(error)));
@@ -352,7 +385,8 @@ export class CoreClient {
     this.failure = error;
     this.handshake?.reject(error);
     this.handshake = undefined;
-    for (const request of this.pending.values()) request.reject(error);
+    for (const request of this.pending.values())
+      request.reject(unanswered(error, request.sent));
     this.pending.clear();
     this.carrier.close();
     for (const listener of this.closures) listener(error);
@@ -361,6 +395,15 @@ export class CoreClient {
     this.responses.clear();
     this.closures.clear();
   }
+}
+
+/** What a request is told when the connection ends; `cut`: it had gone out. */
+function unanswered(ended: Error, cut: boolean): Error {
+  // A goodbye of the core says why by its code.
+  if (ended instanceof CoreBye) return ended;
+  if (ended instanceof ClosedHere)
+    return cut ? new ClosedHere(ended.message, true) : ended;
+  return new RequestLost(ended.message, cut);
 }
 
 function asError(error: unknown): Error {

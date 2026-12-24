@@ -193,6 +193,7 @@ impl Call {
                 | Request::WorktreeCleanupLog(_)
                 | Request::WorktreeChanges(_)
                 | Request::WorktreeCommits(_)
+                | Request::TerminalFile(_)
                 | Request::EventWait(_)
                 | Request::TaskList(_)
                 | Request::TaskGet(_)
@@ -303,6 +304,7 @@ impl Service {
                 && !features.worktree_cleanup)
             || (op == crate::wire::worktrees::CHANGES_OP && !features.worktree_changes)
             || (op == crate::wire::worktrees::COMMITS_OP && !features.worktree_commits)
+            || (op == crate::wire::terminals::FILE_OP && !features.terminal_files)
         {
             Err(DecodeError::UnknownOp { id, op: op.clone() })
         } else {
@@ -1270,7 +1272,12 @@ impl Service {
             }
             Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
             Request::AccountCheckSignIn(call) => {
-                object(self.check_sign_in(&call.args.account_id, Some(principal))?)
+                let id = &call.args.account_id;
+                object(if call.args.same_account == Some(true) {
+                    self.same_account(id, Some(principal))?
+                } else {
+                    self.check_sign_in(id, Some(principal))?
+                })
             }
             Request::AccountReadLimits(call) => {
                 let result = self.read_account_limits(&call.args.account_id)?;
@@ -1935,6 +1942,9 @@ fn dispatch_module(
             service.with_git_context(store, |context| {
                 git_response(git::worktree_commits(context, &call.args))
             })
+        }
+        Request::TerminalFile(call) => {
+            crate::pty::find_file(service.platform.paths.as_ref(), store, &call.args).map(object)
         }
         Request::WorktreeCreate(call) => {
             let request = &receipt.ok_or_else(internal)?.request;

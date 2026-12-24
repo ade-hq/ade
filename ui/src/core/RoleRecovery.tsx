@@ -13,7 +13,7 @@ import { useNotice } from "../shell/notice";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { strings } from "../strings";
 import { useControlActions } from "./ApprovalRows";
-import { ErrorMessage } from "./parts";
+import { ErrorMessage, createAnswerView } from "./parts";
 import "./control.css";
 
 const text = () => strings.control.recovery;
@@ -83,6 +83,7 @@ export function RecoveryForm(props: {
     current()?.authority === "outside" && authority() !== "outside";
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
   let form: HTMLFormElement | undefined;
   // From the palette's other tab, without a scroll (arrival.ts).
   onSettled(() =>
@@ -241,7 +242,9 @@ export function RecoveryForm(props: {
         </button>
       </div>
       <Show when={error()}>
-        {(failure) => <ErrorMessage error={failure().cause} />}
+        {(failure) => (
+          <ErrorMessage error={failure().cause} place={answer.place} />
+        )}
       </Show>
     </form>
   );

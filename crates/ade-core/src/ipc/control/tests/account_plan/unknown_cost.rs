@@ -14,6 +14,14 @@ const SESSION: &str = "ses_fixture";
 /// client. Gives how many servers were started, which is the first step of a launch, and the
 /// clients.
 pub(super) fn fake_opencode(core: &Core) -> (Arc<AtomicUsize>, mpsc::Receiver<Launch>) {
+    fake_opencode_with(core, Vec::new())
+}
+
+/// `sign_in`: the settings that come with the account's sign-in. Only a server knows them.
+pub(super) fn fake_opencode_with(
+    core: &Core,
+    sign_in: Vec<Value>,
+) -> (Arc<AtomicUsize>, mpsc::Receiver<Launch>) {
     let program = core.root.path().join("bin/opencode2");
     fs::write(&program, "").unwrap();
     let servers = Arc::new(AtomicUsize::new(0));
@@ -28,7 +36,7 @@ pub(super) fn fake_opencode(core: &Core) -> (Arc<AtomicUsize>, mpsc::Receiver<La
             }
             if args.first().is_some_and(|arg| arg == "serve") {
                 started.fetch_add(1, Ordering::SeqCst);
-                serve(&ctx);
+                serve(&ctx, sign_in.clone());
                 return;
             }
             let session = args.windows(2).find(|pair| pair[0] == "--session");
@@ -54,15 +62,17 @@ fn until_the_end(ctx: &ProcCtx) {
 struct Standin {
     info: Value,
     settings: PathBuf,
+    sign_in: Vec<Value>,
     directory: Mutex<Value>,
 }
 
-fn serve(ctx: &ProcCtx) {
+fn serve(ctx: &ProcCtx, sign_in: Vec<Value>) {
     let path = |name: &str| PathBuf::from(ctx.environment().get(OsStr::new(name)).unwrap());
     let standin = Arc::new(Standin {
         info: json!({"version":"2.5.1", "pid":ctx.pid(),
             "paths":{"tmp":path("TMPDIR").canonicalize().unwrap()}}),
         settings: path("OPENCODE_CONFIG"),
+        sign_in,
         directory: Mutex::default(),
     });
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -136,7 +146,9 @@ impl Standin {
             ("GET", "/api/config") => {
                 let own: Value =
                     serde_json::from_slice(&fs::read(&self.settings).unwrap()).unwrap();
-                json!([{"type":"document", "path":self.settings, "info":own}])
+                let mut entries = self.sign_in.clone();
+                entries.push(json!({"type":"document", "path":self.settings, "info":own}));
+                json!(entries)
             }
             ("GET", "/api/plugin") => json!({"data":[{"id":"standin"}]}),
             ("GET", "/api/agent") => json!({"data":[{"id":"build"}]}),

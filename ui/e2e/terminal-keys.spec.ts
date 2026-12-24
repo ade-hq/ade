@@ -1,7 +1,7 @@
 // ADE-459: which bytes the keys of a terminal send, by what reads them there.
 // The key events are the browser's own; the real layouts of a desktop are
 // pressed in the hosted window (ui/e2e/desktop/real-core.js).
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type {
   Common_CodexDialogueSetup,
   Common_Terminal,
@@ -57,6 +57,8 @@ type Fixture = {
   output(text: string): void;
   /** Every size the view asked for. */
   sizes: string[];
+  /** What the window opened outside itself, in a case that names `files`. */
+  opened: [command: string, args: unknown][];
   /** Whether this device owns the terminal, or another one does. */
   owner(owns: boolean): void;
   update(next: Common_Terminal): void;
@@ -75,6 +77,8 @@ function bridge(
     codexSetup: Common_CodexDialogueSetup;
     clipboard: CopyMode;
     snapshot: string;
+    /** The project's files by their printed path, for the case about links. */
+    files?: Record<string, string>;
   },
 ) {
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -160,6 +164,7 @@ function bridge(
     copies: [],
     commands: [],
     sizes: [],
+    opened: [],
     output(text) {
       const bytes = encoder.encode(text);
       const next = new Uint8Array(history.length + bytes.length);
@@ -259,6 +264,7 @@ function bridge(
                 seq?: number;
                 cols?: number;
                 rows?: number;
+                path?: string;
               };
             };
             if (frame.t === "hello") {
@@ -267,7 +273,11 @@ function bridge(
                 protocol: 1,
                 core,
                 limits,
-                features: ["agents", "accounts"],
+                features: [
+                  "agents",
+                  "accounts",
+                  ...(setup.files ? ["terminal_files"] : []),
+                ],
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
               });
@@ -346,6 +356,11 @@ function bridge(
                 input += bytes;
                 return reply(id, { written: bytes.length });
               }
+              case "terminal.file":
+                if (!setup.files) break;
+                return reply(id, {
+                  file: setup.files[frame.args.path!] ?? null,
+                });
               case "terminal.detach":
                 attached = false;
                 return reply(id, {});
@@ -390,6 +405,12 @@ function bridge(
             });
             return null;
           }
+          case "editor_takes_line":
+            return setup.files ? true : null;
+          case "open_output_url":
+          case "open_file":
+            if (setup.files) fixture.opened.push([command, args]);
+            return null;
           default:
             return null;
         }
@@ -410,6 +431,7 @@ async function open(
     clipboard = "free" as CopyMode,
     snapshot = "",
     mac = false,
+    files = undefined as Record<string, string> | undefined,
   } = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -430,6 +452,7 @@ async function open(
     codexSetup,
     clipboard,
     snapshot,
+    files,
   });
   await page.goto(`/?project=${teamProject.id}&tab=terminals`);
   await expect(
@@ -730,6 +753,12 @@ async function outputRead(page: Page, text: string, mark: string) {
   await expect(page.locator(".xterm-rows")).toContainText(mark);
 }
 const notice = (page: Page) => page.locator(".terminal-copy");
+const openedOutside = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { ADE_KEYS_FIXTURE: Fixture }).ADE_KEYS_FIXTURE
+        .opened,
+  );
 
 test("a program copies, and never reads the clipboard", async ({ page }) => {
   await open(page, role);
@@ -916,7 +945,7 @@ for (const width of [390, 800, 1024, 1200, 1440])
         await rows.hover({
           position: { x: 24, y: over.y + over.height - y + 9 },
         });
-        const scrollbar = screen.locator(".scrollbar.vertical");
+        const scrollbar = screen.locator(".xterm-scrollbar.xterm-vertical");
         await expect(scrollbar).toHaveClass(/\bvisible\b/);
         // The Russian notice reaches the scrollbar at every width but 1024 px;
         // the English one is too short for that at 1440 px.
@@ -959,3 +988,405 @@ for (const width of [390, 800, 1024, 1200, 1440])
         });
       }
     });
+
+// ADE-461: xterm takes the touch from the browser, and each engine has its own
+// way from a touch to the mouse and the focus, so these cases run in both.
+test.describe("a finger on a phone", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  const grid = (page: Page) => page.locator(".project-terminals .xterm-screen");
+  const drawn = (page: Page, text: string) =>
+    page.locator(".xterm-rows > div").filter({ hasText: text });
+
+  async function openPhone(page: Page, terminal: Common_Terminal) {
+    await open(page, terminal, { width: 390 });
+    await expect
+      .poll(async () => (await recorded(page, "sizes")).length)
+      .toBeGreaterThan(0);
+    await grid(page).scrollIntoViewIfNeeded();
+  }
+
+  /** One finger in the middle of the rows' width. */
+  async function finger(page: Page) {
+    const box = (await grid(page).boundingBox())!;
+    const x = box.x + box.width / 2;
+    // WebKit offers no real drag to a test, so it gets the events alone.
+    const cdp =
+      page.context().browser()?.browserType().name() === "chromium"
+        ? await page.context().newCDPSession(page)
+        : undefined;
+    const touch = async (type: "Start" | "Move" | "End", y: number) => {
+      if (cdp)
+        return cdp.send("Input.dispatchTouchEvent", {
+          type: `touch${type}`,
+          touchPoints: type === "End" ? [] : [{ x, y }],
+        });
+      const point = [{ identifier: 1, clientX: x, clientY: y }];
+      const held = type === "End" ? [] : point;
+      return grid(page).dispatchEvent(`touch${type.toLowerCase()}`, {
+        touches: held,
+        targetTouches: held,
+        changedTouches: point,
+      });
+    };
+    return { box, touch };
+  }
+
+  /** The number of the topmost line on the screen, of the numbered ones. */
+  const top = async (page: Page) =>
+    Number(
+      (await page.locator(".xterm-rows > div").first().textContent())?.match(
+        /^line (\d+)/,
+      )?.[1],
+    );
+  const numbered = (count: number) =>
+    Array.from({ length: count }, (_, at) => `line ${at + 1}\r\n`).join("");
+
+  /** A finger goes over so many rows, down or up, and rests before it lifts. */
+  async function drag(page: Page, rows: number) {
+    const { box, touch } = await finger(page);
+    const row =
+      box.height /
+      Number(await page.locator(".terminal-screen").getAttribute("data-rows"));
+    const way = Math.sign(rows);
+    const from = box.y + box.height / 2 - (rows * row) / 2;
+    const end = from + rows * row;
+    const path = [
+      ...Array.from(
+        { length: 11 },
+        (_, step) => from + (rows * row * step) / 10,
+      ),
+      ...[1, 2, 3, 4].map((step) => end + way * step),
+    ];
+    for (const [step, y] of path.entries()) {
+      await touch(step ? "Move" : "Start", y);
+      // Slow at the end: a quick lift would let the rows run on.
+      if (step > 10) await page.waitForTimeout(30);
+    }
+    await touch("End", path.at(-1)!);
+  }
+
+  /** What the program got, each sequence without its ESC. */
+  const sequences = async (page: Page) =>
+    (await input(page)).split("\x1b").slice(1);
+
+  test("drags the history of a terminal", async ({ page }) => {
+    await openPhone(page, shell);
+    await outputRead(page, numbered(200), "mark-1");
+    const newest = await top(page);
+    expect(newest).toBeGreaterThan(100);
+    await drag(page, 10);
+    await expect.poll(() => top(page)).toBe(newest - 10);
+    await drag(page, -4);
+    await expect.poll(() => top(page)).toBe(newest - 6);
+    expect(await input(page)).toBe("");
+  });
+
+  test("stops rows that run on, which is no tap", async ({ page }) => {
+    await page.clock.install();
+    await openPhone(page, shell);
+    await outputRead(page, numbered(400), "mark-1");
+    await page.evaluate(() =>
+      (document.activeElement as HTMLElement | null)?.blur(),
+    );
+    const field = page.locator(".xterm-helper-textarea");
+    await expect(field).not.toBeFocused();
+    const newest = await top(page);
+    // The page's time stands still between the steps, so that the flick has one
+    // speed on any machine and the finger comes back while the rows run.
+    await page.clock.pauseAt(Date.now() + 1000);
+    const { box, touch } = await finger(page);
+    const from = box.y + box.height / 4;
+    await touch("Start", from);
+    for (const step of [1, 2, 3]) {
+      await page.clock.runFor(10);
+      await touch("Move", from + step * 40);
+    }
+    await touch("End", from + 120);
+    await page.clock.runFor(100);
+    const running = await top(page);
+    expect(running).toBeLessThan(newest - 10);
+
+    const tap = () =>
+      page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await tap();
+    await page.clock.runFor(1000);
+    // Left alone they would go some sixty rows further.
+    expect(await top(page)).toBeGreaterThan(running - 10);
+    await expect(field).not.toBeFocused();
+    await tap();
+    await expect(field).toBeFocused();
+  });
+
+  test("turns the wheel of a program on the whole screen", async ({ page }) => {
+    await openPhone(page, role);
+    const kinds = async () =>
+      (await sequences(page)).map((text) => text.replace(/;\d+;\d+M$/, ""));
+    await outputRead(page, "\x1b[?1049h\x1b[H\x1b[?1000h\x1b[?1006h", "mark-1");
+    await drag(page, 3);
+    const older = ["[<64", "[<64", "[<64"];
+    await expect.poll(kinds).toEqual(older);
+    await drag(page, -2);
+    const newer = ["[<65", "[<65"];
+    await expect.poll(kinds).toEqual([...older, ...newer]);
+    // One that leaves the mouse alone gets the arrow keys instead.
+    await outputRead(page, "\x1b[?1000l", "mark-2");
+    await drag(page, 2);
+    await expect.poll(kinds).toEqual([...older, ...newer, "[A", "[A"]);
+  });
+
+  test("taps for the keyboard, on a link and in an agent", async ({ page }) => {
+    await openPhone(page, role);
+    const guide =
+      "\x1b]8;;https://destination.example/guide\x07Guide\x1b]8;;\x07\r\n";
+    await outputRead(page, guide, "mark-1");
+    const tap = async (text: string) => {
+      const box = (await drawn(page, text).boundingBox())!;
+      await page.touchscreen.tap(box.x + 12, box.y + box.height / 2);
+    };
+
+    // A phone opens its keyboard only for a focus within the touch itself.
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      document.addEventListener("touchend", () => {
+        document.documentElement.dataset.touched =
+          document.activeElement?.className;
+      });
+    });
+    await tap("mark-1");
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-touched",
+      "xterm-helper-textarea",
+    );
+    await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+
+    const menu = page.locator(".link-menu");
+    await tap("Guide");
+    await expect(menu).toContainText("https://destination.example/guide");
+    // The row above: the menu lies over the ones below.
+    await tap("ready");
+    await expect(menu).toHaveCount(0);
+
+    expect(await input(page)).toBe("");
+    await outputRead(page, "\x1b[?1000h\x1b[?1006h", "mark-2");
+    const row = await page
+      .locator(".xterm-rows > div")
+      .evaluateAll(
+        (all) =>
+          all.findIndex((one) => one.textContent?.includes("mark-2")) + 1,
+      );
+    await tap("mark-2");
+    // One press and one release, where the finger was.
+    await expect
+      .poll(() => sequences(page))
+      .toEqual([`[<0;2;${row}M`, `[<0;2;${row}m`]);
+  });
+
+  test("takes a tap on an address from an agent", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(
+      browserName !== "chromium",
+      "decided on the touch, before an engine makes anything of it",
+    );
+    await openPhone(page, role);
+    await outputRead(
+      page,
+      "\x1b[?1000h\x1b[?1006hsrc/app.ts:42\r\nhttps://example.org/start\r\n",
+      "mark-1",
+    );
+    const menu = page.locator(".link-menu");
+    const tap = async (text: string) => {
+      const box = (await drawn(page, text).boundingBox())!;
+      await page.touchscreen.tap(box.x + 12, box.y + box.height / 2);
+    };
+    // A path opens nothing on a phone, so that tap stays the agent's.
+    await tap("src/app.ts");
+    await expect.poll(async () => (await sequences(page)).length).toBe(2);
+    await expect(menu).toHaveCount(0);
+    await tap("example.org");
+    await expect(menu).toContainText("https://example.org/start");
+    expect((await sequences(page)).length).toBe(2);
+  });
+});
+
+// ADE-460. xterm has no engine's own way from a press to a link, so one engine.
+test("a press on a link is ADE's or the program's, never both", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "the same way in either engine");
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __ADE_DESKTOP__: { locale: "ru-RU", editorSupported: true },
+    });
+    localStorage.setItem(
+      "ade.desktop.editor.v1",
+      JSON.stringify({ id: "code" }),
+    );
+  });
+  const file = "/home/user/project/demo/src/app.ts";
+  await open(page, role, { files: { "src/app.ts": file } });
+  await expect
+    .poll(async () => (await recorded(page, "sizes")).length)
+    .toBeGreaterThan(0);
+  const field = page.locator(".project-terminals .terminal-screen");
+  await field.scrollIntoViewIfNeeded();
+  // Longer than a row, so it goes over a wrap.
+  const long = `https://example.org/${"long".repeat(
+    Number(await field.getAttribute("data-cols")) / 4,
+  )}`;
+  await outputRead(
+    page,
+    [
+      "https://example.org/start.",
+      long,
+      "src/app.ts:42:7: error",
+      "src/gone.ts:3",
+      "\x1b]8;;vscode://settings/x\x07Guide\x1b]8;;\x07",
+      "",
+    ].join("\r\n"),
+    "mark-1",
+  );
+  const rows = page.locator(".xterm-rows > div");
+  const menu = page.locator(".link-menu");
+  const choices = menu.getByRole("button");
+  async function press(row: Locator, key?: "Shift" | "Control") {
+    const box = (await row.boundingBox())!;
+    if (key) await page.keyboard.down(key);
+    await page.mouse.move(box.x + 12, box.y + box.height / 2, { steps: 4 });
+    await page.mouse.down();
+    await page.mouse.up();
+    if (key) await page.keyboard.up(key);
+  }
+  const start = rows.filter({ hasText: "example.org/start" });
+
+  await press(start);
+  await expect(menu).toContainText("https://example.org/start");
+  expect(await openedOutside(page)).toEqual([]);
+  await choices.filter({ hasText: "Открыть в браузере" }).click();
+  const opened: Fixture["opened"] = [
+    ["open_output_url", { target: "https://example.org/start" }],
+  ];
+  await expect.poll(() => openedOutside(page)).toEqual(opened);
+  await expect(menu).toHaveCount(0);
+
+  // The second row of the wrapped address stands for all of it.
+  await press(rows.filter({ hasText: "longlong" }).nth(1));
+  await expect(menu.locator(".link-menu-target")).toHaveText(long);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+
+  await press(rows.filter({ hasText: "src/app.ts" }), "Control");
+  opened.push([
+    "open_file",
+    { id: "code", file, place: { line: 42, column: 7 } },
+  ]);
+  await expect.poll(() => openedOutside(page)).toEqual(opened);
+  await expect(menu).toHaveCount(0);
+
+  // What does not open at once says why in the menu.
+  await press(rows.filter({ hasText: "src/gone.ts" }), "Control");
+  await expect(menu).toContainText("Файла нет в папках проекта");
+  await expect(choices).toHaveText(["Копировать путь"]);
+  // The menu lies over the next row.
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await press(rows.filter({ hasText: "Guide" }), "Control");
+  await expect(menu).toContainText("vscode://settings/x");
+  await expect(choices).toHaveText(["Копировать ссылку"]);
+  await page.keyboard.press("Escape");
+  expect(await input(page)).toBe("");
+
+  // Now the program takes the mouse.
+  await outputRead(page, "\x1b[?1000h\x1b[?1006h", "mark-2");
+  const heard = async () => (await input(page)).split("\x1b").length - 1;
+  await press(start);
+  await expect.poll(heard).toBe(2);
+  await expect(menu).toHaveCount(0);
+  await press(start, "Shift");
+  await expect(menu).toContainText("https://example.org/start");
+  expect(await heard()).toBe(2);
+  expect(await openedOutside(page)).toEqual(opened);
+});
+
+test("a new theme tells the program nothing, asked or not", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(
+    browserName !== "chromium",
+    "an option of xterm, in no engine's way",
+  );
+  await open(page, role);
+  await outputRead(page, "\x1b[?2031h", "mark-1");
+  const colour = () =>
+    page
+      .locator(".xterm-rows")
+      .evaluate((element) => getComputedStyle(element).color);
+  const dark = await colour();
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect.poll(colour).not.toBe(dark);
+  // The next key is the first thing the program gets.
+  await page.keyboard.press("x");
+  await expect.poll(() => input(page)).toBe("x");
+});
+
+test("a closed view gives its graphics context back", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "xterm gives it back in either engine");
+  await open(page, shell);
+  await page.addInitScript(() => {
+    delete window.ADE_RENDERER;
+  });
+  await page.reload();
+  const screen = page.locator(".project-terminals .terminal-screen");
+  await expect(screen).toHaveAttribute("data-renderer", "webgl");
+  const context = await screen
+    .locator('.xterm-screen canvas:not([class$="-layer"])')
+    .evaluateHandle((canvas: HTMLCanvasElement) => canvas.getContext("webgl2"));
+  const lost = () => context.evaluate((gl) => gl?.isContextLost());
+  expect(await lost()).toBe(false);
+  await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+  await expect(screen).toHaveCount(0);
+  await expect.poll(lost).toBe(true);
+});
+
+test("Ctrl with plus and 0 is the size of the text, not the program's", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(
+    browserName !== "chromium",
+    "the keys themselves are in look.test.ts",
+  );
+  await open(page, role);
+  const screen = page.locator(".project-terminals .terminal-screen");
+  const columns = async () => Number(await screen.getAttribute("data-cols"));
+  await expect(screen).toHaveAttribute("data-attachment", "attached");
+  // The program has the size that the view shows: the first fit is over.
+  await expect
+    .poll(async () =>
+      (await recorded(page, "sizes")).at(-1)?.startsWith(`${await columns()}x`),
+    )
+    .toBe(true);
+  const usual = await columns();
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.press("Control+Equal");
+  await expect(page.locator(".terminal-size-note")).toHaveText(
+    "Текст 115\u00a0%",
+  );
+  // A column of nine pixels in place of eight, and the program is told.
+  await expect.poll(columns).toBeLessThan(usual * 0.92);
+  await expect.poll(columns).toBeGreaterThan(usual * 0.85);
+  const larger = await columns();
+  await page.reload();
+  await expect.poll(columns).toBe(larger);
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.press("Control+Digit0");
+  await expect.poll(columns).toBe(usual);
+  expect(await input(page)).toBe("");
+});

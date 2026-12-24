@@ -24,7 +24,7 @@ import { createClientChoice, type ClientChoice } from "../clients/ClientChoice";
 import { ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { modelIdAttributes, modelName } from "../clients/model-name";
-import { ErrorMessage } from "../core/parts";
+import { ErrorMessage, createAnswerView } from "../core/parts";
 import type {
   AccountActions,
   CreationActions,
@@ -898,6 +898,12 @@ export function CorePlanStep(props: {
   const planError = props.hold(planFailure);
   const changes = props.hold(difference);
   const sendError = props.hold(sendFailure);
+  const [leaving, setLeaving] = createSignal(false);
+  const answer = createAnswerView(
+    sendError,
+    () => sending() || cancelling() || leaving(),
+    { error: sendFailure },
+  );
   const accounts = () => props.accounts?.list() ?? [];
   const bound = () => draft().creation;
   const current = props.hold(() => {
@@ -1181,16 +1187,24 @@ export function CorePlanStep(props: {
     }
   }
 
+  /** Lets go of the creation in the core; false when that was refused, which is said. */
+  async function leave(work: () => Promise<unknown>) {
+    setLeaving(true);
+    setSendError(null);
+    try {
+      await work();
+      return true;
+    } catch (error) {
+      setSendError(error);
+      return false;
+    } finally {
+      setLeaving(false);
+    }
+  }
+
   async function dismiss() {
     const id = bound();
-    if (id) {
-      try {
-        await props.creation.dismiss(id);
-      } catch (error) {
-        setSendError(error);
-        return;
-      }
-    }
+    if (id && !(await leave(() => props.creation.dismiss(id)))) return;
     clearDraft();
     props.onClose();
   }
@@ -1198,15 +1212,13 @@ export function CorePlanStep(props: {
   /** Leaves a creation that stopped at its folder for a new answer. */
   async function abandon(change: () => void) {
     const id = bound();
-    if (id) {
-      try {
+    const left =
+      !id ||
+      (await leave(async () => {
         await props.creation.cancel(id);
         await props.creation.dismiss(id);
-      } catch (error) {
-        setSendError(error);
-        return;
-      }
-    }
+      }));
+    if (!left) return;
     changeDraft({ creation: null, approval: null });
     setRecord(null);
     change();
@@ -1495,10 +1507,6 @@ export function CorePlanStep(props: {
         </Show>
       </Show>
 
-      <Show when={sendError()}>
-        {(error) => <ErrorMessage error={error()} />}
-      </Show>
-
       <div class="wizard-actions">
         <Show when={!bound() && !reviewing()}>
           <button type="button" onClick={() => props.onBack()}>
@@ -1556,6 +1564,9 @@ export function CorePlanStep(props: {
           </button>
         </Show>
       </div>
+      <Show when={sendError()}>
+        {(error) => <ErrorMessage error={error()} place={answer.place} />}
+      </Show>
     </div>
   );
 }

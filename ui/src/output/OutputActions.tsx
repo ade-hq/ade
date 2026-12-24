@@ -1,4 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import {
   For,
   Show,
@@ -11,6 +11,7 @@ import { CopyIcon } from "../components/icons";
 import { strings } from "../strings";
 import { createPhone } from "../team/TaskParts";
 import { onHost, webTarget, type OutputAction } from "./detect";
+import { openAddress } from "./open";
 import "./output.css";
 
 const text = strings.terminal.output;
@@ -213,18 +214,12 @@ export function OutputRow(props: {
                   type="button"
                   onClick={() => {
                     if (!valid()) return;
-                    if (props.desktop) {
-                      setStatus(undefined);
-                      void invoke("open_output_url", {
-                        target: item.value,
-                      }).catch(() => setStatus("openFailed"));
-                    } else {
-                      window.open(
-                        target().href,
-                        "_blank",
-                        "noopener,noreferrer",
-                      );
-                    }
+                    setStatus(undefined);
+                    void openAddress(item.value, target(), props.desktop).then(
+                      (opened) => {
+                        if (!opened) setStatus("openFailed");
+                      },
+                    );
                   }}
                 >
                   {props.desktop ? text.openBrowser : text.openPhone}

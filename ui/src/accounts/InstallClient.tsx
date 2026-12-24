@@ -4,7 +4,7 @@
 // says what that is, asks, and shows. No sign-in is part of it.
 import { For, Show, createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { ErrorMessage, createAction } from "../core/parts";
+import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type {
   Common_AccountClient,
@@ -83,6 +83,10 @@ function Offer(props: {
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const answer = createAnswerView(
+    () => props.error,
+    () => props.running,
+  );
   return (
     <div
       class="accounts-note accounts-install-offer"
@@ -129,7 +133,11 @@ function Offer(props: {
         </button>
       </div>
       <Show when={props.error}>
-        <ErrorMessage error={props.error} texts={accountErrorText} />
+        <ErrorMessage
+          error={props.error}
+          texts={accountErrorText}
+          place={answer.place}
+        />
       </Show>
     </div>
   );

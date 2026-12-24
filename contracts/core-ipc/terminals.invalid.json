@@ -2,6 +2,12 @@
   "$comment": "Conformance cases for docs/contracts/core-ipc.md, family terminals. Each case must fail its ref (section 2.10).",
   "cases": [
     {"name":"no caller supplied history path","ref":"terminals.schema.json#/$defs/create_request","message":{"t":"req","id":403,"op":"terminal.create","op_id":"01a254c1-8b60-7100-8100-5eed00000100","args":{"cwd":{"kind":"project","project_id":"01a254bc-f780-7001-8001-5eed00000001"},"resume_past":{"client":"claude_code","session_id":"7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a","account_id":null,"path":"/tmp/example"}}},"why":"Only a listed identity can name a session"},
+    {"name": "a printed file without its path", "ref": "terminals.schema.json#/$defs/file_request", "why": "path is required",
+     "message": { "t": "req", "id": 39, "op": "terminal.file", "args": { "terminal_id": "01a254bc-f780-7006-8006-5eed00000006" } }},
+    {"name": "a printed file with its line", "ref": "terminals.schema.json#/$defs/file_request", "why": "the line stays with the caller",
+     "message": { "t": "req", "id": 39, "op": "terminal.file", "args": { "terminal_id": "01a254bc-f780-7006-8006-5eed00000006", "path": "src/app.ts", "line": 42 } }},
+    {"name": "a found file by a relative path", "ref": "terminals.schema.json#/$defs/file_response", "why": "file is canonical and absolute",
+     "message": { "t": "res", "id": 39, "ok": true, "ev": 74, "result": { "file": "src/app.ts" } }},
     {"name": "input by terminal id instead of stream", "ref": "terminals.schema.json#/$defs/input_request", "why": "input targets a stream",
      "message": { "t": "req", "id": 35, "op": "terminal.input", "args": { "terminal_id": "01a254bc-f780-7006-8006-5eed00000006", "expect_generation": 1, "data": "bHMN" } }},
     {"name": "input without expect_generation", "ref": "terminals.schema.json#/$defs/input_request", "why": "expect_generation is required",

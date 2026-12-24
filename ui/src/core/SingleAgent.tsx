@@ -50,9 +50,10 @@ import type {
   Common_RolePermission,
 } from "../ipc/wire.generated";
 import type { AccountActions, ControlActions } from "../data/projects-source";
+import { neverSent, notConnected } from "../data/start-reason";
 import { LimitRing } from "../overview/LimitRing";
 import type { Ring } from "../overview/limit-rings";
-import { Card } from "../overview/parts";
+import { Card, NoData } from "../overview/parts";
 import {
   planReason,
   reasonClient,
@@ -103,15 +104,17 @@ import { createClientPrompts } from "./client-prompts";
 import { StartError } from "./StartError";
 import {
   createAction,
-  ErrorMessage,
+  ActionError,
+  createAnswerView,
   PressNote,
   Progress,
   useAway,
 } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
+import type { RolePlaces } from "./RolePlace";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
 import {
-  adoptionReason,
+  adoptionText,
   writesInDialogue,
   type RoleLaunchDefaults,
 } from "./CoreRoleForm";
@@ -135,11 +138,14 @@ export function SingleAgent(props: {
   onOpenTerminal: (id: string) => void;
   /** Opens «Терминалы», where the terminals are. */
   onTerminals: () => void;
+  /** Where the agent works, for its «⋯». */
+  places?: RolePlaces;
   /** The overview's blocks, under the agent's card. */
   children?: JSX.Element;
 }) {
   const heading = createUniqueId();
   const { action, client } = props.controls;
+  const answer = createAnswerView(action.error, action.running);
   const roleTab = () => (props.terminal?.agent ? props.terminal : undefined);
   /** «Диалог» and «Ждёт вас»: the agent's own tab on «Терминалы», dialogue in view. */
   const toDialog = () => {
@@ -157,6 +163,11 @@ export function SingleAgent(props: {
   };
   const waiting = () => roleTab()?.waits ?? null;
   const away = useAway();
+  /** The card's own «нет данных» says already that there is no connection. */
+  const refusal = () => {
+    const error = props.controls.pageError();
+    return !client() && neverSent(error) ? null : error;
+  };
   // control.md section 10: the approvals agents need wait here too.
   const control = useControlActions();
   const owner = () => {
@@ -212,7 +223,11 @@ export function SingleAgent(props: {
         onFocusIn={noteFocus}
       >
         <div class="single-agent-card">
-          <Show when={client()}>
+          <Show
+            when={client()}
+            // ADE-651: a bare line stood here in the agent's place.
+            fallback={<NoData text={strings.usage.problems.offline} />}
+          >
             <Show
               when={props.controls.roleAvailable()}
               fallback={<p class="muted">{text.unavailable}</p>}
@@ -253,6 +268,7 @@ export function SingleAgent(props: {
                     terminal={current()}
                     controls={props.controls}
                     single
+                    places={props.places}
                     onDialog={toDialog}
                     onScreen={toScreen}
                   />
@@ -260,20 +276,22 @@ export function SingleAgent(props: {
               </Show>
             </Show>
           </Show>
-          <ManagedLaunchNotice controls={props.controls} />
+          <ManagedLaunchNotice controls={props.controls} answer={answer} />
           <Show when={!props.controls.managedPreparing()}>
             <Progress
               action={action}
               what={strings.terminal[props.controls.activity()]}
             />
           </Show>
-          <Show when={props.controls.operationError()}>
+          <Show when={refusal()}>
             {(error) => (
-              <StartError
-                controls={props.controls}
-                error={error()}
-                texts={() => adoptionReason(error())}
-              />
+              <div class="press-answer" ref={answer.place}>
+                <StartError
+                  controls={props.controls}
+                  error={error()}
+                  texts={adoptionText}
+                />
+              </div>
             )}
           </Show>
           <div class="role-tab-mode">
@@ -410,9 +428,7 @@ function OwnerTeamSwitch(props: { client: CoreClient; projectId: string }) {
           >
             {strings.terminal.role.cancel}
           </button>
-          <Show when={action.error()}>
-            {(error) => <ErrorMessage error={error()} plain />}
-          </Show>
+          <ActionError action={action} plain />
         </div>
       </Show>
     </>
@@ -855,7 +871,8 @@ export function createSingleStartSelection(
       asked: asked(),
     }),
     ({ actions, client, chosen }) => {
-      // Account and plan events refresh the selection without clearing the rings.
+      // Account and plan events refresh the selection without clearing the
+      // rings, and so does the next connection to the same core (ADE-658).
       if (
         actions !== previousActions ||
         client !== previousClient ||
@@ -900,12 +917,16 @@ export function createSingleStartSelection(
           const { account } = await actions.resolve({ project_id, client });
           if (active) setSelection({ again, id: account.id });
         } catch (error) {
-          if (!active) return;
+          // Without a core there is no answer; the next connection asks again.
+          if (!active || notConnected(error)) return;
           if (error instanceof CoreError) {
             if (error.code === "no_account") {
               setSelection({
                 again,
-                reason: text.limitsNoAccount(strings.accounts.clients[client]),
+                reason:
+                  error.payload.details.reason === "no_default"
+                    ? strings.core.noDefaultAccount
+                    : text.limitsNoAccount(strings.accounts.clients[client]),
               });
               return;
             }
@@ -939,6 +960,7 @@ export function AgentLimits(props: {
   selection?: StartSelection;
 }) {
   const actions = props.controls.accounts;
+  const away = useAway();
   const boundId = () =>
     props.terminal?.agent
       ? props.terminal.accounts?.[0]?.account_id
@@ -1005,7 +1027,10 @@ export function AgentLimits(props: {
       <Show
         when={account()}
         fallback={
-          missing() === text.limitsLoading ? (
+          // ADE-648: no core, no accounts; the account itself is not the cause.
+          away() ? (
+            <NoData text={strings.usage.problems.offline} />
+          ) : missing() === text.limitsLoading ? (
             <p class="muted">{missing()}</p>
           ) : (
             settings(missing())
@@ -1225,7 +1250,6 @@ export function StartForm(props: {
   const clientPrompts = press.hold(
     createClientPrompts({
       client: props.controls.client,
-      resumes: () => Boolean(past.selected()),
       args: () => {
         if (!props.open || props.collapsed || naming()) return undefined;
         const source = past.selected();
@@ -1276,6 +1300,16 @@ export function StartForm(props: {
     return undefined;
   };
   const busy = () => props.controls.busy();
+  /**
+   * A team's page stays here for a past session and leaves for «Терминалы» with a new one. Only
+   * the first is answered here.
+   */
+  const [resumed, setResumed] = createSignal(false);
+  const refusal = () =>
+    resumed() ? props.controls.startRefusal("agent") : undefined;
+  const answer = createAnswerView(refusal, () =>
+    props.controls.action.running(),
+  );
 
   return (
     <>
@@ -1313,6 +1347,7 @@ export function StartForm(props: {
             unnamed.made();
             return;
           }
+          setResumed(Boolean(resume && props.onStarted));
           props.controls.mutateRole(
             "agent.start",
             {
@@ -1573,6 +1608,24 @@ export function StartForm(props: {
           </button>
         </div>
       </form>
+      <Show when={refusal()}>
+        {(error) => (
+          <div class="press-answer" ref={answer.place}>
+            <Show
+              when={props.controls.managedLaunchFor()}
+              fallback={
+                <StartError
+                  controls={props.controls}
+                  error={error()}
+                  texts={adoptionText}
+                />
+              }
+            >
+              <ManagedLaunchNotice controls={props.controls} />
+            </Show>
+          </div>
+        )}
+      </Show>
       <Show when={!props.collapsed && blocked()}>
         {(reason) => (
           <Show

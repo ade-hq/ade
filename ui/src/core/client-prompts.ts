@@ -2,6 +2,7 @@
 // 2.1.3). The core reads them again at every question and tells nothing when they change, so an
 // open form asks when what it would start changes and when the person comes back to the window.
 import { createEffect, createSignal, onCleanup } from "solid-js";
+import { notConnected } from "../data/start-reason";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import { strings } from "../strings";
@@ -45,8 +46,6 @@ export function promptsAfterRefusal(error: unknown): ClientPrompts | undefined {
 export function createClientPrompts(input: {
   client: () => CoreClient | null | undefined;
   args: () => Asked | undefined;
-  /** The start goes on with a session that no role has yet, so the core cannot see it. */
-  resumes?: () => boolean;
 }): () => ClientPrompts | undefined {
   const [answer, setAnswer] = createSignal<{
     key: string;
@@ -75,7 +74,10 @@ export function createClientPrompts(input: {
       };
       core.request("agent.client_prompts", JSON.parse(key) as Asked).then(
         ({ prompts }) => told(prompts),
-        (error: unknown) => told(promptsAfterRefusal(error)),
+        (error: unknown) => {
+          // Without a core there is no answer; the next connection asks again.
+          if (!notConnected(error)) told(promptsAfterRefusal(error));
+        },
       );
       return () => {
         active = false;
@@ -83,8 +85,6 @@ export function createClientPrompts(input: {
     },
   );
   return () => {
-    // Codex goes on with the permission saved in its session, whatever its settings say.
-    if (input.resumes?.() && input.args()?.client === "codex") return "unknown";
     const held = answer();
     return held?.key === key() ? held?.prompts : undefined;
   };

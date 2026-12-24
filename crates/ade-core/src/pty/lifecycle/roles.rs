@@ -20,9 +20,11 @@ use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
     agents::{
-        continuation, opencode::server::Refusal, role_profile::check_permission, standing::Line,
+        antigravity, codex::resume_rights::ResumeRights, continuation, opencode::server::Refusal,
+        refused::Refused, role_profile::check_permission, standing::Line,
     },
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
+    notifications::client_name,
     projects::sandbox,
     store::{HistoryRow, ProjectRecord},
     supervisor::timestamp,
@@ -178,6 +180,9 @@ pub(super) struct LaunchOptions<'a> {
     /// A start passes the gates of accounts.md 4.4. The rollback of a move
     /// returns to the account it left, so it does not.
     pub(super) gated: bool,
+    /// What Codex said a resume of this role goes on with, read before the source of a move was
+    /// stopped. Without it the plan step asks.
+    pub(super) codex_rights: Option<&'a ResumeRights>,
 }
 
 fn refuse_handover_arguments(args: &RelaunchArgs) -> Result<()> {
@@ -453,7 +458,9 @@ pub(super) fn sandbox_account_preflight(
             .map_err(store_failure)?
             .ok_or_else(|| sandbox_error("The selected account is missing"))?;
         if record.account.client != client
-            || paths.file_id(record.canonical.as_path()).ok() != Some(record.file_id)
+            || !paths
+                .file_id(record.canonical.as_path())
+                .is_ok_and(|id| id.same_object(&record.file_id))
             || paths
                 .canonicalize(Path::new(&record.account.home.path))
                 .ok()
@@ -1520,6 +1527,7 @@ impl Manager {
                     .and_then(|source| source.binding.as_ref())
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
+                codex_rights: None,
             },
             past.as_ref(),
         )?;
@@ -1599,9 +1607,6 @@ impl Manager {
         refuse_handover_arguments(args)?;
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
-        if let Some(request) = &args.handover {
-            return self.relaunch_handover(service, store, receipt, args, request);
-        }
         let (project, prepare) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -1636,6 +1641,9 @@ impl Manager {
         };
         if prepare {
             managed_package::prepare(service)?;
+        }
+        if let Some(request) = &args.handover {
+            return self.relaunch_handover(service, store, receipt, args, request);
         }
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
@@ -1819,6 +1827,7 @@ impl Manager {
                 prompt: prompt.as_deref(),
                 resume: resume.as_ref(),
                 gated: true,
+                codex_rights: None,
             },
         )?;
         if resume.is_some() {
@@ -3269,11 +3278,11 @@ fn plan_start(
             );
         }
     }
+    let home = account
+        .home
+        .clone()
+        .unwrap_or_else(|| owner_home.join(role.client.plain_home()));
     if scenario.is_none() {
-        let home = account
-            .home
-            .clone()
-            .unwrap_or_else(|| owner_home.join(role.client.plain_home()));
         check_permission(role.client, role.permission(), &home, cwd, &env)?;
     }
     let request = LaunchRequest {
@@ -3295,11 +3304,26 @@ fn plan_start(
         Some(scenario) => LaunchPlan::build_replay(request, env, row.updated_at, scenario),
         None => client.adapter.launch(request, env, row.updated_at),
     }
-    .map_err(|cause| match cause.kind() {
-        std::io::ErrorKind::Unsupported => not_resumable("unverified"),
-        std::io::ErrorKind::InvalidInput => invalid("/args"),
-        _ => internal(),
-    })?;
+    .map_err(|cause| not_launched(role.client, &cause))?;
+    if options.resume.is_some() && scenario.is_none() && codex_rights::asked_for(&role) {
+        let rights = match options.codex_rights {
+            Some(rights) => rights.clone(),
+            None => codex_rights::read(
+                service,
+                &codex_rights::Codex {
+                    program: &account.program,
+                    version: account.client_version.as_deref(),
+                    env: &plan.spec.env,
+                    home: &home,
+                    cwd,
+                    trusted: location
+                        .checkout_root
+                        .then(|| project.canonical_path.as_path()),
+                },
+            )?,
+        };
+        plan.resume_with(&rights);
+    }
     if let Some(profile) = role.profile {
         apply_profile(
             ade_platform::host_os(),
@@ -3916,6 +3940,53 @@ pub(super) fn not_resumable(reason: &str) -> Failure {
         false,
         json!({"reason": reason}),
     )
+}
+
+/// The answer to a launch that the client's adapter did not build.
+fn not_launched(client: AccountClient, cause: &std::io::Error) -> Failure {
+    let name = client_name(client);
+    let resume = |reason: &str, why: String| {
+        error(
+            ErrorCode::NotResumable,
+            &format!("The session was not resumed: {why}"),
+            false,
+            json!({"reason": reason, "client": client}),
+        )
+    };
+    match Refused::of(cause) {
+        Some(Refused::ClientTooOld) => {
+            // An older Antigravity can lose the folder of its commands with the launch that began
+            // the session, and an update does not bring it back (adapters.md 4.5 "Version").
+            let then = match client {
+                AccountClient::Antigravity => "start a new session",
+                _ => "try again",
+            };
+            let why =
+                format!("the {name} version is too old or unknown. Update {name} and {then}.");
+            resume("client_too_old", why)
+        }
+        Some(Refused::HooksDisabled) => resume(
+            "hooks_disabled",
+            format!(
+                "hooks are switched off in the {name} settings, and without them adehq cannot see \
+                 what the agent does. Switch them on and try again."
+            ),
+        ),
+        Some(refused @ Refused::BillingRoute(routes)) => error(
+            ErrorCode::Unsupported,
+            &refused.to_string(),
+            false,
+            json!({
+                "what": "billing_route", "reason": "billing_route", "client": client,
+                "routes": routes, "min_version": antigravity::min_version(),
+            }),
+        ),
+        None => match cause.kind() {
+            std::io::ErrorKind::Unsupported => not_resumable("unverified"),
+            std::io::ErrorKind::InvalidInput => invalid("/args"),
+            _ => internal(),
+        },
+    }
 }
 
 /// `role.remove` of a role that never started has no tab and no process: one store transaction

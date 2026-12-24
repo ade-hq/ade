@@ -8,6 +8,7 @@ import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { createKept, sameStamp } from "../data/kept";
 import type { AccountActions } from "../data/projects-source";
+import { notConnected } from "../data/start-reason";
 import { CoreError } from "../ipc/client";
 import { agentPrograms, agents } from "../terminal/agents";
 import type {
@@ -31,14 +32,38 @@ export type Start =
 
 export type StartEntry = { client: Common_AccountClient; start: Start };
 
+/** Nobody was asked, there being no connection: the next one asks again. */
+export const notAsked: Start = { kind: "failed" };
+const allAsked = (entries: readonly StartEntry[]) =>
+  entries.every((entry) => entry.start !== notAsked);
+
 /** What each project last got, so a later visit shows it before it asks. */
 const keptStarts = createKept<readonly StartEntry[]>();
 
-function labelOf(actions: AccountActions, id: unknown): string {
+function labelOf(actions: Pick<AccountActions, "list">, id: unknown): string {
   return (
     actions.list().find((account) => account.id === id)?.label ??
     text.start.unknownAccount
   );
+}
+
+/** Why `account.resolve` named no account. */
+export function refusedStart(
+  actions: Pick<AccountActions, "list">,
+  error: unknown,
+): Start {
+  if (error instanceof CoreError && error.code === "no_account")
+    return { kind: "none" };
+  if (error instanceof CoreError && error.code === "account_unusable") {
+    const { account_id, reason } = error.payload.details;
+    if (reason === "client_not_installed") return { kind: "notInstalled" };
+    return {
+      kind: "unusable",
+      label: labelOf(actions, account_id),
+      reason: typeof reason === "string" ? reason : "",
+    };
+  }
+  return notConnected(error) ? notAsked : { kind: "failed" };
 }
 
 async function resolve(
@@ -53,18 +78,7 @@ async function resolve(
     });
     return { kind: "account", label: account.label, by: binding.resolved_by };
   } catch (error) {
-    if (error instanceof CoreError && error.code === "no_account")
-      return { kind: "none" };
-    if (error instanceof CoreError && error.code === "account_unusable") {
-      const { account_id, reason } = error.payload.details;
-      if (reason === "client_not_installed") return { kind: "notInstalled" };
-      return {
-        kind: "unusable",
-        label: labelOf(actions, account_id),
-        reason: typeof reason === "string" ? reason : "",
-      };
-    }
-    return { kind: "failed" };
+    return refusedStart(actions, error);
   }
 }
 
@@ -97,7 +111,7 @@ export async function readStarts(
       start: await resolve(actions, client, projectId),
     })),
   );
-  keptStarts.write(actions, projectId, stamp, entries);
+  if (allAsked(entries)) keptStarts.write(actions, projectId, stamp, entries);
   return entries;
 }
 
@@ -164,7 +178,7 @@ export function createStarts(
           start: await resolve(current, client, project),
         })),
       ).then((resolved) => {
-        if (!live) return;
+        if (!live || !allAsked(resolved)) return;
         keptStarts.write(current, project, stamp, resolved);
         setAsked({ stamp, entries: resolved });
       });

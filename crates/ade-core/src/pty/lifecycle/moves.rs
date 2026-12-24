@@ -21,7 +21,7 @@ use crate::{
         billing_route,
         moves::{BillingCheck, TargetRequest, skipped},
     },
-    agents::codex_binding,
+    agents::{codex::resume_rights::ResumeRights, codex_binding},
     claude::{Confirmation, Generation, StartSource, Transcript, carry},
     homes::codex_process::Recorded,
     notifications::Stopped,
@@ -746,6 +746,7 @@ impl Manager {
                 automatic: None,
                 plan_pick: Some(pick),
                 billing_shown: false,
+                codex_rights: CodexRights::default(),
             };
             drop(db);
             drop(_fence);
@@ -1570,6 +1571,7 @@ impl Manager {
             automatic,
             plan_pick,
             billing_shown,
+            codex_rights: CodexRights::default(),
         };
         // The generation's watcher is a task of the core's runtime, so the
         // move's thread enters it to start one.
@@ -1690,6 +1692,15 @@ struct Run {
     plan_pick: Option<Arc<managed_plan::Pick>>,
     /// The person was shown that the subscription pays, so the target starts only while it does.
     billing_shown: bool,
+    codex_rights: CodexRights,
+}
+
+/// What Codex said before the source was stopped, on the account of each launch that may follow.
+#[derive(Default)]
+struct CodexRights {
+    target: Option<ResumeRights>,
+    /// For the rollback.
+    source: Option<ResumeRights>,
 }
 
 /// What `verifying` checks the resumed generation against (accounts.md 5.4): the carried file of
@@ -1983,6 +1994,7 @@ impl Run {
         }
         // The start would refuse this too, but then the agent has already ended.
         crate::agents::own_program::forwarder(&self.service).map_err(Exit::Failed)?;
+        self.codex_rights = self.read_codex_rights().map_err(Exit::Failed)?;
         let operations = self.manager().project_role_operations(&self.project);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = self
@@ -2060,6 +2072,36 @@ impl Run {
             .map_err(|_| Exit::Failed(timeout("stop", started.elapsed())))?;
         self.ended(self.record.generation, started)
             .map_err(Exit::Failed)
+    }
+
+    /// What a Codex session goes on with on the target, and on the source if the move fails.
+    fn read_codex_rights(&self) -> Result<CodexRights> {
+        let (role, project, location) = {
+            let store = self.store.lock().expect("store poisoned");
+            let role = live_role(&store, &self.record.role_key)?;
+            let row = role_terminal(&store, &role)?;
+            let project = role_project_record(&store, &self.project)?;
+            let location = role_location(&self.service, &store, &self.project, &role_cwd(&row))?;
+            (role, project, location)
+        };
+        let read = |account: &str| {
+            codex_rights::read_on_account(&self.service, &role, account, &location, &project)
+        };
+        let target = read(&self.record.to_account_id)?;
+        // The plan does not start the source again.
+        if self.unattended_pick() {
+            return Ok(CodexRights {
+                target,
+                source: None,
+            });
+        }
+        let source = match read(&self.record.from_account_id) {
+            Err(failure) if codex_rights::unanswered(&failure) => return Err(failure),
+            // The source could not go on with the session anyway: its settings mark the folder
+            // untrusted, for example. That must not keep the agent from the target.
+            answer => answer.unwrap_or_default(),
+        };
+        Ok(CodexRights { target, source })
     }
 
     /// Whether the generation ended with no process of it left that could
@@ -2212,6 +2254,11 @@ impl Run {
                     .and_then(|launch| launch.prompt.as_deref()),
                 resume: Some(&binding),
                 gated: !rollback || self.unattended_pick(),
+                codex_rights: if rollback {
+                    self.codex_rights.source.as_ref()
+                } else {
+                    self.codex_rights.target.as_ref()
+                },
             },
         )
         .map_err(Exit::Failed)?;

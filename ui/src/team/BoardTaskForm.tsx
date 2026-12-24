@@ -24,6 +24,7 @@ import {
   type BoardStatus,
 } from "./board";
 import { TeamBack } from "./parts";
+import { createAnswerView } from "../core/parts";
 import type { TeamSession } from "./session";
 import { completedSprintForDoneTask, sprintOptions } from "./sprints";
 import { isClosed, type Task } from "./team-source";
@@ -86,6 +87,7 @@ export function BoardTaskForm(props: {
   const [person, setPerson] = createSignal(left?.person ?? "");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const answer = createAnswerView(error, busy);
   let finished = false;
   const finish = () => {
     finished = true;
@@ -434,13 +436,6 @@ export function BoardTaskForm(props: {
           </div>
         </div>
       </fieldset>
-      <Show when={error()}>
-        {(message) => (
-          <p class="role-error" role="alert">
-            {message()}
-          </p>
-        )}
-      </Show>
       <div class="approval-actions">
         <button
           type="submit"
@@ -461,6 +456,13 @@ export function BoardTaskForm(props: {
           {text.cancel}
         </button>
       </div>
+      <Show when={error()}>
+        {(message) => (
+          <p class="role-error press-answer" role="alert" ref={answer.place}>
+            {message()}
+          </p>
+        )}
+      </Show>
     </form>
   );
 }

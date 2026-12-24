@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::service_helpers::{Core, hello};
 
 mod catalogue_sources;
+mod home_moves;
 mod profile_binding;
 mod profile_recovery_ipc;
 mod profile_status;
@@ -1036,6 +1037,30 @@ fn receipts_restore_the_same_id_and_removing_a_default_leaves_none() {
         true
     );
     assert_ne!(second["id"], restored["account"]["id"]);
+}
+
+/// ADE-631: a client with accounts and no default is told from one that has none. Otherwise the
+/// window sends the person to add an account that is there.
+#[test]
+fn a_client_without_a_default_says_whether_it_has_accounts() {
+    let mut fx = Fixture::new();
+    let args = json!({"client":"codex"});
+    let other = fx.dir("claude-other");
+    fx.register("claude_code", &other);
+    let none = refusal(fx.read("account.resolve", args.clone()), "no_account");
+    assert_eq!(none, json!({"client":"codex"}));
+
+    let first_path = fx.dir(".codex");
+    let second_path = fx.dir("codex-second");
+    let first = fx.register("codex", &first_path);
+    let second = fx.register("codex", &second_path);
+    ok(fx.write("account.remove", json!({"account_id":first["id"]})));
+    let unset = refusal(fx.read("account.resolve", args.clone()), "no_account");
+    assert_eq!(unset, json!({"client":"codex","reason":"no_default"}));
+
+    ok(fx.write("account.remove", json!({"account_id":second["id"]})));
+    let gone = refusal(fx.read("account.resolve", args), "no_account");
+    assert_eq!(gone, none);
 }
 
 struct SelectionFixture {

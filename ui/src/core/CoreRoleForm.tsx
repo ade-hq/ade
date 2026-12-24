@@ -1,10 +1,4 @@
-import {
-  Show,
-  createEffect,
-  createSignal,
-  createUniqueId,
-  onSettled,
-} from "solid-js";
+import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import {
   createModelOptions,
   heldModelOptions,
@@ -60,8 +54,9 @@ import {
   unnamedReason,
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
+import type { ErrorTexts } from "./errors";
 import { StartError } from "./StartError";
-import { PressNote, Progress } from "./parts";
+import { createAnswerView, PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 // The clients «Писать в диалоге» is offered for, as the core's
@@ -83,14 +78,18 @@ export type RoleLaunchDefaults = {
   >;
 };
 
-export function adoptionReason(error: unknown) {
-  if (!(error instanceof CoreError)) return undefined;
-  const reason = error.payload.details.reason ?? error.payload.code;
+export const adoptionText: ErrorTexts = (code, details) => {
+  const reason = details.reason ?? code;
   const messages = strings.team.roster.live.adoptionErrors;
   return typeof reason === "string" && Object.hasOwn(messages, reason)
     ? messages[reason]
     : undefined;
-}
+};
+
+export const adoptionReason = (error: unknown) =>
+  error instanceof CoreError
+    ? adoptionText(error.payload.code, error.payload.details)
+    : undefined;
 
 export function CoreRoleForm(props: {
   controls: ProjectTerminalActions;
@@ -260,7 +259,6 @@ export function CoreRoleForm(props: {
   const clientPrompts = press.hold(
     createClientPrompts({
       client: props.controls.client,
-      resumes: () => Boolean(resume()) && !startsFresh(),
       args: () => {
         if (naming()) return undefined;
         const account = resume()
@@ -316,18 +314,12 @@ export function CoreRoleForm(props: {
   let key: string | undefined;
   let heading: HTMLHeadingElement | undefined;
   onSettled(() => heading?.focus());
-  // The refusal stands below the form, past a phone's edge: the person who
-  // pressed the button sees it at once. Focus stays where it is, and an error
-  // of another operation of the project moves nothing.
-  let pressed = false;
-  let refusal: HTMLDivElement | undefined;
-  createEffect(
-    () => props.controls.operationError(),
-    (error) => {
-      if (!error || !pressed) return;
-      pressed = false;
-      refusal?.scrollIntoView({ block: "nearest" });
-    },
+  // The project's other operations run on the same action, so only this form's
+  // own press counts.
+  const answer = createAnswerView(
+    () => props.controls.action.error(),
+    () => props.controls.action.running(),
+    { marked: true },
   );
 
   return (
@@ -364,7 +356,7 @@ export function CoreRoleForm(props: {
           }
           const chosenModel = byPlan() ? "" : named.model().trim();
           const chosenEffort = byPlan() ? "" : named.effort();
-          pressed = true;
+          answer.pressed();
           props.controls.mutateRole(
             "agent.start",
             {
@@ -605,7 +597,7 @@ export function CoreRoleForm(props: {
         {(why) => <PressNote presses={asked()}>{why()}</PressNote>}
       </Show>
       <Show when={!props.hideOperation}>
-        <ManagedLaunchNotice controls={props.controls} />
+        <ManagedLaunchNotice controls={props.controls} answer={answer} />
         <Show
           when={
             props.controls.action.running() &&
@@ -620,8 +612,9 @@ export function CoreRoleForm(props: {
         <Show when={props.controls.operationError()}>
           {(error) => (
             <div
-              class="core-role-refusal"
-              ref={(element) => (refusal = element)}
+              class="core-role-refusal press-answer"
+              ref={answer.place}
+              onClick={answer.again}
             >
               <Show
                 when={resume() && adoptionReason(error())}

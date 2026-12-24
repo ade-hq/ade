@@ -69,7 +69,7 @@ fn conflict(response: &Value, expected: &str) {
     assert_eq!(response["error"]["admitted"], false, "{response}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_owner_answers_and_only_the_asking_role_resubmits() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut desktop = core.owner().await;
@@ -120,7 +120,7 @@ async fn only_the_owner_answers_and_only_the_asking_role_resubmits() {
     assert_eq!(ok(&result)["proposal"]["current_round"]["number"], 2);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_proposal_round_is_announced_once_in_the_chosen_language() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut desktop = core.owner().await;
@@ -178,7 +178,7 @@ async fn each_proposal_round_is_announced_once_in_the_chosen_language() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_capability_can_read_but_cannot_write_owner_pages_in_either_mode() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut desktop = core.owner().await;
@@ -225,7 +225,7 @@ async fn an_agent_capability_can_read_but_cannot_write_owner_pages_in_either_mod
 }
 
 /// The list a role gets at connection names the writes the core takes from it and no others.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_pm_and_the_lead_are_told_that_they_may_write_owner_pages() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut desktop = core.owner().await;
@@ -268,7 +268,7 @@ async fn only_the_pm_and_the_lead_are_told_that_they_may_write_owner_pages() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decision_writes_refuse_stale_predecessors_and_a_second_withdrawal() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut desktop = core.owner().await;

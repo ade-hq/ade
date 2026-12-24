@@ -1,6 +1,7 @@
 // A project's role control in its «Настройки» (control.md section 10): one
 // agent or a team (`project.set_agent_mode`), and the consents to spending
 // past a plan (5.4), each with «Отозвать».
+import type { JSX } from "@solidjs/web";
 import {
   For,
   Show,
@@ -26,7 +27,7 @@ import { ChevronDown } from "../shell/icons";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { settingText } from "./settings-registry";
-import { createAction, ErrorMessage } from "./parts";
+import { ErrorMessage, createAction, createAnswerView } from "./parts";
 import "./control.css";
 
 const text = strings.control;
@@ -84,6 +85,11 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
   const [saved, setSaved] = createSignal<CompactionValues>();
   const [draft, setDraft] = createSignal<CompactionValues>();
   const changed = (id: CompactionSettingId) => draft()?.[id] !== saved()?.[id];
+  // Nobody pressed for the first reading, before which nothing is saved here.
+  const answer = createAnswerView(
+    action.error,
+    () => action.running() && saved() !== undefined,
+  );
 
   function client() {
     const connection = props.core.terminalClient();
@@ -237,7 +243,7 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
         </fieldset>
       </Show>
       <Show when={action.error()}>
-        {(failure) => <ErrorMessage error={failure()} />}
+        {(failure) => <ErrorMessage error={failure()} place={answer.place} />}
       </Show>
     </form>
   );
@@ -253,6 +259,7 @@ export function ProjectMode(props: {
   const hintId = createUniqueId();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
   const mode = (): Common_AdapterAgentMode =>
     props.project.agent_mode ?? "single";
   const change = async (next: Common_AdapterAgentMode) => {
@@ -302,6 +309,7 @@ export function ProjectMode(props: {
         {(failure) => (
           <ErrorMessage
             error={failure().cause}
+            place={answer.place}
             // control.md 6.2: `single` with more than one live role.
             texts={(code, details) =>
               code === "conflict" && details.state === "several_roles"
@@ -320,6 +328,8 @@ function ConsentItem(props: {
   actions: ControlActions;
   busy: boolean;
   onRevoke: (consent: Common_ControlConsent, label: string) => void;
+  /** Why this consent was not revoked. */
+  children: JSX.Element;
 }) {
   const account = () => props.actions.account(props.consent.account_id);
   const label = () => account()?.label ?? text.consents.removedAccount;
@@ -371,6 +381,7 @@ function ConsentItem(props: {
       >
         {text.consents.revoke}
       </button>
+      {props.children}
     </li>
   );
 }
@@ -390,6 +401,7 @@ export function ProjectConsents(props: {
   const [retry, setRetry] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
   let title: HTMLHeadingElement | undefined;
   let list: HTMLUListElement | undefined;
 
@@ -415,6 +427,7 @@ export function ProjectConsents(props: {
 
   const revoke = async (consent: Common_ControlConsent, label: string) => {
     const index = consents()?.indexOf(consent) ?? 0;
+    answer.pressed(consent.account_id);
     setBusy(true);
     setError(null);
     try {
@@ -488,15 +501,21 @@ export function ProjectConsents(props: {
                     actions={props.actions}
                     busy={busy()}
                     onRevoke={(item, label) => void revoke(item, label)}
-                  />
+                  >
+                    <Show when={answer.at(consent().account_id) && error()}>
+                      {(failure) => (
+                        <ErrorMessage
+                          error={failure().cause}
+                          place={answer.place}
+                        />
+                      )}
+                    </Show>
+                  </ConsentItem>
                 )}
               </For>
             </ul>
           </Show>
         )}
-      </Show>
-      <Show when={error()}>
-        {(failure) => <ErrorMessage error={failure().cause} />}
       </Show>
     </section>
   );

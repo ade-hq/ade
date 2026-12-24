@@ -3,14 +3,17 @@
 // list say «Нет связи» instead. The core is the bridge of `control-core.ts`: no
 // real core, client or account.
 import { expect, test, type Page } from "@playwright/test";
+import type { Common_AccountLimitReading } from "../src/ipc/wire.generated";
 import { breakable, line } from "./support/connection";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
+  mainAccount,
   singleId,
   teamId,
   terminals,
   workerTerminal,
+  type ControlSetup,
 } from "./support/control-core";
 
 const labels = {
@@ -28,6 +31,10 @@ const labels = {
     unknown: "нет данных Нет связи с ядром adehq.",
     singleNothing: "Ждёт вас: ничего",
     singleUnknown: "Ждёт вас: нет данных",
+    noAccount: "Аккаунт для запуска недоступен. Настройки аккаунтов",
+    noRuns: "CI недоступен",
+    noLoad: "Собираем показатели нагрузки.",
+    machine: "Нагрузка ПК",
   },
   en: {
     active: "Active",
@@ -43,8 +50,120 @@ const labels = {
     unknown: "no data No connection to the adehq core.",
     singleNothing: "Waiting for you: nothing",
     singleUnknown: "Waiting for you: no data",
+    noAccount: "The start account is unavailable. Account settings",
+    noRuns: "CI is unavailable",
+    noLoad: "Collecting system load.",
+    machine: "Computer load",
   },
 } as const;
+
+/** What the account of the running agent has left: 41% of a week is used. */
+const reading: Common_AccountLimitReading = {
+  source: "claude_statusline",
+  read_at: new Date().toISOString(),
+  verdict: "room",
+  windows: [
+    {
+      name: "seven_day",
+      used_percent: 41,
+      resets_at: null,
+      window_minutes: 10_080,
+      reached: false,
+    },
+  ],
+};
+
+type Again = {
+  /** The window closes its connection, within two seconds. */
+  close: () => void;
+  /** Its next connection may open. */
+  open: () => void;
+  /** When it closed the last one, by the page's clock. */
+  closed: number;
+};
+
+/**
+ * ADE-651: a page that closes its own connection and opens another has no
+ * cause to name meanwhile. A phone's page does so when it comes back from the
+ * background. Here the window does it by itself: until `close()` the core says
+ * that another program holds its store, and once the store is free the window
+ * connects anew (`followHeldStore` in `core-source.ts`). Goes after the fake
+ * core's own bridge.
+ */
+function connectsAnew() {
+  const bridge = (
+    window as unknown as {
+      __TAURI_INTERNALS__: {
+        transformCallback(callback: (message: unknown) => void): number;
+        invoke(command: string, args: unknown): Promise<unknown>;
+      };
+    }
+  ).__TAURI_INTERNALS__;
+  const { invoke, transformCallback } = bridge;
+  let held = true;
+  let opens = 0;
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  bridge.transformCallback = (callback) =>
+    transformCallback((raw) => {
+      const message = (raw as { message?: unknown } | null)?.message;
+      if (held && message instanceof Uint8Array && message[0] === 0) {
+        const frame = JSON.parse(
+          new TextDecoder().decode(message.subarray(1)),
+        ) as { result?: { store?: { state: string } } };
+        if (frame.result?.store) {
+          frame.result.store.state = "locked";
+          const body = new TextEncoder().encode(JSON.stringify(frame));
+          callback({
+            ...(raw as object),
+            message: new Uint8Array([0, ...body]),
+          });
+          return;
+        }
+      }
+      callback(raw);
+    });
+  bridge.invoke = async (command, args) => {
+    if (command === "core_close") again.closed = Date.now();
+    if (command === "core_open" && opens++ > 0) await opened;
+    return invoke(command, args);
+  };
+  const again: Again = {
+    closed: 0,
+    close: () => {
+      held = false;
+    },
+    open: () => open(),
+  };
+  Object.assign(window, { ADE_AGAIN: again });
+}
+
+const again = (page: Page, step: "close" | "open") =>
+  page.evaluate(
+    (name) => (window as unknown as { ADE_AGAIN: Again }).ADE_AGAIN[name](),
+    step,
+  );
+
+/** Notes whether the page has said `words` at any moment since it loaded. */
+function listenFor(words: string) {
+  const heard = { said: false };
+  Object.assign(window, { ADE_HEARD: heard });
+  new MutationObserver(() => {
+    heard.said ||= Boolean(document.body?.textContent?.includes(words));
+  }).observe(document, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+}
+
+const heard = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { ADE_HEARD: { said: boolean } }).ADE_HEARD.said,
+  );
 
 for (const [language, width] of [
   ["ru", 390],
@@ -54,7 +173,12 @@ for (const [language, width] of [
   test.describe(`no connection, ${language}-${String(width)}`, () => {
     test.use({ viewport: { width, height: width === 390 ? 844 : 900 } });
     const text = labels[language];
-    const open = async (page: Page, path: string) => {
+    const open = async (
+      page: Page,
+      path: string,
+      more: Partial<ControlSetup> = {},
+      bridge?: () => void,
+    ) => {
       await page.addInitScript(
         (value) => localStorage.setItem("ade.ui.language.v1", value),
         language,
@@ -66,8 +190,10 @@ for (const [language, width] of [
         consents: [],
         // Only the team's project has a live terminal.
         terminals: terminals.filter(({ id }) => id === workerTerminal),
+        ...more,
       });
       await page.addInitScript(breakable);
+      if (bridge) await page.addInitScript(bridge);
       await page.goto(path);
       await expect(page.locator("[data-ui-ready]")).toBeVisible();
     };
@@ -193,5 +319,280 @@ for (const [language, width] of [
       // The window tries again by itself, at most ten seconds apart.
       await line(page, true);
       await expect(said).toHaveText(text.singleNothing);
+    });
+
+    // ADE-648: the cards blamed the account, GitHub and the computer.
+    for (const [agent, name, known, setup] of [
+      ["not started", "idle", text.noAccount, {}],
+      [
+        "at work",
+        "running",
+        "41",
+        { terminals, limits: { [mainAccount]: reading } },
+      ],
+    ] as const)
+      test(`the cards of one agent, ${agent}, name the connection as the cause`, async ({
+        page,
+      }, info) => {
+        await open(page, `/?project=${singleId}`, setup);
+        const limits = page.locator('[data-block="agent-limits"]');
+        const load = page.locator(".ov-load");
+        // What stands in «CI», «Лимиты агента» and «Нагрузка», in this order.
+        const said = page.locator(
+          [
+            ".ov-ci .ov-empty",
+            '[data-block="agent-limits"] :is(.ov-empty, .no-account, .ov-agent-window)',
+            ".ov-load .ov-row-panel .ov-empty",
+          ].join(", "),
+        );
+        const live = [text.noRuns, known, text.noLoad];
+        await load.locator(".ov-disclosure-hit").click();
+        await expect(said).toContainText(live);
+
+        await line(page, false);
+        await expect.soft(said).toHaveText(live.map(() => text.unknown));
+        await expect.soft(limits.getByRole("link")).toHaveCount(0);
+        for (const [card, part] of [
+          ["limits", limits],
+          ["load", load],
+        ] as const) {
+          await part.evaluate((element) =>
+            element.scrollIntoView({ block: "center" }),
+          );
+          await frame(
+            page,
+            info.outputPath(
+              `ade-648-away-${name}-${card}-${language}-${String(width)}.png`,
+            ),
+          );
+        }
+        await load.getByRole("button", { name: text.machine }).click();
+        const machine = page.locator(".ov-machine-dialog[open]");
+        await expect
+          .soft(machine.locator(".ov-empty"))
+          .toHaveText(text.unknown);
+        await page.keyboard.press("Escape");
+        await expect(machine).toHaveCount(0);
+
+        // The window tries again by itself, at most ten seconds apart.
+        await line(page, true);
+        await expect(said).toContainText(live, { timeout: 15_000 });
+      });
+
+    test("the card of one agent says that nobody knows the agent", async ({
+      page,
+    }, info) => {
+      await open(page, `/?project=${singleId}`);
+      const card = page.locator(".single-agent-card");
+      const agent = card.locator(".single-agent-row");
+      const said = card.locator(".ov-empty");
+      await expect(agent).toBeVisible();
+      await expect(said).toHaveCount(0);
+
+      await line(page, false);
+      await expect(agent).toHaveCount(0);
+      // What stands above the line over the project's mode.
+      await expect
+        .soft(card.locator(":scope > :first-child"))
+        .toHaveText(text.unknown);
+      await card.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await frame(
+        page,
+        info.outputPath(`ade-651-away-agent-${language}-${String(width)}.png`),
+      );
+
+      // The window tries again by itself, at most ten seconds apart.
+      await line(page, true);
+      await expect(agent).toBeVisible({ timeout: 15_000 });
+      await expect(said).toHaveCount(0);
+    });
+
+    test("a page that connects anew does not blame the account", async ({
+      page,
+    }, info) => {
+      await page.clock.install();
+      await page.addInitScript(listenFor, text.away);
+      await open(page, `/?project=${singleId}`, {}, connectsAnew);
+      const badge = page
+        .locator(".project-head .state-badge")
+        .filter({ visible: true });
+      const card = page.locator(".single-agent-card");
+      const limits = page.locator('[data-block="agent-limits"]');
+      // What stands in the agent's card and in «Лимиты агента», in this order.
+      const said = page.locator(
+        [
+          ".single-agent-card > :is(.single-agent-idle, .ov-empty)",
+          ".single-agent-waiting-none",
+          '[data-block="agent-limits"] :is(.ov-empty, .no-account)',
+        ].join(", "),
+      );
+      const agent = card.locator(".single-agent-row");
+      await expect(agent).toBeVisible();
+      await expect(said).toContainText([
+        "",
+        text.singleNothing,
+        text.noAccount,
+      ]);
+      await expect(badge).not.toHaveText(text.away);
+      // The first connection has nothing old to show, and nothing says so.
+      expect(await heard(page)).toBe(false);
+
+      await again(page, "close");
+      await expect(page.locator('[data-core="connecting"]')).toBeVisible({
+        timeout: 10_000,
+      });
+      // ADE-658: until then what was read last stands.
+      await page.clock.fastForward(4_000);
+      await expect
+        .soft(said)
+        .toHaveText([text.unknown, text.singleUnknown, text.unknown]);
+      await expect.soft(limits.getByRole("link")).toHaveCount(0);
+      await expect.soft(badge).toHaveText(text.away);
+      await card.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await frame(
+        page,
+        info.outputPath(`ade-651-anew-${language}-${String(width)}.png`),
+      );
+
+      await again(page, "open");
+      await expect(agent).toBeVisible();
+      await expect(said).toContainText([
+        "",
+        text.singleNothing,
+        text.noAccount,
+      ]);
+      await expect(badge).not.toHaveText(text.away);
+    });
+
+    // The bound is the same at every width and in every language and engine.
+    if (language === "ru" && width === 390)
+      test("a page that connects anew keeps what it read last for four seconds", async ({
+        page,
+        browserName,
+      }, info) => {
+        test.skip(browserName !== "chromium", "one browser checks the bound");
+        await page.clock.install();
+        await open(page, `/?project=${singleId}`, {}, connectsAnew);
+        const card = page.locator(".single-agent-card");
+        const badge = page
+          .locator(".project-head .state-badge")
+          .filter({ visible: true });
+        // The agent's card, the line under it and «Лимиты агента».
+        const said = page.locator(
+          [
+            ".single-agent-card > :is(.single-agent-idle, .ov-empty)",
+            ".single-agent-waiting-none",
+            '[data-block="agent-limits"] :is(.ov-empty, .no-account)',
+          ].join(", "),
+        );
+        const known = ["", text.singleNothing, text.noAccount];
+        await card
+          .getByRole("button", { name: "Запустить агента", exact: true })
+          .click();
+        const start = card.getByRole("button", {
+          name: "Запустить Claude Code",
+          exact: true,
+        });
+        await expect(start).toBeEnabled();
+        await expect(said).toContainText(known);
+
+        // From here on only the case moves the page's clock.
+        await page.clock.pauseAt(
+          await page.evaluate(() => Date.now() + 10_000),
+        );
+        await again(page, "close");
+        await page.clock.runFor(2_000);
+        const strip = page.locator('[data-core="connecting"]');
+        await expect(strip).toBeVisible();
+        const passed = await page.evaluate(
+          () =>
+            Date.now() -
+            (window as unknown as { ADE_AGAIN: Again }).ADE_AGAIN.closed,
+        );
+        await page.clock.runFor(3_900 - passed);
+        await expect.soft(said).toContainText(known);
+        await expect.soft(badge).not.toHaveText(text.away);
+        // The open form did not ask the closed connection either.
+        await expect
+          .soft(card.getByText("Не удалось загрузить недавние сессии"))
+          .toHaveCount(0);
+        await frame(page, info.outputPath("ade-658-held-ru-390.png"));
+        // A press is answered at once, and its button stays.
+        await start.click({ timeout: 5_000 });
+        // The words are the whole answer, without the error's own line.
+        const answer = card.getByRole("alert");
+        await expect(answer).toHaveText("Нет связи с ядром adehq");
+        await expect(start).toBeEnabled();
+        await expect(said).toContainText(known);
+        await answer.scrollIntoViewIfNeeded();
+        await frame(page, info.outputPath("ade-658-pressed-ru-390.png"));
+
+        await page.clock.runFor(200);
+        await expect(said).toHaveText([
+          text.unknown,
+          text.singleUnknown,
+          text.unknown,
+        ]);
+        await expect(badge).toHaveText(text.away);
+        // «нет данных» says it in the same card now.
+        await expect(answer).toHaveCount(0);
+        await frame(page, info.outputPath("ade-658-after-4s-ru-390.png"));
+        await expect(strip).toBeVisible();
+
+        await page.clock.resume();
+        await again(page, "open");
+        await expect(said).toContainText(known);
+        await expect(badge).not.toHaveText(text.away);
+        await expect(answer).toHaveCount(0);
+      });
+
+    test("a page that connects anew keeps the rows of the list", async ({
+      page,
+    }, info) => {
+      await page.clock.install();
+      await open(page, "/", {}, connectsAnew);
+      const list = page.locator(".rail .project-list");
+      const rows = list.getByRole("listitem");
+      const card = page.locator(`.project-item[data-project-id="${teamId}"]`);
+      const active = page.getByRole("button", { name: text.filter });
+      const counts = card.locator(".project-item-counts");
+      const height = () =>
+        list.evaluate((element) => element.getBoundingClientRect().height);
+      await active.click();
+      await expect(rows).toHaveCount(1);
+      await expect(counts).toContainText(text.running);
+      const before = await height();
+
+      await again(page, "close");
+      await expect(page.locator('[data-core="connecting"]')).toBeVisible({
+        timeout: 10_000,
+      });
+      // ADE-658: until then what was read last stands.
+      await page.clock.fastForward(4_000);
+      await expect
+        .soft(card.locator(".project-item-line"))
+        .toHaveText(text.line);
+      await expect
+        .soft(card.locator(".project-dot"))
+        .toHaveAttribute("data-tone", "idle");
+      // The choice and the rows are those of the last answer.
+      await expect.soft(rows).toHaveCount(1);
+      await expect.soft(active).toHaveAttribute("aria-pressed", "true");
+      await expect.soft(active).toBeEnabled();
+      await expect.soft(active.locator(".count")).toHaveText("1");
+      expect.soft(await height()).toBe(before);
+      await frame(
+        page,
+        info.outputPath(`ade-651-anew-list-${language}-${String(width)}.png`),
+      );
+
+      await again(page, "open");
+      await expect(counts).toContainText(text.running);
+      await expect(rows).toHaveCount(1);
+      await expect(active).toHaveAttribute("aria-pressed", "true");
     });
   });

@@ -10,8 +10,9 @@ import {
   CoreError,
   CoreSilent,
   prepareOperation,
+  RequestLost,
 } from "../ipc/client";
-import { createCoreStore, offersControl } from "../ipc/store";
+import { createCoreStore, offersAccounts, offersControl } from "../ipc/store";
 import type { Args, Mutation, Result } from "../ipc/wire";
 import type {
   Common_AdapterRole,
@@ -163,6 +164,13 @@ export interface CoreSource extends ProjectsSource {
   start(): void;
   stop(): void;
 }
+
+/**
+ * How long the pages keep what they read last once this side has closed its
+ * connection, as a phone's page does when it comes back from the background
+ * (ADE-658). With a round trip of 300 ms everything is read again in 3.3 s.
+ */
+const HELD_VALUES_MS = 4_000;
 
 /** The feature of the creation operations (core-ipc 15.1). */
 const CREATE_FEATURE = "create_project";
@@ -335,6 +343,17 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     }
   }
   let client: CoreClient | undefined;
+  /**
+   * The connection the pages show and ask: the live one, and for a while the
+   * one this side closed (ADE-658). Its values stay as they were read, and
+   * whatever is asked of it is refused at once.
+   */
+  const [shown, setShown] = createSignal<CoreClient | undefined>(undefined);
+  let held: ReturnType<typeof setTimeout> | undefined;
+  function show(connected: CoreClient | undefined) {
+    clearTimeout(held);
+    setShown(() => connected);
+  }
   let started = false;
   let stopped = false;
   let everLive = false;
@@ -415,6 +434,12 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
             resolve(error);
           });
         });
+        // Another core knows nothing of what the last one said.
+        if (
+          untrack(shown)?.welcome.core.instance_id !==
+          connected.welcome.core.instance_id
+        )
+          show(undefined);
         const build = connected.welcome.core.build ?? null;
         setCoreBuild(build);
         setRoleControl(offersControl(connected));
@@ -441,6 +466,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           setSnapshotKnown(true);
           last = null;
           liveSince = Date.now();
+          show(connected);
           setConnection({ state: "live" });
           // A later healthy connection can supersede a completed restart's failure.
           if (
@@ -468,7 +494,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       } catch (problem) {
         // What ended the connection says more than what then found it closed.
         const error =
-          ended && problem instanceof CoreNotReady ? ended : problem;
+          ended &&
+          (problem instanceof CoreNotReady || problem instanceof RequestLost)
+            ? ended
+            : problem;
         connected?.close();
         if (client === connected) client = undefined;
         // The replacement did start, and then it failed: that is a window
@@ -478,8 +507,11 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         const retryInMs = Math.min(10_000, 1_000 * 2 ** Math.min(attempt, 4));
         if (error instanceof ClosedHere) {
           // Such as a phone's page that went to the background.
+          if (liveSince !== undefined)
+            held = setTimeout(() => show(undefined), HELD_VALUES_MS);
           setConnection({ state: "connecting", last });
         } else {
+          show(undefined);
           // Another try still under way hides why the one before it failed.
           if (!last || startReason(error).cause !== "pending") last = { error };
           if (liveSince !== undefined && Date.now() - liveSince > HELD_MS)
@@ -537,10 +569,14 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     return operation.attempt(connected);
   }
 
-  /** Pending until the first snapshot; tracked, so the list follows events. */
+  /**
+   * Pending until the first snapshot; tracked, so the list follows events. It
+   * does not follow the connection: the open page hangs on this list, and its
+   * forms would ask again the moment the connection ends (ADE-658).
+   */
   function whenLive<T>(read: () => T): Promise<T> {
     const value = read();
-    connection();
+    snapshotKnown();
     if (everLive) return Promise.resolve(value);
     return firstLive.promise.then(() => untrack(read));
   }
@@ -570,13 +606,12 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       };
     },
     profileRecovery() {
+      const connected = shown();
       if (
-        connection().state !== "live" ||
-        client?.welcome.principal.kind !== "owner" ||
-        !client.welcome.features.includes("account_profile_recovery")
+        connected?.welcome.principal.kind !== "owner" ||
+        !connected.welcome.features.includes("account_profile_recovery")
       )
         return null;
-      const connected = client;
       const current = () => {
         if (connected !== live()) throw new CoreNotReady("disconnected");
         return connected;
@@ -639,6 +674,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     async checkSignIn(accountId) {
       await live().request("account.check_sign_in", { account_id: accountId });
     },
+    async sameAccount(accountId) {
+      const { account } = await live().request("account.check_sign_in", {
+        account_id: accountId,
+        same_account: true,
+      });
+      return account;
+    },
     installs: () => store.installs(),
     installsEpoch: () => store.installsEpoch(),
     async readInstall(client) {
@@ -668,12 +710,11 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     resolve: (args) => live().request("account.resolve", args),
     passiveModelOptions() {
+      const connected = shown();
       if (
-        connection().state !== "live" ||
-        !client?.welcome.features.includes("account_model_catalog_passive")
+        !connected?.welcome.features.includes("account_model_catalog_passive")
       )
         return null;
-      const connected = client;
       return async (args) => {
         if (connected !== live()) throw new CoreNotReady("disconnected");
         return connected.request("account.model_options", {
@@ -693,7 +734,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       return live().request("account.model_options_refresh", args);
     },
     planAvailable: () =>
-      client?.welcome.features.includes("account_plan") ?? false,
+      untrack(shown)?.welcome.features.includes("account_plan") ?? false,
     getPlan: (projectId) =>
       live().request(
         "account.plan.get",
@@ -828,24 +869,22 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
 
   /** control.md 3.3: offered only on a live connection that negotiated it. */
   function controlState(): ControlState | null {
+    const connected = shown();
     const offer = controlOffer();
-    if (connection().state !== "live" || !offer) return null;
-    if (
-      offer.available &&
-      client &&
-      offersControl(client) &&
-      store.controlLive()
-    )
+    if (!connected || !offer) return null;
+    if (offer.available && offersControl(connected))
       return { offered: true, actions: control };
     return offer.available
       ? null
       : { offered: false, cause: offer.cause ?? null };
   }
 
-  const liveRoles = (projectId: string) =>
-    connection().state === "live" && store.controlLive() && store.rolesReady()
+  const liveRoles = (projectId: string) => {
+    const connected = shown();
+    return connected && offersControl(connected) && store.rolesReady()
       ? store.roles().filter((role) => role.project_id === projectId)
       : null;
+  };
   const core: CoreActions = {
     localModels: () => live().request("local_models.get", {}),
     localModelsAction: (args) => live().request("local_models.action", args),
@@ -1039,10 +1078,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       });
     },
     sandboxAvailable() {
-      return (
-        connection().state === "live" &&
-        !!client?.welcome.features.includes("sandbox")
-      );
+      return !!shown()?.welcome.features.includes("sandbox");
     },
     async createSandbox(track) {
       const result = await perform("project.create_sandbox", {}, track);
@@ -1094,7 +1130,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     worktrees: (projectId) =>
       snapshotKnown() ? projectWorktrees(store.worktrees(), projectId) : null,
-    terminalClient: () => (connection().state === "live" ? client : undefined),
+    terminalClient: shown,
     cleanupPass: (projectId) => store.cleanupPasses().get(projectId),
     dialogueUpdates: store.dialogueUpdates,
     dialogueResync: store.dialogueResync,
@@ -1129,13 +1165,12 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           ?.phase ?? null
       );
     },
-    accounts: () =>
-      connection().state === "live" && store.accountsLive() ? accounts : null,
+    accounts() {
+      const connected = shown();
+      return connected && offersAccounts(connected) ? accounts : null;
+    },
     creation: () =>
-      connection().state === "live" &&
-      client?.welcome.features.includes(CREATE_FEATURE)
-        ? creation
-        : null,
+      shown()?.welcome.features.includes(CREATE_FEATURE) ? creation : null,
     roleControl,
     async listRoles(projectId) {
       const { roles } = await live().request("role.list", {
@@ -1164,6 +1199,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     stop() {
       stopped = true;
+      clearTimeout(held);
       store.disconnect();
       client?.close();
       wake.resolve();

@@ -459,6 +459,19 @@ impl FakeHandle {
         self.world.lock().programs.insert(key, program);
     }
 
+    /// Moves the program at `from` to `to` with its file, as when a folder is taken off PATH or a
+    /// program is installed again: a search and a start find it only in its new place.
+    pub fn move_program(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) {
+        let (from, to) = (from.as_ref(), to.as_ref());
+        let key = program::key(from);
+        let program = self.world.lock().programs.remove(&key);
+        std::fs::create_dir_all(to.parent().expect("a program has a folder"))
+            .and_then(|()| std::fs::rename(from, to))
+            .expect("move the program's file");
+        set_unix_mode(to, 0o755);
+        self.register_program(to, program.expect("a registered program"));
+    }
+
     /// A process of another OS user serves `address` on this machine until the returned value is
     /// dropped: a client's server check must refuse it (2.4).
     pub fn serve_as_other_user(&self, address: &crate::EndpointAddress) -> OtherUserServer {

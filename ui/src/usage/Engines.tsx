@@ -4,6 +4,7 @@
 // their actions when the page shows one. Each row shows its platform, its
 // install, its CPU path and its GPU qualification, and offers only the commands
 // that can work on this machine (engine-rows.ts).
+import type { JSX } from "@solidjs/web";
 import { For, Show, createSignal } from "solid-js";
 import type { Args } from "../ipc/wire";
 import type {
@@ -177,7 +178,9 @@ function EngineItem(props: {
   size: (bytes: number) => string;
   models?: readonly ReviewedModel[];
   pending?: boolean;
-  act?: (action: Action) => void;
+  act?: (action: Action, control: string) => void;
+  /** Why the press in the row `control` started nothing. */
+  refusal?: (control: string) => JSX.Element;
 }) {
   const offer = () => engineOffer(props.row);
   const options = () => {
@@ -189,7 +192,7 @@ function EngineItem(props: {
     return (props.models ?? []).filter((model) => model.engine === name);
   };
   // A row that is not verified on a GPU and has no CPU path offers no
-  // install or run yet; one line says when it will (ADE-24).
+  // install or run yet; one line says why (ADE-24, ADE-652).
   const waitsForGpu = () => {
     const now = offer();
     return (
@@ -214,7 +217,10 @@ function EngineItem(props: {
   const command = (next: EngineCommand) => {
     const { engine, backend } = props.row;
     if ((engine === "strata" || engine === "vllm") && backend)
-      props.act?.({ action: "engine", engine, backend, command: next });
+      props.act?.(
+        { action: "engine", engine, backend, command: next },
+        rowId(props.row),
+      );
   };
   // A CPU run is a separate launch with no devices (local-engines.md 1.3);
   // a run on the card uses the saved placement.
@@ -377,6 +383,7 @@ function EngineItem(props: {
           </>
         )}
       </Show>
+      {props.refusal?.(rowId(props.row))}
       <Show when={props.row.progress}>
         {(progress) => (
           <Show when={progress().phase !== "installed"}>
@@ -412,7 +419,8 @@ export function Engines(props: {
   devices: readonly Device[] | undefined;
   models: readonly ReviewedModel[];
   pending: boolean;
-  act: (action: Action) => void;
+  act: (action: Action, control: string) => void;
+  refusal: (control: string) => JSX.Element;
   size: (bytes: number) => string;
 }) {
   const rows = () => servingRows(props.rows);
@@ -431,6 +439,7 @@ export function Engines(props: {
                 models={props.models}
                 pending={props.pending}
                 act={props.act}
+                refusal={props.refusal}
               />
             )}
           </For>

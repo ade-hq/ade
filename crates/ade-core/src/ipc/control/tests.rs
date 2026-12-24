@@ -42,6 +42,7 @@ mod prompt_context;
 mod return_dispatch;
 mod start_message;
 mod stop_reasons;
+mod terminal_file;
 mod turn_end;
 mod waits;
 mod worktree_changes;
@@ -489,7 +490,11 @@ impl Core {
 impl Drop for Core {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
-            self.lifetime.stop(BOUND).unwrap();
+            if self.lifetime.stop(BOUND).unwrap() == Stopped::Forced {
+                // The stop waited out its whole bound: something still holds the service.
+                assert!(thread::panicking(), "the core did not stop by itself");
+                return;
+            }
             thread.join().unwrap().unwrap();
         }
     }

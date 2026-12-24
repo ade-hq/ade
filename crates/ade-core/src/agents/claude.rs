@@ -85,7 +85,7 @@ impl ProfileDirectory {
     }
 
     pub(crate) fn same_directory(&self, other: &Self) -> bool {
-        self.canonical == other.canonical && self.file_id == other.file_id
+        self.canonical == other.canonical && self.file_id.same_object(&other.file_id)
     }
 
     pub(crate) fn matches(&self, path: &Path, directory: Option<&Self>) -> bool {
@@ -108,7 +108,9 @@ impl ProfileDirectory {
             && paths
                 .canonicalize(path)
                 .is_ok_and(|path| path == self.canonical)
-            && paths.file_id(path).is_ok_and(|id| id == self.file_id)
+            && paths
+                .file_id(path)
+                .is_ok_and(|id| id.same_object(&self.file_id))
     }
 }
 
@@ -232,7 +234,9 @@ pub struct Generation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) compaction_observed_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) compaction_reread: Option<crate::wire::control::CompactionStatus>,
+    pub(crate) compaction_reread: Option<crate::wire::control::CompactionReread>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) compaction_half: Option<compaction::Half>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) context_used_percent: Option<u8>,
     pub confirmation: Option<Confirmation>,
@@ -369,6 +373,7 @@ impl Generation {
             compaction_hooks: false,
             compaction_observed_at: None,
             compaction_reread: None,
+            compaction_half: None,
             context_used_percent: None,
             clear_transcript_path: None,
             quota_prompt: None,
@@ -878,6 +883,7 @@ impl Generation {
     pub(super) fn bind(&mut self, id: &str, by: AdapterBoundBy, at: i64) {
         self.compaction_observed_at = None;
         self.compaction_reread = None;
+        self.compaction_half = None;
         self.context_used_percent = None;
         self.leased_sessions.insert(id.into());
         self.binding.session = AdapterSession {

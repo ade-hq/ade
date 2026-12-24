@@ -4,13 +4,13 @@
 use std::{
     net::Ipv4Addr,
     str::FromStr,
-    sync::{Arc, mpsc},
+    sync::{Arc, Weak, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use ade_platform::{
-    IpcStream, Platform,
+    IpcStream, Platform, Stopped,
     fake::{FakeConfig, platform, set_unix_mode, unix_mode},
 };
 use iroh::{
@@ -326,7 +326,7 @@ struct Core {
     _root: tempfile::TempDir,
     state: std::path::PathBuf,
     client: Platform,
-    service: Arc<Service>,
+    service: Weak<Service>,
     task: Option<JoinHandle<Result<(), StartError>>>,
 }
 
@@ -362,7 +362,7 @@ impl Core {
                 )
             })
             .unwrap();
-        let service = served.recv_timeout(BOUND).expect("the core serves");
+        let service = Arc::downgrade(&served.recv_timeout(BOUND).expect("the core serves"));
         Self {
             _root: root,
             state,
@@ -370,6 +370,11 @@ impl Core {
             service,
             task: Some(task),
         }
+    }
+
+    /// The running core. The fixture holds it weakly: `stop` waits until the service is gone.
+    fn service(&self) -> Arc<Service> {
+        self.service.upgrade().expect("the core runs")
     }
 
     async fn owner(&self) -> Owner {
@@ -396,8 +401,12 @@ impl Core {
 impl Drop for Core {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() {
-            if !task.is_finished() {
-                let _ = self.client.lifetime.stop(BOUND);
+            if !task.is_finished()
+                && matches!(self.client.lifetime.stop(BOUND), Ok(Stopped::Forced))
+            {
+                // The stop waited out its whole bound: something still holds the service.
+                assert!(thread::panicking(), "the core did not stop by itself");
+                return;
             }
             if task.is_finished() {
                 let _ = task.join();
@@ -637,7 +646,7 @@ fn a_paired_endpoint_gets_the_core_protocol_and_a_secret_pairs_once() {
         let phone = Phone::new(&url, &endpoint).await;
         let mut pairing = phone.dial().await;
         pairing.hello("remote-pairing").await;
-        core.service.remote.advance_clock(LINK_LIFETIME_MS);
+        core.service().remote.advance_clock(LINK_LIFETIME_MS);
         let expired = pairing
             .call("remote.pair", json!({"secret": stale, "name": "Телефон"}))
             .await;

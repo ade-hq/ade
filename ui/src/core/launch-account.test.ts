@@ -1,5 +1,7 @@
 import { createRoot, createSignal, flush } from "solid-js";
 import { expect, test } from "vitest";
+import { en } from "../i18n/en";
+import { ru } from "../i18n/ru";
 import { CoreError } from "../ipc/client";
 import type {
   Common_Account,
@@ -24,6 +26,7 @@ import {
   refusedBeforePress,
   shownAccount,
   shownArgs,
+  startsNobody,
   unnamedReason,
   type AttemptedLaunch,
   type LaunchPreview,
@@ -177,6 +180,60 @@ test("a refusal names the person's account and its reason", () => {
   expect(launchErrorText(new Error("lost"), name)).toBeUndefined();
 });
 
+test("a refused replacement says that the agent was not replaced, in every line about it", () => {
+  const starts = {
+    ru: ["Агент не заменён", "Агент не перезапущен"],
+    en: ["The agent was not replaced", "The agent was not restarted"],
+  } as const;
+  for (const [language, core] of [
+    ["ru", ru.core],
+    ["en", en.core],
+  ] as const) {
+    const { launchAccount, overloaded, slowed, planRefused } = core;
+    const lines = (replacing?: boolean) => [
+      launchAccount.refusedRunning("A", "B", replacing),
+      launchAccount.changedRunning("A", "B", replacing),
+      overloaded.noneFreeRunning("M", undefined, replacing),
+      slowed.noneFreeRunning(undefined, replacing),
+      planRefused.limits(true, undefined, replacing),
+      planRefused.unread(true, undefined, replacing),
+      planRefused.signIn(true, replacing),
+      planRefused.other(true, undefined, replacing),
+    ];
+    const [replaced, restarted] = starts[language];
+    const [replacements, restarts] = [lines(true), lines()];
+    for (const line of replacements) expect(line).toContain(replaced);
+    // The rest of the line is the same.
+    expect(
+      replacements.map((line) => line.replace(replaced, restarted)),
+    ).toEqual(restarts);
+  }
+  const refused = refusal({
+    chosen_by: "person",
+    account_id: "mine",
+    reason: "share_reached",
+  });
+  expect(launchErrorText(refused, name, true, true)).toBe(
+    text.refusedRunning("MINE", text.reasons.share, true),
+  );
+});
+
+test("a plan's answer without an account starts nobody, unless a chosen account applies", () => {
+  expect(startsNobody(undefined)).toBe(false);
+  expect(startsNobody(preview("a"))).toBe(false);
+  expect(startsNobody(preview(null))).toBe(true);
+  expect(startsNobody(preview(null, {}))).toBe(false);
+  // Back on the plan's item, or with a choice that does not count, only the plan gives an account.
+  expect(startsNobody(preview(null, {}), true)).toBe(true);
+  expect(startsNobody(preview(null, { applies: false }))).toBe(true);
+  expect(
+    startsNobody({
+      ...preview(null),
+      reason: "project_paused",
+    } as LaunchPreview),
+  ).toBe(false);
+});
+
 test("an account that changed names both", () => {
   const changed = refusal({
     reason: "account_changed",
@@ -240,9 +297,11 @@ test("the plan's item says what the plan lacks for a picked client", () => {
   for (const [shown, item, line] of cases) {
     expect(planItem(shown, name, "codex")).toBe(item);
     expect(unnamedReason(shown, "codex")).toBe(line);
-    // Nobody picked a client: as before.
+    // Nobody picked a client: as before, with the time that the core gives (ADE-631).
     expect(planItem(shown, name)).toBe(text.byPlanNone);
-    expect(unnamedReason(shown)).toBe(text.byPlanNone);
+    expect(unnamedReason(shown)).toBe(
+      shown.retry_at ? text.byPlanNoneUntil(shown.retry_at) : text.byPlanNone,
+    );
   }
   // A pause is of the whole project, whatever client is picked.
   const paused = without("project_paused");

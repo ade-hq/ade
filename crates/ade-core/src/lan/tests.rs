@@ -2,7 +2,7 @@ use std::{
     io::{Read as _, Write as _},
     net::{Ipv4Addr, SocketAddrV4, TcpStream},
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicU32, Ordering},
         mpsc,
     },
@@ -11,7 +11,7 @@ use std::{
 };
 
 use ade_platform::{
-    CanonicalPath, Environment, InterfaceAddress, IpcStream, Platform, PlatformConfig,
+    CanonicalPath, Environment, InterfaceAddress, IpcStream, Platform, PlatformConfig, Stopped,
     fake::{FakeConfig, ProcCtx, platform},
 };
 use serde_json::{Value, json};
@@ -165,7 +165,7 @@ struct Core {
     client: Platform,
     runtime: Runtime,
     task: Option<JoinHandle<Result<(), StartError>>>,
-    service: Arc<Service>,
+    service: Weak<Service>,
 }
 
 impl Core {
@@ -235,15 +235,21 @@ impl Core {
             client,
             runtime: Builder::new_current_thread().enable_all().build().unwrap(),
             task: Some(task),
-            service: served.recv_timeout(BOUND).expect("the core serves"),
+            service: Arc::downgrade(&served.recv_timeout(BOUND).expect("the core serves")),
         }
+    }
+
+    /// The running core. The fixture holds it weakly: `stop` waits until the service is gone.
+    fn service(&self) -> Arc<Service> {
+        self.service.upgrade().expect("the core runs")
     }
 
     /// A registered project with its own repository lane.
     fn seed_project(&self, key: &str) -> (String, CanonicalPath) {
         let path = self.root.path().join(key);
         std::fs::create_dir_all(path.join(".git")).unwrap();
-        let paths = self.service.platform.paths.as_ref();
+        let service = self.service();
+        let paths = service.platform.paths.as_ref();
         let canonical_path = paths.canonicalize(&path).unwrap();
         let common_dir = paths.canonicalize(&path.join(".git")).unwrap();
         let id = uuid::Uuid::now_v7().to_string();
@@ -263,7 +269,7 @@ impl Core {
             updated_at: now(),
             removed_at: None,
         };
-        self.service
+        service
             .store_handle()
             .expect("the store is open")
             .lock()
@@ -275,12 +281,13 @@ impl Core {
 
     /// Waits until `turns` requests hold or wait for the repository lane.
     fn until_queued(&self, common_dir: &CanonicalPath, turns: usize) {
+        let service = self.service();
         let deadline = Instant::now() + BOUND;
-        while self.service.repositories.queued(common_dir) != turns {
+        while service.repositories.queued(common_dir) != turns {
             assert!(
                 Instant::now() < deadline,
                 "{} turns in the lane, not {turns}",
-                self.service.repositories.queued(common_dir)
+                service.repositories.queued(common_dir)
             );
             thread::sleep(Duration::from_millis(5));
         }
@@ -355,8 +362,12 @@ impl Core {
 impl Drop for Core {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() {
-            if !task.is_finished() {
-                let _ = self.client.lifetime.stop(BOUND);
+            if !task.is_finished()
+                && matches!(self.client.lifetime.stop(BOUND), Ok(Stopped::Forced))
+            {
+                // The stop waited out its whole bound: something still holds the service.
+                assert!(thread::panicking(), "the core did not stop by itself");
+                return;
             }
             if task.is_finished() {
                 let _ = task.join();
@@ -476,7 +487,7 @@ fn git(core: &Core, dir: &std::path::Path, args: &[&str]) {
         .args(args)
         .current_dir(dir)
         .env_clear()
-        .envs(git_environment(&core.service.platform).iter())
+        .envs(git_environment(&core.service().platform).iter())
         .output()
         .unwrap();
     assert!(output.status.success(), "git {args:?}: {output:?}");
@@ -674,7 +685,8 @@ fn a_terminal_the_device_queued_before_its_revoke_is_never_admitted() {
 
     // The test holds the project's repository lane, so the phone's terminal waits in it.
     let (project, common_dir) = core.seed_project("alpha");
-    let turn = core.service.repositories.enter(&common_dir).unwrap();
+    let service = core.service();
+    let turn = service.repositories.enter(&common_dir).unwrap();
     let phone_op = uuid::Uuid::now_v7().to_string();
     send(
         &mut phone,
@@ -777,7 +789,7 @@ fn a_worktree_listing_the_device_queued_before_its_revoke_changes_no_registry() 
     );
     assert_eq!(status["result"]["state"], "listening", "{status}");
 
-    let projects = core.service.platform.paths.projects_root_default();
+    let projects = core.service().platform.paths.projects_root_default();
     let path = projects.join("alpha");
     std::fs::create_dir_all(&path).unwrap();
     git(&core, &path, &["init", "-b", "main"]);
@@ -797,7 +809,7 @@ fn a_worktree_listing_the_device_queued_before_its_revoke_changes_no_registry() 
         .as_str()
         .unwrap()
         .to_owned();
-    let store = core.service.store_handle().expect("the store is open");
+    let store = core.service().store_handle().expect("the store is open");
     let registry = || {
         let mut paths: Vec<_> = store
             .lock()
@@ -835,7 +847,8 @@ fn a_worktree_listing_the_device_queued_before_its_revoke_changes_no_registry() 
         .unwrap()
         .unwrap()
         .common_dir;
-    let turn = core.service.repositories.enter(&common_dir).unwrap();
+    let service = core.service();
+    let turn = service.repositories.enter(&common_dir).unwrap();
     send(
         &mut phone,
         &json!({"t": "req", "id": 1, "op": "worktree.list", "args": {"project_id": project}}),
@@ -895,7 +908,7 @@ fn a_fenced_or_closing_attachment_does_not_inherit_the_terminal_size() {
         .unwrap()
         .to_owned();
 
-    let service = &core.service;
+    let service = &core.service();
     let store = service.store_handle().expect("the store is open");
     let local = Principal {
         kind: PrincipalKind::Owner,
@@ -1010,7 +1023,7 @@ fn a_successor_that_became_fenced_before_its_size_is_applied_is_replaced() {
         .unwrap()
         .to_owned();
 
-    let service = &core.service;
+    let service = &core.service();
     let store = service.store_handle().expect("the store is open");
     let local = Principal {
         kind: PrincipalKind::Owner,
@@ -1131,7 +1144,7 @@ fn a_claim_committed_while_a_successor_is_chosen_is_not_overwritten_by_the_choic
         .unwrap()
         .to_owned();
 
-    let service = &core.service;
+    let service = &core.service();
     let store = service.store_handle().expect("the store is open");
     let local = Principal {
         kind: PrincipalKind::Owner,

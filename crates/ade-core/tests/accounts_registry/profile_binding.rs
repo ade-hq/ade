@@ -150,14 +150,16 @@ fn a_replaced_home_cannot_supply_sign_in_or_model_choices() {
     replace_home(&fx, &home, id);
     write_catalogue(&home, "replacement-model");
     swapped.store(true, Ordering::SeqCst);
-    // A cold version cache makes an accidental probe observable.
+    // The start of the core asks this folder once whose sign-in it holds (accounts.md 1.3). A cold
+    // version cache makes any other probe observable.
+    let before = probes.load(Ordering::SeqCst) + 1;
     fx.restart();
-    let before = probes.load(Ordering::SeqCst);
+    home_moves::wait_until(|| probes.load(Ordering::SeqCst) == before);
     let error = refusal(
         fx.read("account.check_sign_in", json!({"account_id":id})),
         "account_unusable",
     );
-    assert_eq!(error, json!({"account_id":id,"reason":"home_missing"}));
+    assert_eq!(error, json!({"account_id":id,"reason":"home_changed"}));
     let stored = ok(fx.read("account.list", json!({"client":"codex"})));
     let original = stored["accounts"]
         .as_array()
@@ -196,7 +198,7 @@ fn a_replaced_home_cannot_supply_sign_in_or_model_choices() {
         ),
         error
     );
-    assert_terminal_account_unusable(&mut fx, &account, "home_missing");
+    assert_terminal_account_unusable(&mut fx, &account, "home_changed");
     let launches = fx.launches.lock().unwrap();
     assert_eq!(launches.len(), 1);
     assert_eq!(
@@ -299,7 +301,7 @@ fn a_delayed_limits_probe_cannot_overwrite_the_original_reading() {
     replace_home(&fx, &home, id);
     release.send(()).unwrap();
     let details = refusal(fx.core.read(&mut *fx.control), "account_unusable");
-    assert_eq!(details, json!({"account_id":id,"reason":"home_missing"}));
+    assert_eq!(details, json!({"account_id":id,"reason":"home_changed"}));
     let stored: (String, i64) = fx
         .db()
         .query_row(

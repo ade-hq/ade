@@ -356,6 +356,13 @@ pub(crate) fn settle(plan: &mut LaunchPlan, running: Option<&Endpoint>) -> Resul
     super::settle(plan, &switches)
 }
 
+/// Refuse a launch without a model that ADE finds by itself. What the role's own server names does
+/// not count: a handover ends that server before it plans the start.
+pub(crate) fn finds_a_model(plan: &LaunchPlan) -> Result<(), Refusal> {
+    let named = pick(plan)?.is_some() || files::read(&plan.spec.env, &plan.spec.cwd).name_a_model();
+    named.then_some(()).ok_or(Refusal::NotChosen)
+}
+
 /// Start the launch's own server, and give it the model before a client or a message can reach
 /// it. ADE's settings file is on disk already, without a model. `server` holds the process from
 /// its start, also when this fails.

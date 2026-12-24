@@ -17,6 +17,7 @@ use super::{
         version_at_least,
     },
     overload::{Evidence, FailedTurn, OVERLOADED},
+    refused::Refused,
     turn_end::{Named, OwnTask, TaskKind, TurnOutcome, WakeUp},
 };
 use crate::{
@@ -139,11 +140,19 @@ pub(crate) fn launch(
         .and_then(Option::as_ref)
         .is_some_and(super::memory::holds_literal_credential);
     let unreadable = owner.is_err() || credential;
-    if resume.is_some() && (!supported || disabled || unreadable) {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Qwen resume requires enabled hooks and a supported version",
-        ));
+    if resume.is_some() {
+        if !supported {
+            return Err(Refused::ClientTooOld.into());
+        }
+        if disabled {
+            return Err(Refused::HooksDisabled.into());
+        }
+        if unreadable {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Qwen resume requires a system defaults file that ADE can use",
+            ));
+        }
     }
     let mut args = vec![option.to_owned(), id.clone()];
     if let Some(model) = model {

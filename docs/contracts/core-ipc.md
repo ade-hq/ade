@@ -227,6 +227,8 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `worktree_commits` adds the operation `worktree.commits` (4.4.11). The same callers can negotiate it.
 
+`terminal_files` adds the operation `terminal.file` (4.5.14). Only the local owner can negotiate it: the file opens in an editor on that computer.
+
 ### 2.8 Operation ids: admission, idempotency, expiry
 
 Operations whose idempotency column in 4.1 says `op_id` require `op_id`, a UUIDv7 chosen by the client. UUIDv7 carries "the number of milliseconds since midnight 1 Jan 1970 UTC" in its first 48 bits ([RFC 9562](https://www.rfc-editor.org/rfc/rfc9562), section 5.7), which is what lets the core tell an expired id from an unseen one.
@@ -491,6 +493,7 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | `terminal.resize` | terminals | control | stream | by value | `resize_request` / `resize_response` |
 | `terminal.signal` | terminals | input | stream | at most once | `signal_request` / `signal_response` |
 | `terminal.rename` | terminals | write | terminal | by value | `rename_request` / `rename_response` |
+| `terminal.file` | terminals | read | terminal (local owner only) | none needed | `file_request` / `file_response` |
 | `terminal.close` | terminals | write | terminal | `op_id` | `close_request` / `close_response` |
 | `terminal.respawn` | terminals | write | terminal | `op_id` | `respawn_request` / `respawn_response` |
 | `stream.ack` (`ntf`) | terminals | read | stream | by value | `ack_ntf` / none |
@@ -645,7 +648,7 @@ Preconditions, checked in this order inside the project's queue, all before admi
 1. Not the main worktree (`worktree_is_main`); state `ready` or `failed` (`conflict`); no `path_issue` (`path_unsupported`); `location: "external"` needs `confirm_external: true` (`external_needs_confirm`).
 2. Repository identity (4.3). Worktree identity: Git lists the path, its canonical path and file id equal the row's, and it is the recorded worktree by the proof of 4.1 (`worktree_identity_mismatch`), so a worktree added again outside ADE is never removed under the old row. A changed file id is re-verified only by reconciliation (4.1), never here.
 3. No live holder: no `starting` or `running` terminal has its cwd inside the worktree (`worktree_has_holders`). Holders are reserved in the same queue (4.4.7), so none can appear while the removal holds it. Processes ADE did not start, such as an editor or a shell outside ADE, are looked for only with `cleanup` (4.4.9, `outside_program`); Git does not check for them either.
-4. No possible survivors: no generation whose cwd was inside the worktree (4.5.10) and no Git step run in it (4.4.8) is flagged `possible`, after the core has tried to clear each flag by the rules of 4.5.10. Otherwise `worktree_has_survivors`, which names the terminals and operations whose trees may still run. In S1 nothing overrides this (lead decision 21): the core neither stops nor kills anything for a removal, and the worktree can be removed once the flags clear, which in session containment means after a proven reboot. The UI shows the error with the terminals and operations it names and says why. A forced removal by the owner is a later stage's, with its own contract (open item OI6).
+4. No possible survivors: no generation whose cwd was inside the worktree (4.5.10) and no Git step run in it (4.4.8) is flagged `possible`, after the core has tried to clear each flag by the rules of 4.5.10. Otherwise `worktree_has_survivors`, which names the terminals and operations whose trees may still run. In S1 nothing overrides this (lead decision 21): the core neither stops nor kills anything for a removal, and the worktree can be removed once the flags clear, which in session containment means after a proven reboot. The UI shows the error with the terminals and operations it names and says why. A forced removal by the owner is a later stage's, with its own contract (open item OI6). The one exception is a refused creation, below.
 5. Not locked, except by ADE's own `ade:creating:<op_id>` lock on a `failed` row (`worktree_locked`).
 6. Clean: `git status --porcelain=v2 -z --untracked-files=all` lists no modified or untracked entry (`worktree_dirty`). Git itself removes only clean worktrees, "no untracked files and no modification in tracked files", unless forced (git worktree). ADE passes `--force` twice only for its own creation lock on a `failed` row, because Git requires that to remove a locked worktree. Ignored files do not make a worktree dirty, in Git or here, but the removal deletes them with the checkout; the last check below decides whether it may.
 7. Merged or pushed, judged against refs outside the worktree being removed, where H is the worktree's head:
@@ -668,6 +671,8 @@ Preconditions, checked in this order inside the project's queue, all before admi
 8. Branch deletion, when `delete_branch` is true and the worktree has a branch: the evidence of step 7 is `merged`, so every commit of the branch is in the project's main branch (`branch_not_merged` otherwise). D itself is therefore never deleted. Publication on another branch never deletes a branch: people rewrite and delete their working branches as a matter of course, and deleting a branch deletes its reflog with it ([git branch](https://git-scm.com/docs/git-branch)), so the branch may be the last local name for its commits. A detached worktree has no branch to delete; its outcome is `not_found`.
 
    Bringing such a branch back: every commit of it is in the history of `evidence.commit`, so `git branch <name> <evidence.commit>` makes a branch that holds them all, and `git log <evidence.commit>` lists them; which of them the branch ended at is not recorded in the answer. That also holds when the evidence was a remote ref that a forced push had already replaced on the server. Until the next fetch the ref itself keeps the commits. After it the ref's reflog does (`git reflog show refs/remotes/<remote>/D`), by Git's defaults for 30 days, since the new D does not lead to them ([git gc](https://git-scm.com/docs/git-gc), `gc.reflogExpireUnreachable`). Removing the remote ends that reflog, and then the commits last until Git's next clean-up of unreachable objects. The receipt of the removal has `evidence` for 30 days (6.6).
+
+A refused creation. A `failed` row of a creation in phase `adding` whose own exit the core saw (`git_failed` with an `exit_code` up to 128) can go although its Git step is flagged `possible`, when the core itself, at the moment of the request, reads Git's list without the worktree and then finds nothing at its path. Git itself has ended then, and there is no checkout left for a survivor to change. After `interrupted`, `timeout` or a signal, which is stored as 128 plus its number, Git may still be about to make the folder, so the row stays. One transaction stores the receipt, clears the flag of the creation and deletes the row; no Git command that writes runs, nothing is stopped, and the branch stays (`kept` with `not_tried` if its deletion was requested). `evidence` is `unborn`, and `worktree.cleanup.log` has no entry, since no folder went. Steps 1 and 3 and the terminals of step 4 hold as written. Another end of the creation, something at the path, a path that cannot be read, or a worktree on a disk that is away, which Git still lists, is `worktree_identity_mismatch` as in step 2. Event: the repository names a filter program that is not installed, usually `git-lfs`; the checkout dies with 128, Git takes the folder and its record away itself, and where containment cannot prove an end (4.4.8) the row could not be removed until the computer was restarted, nor its name used again.
 
 Last check (lead decision 21). Ignored files do not make a worktree dirty, but `git worktree remove` deletes them with the checkout, so the core checks them as the last step immediately before it spawns that command, after admission, in the `removing_tree` phase: `git status --porcelain=v2 -z --untracked-files=all --ignored=traditional`. With `--untracked-files=all`, Git lists the individual files inside ignored directories ("individual files in ignored directories are displayed", [git status](https://git-scm.com/docs/git-status)), so every file the removal would delete is named. A modified or untracked entry now gives `worktree_dirty`. If there are `!` entries, their digest is the SHA-256 of the paths in Git's order, each ended by NUL, as `-z` prints them, and the request's `ignored_digest` must equal it; otherwise `worktree_has_ignored`, with the count, the digest and the files grouped by their top-level entry. Either refusal ends the admitted operation with that stored failure, Git is not spawned, and the worktree row goes back to its prior state with nothing on disk changed. The client shows the groups in the confirmation and, once the owner agrees, sends a new request, with a new `op_id`, carrying that `ignored_digest`. A file that appears after the confirmation changes the digest, so the core refuses again instead of deleting it unseen (R10). Only a write in the moment between this check and Git's own walk of the directory is not covered, the same window Git's clean check has.
 
@@ -738,18 +743,19 @@ Git commands and holder reservations of one project run through one FIFO queue k
 A running `worktree.create` or `worktree.remove` is settled by its table (4.4.4, 4.4.5) when its Git step fails or times out, and at start-up (1.7 step 5). Before any row is applied, the step's process tree must be proven ended, so that no Git process is still changing the checkout while the core decides (lead decision 16):
 
 1. Evidence. Live, after Git exits or after `ProcessTree::stop` on a timeout (4.4.3): the tree is `none` only when `UnitState::proves_empty()` holds for `StopReport::unit`, or for `ProcessTree::unit()` after a normal exit, or when Git's exit is one of the named ones below; otherwise it is `possible`, and the core keeps the tree so that a later `unit()` can clear it. At start-up: by `find_survivors` on the stored record (1.7 step 4, rule of 4.5.10). A step whose record was never stored, because the core died after committing the step and before storing `record()`, is judged by the unit kind committed with it (4.5.10, "Unrecorded launches"): `none` for `job`, and for `cgroup` when this instance's trees are cgroups too; `possible` otherwise.
-   Named exits. They count as ended because Git reaches each of them only after its work is over and its children were waited for; the lines are those of Git 2.56.1, and 2.36 reads the same. They matter where containment cannot prove an end: on macOS, and on Linux without a systemd user manager (platform.md 1.5.1). There every other non-zero exit stays `possible`, 128 above all, since Git can die while a child of its own still runs.
+   Named exits. They count as ended because Git reaches each of them only after its work is over and its children were waited for; the lines are those of Git 2.56.1, and 2.36.0 reads the same, the first with the `-z` of `git worktree list` that every read of the core needs (4.4.2). They matter where containment cannot prove an end: on macOS, and on Linux without a systemd user manager (platform.md 1.5.1). There every other non-zero exit stays `possible`, 128 above all, since Git can die while a child of its own still runs.
 
    | Command | Exit | Source |
    | --- | --- | --- |
    | any | 0 | the command succeeded |
    | `git worktree repair` | 1 | `builtin/worktree.c:1487` sets it for a link that one step could not repair, also when a later step did, and `:1509` returns it; the command starts no program |
    | `git worktree remove` | 255 | `builtin/worktree.c:1419` and `:1473` set -1 for a file or a record that could not be deleted, and `:1477` returns it; its only child, `git status`, was waited for at `:1405` |
+   | `git worktree add` | 255 | `builtin/worktree.c:992` sets -1 when `git branch` failed, in 2.36.0 `:643`; `:551`, `:557` and `:565` when the new record or its HEAD could not be made; `:592` when the checkout did not start; `:621` passes on a hook's own 255. Each child was waited for. A checkout that dies gives 128 instead, and a filter of its own may outlive it |
 
 2. `none`: read Git's list and apply the first matching row.
 3. `possible`: no row is applied and nothing on disk changes. The operation fails (the live cause, or `interrupted`) with `details.survivors: "possible"`; the worktree row becomes `failed` with that error (a finish of 4.4.9 leaves the row as it is), and its `holders` show `{kind: "possible_git_survivors", op_id}`. ADE's creation lock, if any, stays.
 
-The flag clears as a generation's does, by the clearing rules of 4.5.10. The operation row keeps its trees, plan and flag until then, whatever its receipt's age (2.8, 6.6). When the flag clears, the next reconciliation applies the step's table to the row only; the operation's stored outcome does not change. So a creation that failed this way can still end with a `ready` worktree, which `worktree.updated` announces.
+The flag clears as a generation's does, by the clearing rules of 4.5.10. A creation whose stored failure is a named exit of `git worktree add`, which an earlier version flagged, clears too once Git's list has no such worktree and nothing is at its path; with either of them the row stays. The operation row keeps its trees, plan and flag until then, whatever its receipt's age (2.8, 6.6). When the flag clears, the next reconciliation applies the step's table to the row only; the operation's stored outcome does not change. So a creation that failed this way can still end with a `ready` worktree, which `worktree.updated` announces.
 
 Settlement details on the operation's error (`interrupted`, `git_failed` or `timeout`): `phase`, and where they apply `leftover_branch`, `leftover_path`, `found` (`foreign` or `gone`), `finding`, and `survivors` (`possible`).
 
@@ -1151,7 +1157,35 @@ Survivors (lead decisions 8 and 16). Each generation stores the platform's `Reco
 
 The agent terminal's Output actions panel inspects a bounded window of decoded xterm cells ending at the bottom of the current viewport. It joins soft-wrapped rows and offers prompt-shaped lines and visible fences as text. An OSC 8 link uses the target attached to its cells and shows the visible label separately. A snapshot that lost the OSC 8 association can still supply plain text. On repaint and scroll, a row keeps its copy field and status while its text and position still match a current action. A buffer switch, attach or resync discards the previous actions. Before acting on a terminal item the view checks that the item still occurs in that window. See [adapters.md 13.5](adapters.md#135-ui) for Dialogue extraction.
 
-Copy and open are local to the device showing ADE. They send no request to the core and no `terminal.input`. The terminal view filters xterm focus reports even when the program enables them. The actions do not paste or append Enter. A path is copy-only, with its location suffix if present. A web URL opens only through the explicit Open action described in [platform.md 8](platform.md#8-webview-differences-the-ui-must-handle).
+Copy and open are local to the device showing ADE. They send no request to the core and no `terminal.input`. The terminal view filters xterm focus reports even when the program enables them. The actions do not paste or append Enter. In the panel a path is copy-only, with its location suffix if present; in the rows themselves it opens by 4.5.15. A web URL opens only through the explicit Open action described in [platform.md 8](platform.md#8-webview-differences-the-ui-must-handle).
+
+#### 4.5.14 `terminal.file`
+
+Feature `terminal_files` (2.7), a read for the local owner. A paired phone, a role and `ade` cannot negotiate it. Event: an agent prints `src/app.ts:42` and the person wants to see that line in their editor.
+
+`{terminal_id, path}` returns `{file}`: the canonical absolute path of the file, or null. `path` is the text as the program printed it, without the line and the column, which the caller keeps. The core does not read the file, so it cannot say whether the line exists.
+
+1. A relative path is looked up in the terminal's own `cwd`. If there is no such file, it is looked up at the top of the checkout around that folder, because Git and the agents name files from there. No other checkout is tried: the same name there is another file. `~/` is the owner's home folder. An absolute path is taken as it is.
+2. The path is resolved with `Paths::canonicalize`, so no symbolic link or junction is left in it. A network or device path is refused there before it is opened.
+3. The result must be a regular file inside the project's own folder or inside a worktree of the project in state `ready`. A link inside the project that leads out of it is therefore outside. Event: a repository carries a link to a folder of the person's own, and a click would open a file that is not the project's.
+
+Everything else is null: a missing file, a folder, a file elsewhere, a terminal without a project, a removed project. The answer does not say which, and the view keeps such a path copy-only. Errors: `not_found` and `conflict` (a closed terminal). Events: none.
+
+#### 4.5.15 Links in the rows
+
+The view finds addresses and paths in the rows with the detector of 4.5.13, over a soft wrap too, and takes OSC 8 links as they are. An address or a path that the program itself broke into separate lines is separate text, and so is one in a history without wrap marks. A press on a link opens a small menu: the whole address or path, then open and copy. Opening an address follows [platform.md 8](platform.md#8-webview-differences-the-ui-must-handle). A path opens at the computer only, after `terminal.file` found it; on another device it is copy-only.
+
+A press goes either to ADE or to the program, never to both. That is decided when the button goes down and holds until it comes up.
+
+| | Plain press | Ctrl (⌘ on a Mac) | Shift (⌥ on a Mac) |
+| --- | --- | --- | --- |
+| The program does not take the mouse | the menu | opens at once | selects, as before |
+| The program takes the mouse | the program's | the program's | the menu |
+
+- Opening at once is for a link whose text is its address. When an OSC 8 link shows other text, the menu with the whole address comes instead. Event: a program prints "Guide" over an address that the person has not seen.
+- Only the primary button opens a link, and only when it comes up on the link where it went down. A press that moved is a selection, and a second click of a double click selects a word.
+- A tap of a finger on an address is ADE's in every program, because a phone has no Shift. The program does not hear of that tap. Any other tap is the program's.
+- Codex opens a link itself on a plain press and on no other ([its source at 0.180.0](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/transcript_view/input.rs)). Claude Code in full screen opens one with Ctrl, or ⌘ on a Mac, but leaves it to a terminal it takes for xterm.js ([its documentation](https://code.claude.com/docs/en/fullscreen)). ADE calls itself `ADE` and does not answer the query for its version (5.5), so Claude Code has no sign of xterm.js from it. Both presses stay theirs either way, and Shift, or ⌥, brings the menu.
 
 ### 4.6 Settling operations left running at start-up
 
@@ -1803,7 +1837,7 @@ On `agent.relaunch`, omitted `model` and `effort` keep the role's saved settings
 
 - `role_running`: not retryable, not admitted.
 - `single_agent_project`: not retryable, not admitted.
-- `not_resumable`: not retryable. `details.reason` is `pending`, `unverified`, `missing`, `lease_held` (adapters.md 5.1, I4) or `outside_authority`, when the owner gave the session to an outside launcher (recovery.md). `lease_held` carries `terminal: {id, client, position}` when a plain terminal has the conversation open (adapters.md I4); it is named as its tab is, for example "Codex · 3" for position 2. Not admitted when a check before the stop fails. `lease_held` at the spawn after an `agent.relaunch` stop is admitted: the stop took effect, and the tab stays `exited`.
+- `not_resumable`: not retryable. `details.reason` is `pending`, `unverified`, `missing`, `lease_held` (adapters.md 5.1, I4), `client_too_old`, when the client is below the version that can resume the session or its version is unknown (adapters.md 4.1, 4.4, 4.5 "Version"), `hooks_disabled`, when the client's settings switch its hooks off (adapters.md 4.1, 4.4 "Hooks off"), both with the client in `details.client`, or `outside_authority`, when the owner gave the session to an outside launcher (recovery.md). `lease_held` carries `terminal: {id, client, position}` when a plain terminal has the conversation open (adapters.md I4); it is named as its tab is, for example "Codex · 3" for position 2. Not admitted when a check before the stop fails. `lease_held` at the spawn after an `agent.relaunch` stop is admitted: the stop took effect, and the tab stays `exited`.
 - `session_busy`: retryable once the other generation ends, not admitted.
 - `role_tab`: not retryable, not admitted. Returned by `terminal.close` and `terminal.respawn` on a role tab, which `role.remove` and `agent.relaunch` replace.
 - `not_idle`: retryable, admitted. `agent.relaunch` with `wait_ms` above 0 saw no confirmed idle in time, and the generation keeps running (adapters.md 6.1, 8).
@@ -1968,7 +2002,7 @@ registration.
 
 | Error | Meaning |
 | --- | --- |
-| `profile_changed` | The directory's canonical path or file identity differs from the saved binding. |
+| `profile_changed` | The directory's canonical path or file identity differs from the saved binding, and the account has not been settled on it (accounts.md 1.3). A disk with another device number alone is no difference. |
 | `profile_missing` | The registered directory is absent. |
 | `profile_not_directory` | The registered path cannot resolve to a directory because a component or the target is not a directory. |
 | `profile_unreadable` | The core could not read the directory or verify its binding. |

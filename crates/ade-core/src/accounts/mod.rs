@@ -9,6 +9,8 @@ pub(crate) mod gate;
 mod generator;
 mod generator_choices;
 mod home_binding;
+#[cfg(test)]
+mod home_settle_tests;
 pub(crate) mod icons;
 pub(crate) mod import;
 pub(crate) mod install;
@@ -29,6 +31,7 @@ pub(crate) mod probe;
 mod projection;
 pub(crate) mod qwen_console;
 pub mod scan;
+use home_binding::HomeBindingError;
 use probe::vendor_output;
 mod sign_in;
 mod versions;
@@ -79,15 +82,40 @@ pub(crate) struct Registry {
     pub(crate) installs: install::Installs,
     imports: import::Previews,
     profile_reviews: profile_recovery::Reviews,
+    homes: home_binding::Homes,
     generator: generator_choices::Choices,
     // The journal is instance-local, so remember the last observed state in the same scope.
-    observed: Mutex<HashMap<String, HomeState>>,
+    observed: Mutex<HashMap<String, SeenHome>>,
     // The last scan for homes (accounts.md 2.2): reused for `scan_reuse`, and
     // always the list `account.probe_home` accepts paths from.
     scan: Mutex<Option<ScanMemory>>,
     versions: versions::Cache,
     model_catalogs: model_catalog::Catalogs,
     pub(crate) projections: projection::Projections,
+}
+
+/// What a page shows of a folder besides what the record stores.
+#[derive(Eq, PartialEq)]
+struct SeenHome {
+    state: HomeState,
+    changed: bool,
+    signed_in_as: Option<String>,
+}
+
+impl SeenHome {
+    const USABLE: Self = Self {
+        state: HomeState::Ok,
+        changed: false,
+        signed_in_as: None,
+    };
+
+    fn of(home: &AccountHome) -> Self {
+        Self {
+            state: home.state,
+            changed: home.changed,
+            signed_in_as: home.signed_in_as.clone(),
+        }
+    }
 }
 
 /// How long a scan result answers `account.detect` without walking again.
@@ -108,6 +136,7 @@ impl Default for Registry {
             installs: install::Installs::default(),
             imports: import::Previews::default(),
             profile_reviews: profile_recovery::Reviews::default(),
+            homes: home_binding::Homes::default(),
             generator: generator_choices::Choices::default(),
             observed: Mutex::default(),
             scan: Mutex::default(),
@@ -949,8 +978,7 @@ impl Service {
     }
 
     fn account_view(&self, row: AccountRecord) -> Account {
-        let projection_bound =
-            row.account.projection == Projection::Ade && self.check_account_home(&row).is_ok();
+        let binding = self.check_account_home(&row);
         let mut account = row.account;
         let at = now();
         // The gate reads the stored verdict, before the view refreshes it.
@@ -958,21 +986,16 @@ impl Service {
         if let Some(reading) = &mut account.limits {
             self.accounts.limits.refresh_verdict(reading, at, false);
         }
-        if row.profile_retired {
-            account.home.state = HomeState::Missing;
-        } else {
-            account.home.state = home_state(row.canonical.as_path());
-            if projection_bound {
-                self.with_projection_state(&mut account, row.canonical.as_path());
-            }
-        }
+        self.show_home(&mut account, &row.canonical, binding);
         let mut observed = self
             .accounts
             .observed
             .lock()
             .expect("account states poisoned");
-        let previous = observed.insert(account.id.clone(), account.home.state);
-        if previous.unwrap_or(HomeState::Ok) != account.home.state {
+        let seen = SeenHome::of(&account.home);
+        let news = observed.get(&account.id).unwrap_or(&SeenHome::USABLE) != &seen;
+        observed.insert(account.id.clone(), seen);
+        if news {
             self.hub.publish(
                 SubscriptionData::AccountUpdated {
                     account: account.clone(),
@@ -984,24 +1007,38 @@ impl Service {
     }
 
     fn publish_account(&self, row: AccountRecord, added: bool) -> Account {
-        let projection_bound =
-            row.account.projection == Projection::Ade && self.check_account_home(&row).is_ok();
-        let profile_retired = row.profile_retired;
+        let binding = self.check_account_home(&row);
         let mut account = row.account;
         account.ceiling = gate::ceiling(
             account.limit_ceiling_percent,
             account.limits.as_ref(),
             now(),
         );
-        if profile_retired {
-            account.home.state = HomeState::Missing;
-        } else {
-            account.home.state = home_state(row.canonical.as_path());
-            if projection_bound {
-                self.with_projection_state(&mut account, row.canonical.as_path());
-            }
-        }
+        self.show_home(&mut account, &row.canonical, binding);
         self.publish_account_snapshot(account, added)
+    }
+
+    fn show_home(
+        &self,
+        account: &mut Account,
+        canonical: &CanonicalPath,
+        binding: std::result::Result<(), HomeBindingError>,
+    ) {
+        // The registered path counts: behind a link it can lead to another folder, or nowhere,
+        // whether or not the former folder still stands.
+        account.home.state = match binding {
+            Err(HomeBindingError::Replaced) => HomeState::Ok,
+            Err(HomeBindingError::Retired | HomeBindingError::Missing) => HomeState::Missing,
+            Err(HomeBindingError::NotDirectory) => HomeState::NotADirectory,
+            Ok(()) | Err(HomeBindingError::Unreadable) => home_state(canonical.as_path()),
+        };
+        account.home.changed = binding == Err(HomeBindingError::Replaced);
+        if account.home.changed {
+            account.home.signed_in_as = self.other_person(&account.id, &account.home.path);
+        }
+        if account.projection == Projection::Ade && binding.is_ok() {
+            self.with_projection_state(account, canonical.as_path());
+        }
     }
 
     fn publish_account_snapshot(&self, account: Account, added: bool) -> Account {
@@ -1009,7 +1046,7 @@ impl Service {
             .observed
             .lock()
             .expect("account states poisoned")
-            .insert(account.id.clone(), account.home.state);
+            .insert(account.id.clone(), SeenHome::of(&account.home));
         let event = if added {
             SubscriptionData::AccountAdded {
                 account: account.clone(),
@@ -1128,11 +1165,16 @@ pub(crate) fn select(store: &Store, args: &ResolveArgs) -> Result<(String, Resol
     client_default(&live, args.client)
         .map(|row| (row.account.id.clone(), ResolvedBy::ClientDefault))
         .ok_or_else(|| {
+            let mut details = json!({"client": args.client});
+            // Accounts that nobody made the default are not the same as none.
+            if (live.iter()).any(|row| row.account.client == args.client && !row.profile_retired) {
+                details["reason"] = json!("no_default");
+            }
             error(
                 ErrorCode::NoAccount,
                 "No account was selected for this client",
                 false,
-                json!({"client": args.client}),
+                details,
             )
         })
 }
@@ -1167,6 +1209,8 @@ fn new_account(
                 location: home.location,
                 origin: HomeOrigin::Adopted,
                 state: HomeState::Ok,
+                changed: false,
+                signed_in_as: None,
             },
             is_default: false,
             sign_in: Default::default(),
@@ -1233,6 +1277,7 @@ pub(crate) fn unusable_reason(account: &Account) -> Option<&'static str> {
     }
     match (account.home.state, account.sign_in.state) {
         (HomeState::Missing | HomeState::NotADirectory, _) => Some("home_missing"),
+        _ if account.home.changed => Some("home_changed"),
         (_, SignInState::SignedOut) => Some("signed_out"),
         (_, SignInState::Expired) => Some("expired"),
         _ => None,

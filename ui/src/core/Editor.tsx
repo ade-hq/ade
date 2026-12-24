@@ -11,7 +11,7 @@ import { settingText } from "./settings-registry";
 const text = strings.editor;
 const key = "ade.desktop.editor.v1";
 
-interface EditorChoice {
+export interface EditorChoice {
   id: string;
   command?: string;
 }
@@ -35,6 +35,7 @@ function readChoice(): EditorChoice | undefined {
 }
 
 const [choice, setChoice] = createSignal(readChoice());
+export { choice as editorChoice };
 
 export function editorSupported(): boolean {
   return isTauri() && desktopWindow()?.editorSupported === true;
@@ -165,7 +166,7 @@ export function EditorSetting() {
   );
 }
 
-function ChooseEditor(props: {
+export function ChooseEditor(props: {
   choose: (editor: EditorChoice) => void;
   close: () => void;
 }) {

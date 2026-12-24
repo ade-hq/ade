@@ -29,6 +29,7 @@ pub(crate) mod opencode;
 pub(crate) mod overload;
 pub(crate) mod own_program;
 pub(crate) mod qwen;
+pub(crate) mod refused;
 pub(crate) mod role_profile;
 pub(crate) mod standing;
 pub(crate) mod turn_end;

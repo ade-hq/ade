@@ -15,8 +15,15 @@ pub struct EditorOption {
     label: String,
 }
 
+/// Where in a file an editor puts the caret. Both count from 1.
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct FilePlace {
+    pub line: u32,
+    pub column: Option<u32>,
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub use editors::{editor_options, open_editor};
+pub use editors::{editor_options, editor_takes_line, open_editor, open_file};
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub fn editor_options() -> Vec<EditorOption> {
@@ -32,6 +39,21 @@ pub fn open_editor(
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+pub fn open_file(
+    _id: &str,
+    _command: Option<&str>,
+    _file: &std::path::Path,
+    _place: Option<FilePlace>,
+) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+pub fn editor_takes_line(_id: &str, _command: Option<&str>) -> bool {
+    false
+}
+
 #[cfg(target_os = "linux")]
 mod kwin;
 
@@ -43,9 +65,91 @@ pub async fn place_qwen_window(_directory: &std::path::Path, _title: &str, _park
     false
 }
 
-/// Whether the desktop window draws its own header instead of the system title bar: on Linux.
-/// Windows (snap layouts) and macOS (traffic lights) keep the system frame until their own work.
-pub const OWN_WINDOW_FRAME: bool = cfg!(target_os = "linux");
+/// Whether the page's top bar is the desktop window's header, with no system title bar above it:
+/// on Linux and macOS (platform.md 8). Windows (snap layouts) keeps the system title bar until its
+/// own work.
+pub const OWN_WINDOW_FRAME: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
+/// Whether the system draws the window buttons in that header: on macOS (ADE-199) the window keeps
+/// its frame, so the traffic lights, rounded corners, shadow and edge resizing stay the system's,
+/// and only its title bar is hidden over the page. On Linux the window has no system frame and the
+/// page draws the window buttons.
+pub const TRAFFIC_LIGHTS: bool = cfg!(target_os = "macos");
+
+/// What a double-click on the header's empty space does to the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderDoubleClick {
+    Zoom,
+    Minimize,
+    Nothing,
+}
+
+impl HeaderDoubleClick {
+    /// What the person chose in macOS for a window's title bar (ADE-647). It is read at each call,
+    /// so another choice counts from the next double-click.
+    #[cfg(target_os = "macos")]
+    pub fn chosen() -> Self {
+        use objc2_foundation::{NSString, NSUserDefaults};
+        let choice = NSUserDefaults::standardUserDefaults()
+            .stringForKey(&NSString::from_str("AppleActionOnDoubleClick"));
+        Self::from_setting(choice.map(|choice| choice.to_string()).as_deref())
+    }
+
+    /// Linux and Windows always zoom.
+    #[cfg(not(target_os = "macos"))]
+    pub fn chosen() -> Self {
+        Self::Zoom
+    }
+
+    /// `Maximize`, the newer `Fill` and no choice at all zoom.
+    #[cfg(any(target_os = "macos", test))]
+    fn from_setting(choice: Option<&str>) -> Self {
+        match choice {
+            Some("Minimize") => Self::Minimize,
+            Some("None") => Self::Nothing,
+            _ => Self::Zoom,
+        }
+    }
+}
+
+/// Gives the desktop window builder the frame `OWN_WINDOW_FRAME` and `TRAFFIC_LIGHTS` describe. A
+/// macro keeps the macOS-only Tauri methods out of other builds and keeps Tauri out of the core's
+/// dependencies.
+#[macro_export]
+#[cfg(target_os = "macos")]
+macro_rules! system_window_frame {
+    ($builder:expr) => {
+        // The traffic lights stand in the middle of the header's first row, 28 px from the top,
+        // whose start leaves them room (ui/src/shell/shell.css). Their middle is 2 px below the
+        // second number: measured in pictures of the window with 21, where it was at 23 px on
+        // macOS 15 and on macOS 26. The first press on an inactive window reaches the page and
+        // acts there as on an active window: from the header it starts a move as from a system
+        // title bar (tauri#4316), and on a control it acts (platform.md 8).
+        $builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(20.0, 26.0))
+            .accept_first_mouse(true)
+    };
+}
+
+/// No system frame on Linux: the page draws the whole header.
+#[macro_export]
+#[cfg(target_os = "linux")]
+macro_rules! system_window_frame {
+    ($builder:expr) => {
+        $builder.decorations(false)
+    };
+}
+
+/// The system title bar elsewhere.
+#[macro_export]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+macro_rules! system_window_frame {
+    ($builder:expr) => {
+        $builder.decorations(true)
+    };
+}
 
 /// Whether a window cannot open when the system names no version of its web view. Tauri tries
 /// anyway on macOS, where the web view is part of the system.
@@ -64,6 +168,33 @@ pub fn on_quit_request(
     _may_quit: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<(), crate::PlatformError> {
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub use crate::macos::on_full_screen;
+
+/// Elsewhere no traffic lights stand over the page, so nobody needs to know.
+#[cfg(not(target_os = "macos"))]
+pub fn on_full_screen(_tell: impl Fn(*mut std::ffi::c_void, bool) + Clone + 'static) {}
+
+/// Whether a Tauri window is the native one that `on_full_screen` names. A macro for the reason of
+/// `remove_wkwebview_profile`. Runs on the main thread.
+#[macro_export]
+#[cfg(target_os = "macos")]
+macro_rules! is_native_window {
+    ($window:expr, $native:expr) => {
+        $window.ns_window().is_ok_and(|own| own == $native)
+    };
+}
+
+/// Elsewhere `on_full_screen` names none.
+#[macro_export]
+#[cfg(not(target_os = "macos"))]
+macro_rules! is_native_window {
+    ($window:expr, $native:expr) => {{
+        let _ = (&$window, $native);
+        false
+    }};
 }
 
 /// A click on the app's Dock icon, as `Some(whether a window of the app is visible)`. A macro keeps
@@ -398,7 +529,17 @@ macro_rules! raise_window {
 
 #[cfg(test)]
 mod tests {
-    use super::Opening;
+    use super::{HeaderDoubleClick, Opening};
+
+    #[test]
+    fn a_double_click_on_the_header_follows_the_choice_in_macos() {
+        let chosen = HeaderDoubleClick::from_setting;
+        assert_eq!(chosen(Some("Minimize")), HeaderDoubleClick::Minimize);
+        assert_eq!(chosen(Some("None")), HeaderDoubleClick::Nothing);
+        for zooms in [None, Some("Maximize"), Some("Fill"), Some("")] {
+            assert_eq!(chosen(zooms), HeaderDoubleClick::Zoom, "{zooms:?}");
+        }
+    }
 
     fn started(args: &[&str], token: Option<&str>) -> Option<Opening> {
         Opening::from_args(args.iter().map(Into::into), token.map(Into::into))

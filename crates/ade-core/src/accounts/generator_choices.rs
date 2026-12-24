@@ -151,7 +151,7 @@ impl Service {
             row.account.client,
             "account.generator",
         )?;
-        if home.canonical != row.canonical || home.file_id != row.file_id {
+        if home.canonical != row.canonical || !home.file_id.same_object(&row.file_id) {
             return Err(changed());
         }
 
@@ -584,7 +584,7 @@ impl Service {
             .filter(|saved| {
                 saved.id == choice.review
                     && saved.file_id == home.file_id
-                    && row.file_id == home.file_id
+                    && row.file_id.same_object(&home.file_id)
                     && row.canonical == home.canonical
             })
             .ok_or_else(changed)?;

@@ -20,7 +20,12 @@ import { strings } from "../strings";
 import { TabPanel } from "../overview/TabPanel";
 import { BranchIcon, FolderIcon, PlusIcon } from "../shell/icons";
 import { createdStillListed } from "./created-worktree";
-import { ErrorMessage, Progress, createAction } from "./parts";
+import {
+  ErrorMessage,
+  Progress,
+  createAction,
+  createAnswerView,
+} from "./parts";
 import { WorktreeCleanup, WorktreePin } from "./WorktreeCleanup";
 import {
   WorktreePeople,
@@ -93,6 +98,7 @@ function WorktreeRow(
   props: { core: CoreActions; worktree: Worktree } & RowPeople,
 ) {
   const action = createAction(props.core);
+  const answer = createAnswerView(action.error, action.running);
   const [confirmation, setConfirmation] = createSignal<RemovalConfirmation>();
   const [checking, setChecking] = createSignal(false);
   const ignoredWarning = createUniqueId();
@@ -273,7 +279,7 @@ function WorktreeRow(
         what={checking() ? text.reconciling : text.removing}
       />
       <Show when={connected(props.core) && action.error()}>
-        {(error) => <ErrorMessage error={error()} plain />}
+        {(error) => <ErrorMessage error={error()} plain place={answer.place} />}
       </Show>
     </li>
   );
@@ -330,6 +336,7 @@ function CreateWorktree(props: {
   open: boolean;
 }) {
   const action = createAction(props.core);
+  const answer = createAnswerView(action.error, action.running);
   const [task, setTask] = createSignal("");
   const [branch, setBranch] = createSignal("");
   const [base, setBase] = createSignal("");
@@ -438,9 +445,6 @@ function CreateWorktree(props: {
           </p>
         )}
       </Show>
-      <Show when={connected(props.core) && action.error()}>
-        {(error) => <ErrorMessage error={error()} plain />}
-      </Show>
       <div class="core-form-actions">
         <button
           type="submit"
@@ -450,6 +454,9 @@ function CreateWorktree(props: {
           {text.create}
         </button>
       </div>
+      <Show when={connected(props.core) && action.error()}>
+        {(error) => <ErrorMessage error={error()} plain place={answer.place} />}
+      </Show>
     </form>
   );
 }

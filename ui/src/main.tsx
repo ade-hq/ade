@@ -21,18 +21,22 @@ import {
   type Repository,
 } from "./data/projects-source";
 import { readDataChoice } from "./data/source-choice";
+import { desktopWindow } from "./desktop";
 import { afterFirstFrame } from "./first-frame";
 import { desktopCarrier, restartDesktopCore } from "./ipc/carriers";
 import { CoreClient } from "./ipc/client";
 import { LanUnreachable, PairingPage } from "./lan/PairingPage";
 import { OverviewSourceContext } from "./overview/overview-source";
 import { applyTheme } from "./shell/themes";
+import { leaveRoomForTrafficLights } from "./shell/traffic-lights";
 import { createCoreTeamSource } from "./team/core-team-source";
 import { TeamSourceContext } from "./team/team-source";
 import { UsageSourceContext } from "./usage/usage-source";
 import "./styles.css";
 
 applyTheme();
+
+if (desktopWindow()?.trafficLights) leaveRoomForTrafficLights();
 
 // The desktop window shows the owner's projects from the core. A browser the
 // core's LAN listener served (core-ipc.md 4.7) does the same once it is

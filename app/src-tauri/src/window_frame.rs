@@ -2,7 +2,9 @@
 //! bar is the header, and its buttons and drags reach the window through Tauri's window API here.
 //! Resizing needs no code: for an undecorated resizable window on Linux, tauri-runtime-wry 2.13
 //! starts the compositor's resize from a 5 px inset at every edge and corner
-//! (`undecorated_resizing.rs`, `attach_resize_handler`).
+//! (`undecorated_resizing.rs`, `attach_resize_handler`). On macOS (ADE-199) the top bar is the
+//! header too, but the window keeps its frame: the title bar is hidden over the page, the traffic
+//! lights stay the system's, and the header only drags and zooms the window through this file.
 //!
 //! The window also tells the interface the system locale before the page loads
 //! (`ade_platform::interface_locale`), and the system's colour scheme then and on each change
@@ -10,10 +12,12 @@
 //! chose, and the frame takes it (ADE-608).
 
 use ade_platform::{
-    EDITOR_SUPPORTED, OWN_WINDOW_FRAME, SchemeUnread, SystemScheme, interface_locale, system_scheme,
+    EDITOR_SUPPORTED, HeaderDoubleClick, OWN_WINDOW_FRAME, SchemeUnread, SystemScheme,
+    TRAFFIC_LIGHTS, interface_locale, system_scheme,
 };
 use serde::{Deserialize, Serialize};
 use std::error::Error;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tauri::{
@@ -45,6 +49,7 @@ struct DesktopWindow {
     locale: Option<String>,
     own_frame: bool,
     editor_supported: bool,
+    traffic_lights: bool,
     /// Absent where only the window's theme tells it, which exists once the window does, and where
     /// the system has not answered yet; the page's media query stands in until then.
     color_scheme: Option<SystemScheme>,
@@ -69,8 +74,9 @@ fn once_more_if_busy(
     }
 }
 
-/// Opens the window `tauri.conf.json` describes there with `create: false`: without the system
-/// frame where ADE draws its own, and with the desktop facts the interface reads first.
+/// Opens the window `tauri.conf.json` describes there with `create: false`: with the system frame
+/// this OS keeps (`ade_platform::system_window_frame!`), and with the desktop facts the interface
+/// reads first.
 fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     let config = app
         .config()
@@ -82,6 +88,7 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
         locale: interface_locale(),
         own_frame: OWN_WINDOW_FRAME,
         editor_supported: EDITOR_SUPPORTED,
+        traffic_lights: TRAFFIC_LIGHTS,
         color_scheme: tauri::async_runtime::block_on(system_scheme())
             .ok()
             .flatten(),
@@ -93,7 +100,7 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     // The terminal pastes and copies from script here (ADE-459): WebKitGTK has no Ctrl+Shift+V
     // outside a Latin layout. This window shows only the bundled interface; the consoles with
     // vendor pages build their own windows and do not get this.
-    let mut builder = WebviewWindowBuilder::from_config(app, config)?
+    let builder = WebviewWindowBuilder::from_config(app, config)?
         .initialization_script(script)
         .enable_clipboard_access()
         .on_page_load(|window, payload| {
@@ -101,10 +108,7 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
                 tell_scheme(window.app_handle());
             }
         });
-    if OWN_WINDOW_FRAME {
-        builder = builder.decorations(false);
-    }
-    builder.build()?;
+    ade_platform::system_window_frame!(builder).build()?;
     Ok(())
 }
 
@@ -267,6 +271,45 @@ fn show_scheme(window: &WebviewWindow, scheme: SystemScheme) {
     ));
 }
 
+/// Whether the main window is in full screen by macOS's notices, where the page keeps no room for
+/// the traffic lights (ADE-633, `ui/src/shell/traffic-lights.ts`). False from the moment the way
+/// out begins: Tauri's `is_fullscreen` says yes until its animation ends, and by then the window
+/// with its lights has long been seen (545 ms after the page's new size on macOS 15).
+#[derive(Default)]
+pub struct FullScreen(AtomicBool);
+
+/// Follows macOS's notices. The page asks at its new size on the way in; on the way out it is told
+/// at once, before macOS shows the smaller window.
+pub fn watch_full_screen(app: &AppHandle) {
+    let app = app.clone();
+    ade_platform::on_full_screen(move |native, enters| {
+        let Some(window) = app.get_webview_window("main") else {
+            return;
+        };
+        let ours = ade_platform::is_native_window!(window, native);
+        if !ours {
+            return;
+        }
+        window
+            .state::<FullScreen>()
+            .0
+            .store(enters, Ordering::Relaxed);
+        if !enters {
+            // A window that closed meanwhile has no page to tell.
+            let _ = window.eval("window.dispatchEvent(new Event(\"ade-full-screen-ends\"));");
+        }
+    });
+}
+
+/// Whether the page is in full screen. A way in that macOS broke off leaves no notice, but Tauri
+/// then says no.
+#[tauri::command]
+pub fn window_full_screen(window: tauri::Window) -> Result<bool, String> {
+    let entered = window.state::<FullScreen>().0.load(Ordering::Relaxed);
+    let full = window.is_fullscreen().map_err(|error| error.to_string())?;
+    Ok(entered && full)
+}
+
 /// What the header asks of its window.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -304,10 +347,16 @@ pub fn window_action(window: tauri::Window, action: WindowAction) -> Result<(), 
     };
     match action {
         WindowAction::Minimize => called(window.minimize()),
-        WindowAction::ToggleMaximize => match window.is_maximized() {
-            Ok(true) => called(window.unmaximize()),
-            Ok(false) => called(window.maximize()),
-            Err(error) => Err(error),
+        // On macOS only the header's double-click asks for this, and the person's choice in the
+        // system decides what it does; elsewhere it always zooms.
+        WindowAction::ToggleMaximize => match HeaderDoubleClick::chosen() {
+            HeaderDoubleClick::Nothing => Ok(()),
+            HeaderDoubleClick::Minimize => called(window.minimize()),
+            HeaderDoubleClick::Zoom => match window.is_maximized() {
+                Ok(true) => called(window.unmaximize()),
+                Ok(false) => called(window.maximize()),
+                Err(error) => Err(error),
+            },
         },
         // Emits CloseRequested first, as the system frame's close button does.
         WindowAction::Close => called(window.close()),

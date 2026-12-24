@@ -12,15 +12,18 @@ use super::{account_plan::SAFE_CLAUDE_MANAGED_SETTINGS, *};
 use crate::{
     agents::turn_end::{OwnWork, TurnOutcome},
     claude::Generation,
-    ipc::object,
+    ipc::{Caller, object},
     supervisor::timestamp,
-    tasks::warnings::SILENT,
+    tasks::{wait, warnings::SILENT},
     wire::{
         accounts::{AccountMoveBlocked, parse_limit_timestamp},
         agents::{AdapterReportSource, ReportArgs},
+        control::ControlSet,
+        tasks::TaskMailDeliveryState,
     },
 };
 
+mod compaction;
 mod raised;
 mod warnings;
 
@@ -1151,4 +1154,46 @@ async fn a_notice_that_a_wait_took_comes_again_unless_a_whole_turn_followed() {
         let read = agent.leads(&core, &team).await.inbox().await;
         assert!(read.is_empty(), "{key}: twice is enough, {read:?}");
     }
+}
+
+/// ADE-655: the turn that the end of the wait begins reads the inbox before the core has recorded
+/// what the wait brought.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_that_an_idle_wait_took_is_in_the_inbox_before_its_record() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let agent = team.starts(&core, "lead", "lead").await;
+    let mut lead = agent.leads(&core, &team).await;
+    agent.begins(&core, "Give out the work");
+    let (worker, work) = at_work(&core, &mut team, &mut lead, "worker").await;
+    agent.stops(&core);
+    let service = core.service();
+    let caller = Caller::Role {
+        role_id: lead.role.clone(),
+        terminal_id: agent.terminal().into(),
+        generation: agent.generation(),
+        seat: ControlSet::Lead,
+    };
+    let args = json!({"for": [{"kind": "mail"}], "wait_ms": 9_000});
+    let args = serde_json::from_value(args).unwrap();
+    let wait = wait::prepare(&service, &caller, &args).unwrap();
+    let notice = one_stop(&core, &worker, &work);
+    let (connection, _abort) = service.hub.attach();
+    let (answer, record) = wait.finish(connection).await.unwrap();
+    let brought = &answer.messages[0];
+    assert_eq!(brought.id, notice);
+    assert_eq!(brought.delivery.state, TaskMailDeliveryState::Delivered);
+
+    agent.begins(&core, NOTICE);
+    let read = lead.inbox().await;
+    assert_eq!(ids(&read), slice::from_ref(&notice));
+    until_acked(&core, &notice).await;
+    record.unwrap().after_write(&service)();
+    let row = "SELECT state, deliveries FROM messages WHERE id = ?1";
+    let row: (String, i64) = core
+        .db()
+        .query_row(row, [&notice], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap();
+    assert_eq!(row, ("acked".into(), 1));
+    assert!(lead.inbox().await.is_empty(), "a notice is read once");
 }

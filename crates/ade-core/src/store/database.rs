@@ -944,17 +944,19 @@ mod tests {
         paths.create_private_file(&db).unwrap();
         let connection = connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
         super::task_store_fixture::legacy_schema(&connection, 16);
-        install_v17(&connection).unwrap();
-        install_v18(&connection).unwrap();
-        install_v19(&connection).unwrap();
-        install_v20(&connection).unwrap();
-        install_v21(&connection).unwrap();
-        install_v22(&connection).unwrap();
-        install_v23(&connection).unwrap();
-        install_v24(&connection).unwrap();
-        install_v25(&connection).unwrap();
-        install_v26(&connection).unwrap();
-        install_v27(&connection).unwrap();
+        let transaction = connection.unchecked_transaction().unwrap();
+        install_v17(&transaction).unwrap();
+        install_v18(&transaction).unwrap();
+        install_v19(&transaction).unwrap();
+        install_v20(&transaction).unwrap();
+        install_v21(&transaction).unwrap();
+        install_v22(&transaction).unwrap();
+        install_v23(&transaction).unwrap();
+        install_v24(&transaction).unwrap();
+        install_v25(&transaction).unwrap();
+        install_v26(&transaction).unwrap();
+        install_v27(&transaction).unwrap();
+        transaction.commit().unwrap();
         configure_connection(&connection).unwrap();
         insert_migration_rows(&connection);
         let version: u64 = if let Some(history) = history {
@@ -1358,12 +1360,14 @@ mod tests {
             install_v32,
             install_v33,
         ];
+        let transaction = connection.unchecked_transaction().unwrap();
         for install in &later[..usize::try_from(version - 16).unwrap()] {
-            install(&connection).unwrap();
+            install(&transaction).unwrap();
         }
-        connection
+        transaction
             .pragma_update(None, "user_version", i64::try_from(version).unwrap())
             .unwrap();
+        transaction.commit().unwrap();
         configure_connection(&connection).unwrap();
         connection
     }
@@ -2337,6 +2341,7 @@ mod tests {
         paths.create_private_file(&db).unwrap();
         let legacy = connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
         super::task_store_fixture::legacy_schema(&legacy, 16);
+        let transaction = legacy.unchecked_transaction().unwrap();
         for install in [
             install_v17,
             install_v18,
@@ -2347,9 +2352,10 @@ mod tests {
             install_v23,
             install_v24,
         ] {
-            install(&legacy).unwrap();
+            install(&transaction).unwrap();
         }
-        legacy.pragma_update(None, "user_version", 24).unwrap();
+        transaction.pragma_update(None, "user_version", 24).unwrap();
+        transaction.commit().unwrap();
         for id in ["first", "second", "fallback"] {
             legacy.execute(
                 "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical,

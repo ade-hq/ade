@@ -8,7 +8,8 @@ import {
   onSettled,
 } from "solid-js";
 import type { AccountActions, CoreActions } from "../data/projects-source";
-import { createAction, ErrorMessage } from "../core/parts";
+import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
+import { notConnected } from "../data/start-reason";
 import { ClientName } from "../clients/ClientMark";
 import { CoreError } from "../ipc/client";
 import type {
@@ -88,6 +89,7 @@ export function AccountPlanEditor(props: {
       document.getElementById("project-account-plan")?.scrollIntoView();
   });
   const action = createAction(props.core);
+  const answer = createAnswerView(action.error, action.running);
   const [saved, setSaved] = createSignal<Saved>();
   const [draft, setDraft] = createSignal<{
     revision: number;
@@ -122,6 +124,7 @@ export function AccountPlanEditor(props: {
       saved(),
       props.actions.list(),
       props.core.liveRoles?.(projectId() ?? ""),
+      props.core.terminalClient(),
     ],
   });
   const limits = () => preview.result()?.limits ?? saved()?.limits ?? [];
@@ -139,6 +142,8 @@ export function AccountPlanEditor(props: {
         project ? props.actions.projectRevision(project) : undefined,
         project ? props.actions.list() : undefined,
         reload(),
+        // Each connection reads the plan anew.
+        props.core.terminalClient(),
       ] as const;
     },
     ([project]) => {
@@ -152,7 +157,7 @@ export function AccountPlanEditor(props: {
             );
         },
         (error: unknown) => {
-          if (active) setLoadError(() => error);
+          if (active && !notConnected(error)) setLoadError(() => error);
         },
       );
       return () => {
@@ -797,13 +802,17 @@ export function AccountPlanEditor(props: {
                 </Show>
               </div>
               <Show when={conflict()}>
-                <p role="alert">{text.conflict}</p>
+                <p class="press-answer" role="alert" ref={answer.place}>
+                  {text.conflict}
+                </p>
                 <button type="button" class="quiet" onClick={cancel}>
                   {text.reload}
                 </button>
               </Show>
               <Show when={!conflict() && action.error()}>
-                {(error) => <ErrorMessage error={error()} plain />}
+                {(error) => (
+                  <ErrorMessage error={error()} plain place={answer.place} />
+                )}
               </Show>
             </form>
           )}

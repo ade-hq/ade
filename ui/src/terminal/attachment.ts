@@ -1,4 +1,4 @@
-import { deferred, type CoreClient } from "../ipc/client";
+import { ClosedHere, deferred, type CoreClient } from "../ipc/client";
 import { integer, type DataFrame, type Result } from "../ipc/wire";
 import type { Wire } from "../ipc/wire.generated";
 import { InputWriter, type InputTarget } from "./input";
@@ -175,7 +175,11 @@ export class TerminalAttachment {
             client.onClose((error) => {
               if (this.active !== active) return;
               this.clear();
-              this.status("error", error);
+              // ADE-658: closed by this side, the view waits for the next one.
+              this.status(
+                error instanceof ClosedHere ? "detached" : "error",
+                error,
+              );
             }),
           ];
           if (replay && resume?.seq === server.seq_head) this.attached();

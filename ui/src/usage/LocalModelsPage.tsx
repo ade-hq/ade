@@ -10,7 +10,7 @@ import {
   untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { ErrorMessage, useCore } from "../core/parts";
+import { ErrorMessage, createAnswerView, useCore } from "../core/parts";
 import type { Args, Result } from "../ipc/wire";
 import type {
   Local_models_fit_profile as FitProfile,
@@ -399,7 +399,12 @@ export function LocalModelsPage(props: { title: string }) {
   const core = useCore();
   const [view, setView] = createSignal<View>();
   const [pending, setPending] = createSignal(false);
-  const [actionFailure, setActionFailure] = createSignal<{ cause: unknown }>();
+  const [actionFailure, setActionFailure] = createSignal<{
+    cause: unknown;
+    /** What was pressed; none for the page's own reading. */
+    control: string | undefined;
+  }>();
+  const answer = createAnswerView(actionFailure, pending, { marked: true });
   const [pollFailure, setPollFailure] = createSignal<{ cause: unknown }>();
   const [store, setStore] = createSignal("");
   const [selected, select] = createSignal<string>();
@@ -514,8 +519,10 @@ export function LocalModelsPage(props: { title: string }) {
     );
   }
 
-  async function act(action: Action) {
+  /** `control` names what was pressed; the page's own reading names nothing. */
+  async function act(action: Action, control?: string) {
     if (!core || pending()) return;
+    if (control) answer.pressed(control);
     const current = ++revision;
     setPending(true);
     setActionFailure(undefined);
@@ -524,7 +531,7 @@ export function LocalModelsPage(props: { title: string }) {
       const result = await core.localModelsAction(action);
       if (current === revision) updateView(result);
     } catch (cause) {
-      if (current === revision) setActionFailure({ cause });
+      if (current === revision) setActionFailure({ cause, control });
     } finally {
       if (current === revision) setPending(false);
     }
@@ -570,18 +577,21 @@ export function LocalModelsPage(props: { title: string }) {
     };
   });
 
-  const download = (tag: string) => {
+  const download = (tag: string, control: string) => {
     const modelStore = usingManaged() ? "" : store().trim();
-    void act({
-      action: "pull",
-      tag,
-      ...(modelStore ? { model_store: modelStore } : {}),
-    });
+    void act(
+      {
+        action: "pull",
+        tag,
+        ...(modelStore ? { model_store: modelStore } : {}),
+      },
+      control,
+    );
   };
 
   const openEngines = () => setEnginesExpanded(true);
 
-  const llamaAction = (command: LlamaCommand) => {
+  const llamaAction = (control: string) => (command: LlamaCommand) => {
     if (
       command.kind === "start" ||
       command.kind === "activate" ||
@@ -589,8 +599,19 @@ export function LocalModelsPage(props: { title: string }) {
     ) {
       openEngines();
     }
-    void act({ action: "llama", command });
+    void act({ action: "llama", command }, control);
   };
+  const failed = (control?: string) => {
+    const failure = actionFailure();
+    return failure?.control === control ? failure : undefined;
+  };
+  const refusal = (control: string) => (
+    <Show when={failed(control)}>
+      {(problem) => (
+        <ErrorMessage error={problem().cause} place={answer.place} />
+      )}
+    </Show>
+  );
 
   const runtimeStatus = () => {
     if (!core) return text.demo;
@@ -678,12 +699,13 @@ export function LocalModelsPage(props: { title: string }) {
               <button
                 type="button"
                 disabled={disabled()}
-                onClick={() => download(model.tag)}
+                onClick={() => download(model.tag, `pull:${model.tag}`)}
               >
                 {text.download}
               </button>
             </Show>
           </Show>
+          {refusal(`pull:${model.tag}`)}
         </li>
       )}
     </For>
@@ -696,7 +718,7 @@ export function LocalModelsPage(props: { title: string }) {
           {props.title}
         </h2>
       </div>
-      <Show when={actionFailure() ?? pollFailure()}>
+      <Show when={failed() ?? pollFailure()}>
         {(problem) => <ErrorMessage error={problem().cause} />}
       </Show>
       <Show
@@ -723,20 +745,23 @@ export function LocalModelsPage(props: { title: string }) {
               }
             >
               {(engine) => (
-                <LlamaModelActions
-                  model={model.name}
-                  modelBytes={requiredModelBytes(model)}
-                  vramWarning={
-                    needsVram(model) &&
-                    view()?.reviewed_fit?.[model.name]?.fit === "insufficient"
-                  }
-                  engine={engine()}
-                  disabled={disabled()}
-                  pending={pending()}
-                  act={llamaAction}
-                  openEngines={openEngines}
-                  size={decimalSize}
-                />
+                <>
+                  <LlamaModelActions
+                    model={model.name}
+                    modelBytes={requiredModelBytes(model)}
+                    vramWarning={
+                      needsVram(model) &&
+                      view()?.reviewed_fit?.[model.name]?.fit === "insufficient"
+                    }
+                    engine={engine()}
+                    disabled={disabled()}
+                    pending={pending()}
+                    act={llamaAction(`model:${model.name}`)}
+                    openEngines={openEngines}
+                    size={decimalSize}
+                  />
+                  {refusal(`model:${model.name}`)}
+                </>
               )}
             </Show>
           )}
@@ -760,7 +785,8 @@ export function LocalModelsPage(props: { title: string }) {
             devices={view()?.devices}
             models={view()?.reviewed_catalogue ?? []}
             pending={pending()}
-            act={(action) => void act(action)}
+            act={(action, control) => void act(action, control)}
+            refusal={refusal}
             size={decimalSize}
           />
         )}
@@ -793,26 +819,32 @@ export function LocalModelsPage(props: { title: string }) {
             </Show>
             <Show when={llama()}>
               {(engine) => (
-                <ManagedLlama
-                  engine={engine()}
-                  disabled={disabled()}
-                  pending={pending()}
-                  act={llamaAction}
-                  size={decimalSize}
-                  row={llamaRow()}
-                />
+                <>
+                  <ManagedLlama
+                    engine={engine()}
+                    disabled={disabled()}
+                    pending={pending()}
+                    act={llamaAction("llama")}
+                    size={decimalSize}
+                    row={llamaRow()}
+                  />
+                  {refusal("llama")}
+                </>
               )}
             </Show>
             <Show when={managed()}>
               {(engine) => (
-                <ManagedOllama
-                  engine={engine()}
-                  disabled={disabled()}
-                  pending={pending()}
-                  act={(action) => void act(action)}
-                  size={decimalSize}
-                  row={ollamaRow()}
-                />
+                <>
+                  <ManagedOllama
+                    engine={engine()}
+                    disabled={disabled()}
+                    pending={pending()}
+                    act={(action) => void act(action, "ollama")}
+                    size={decimalSize}
+                    row={ollamaRow()}
+                  />
+                  {refusal("ollama")}
+                </>
               )}
             </Show>
             <Show when={externalShown()}>
@@ -840,14 +872,18 @@ export function LocalModelsPage(props: { title: string }) {
                       <button
                         type="button"
                         disabled={disabled()}
-                        onClick={() => void act({ action: "refresh" })}
+                        onClick={() =>
+                          void act({ action: "refresh" }, "runtime")
+                        }
                       >
                         {text.refresh}
                       </button>
                       <button
                         type="button"
                         disabled={disabled()}
-                        onClick={() => void act({ action: "disconnect" })}
+                        onClick={() =>
+                          void act({ action: "disconnect" }, "runtime")
+                        }
                       >
                         {text.disconnect}
                       </button>
@@ -857,7 +893,9 @@ export function LocalModelsPage(props: { title: string }) {
                         class="primary"
                         type="button"
                         disabled={disabled()}
-                        onClick={() => void act({ action: "connect" })}
+                        onClick={() =>
+                          void act({ action: "connect" }, "runtime")
+                        }
                       >
                         {text.connect}
                       </button>
@@ -871,13 +909,16 @@ export function LocalModelsPage(props: { title: string }) {
                       <button
                         type="button"
                         disabled={pending()}
-                        onClick={() => void act({ action: "refresh" })}
+                        onClick={() =>
+                          void act({ action: "refresh" }, "runtime")
+                        }
                       >
                         {text.refresh}
                       </button>
                     </Match>
                   </Switch>
                 </div>
+                {refusal("runtime")}
               </div>
               <Show when={!managed() && view()?.state === "unavailable"}>
                 <p class="muted">{text.install}</p>
@@ -897,21 +938,24 @@ export function LocalModelsPage(props: { title: string }) {
 
           <Show when={job()}>
             {(current) => (
-              <JobCard
-                job={current()}
-                disabled={pending()}
-                canRetry={
-                  connected() &&
-                  current().kind === "pull" &&
-                  (current().state === "failed" ||
-                    current().state === "cancelled") &&
-                  !installed(current().tag)
-                }
-                cancel={() =>
-                  void act({ action: "cancel", job_id: current().id })
-                }
-                retry={() => download(current().tag)}
-              />
+              <>
+                <JobCard
+                  job={current()}
+                  disabled={pending()}
+                  canRetry={
+                    connected() &&
+                    current().kind === "pull" &&
+                    (current().state === "failed" ||
+                      current().state === "cancelled") &&
+                    !installed(current().tag)
+                  }
+                  cancel={() =>
+                    void act({ action: "cancel", job_id: current().id }, "job")
+                  }
+                  retry={() => download(current().tag, "job")}
+                />
+                {refusal("job")}
+              </>
             )}
           </Show>
 
@@ -953,13 +997,17 @@ export function LocalModelsPage(props: { title: string }) {
                           </button>
                         </div>
                       </div>
+                      {refusal(`delete:${model.tag}`)}
                       <Show when={confirm() === model.tag}>
                         <form
                           class="local-models-confirm"
                           onSubmit={(event) => {
                             event.preventDefault();
                             setConfirm(undefined);
-                            void act({ action: "delete", tag: model.tag });
+                            void act(
+                              { action: "delete", tag: model.tag },
+                              `delete:${model.tag}`,
+                            );
                           }}
                         >
                           <p>{text.confirmDelete}</p>
@@ -987,11 +1035,14 @@ export function LocalModelsPage(props: { title: string }) {
                     onSubmit={(event) => {
                       event.preventDefault();
                       if (prompt().trim() && !disabled())
-                        void act({
-                          action: "try",
-                          tag: tag(),
-                          prompt: prompt(),
-                        });
+                        void act(
+                          {
+                            action: "try",
+                            tag: tag(),
+                            prompt: prompt(),
+                          },
+                          "try",
+                        );
                     }}
                   >
                     <label for="local-models-prompt">
@@ -1011,6 +1062,7 @@ export function LocalModelsPage(props: { title: string }) {
                     >
                       {text.send}
                     </button>
+                    {refusal("try")}
                   </form>
                 )}
               </Show>

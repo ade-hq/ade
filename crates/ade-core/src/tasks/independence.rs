@@ -351,6 +351,7 @@ fn account_refusal(
         .and_then(serde_json::Value::as_str)
     {
         Some("home_missing") => HomeMissing,
+        Some("home_changed") => HomeChanged,
         Some("own_home") => OwnHome,
         Some("signed_out") => SignedOut,
         Some("expired") => Expired,

@@ -1988,7 +1988,53 @@ type Arrival = {
    * focus to keep are those after it.
    */
   keepAfterChoose?: boolean;
+  /**
+   * The core refuses the press of this control: the page moves for the
+   * refusal, no further than it takes to show it (ADE-515).
+   */
+  refused?: string;
 };
+
+/**
+ * How far above the screen's edge a refusal in a role's row ends: the page
+ * brings the box around it into view, which has 8px under the refusal
+ * (team.css) and keeps 12px clear of the edge (core.css, `.press-answer`).
+ */
+const clearOfEdge = 8 + 12;
+
+/**
+ * The refusal under `pressed` and `pressed` itself are whole on the screen,
+ * and since `stood` the page moved by no more than the refusal missed there.
+ */
+async function movedForRefusal(page: Page, pressed: Locator, stood: Layout) {
+  const refusal = page
+    .locator(".roster-item", { has: pressed })
+    .getByRole("alert");
+  await expect(refusal).toBeInViewport({ ratio: 1 });
+  await expect(pressed).toBeInViewport({ ratio: 1 });
+  await frames(page);
+  const now = await layout(page);
+  const shift = (now.scroll ?? 0) - (stood.scroll ?? 0);
+  const past = await refusal.evaluate((element) => {
+    const area = document.querySelector("[data-scroll-probe]");
+    if (!area) throw new Error("No scroller");
+    const edge =
+      area === document.scrollingElement
+        ? innerHeight
+        : area.getBoundingClientRect().top + area.clientTop + area.clientHeight;
+    return element.getBoundingClientRect().bottom - edge;
+  });
+  // How far past the edge the refusal would end, had the page not moved. A
+  // page scrolls by whole pixels.
+  const missing = past + shift;
+  expect(shift).toBeLessThanOrEqual(Math.max(0, missing + clearOfEdge + 1));
+  // The tab bar went along, and nothing else moved.
+  expect(now).toEqual({
+    scroll: now.scroll,
+    page: stood.page && stood.page + shift,
+    bar: stood.bar && { ...stood.bar, y: stood.bar.y - shift },
+  });
+}
 
 /** Chooses the row named `name`, the one about `about` when given. */
 async function pick(palette: Locator, name: string, about?: string) {
@@ -2760,7 +2806,8 @@ const roleArrivals: Arrival[] = [
     focus: ".core-confirm button.danger",
   },
   {
-    // The core refuses the start: no agent's row comes.
+    // The core refuses the start: no agent's row comes, and the refusal
+    // stands under the waiting role's «Запустить» (ADE-515).
     name: "a refused «Запустить агента» (review B34)",
     core: "run",
     project: fixture.reverie,
@@ -2769,6 +2816,8 @@ const roleArrivals: Arrival[] = [
     choose: (palette) => step(palette, "Запустить агента", "Лид"),
     after: (page) => reached(page, "agents"),
     to: { project: fixture.reverie, tab: "agents" },
+    focus: "[data-view-title]",
+    refused: "Запустить «Лид»",
   },
   {
     name: "a «Запустить агента» still waiting for the core (review B34)",
@@ -2951,8 +3000,8 @@ const taskArrivals: Arrival[] = [
 // nothing scrolls: the page and the tab bar stay where they were, or, in
 // another project, where that project was left. A request the action
 // started keeps this however long its reply takes, and a reply that comes
-// after the owner moved on opens nothing. Ordinary navigation keeps the
-// app's own focus.
+// after the owner moved on opens nothing. Only a refusal moves the page, as
+// far as it takes to show it. Ordinary navigation keeps the app's own focus.
 for (const width of [390, 800]) {
   test.describe(`a palette action that opens another tab at ${width}px (reviews B30 to B40)`, () => {
     test.use({ locale: "ru-RU", viewport: { width, height: 700 } });
@@ -3068,7 +3117,13 @@ for (const width of [390, 800]) {
           const anywhere = row.ordinary === true;
           await expect.poll(() => landed(page, focus, anywhere)).toBe(true);
           await frames(page);
-          expect(await layout(page)).toEqual(kept ?? before);
+          if (row.refused)
+            await movedForRefusal(
+              page,
+              page.getByRole("button", { name: row.refused, exact: true }),
+              kept ?? before,
+            );
+          else expect(await layout(page)).toEqual(kept ?? before);
           expect(await landed(page, focus, anywhere)).toBe(true);
         } catch (error) {
           failed = true;

@@ -24,7 +24,13 @@ import { EditorSetting } from "../core/Editor";
 import { NewRolesPermission } from "../core/NewRolesPermission";
 import { NotificationSettings } from "../core/NotificationSettings";
 import { PickPolicySettings } from "../core/PickPolicySettings";
-import { createAction, ErrorMessage, useCore } from "../core/parts";
+import {
+  createAction,
+  createAnswerView,
+  ActionError,
+  ErrorMessage,
+  useCore,
+} from "../core/parts";
 import {
   pickPolicySetting,
   settingText,
@@ -42,6 +48,10 @@ import {
 import { isRendered } from "../format";
 import { LanSettings } from "../lan/LanSettings";
 import { language, strings } from "../strings";
+import {
+  TerminalFontSetting,
+  TerminalSizeSetting,
+} from "../terminal/LookSettings";
 import { optionAsMeta, screenReaderMode } from "../terminal/preferences";
 import { isMacOS } from "../terminal/word-keys";
 import { developerMode } from "./developer";
@@ -187,9 +197,7 @@ function FolderTrust(props: { core: CoreActions }) {
             void action.run(() => props.core.setFolderTrust(checked))
           }
         />
-        <Show when={action.error()}>
-          {(error) => <ErrorMessage error={error()} plain />}
-        </Show>
+        <ActionError action={action} plain />
       </div>
     </Show>
   );
@@ -221,6 +229,7 @@ function themeOptions() {
 function General(props: { offerDeveloper: boolean; panelKey: string }) {
   const core = useCore();
   const action = createAction(core);
+  const answer = createAnswerView(action.error, action.running);
   onSettled(() => {
     if (!core) return;
     const timer = setInterval(() => {
@@ -229,6 +238,13 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
     }, 2000);
     return () => clearInterval(timer);
   });
+  const save = (
+    id: Parameters<typeof savePreference>[1],
+    value: Parameters<typeof savePreference>[2],
+  ) => {
+    answer.pressed(id);
+    void action.run(() => savePreference(core, id, value));
+  };
   const rows: Record<string, () => JSX.Element> = {
     language: () => (
       <div class="language-setting settings-row">
@@ -243,9 +259,7 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
           value={language()}
           disabled={action.running()}
           options={languageOptions()}
-          onChange={(value) =>
-            void action.run(() => savePreference(core, "language", value))
-          }
+          onChange={(value) => save("language", value)}
         />
       </div>
     ),
@@ -260,12 +274,12 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
           value={themeChoice()}
           disabled={action.running()}
           options={themeOptions()}
-          onChange={(value) =>
-            void action.run(() => savePreference(core, "theme", value))
-          }
+          onChange={(value) => save("theme", value)}
         />
       </div>
     ),
+    terminal_size: () => <TerminalSizeSetting />,
+    terminal_font: () => <TerminalFontSetting />,
     editor: () => <EditorSetting />,
     terminal_screen_reader: () => (
       <SettingsSwitch
@@ -274,11 +288,7 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
         hint={settingText("terminal_screen_reader", "description")}
         checked={screenReaderMode()}
         disabled={action.running()}
-        onChange={(checked) =>
-          void action.run(() =>
-            savePreference(core, "terminal_screen_reader", checked),
-          )
-        }
+        onChange={(checked) => save("terminal_screen_reader", checked)}
       />
     ),
     // Only macOS has the choice (platform.md 8); elsewhere Alt always sends
@@ -291,11 +301,7 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
           hint={settingText("terminal_option_as_meta", "description")}
           checked={optionAsMeta()}
           disabled={action.running()}
-          onChange={(checked) =>
-            void action.run(() =>
-              savePreference(core, "terminal_option_as_meta", checked),
-            )
-          }
+          onChange={(checked) => save("terminal_option_as_meta", checked)}
         />
       ),
     skip_folder_trust: () => core && <FolderTrust core={core} />,
@@ -309,11 +315,7 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
           hint={settingText("developer_mode", "description")}
           checked={developerMode()}
           disabled={action.running()}
-          onChange={(checked) =>
-            void action.run(() =>
-              savePreference(core, "developer_mode", checked),
-            )
-          }
+          onChange={(checked) => save("developer_mode", checked)}
         />
       </Show>
     ),
@@ -327,11 +329,17 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
             (setting) => setting.section === "general",
           )}
         >
-          {(setting) => rows[setting.id]?.()}
+          {(setting) => (
+            <>
+              {rows[setting.id]?.()}
+              <Show when={answer.at(setting.id) && action.error()}>
+                {(error) => (
+                  <ErrorMessage error={error()} plain place={answer.place} />
+                )}
+              </Show>
+            </>
+          )}
         </For>
-        <Show when={action.error()}>
-          {(error) => <ErrorMessage error={error()} plain />}
-        </Show>
       </div>
       <Show
         when={core && core.closeBehavior() !== undefined ? core : undefined}
@@ -339,7 +347,7 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
         {(actions) => (
           <WindowCloseSetting
             behavior={actions().closeBehavior() ?? "keep"}
-            disabled={actions().connection().state !== "live"}
+            disabled={!actions().terminalClient()}
             save={(behavior) => actions().setCloseBehavior(behavior)}
           />
         )}

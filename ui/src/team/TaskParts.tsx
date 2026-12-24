@@ -17,7 +17,7 @@ import {
 import type { JSX } from "@solidjs/web";
 import { revealQuietly } from "../actions/arrival";
 import { ChevronDown } from "../components/icons";
-import { ErrorMessage } from "../core/parts";
+import { ErrorMessage, createAnswerView } from "../core/parts";
 import { CoreNotReady } from "../data/core-source";
 import { isRendered } from "../format";
 import { Markdown } from "../output/Markdown";
@@ -236,6 +236,12 @@ export function AnswerForm(props: {
   const closed = () => waiting?.closedQuestion(props.questionId) ?? false;
   const fieldId = createUniqueId();
   const sending = () => answers.sending(props.questionId);
+  // Another field of the question shows the refusal too: only the one that sent it scrolls.
+  const answer = createAnswerView(
+    () => answers.failure(props.questionId),
+    sending,
+    { marked: true },
+  );
   let field: HTMLTextAreaElement | undefined;
   onSettled(() => {
     if (props.focus) field?.focus();
@@ -249,6 +255,7 @@ export function AnswerForm(props: {
   const send = async () => {
     // Another page may be open by the time the core has answered.
     const { questionId, session, asker } = props;
+    answer.pressed();
     const kept = await answers.send(
       questionId,
       field?.value ?? "",
@@ -299,7 +306,9 @@ export function AnswerForm(props: {
         </button>
       </div>
       <Show when={answers.failure(props.questionId)}>
-        {(failure) => <ErrorMessage error={failure().cause} />}
+        {(failure) => (
+          <ErrorMessage error={failure().cause} place={answer.place} />
+        )}
       </Show>
     </form>
   );
@@ -399,6 +408,7 @@ function WriteForm(props: { session: TeamSession; task: Task }) {
   const fieldId = createUniqueId();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
   let field: HTMLTextAreaElement | undefined;
   const holder = () => props.session.partyName(props.task.holder);
   // A team from the core re-reads its tasks after a reconnect: until it has,
@@ -455,10 +465,12 @@ function WriteForm(props: { session: TeamSession; task: Task }) {
         {(failure) => (
           <Show
             when={failure().cause instanceof CoreNotReady}
-            fallback={<ErrorMessage error={failure().cause} />}
+            fallback={
+              <ErrorMessage error={failure().cause} place={answer.place} />
+            }
           >
             {/* Nothing went out: the note waits in the field (tasks.md 3.1). */}
-            <p class="core-error" role="alert">
+            <p class="core-error press-answer" role="alert" ref={answer.place}>
               {detail.write.offline}
             </p>
           </Show>
@@ -1193,6 +1205,7 @@ function ActionForm(props: {
   const [outcome, setOutcome] = createSignal<TaskOutcome>("abandoned");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
   const reasonId = createUniqueId();
   const keyId = createUniqueId();
   let form: HTMLFormElement | undefined;
@@ -1325,7 +1338,9 @@ function ActionForm(props: {
         </button>
       </div>
       <Show when={error()}>
-        {(failure) => <ErrorMessage error={failure().cause} />}
+        {(failure) => (
+          <ErrorMessage error={failure().cause} place={answer.place} />
+        )}
       </Show>
     </form>
   );

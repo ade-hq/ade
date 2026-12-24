@@ -1,9 +1,9 @@
 // The error of a start. When the account the person chose cannot start, or it changed since the form
 // showed it, nothing has started, and the person decides what to do (accounts.md 3.4).
-import { Show } from "solid-js";
+import { createEffect, Show } from "solid-js";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
-import { overloadedText, slowedText } from "./holds";
+import { overloadedText, planRefusalText, slowedText } from "./holds";
 import {
   accountName,
   askedClient,
@@ -16,7 +16,7 @@ import {
   namedArgs,
   type AttemptedLaunch,
 } from "./launch-account";
-import { ErrorMessage } from "./parts";
+import { ErrorMessage, type AnswerView } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.core.launchAccount;
@@ -30,6 +30,8 @@ function LaunchRefusal(props: {
   attempted: AttemptedLaunch | undefined;
   /** Sends the request again by the plan, on the account the button names. */
   byPlan: (plan: ByPlan) => void;
+  place?: AnswerView["place"];
+  onPlanOffered?: (offered: boolean) => void;
 }) {
   const name = (id: string) => accountName(props.controls.accounts(), id);
   /** The person had gone back to the plan, and it gives another account by now. */
@@ -76,6 +78,13 @@ function LaunchRefusal(props: {
     version: () => props.controls.accounts()?.list(),
   });
   const next = () => moved() ?? planned.preview()?.next?.account_id;
+  createEffect(
+    () => Boolean(next()),
+    (offered) => {
+      props.onPlanOffered?.(offered);
+      return () => props.onPlanOffered?.(false);
+    },
+  );
   /** The role, when it has a tab whose header opens the list of accounts. */
   const tabRole = () => {
     const id = role();
@@ -85,7 +94,11 @@ function LaunchRefusal(props: {
       : undefined;
   };
   return (
-    <div class="core-error launch-refusal" role="alert">
+    <div
+      class="core-error launch-refusal press-answer"
+      role="alert"
+      ref={(element) => props.place?.(element)}
+    >
       <p>{props.line}</p>
       <Show
         when={next()}
@@ -151,6 +164,10 @@ export function StartError(props: {
   /** Both for a request that did not go through `mutateRole`, as a replacement does not. */
   attempted?: AttemptedLaunch;
   byPlan?: (plan: ByPlan) => void;
+  /** Where the answer to a press stands: `place` of its createAnswerView. */
+  place?: AnswerView["place"];
+  /** Whether the refusal has a button that starts by the plan, for the form around it. */
+  onPlanOffered?: (offered: boolean) => void;
 }) {
   const attempted = () =>
     props.byPlan ? props.attempted : props.controls.attemptedLaunch();
@@ -168,16 +185,23 @@ export function StartError(props: {
         .some((tab) => tab.agent?.role_id === id && tab.state === "running")
     );
   };
+  const replacing = () => {
+    const launch = attempted();
+    return launch?.op === "agent.relaunch" && launch.replaces === true;
+  };
   const line = () =>
     launchErrorText(
       props.error,
       (id) => accountName(props.controls.accounts(), id),
       running(),
+      replacing(),
     );
   const texts: ErrorTexts = (code, details) =>
     // A note says by itself that the earlier agent works on.
     (running() && !props.note
-      ? (overloadedText(code, details, true) ?? slowedText(code, details, true))
+      ? (overloadedText(code, details, true, replacing()) ??
+        slowedText(code, details, true, replacing()) ??
+        planRefusalText(code, details, true, replacing()))
       : undefined) ?? props.texts?.(code, details);
   const again = (plan: ByPlan) => {
     if (props.byPlan) {
@@ -192,13 +216,24 @@ export function StartError(props: {
         launch.onSuccess,
       );
     else if (launch)
-      props.controls.mutateRole(launch.op, { ...launch.args, ...plan });
+      props.controls.mutateRole(
+        launch.op,
+        { ...launch.args, ...plan },
+        undefined,
+        undefined,
+        launch.replaces,
+      );
   };
   return (
     <Show
       when={line()}
       fallback={
-        <ErrorMessage error={props.error} texts={texts} note={props.note} />
+        <ErrorMessage
+          error={props.error}
+          texts={texts}
+          note={props.note}
+          place={props.place}
+        />
       }
     >
       {(words) => (
@@ -208,6 +243,8 @@ export function StartError(props: {
           line={words()}
           attempted={attempted()}
           byPlan={again}
+          place={props.place}
+          onPlanOffered={props.onPlanOffered}
         />
       )}
     </Show>
