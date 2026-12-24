@@ -138,6 +138,38 @@ fn stuck(row: &Row<'_>) -> Result<Stuck, StoreError> {
     })
 }
 
+/// Both lists are read at every tick of the mail with the store locked. Left to itself SQLite
+/// walks all messages by their id, for the order; so each names where it starts.
+const WAITING_QUESTIONS: &str = concat!(
+    "SELECT m.id, m.project_id, m.task_id, m.to_role_id, m.to_session,
+         m.sent_at, NULL AS again_at, m.from_role_id AS asker, a.id AS assignment, a.by_actor,
+         p.role_id AS parent_role, p.session AS parent_session, ",
+    raised_steps!(),
+    " FROM task_assignments a
+     CROSS JOIN messages m INDEXED BY messages_task
+         ON m.task_id = a.task_id AND m.from_role_id = a.role_id
+     JOIN projects ON projects.id = m.project_id
+     LEFT JOIN task_assignments p ON p.id = a.parent_id
+     WHERE a.ended_at IS NULL AND a.purpose IN ('work','review')
+         AND m.kind = 'question' AND m.answered_at IS NULL AND m.sent_at >= a.started_at
+         AND (m.to_role_id IS NOT NULL OR m.to_session IS NOT NULL)
+         AND projects.agent_mode != 'single' AND projects.removed_at IS NULL
+     ORDER BY m.id"
+);
+
+/// `messages_inbox` holds what is queued or delivered, whoever it is for.
+const UNREAD_EVENTS: &str = concat!(
+    "SELECT m.id, m.project_id, m.task_id, m.to_role_id, m.to_session, m.sent_at,
+         json_extract(m.notice, '$.again_at') AS again_at, NULL AS asker,
+         json_extract(m.notice, '$.assignment_id') AS assignment, ",
+    raised_steps!(),
+    " FROM messages m INDEXED BY messages_inbox JOIN projects ON projects.id = m.project_id
+     WHERE m.state IN ('queued', 'delivered') AND ",
+    unread_event!(),
+    "    AND projects.agent_mode != 'single' AND projects.removed_at IS NULL
+     ORDER BY m.id"
+);
+
 /// A generation of a role: its terminal, its number and its end.
 pub(crate) type RoleGeneration = (String, u64, Option<Millis>);
 
@@ -146,32 +178,13 @@ impl Store {
     /// first. The purposes are the ones a role has at most one open assignment of, so this starts
     /// from the few that run now.
     pub(crate) fn waiting_questions(&self) -> Result<Vec<Stuck>, StoreError> {
-        let questions = read_many(
-            &self.connection,
-            concat!(
-                "SELECT m.id, m.project_id, m.task_id, m.to_role_id, m.to_session,
-                     m.sent_at, NULL AS again_at, m.from_role_id AS asker, a.id AS assignment, a.by_actor,
-                     p.role_id AS parent_role, p.session AS parent_session, ",
-                raised_steps!(),
-                " FROM task_assignments a
-                 JOIN messages m ON m.task_id = a.task_id AND m.from_role_id = a.role_id
-                 JOIN projects ON projects.id = m.project_id
-                 LEFT JOIN task_assignments p ON p.id = a.parent_id
-                 WHERE a.ended_at IS NULL AND a.purpose IN ('work','review')
-                     AND m.kind = 'question' AND m.answered_at IS NULL AND m.sent_at >= a.started_at
-                     AND (m.to_role_id IS NOT NULL OR m.to_session IS NOT NULL)
-                     AND projects.agent_mode != 'single' AND projects.removed_at IS NULL
-                 ORDER BY m.id"
-            ),
-            [],
-            |row| {
-                let by: TaskActor = from_json(row, "by_actor")?;
-                let dispatcher = holder(row.get("parent_role")?, row.get("parent_session")?)
-                    .ok()
-                    .or_else(|| crate::tasks::chain::actor_holder(&by));
-                Ok((stuck(row)?, dispatcher))
-            },
-        )?;
+        let questions = read_many(&self.connection, WAITING_QUESTIONS, [], |row| {
+            let by: TaskActor = from_json(row, "by_actor")?;
+            let dispatcher = holder(row.get("parent_role")?, row.get("parent_session")?)
+                .ok()
+                .or_else(|| crate::tasks::chain::actor_holder(&by));
+            Ok((stuck(row)?, dispatcher))
+        })?;
         Ok(questions
             .into_iter()
             .filter(|(question, dispatcher)| dispatcher.as_ref() == Some(&question.to))
@@ -181,22 +194,7 @@ impl Store {
 
     /// What happened to open tasks and was not read, oldest first.
     pub(crate) fn unread_events(&self) -> Result<Vec<Stuck>, StoreError> {
-        read_many(
-            &self.connection,
-            concat!(
-                "SELECT m.id, m.project_id, m.task_id, m.to_role_id, m.to_session, m.sent_at,
-                     json_extract(m.notice, '$.again_at') AS again_at, NULL AS asker,
-                     json_extract(m.notice, '$.assignment_id') AS assignment, ",
-                raised_steps!(),
-                " FROM messages m JOIN projects ON projects.id = m.project_id
-                 WHERE m.state IN ('queued', 'delivered') AND ",
-                unread_event!(),
-                "    AND projects.agent_mode != 'single' AND projects.removed_at IS NULL
-                 ORDER BY m.id"
-            ),
-            [],
-            stuck,
-        )
+        read_many(&self.connection, UNREAD_EVENTS, [], stuck)
     }
 
     pub(crate) fn question_is_open(&self, id: &str) -> Result<bool, StoreError> {
@@ -237,5 +235,46 @@ impl Store {
             params![role, since],
             |row| Ok((row.get(0)?, unsigned(row.get(1)?)?, row.get(2)?)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ade_platform::fake::{self, FakeConfig};
+
+    use super::*;
+
+    #[test]
+    fn what_every_tick_reads_starts_from_what_waits_and_not_from_all_messages() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        for (sql, starts) in [
+            (
+                WAITING_QUESTIONS,
+                &[
+                    "SCAN a USING INDEX task_assignments_busy",
+                    "SEARCH m USING INDEX messages_task (task_id=?)",
+                ][..],
+            ),
+            (UNREAD_EVENTS, &["SCAN m USING INDEX messages_inbox"][..]),
+        ] {
+            let plan: Vec<String> = store
+                .connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get("detail"))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            for start in starts {
+                assert!(plan.iter().any(|step| step == start), "{plan:#?}");
+            }
+            assert!(
+                !plan.iter().any(|step| step.contains("autoindex_messages")),
+                "{plan:#?}"
+            );
+        }
     }
 }
