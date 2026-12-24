@@ -1,12 +1,11 @@
 name: ADE quick
 
-# A probe branch only, never merged (ADE-644): in which folder a real Antigravity CLI runs the
-# agent's commands when the person updated it between two launches. No account, no secret and,
-# while it runs, no network. The archives come from the vendor's addresses and go into no artifact
-# and no cache.
+# A probe branch only, never merged (ADE-637): when a real Antigravity CLI asks before a file outside
+# the project. No account, no secret and, while it runs, no network. The archives come from the
+# vendor's addresses and go into no artifact and no cache.
 on:
   push:
-    branches: ["DXVSI/probe-ade-644-agy"]
+    branches: ["DXVSI/probe-ade-637-turns"]
 
 permissions:
   contents: read
@@ -25,15 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: begun on 1.5.28
-            versions: 1.5.28 1.5.32 1.6.3 1.6.4
-            pairs: 1.5.28:1.5.32 1.5.28:1.6.3 1.5.28:1.6.4
-          - name: begun on 1.5.31
-            versions: 1.5.31 1.5.32 1.6.3 1.6.4
-            pairs: 1.5.31:1.5.32 1.5.31:1.6.3 1.5.31:1.6.4
+          - {name: 1.5.32, versions: 1.5.32}
+          - {name: 1.6.4, versions: 1.6.4}
     env:
       WANTED: ${{ matrix.versions }}
-      CROSS: ${{ matrix.pairs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,7 +42,7 @@ jobs:
       - name: Run the cases without a network
         timeout-minutes: 13
         run: |
-          read -ra pairs <<< "$CROSS"
+          read -ra versions <<< "$WANTED"
           sudo unshare --net -- bash -c 'ip link set lo up && user=$1 && shift && exec runuser -u "$user" -- "$@"' - \
             "$(id -un)" env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 \
-            "$GITHUB_WORKSPACE/scripts/probe/agy_cases.sh" "$RUNNER_TEMP" "${pairs[@]}"
+            "$GITHUB_WORKSPACE/scripts/probe/agy_cases.sh" "$RUNNER_TEMP" "${versions[@]}"
