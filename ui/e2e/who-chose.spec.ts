@@ -88,7 +88,11 @@ function preview(by: Common_AccountPlanBinding["chosen_by"] | null): Preview {
 }
 
 /** The worker with a proven session on the night account. */
-function worker(language: Language, running: boolean): Common_Terminal {
+function worker(
+  language: Language,
+  running: boolean,
+  model?: string,
+): Common_Terminal {
   const source = terminals.find((item) => item.id === workerTerminal)!;
   const { worker: title } = labels[language];
   return {
@@ -109,6 +113,7 @@ function worker(language: Language, running: boolean): Common_Terminal {
         }),
     agent: {
       ...source.agent!,
+      ...(model && { model }),
       state: running ? "waiting_input" : "ended",
       session: {
         ...source.agent!.session,
@@ -138,7 +143,12 @@ const returned: Common_AccountMove = {
   updated_at: ago(0),
 };
 
-async function open(page: Page, language: Language, shown: Preview) {
+async function open(
+  page: Page,
+  language: Language,
+  shown: Preview,
+  model?: string,
+) {
   await page.addInitScript((value) => {
     localStorage.setItem("ade.ui.language.v1", value);
   }, language);
@@ -150,10 +160,11 @@ async function open(page: Page, language: Language, shown: Preview) {
     approvals,
     sessions: [],
     consents: [],
-    waiting: { ...waiting, terminals: [worker(language, running)] },
+    waiting: { ...waiting, terminals: [worker(language, running, model)] },
     roles: [
       {
         ...role,
+        ...(model && { model }),
         title: labels[language].worker,
         state: running ? "running" : "ended",
         // It has worked, so nothing about its launch stands in the tab.
@@ -406,5 +417,43 @@ test.describe("an agent that the plan started past a slowed account", () => {
     await page.clock.fastForward(61_000);
     await expect(line).toHaveCount(0);
     await expect(current(page, "ru")).toContainText("Claude, ночной");
+  });
+});
+
+// ADE-683, a picture for the PM. This case is not for merge.
+test("a role that went on with another model says both and why, ru 390", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const model = "claude-sonnet-5-5[1m]";
+  const shown: Preview = {
+    ...preview("plan"),
+    outcome: {
+      id: "01a254bc-f780-7012-8012-5eed00000683",
+      from_account_id: mainAccount,
+      to_account_id: nightAccount,
+      transition: "handover",
+      done: true,
+      share_percent: null,
+      failure: null,
+      model: { from: "claude-fable-5-2[1m]", to: model, reason: "not_allowed" },
+    },
+  };
+  await open(page, "ru", shown, model);
+  const line = page.getByText(
+    "Сменил модель с Claude Fable 5.2 (1M) на Claude Sonnet 5.5 (1M): новые сессии на прежней запрещены в настройках.",
+    { exact: true },
+  );
+  await expect(line).toHaveCount(1);
+  await expect(line).toBeInViewport({ ratio: 1 });
+  await expect(page.locator("p.role-tab-notice")).toHaveCount(2);
+  await expectColumns(page);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await shot(page, {
+    path: info.outputPath("ade-683-model-ru-390.png"),
+    animations: "disabled",
   });
 });
