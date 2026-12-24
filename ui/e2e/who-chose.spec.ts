@@ -14,6 +14,7 @@ import { shot } from "./support/core-build";
 import {
   addControlCore,
   ago,
+  controlRequests,
   endMove,
   mainAccount,
   nightAccount,
@@ -60,11 +61,13 @@ function preview(by: Common_AccountPlanBinding["chosen_by"] | null): Preview {
       by === null
         ? null
         : { account_id: nightAccount, client, ...(by && { chosen_by: by }) },
+    // The core never names the agent's own account next. Nothing runs without one, so the next
+    // start is a new one then.
     next: {
-      account_id: nightAccount,
+      account_id: by === null ? nightAccount : mainAccount,
       client,
       model: "claude-opus-5-5",
-      transition: "resume",
+      transition: by === null ? "start" : "resume",
     },
     choice: person
       ? {
@@ -189,6 +192,17 @@ const current = (page: Page, language: Language) =>
     .locator(".account-plan-status p")
     .filter({ hasText: labels[language].now });
 
+/** The header's own question to the plan, which is of no session, was asked. */
+const planAnswered = (page: Page) =>
+  expect
+    .poll(async () =>
+      (await controlRequests(page)).some(
+        ({ op, args }) =>
+          op === "account.plan.preview" && args.role_id && !args.session,
+      ),
+    )
+    .toBe(true);
+
 for (const language of ["ru", "en"] as const)
   for (const width of [390, 1440]) {
     const at = `${language}-${String(width)}`;
@@ -227,15 +241,55 @@ for (const language of ["ru", "en"] as const)
       const line = page.locator("[data-launch-account]");
       await expect(line).toHaveText(text.next);
       await expect(line).toBeInViewport({ ratio: 1 });
-      // The answer has come, and it has no row of a current account.
-      await expect(page.locator(".account-plan-status p")).toHaveCount(1);
-      await expect(page.locator(".account-plan-status")).toContainText(
-        "Claude Opus 5.5",
-      );
-      await expect(current(page, language)).toHaveCount(0);
+      await planAnswered(page);
+      await expect(page.locator(".account-plan-status")).toBeAttached();
       await frame(page, info, "stopped");
+      // The plan would take the same account, and the line above has said that.
+      await expect(page.locator(".account-plan-status p")).toHaveCount(0);
     });
   }
+
+/** A stopped agent whose person chose the night account, while the plan would take the main one. */
+const chosenElsewhere = (reason: string | null): Preview => {
+  const shown = preview(null);
+  return {
+    ...shown,
+    next: { ...shown.next!, account_id: mainAccount },
+    choice: { ...shown.choice!, reason },
+  };
+};
+
+test("a stopped agent names the chosen account alone when the plan would take another", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 950 });
+  await open(page, "ru", chosenElsewhere(null));
+  await expect(page.locator("[data-launch-account]")).toHaveText(
+    labels.ru.next,
+  );
+  await planAnswered(page);
+  const status = page.locator(".account-plan-status");
+  await expect(status).toBeAttached();
+  await expect(status.locator("p")).toHaveCount(0);
+  await expect(page.locator(".role-tab-header")).not.toContainText(
+    "Claude, основной",
+  );
+});
+
+test("a stopped agent whose chosen account cannot start has the plan's row too", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 950 });
+  await open(page, "ru", chosenElsewhere("vendor_limit_reached"));
+  await expect(page.locator("[data-launch-account]")).toContainText(
+    "Вы выбрали «Claude, ночной», но лимит подписки исчерпан.",
+  );
+  const row = page.locator(".account-plan-status p");
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("Следующий");
+  await expect(row).toContainText("Claude, основной · Claude Opus 5.5");
+  await expect(row).toContainText("Начнёт новую сессию");
+});
 
 for (const by of ["plan", undefined] as const)
   test(`an account of ${by ? "the plan" : "another agent's request"} has no mark`, async ({
@@ -289,18 +343,21 @@ const elsewhere = {
 
 function pastSlowed(until: string): Preview {
   const shown = preview("plan");
+  const slowed_from = {
+    account_id: mainAccount,
+    reason: "no_room",
+    window: "five_hour",
+    used_percent: 98,
+    until,
+  } as const;
+  // The slowed account is the only other one, so the agent has nowhere to go until then.
   return {
     ...shown,
-    active: {
-      ...shown.active!,
-      slowed_from: {
-        account_id: mainAccount,
-        reason: "no_room",
-        window: "five_hour",
-        used_percent: 98,
-        until,
-      },
-    },
+    active: { ...shown.active!, slowed_from },
+    next: null,
+    reason: "no_room",
+    retry_at: until,
+    slowed_from,
   };
 }
 
@@ -321,6 +378,8 @@ test.describe("an agent that the plan started past a slowed account", () => {
         const line = page.getByText(elsewhere[language], { exact: true });
         await expect(line).toHaveCount(1);
         await expect(line).toBeInViewport({ ratio: 1 });
+        // It works on, so the plan's row about no other account does not stand beside the line.
+        await expect(page.locator(".account-plan-status p")).toHaveCount(1);
         // The plan chose the account, so the person has no mark there.
         await expect(current(page, language)).not.toContainText(
           labels[language].mark,

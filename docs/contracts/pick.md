@@ -857,7 +857,9 @@ account with its time.
 
 `active` is null for an agent that does not run, and the tab then says what the next start takes,
 with «этот аккаунт выбрали вы» (“the account you chose”) where it applies. The two never stand
-together. The line of a switch stands in the tab's header alone, which every view of the agent has
+together. One press has one answer: while that line names an account that can start, the plan's row
+«Следующий» (“Next”) is left out, whichever account it names. The row stays when the chosen account
+cannot start, since it is what a start by the plan would take. The line of a switch stands in the tab's header alone, which every view of the agent has
 above it, also beside an open dialogue and on a phone. A window asks again when the generation or
 the state of the session changes, as before, and when `account.move.updated` ends a move: that end
 writes the person's choice, and a move that goes back changes nothing else in the tab.

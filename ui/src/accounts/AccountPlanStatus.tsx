@@ -174,6 +174,8 @@ export function AccountPlanStatus(props: {
   name: (account: string) => string;
   showUsage?: boolean;
   showBlocked?: boolean;
+  /** A line beside this one says what the next start takes. */
+  nextSaid?: boolean;
   editHref?: string;
 }) {
   return (
@@ -236,7 +238,7 @@ export function AccountPlanStatus(props: {
                   </div>
                 )}
               </Show>
-              <Show when={value().next}>
+              <Show when={!props.nextSaid && value().next}>
                 {(next) => (
                   <p>
                     <span class="ov-badge">{text.next}</span>{" "}

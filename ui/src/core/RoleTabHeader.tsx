@@ -89,6 +89,7 @@ import {
   launchLine,
   newSessionPair,
   refusedBeforePress,
+  shownAccount,
   shownArgs,
   type LaunchSession,
 } from "./launch-account";
@@ -1406,6 +1407,18 @@ export function RoleTabHeader(props: {
   const slowdownSaid = () =>
     startAccount() !== undefined &&
     accountPlan.preview.result()?.slowed_from !== undefined;
+  /**
+   * One press has one answer. While the line above names the account «Запустить» starts on, or is
+   * about to, the plan's row of the next account is left out, whichever it names. When the chosen
+   * account cannot start, the row says what a start by the plan would take.
+   */
+  const nextSaid = () => {
+    if (startAccount() === undefined) return false;
+    if (naming(startSession())) return true;
+    const shown = launchPreviews[startSession()].preview();
+    const cannotStart = shown?.choice?.applies && shown.choice.reason;
+    return shownAccount(shown) !== undefined && !cannotStart;
+  };
   /** Why «Запустить» cannot start now. */
   const startReason = () =>
     (startsResume() ? resumeReason() : busyReason()) ?? naming(startSession());
@@ -2472,6 +2485,7 @@ export function RoleTabHeader(props: {
           role={roleTitle(props.terminal.title)}
           name={accountPlan.name}
           editHref={planHref()}
+          nextSaid={nextSaid()}
           showBlocked={
             !slowdownSaid() &&
             ((props.terminal.state !== "running" &&
