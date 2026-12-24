@@ -199,6 +199,7 @@ fn opens_a_strict_wal_store_under_platform_state() {
             + 4
             + 7
             + 1
+            + 1
     );
     assert_eq!(store.installation_id().get_version_num(), 7);
     assert_eq!(counts(&fixture.db()), [0; 6]);
