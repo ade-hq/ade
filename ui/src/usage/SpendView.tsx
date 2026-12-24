@@ -663,7 +663,7 @@ export function SpendView(props: {
   createEffect(
     () => (listView() && !watch.problem() ? watch.result() : undefined),
     (result) => {
-      if (result) setDrewTotal(hasRows(result));
+      if (result) setDrewTotal(hasRows(result) || result.rows.length === 0);
     },
   );
   return (
