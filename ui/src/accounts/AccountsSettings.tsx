@@ -8,6 +8,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  flush,
   lazy,
   onSettled,
   type Accessor,
@@ -38,6 +39,7 @@ import { accountSettingsId } from "./AccountPlanStatus";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
 import { GeneratorChoices } from "./GeneratorChoices";
+import { HandoverState } from "./HandoverState";
 import { createInstallClient } from "./InstallClient";
 import { OwnSkills } from "./OwnSkills";
 import {
@@ -502,6 +504,16 @@ function AccountItem(props: {
         candidate.path === account().home.path,
     )?.generator ?? null;
 
+  // A handover ends what offers the block; its answer stands there until the
+  // details are closed.
+  const generatorShown = createMemo<boolean>(
+    (shown) =>
+      details() &&
+      account().home.origin === "adopted" &&
+      !refused() &&
+      (shown || account().projection === "external" || generator() !== null),
+  );
+
   async function makeDefault() {
     setActivity("settingDefault");
     await action.run(() => props.actions.setDefault(account().id), "shown");
@@ -779,6 +791,12 @@ function AccountItem(props: {
           {text.qwen.quotaUsed}
         </p>
       </Show>
+      <HandoverState
+        core={props.core}
+        actions={props.actions}
+        account={account()}
+        row={() => accountRow}
+      />
       <Show when={signInLeft()}>
         <div class="accounts-note">
           <p>
@@ -858,18 +876,17 @@ function AccountItem(props: {
             <dd>{text.projection[account().projection]}</dd>
           </div>
         </dl>
-        <Show
-          when={
-            details() &&
-            account().home.origin === "adopted" &&
-            !refused() &&
-            (account().projection === "external" || generator())
-          }
-        >
+        <Show when={generatorShown()}>
           <GeneratorChoices
             core={props.core}
             actions={props.actions}
             account={account()}
+            onHandedOver={() => {
+              flush();
+              accountRow
+                ?.querySelector("[data-handover]")
+                ?.scrollIntoView({ block: "nearest" });
+            }}
           />
         </Show>
         <AccountSteps

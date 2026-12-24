@@ -2,9 +2,13 @@ import { For, Show, createSignal, createUniqueId } from "solid-js";
 import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type { Result } from "../ipc/wire";
-import type { Common_Account } from "../ipc/wire.generated";
+import type {
+  Common_Account,
+  Common_AccountProjectionState,
+} from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { accountErrorText } from "./errors";
+import { handoverSaved } from "./handover-state";
 
 const text = strings.accounts.generator;
 
@@ -12,6 +16,8 @@ export function GeneratorChoices(props: {
   actions: AccountActions;
   core: CoreActions;
   account: Common_Account;
+  /** The handover is saved; the account's row says what is not written. */
+  onHandedOver: () => void;
 }) {
   const action = createAction(props.core);
   const answer = createAnswerView(action.error, action.running);
@@ -29,7 +35,10 @@ export function GeneratorChoices(props: {
   const [confirmed, setConfirmed] = createSignal(false);
   const [layerResult, setLayerResult] =
     createSignal<Result<"account.generator.layer">>();
-  const [saved, setSaved] = createSignal(false);
+  /** The answer to the handover, with the state that it names. */
+  const [saved, setSaved] = createSignal<{
+    state?: Common_AccountProjectionState;
+  }>();
   const source = () => options()?.layer?.folder;
 
   function clearReview() {
@@ -117,17 +126,18 @@ export function GeneratorChoices(props: {
     if (!review || !selected().length || !confirmed()) return;
     answer.pressed("handover");
     if (
-      await action.run(() =>
-        props.actions.update({
+      await action.run(async () => {
+        const { projection_state } = await props.actions.update({
           account_id: props.account.id,
           projection: "ade",
           confirm_sole_writer: true,
           handover: { review: review.review, targets: selected() },
-        }),
-      )
+        });
+        setSaved({ state: projection_state });
+      })
     ) {
       clearReview();
-      setSaved(true);
+      props.onHandedOver();
     }
   }
 
@@ -165,7 +175,14 @@ export function GeneratorChoices(props: {
         </Show>
         {refusal()}
         <Show when={saved()}>
-          <p role="status">{text.saved}</p>
+          {(answered) => (
+            <p role="status">
+              {/* What waited can be written by now. */}
+              {handoverSaved(
+                props.account.projection_state ?? answered().state,
+              )}
+            </p>
+          )}
         </Show>
         <Show when={options()}>
           {(found) => (

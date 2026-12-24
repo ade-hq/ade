@@ -11,7 +11,9 @@ use ade_platform::{Environment, FileId};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Home, Result, generator, get, invalid, store_error, unusable};
+use super::{
+    Home, Result, generator, get, invalid, projection::record_home, store_error, unusable,
+};
 use crate::{
     homes::{
         Feature, HomeFs, ProjectionError, Roots, StdFs,
@@ -29,6 +31,7 @@ use crate::{
         projector::{Pending, ProjectionState, StateName, StateStore as ProjectionStates},
         rows::{HomeSpec, projection_features},
         rulesync::Runtime,
+        service::Action,
         source::{RunnerGit, SourceRepo},
     },
     ipc::{Fault, error},
@@ -67,9 +70,15 @@ impl FirstProjection for Service {
         if pending
             && approved
             && let Some(store) = self.store_handle()
+            && let Ok(record) = self.record(&store, &baseline.account_id)
         {
-            // The ordinary S11-b path publishes the result and persists failures or a client wait.
-            let _ = self.projection_apply(&store, &baseline.account_id);
+            // The ordinary S11-b path publishes the result and persists a client wait and what
+            // the engine refused. A run that stopped before the engine is recorded here, or the
+            // queued work would go on showing as a wait.
+            let home = record_home(&record);
+            if let Err(cause) = self.projection(&home, Action::Apply) {
+                self.projection_did_not_run(&home, &cause, None);
+            }
         }
     }
 }
@@ -747,5 +756,128 @@ fn blocker(blocker: &Blocker) -> &'static str {
         Blocker::GlobalKey(_) => "global",
         Blocker::VersionBelowMinimum(_) | Blocker::VersionUnknown => "version",
         Blocker::LayerNamed => "layer_named",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        accounts::projection::fixture,
+        homes::{
+            Scope, TargetId, TargetKind,
+            handover::ReviewedTarget,
+            hashing::{Probe, probe, sha256_hex},
+            manifest::HandedTarget,
+        },
+        store::Change,
+        wire::{
+            accounts::{ProjectionStateName, UpdateArgs},
+            common::{AuthScheme, PrincipalKind},
+        },
+    };
+
+    const CREATED: &str = "01a254bc-f780-7004-8004-448000000006";
+    const ACCOUNT: &str = "01a254bc-f780-7004-8004-448000000007";
+    const REVIEW: &str = "01a254bc-f780-7004-8004-448000000008";
+
+    /// The row is saved before the first write, so the answer and the account afterwards have to
+    /// say that nothing was written, and why.
+    #[test]
+    fn a_handover_whose_first_write_failed_says_so_with_the_reason() {
+        // Windows has no pinned Node yet (homes.md 1.11).
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            return;
+        }
+        for (client, no_launchers, reason) in [
+            // No Rulesync is there: the engine refuses.
+            (AccountClient::ClaudeCode, false, "rulesync"),
+            // The launchers of Codex cannot be made: the run stops before the engine.
+            (AccountClient::Codex, true, "io"),
+        ] {
+            let created = fixture::created(&[CREATED]);
+            let service = &created.service;
+            let paths = &service.platform.paths;
+            if no_launchers {
+                std::fs::write(paths.dirs().data.join("bin"), "").unwrap();
+            }
+            let mut record = created.records[0].clone();
+            record.account.id = ACCOUNT.into();
+            record.account.client = client;
+            record.account.home.origin = HomeOrigin::Adopted;
+            record.account.projection = Projection::External;
+            let store = service.store_handle().unwrap();
+            store
+                .lock()
+                .unwrap()
+                .change_accounts(&[Change::PutAccount(&record)])
+                .unwrap();
+
+            let home = record.canonical.as_path();
+            let file = home.join("notes.md");
+            std::fs::write(&file, "apples\n").unwrap();
+            let fs = StdFs::new(Arc::clone(paths));
+            let Probe::Present { hash, mode } = probe(&fs, home, TargetKind::File, &file, None)
+            else {
+                panic!("the file of the fixture cannot be read");
+            };
+            let revision = "a".repeat(40);
+            let review = Review {
+                revision: revision.clone(),
+                inputs: Inputs {
+                    source: created.scratch.path().join("rules"),
+                    source_revision: revision,
+                    owner_roots: Vec::new(),
+                    features: vec!["rules".into()],
+                    generated_hashes: Vec::new(),
+                },
+                targets: vec![ReviewedTarget {
+                    target: HandedTarget {
+                        id: TargetId::file(path_text(&file)),
+                        kind: TargetKind::File,
+                        scope: Scope::AdoptedHome,
+                    },
+                    current_hash: Some(hash),
+                    mode,
+                    generated_hash: Some(sha256_hex(b"pears\n")),
+                    size: None,
+                    blocked: false,
+                }],
+                left_out: Vec::new(),
+            };
+            service.accounts.generator.reviews.lock().unwrap().insert(
+                ACCOUNT.into(),
+                SavedReview {
+                    id: REVIEW.into(),
+                    file_id: record.file_id.clone(),
+                    review,
+                },
+            );
+            let owner: Principal = serde_json::from_value(
+                json!({"kind": PrincipalKind::Owner, "via": AuthScheme::Peer}),
+            )
+            .unwrap();
+            let args: UpdateArgs = serde_json::from_value(json!({
+                "account_id": ACCOUNT,
+                "projection": "ade",
+                "confirm_sole_writer": true,
+                "handover": {"review": REVIEW, "targets": [0]},
+            }))
+            .unwrap();
+
+            let account = service
+                .update_account(&store, &owner, &args)
+                .unwrap()
+                .account;
+
+            assert_eq!(account.projection, Projection::Ade);
+            let answered = account.projection_state.unwrap();
+            assert_eq!(answered.state, ProjectionStateName::Failed, "{reason}");
+            assert_eq!(answered.reason.as_deref(), Some(reason));
+            let kept = service.projection_states().read(ACCOUNT).unwrap();
+            assert_eq!(kept.state, StateName::Failed, "{reason}");
+            assert_eq!(kept.reason.as_deref(), Some(reason));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "apples\n");
+        }
     }
 }

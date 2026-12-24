@@ -649,6 +649,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       ].join("\n"),
     restoreProjection: (args) =>
       live().request("account.projection.resolve", args),
+    applyProjection: (args) => live().request("account.projection.apply", args),
     generatorOptions: (args) => live().request("account.generator.get", args),
     generatorPreview: (args) =>
       live().request("account.generator.preview", args),

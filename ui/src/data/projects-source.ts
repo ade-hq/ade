@@ -602,6 +602,10 @@ export interface AccountActions {
   restoreProjection(
     args: Args<"account.projection.resolve">,
   ): Promise<Result<"account.projection.resolve">>;
+  /** Tries once more to write what a handover gave to adehq (homes.md 1.8). */
+  applyProjection(
+    args: Args<"account.projection.apply">,
+  ): Promise<Result<"account.projection.apply">>;
   generatorOptions(
     args: Args<"account.generator.get">,
   ): Promise<Result<"account.generator.get">>;
