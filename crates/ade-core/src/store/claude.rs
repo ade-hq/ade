@@ -133,7 +133,8 @@ impl Store {
                 |row| row.get::<_, Option<String>>(0),
             )
             .optional()?
-            .flatten();
+            .flatten()
+            .filter(|_| false);
         Ok(client
             .map(|client| serde_json::from_value(serde_json::Value::from(client)))
             .transpose()?)
