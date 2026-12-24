@@ -169,9 +169,83 @@ export function Progress(props: { action: Action; what: string }) {
   );
 }
 
+const bringIntoView = (element: HTMLElement | undefined) =>
+  element?.scrollIntoView({ block: "nearest" });
+
+const settleMs = 5_000;
+
+/**
+ * Brings the answer into view and holds it there while the page settles: a button of the answer
+ * can load after its words, and a list above it can be read again. The person's next move ends it.
+ * Each frame asks anew, which moves nothing while the answer is in view. An IntersectionObserver
+ * would not do: WebKit reports no change from partly visible to gone.
+ */
+function keepInView(element: HTMLElement) {
+  let frame = 0;
+  const show = () => {
+    bringIntoView(element);
+    frame = requestAnimationFrame(show);
+  };
+  show();
+  const moves = new AbortController();
+  const stop = () => {
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    moves.abort();
+  };
+  const timer = setTimeout(stop, settleMs);
+  for (const move of ["pointerdown", "wheel", "touchmove", "keydown"])
+    document.addEventListener(move, stop, {
+      capture: true,
+      passive: true,
+      signal: moves.signal,
+    });
+  return stop;
+}
+
+/**
+ * The answer to a press comes into view when it is drawn: past a phone's edge it would be missed,
+ * and the app would seem to hang. The focus stays where it is. An answer that nobody pressed for
+ * here moves nothing, nor does one that already stood on the page.
+ *
+ * `running` is for a place that answers every run of an action: each run then counts as a press.
+ */
+export function createAnswerView(
+  answer: () => unknown,
+  running: () => boolean = () => false,
+) {
+  let pressed = false;
+  let place: HTMLElement | undefined;
+  createEffect(running, (now) => {
+    if (now) pressed = true;
+  });
+  createEffect(answer, (shown) => {
+    if (!shown) return;
+    pressed = false;
+    if (place) return keepInView(place);
+  });
+  return {
+    /** Call it when the form is sent. */
+    pressed: () => {
+      pressed = true;
+    },
+    /** The `onClick` of that box: its buttons send the form again, its links do not. */
+    again: (event: MouseEvent) => {
+      if (event.target instanceof Element && event.target.closest("button"))
+        pressed = true;
+    },
+    /** The `ref` of the box that draws the answer; its class is `press-answer`. */
+    place: (element: HTMLElement) => {
+      place = element;
+    },
+  };
+}
+
+export type AnswerView = ReturnType<typeof createAnswerView>;
+
 /**
  * Below the button: why its press started nothing. It comes into view at each such press
- * (`presses` counts them), or the app would seem to hang.
+ * (`presses` counts them), as an answer does.
  */
 export function PressNote(props: {
   id?: string;
@@ -181,7 +255,7 @@ export function PressNote(props: {
   let note: HTMLParagraphElement | undefined;
   createEffect(
     () => props.presses,
-    () => note?.scrollIntoView({ block: "nearest" }),
+    () => bringIntoView(note),
   );
   return (
     <p
