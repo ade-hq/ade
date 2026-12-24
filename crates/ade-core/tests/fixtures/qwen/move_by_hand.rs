@@ -1114,3 +1114,62 @@ fn a_qwen_session_in_the_shared_runtime_is_taken_back_from_outside() {
     assert_eq!(back["role"]["recovery"]["authority"], "ade");
     assert_eq!(back["role"]["recovery"]["revision"], 2);
 }
+
+#[test]
+fn probe_654_a_resume_of_qwen() {
+    for (what, version, settings) in [
+        ("as it was", "0.29.9", None),
+        ("old", "0.29.8", None),
+        ("hooks off", "0.29.9", Some(r#"{"disableAllHooks": true}"#)),
+    ] {
+        let (mut fixture, _launches) = fixture();
+        let (source, home) = fixture.qw_created("qwen-source");
+        let mut args = fixture.start_args();
+        args["client"] = json!("qwen_code");
+        args["account_id"] = source;
+        let first = ok(fixture.write("agent.start", args));
+        let id = first["terminal"]["agent"]["session"]["id"].clone();
+        let tab = first["terminal"]["id"].clone();
+        let record = fixture
+            .qw_runtime()
+            .join(SLUG)
+            .join(format!("{}.jsonl", id.as_str().unwrap()));
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, RECORD).unwrap();
+        fixture.qw_report(
+            &tab,
+            1,
+            "SessionStart",
+            json!({
+                "hook_event_name":"SessionStart","session_id":id,"source":"startup",
+                "transcript_path":record,
+            }),
+        );
+        poll("a verified session", || {
+            let listed = fixture.qw_tab(&tab);
+            (listed["agent"]["session"]["verification"] == "verified").then_some(())
+        });
+        fixture.machine.register_program(
+            fixture.bin.join("qwen"),
+            Arc::new(move |process, args| {
+                if args == ["--version"] {
+                    process
+                        .write_out(format!("{version}\n").as_bytes())
+                        .unwrap();
+                    return;
+                }
+                process.write_out(b"ADE role fixture\n").unwrap();
+                let _ = process.sleep(Duration::from_secs(60));
+            }),
+        );
+        if let Some(settings) = settings {
+            fs::write(home.join("settings.json"), settings).unwrap();
+        }
+        let answer = fixture.relaunch(&first, "resume", json!({}));
+        println!(
+            "PROBE qwen {what}: ok {} error {}",
+            answer["ok"], answer["error"]
+        );
+        println!("PROBE qwen {what}: tab {}", fixture.qw_tab(&tab)["state"]);
+    }
+}

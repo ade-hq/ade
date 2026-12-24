@@ -1392,3 +1392,96 @@ fn antigravity_role_trust_merges_into_its_launch_settings() {
     assert!(launch["statusLine"].is_object());
     assert_eq!(fs::read_to_string(settings).unwrap(), original.to_string());
 }
+
+/// Probe: a person starts agy of `version` on a subscription, with a key's provider in the
+/// person's own settings.
+fn probe_agy(version: &'static str, settings: Value) -> Value {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    let home = fixture
+        .account_home
+        .parent()
+        .unwrap()
+        .join(".gemini/antigravity-cli");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("settings.json"), settings.to_string()).unwrap();
+    let program = fixture.bin.join("agy");
+    fs::create_dir_all(&fixture.bin).unwrap();
+    fs::write(&program, "").unwrap();
+    fixture.machine.register_program(
+        program,
+        Arc::new(move |process, args| {
+            if args == ["--version"] {
+                process
+                    .write_out(format!("{version}\n").as_bytes())
+                    .unwrap();
+            } else if args == ["usage", "--json"] {
+                process
+                    .write_out(include_bytes!("../antigravity/usage/recorded.json"))
+                    .unwrap();
+            } else {
+                let _ = process.sleep(Duration::from_secs(60));
+            }
+        }),
+    );
+    let account = ok(fixture.write(
+        "account.register",
+        json!({"client":"antigravity","path":home,"kind":"subscription","label":"Fixture"}),
+    ))["account"]["id"]
+        .clone();
+    let mut args = fixture.start_args();
+    args["client"] = json!("antigravity");
+    args["account_id"] = account;
+    fixture.write("agent.start", args)
+}
+
+#[test]
+fn probe_654_a_start_of_an_old_agy() {
+    for (version, settings) in [
+        ("1.5.27", json!({"modelProvider":"gemini"})),
+        ("1.5.27", json!({})),
+        ("1.5.28", json!({"modelProvider":"gemini"})),
+    ] {
+        let answer = probe_agy(version, settings.clone());
+        let error = &answer["error"];
+        println!(
+            "PROBE agy {version} {settings}: ok {} error {error}",
+            answer["ok"]
+        );
+    }
+}
+
+#[test]
+fn probe_654_a_resume_of_claude() {
+    for (what, version, settings) in [
+        ("as it was", "2.1.341", None),
+        ("old", "2.1.233", None),
+        ("hooks off", "2.1.341", Some(r#"{"disableAllHooks": true}"#)),
+    ] {
+        let mut fixture = Fixture::new(FakeContainment::Cgroup);
+        fixture.account();
+        let first = fixture.start();
+        fixture.verify(&first, "startup");
+        fixture.machine.register_program(
+            fixture.bin.join("claude"),
+            Arc::new(move |process, args| {
+                if args == ["--version"] {
+                    process
+                        .write_out(format!("{version} (Claude Code)\n").as_bytes())
+                        .unwrap();
+                    return;
+                }
+                process.write_out(b"ADE role fixture\n").unwrap();
+                let _ = process.sleep(Duration::from_secs(60));
+            }),
+        );
+        if let Some(settings) = settings {
+            fs::write(fixture.account_home.join("settings.json"), settings).unwrap();
+        }
+        let answer = fixture.relaunch(&first, "resume", json!({}));
+        println!(
+            "PROBE claude {what}: ok {} error {}",
+            answer["ok"], answer["error"]
+        );
+        println!("PROBE claude {what}: tab {}", fixture.listed()[0]["state"]);
+    }
+}
