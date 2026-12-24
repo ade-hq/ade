@@ -13,7 +13,7 @@ export type TerminalOutputAction = {
   offsetInRow: number;
 };
 
-// xterm 6.0.0's public buffer can read cells but has no OSC 8 accessor.
+// xterm 6.1's public buffer can read cells but has no OSC 8 accessor.
 // Read the same cell attribute and lookup as its OscLinkProvider. Keeping
 // this shape here lets the integration test catch changes on an xterm upgrade.
 type LinkedCell = IBufferCell & {
