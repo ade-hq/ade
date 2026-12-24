@@ -601,7 +601,7 @@ fn a_window_close_leaves_a_begun_line_and_stops_the_role_once_it_is_sent() {
 
 /// The probe: a look at the limit has its time before the core is stopped.
 #[test]
-#[should_panic(expected = "continued")]
+#[should_panic(expected = "left: String(\"continued\")\n right: \"waiting_limit\"")]
 fn probe_numbers_beside_a_role_at_its_limit_change_the_case() {
     crate::claude_answers::PROBE.set((3, true));
     deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again();
