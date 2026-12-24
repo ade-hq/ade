@@ -102,12 +102,15 @@ export function splitFiles(files, engine) {
   }
 }
 
-/** The matrix rows of the `browser` job, and what each engine leaves out. */
-export function planJobs(files) {
+/**
+ * The matrix rows of the `browser` job, and what each engine leaves out.
+ * `counted` has the files of each engine that have a case there.
+ */
+export function planJobs(counted) {
   const rows = [];
   const left = {};
   for (const [engine, title] of Object.entries(engines)) {
-    const split = splitFiles(files, engine);
+    const split = splitFiles(counted[engine], engine);
     for (const [index, job] of split.jobs.entries()) {
       const several = split.jobs.length > 1;
       rows.push({
@@ -127,28 +130,48 @@ export function planJobs(files) {
   return { rows, left };
 }
 
-/** The number of cases of each file in the report of `playwright test --list`. */
+/**
+ * The specs that have cases in each engine, with the number of those cases, from
+ * the report of `playwright test --list`. A tag leaves a case out of one engine;
+ * a file without a case in any engine is broken.
+ */
 export function countCases(report, specs) {
-  const count = (suite) =>
-    (suite.specs?.length ?? 0) +
-    (suite.suites ?? []).reduce((sum, inner) => sum + count(inner), 0);
-  return specs.map((path) => {
-    const cases = report.suites
-      .filter(({ file }) => `ui/e2e/${file}` === path)
-      .reduce((sum, suite) => sum + count(suite), 0);
-    if (!cases) throw new Error(`Playwright lists no case in ${path}`);
-    return { path, cases };
-  });
+  const count = (suite, engine) =>
+    (suite.specs ?? []).filter(({ tests }) =>
+      tests.some(({ projectName }) => projectName === engine),
+    ).length +
+    (suite.suites ?? []).reduce((sum, inner) => sum + count(inner, engine), 0);
+  const counted = Object.fromEntries(
+    Object.keys(engines).map((engine) => [
+      engine,
+      specs
+        .map((path) => ({
+          path,
+          cases: report.suites
+            .filter(({ file }) => `ui/e2e/${file}` === path)
+            .reduce((sum, suite) => sum + count(suite, engine), 0),
+        }))
+        .filter(({ cases }) => cases),
+    ]),
+  );
+  for (const spec of specs)
+    if (
+      !Object.values(counted).some((files) =>
+        files.some(({ path }) => path === spec),
+      )
+    )
+      throw new Error(`Playwright lists no case in ${spec}`);
+  return counted;
 }
 
-export function summary({ files, helpers, rows, left }) {
+export function summary({ counted, helpers, rows, left }) {
   const list = (paths) => paths.map((path) => `- \`${path}\``);
   const lines = ["### Changed browser files", ""];
   if (rows.length) {
     lines.push("| Job | Files | Cases |", "| --- | --- | --- |");
     for (const row of rows) {
       const paths = row.files.split(" ");
-      const cases = files
+      const cases = counted[row.engine]
         .filter(({ path }) => paths.includes(path))
         .reduce((sum, file) => sum + file.cases, 0);
       lines.push(
@@ -198,15 +221,7 @@ function listCases(specs) {
   return JSON.parse(
     execFileSync(
       "bun",
-      [
-        "run",
-        "--silent",
-        "e2e:browser",
-        "--list",
-        "--reporter=json",
-        "--project=chromium",
-        ...specs,
-      ],
+      ["run", "--silent", "e2e:browser", "--list", "--reporter=json", ...specs],
       {
         encoding: "utf8",
         maxBuffer: 64 * 1024 * 1024,
@@ -221,14 +236,15 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const { specs, helpers } = chooseFiles(changesAgainstMain());
+  const counted = countCases(
+    specs.length ? listCases(specs) : { suites: [] },
+    specs,
+  );
   // Playwright's list does not tell the mode, so it is read from the file.
-  const counted = specs.length ? countCases(listCases(specs), specs) : [];
-  const files = counted.map((file) => ({
-    ...file,
-    parallel: isParallel(readFileSync(file.path, "utf8")),
-  }));
-  const { rows, left } = planJobs(files);
-  const text = summary({ files, helpers, rows, left });
+  for (const file of Object.values(counted).flat())
+    file.parallel = isParallel(readFileSync(file.path, "utf8"));
+  const { rows, left } = planJobs(counted);
+  const text = summary({ counted, helpers, rows, left });
   console.log(text);
   for (const [engine, paths] of Object.entries(left))
     if (paths.length)
