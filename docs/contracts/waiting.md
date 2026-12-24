@@ -172,6 +172,7 @@ The model's question in OpenCode always takes an own answer too. The strip offer
 ### 6.3 What the page keeps to
 
 - A tap counts only when it began on a button of the question that is still shown, and not within half a second of the answer before it. Event: a double tap on "Allow once" while the message has a second request, whose button then stands in the same place.
+- A text that the strip does not show whole has "Show in full", and "Allow once" works only after that was opened. "Deny" works at once. Event: the part of a long command that matters stands below what the strip shows.
 - After a press the page says that the answer was sent, never that the thing was allowed or done.
 - After a `reject` with `others` above 0, while the tab waits for nothing, it says that the terminal may still show a closed question and that Enter there closes it. Event: the person refuses one of several requests and types the next message into the box that stays, and the message is lost. It can happen after every such refusal in OpenCode 2.5.1.
 - After `question_answered` it says that the question is already answered, and reads the tab's question again.
