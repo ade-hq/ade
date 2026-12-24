@@ -739,6 +739,7 @@ export type Wire = {
         terminal_id: Common_Uuid7;
         generation: number;
         session_id: string;
+        prompt_id?: string;
       };
       result: {
         text?: string;
