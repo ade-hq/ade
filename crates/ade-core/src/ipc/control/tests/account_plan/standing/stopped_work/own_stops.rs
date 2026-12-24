@@ -119,7 +119,7 @@ fn told_nothing(core: &Core, work: &Work) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_stopped_at_the_ceiling_of_its_account_is_told_once() {
     for moves in [false, true] {
-        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut core = looks_often("");
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let worker = Worker::idle(&core, &mut owner, &pair).await;
@@ -138,7 +138,7 @@ async fn an_agent_stopped_at_the_ceiling_of_its_account_is_told_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_recovery_brings_back_after_the_reset_is_told_as_one_that_goes_on() {
     for by_the_core in [true, false] {
-        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut core = looks_often("");
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let worker = Worker::idle(&core, &mut owner, &pair).await;
@@ -172,7 +172,7 @@ async fn an_agent_that_recovery_brings_back_after_the_reset_is_told_as_one_that_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_somebody_stopped_or_started_again_is_not_told_as_stopped() {
     for order in ["agent.stop", "agent.relaunch"] {
-        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut core = looks_often("");
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let worker = Worker::idle(&core, &mut owner, &pair).await;
@@ -202,7 +202,7 @@ async fn an_agent_that_somebody_stopped_or_started_again_is_not_told_as_stopped(
 /// The core answers its own stop with a start on the other account: nobody has to do anything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_the_core_moves_on_is_not_told_as_stopped() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let core = looks_often("");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
@@ -225,7 +225,7 @@ async fn an_agent_that_the_core_moves_on_is_not_told_as_stopped() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_stopped_at_the_projects_share_is_told_once() {
     for moves in [false, true] {
-        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut core = looks_often("");
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let worker = Worker::idle(&core, &mut owner, &pair).await;
@@ -243,7 +243,7 @@ async fn an_agent_stopped_at_the_projects_share_is_told_once() {
 /// The plan moves nobody, so nothing looks for another account and nobody says that there is none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_stopped_at_a_full_account_without_automatic_moves_is_told_once() {
-    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut core = looks_often("");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
@@ -260,7 +260,7 @@ async fn an_agent_stopped_at_a_full_account_without_automatic_moves_is_told_once
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_account_left_the_plan_is_told_once() {
     for moves in [false, true] {
-        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut core = looks_often("");
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let worker = Worker::idle(&core, &mut owner, &pair).await;
@@ -278,11 +278,7 @@ async fn an_agent_whose_account_left_the_plan_is_told_once() {
 /// Event: the session starts on the other account and never shows that it is the same one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_lost_in_a_move_of_the_core_is_told_once_as_one_that_ended() {
-    let mut core = Core::start_fixture(
-        FakeContainment::Cgroup,
-        "move_confirm_ms = 1000\n",
-        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
-    );
+    let mut core = looks_often("move_confirm_ms = 1000\n");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
@@ -303,7 +299,7 @@ async fn an_agent_lost_in_a_move_of_the_core_is_told_once_as_one_that_ended() {
 /// The stop comes before the ended turn is told, and nobody looks at a stopped agent again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_right_after_a_turn_without_a_hand_in_is_told_once_and_not_lost() {
-    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut core = looks_often("");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let mut worker = Worker::verified(&core, &mut owner, &pair).await;
@@ -326,7 +322,7 @@ async fn a_stop_right_after_a_turn_without_a_hand_in_is_told_once_and_not_lost()
 /// Codex is stopped two seconds after its turn, and an ended turn of it is told after minutes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_agent_stopped_right_after_its_turn_is_told_once_and_not_lost() {
-    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut core = looks_often("");
     let launches = fake_codex(&core);
     // The end of the turn reads the account anew, and this case has a reading of its own.
     core.service().pty.test_queue_turn_gates();

@@ -680,11 +680,7 @@ async fn a_restart_that_is_refused_is_tried_again_after_a_minute() {
 }
 
 fn quick_recovery() -> Core {
-    Core::start_fixture(
-        FakeContainment::Cgroup,
-        "recovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
-        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
-    )
+    looks_often("recovery_watch_ms = 200\nrecovery_retry_ms = 10\n")
 }
 
 /// The agent is down by then, so the role's recovery brings it back with the line.

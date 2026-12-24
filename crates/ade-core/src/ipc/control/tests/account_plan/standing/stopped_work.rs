@@ -41,11 +41,7 @@ async fn an_agent_that_stands_after_its_reset_or_after_its_restart_is_told_each_
     if !has_a_probe() {
         return;
     }
-    let core = Core::start_fixture(
-        FakeContainment::Cgroup,
-        "recovery_confirm_ms = 1000\n",
-        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
-    );
+    let core = looks_often("recovery_confirm_ms = 1000\n");
     let (core, _vendor, mut owner, pair) = with_pair(core).await;
     let mut lead = lead(&core, &mut owner, &pair, "lead").await;
     let (started, launch) = core
@@ -91,7 +87,7 @@ async fn an_agent_that_stands_after_its_reset_or_after_its_restart_is_told_each_
 /// The other account is on hold, and the hold says until when.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_only_other_account_is_on_hold_is_told_with_the_end_of_the_hold() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let core = looks_often("");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let mut lead = lead(&core, &mut owner, &pair, "lead").await;
@@ -128,7 +124,7 @@ async fn an_agent_whose_only_other_account_is_on_hold_is_told_with_the_end_of_th
 /// This one: the agent stands at its own limit, and no account can take it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_the_core_stops_with_every_account_used_up_is_told_before_it_is_gone() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let core = looks_often("");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let mut lead = lead(&core, &mut owner, &pair, "lead").await;
@@ -196,7 +192,7 @@ async fn an_agent_that_the_core_stops_with_every_account_used_up_is_told_before_
 /// stands, and then finds no account for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_the_plan_stops_at_a_full_account_is_told_when_no_other_has_room() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let core = looks_often("");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let mut lead = lead(&core, &mut owner, &pair, "lead").await;

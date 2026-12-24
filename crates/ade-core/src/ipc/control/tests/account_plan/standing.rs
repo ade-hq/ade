@@ -218,9 +218,18 @@ fn untyped(role: &Role) {
     assert_eq!(role.launch.input_bytes.load(Ordering::Relaxed), 0);
 }
 
+/// A core that looks at the standing roles twenty times a second instead of once. What a look
+/// decides is the same: it is counted when it is over.
+fn looks_often(config: &str) -> Core {
+    Core::start_fixture(
+        FakeContainment::Cgroup,
+        &format!("recovery_tick_ms = 50\n{config}"),
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    )
+}
+
 async fn fixture() -> (Core, Arc<Vendor>, Client, Pair) {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-    with_pair(core).await
+    with_pair(looks_often("")).await
 }
 
 async fn with_pair(mut core: Core) -> (Core, Arc<Vendor>, Client, Pair) {
@@ -801,11 +810,7 @@ async fn the_line_of_a_restart_that_shows_up_nowhere_becomes_a_wait_of_its_own()
     if !has_a_probe() {
         return;
     }
-    let core = Core::start_fixture(
-        FakeContainment::Cgroup,
-        "recovery_confirm_ms = 1000\n",
-        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
-    );
+    let core = looks_often("recovery_confirm_ms = 1000\n");
     let (core, _vendor, mut owner, pair) = with_pair(core).await;
     let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
