@@ -1003,15 +1003,15 @@ test("a folder does not guess what the core did not say", async ({ page }) => {
   await expect(batch).not.toContainText(say.nobody);
 });
 
-/** A lead in the project's own folder, with a task that has no folder. */
-function withLead(setup: ReturnType<typeof fixture>) {
-  const title = words[setup.language].lead;
-  setup.roles.push(roleOf(role.lead, "lead-1", title, tab.lead));
-  setup.terminals.push(
-    terminal(tab.lead, role.lead, title, folder.main, "running", 4),
-  );
-  const held = setup.tasks.find((item) => item.key === "WEB-8")!;
-  const work = assignment(8, held.id, "work", role.lead, true);
+/** The role works on the task now. */
+function hold(
+  setup: ReturnType<typeof fixture>,
+  key: string,
+  roleId: string,
+  n: number,
+) {
+  const held = setup.tasks.find((item) => item.key === key)!;
+  const work = assignment(n, held.id, "work", roleId, true);
   Object.assign(held, {
     status: "working",
     holder: {
@@ -1021,6 +1021,16 @@ function withLead(setup: ReturnType<typeof fixture>) {
     },
     assignments: [work],
   });
+}
+
+/** A lead in the project's own folder, with a task that has no folder. */
+function withLead(setup: ReturnType<typeof fixture>) {
+  const title = words[setup.language].lead;
+  setup.roles.push(roleOf(role.lead, "lead-1", title, tab.lead));
+  setup.terminals.push(
+    terminal(tab.lead, role.lead, title, folder.main, "running", 4),
+  );
+  hold(setup, "WEB-8", role.lead, 8);
 }
 
 const tell = (page: Page, name: string, data: object) =>
@@ -1258,6 +1268,29 @@ for (const width of [390, 1200]) {
     });
   });
 }
+
+test("the menu names the folder's task that the agent holds", async ({
+  page,
+}) => {
+  const say = words.ru;
+  await open(page, "ru", "terminals", (setup) => {
+    setup.terminals.find((item) => item.id === tab.worker)!.worktree_id =
+      folder.batch;
+    // The first task it holds is in another folder, and this folder's first
+    // task is not its own.
+    hold(setup, "WEB-2", role.worker, 12);
+    hold(setup, "WEB-3", role.reviewer, 13);
+    hold(setup, "WEB-5", role.worker, 15);
+  });
+  const place = await openPlace(page, tab.worker);
+  await expect(placeLine(place, say.folder)).toHaveText("form-fields");
+  const link = placeLine(place, say.task).getByRole("button");
+  await expect(link).toHaveText(`WEB-5 ${say.batch[2]}`);
+  await link.click();
+  await expect(detail(page).locator(".team-view-head .task-id")).toHaveText(
+    "WEB-5",
+  );
+});
 
 test("the menu opens the agent's folder in the editor", async ({ page }) => {
   await open(page, "ru", "terminals", (setup) => {
