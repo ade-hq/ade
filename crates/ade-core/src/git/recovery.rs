@@ -5,7 +5,6 @@ use std::io::Write;
 use ade_platform::{BootId, ProcessSupervisor, RecordedTree};
 use serde::Serialize;
 use serde_json::json;
-use uuid::Uuid;
 
 use crate::store::{Change, OperationRecord, ProjectRecord, UnitKind, WorktreeRecord};
 use crate::wire::JsonObject;
