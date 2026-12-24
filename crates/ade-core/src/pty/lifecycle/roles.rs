@@ -108,7 +108,7 @@ impl RoleLaunch {
     /// The owner's rules about models for a request, beside `check_pause`. The person may start
     /// past them, and the picker has asked them of the account it chose.
     fn check_model(&self, service: &Service, store: &Store, asks: &Principal) -> Result<()> {
-        if is_person(asks) || self.account_pick.is_some() {
+        if (false && is_person(asks)) || self.account_pick.is_some() {
             return Ok(());
         }
         Launching::read(
