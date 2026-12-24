@@ -379,9 +379,11 @@ test("a waiting role's refused removal is said in its row", async ({
   await expect(remove).toBeEnabled();
   await remove.click();
   await inView(panel.getByRole("alert"), text.unsupported);
-  await expect(
-    panel.locator(".roster-item", { has: row }).getByRole("alert"),
-  ).toHaveCount(1);
+  // Playwright looks for `has` from inside the item, so it cannot begin at the panel.
+  const item = panel.locator(".roster-item", {
+    has: page.locator(".agent-row-waiting"),
+  });
+  await expect(item.getByRole("alert")).toHaveCount(1);
   await expect(remove).toBeEnabled();
   await frame(page, info, "removed-role");
 });
