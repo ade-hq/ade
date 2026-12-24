@@ -1,7 +1,10 @@
 //! The steps that the person sets for a project and its branches (strictness.md 2 to 4).
 
 use super::*;
-use crate::{tasks::TaskFault, wire::common::Principal};
+use crate::{
+    tasks::TaskFault,
+    wire::{accounts::AccountSignIn, common::Principal},
+};
 
 struct Shop<'a> {
     core: &'a Core,
@@ -27,6 +30,19 @@ impl<'a> Shop<'a> {
         service
             .dispatch_task_on(caller, &self.principal, message, true)
             .map(Value::Object)
+    }
+
+    /// An account of the project that a check can read, unlike one that is only counted.
+    fn account(&self, id: &str, client: &str, position: i64) {
+        add_account(&self.core.database(), &self.project, id, client, position);
+        let sign_in = json!(AccountSignIn::default()).to_string();
+        Connection::open(self.core.database())
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET sign_in = ?1 WHERE id = ?2",
+                params![sign_in, id],
+            )
+            .unwrap();
     }
 
     /// Sets the step of the project, or of the branch that `more` names.
@@ -117,11 +133,8 @@ fn a_step_that_would_stop_every_merge_is_refused() {
         let core = Core::start();
         let shop = Shop::new(&core).await;
         let owner = Caller::Owner;
-        let maker = |id: &str, client: &str, position| {
-            add_account(&core.database(), &shop.project, id, client, position);
-        };
-        maker("0198c000-0000-7000-8000-0000000000c1", "claude_code", 0);
-        maker("0198c000-0000-7000-8000-0000000000c2", "claude_code", 1);
+        shop.account("0198c000-0000-7000-8000-0000000000c1", "claude_code", 0);
+        shop.account("0198c000-0000-7000-8000-0000000000c2", "claude_code", 1);
         let own = |review: &str| json!({"own":{"tests":"write","review":review,"rounds":3,"care":"ask","ci":"project"}});
         for (step, more) in [("careful", json!({})), ("own", own("vendor"))] {
             let refused = shop.set(&owner, json!(step), more).unwrap_err();
@@ -132,7 +145,7 @@ fn a_step_that_would_stop_every_merge_is_refused() {
         assert!(shop.places(&owner).is_empty());
 
         let second = "0198c000-0000-7000-8000-0000000000c3";
-        maker(second, "codex", 2);
+        shop.account(second, "codex", 2);
         shop.set(&owner, json!("careful"), json!({})).unwrap();
         for (step, more) in [("maximum", json!({})), ("own", own("several"))] {
             let refused = shop.set(&owner, json!(step), more).unwrap_err();
