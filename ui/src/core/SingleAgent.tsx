@@ -11,7 +11,6 @@ import {
   RoleProfileFields,
   WorktreeSandboxField,
   ClientStays,
-  clientAtLimit,
 } from "./RoleControl";
 import { shownLanguage, type RoleLanguage } from "./answer-language";
 import { profilePatch, shownPermission } from "./role-permission";
@@ -81,6 +80,7 @@ import {
   accountOptions,
   accountsOf,
   changedOn,
+  clientAtLimit,
   createClientPick,
   createNamedModel,
   createUnnamedPress,
@@ -1018,7 +1018,7 @@ export function StartForm(props: {
   collapsed?: boolean;
 }) {
   const [ownPick, setOwnPick] = createClientPick(() =>
-    props.controls.savedClient("agent"),
+    props.controls.savedChoice("agent"),
   );
   /** ADE-620: the client the person picked. Without a pick a plan gives the client. */
   const pickedClient = () => (props.onClient ? props.pickedClient : ownPick());

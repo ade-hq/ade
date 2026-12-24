@@ -139,7 +139,7 @@ export function ProjectPage(props: {
   const links = createOverviewLinks(tabs, (target) => openTeam?.(target));
   const terminals = core && createProjectTerminals(core, () => projectId);
   const [chosenSingleClient, setSingleClient] = createClientPick(() =>
-    terminals?.savedClient("agent"),
+    terminals?.savedChoice("agent"),
   );
   const singleTerminal = createMemo(() =>
     leadingAgentTerminal(terminals?.terminals() ?? []),

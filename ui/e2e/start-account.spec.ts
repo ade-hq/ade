@@ -202,9 +202,12 @@ function bridge(setup: Setup) {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
 
-  function send(frame: object) {
+  let down = false;
+
+  function send(frame: object, type = 0) {
     const bytes = encoder.encode(JSON.stringify(frame));
     const message = new Uint8Array(bytes.length + 1);
+    message[0] = type;
     message.set(bytes, 1);
     channel?.({ index: index++, message });
   }
@@ -443,6 +446,11 @@ function bridge(setup: Setup) {
     ADE_REFUSE_PLAN: (refused: boolean) => {
       planRefused = refused;
     },
+    /** The connection ends, and the core stays out of reach until `up`. */
+    ADE_LINE: (up: boolean) => {
+      down = !up;
+      if (down) send({ reason: "closed" }, 0xff);
+    },
     ADE_NAME_ACCOUNTS: (next: Setup["naming"]) => {
       naming = next;
       if (!next) for (const name of held.splice(0)) name();
@@ -461,6 +469,7 @@ function bridge(setup: Setup) {
           case "desktop_build":
             return setup.desktop;
           case "core_open":
+            if (down) throw new Error("the core is not reachable");
             channel = callbacks.get(
               (args as { channel: { id: number } }).channel.id,
             );
@@ -4139,6 +4148,81 @@ test.describe("the client a person chose", () => {
         ),
       });
     });
+
+  test("A client picked for the project's agent stays while the connection goes and comes", async ({
+    page,
+  }) => {
+    const before = roles.find((role) => role.key === "agent")!;
+    const saved = (chosen_client: Common_AccountClient) => ({
+      ...before,
+      project_id: teamProject.id,
+      client: chosen_client,
+      control: { ...before.control!, launch: null, chosen_client },
+    });
+    await addLateAnswers(page);
+    const view = await open(
+      page,
+      "ru",
+      1440,
+      {
+        previews: byPlan,
+        byClient: { claude_code: claudeByPlan },
+        models,
+        accounts: [own, planned, claude],
+        project: { ...teamProject, agent_mode: "single" as const },
+        roles: [saved("codex")],
+        terminal: terminals[1]!,
+        refusals: refusedOnce,
+        control: true,
+      },
+      "agents",
+    );
+    await page.goto(`/?project=${teamProject.id}`);
+    const { client, account, open: start } = ru.terminal.single;
+    const form = page.locator(".single-agent-start");
+    const field = form.getByRole("combobox", { name: client, exact: true });
+    const opener = page.getByRole("button", { name: start, exact: true });
+    await opener.click();
+    await expect(field).toHaveText("Codex");
+    // A choice saved elsewhere since. The list read at the start does not have it.
+    const newer = saved("claude_code");
+    await answerWith(page, "role.list", { roles: [newer] });
+    await publishEvent(page, "role.updated", 2, { role: newer });
+    await expect(field).toHaveText("Claude Code");
+    await field.click();
+    await page.getByRole("option", { name: "Codex", exact: true }).click();
+    await expect(field).toHaveText("Codex");
+
+    const lost = page.locator('[data-core="failed"]');
+    await page.evaluate(() =>
+      (window as unknown as { ADE_LINE: (up: boolean) => void }).ADE_LINE(
+        false,
+      ),
+    );
+    await expect(lost).toBeVisible();
+    await expect(form).toHaveCount(0);
+    // One step, so no try of the page's own takes the button away before it.
+    await page.evaluate(() => {
+      (window as unknown as { ADE_LINE: (up: boolean) => void }).ADE_LINE(true);
+      document
+        .querySelector<HTMLButtonElement>('[data-core="failed"] button')
+        ?.click();
+    });
+    await expect(lost).toHaveCount(0);
+
+    await opener.click();
+    await expect(field).toHaveText("Codex");
+    await expect(
+      form.getByRole("combobox", { name: account, exact: true }),
+    ).toContainText(view.words.byPlan(planned.label));
+    await form.locator('button[type="submit"]').click();
+    await expect.poll(view.changed).toEqual(["agent.start"]);
+    expect((await view.changes())[0]!.args).toMatchObject({
+      client: "codex",
+      client_chosen: true,
+      expect_account_id: planned.id,
+    });
+  });
 
   test("The project's agent starts again on the client chosen before", async ({
     page,

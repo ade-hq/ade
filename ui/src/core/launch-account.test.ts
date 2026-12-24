@@ -13,6 +13,7 @@ import {
   changedAccount,
   changedOn,
   choiceReason,
+  clientAtLimit,
   createClientPick,
   createNamedModel,
   launchErrorText,
@@ -339,4 +340,62 @@ test("a start form opens on the client chosen before, and a pick holds until a n
   flush();
   expect(picked()).toBe("qwen_code");
   dispose();
+});
+
+test("roles that are not read leave the pick of a start form alone", () => {
+  const { picked, pick, setSaved, dispose } = createRoot((dispose) => {
+    const [saved, setSaved] = createSignal<
+      Common_AccountClient | null | undefined
+    >();
+    const [picked, pick] = createClientPick(saved);
+    return { picked, pick, setSaved, dispose };
+  });
+  const read = (next: Common_AccountClient | null | undefined) => {
+    setSaved(next);
+    flush();
+    return picked();
+  };
+  flush();
+  expect(picked()).toBeUndefined();
+  pick("codex");
+  flush();
+  // The first list comes after the pick, and what it names was saved before it.
+  expect(read("claude_code")).toBe("codex");
+  // The connection goes and comes with the same list.
+  expect(read(undefined)).toBe("codex");
+  expect(read("claude_code")).toBe("codex");
+  // By the plan is a pick too.
+  pick(undefined);
+  flush();
+  expect(read(undefined)).toBeUndefined();
+  expect(read("claude_code")).toBeUndefined();
+  // Another choice was saved while the connection was gone.
+  expect(read(undefined)).toBeUndefined();
+  expect(read("qwen_code")).toBe("qwen_code");
+  // A form that nobody touched keeps what was read last.
+  expect(read(undefined)).toBe("qwen_code");
+  // The choice went back to the plan, and then somebody chose again.
+  pick("codex");
+  flush();
+  expect(read(null)).toBeUndefined();
+  pick("codex");
+  flush();
+  expect(read("claude_code")).toBe("claude_code");
+  dispose();
+});
+
+test("the client field says nothing of a limit until the plan is read", () => {
+  const words = strings.terminal.single;
+  const { codex } = strings.accounts.clients;
+  expect(clientAtLimit(undefined, "codex", false)).toBeUndefined();
+  expect(clientAtLimit(undefined, undefined, true)).toBeUndefined();
+  expect(clientAtLimit("waits", "codex", false)).toBe(words.clientWaits(codex));
+  expect(clientAtLimit("keeps_client", "codex", false)).toBe(
+    words.clientStays(codex),
+  );
+  expect(clientAtLimit("changes_client", undefined, true)).toBe(
+    words.clientFromPlan,
+  );
+  expect(clientAtLimit("keeps_client", undefined, true)).toBeUndefined();
+  expect(clientAtLimit("changes_client", undefined, false)).toBeUndefined();
 });

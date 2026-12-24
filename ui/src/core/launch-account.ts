@@ -2,6 +2,7 @@
 // sent with it, and the words of a refusal about it.
 import { createEffect, createMemo, createSignal } from "solid-js";
 import { modelName } from "../clients/model-name";
+import type { PlanAtLimit } from "../accounts/AccountPlanStatus";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
@@ -160,17 +161,23 @@ function noAccountLine(
  * role before. `undefined`: nobody chose, and a plan gives the client.
  */
 export function createClientPick(
-  saved: () => Common_AccountClient | undefined,
+  /** `null` while nobody chose, `undefined` while the roles are not read. */
+  saved: () => Common_AccountClient | null | undefined,
 ) {
   const [pick, setPick] = createSignal<{ client?: Common_AccountClient }>();
-  const kept = createMemo(saved);
-  // A choice saved since, by a start or in the agent's menu, is the newer one.
-  createEffect(kept, () => {
-    setPick(undefined);
+  // Roles that are not read say nothing, as on a lost connection: what was read last holds.
+  const kept = createMemo<Common_AccountClient | null | undefined>((last) => {
+    const now = saved();
+    return now === undefined ? last : now;
+  });
+  // A choice saved since, by a start or in the agent's menu, is newer than the pick. The first one
+  // read is not: it was saved before.
+  createEffect(kept, (_, before) => {
+    if (before !== undefined) setPick(undefined);
   });
   const picked = () => {
     const own = pick();
-    return own ? own.client : kept();
+    return own ? own.client : (kept() ?? undefined);
   };
   return [
     picked,
@@ -178,6 +185,25 @@ export function createClientPick(
       setPick(client ? { client } : {});
     },
   ] as const;
+}
+
+/**
+ * What the client field of a project with a plan means for the agent at a limit (ADE-620): of the
+ * client that a person chose, or of the plan, on which the field stands without one. Until the plan
+ * is read nothing is said.
+ */
+export function clientAtLimit(
+  plan: PlanAtLimit | undefined,
+  chosen: Common_AccountClient | undefined,
+  onPlan: boolean,
+): string | undefined {
+  if (!plan) return undefined;
+  const words = strings.terminal.single;
+  if (chosen) {
+    const name = strings.accounts.clients[chosen];
+    return plan === "waits" ? words.clientWaits(name) : words.clientStays(name);
+  }
+  return onPlan && plan === "changes_client" ? words.clientFromPlan : undefined;
 }
 
 /**

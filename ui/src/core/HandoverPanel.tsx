@@ -39,6 +39,7 @@ import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
   accountName,
   changedAccount,
+  clientAtLimit,
   createLaunchPreview,
   createUnnamedPress,
   isPaused,
@@ -52,7 +53,7 @@ import {
   unnamedReason,
   type LaunchPreview,
 } from "./launch-account";
-import { ClientStays, clientAtLimit } from "./RoleControl";
+import { ClientStays } from "./RoleControl";
 import {
   OWNER_NOTE_MAX,
   WAIT_MS,

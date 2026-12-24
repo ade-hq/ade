@@ -30,7 +30,6 @@ import {
   RoleProfileFields,
   WorktreeSandboxField,
   ClientStays,
-  clientAtLimit,
 } from "./RoleControl";
 import { shownLanguage, type RoleLanguage } from "./answer-language";
 import {
@@ -45,6 +44,7 @@ import {
   accountOptions,
   accountsOf,
   changedOn,
+  clientAtLimit,
   createClientPick,
   createLaunchPreview,
   createNamedModel,
@@ -122,7 +122,7 @@ export function CoreRoleForm(props: {
   /** ADE-620: the client the person picked. Without a pick a plan gives the client. */
   const [picked, setPicked] = createClientPick(() =>
     props.single && !props.defaults?.resume
-      ? props.controls.savedClient("agent")
+      ? props.controls.savedChoice("agent")
       : undefined,
   );
   const ownClient = () => picked() ?? props.defaults?.client ?? "claude_code";

@@ -29,6 +29,7 @@ import {
 } from "./answer-language";
 import { clientPromptsLine, type ClientPrompts } from "./client-prompts";
 import { sandboxReason } from "./errors";
+import { clientAtLimit } from "./launch-account";
 import {
   fullAccessLines,
   openCodeNote,
@@ -164,23 +165,7 @@ export function AnswerLanguageField(props: {
   );
 }
 
-/**
- * What the client field of a project with a plan means for the agent at a limit (ADE-620): of the
- * client that a person chose, or of the plan, on which the field stands without one.
- */
-export function clientAtLimit(
-  plan: PlanAtLimit | undefined,
-  chosen: Common_AccountClient | undefined,
-  onPlan: boolean,
-): string | undefined {
-  const words = strings.terminal.single;
-  if (chosen) {
-    const name = strings.accounts.clients[chosen];
-    return plan === "waits" ? words.clientWaits(name) : words.clientStays(name);
-  }
-  return onPlan && plan === "changes_client" ? words.clientFromPlan : undefined;
-}
-
+/** What `clientAtLimit` says, under the client's field. */
 export function ClientStays(props: { id: string; line: string | undefined }) {
   return (
     <Show when={props.line}>
