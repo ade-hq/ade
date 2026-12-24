@@ -1823,6 +1823,93 @@ fn a_notice_in_an_answer_being_written_is_not_read_a_second_time() {
     });
 }
 
+/// ADE-655: the client is ahead of the record of what its wait brought.
+#[test]
+fn a_note_in_an_answer_being_written_is_in_the_inbox_and_in_no_other_wait() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let (lead, proof) = approved_session(&db, &project, "external-lead", "lead");
+        let pm = running_role(&db, &project, "planner", "pm");
+        let notes = ["Read me", "And me"].map(|text| {
+            let note = send(&core, &pm, &project, to(&lead), text).unwrap();
+            note["id"].as_str().unwrap().to_owned()
+        });
+        let ids = |answer: &Value| -> Vec<Value> {
+            let messages = answer["result"]["messages"].as_array().unwrap();
+            messages.iter().map(|one| one["id"].clone()).collect()
+        };
+
+        let (mut waiting, release) = slow_cli(&core, &proof).await;
+        waiting.send(json!({"t":"req","id":100,"op":"event.wait",
+            "args":{"for":[{"kind":"mail"}],"wait_ms":60_000}}));
+        let first = waiting.read().await;
+        assert_eq!(ids(&first), notes, "{first}");
+        for note in &notes {
+            assert_delivery(&core, note, "queued", 0);
+        }
+
+        // That answer is still being written.
+        let mut other = cli(&core, &proof).await;
+        let wait = json!({"for":[{"kind":"mail"}],"wait_ms":0});
+        let second = other.request("event.wait", wait, None).await;
+        assert_eq!(second["result"]["state"], "timeout", "{second}");
+        let inbox = other.request("mail.inbox", json!({}), None).await;
+        assert_eq!(ids(&inbox), notes, "{inbox}");
+        assert_eq!(inbox["result"]["more"], 0, "{inbox}");
+        let ack = json!({"message_ids":[notes[0]]});
+        let acked = other.request("mail.ack", ack, None).await;
+        assert_eq!(acked["ok"], true, "{acked}");
+
+        // The record of the wait changes nothing and counts nothing twice.
+        release.send(()).unwrap();
+        waiting.request("core.status", json!({}), None).await;
+        assert_delivery(&core, &notes[0], "acked", 1);
+        assert_delivery(&core, &notes[1], "delivered", 1);
+    });
+}
+
+#[test]
+fn an_inbox_beside_a_pending_wait_takes_nothing_from_it() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let lead = running_role(&db, &project, "developer", "lead");
+        let pm = running_role(&db, &project, "planner", "pm");
+        let note = send(&core, &pm, &project, to(&lead), "Read me").unwrap();
+        let id = note["id"].as_str().unwrap();
+        let targets = json!([{"kind":"mail"}]);
+
+        let (wait, connection) = begin(&core, &lead, targets.clone(), 0).unwrap();
+        let (brought, pending) = wait.finish(connection).await.unwrap();
+        assert_eq!(brought.messages[0].id, id);
+        // An inbox answer that is thrown away.
+        let args = serde_json::from_value(json!({})).unwrap();
+        let shared = core.service.store_handle().unwrap();
+        let (shown, unwritten) =
+            mail::inbox(&core.service, &shared.lock().unwrap(), &lead, &args).unwrap();
+        assert_eq!(shown.messages.len(), 1, "{shown:?}");
+        assert_eq!(shown.messages[0].id, id);
+        drop(unwritten);
+
+        // Its end leaves the note with the wait.
+        let other = answer(&core, &lead, targets.clone(), 0).await;
+        assert!(other.messages.is_empty(), "{other:?}");
+        assert_delivery(&core, id, "queued", 0);
+        // The wait's answer is lost as well: the next one brings the note.
+        drop(pending);
+        let next = answer(&core, &lead, targets, 0).await;
+        assert_eq!(next.messages[0].id, id);
+        assert_delivery(&core, id, "delivered", 1);
+    });
+}
+
 #[derive(Default)]
 struct Traced(std::sync::Mutex<Vec<String>>);
 
