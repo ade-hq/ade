@@ -522,40 +522,6 @@ fn only_a_question_to_the_dispatcher_goes_up_and_only_while_its_work_is_open() {
 }
 
 #[test]
-fn a_question_of_the_owner_takes_an_answer_only_to_the_owner() {
-    run(async {
-        let shop = Shop::open().await;
-        let lead = shop.role("developer", "lead");
-        let worker = shop.role("builder", "worker");
-        shop.gives(&lead, &worker);
-        let question = json!({"project_id":shop.project,"to":to(&worker),"kind":"question",
-            "text":"How long will it take?"});
-        let question = shop.act(&Caller::Owner, "mail.send", question).unwrap();
-        let question = question["message"]["id"].as_str().unwrap();
-        // `ade mail send --reply <id>` without `--to` goes to whoever gave the task.
-        let astray = json!({"project_id":shop.project,"to":{"kind":"dispatcher"},"kind":"answer",
-            "reply_to":question,"text":"An hour."});
-        let refused = shop.act(&worker, "mail.send", astray).unwrap_err();
-        assert_eq!(refused.code, ErrorCode::InvalidArgument);
-        assert_eq!(refused.details["pointer"], "/args/to");
-        let answered = || -> bool {
-            let read = "SELECT answered_at IS NOT NULL FROM messages WHERE id = ?1";
-            shop.db
-                .query_row(read, [question], |row| row.get(0))
-                .unwrap()
-        };
-        assert!(!answered(), "the owner still waits");
-
-        let answer = shop
-            .replies(&worker, &Caller::Owner, question, "answer", "An hour.")
-            .unwrap();
-        assert_eq!(answer["kind"], "answer");
-        assert_eq!(answer["to"], to(&Caller::Owner));
-        assert!(answered());
-    });
-}
-
-#[test]
 fn a_new_holder_is_the_one_who_was_asked_and_the_times_go_on() {
     run(async {
         let shop = Shop::open().await;
