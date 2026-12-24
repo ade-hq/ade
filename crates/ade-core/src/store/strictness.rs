@@ -1,5 +1,7 @@
 //! The steps a project and its branches hold (strictness.md 8). A task keeps its own in its row.
 
+use std::path::Path;
+
 use rusqlite::{Connection, Row, params};
 
 use super::{
@@ -85,6 +87,12 @@ impl Store {
                 })
             },
         )
+    }
+
+    /// Where the person's settings files are. None for a store that no service opened.
+    pub(crate) fn config_dir(&self) -> Option<&Path> {
+        let paths = self.profile_paths.as_ref()?;
+        Some(&paths.dirs().config)
     }
 
     /// The parent and the choice of the open task that a folder last worked on.

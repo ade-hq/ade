@@ -373,6 +373,34 @@ fn load(path: &Path) -> Option<Value> {
     read_settings(path).ok().flatten()
 }
 
+/// The names of the models that an account's own settings list, without those that this computer
+/// serves. Settings that do not read list none.
+pub(crate) fn served_elsewhere(home: &Path) -> Vec<String> {
+    let settings = load(&home.join("settings.json"));
+    let providers = (settings.as_ref()).and_then(|settings| settings["modelProviders"].as_object());
+    providers
+        .into_iter()
+        .flat_map(Map::values)
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter(|model| !model["baseUrl"].as_str().is_some_and(on_this_computer))
+        .filter_map(|model| model["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn on_this_computer(address: &str) -> bool {
+    match url::Url::parse(address)
+        .ok()
+        .as_ref()
+        .and_then(url::Url::host)
+    {
+        Some(url::Host::Domain(name)) => name == "localhost",
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        None => false,
+    }
+}
+
 /// What `strip-json-comments` does with its defaults: comments outside strings are removed
 /// (a line comment keeps its line break), and so is a leading byte order mark.
 pub(crate) fn strip_comments(text: &str) -> String {

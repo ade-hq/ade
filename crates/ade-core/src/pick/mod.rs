@@ -18,8 +18,8 @@ pub use evaluate::{
     Successor, Tuple, WeekSpare, WindowUse, evaluate,
 };
 pub(crate) use evaluate::{
-    CAPACITY_BLOCK_MS, CLIENT_NOT_IN_TABLE, ForNewWorkers, NO_ACCOUNT_IN_PLAN, OVERLOADED,
-    evaluate_with_account_check,
+    CAPACITY_BLOCK_MS, CLIENT_NOT_IN_TABLE, ForNewWorkers, HOSTED_MODELS, NO_ACCOUNT_IN_PLAN,
+    OVERLOADED, evaluate_with_account_check,
 };
 pub use policy::{
     AccountRule, ActivePolicy, ClaudeReserve, ENGINE_VERSION, Effort, Kind, MAX_POLICY_BYTES,
@@ -27,7 +27,8 @@ pub use policy::{
     ProjectRule, Revision, Risk, load,
 };
 pub(crate) use policy::{
-    PublishError, StagedPolicy, damaged_copy, for_edit, keep_damaged, paused_projects, stage,
+    PublishError, StagedPolicy, damaged_copy, for_edit, keep_damaged, named_reviewers,
+    paused_projects, stage,
 };
 pub use room::{Purpose, Room};
 

@@ -38,6 +38,8 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 const BURST_SPAN_MS: i64 = 20 * MINUTE_MS;
 /// The blocker of a model whose provider had no capacity.
 pub(crate) const OVERLOADED: &str = "capacity_block";
+/// The group in which Antigravity reports the limits of the models of other makers.
+pub(crate) const HOSTED_MODELS: &str = "Claude and GPT models";
 /// The plan has no account of the client.
 pub(crate) const NO_ACCOUNT_IN_PLAN: &str = "no_account_in_plan";
 /// The refusal of a chosen client that has no model in the kind's table.
@@ -411,7 +413,7 @@ impl PlanAccount {
         }
         match window.name.split_once('.')? {
             ("Gemini Models", _) => Some(ModelGroup::Gemini),
-            ("Claude and GPT models", _) => Some(ModelGroup::Hosted),
+            (HOSTED_MODELS, _) => Some(ModelGroup::Hosted),
             _ => None,
         }
     }

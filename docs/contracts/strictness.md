@@ -57,13 +57,13 @@ The rest of the policy stays as the person set it. What GitHub asks of a branch,
 
 **Two makers.** A step with the review `vendor` or `several` needs models of two makers from the project's accounts. Else it stands in the picker with the reason and a way to add an account, and cannot be pressed. The core refuses it too, in `strictness.set` and in a `task.policy.set` that would make such a step: `conflict`, `reason: "one_maker"`, `makers`. Event: a person with two Claude subscriptions chooses `careful`, and no merge passes any more.
 
-`independence::given_makers(service, project)` counts, before the store lock like the pool of tasks 5.2. It takes the live accounts that the project allows, or all when it names none, and the makers of the models each gives, never `unknown`:
+`strictness::makers(store, project)` counts them when the answer matters. It takes the live accounts that the project allows, or all when it names none, and the makers of the models each gives, never `unknown`:
 
 | Account | Its makers |
 | --- | --- |
 | Claude Code; Codex | Anthropic; OpenAI |
 | Antigravity | Google, and Anthropic when its last limits reading has the group "Claude and GPT models" (`pick/evaluate.rs:414`). One such account gives two. |
-| Qwen Code | by the names in its model list, without entries served from this computer. The parser reads the address and drops it (`accounts/model_catalog/qwen.rs:292`), so it has to keep it. |
+| Qwen Code | by the names of the models in the account's own settings, without those served from this computer |
 | OpenCode 2, and every local model | none, except a model that the person named for reviews in this project and whose name tells the maker |
 
 That choice is the rows of `projects.<id>.kinds.review` in the pick policy, which only the person writes. They have no form yet, only the policy's text in the settings and `ade pick policy replace`.
@@ -85,7 +85,7 @@ The first that exists: the task's own; its nearest parent task's; that of the br
 - Members of one merge need the same target (`conflict`, `other_target`). Each has the review items of its own step; `ci_passed` follows the strictest. The same holds for a commit that several tasks offer.
 - The step of a branch goes with it: when the core reads the step and finds neither a local nor a remote-tracking ref, it removes the step. When the core itself deletes a branch and no remote-tracking ref of that name is left, the step goes at once. Event: `try` at `draft` is deleted after the experiment, and a later `try` holds real orders. A branch that the person deletes and makes again in a terminal between two reads keeps the step they gave to that name.
 
-**The policy is never rewritten.** One function, `strictness::in_force(store, task, makers)`, gives the step, where it came from and the policy with the step laid over it. Everything that judges a task reads this in place of `Store::task_policy`. Without the step the policy set by hand holds again.
+**The policy is never rewritten.** One function, `strictness::in_force(store, task)`, gives the step, where it came from and the policy with the step laid over it. Everything that judges a task reads this in place of `Store::task_policy`. Without the step the policy set by hand holds again.
 
 - `task.policy.get` answers with the project's step laid over, so an older window shows what holds. `task.policy.set` stores only the fields that differ from that answer. The page saves all its choices at once, so an open part «Слияние» reads the policy anew on `strictness.updated`; else a new target would carry the old independence with it. Another independence, another number of rounds, or `ci` turned on or off makes the project's step `own`.
 - A project that exists at the update has no step, and the page says «не выбрано» until the person chooses. A project created or added afterwards, over a connection with the feature, starts with `usual`.

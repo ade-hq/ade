@@ -318,7 +318,7 @@ impl Store {
             .into_iter()
             .map(|(mut task, own)| {
                 if let Some(steps) = &steps {
-                    let judged = steps.task(self, task.parent_id.as_deref(), own)?;
+                    let judged = steps.task(self, &task, own)?;
                     judged.show(&mut task);
                 }
                 self.with_task_ci(&mut task)?;

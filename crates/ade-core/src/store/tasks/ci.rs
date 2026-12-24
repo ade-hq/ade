@@ -171,7 +171,7 @@ impl Store {
         let mut tasks = open_tasks(&self.connection, project, head)?;
         if let Some(steps) = Steps::load(self, project)? {
             for (task, own) in &mut tasks {
-                let judged = steps.task(self, task.parent_id.as_deref(), std::mem::take(own))?;
+                let judged = steps.task(self, task, std::mem::take(own))?;
                 judged.show(task);
             }
             tasks.retain(|(task, _)| {

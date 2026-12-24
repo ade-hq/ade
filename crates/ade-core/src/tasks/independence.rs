@@ -5,7 +5,7 @@ use super::{TaskFault, chain, invalid, record, vendors::vendor};
 use crate::{
     control::consent,
     ipc::{Caller, error, internal},
-    store::{AccountRecord, Millis, Store, tasks::TaskRecord},
+    store::{AccountRecord, Millis, Store, StoreError, tasks::TaskRecord},
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{AccountClient, ResolveArgs, parse_limit_timestamp},
@@ -114,27 +114,28 @@ struct Candidate {
     updated_at: Millis,
 }
 
+/// The live accounts that the project allows, or all when it names none.
+pub(crate) fn accounts(store: &Store, project: &str) -> Result<Vec<AccountRecord>, StoreError> {
+    let allowed = store.project_accounts(project)?.allowed;
+    let mut accounts = store.accounts()?;
+    accounts.retain(|row| {
+        allowed.is_empty() || (allowed.iter()).any(|entry| entry.account_id == row.account.id)
+    });
+    Ok(accounts)
+}
+
 fn candidates(
     store: &Store,
     project: &str,
     authors: &[TaskVendor],
 ) -> Result<Vec<Candidate>, TaskFault> {
-    let allowed = store
-        .project_accounts(project)
-        .map_err(|_| internal())?
-        .allowed;
-    Ok(store
-        .accounts()
+    Ok(accounts(store, project)
         .map_err(|_| internal())?
         .into_iter()
         .filter_map(|row| {
             let account = row.account;
             let vendor = vendor(account.client, None);
-            (vendor != TaskVendor::Unknown
-                && !authors.contains(&vendor)
-                && (allowed.is_empty()
-                    || allowed.iter().any(|entry| entry.account_id == account.id)))
-            .then_some(Candidate {
+            (vendor != TaskVendor::Unknown && !authors.contains(&vendor)).then_some(Candidate {
                 id: account.id,
                 client: account.client,
                 vendor,

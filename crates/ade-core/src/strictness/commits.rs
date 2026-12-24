@@ -63,7 +63,7 @@ impl<'a> Commits<'a> {
         let commit = (project.to_owned(), head.to_owned());
         let mut asked = Vec::new();
         for offer in self.offers.get(&commit).into_iter().flatten() {
-            let judged = steps.task(self.store, offer.parent.as_deref(), offer.own.clone())?;
+            let judged = steps.under(self.store, offer.parent.as_deref(), offer.own.clone())?;
             asked.push(judged.policy.ci);
         }
         if asked.is_empty() {
@@ -107,6 +107,6 @@ pub(crate) fn folder_target(
         return Ok(None);
     };
     let (parent, own) = store.folder_task(worktree)?.unwrap_or_default();
-    let judged = steps.task(store, parent.as_deref(), own)?;
+    let judged = steps.under(store, parent.as_deref(), own)?;
     Ok(Some(judged.policy.target))
 }

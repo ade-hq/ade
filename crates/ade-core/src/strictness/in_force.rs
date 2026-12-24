@@ -1,5 +1,8 @@
 //! Which step counts for a task, and the policy it gives (strictness.md 2 and 3).
 
+use std::cell::OnceCell;
+
+use super::makers;
 use crate::{
     ipc::internal,
     pick::Risk,
@@ -44,6 +47,8 @@ pub(crate) struct Steps {
     policy: TaskPolicy,
     project: Option<Strictness>,
     branches: Vec<(String, Strictness)>,
+    /// Counted for the first task it matters to.
+    two_makers: OnceCell<bool>,
 }
 
 impl Steps {
@@ -64,6 +69,7 @@ impl Steps {
             policy,
             project: store.project_strictness(project)?,
             branches: store.strict_branches(project)?,
+            two_makers: OnceCell::new(),
         })
     }
 
@@ -72,8 +78,29 @@ impl Steps {
         &self.policy
     }
 
-    /// For a task by what it chose itself and its parent.
+    /// For a task by its kind, its parent and what it chose itself. At `usual` money and data get a
+    /// reviewer of another maker where the project has one.
     pub(crate) fn task(
+        &self,
+        store: &Store,
+        task: &TaskSummary,
+        own: Link,
+    ) -> Result<InForce, StoreError> {
+        let mut judged = self.under(store, task.parent_id.as_deref(), own)?;
+        if task.kind == TaskKind::Critical
+            && let Some(step) = &mut judged.step
+            && step.values.review == StrictnessReview::Session
+            && step.values.care >= StrictnessCare::Ask
+            && self.two_makers(store, &task.project_id)?
+        {
+            step.values.review = StrictnessReview::Vendor;
+            judged.policy.independence = TaskIndependence::Vendor;
+        }
+        Ok(judged)
+    }
+
+    /// The same for whoever asks about no review: a commit, a folder, a task to be made.
+    pub(crate) fn under(
         &self,
         store: &Store,
         parent: Option<&str>,
@@ -82,6 +109,14 @@ impl Steps {
         let mut line = store.task_parents(parent)?;
         line.push(own);
         self.in_force(line)
+    }
+
+    fn two_makers(&self, store: &Store, project: &str) -> Result<bool, StoreError> {
+        if let Some(counted) = self.two_makers.get() {
+            return Ok(*counted);
+        }
+        let two = makers(store, project)?.len() > 1;
+        Ok(*self.two_makers.get_or_init(|| two))
     }
 
     /// For the last task of `line`, which begins with its topmost parent.
@@ -192,8 +227,7 @@ pub(crate) fn judge(store: &Store, task: &TaskRecord) -> Result<Option<InForce>,
         target: task.own_target.clone(),
         strictness: task.own_strictness.clone(),
     };
-    let judged = steps.task(store, task.summary.parent_id.as_deref(), own)?;
-    Ok(Some(judged))
+    steps.task(store, &task.summary, own).map(Some)
 }
 
 /// The checks a task itself asks for before a merge, by the step its summary shows.
