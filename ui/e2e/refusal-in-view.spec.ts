@@ -32,7 +32,9 @@ import {
 } from "./support/control-core";
 import {
   addLateAnswers,
+  answerIsLate,
   answerWith,
+  holdAnswers,
   releaseAnswers,
 } from "./support/late-answer";
 
@@ -49,9 +51,9 @@ const text = {
   adopt: "Сделать ролью",
   adoptGo: "Продолжить в роли",
   again: "Повторить",
-  inTerminal: "Запустить в терминале",
   past: "Продолжить сессию",
   resume: "Продолжить",
+  noPackage: "adehq не удалось загрузить или проверить свою копию Claude Code.",
   held: /^Аккаунт на паузе до .*\d.*\. Снимите паузу или выберите другой аккаунт\.$/,
 };
 const session = "0898aad5-7913-4fc5-b400-808fd31bff1b";
@@ -94,6 +96,19 @@ async function pressAtEdge(button: Locator) {
   expect(below).toBeLessThan(24);
 }
 
+/** The start was asked for and refused: what sent it is there to press again. */
+async function refused(page: Page, button: Locator, times = 1) {
+  await expect.poll(async () => (await launches(page)).length).toBe(times);
+  await expect(button).toBeEnabled();
+}
+
+/** Drawn, in these words, and then whole on the screen: a red case says which. */
+async function inView(refusal: Locator, words: string | RegExp) {
+  await expect(refusal).toHaveCount(1);
+  await expect(refusal.locator("p").first()).toHaveText(words);
+  await expect(refusal).toBeInViewport({ ratio: 1 });
+}
+
 async function frame(page: Page, info: TestInfo, name: string) {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   expect(
@@ -117,22 +132,20 @@ test("the refused package comes into view under the role form", async ({
   await form.getByRole("switch", { name: text.managed }).click();
   const name = form.getByRole("textbox", { name: text.name });
   await name.fill(text.role);
-  await expect(
-    form.getByRole("button", { name: text.start, exact: true }),
-  ).not.toBeInViewport();
+  const start = form.getByRole("button", { name: text.start, exact: true });
+  await expect(start).not.toBeInViewport();
   await name.press("Enter");
-  const refusal = panel
-    .getByRole("alert")
-    .filter({ has: page.getByRole("button", { name: text.inTerminal }) });
-  await expect(refusal).toBeInViewport({ ratio: 1 });
+  await refused(page, start);
+  const refusal = panel.getByRole("alert");
+  await inView(refusal, text.noPackage);
   // What the person typed and where they typed it stay.
   await expect(name).toBeFocused();
   await expect(name).toHaveValue(text.role);
   await frame(page, info, "package-role-form");
   // «Повторить» asks once more, and its answer comes into view too.
   await pressAtEdge(refusal.getByRole("button", { name: text.again }));
-  await expect.poll(async () => (await launches(page)).length).toBe(2);
-  await expect(refusal).toBeInViewport({ ratio: 1 });
+  await refused(page, start, 2);
+  await inView(refusal, text.noPackage);
 });
 
 test("the general list brings the refusal of a role form into view", async ({
@@ -171,11 +184,10 @@ test("the general list brings the refusal of a role form into view", async ({
   const name = form.getByRole("textbox", { name: text.name });
   await name.fill(text.role);
   await form.getByRole("checkbox").check();
-  await pressAtEdge(
-    form.getByRole("button", { name: text.adoptGo, exact: true }),
-  );
-  const refusal = page.getByRole("alert").filter({ hasText: text.held });
-  await expect(refusal).toBeInViewport({ ratio: 1 });
+  const go = form.getByRole("button", { name: text.adoptGo, exact: true });
+  await pressAtEdge(go);
+  await refused(page, go);
+  await inView(page.getByRole("alert"), text.held);
   await expect(name).toHaveValue(text.role);
   await expect(form.getByRole("checkbox")).toBeChecked();
   await frame(page, info, "general-list-role-form");
@@ -197,21 +209,20 @@ test("the general list brings the refused package of a new agent into view", asy
     .click();
   const form = project.getByRole("form");
   await form.getByRole("switch", { name: text.managed }).click();
-  await pressAtEdge(
-    form.getByRole("button", { name: text.startClaude, exact: true }),
-  );
-  await expect(
-    project
-      .getByRole("alert")
-      .filter({ has: page.getByRole("button", { name: text.inTerminal }) }),
-  ).toBeInViewport({ ratio: 1 });
+  const start = form.getByRole("button", {
+    name: text.startClaude,
+    exact: true,
+  });
+  await pressAtEdge(start);
+  await refused(page, start);
   expect(await launches(page)).toMatchObject([
     { op: "agent.start", args: { project_id: singleId, managed: true } },
   ]);
+  await inView(project.getByRole("alert"), text.noPackage);
 });
 
 // Before ADE-515 these three refusals were drawn nowhere on the page.
-for (const [refused, name] of [
+for (const [launch, name] of [
   [held, "account"],
   ["package_unavailable", "package"],
 ] as const)
@@ -232,7 +243,7 @@ for (const [refused, name] of [
     await open(page, `/?project=${teamId}&tab=agents`, {
       terminals: [],
       roles: [],
-      launches: [refused],
+      launches: [launch],
     });
     const panel = page.getByRole("tabpanel", { name: "Агенты" });
     const form = panel.locator(".single-agent-start");
@@ -244,19 +255,20 @@ for (const [refused, name] of [
     await releaseAnswers(page);
     if (name === "package")
       await form.getByRole("switch", { name: text.managed }).click();
-    await pressAtEdge(
-      form.getByRole("button", { name: text.past, exact: true }),
+    // After a refusal the form reads its sessions again; the list is gone
+    // meanwhile, and the answer must stand in view once it is back.
+    await holdAnswers(page, "terminal.list");
+    const go = form.getByRole("button", { name: text.past, exact: true });
+    await pressAtEdge(go);
+    await answerIsLate(page);
+    await expect(form.getByText(past.title)).toHaveCount(0);
+    await releaseAnswers(page);
+    await expect(form.getByText(past.title)).toBeVisible();
+    await refused(page, go);
+    await inView(
+      panel.getByRole("alert"),
+      name === "account" ? text.held : text.noPackage,
     );
-    await expect.poll(async () => (await launches(page)).length).toBe(1);
-    const refusal = panel.getByRole("alert");
-    await expect(refusal).toHaveCount(1);
-    await expect(refusal).toBeInViewport({ ratio: 1 });
-    if (name === "account")
-      await expect(refusal.locator("p").first()).toHaveText(text.held);
-    else
-      await expect(
-        refusal.getByRole("button", { name: text.inTerminal }),
-      ).toBeVisible();
     await frame(page, info, `past-session-${name}`);
   });
 
@@ -282,15 +294,11 @@ test("the general list says that a stopped role's package was refused", async ({
     ],
     launches: ["package_unavailable"],
   });
-  await page
+  const resume = page
     .locator(".global-roster-relaunch")
-    .getByRole("button", { name: text.resume, exact: true })
-    .click();
-  await expect.poll(async () => (await launches(page)).length).toBe(1);
-  await expect(
-    page
-      .getByRole("alert")
-      .filter({ has: page.getByRole("button", { name: text.inTerminal }) }),
-  ).toBeInViewport({ ratio: 1 });
+    .getByRole("button", { name: text.resume, exact: true });
+  await resume.click();
+  await refused(page, resume);
+  await inView(page.getByRole("alert"), text.noPackage);
   await frame(page, info, "general-list-stopped-role");
 });
