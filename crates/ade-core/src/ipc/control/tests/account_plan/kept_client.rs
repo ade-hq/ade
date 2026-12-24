@@ -467,3 +467,66 @@ async fn a_plans_pick_that_cannot_start_stops_nobody_and_can_be_pressed_again() 
     assert_eq!(handover["phase"], "confirming", "{response}");
     assert_eq!(handover["to"]["account_id"], codex.id, "{response}");
 }
+
+/// Event: the project has no plan, and the person replaces the agent on the default Codex account.
+/// Before ADE has planned the start, another window makes another account the default. The person
+/// agreed to the first one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_default_account_that_changes_at_the_press_stops_nobody() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let codex = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let claude = AccountClient::ClaudeCode;
+    let claude = Account::register(&core, &mut owner, "claude", claude, false).await;
+    let first = Account::register(&core, &mut owner, "first", AccountClient::Codex, false).await;
+    let second = Account::register(&core, &mut owner, "second", AccountClient::Codex, false).await;
+    for account in [&first, &second] {
+        account.reading(&core, 20, now() + HOUR);
+    }
+    let default = |account: &Account| json!({"account_id":account.id});
+    ok(&owner.req("account.set_default", default(&first)).await);
+    let (started, launch) = core
+        .launch(&mut owner, &project, &claude.id, "worker", "worker")
+        .await;
+    let terminal = &started["terminal"];
+    let _peer = verified_claude(&core, terminal, &launch, false).await;
+
+    let press = relaunch_args(
+        &started,
+        1,
+        json!({"client":"codex", "handover":{"note":"skip", "confirm":true}}),
+    );
+    let id = terminal["id"].as_str().unwrap();
+    let gate = core.service().pty.park_restart_of(id);
+    let mut other = core.owner().await;
+    let change = async {
+        let parks = gate.clone();
+        let parked = tokio::task::spawn_blocking(move || parks.parks_within(BOUND)).await;
+        let changed = other.req("account.set_default", default(&second)).await;
+        gate.open();
+        (parked.unwrap(), changed)
+    };
+    let pressed = owner.mutation("agent.relaunch", press.clone(), Uuid::now_v7());
+    let (refused, (parked, changed)) = tokio::join!(pressed, change);
+    assert!(parked, "waiting for the press: {refused}");
+    ok(&changed);
+    let error = &refused["error"];
+    assert_eq!(error["code"], "conflict", "{refused}");
+    assert_eq!(error["details"]["state"], "changed", "{refused}");
+    assert_eq!(error["admitted"], false, "{refused}");
+    assert!(codex.try_recv().is_err());
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+    let working = adapter(&core, terminal).unwrap();
+    let session = &working["binding"]["session"]["id"];
+    assert_eq!(session, &json!(launch.session), "{working}");
+
+    // The next press names the account that is the default by now.
+    let response = owner
+        .mutation("agent.relaunch", press, Uuid::now_v7())
+        .await;
+    let handover = &ok(&response)["handover"];
+    assert_eq!(handover["phase"], "confirming", "{response}");
+    assert_eq!(handover["to"]["account_id"], second.id, "{response}");
+}

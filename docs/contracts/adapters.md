@@ -806,7 +806,7 @@ No refusal sends any text. One of step 1 starts nothing and leaves a running age
 **What ADE reads itself in step 1**, in OpenCode's order: the account's `config/opencode`, `opencode.json` and `opencode.jsonc` of every folder from the root of the disk to the tab's worktree, `.opencode` of the same folders, `OPENCODE_CONFIG_CONTENT`, and an organization's folder (`/etc/opencode` and its like), each folder with the agents it holds as files. It does not see the settings that come with a sign-in or a `.well-known` address, a project's personal folder of 2.x, macOS profiles, and what a plugin changes. Each gap falls to the safe side:
 
 - a file that ADE cannot read counts as one that names a model, so the server decides;
-- a model that is named only where ADE does not look: the launch is refused as one without a model until the person picks it in ADE, unless the role's server runs;
+- a model that is named only where ADE does not look: the launch is refused as one without a model until the person picks it in ADE, unless the role's server runs. A replacement with a handover does not count on that server, which ends before the start is planned (handover.md 3.2);
 - a model of OpenCode's own that is named only there: the free models are off, and the launch says that the model was not found until it is picked in ADE.
 
 **What a launch passes.**

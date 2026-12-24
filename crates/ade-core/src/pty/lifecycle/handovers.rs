@@ -685,6 +685,8 @@ impl Manager {
                 ended_at: None,
             };
             let generation = terminal.generation;
+            #[cfg(test)]
+            self.pass_gate(&row.terminal_id);
             plan_successor(service, role, terminal, location, &project_record, &row)?;
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             phase(
@@ -1407,9 +1409,6 @@ impl Flow<'_> {
         }
         let mut launch = planned?;
         let to = &self.row.request.to;
-        if launch.account.as_ref().map(|account| &account.account_id) != to.account_id.as_ref() {
-            return Err(stale());
-        }
         let from = self.row.request.account_from;
         // A replacement with nobody there keeps the role on the account it went to, which is
         // never a person's choice (`Change::PutRoleAccount`).
@@ -1519,7 +1518,7 @@ fn plan_successor(
         .account_id
         .as_deref()
         .filter(|_| request.explicit_account);
-    plan_role(
+    let launch = plan_role(
         service,
         role,
         terminal,
@@ -1534,7 +1533,16 @@ fn plan_successor(
             gated: true,
             codex_rights: None,
         },
-    )
+    )?;
+    // The role's saved account or the default one can change after the handover named it.
+    if launch.account.as_ref().map(|account| &account.account_id) != to.account_id.as_ref() {
+        return Err(stale());
+    }
+    // The role's own server may have named the model, and it ends with the agent.
+    if launch.role.client == crate::wire::agents::AccountClient::OpenCode2 {
+        crate::agents::opencode::server::finds_a_model(&launch.plan).map_err(opencode_refused)?;
+    }
+    Ok(launch)
 }
 
 fn refuse_held(store: &Store, account: Option<&str>) -> Result<()> {
