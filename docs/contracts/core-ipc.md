@@ -266,7 +266,7 @@ Unless the table says otherwise, `admitted` is false.
 | `too_many_requests` | yes | `limit`. |
 | `not_ready` | yes | Core `starting`. `retry_after_ms`. |
 | `shutting_down` | yes | Core `stopping`; reconnect. |
-| `store_unavailable` | no | Core `degraded`. `state` (`store_too_new`, `migration_failed`, `foreign`, `locked`, `unavailable`). |
+| `store_unavailable` | no | Core `degraded`. `state` (`store_too_new`, `migration_failed`, `foreign`, `locked`, `unavailable`). Also in the `bye` of a `ready` core whose read of the caller's role or session failed (control.md 3): `state` is then `locked` or `unavailable`. |
 | `slow_consumer` | yes | Only in `bye`: the connection's outbound queue passed `max_outbound_bytes`. |
 | `response_too_large` | no | A read's response would exceed `max_frame_bytes`; narrow it (7.3). `limit`. |
 | `unauthenticated` | no | `hello.auth` not accepted. |
