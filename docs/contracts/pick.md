@@ -61,7 +61,7 @@ account that they name, in a project with a plan or without one, since such a st
 | `owner` | `allow_fable` (default false), `effort_ceiling` (default `xhigh`), and optional `effort_by_client` map. Fable also has an independent `fable_effort_ceiling` (default `high`). The stricter ceiling applies. |
 | `kinds` | In a whole policy every built-in kind is present. A kind maps to a nonempty ordered array of options. Each option requires `client`, `model`, `tier` (nonnegative integer, higher is stronger) and `effort` (enum or null for a fixed-effort model). Optional `risk` lists the allowed risks (default all). Optional Boolean `while_lasts` (default false) applies the weekly pace preference in step 6. Order is preference, tier is strength. |
 | `fallback_kind` | Optional, defaults to `critical`. A kind can consult its fallback at most once, only when its table has no option after the static filters for risk or retry strength. Review exclusions and the requested kind still apply. |
-| `paused_models` | Optional list of exact `{client, model, since, reason_code}` records. A global pause applies to every project. A Claude name without a version (`opus`, `sonnet`, `haiku` or `fable`, also with a suffix such as `[1m]`) counts as paused while a pause that applies to the project names a model of that family, because Claude Code chooses the version itself. |
+| `paused_models` | Optional list of exact `{client, model, since, reason_code}` records. A global pause applies to every project. A Claude name without a version (`opus`, `sonnet`, `haiku` or `fable`, also with a suffix such as `[1m]`) counts as paused while a pause that applies to the project names a model of that family, because Claude Code chooses the version itself. `best` and `default` count as `opus`, and `opusplan` as both `opus` and `sonnet`. |
 | `account_rules` | Optional map keyed by ADE account UUID. Each entry may set `reserve_pct`, `new_worker_room_pct` (both whole percentages 0–100, default 0) and `burst_max` (positive integer, default 8 new sessions per rolling 20 minutes). Whether the account slows down near its limits is kept outside this file, see [The pace of an account](#the-pace-of-an-account). |
 | `claude_reserve` | Optional `{enabled, stay_kinds, min_sample_hours, weekly_floor_pct}`. Defaults are enabled, `["design"]`, 12 hours and 50%. The limits store supplies timestamps and verified samples. |
 | `projects` | Optional map keyed by project UUID. May replace named `kinds` arrays for that project and add `paused_models`. `paused: true` blocks all routed starts and every non-owner explicit start of the project, and the project shows it (`Project.paused`, core-ipc 4.3). Optional `overflow` is an ordered list of `{account_id, window, max_used_pct}` referencing overflow entries in the owner-approved project plan. Omitted fields inherit global policy. |
@@ -298,7 +298,10 @@ The refusal is `no_account`. Its `candidates` are the accounts weighed for the n
 its reasons, or one row with `no_account_in_plan` when the plan has no account of that client.
 `retry_at` is there when the time is known.
 
-A relaunch with a new session and its preview follow the same rules.
+A relaunch with a new session and its preview follow the same rules. A restart of the same session
+keeps its model and effort. When the plan picks its account, or somebody other than a person asks, a
+model or an effort that the restart names follows the owner's rules too: an effort above the ceiling
+is refused with `effort_above_ceiling`, never lowered, and the running agent stays.
 
 ### A start on a chosen client
 
@@ -703,15 +706,36 @@ Internal R3 and R6 callers supply the verified generation, ordered plan and thei
 admission and recovery restrictions when they request a successor. Where R6 already has
 an eligible exact resume binding under its contract, it keeps that binding.
 
-Every non-owner launch goes through the same project pause, owner model/effort policy and
-model-pause checks, including explicit and routed `agent.start`, `agent.relaunch` and
-`task.dispatch` when it starts a generation. Resolve the effective client/model/effort of
-explicit requests and resumes before checking them. For a paused model the existing verified
-session exception applies to continuity only. If the effective tuple cannot be proved, refuse
-with `pick_model_unknown`. Apply the checks at admission and again before spawn. Internal
-recovery acts under its delegated authority and uses these checks. Existing Control
-permissions, owner consents, account checks and review admission also apply. An owner
-approval of another launch setting does not turn a delegated caller into the local owner.
+Every launch that a person did not ask for follows the owner's rules on every account, whether the
+plan picked it, the request names it or a person chose it earlier: the project's pause, the model
+pauses, `allow_fable` and the effort ceilings. The person is the owner at the computer or on a paired
+phone. The rules are checked at admission, before a running agent is stopped, and again before spawn.
+A relaunch that has already stopped its agent is let through. Where the plan picks the account, the
+picker makes these checks.
+
+- **A new session** is refused when its model is paused (`model_paused`), when it is a Fable model and
+  `allow_fable` is false (`fable_not_allowed`), or when its effort is above the ceiling
+  (`effort_above_ceiling`). The pair is the one the launch names, else the one saved with the role.
+  The effort is not lowered. An effort that nobody named is not checked, also where the ceiling is
+  below the model's own default.
+- **A session that goes on** keeps its model and effort, whoever started it: after a limit, a restart
+  of the computer, a move without a plan, with a queued task, and in a plain restart. Only another
+  model or a higher effort that the request names is checked. A project's pause still applies. A move
+  that the plan picks lowers the effort as described in "What still rules over the agent's own pair".
+- **What a person allowed stays allowed for that role.** When a person starts a role past one of these
+  three rules, ADE keeps with the launch the model, the effort and the rules it went past. A new
+  session that an agent asks for may then use the same client and model with that effort or a lower
+  one. The next new session that a person starts for the role, or a restart in which they name a model
+  or an effort, replaces this. A rule that the owner sets later is not part of it.
+- **A start without a model**, for a role that has none saved, is judged by the model in the account's
+  settings. Without one, Claude Code counts as `opus`, its default on subscriptions. For a client
+  whose default ADE cannot read, the start is not refused.
+
+The refusal is `conflict`. Its `details` have the `reason`, `model` and `effort`, and for an effort
+the `ceiling`. Its words tell the agent to name another model or effort, or to ask the owner. Nothing
+has been started or stopped. Existing Control permissions, owner consents, account checks and review
+admission also apply. An owner approval of another launch setting does not turn a delegated caller
+into the local owner.
 
 Explicit launches preserve their existing authorized selection path and leave no row in pick
 history, whoever asked: what a person needs of them is stored with the launch and the role

@@ -201,6 +201,17 @@ impl Manager {
             };
             let mut role = src.role.clone();
             launch.preferences(&mut role, false);
+            if launch.pick.is_none() && !managed_plan::is_person(&launch.receipt.request.principal)
+            {
+                managed_plan::Launching::read(
+                    &db,
+                    &role,
+                    &src.row.id,
+                    Some(target),
+                    AdapterSessionMode::Resume,
+                )?
+                .check(service, &db)?;
+            }
             let mut approval = LaunchApproval {
                 request: ApprovalRequest::for_receipt(&launch.receipt.request, approval_id),
                 principal: launch.receipt.request.principal.clone(),

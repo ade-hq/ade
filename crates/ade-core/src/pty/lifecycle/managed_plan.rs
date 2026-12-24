@@ -31,10 +31,12 @@ use super::{
     now, store_failure,
 };
 
+mod bans;
 pub(super) mod history;
 pub(super) mod route;
 mod successor;
 
+pub(super) use bans::Launching;
 use history::{Asked, Made};
 pub(super) use successor::{
     chosen_client, failback, failback_waits, running_overloaded, start_fresh_on, successor,

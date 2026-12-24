@@ -3,12 +3,14 @@
 //! `policy` reads and validates the owner's policy file. `evaluate` picks a tuple from a
 //! snapshot of the project's effective account plan. Nothing here starts an agent.
 
+mod bans;
 mod evaluate;
 mod policy;
 mod room;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use bans::{Allowed, Ban, Runs};
 pub use evaluate::{
     Blocker, Candidate, CapacityBlock, Decision, Exception, Failure, Hold, Inputs, Intent, Lifts,
     LimitStop, Named, Need, Outcome, Pace, PlanAccount, Pool, Prior, Profile, RecentStart, Request,

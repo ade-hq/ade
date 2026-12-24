@@ -45,7 +45,7 @@ use crate::{
 };
 
 use super::managed_plan::{
-    check_pause,
+    Launching, check_pause,
     history::{self, Asked},
     is_person, paused, refuse_paused,
     route::{self, Choice},
@@ -105,6 +105,24 @@ pub(super) struct RoleLaunch {
 }
 
 impl RoleLaunch {
+    /// The owner's rules about models for a request, beside `check_pause`. The person may start
+    /// past them, and the picker has asked them of the account it chose.
+    fn check_model(&self, service: &Service, store: &Store, asks: &Principal) -> Result<()> {
+        if is_person(asks) || self.account_pick.is_some() {
+            return Ok(());
+        }
+        Launching::read(
+            store,
+            &self.role,
+            &self.row.id,
+            self.account
+                .as_ref()
+                .map(|account| account.account_id.as_str()),
+            self.plan.generation.binding.session_mode,
+        )?
+        .check(service, store)
+    }
+
     fn preflight_replacement(
         &self,
         service: &Service,
@@ -1903,6 +1921,7 @@ impl Manager {
                 resume.as_ref().map(|expected| (&launch, expected)),
             )?;
             check_go_on(&store, &launch)?;
+            launch.check_model(service, &store, &receipt.request.principal)?;
             // The authority and its revision again under the launch fence.
             crate::supervisor::duty::check_relaunch(
                 &store,
@@ -1952,6 +1971,7 @@ impl Manager {
                         resume.as_ref().map(|expected| (&launch, expected)),
                     )?;
                     check_pause(service, store, &receipt.request.principal, &project)?;
+                    launch.check_model(service, store, &receipt.request.principal)?;
                     if let Some(pick) = &launch.account_pick {
                         pick.recheck_admitted(service, store, None)?;
                     }
@@ -2420,6 +2440,7 @@ impl Manager {
         let assignment_id;
         let save_sandbox;
         let mode;
+        let unless_banned;
         // A relaunch, a move and a handover have kept their choice where they were admitted.
         let admits = !admitted && handover.is_none();
         {
@@ -2435,6 +2456,20 @@ impl Manager {
             }
             if let Some(project) = &unless_paused {
                 refuse_paused(service, &store, project)?;
+            }
+            let session_mode = plan.generation.binding.session_mode;
+            let launching = Launching::read(
+                &store,
+                &role,
+                &row.id,
+                account.as_ref().map(|account| account.account_id.as_str()),
+                session_mode,
+            )?;
+            // The picker asks the owner's rules about models by itself.
+            unless_banned =
+                (unless_paused.is_some() && account_pick.is_none()).then(|| launching.clone());
+            if let Some(launching) = &unless_banned {
+                launching.check(service, &store)?;
             }
             // A replacement that a pause saved since the stop lets through never costs money. Rules
             // that cannot be read may hold a pause.
@@ -2557,6 +2592,15 @@ impl Manager {
             }
             if let Some(pick) = &account_pick {
                 plan.recorded["decision_id"] = json!(pick.decision_id());
+            }
+            // A window that opens again starts its agents without a request, as they were.
+            let chosen = by_person
+                && match session_mode {
+                    AdapterSessionMode::Resume => !launching.goes_on(),
+                    AdapterSessionMode::New => receipt.is_some() || handover.is_some(),
+                };
+            if let Some(allowed) = launching.keeps(service, &store, chosen) {
+                plan.recorded["allowed"] = json!(allowed);
             }
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)
@@ -2842,6 +2886,7 @@ impl Manager {
                 recovery,
                 account_pick,
                 unless_paused,
+                unless_banned,
                 save_sandbox,
                 save_profile,
                 prompt_from,

@@ -1212,7 +1212,8 @@ fn signed_out(row: &AccountRecord) -> bool {
     )
 }
 
-fn default_model(row: &AccountRecord) -> Option<String> {
+/// The model that the account's own settings name.
+pub(crate) fn default_model(row: &AccountRecord) -> Option<String> {
     let home = row.canonical.as_path();
     match row.account.client {
         AccountClient::ClaudeCode | AccountClient::Antigravity => {

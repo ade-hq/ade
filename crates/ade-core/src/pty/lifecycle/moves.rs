@@ -2014,6 +2014,17 @@ impl Run {
             let row = role_terminal(&db, &role).map_err(Exit::Failed)?;
             let mode = if let Some(relaunch) = &self.relaunch {
                 relaunch.preferences(&mut role, false);
+                if self.plan_pick.is_none() && !self.by_person() {
+                    managed_plan::Launching::read(
+                        &db,
+                        &role,
+                        &row.id,
+                        Some(&self.record.to_account_id),
+                        AdapterSessionMode::Resume,
+                    )
+                    .and_then(|launching| launching.check(&self.service, &db))
+                    .map_err(Exit::Failed)?;
+                }
                 let approval = relaunch
                     .approval
                     .as_ref()
