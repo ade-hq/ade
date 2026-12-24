@@ -129,6 +129,8 @@ struct Spawn {
     account_pick: Option<Arc<managed_plan::Pick>>,
     /// The project whose pause refuses this launch: the person did not ask for it.
     unless_paused: Option<String>,
+    /// The owner's rules about models refuse this launch, on an account that no picker weighed.
+    unless_banned: Option<managed_plan::Launching>,
     /// Who wrote the launch prompt, when the person did not.
     prompt_from: Option<crate::wire::tasks::TaskActor>,
 }
@@ -529,6 +531,7 @@ impl Manager {
                 recovery: None,
                 account_pick: None,
                 unless_paused: None,
+                unless_banned: None,
                 prompt_from: None,
             },
         )
@@ -556,6 +559,7 @@ impl Manager {
             recovery,
             account_pick,
             unless_paused,
+            unless_banned,
             prompt_from,
         }: Spawn,
     ) -> Result<JsonObject> {
@@ -706,6 +710,10 @@ impl Manager {
                 if let Some(project) = &unless_paused {
                     let store = store.lock().expect("store poisoned");
                     managed_plan::refuse_paused(service, &store, project)?;
+                }
+                if let Some(launching) = &unless_banned {
+                    let store = store.lock().expect("store poisoned");
+                    launching.check(service, &store)?;
                 }
                 if let Some(pick) = &account_pick {
                     let admitted_at = role

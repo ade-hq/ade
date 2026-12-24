@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::evaluate::{of_family, short_claude_name};
+use super::evaluate::{claude_families, of_family};
 use crate::{
     accounts::import::parse_any,
     store::{Store, StoreError, hash_arguments},
@@ -25,7 +25,7 @@ use crate::{
 pub const POLICY_FILE: &str = "pick-policy.json";
 pub const MAX_POLICY_BYTES: usize = 256 * 1024;
 /// Raise it when the same policy and snapshot can give another pick.
-pub const ENGINE_VERSION: u32 = 3;
+pub const ENGINE_VERSION: u32 = 4;
 
 /// The version of the owner's file, which holds only what they changed. A whole policy is
 /// version 1.
@@ -490,9 +490,10 @@ impl Policy {
     /// Claude Code chooses the version for a short name, and ADE does not know which one, so a
     /// paused model stops the short name of its family too.
     pub fn model_paused(&self, project: &str, client: AccountClient, model: &str) -> bool {
-        let short = (client == AccountClient::ClaudeCode)
-            .then(|| short_claude_name(model))
-            .flatten();
+        let families = match client {
+            AccountClient::ClaudeCode => claude_families(model),
+            _ => &[],
+        };
         self.paused_models
             .iter()
             .chain(
@@ -503,7 +504,8 @@ impl Policy {
             )
             .filter(|pause| pause.client == client)
             .any(|pause| {
-                pause.model == model || short.is_some_and(|family| of_family(&pause.model, family))
+                pause.model == model
+                    || (families.iter()).any(|family| of_family(&pause.model, family))
             })
     }
 

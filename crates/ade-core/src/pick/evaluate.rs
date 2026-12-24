@@ -478,7 +478,7 @@ impl CapacityBlock {
         let model = encoded(tuple.client, &tuple.model).0;
         let same = if self.client == AccountClient::ClaudeCode {
             model.split('[').next() == blocked.split('[').next()
-                || short_claude_name(model).is_some_and(|family| of_family(blocked, family))
+                || (claude_families(model).iter()).any(|family| of_family(blocked, family))
         } else {
             model == blocked
         };
@@ -1568,7 +1568,7 @@ impl Pick<'_> {
         } else {
             Effort::Medium
         };
-        let ceiling = self.effort_ceiling(tuple.client, &tuple.model);
+        let ceiling = self.policy.owner.ceiling(tuple.client, &tuple.model);
         let wanted = tuple.effort.unwrap_or(pinned).min(ceiling);
         let levels = (self.snapshot.profile(tuple))
             .map_or(&[][..], |profile| &profile.efforts)
@@ -1587,7 +1587,7 @@ impl Pick<'_> {
             effort: option.effort,
         };
         let profile = self.snapshot.profile(&tuple);
-        let ceiling = self.effort_ceiling(option.client, &option.model);
+        let ceiling = self.policy.owner.ceiling(option.client, &option.model);
         let mut reasons = Vec::new();
         let (effort, launch_effort) = match self.effort(&tuple, profile, ceiling) {
             Ok(effort) => effort,
@@ -1622,7 +1622,7 @@ impl Pick<'_> {
         let excepted = |exception: &Exception| exception.tuple.runs(&tuple, effort);
         if !self.exception().is_some_and(excepted) {
             // The agent's own pair is asked on each account: its session may go on there.
-            if !own && self.fable_forbidden(&option.model) {
+            if !own && self.policy.owner.forbids(&option.model) {
                 reasons.push("fable_not_allowed");
             }
             if effort.is_some_and(|effort| effort > ceiling) {
@@ -1671,22 +1671,6 @@ impl Pick<'_> {
             same_tier,
             own,
         }
-    }
-
-    fn fable_forbidden(&self, model: &str) -> bool {
-        is_fable(model) && !self.policy.owner.allow_fable
-    }
-
-    fn effort_ceiling(&self, client: AccountClient, model: &str) -> Effort {
-        let owner = &self.policy.owner;
-        let mut ceiling = owner.effort_ceiling;
-        if let Some(by_client) = owner.effort_by_client.get(&client) {
-            ceiling = ceiling.min(*by_client);
-        }
-        if is_fable(model) {
-            ceiling = ceiling.min(owner.fable_effort_ceiling);
-        }
-        ceiling
     }
 
     /// The effort an option runs at and the one to pass. Without either, the core pins one.
@@ -2007,7 +1991,7 @@ impl Pick<'_> {
         if new && (self.policy).model_paused(&self.request.project_id, *client, model) {
             item.blockers.push(Blocker::never("model_paused"));
         }
-        if new && row.own && self.fable_forbidden(model) {
+        if new && row.own && self.policy.owner.forbids(model) {
             item.blockers.push(Blocker::never("fable_not_allowed"));
         }
         let windows = account.windows(model);
@@ -2345,22 +2329,28 @@ pub(super) fn of_family(model: &str, family: &str) -> bool {
         .any(|part| part == family)
 }
 
-fn is_fable(model: &str) -> bool {
+pub(super) fn is_fable(model: &str) -> bool {
     of_family(model, "fable")
 }
 
-/// The family that a Claude name without a version stands for: `opus`, `opus[1m]`.
-pub(super) fn short_claude_name(model: &str) -> Option<&'static str> {
+/// The families that a Claude name without a version can start: `opus`, `opus[1m]`, `opusplan`.
+/// `best` is another name for `opus`, and `default` starts it on a subscription
+/// (code.claude.com/docs/en/model-config, December 2026).
+pub(super) fn claude_families(model: &str) -> &'static [&'static str] {
     let name = base_name(model);
-    let name = name.split('[').next()?;
-    ["fable", "haiku", "opus", "sonnet"]
-        .into_iter()
-        .find(|family| *family == name)
+    match name.split('[').next().unwrap_or_default() {
+        "fable" => &["fable"],
+        "haiku" => &["haiku"],
+        "sonnet" => &["sonnet"],
+        "opus" | "best" | "default" => &["opus"],
+        "opusplan" => &["opus", "sonnet"],
+        _ => &[],
+    }
 }
 
 /// Antigravity writes the effort into the model id (`gemini-4-neon-high`): the model without it,
 /// and the effort. Other clients use such words as parts of model names.
-fn encoded(client: AccountClient, model: &str) -> (&str, Option<Effort>) {
+pub(super) fn encoded(client: AccountClient, model: &str) -> (&str, Option<Effort>) {
     if client == AccountClient::Antigravity
         && let Some((base, suffix)) = model.rsplit_once('-')
         && let Some(effort) = (Effort::ALL.into_iter()).find(|effort| effort.name() == suffix)

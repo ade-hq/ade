@@ -3,6 +3,7 @@
 mod choice;
 mod client_prompts;
 mod codex_rights;
+mod forbidden;
 mod history;
 mod holds;
 mod introduction;

@@ -19,7 +19,7 @@ use crate::{
         Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope, Transcript,
         UsageRecord, compaction,
     },
-    pick::{CAPACITY_BLOCK_MS, CapacityBlock},
+    pick::{Allowed, CAPACITY_BLOCK_MS, CapacityBlock},
     supervisor::now,
     wire::{
         accounts::AccountBinding,
@@ -146,6 +146,35 @@ impl Store {
         Ok(client
             .map(|client| serde_json::from_value(serde_json::Value::from(client)))
             .transpose()?)
+    }
+
+    /// What a person started past the owner's rules for the role of this tab, as its newest launch
+    /// keeps it. The outer `None`: a build without that rule wrote the launch.
+    pub(crate) fn allowed(&self, terminal: &str) -> Result<Option<Option<Allowed>>, StoreError> {
+        let launch = self
+            .connection
+            .query_row(
+                "SELECT json_type(launch, '$.allowed'), json_extract(launch, '$.allowed')
+                 FROM generations
+                 WHERE terminal_id = ?1 AND launch IS NOT NULL ORDER BY n DESC LIMIT 1",
+                [terminal],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        match launch {
+            None => Ok(Some(None)),
+            Some((None, _)) => Ok(None),
+            Some((Some(_), allowed)) => Ok(Some(
+                allowed
+                    .map(|allowed| serde_json::from_str(&allowed))
+                    .transpose()?,
+            )),
+        }
     }
 
     pub(crate) fn set_profile_paths(&mut self, paths: std::sync::Arc<dyn ade_platform::Paths>) {
