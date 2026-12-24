@@ -20,6 +20,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 #[path = "fixtures/real_client.rs"]
 mod real_client;
@@ -119,6 +120,9 @@ struct Bench {
     account: Value,
     project: Value,
     folder: PathBuf,
+    /// Not below TMPDIR, as everything of the core is here: the client's file tool writes into its
+    /// temporary folder without a question (adapters.md 2.1.2).
+    outside: TempDir,
 }
 
 impl Bench {
@@ -129,7 +133,6 @@ impl Bench {
         // The person has the client ask, and has been through its first start.
         let home = core.root.join("home/.gemini/antigravity-cli");
         fs::create_dir_all(home.join("cache")).unwrap();
-        fs::create_dir(core.root.join("outside")).unwrap();
         let settings = json!({"modelProvider": "gemini", "colorScheme": "dark",
             "toolPermission": "request-review", "allowNonWorkspaceAccess": false});
         fs::write(home.join("settings.json"), settings.to_string()).unwrap();
@@ -146,13 +149,14 @@ impl Bench {
             account,
             project,
             folder,
+            outside: tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap(),
         }
     }
 
     /// The paths of a launch and the message that names them.
     fn order(&self, name: &str) -> (PathBuf, PathBuf, String) {
         let command = self.folder.join(format!("{name}-command"));
-        let file = self.core.root.join("outside").join(format!("{name}-file"));
+        let file = self.outside.path().join(format!("{name}-file"));
         let order = format!("{ORDER} {} {} please", command.display(), file.display());
         (command, file, order)
     }
