@@ -1,5 +1,6 @@
 use super::*;
-use crate::runtime_packages::vllm::placement::TensorParallel;
+use crate::runtime_packages::vllm::{memory::launch_share, placement::TensorParallel};
+use ade_platform::{CardDriver, CardMemory, GpuMemory};
 
 const MODELS: &[u8] = include_bytes!("../../../../tests/fixtures/vllm/models.json");
 
@@ -9,6 +10,7 @@ fn profile(placement: CheckedPlacement, tool_parser: Option<ToolParser>) -> Laun
         served_name: "gpt-oss-20b",
         port: 41_234,
         placement,
+        memory: None,
         tool_parser,
     }
 }
@@ -46,6 +48,43 @@ fn the_arguments_serve_the_model_on_loopback_with_its_ranks_and_tool_parser() {
     .map(OsString::from)
     .collect();
     assert_eq!(arguments, expected);
+}
+
+#[test]
+fn a_share_of_the_cards_comes_with_the_longest_context_that_fits() {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let card = CardMemory {
+        id: "pci:0000:03:00.0".into(),
+        driver: CardDriver::Amdgpu,
+        memory: Some(GpuMemory {
+            total_bytes: 24 * GIB,
+            available_bytes: 22 * GIB,
+        }),
+        may_have_screen: true,
+    };
+    let without = profile(two_cards(), None);
+    let mut with = without.clone();
+    with.memory = Some(launch_share(&[card.id.clone()], &[card], GIB).unwrap());
+    let added = with.arguments().split_off(without.arguments().len());
+    assert_eq!(
+        added,
+        [
+            "--gpu-memory-utilization",
+            "0.7291",
+            "--max-model-len",
+            "auto"
+        ]
+    );
+}
+
+#[test]
+fn the_context_length_is_the_one_the_server_lists_for_the_model() {
+    assert_eq!(context_tokens(MODELS, "gpt-oss-20b"), Some(131_072));
+    assert_eq!(context_tokens(MODELS, "gpt-oss-120b"), None);
+    assert_eq!(
+        context_tokens(br#"{"data": [{"id": "gpt-oss-20b"}]}"#, "gpt-oss-20b"),
+        None
+    );
 }
 
 #[test]

@@ -181,6 +181,94 @@ fn reviewed_fit_checks_each_card_and_accepts_an_alternative() {
 }
 
 #[test]
+fn the_page_and_a_vllm_start_agree_on_every_vllm_model() {
+    use crate::{
+        runtime_packages::vllm::memory::{CacheShape, launch_share, required_free},
+        wire::local_models::{
+            FitProfile,
+            MemoryFit::{Insufficient, Unknown},
+        },
+    };
+    use ade_platform::{CardDriver, GpuMemory};
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+    const CONFIGS: [(&str, &[u8]); 3] = [
+        (
+            "Apriel-Agent-26B-A4B-Preview",
+            include_bytes!("../../tests/fixtures/vllm/apriel-agent-26b-a4b-preview-config.json"),
+        ),
+        (
+            "gpt-oss-20b",
+            include_bytes!("../../tests/fixtures/vllm/gpt-oss-20b-config.json"),
+        ),
+        (
+            "gpt-oss-120b",
+            include_bytes!("../../tests/fixtures/vllm/gpt-oss-120b-config.json"),
+        ),
+    ];
+    let card = |id: &str, total_bytes, available_bytes, may_have_screen| CardMemory {
+        id: id.into(),
+        driver: CardDriver::Amdgpu,
+        memory: Some(GpuMemory {
+            total_bytes,
+            available_bytes,
+        }),
+        may_have_screen,
+    };
+    let registry = Registry::default();
+    let placement = |name: &str| registry.view().reviewed_fit[name].placements[0];
+    let served: Vec<_> = reviewed::CATALOGUE
+        .models
+        .iter()
+        .filter(|model| model.engine.as_deref() == Some("vLLM"))
+        .collect();
+    assert_eq!(served.len(), CONFIGS.len());
+    for (model, (name, config)) in served.iter().zip(CONFIGS) {
+        assert_eq!(model.name, name);
+        let memory = reviewed::vllm_memory(model).unwrap();
+        assert_eq!(memory.cache, CacheShape::from_config(config).unwrap());
+        let needed = memory.needed_per_card(1);
+        for may_have_screen in [true, false] {
+            let required = required_free(needed, &card("one", 0, 0, may_have_screen));
+            for (free, starts) in [(required, true), (required - 1, false)] {
+                let cards = vec![card("one", 96 * GIB, free, may_have_screen)];
+                assert_eq!(
+                    launch_share(&["one".into()], &cards, needed).is_ok(),
+                    starts
+                );
+                registry.lock().cards = cards;
+                assert_eq!(placement(name) != Insufficient, starts, "{name} {free}");
+            }
+        }
+
+        // Both of two cards have to hold their part.
+        let needed = memory.needed_per_card(2);
+        let required = required_free(needed, &card("one", 0, 0, true));
+        let pair = [FitProfile::Gpu {
+            cards: 2,
+            vram_gib: 1,
+            split_percent: Vec::new(),
+        }];
+        for (free, starts) in [(required, true), (required - 1, false)] {
+            let cards = [
+                card("one", 96 * GIB, 96 * GIB, true),
+                card("two", 96 * GIB, free, true),
+            ];
+            let fit = fit::reviewed(&pair, None, &[], Some((memory, &cards))).fit;
+            assert_eq!(fit != Insufficient, starts, "{name} {free}");
+        }
+    }
+
+    // An empty 16 GB card without a screen is too small for the smallest of them.
+    registry.lock().cards = vec![card("one", 16 * GIB, 16 * GIB, false)];
+    assert_eq!(placement("gpt-oss-20b"), Insufficient);
+    registry.lock().cards[0].memory = None;
+    assert_eq!(placement("gpt-oss-20b"), Unknown);
+    registry.lock().cards.clear();
+    assert_eq!(placement("gpt-oss-20b"), Unknown);
+}
+
+#[test]
 fn reviewed_catalogue_keeps_shortlist_order_and_complete_weight_pins() {
     use std::collections::HashSet;
 

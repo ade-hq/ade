@@ -7,7 +7,10 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use super::placement::{CheckedPlacement, DeviceMask};
+use super::{
+    memory::MemoryShare,
+    placement::{CheckedPlacement, DeviceMask},
+};
 use crate::runtime_packages::serving::{ModelReadiness, ServingError};
 
 /// The server listens on the loopback address only (local-engines.md 5).
@@ -69,6 +72,9 @@ pub struct LaunchProfile<'profile> {
     pub served_name: &'profile str,
     pub port: u16,
     pub placement: CheckedPlacement,
+    /// The share of each card that this launch may take; None on the CPU path, where vLLM reads
+    /// the same argument as a share of the system memory.
+    pub memory: Option<MemoryShare>,
     pub tool_parser: Option<ToolParser>,
 }
 
@@ -94,6 +100,16 @@ impl LaunchProfile<'_> {
             "--tensor-parallel-size".into(),
             self.placement.tensor_parallel.ranks().to_string().into(),
         ];
+        if let Some(share) = self.memory {
+            arguments.extend([
+                "--gpu-memory-utilization".into(),
+                share.to_string().into(),
+                // The longest context that fits into the share. Without it vLLM needs cache for the
+                // model's full context and exits when the share is too small for that.
+                "--max-model-len".into(),
+                "auto".into(),
+            ]);
+        }
         if let Some(parser) = self.tool_parser {
             arguments.extend([
                 "--enable-auto-tool-choice".into(),
@@ -153,6 +169,7 @@ struct ModelsReply {
 #[derive(Deserialize)]
 struct ModelEntry {
     id: String,
+    max_model_len: Option<u64>,
 }
 
 /// Reads a `/v1/models` reply. vLLM loads the model before it answers, so a reply that lists the
@@ -171,6 +188,17 @@ pub fn readiness(reply: &[u8], served_name: &str) -> Result<ModelReadiness, Serv
     } else {
         Err(ServingError::NotServing)
     }
+}
+
+/// The context length that vLLM serves `served_name` with, from a `/v1/models` reply. With
+/// `--max-model-len auto` it can be far below the model's own.
+pub fn context_tokens(reply: &[u8], served_name: &str) -> Option<u64> {
+    let reply: ModelsReply = serde_json::from_slice(reply).ok()?;
+    reply
+        .data
+        .into_iter()
+        .find(|model| model.id == served_name)?
+        .max_model_len
 }
 
 #[cfg(test)]

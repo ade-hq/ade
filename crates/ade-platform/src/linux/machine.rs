@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use crate::portable::names::DESKTOP_EXE;
 use crate::unix::machine::disk_space;
 use crate::{
-    BootId, Containment, CpuCounters, GpuMemory, InferenceMemory, MachineCounters,
-    MachineLoadSource, PlatformError, ProcessCounters, ProcessSample, ProcessTicks, RecordedTree,
+    BootId, CardDriver, CardMemory, Containment, CpuCounters, GpuMemory, InferenceMemory,
+    MachineCounters, MachineLoadSource, PlatformError, ProcessCounters, ProcessSample,
+    ProcessTicks, RecordedTree,
 };
 
 use super::{
@@ -303,32 +304,151 @@ fn amdgpu_memory(device: &Path) -> Option<GpuMemory> {
     })
 }
 
+pub(crate) async fn card_memory() -> Vec<CardMemory> {
+    let mut cards = amd_cards(Path::new("/sys/class/drm"));
+    if let Some(readings) = nvidia_readings("pci.bus_id,memory.total,memory.free").await {
+        // A query of its own: a driver that refuses the display field still reports the memory.
+        let displays = nvidia_readings("pci.bus_id,display_active").await;
+        cards.extend(nvidia_cards(&readings, displays.as_deref()));
+    }
+    cards
+}
+
+/// The cards of the amdgpu driver below `drm`, which is `/sys/class/drm`.
+fn amd_cards(drm: &Path) -> Vec<CardMemory> {
+    fs::read_dir(drm)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let card = name.to_str()?;
+            // Connector entries (card0-DP-1, etc.) are not separate GPUs.
+            card.strip_prefix("card")?.parse::<u32>().ok()?;
+            let device = entry.path().join("device");
+            let driver = fs::read_link(device.join("driver")).ok()?;
+            if driver.file_name()? != "amdgpu" {
+                return None;
+            }
+            let address = fs::canonicalize(&device).ok()?;
+            Some(CardMemory {
+                id: pci_id(address.file_name()?.to_str()?)?,
+                driver: CardDriver::Amdgpu,
+                memory: amdgpu_memory(&device),
+                may_have_screen: may_have_screen(drm, card, &device),
+            })
+        })
+        .collect()
+}
+
+/// Whether a monitor is connected to the card, or the kernel cannot tell. A monitor that is asleep
+/// or off can drop its link and then reads as disconnected, so the boot card counts as one with a
+/// screen as soon as it has a connector (local-engines.md 5.1).
+fn may_have_screen(drm: &Path, card: &str, device: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(drm) else {
+        return true;
+    };
+    let mut connectors = false;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        let name = entry.file_name();
+        let Some(connector) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(card)?.strip_prefix('-'))
+        else {
+            continue;
+        };
+        // The card's own capture output, not a monitor.
+        if connector.starts_with("Writeback-") {
+            continue;
+        }
+        connectors = true;
+        let disconnected = fs::read_to_string(entry.path().join("status"))
+            .is_ok_and(|status| status.trim() == "disconnected");
+        if !disconnected {
+            return true;
+        }
+    }
+    connectors
+        && match fs::read_to_string(device.join("boot_vga")) {
+            Ok(boot) => boot.trim() != "0",
+            // The kernel shows the attribute on VGA devices only.
+            Err(cause) => cause.kind() != io::ErrorKind::NotFound,
+        }
+}
+
+/// The cards of nvidia-smi's CSV lines: `readings` holds the address, total and free MiB of each,
+/// `displays` the address and whether a display is initialized on it, also without a monitor.
+fn nvidia_cards(readings: &str, displays: Option<&str>) -> Vec<CardMemory> {
+    let without_screen: HashSet<String> = displays
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (address, display) = line.split_once(',')?;
+            if display.trim() != "Disabled" {
+                return None;
+            }
+            pci_id(address)
+        })
+        .collect();
+    readings
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(',');
+            let id = pci_id(fields.next()?)?;
+            Some(CardMemory {
+                driver: CardDriver::Nvidia,
+                memory: nvidia_card_memory(fields.next()?, fields.next()?),
+                may_have_screen: !without_screen.contains(&id),
+                id,
+            })
+        })
+        .collect()
+}
+
+/// The device id of local-engines.md 2.2 from the kernel's address, `0000:03:00.0`, or
+/// nvidia-smi's, `00000000:03:00.0`.
+fn pci_id(address: &str) -> Option<String> {
+    let mut parts = address.trim().split([':', '.']);
+    let mut number = || u32::from_str_radix(parts.next()?, 16).ok();
+    let (domain, bus, device, function) = (number()?, number()?, number()?, number()?);
+    parts
+        .next()
+        .is_none()
+        .then(|| format!("pci:{domain:04x}:{bus:02x}:{device:02x}.{function:x}"))
+}
+
 async fn nvidia_memory() -> Vec<GpuMemory> {
-    let Some(readings) = nvidia_readings().await else {
+    let Some(readings) = nvidia_readings("memory.total,memory.free").await else {
         return Vec::new();
     };
     readings
         .lines()
         .filter_map(|line| {
             let (total, free) = line.split_once(',')?;
-            let mib = |value: &str| value.trim().parse::<u64>().ok()?.checked_mul(1024 * 1024);
-            let total_bytes = mib(total)?;
-            (total_bytes > 0).then_some(GpuMemory {
-                total_bytes,
-                available_bytes: mib(free)?,
-            })
+            nvidia_card_memory(total, free)
         })
         .collect()
 }
 
-async fn nvidia_readings() -> Option<String> {
+fn nvidia_card_memory(total: &str, free: &str) -> Option<GpuMemory> {
+    let mib = |value: &str| value.trim().parse::<u64>().ok()?.checked_mul(1024 * 1024);
+    let total_bytes = mib(total)?;
+    (total_bytes > 0).then_some(GpuMemory {
+        total_bytes,
+        available_bytes: mib(free)?,
+    })
+}
+
+/// One CSV line for each card with the `fields` of `nvidia-smi --query-gpu`.
+async fn nvidia_readings(fields: &str) -> Option<String> {
     let output = tokio::time::timeout(
         Duration::from_secs(1),
         tokio::process::Command::new("/usr/bin/nvidia-smi")
-            .args([
-                "--query-gpu=memory.total,memory.free",
-                "--format=csv,noheader,nounits",
-            ])
+            .arg(format!("--query-gpu={fields}"))
+            .arg("--format=csv,noheader,nounits")
             .kill_on_drop(true)
             .output(),
     )
@@ -595,6 +715,98 @@ mod tests {
         assert_eq!(load(&next.other), (4, 10, 116 * 4096));
         assert_eq!(next.ticks.get(&(400, 40)), Some(&70));
         assert!(!next.ticks.contains_key(&(401, 41)));
+    }
+
+    #[test]
+    fn amd_cards_report_their_address_memory_and_whether_a_screen_may_be_connected() {
+        let root = ProcFixture::named("drm-cards");
+        let drm = root.0.join("drm");
+        let add = |index: u32, bus: &str, driver: &str, boot: &str, connectors: &[(&str, &str)]| {
+            let device = root.0.join(format!("0000:{bus}:00.0"));
+            fs::create_dir_all(&device).unwrap();
+            std::os::unix::fs::symlink(
+                format!("/sys/bus/pci/drivers/{driver}"),
+                device.join("driver"),
+            )
+            .unwrap();
+            fs::write(device.join("boot_vga"), format!("{boot}\n")).unwrap();
+            fs::write(device.join("mem_info_vram_total"), "24000\n").unwrap();
+            fs::write(device.join("mem_info_vram_used"), "4000\n").unwrap();
+            let card = drm.join(format!("card{index}"));
+            fs::create_dir_all(&card).unwrap();
+            std::os::unix::fs::symlink(&device, card.join("device")).unwrap();
+            for (connector, status) in connectors {
+                let connector = drm.join(format!("card{index}-{connector}"));
+                fs::create_dir(&connector).unwrap();
+                fs::write(connector.join("status"), format!("{status}\n")).unwrap();
+            }
+        };
+        let off = ("DP-1", "disconnected");
+        add(1, "03", "amdgpu", "0", &[off, ("Writeback-1", "unknown")]);
+        // Its connector's name begins with the name of card1.
+        add(10, "0c", "amdgpu", "0", &[off, ("HDMI-A-1", "connected")]);
+        add(2, "43", "amdgpu", "0", &[("DP-1", "unknown")]);
+        // The boot card, whose monitor may be asleep, and a boot card without connectors.
+        add(3, "63", "amdgpu", "1", &[off]);
+        add(4, "83", "amdgpu", "1", &[]);
+        add(5, "a3", "i915", "0", &[("eDP-1", "connected")]);
+        add(6, "c3", "amdgpu", "0", &[off]);
+        fs::remove_file(drm.join("card6-DP-1").join("status")).unwrap();
+        fs::remove_file(root.0.join("0000:c3:00.0").join("mem_info_vram_used")).unwrap();
+
+        let mut cards = amd_cards(&drm);
+        cards.sort_by(|one, other| one.id.cmp(&other.id));
+        let memory = Some(GpuMemory {
+            total_bytes: 24_000,
+            available_bytes: 20_000,
+        });
+        let expected = [
+            ("pci:0000:03:00.0", memory, false),
+            ("pci:0000:0c:00.0", memory, true),
+            ("pci:0000:43:00.0", memory, true),
+            ("pci:0000:63:00.0", memory, true),
+            ("pci:0000:83:00.0", memory, false),
+            ("pci:0000:c3:00.0", None, true),
+        ]
+        .map(|(id, memory, may_have_screen)| CardMemory {
+            id: id.into(),
+            driver: CardDriver::Amdgpu,
+            memory,
+            may_have_screen,
+        });
+        assert_eq!(cards, expected);
+    }
+
+    #[test]
+    fn nvidia_cards_count_as_having_a_screen_unless_the_display_is_disabled() {
+        const MIB: u64 = 1024 * 1024;
+        let readings = "00000000:01:00.0, 24564, 20000\n00000000:C1:00.0, 24564, 24000\n\
+                        00000000:C2:00.0, [N/A], [N/A]\n";
+        let displays = "00000000:01:00.0, Enabled\n00000000:C1:00.0, Disabled\n\
+                        00000000:C2:00.0, [N/A]\n";
+        let card = |id: &str, free: Option<u64>, may_have_screen| CardMemory {
+            id: id.into(),
+            driver: CardDriver::Nvidia,
+            memory: free.map(|free| GpuMemory {
+                total_bytes: 24_564 * MIB,
+                available_bytes: free * MIB,
+            }),
+            may_have_screen,
+        };
+        assert_eq!(
+            nvidia_cards(readings, Some(displays)),
+            [
+                card("pci:0000:01:00.0", Some(20_000), true),
+                card("pci:0000:c1:00.0", Some(24_000), false),
+                card("pci:0000:c2:00.0", None, true),
+            ]
+        );
+        // The driver refused the display query.
+        assert!(
+            nvidia_cards(readings, None)
+                .iter()
+                .all(|card| card.may_have_screen)
+        );
     }
 
     #[test]

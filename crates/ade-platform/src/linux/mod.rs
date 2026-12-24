@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use crate::{DesktopLink, NativeContext, Paths, Platform, PlatformError};
 
-pub(crate) use machine::{covering_mount, inference_memory};
+pub(crate) use machine::{card_memory, covering_mount, inference_memory};
 pub(crate) use paths::{exchange_entries, repair_private_file};
 pub(crate) use process::{
     process_children, process_facts, process_program, process_runs, processes_in,
