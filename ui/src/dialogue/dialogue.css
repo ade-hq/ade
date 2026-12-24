@@ -74,7 +74,9 @@
   font-weight: 400;
 }
 
-.dialogue > .ended-unreported {
+/* In the head: the pane is taller than a phone's screen, and its end is out of sight. */
+.dialogue-head > .ended-unreported {
+  flex: 1 0 100%;
   margin: 0;
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
@@ -150,7 +152,7 @@
   }
 
   /* ADE-585: the stopped card beside the dialogue says it. */
-  .dialogue:not([data-managed]) > .ended-unreported {
+  .dialogue:not([data-managed]) .ended-unreported {
     display: none;
   }
 }

@@ -191,6 +191,13 @@ export function DialoguePane(props: {
         <Show when={!props.managed}>
           <p class="dialogue-note">{text.readOnly}</p>
         </Show>
+        <Show when={props.ended}>
+          {(line) => (
+            <p class="ended-unreported" role="status">
+              {line()}
+            </p>
+          )}
+        </Show>
       </header>
       <Switch>
         <Match when={dialogue.state().phase === "loading"}>
@@ -305,13 +312,6 @@ export function DialoguePane(props: {
           </div>
         </Match>
       </Switch>
-      <Show when={props.ended}>
-        {(line) => (
-          <p class="ended-unreported" role="status">
-            {line()}
-          </p>
-        )}
-      </Show>
       <Show when={props.outcome}>
         {(outcome) => (
           <p class="role-tab-notice" role="status">

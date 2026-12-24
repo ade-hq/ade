@@ -4183,6 +4183,9 @@ for (const language of ["ru", "en"] as const) {
         .getByRole("button", { name: ru ? "Диалог" : "Dialogue", exact: true })
         .click();
       await shownIn(dialogue);
+      await expect(dialogue.getByText(line, { exact: true })).toBeInViewport({
+        ratio: 1,
+      });
       await capture("dialogue");
     }
   });
