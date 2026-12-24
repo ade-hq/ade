@@ -165,15 +165,18 @@ async fn a_notice_read_yesterday_has_the_time_of_the_fresh_session_and_an_unread
     let (notice, _) = unread(&core, &mut team, &agent, "read", 0).await;
     let read = agent.leads(&core, &team).await.inbox().await;
     assert_eq!(ids(&read), slice::from_ref(&notice));
-    sent(&core, &notice, now() - 10 * HOLD);
-    let before = now();
-    let agent = agent.comes_back(&core, &mut team, "new").await;
     let state = || -> (String, Option<i64>) {
         let read = "SELECT state, json_extract(notice, '$.again_at') FROM messages WHERE id = ?1";
         core.db()
             .query_row(read, [&notice], |row| Ok((row.get(0)?, row.get(1)?)))
             .unwrap()
     };
+    // The core records what was read once the answer is written, so the reader is ahead of it. A
+    // write or a stop of the agent before that leaves the notice unread.
+    until("the delivery", || state().0 == "acked").await;
+    sent(&core, &notice, now() - 10 * HOLD);
+    let before = now();
+    let agent = agent.comes_back(&core, &mut team, "new").await;
     let (queued, again) = state();
     let again = again.expect("the time it came once more");
     assert_eq!(queued, "queued");
