@@ -421,7 +421,13 @@ function checkE2e() {
 // a read-only token and no secrets. `pull_request_target`, `workflow_run` and
 // comment triggers, which would run with this repository's rights, are refused.
 const ownRepository = "ade-hq/ade";
-const hostedLabels = new Set(["ubuntu-24.04", "windows-2025", "macos-15"]);
+const hostedLabels = new Set([
+  "ubuntu-24.04",
+  "windows-2025",
+  "macos-15",
+  // ADE-641 probe, not for main.
+  "macos-26",
+]);
 const allowedTriggers = new Set([
   "push",
   "pull_request",

@@ -627,7 +627,7 @@ jobs:
       github.repository == 'ade-hq/ade' && (
       (needs.plan.outputs.lane == 'full' && needs.plan.outputs.skip-desktop != 'true') ||
       needs.plan.outputs.job == 'desktop-macos')
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 25
     env:
       ADE_BUILD_COMMIT: ${{ github.sha }}
