@@ -12,9 +12,10 @@ use std::{collections::VecDeque, fmt::Write as _, num::NonZeroU16};
 use super::screen::{CONTINUED, Style};
 use crate::wire::common::Size;
 
-/// The most rows and cells of the history one change of size goes through, so
-/// that it stays quick after a file without line ends. Past them a line keeps
-/// the rows it is stored in.
+/// The most rows of the history one change of size goes through, and the most
+/// cells, so that it stays quick after a file without line ends. The cells are
+/// counted at the present width; rows from a wider time hold more. Past them a
+/// line keeps the rows it is stored in.
 const REACH: usize = 1_000;
 const REACH_CELLS: usize = 64 * 1_024;
 
@@ -46,6 +47,7 @@ pub(super) fn resize<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, size: S
     let reach = (REACH_CELLS / usize::from(old.cols))
         .max(2 * usize::from(old.rows.max(size.rows)))
         .min(REACH)
+        .min(usize::from(u16::MAX - old.rows))
         .min(history);
     // The line on top of the screen can go on over the edge. Where it does not
     // wrap again, its rows stay in the history as they are, whole, unless some
@@ -293,7 +295,10 @@ fn fit(rows: &[Row], cols: usize) -> Vec<Row> {
             continue;
         }
         let cells = cells(run);
-        let (short, full) = cells.split_at(cells.len() % cols);
+        let short = cells.len() % cols;
+        // Not between the two halves of a wide character.
+        let half = cells[short].is_wide_continuation();
+        let (short, full) = cells.split_at(short + usize::from(half));
         if !short.is_empty() {
             fitted.extend(wrap(short, cols));
         }

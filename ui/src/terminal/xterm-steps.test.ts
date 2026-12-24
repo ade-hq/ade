@@ -89,6 +89,7 @@ const suites: Record<string, string[]> = {
   links: ["label", "label", "type"],
   painted: ["label", "label", "label", "up", "up", "\r", "type", "\x1b[K"],
   origin: ["\x1b[?6h", "\x1b[?6l", "\x1b[2;4r\x1b[H", "\x1b[2;3H", "type"],
+  mixed: ["mixed", "mixed", "mixed"],
 };
 
 it("writes what xterm shows", { timeout: 240_000 }, () => {
@@ -114,7 +115,7 @@ it("writes what xterm shows", { timeout: 240_000 }, () => {
         const step: Step = {};
         if (action === "size") {
           cols = 4 + pick(28);
-          rows = pick(3) === 0 ? 2 + pick(9) : rows;
+          if (suite === "mixed" || pick(3) === 0) rows = 2 + pick(9);
           step.size = [cols, rows];
           terminal.resize(cols, rows);
         } else {
@@ -122,6 +123,11 @@ it("writes what xterm shows", { timeout: 240_000 }, () => {
           else if (action === "long")
             step.output = `${text(cols + pick(cols * 3))}\r\n`;
           else if (action === "type") step.output = text(1 + pick(cols * 2));
+          else if (action === "mixed")
+            // Wide characters in the line the cursor stays on.
+            step.output = Array.from({ length: 1 + pick(cols * 3) }, () =>
+              pick(3) === 0 ? "\u4f60" : text(1),
+            ).join("");
           else if (action === "row") step.output = `${text(cols)}\r\n`;
           else if (action === "up") step.output = `\x1b[${1 + pick(4)}A`;
           else if (action === "right")
@@ -150,5 +156,5 @@ it("writes what xterm shows", { timeout: 240_000 }, () => {
   const folder = new URL("../../../.tmp/", import.meta.url);
   mkdirSync(folder, { recursive: true });
   writeFileSync(new URL("xterm-steps.json", folder), JSON.stringify(scenarios));
-  expect(scenarios).toHaveLength(3_900);
+  expect(scenarios).toHaveLength(4_200);
 });

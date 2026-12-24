@@ -5,6 +5,7 @@
 mod after;
 mod before;
 mod lines;
+mod reviewed;
 
 mod wire {
     pub mod common {
@@ -33,7 +34,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use crate::{after, before, lines as commit1, wire::common::Size};
+    use crate::{after, before, lines as commit1, reviewed, wire::common::Size};
 
     const LIMIT: usize = 2 * 1024 * 1024;
     const HISTORY: usize = 10_000;
@@ -545,6 +546,7 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp/xterm-steps.json");
         let scenarios: Vec<Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         losses!(report, before, &scenarios);
+        losses!(report, reviewed, &scenarios);
         losses!(report, commit1, &scenarios);
         losses!(report, after, &scenarios);
         let machine = std::fs::read_to_string("/proc/cpuinfo").unwrap();
