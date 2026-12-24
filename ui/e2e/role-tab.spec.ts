@@ -1155,7 +1155,7 @@ for (const width of projectAccountsWidths) {
       name: "Автоматически переносить сессии",
     });
     const note =
-      "При подтверждённом лимите переносит сессию на другую подписку из списка выше без доплат.";
+      "При подтверждённом лимите переносит сессию на другую подписку из аккаунтов проекта без доплат.";
     await expect(autoMove).toBeEnabled();
     await expect(autoMove).toHaveAccessibleDescription(note);
     await expect(
@@ -1338,7 +1338,7 @@ test.describe("English project accounts copy", () => {
         name: "Automatically move sessions",
       });
       const note =
-        "At a verified limit, adehq moves the session to another subscription from the list above at no extra cost.";
+        "At a verified limit, adehq moves the session to another subscription among the project's accounts at no extra cost.";
       await expect(autoMove).toBeEnabled();
       await expect(autoMove).toHaveAccessibleDescription(note);
       await expect(

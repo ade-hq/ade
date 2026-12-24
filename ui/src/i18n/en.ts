@@ -6338,7 +6338,7 @@ export const en = {
       title: "Project accounts",
       order: `${appName} picks the first account listed for each client when you start from a project.`,
       autoMove: "Automatically move sessions",
-      autoMoveNote: `At a verified limit, ${appName} moves the session to another subscription from the list above at no extra cost.`,
+      autoMoveNote: `At a verified limit, ${appName} moves the session to another subscription among the project's accounts at no extra cost.`,
       share: "Project share",
       shareChanged: (share: string) => `Project share: ${share}.`,
       preferred: "Preferred accounts",
