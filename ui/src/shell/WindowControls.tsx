@@ -22,7 +22,7 @@ function act(action: WindowAction) {
 
 /** Empty header space and the wordmark; never a control or text to read. */
 const dragAreas =
-  ".topbar, .topbar-demo, .topbar-actions, .window-controls, .demo-switch, .demo-switch-label";
+  ".topbar-demo, .topbar-actions, .window-controls, .demo-switch, .demo-switch-label";
 
 function inDragArea(target: EventTarget | null) {
   return (
