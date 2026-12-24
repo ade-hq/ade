@@ -121,11 +121,7 @@ pub(crate) fn create(
         )?;
     }
     let judged = Steps::over(store, &args.project_id, policy.clone())
-        .and_then(|steps| {
-            let mut line = store.task_parents(args.parent_id.as_deref())?;
-            line.push(Link::default());
-            steps.in_force(line)
-        })
+        .and_then(|steps| steps.task(store, args.parent_id.as_deref(), Link::default()))
         .map_err(|_| internal())?;
     validate_rounds(caller, OP, &judged.policy, args.max_review_rounds)?;
     validate_title(&args.title)?;

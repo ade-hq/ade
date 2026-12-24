@@ -180,6 +180,21 @@ fn each_step_lays_its_values_over_the_policy() {
 }
 
 #[test]
+fn a_step_gives_a_start_its_risk_unless_the_work_is_critical() {
+    use StrictnessStep::{Careful, Draft, Fast, Maximum, Own, Usual};
+    let risks = |kind| [Draft, Fast, Usual, Careful, Maximum, Own].map(|step| risk(kind, step));
+    let (low, high) = (Some(Risk::Low), Some(Risk::High));
+    assert_eq!(
+        risks(TaskKind::Implementation),
+        [low, low, None, None, high, None]
+    );
+    assert_eq!(
+        risks(TaskKind::Critical),
+        [None, None, None, None, high, None]
+    );
+}
+
+#[test]
 fn the_nearest_choice_counts() {
     use StrictnessSource::{Branch, Parent, Project, Task};
     use StrictnessStep::{Careful, Draft, Fast, Usual};

@@ -246,8 +246,8 @@ impl Store {
             },
         )?;
         if let Some(task) = &mut task {
-            self.with_task_ci(&mut task.summary)?;
             crate::strictness::show(self, task)?;
+            self.with_task_ci(&mut task.summary)?;
         }
         Ok(task)
     }
@@ -317,12 +317,11 @@ impl Store {
         let tasks = tasks
             .into_iter()
             .map(|(mut task, own)| {
-                self.with_task_ci(&mut task)?;
                 if let Some(steps) = &steps {
-                    let mut line = self.task_parents(task.parent_id.as_deref())?;
-                    line.push(own);
-                    steps.in_force(line)?.show(&mut task);
+                    let judged = steps.task(self, task.parent_id.as_deref(), own)?;
+                    judged.show(&mut task);
                 }
+                self.with_task_ci(&mut task)?;
                 Ok(task)
             })
             .collect::<Result<_, StoreError>>()?;
@@ -349,7 +348,7 @@ impl Store {
 
     fn with_task_ci(&self, summary: &mut TaskSummary) -> Result<(), StoreError> {
         if let Some(head) = &summary.head {
-            summary.ci = self.ci_task_state(&summary.project_id, head)?;
+            summary.ci = self.ci_task_state(summary, head)?;
         }
         settle_ci_status(&self.connection, summary)?;
         Ok(())

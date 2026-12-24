@@ -15,7 +15,7 @@ use crate::{
         Millis, ProjectRecord, Store,
         tasks::{Reviews, TaskMutation, TaskRecord},
     },
-    strictness,
+    strictness::{self, Commits},
     supervisor::{Service, timestamp},
     wire::tasks::*,
 };
@@ -27,6 +27,7 @@ use check::{CheckItem, GitCheck, Member};
 pub(crate) struct Input {
     pub(crate) project: ProjectRecord,
     target: TaskTarget,
+    ci: TaskCiChecks,
     members: Vec<Member>,
 }
 
@@ -119,9 +120,24 @@ impl Input {
                 approved_subject,
             });
         }
+        let mut asked: Vec<_> = members
+            .iter()
+            .map(|member| member.judged.policy.ci.clone())
+            .collect();
+        if let Some(head) = members
+            .last()
+            .and_then(|member| member.task.summary.head.as_deref())
+        {
+            // Tasks outside this merge can offer the same commit.
+            let offered = Commits::one(store, project_id, head)
+                .and_then(|mut commits| commits.merge_checks(project_id, head))
+                .map_err(|_| internal())?;
+            asked.extend(offered);
+        }
         Ok(Self {
             project,
             target: members[0].judged.policy.target.clone(),
+            ci: strictness::strictest(asked),
             members,
         })
     }
@@ -135,6 +151,7 @@ impl Input {
     pub(crate) fn unchanged(&self, other: &Self) -> bool {
         self.project == other.project
             && self.target == other.target
+            && self.ci == other.ci
             && self.members.iter().zip(&other.members).all(|(a, b)| {
                 let mut summary = b.task.summary.clone();
                 summary.ci = a.task.summary.ci;
@@ -537,3 +554,6 @@ fn new_receipt(check: TaskMergeCheck) -> TaskMergeReceipt {
         merged_at: None,
     }
 }
+
+#[cfg(test)]
+mod step_tests;

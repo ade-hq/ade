@@ -9,6 +9,7 @@ use super::runner::git_failure;
 use super::task_diff::{Budget, compare_trees, read_patch};
 use super::{Error, GitContext, GitOutput, MergeRead, git, store_error};
 use crate::store::tasks::FolderHeads;
+use crate::strictness::folder_target;
 use crate::tasks::policy::default_target;
 use crate::wire::tasks::TaskTarget;
 use crate::wire::worktrees::{CommitsArgs, CommitsResult, CommitsSince};
@@ -19,15 +20,15 @@ pub(crate) fn worktree_commits(
     args: &CommitsArgs,
 ) -> Result<CommitsResult, Error> {
     read_folder(context, &args.worktree_id, |folder| {
-        let (policy, heads) = {
+        let (target, heads) = {
             let store = context.store()?;
             (
-                store.task_policy(&folder.project.id).map_err(store_error)?,
+                folder_target(&store, &folder.project.id, &folder.tree.id).map_err(store_error)?,
                 store.folder_heads(&folder.tree.id).map_err(store_error)?,
             )
         };
-        let target = match policy {
-            Some(policy) => policy.target,
+        let target = match target {
+            Some(target) => target,
             None => default_target(folder.project, folder.has_origin()?),
         };
         read(folder, &target, &heads)

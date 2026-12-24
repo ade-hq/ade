@@ -14,9 +14,10 @@ use serde_json::json;
 use crate::{
     ci::origin_url,
     git::{RepositoryIdentity, verify_identity},
-    hosts::{CommitChecks, HostError},
+    hosts::{CommitChecks, HostError, Operation},
     ipc::{Caller, error, internal},
     store::{Store, StoreError},
+    strictness::{Commits, merge_checks},
     supervisor::{Service, now},
     wire::{
         common::ErrorCode,
@@ -346,11 +347,24 @@ impl Target {
         }
     }
 
-    fn policy(&self, policy: TaskPolicy) -> TaskCiChecks {
+    /// None as long as the project has no policy. Whether a hand-in needs its checks, the step of
+    /// its own task says before it asks, so here they are the policy's.
+    fn checks(&self, commits: &mut Commits<'_>) -> Result<Option<TaskCiChecks>, StoreError> {
         match self.scope {
-            TaskWaitForChecks::Merge => policy.ci,
-            TaskWaitForChecks::Handin => policy.handin.ci,
+            TaskWaitForChecks::Merge => commits.merge_checks(&self.project, &self.head),
+            TaskWaitForChecks::Handin => Ok(commits
+                .policy(&self.project)?
+                .map(|policy| policy.handin.ci.clone())),
         }
+    }
+
+    fn checks_now(&self, store: &Store) -> Result<Option<TaskCiChecks>, StoreError> {
+        self.checks(&mut Commits::one(store, &self.project, &self.head)?)
+    }
+
+    /// Whether only a step can ask for the checks, since the project's policy asks for none.
+    fn by_step(&self, policy: &TaskPolicy) -> bool {
+        self.scope == TaskWaitForChecks::Merge && policy.ci == TaskCiChecks::None
     }
 }
 
@@ -464,7 +478,7 @@ impl Reader {
                     head,
                     TaskWaitForChecks::Merge,
                 ))
-                .filter(|o| o.checks == policy.ci)
+                .filter(|o| o.checks == merge_checks(&policy, task))
         {
             task.ci = observed.summary();
             store.settle_task_status(task)?;
@@ -485,29 +499,56 @@ pub(crate) fn read_fresh(
         .unwrap_or_else(|_| CiResult::without_receipts(State::Unavailable))
 }
 
+/// The same for the last commit of a merge, whose other members can ask for more than the tasks
+/// that offer it.
+pub(crate) fn read_for_merge(
+    service: &Service,
+    project_id: &str,
+    head: &str,
+    checks: &TaskCiChecks,
+) -> CiResult {
+    let target = Target::new(project_id, head, TaskWaitForChecks::Merge);
+    refresh_checks(service, &target, false, Some(checks))
+        .unwrap_or_else(|_| CiResult::without_receipts(State::Unavailable))
+}
+
 fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiResult, ()> {
+    refresh_checks(service, target, background, None)
+}
+
+/// `asked`: what the caller already holds and compares again itself. Else the target's own.
+fn refresh_checks(
+    service: &Service,
+    target: &Target,
+    background: bool,
+    asked: Option<&TaskCiChecks>,
+) -> Result<CiResult, ()> {
+    let wanted = |store: &Store| match asked {
+        Some(checks) => Ok(checks.clone()),
+        None => target.checks_now(store).map_err(|_| ())?.ok_or(()),
+    };
     let _serial = service.ci_receipts.reads.lock().expect("CI reads poisoned");
     let store = service.store_handle().ok_or(())?;
-    let (project, checks, old) = {
+    let (project, checks, by_step, old) = {
         let store = store.lock().expect("store poisoned");
         let project = store
             .project(&target.project)
             .map_err(|_| ())?
             .filter(|p| p.removed_at.is_none())
             .ok_or(())?;
-        let checks = target.policy(
-            store
-                .task_policy(&target.project)
-                .map_err(|_| ())?
-                .ok_or(())?,
-        );
+        let policy = store
+            .task_policy(&target.project)
+            .map_err(|_| ())?
+            .ok_or(())?;
+        let checks = wanted(&store)?;
         if checks == TaskCiChecks::None {
             return Ok(CiResult::without_receipts(State::None));
         }
+        let by_step = target.by_step(&policy);
         let old = store
             .ci_evidence(&target.project, &target.head)
             .map_err(|_| ())?;
-        (project, checks, old)
+        (project, checks, by_step, old)
     };
     if !commit(&target.head) {
         return Err(());
@@ -530,6 +571,10 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
     let at = now();
     let publish = background && target.scope == TaskWaitForChecks::Merge;
     let reading = binding.and_then(|binding| {
+        let operation = Operation::ReadCommitChecks;
+        if by_step && !service.hosts.supports(binding.as_ref(), operation) {
+            return Ok(None);
+        }
         let reading = service.hosts.read_commit_checks(
             &service.platform,
             binding.as_ref(),
@@ -544,7 +589,7 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
         let standing = binding.filter(|_| publish).map(|binding| {
             standing::read(service, &store, &binding, target, &checks, &reading, at)
         });
-        Ok((reading.receipts, standing))
+        Ok(Some((reading.receipts, standing)))
     });
     let previous = assess(&target.head, &checks, &old);
     let before = service
@@ -561,17 +606,12 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
         || current.canonical_path != project.canonical_path
         || current.common_dir_file_id != project.common_dir_file_id
         || current.file_id != project.file_id
-        || store
-            .task_policy(&target.project)
-            .map_err(|_| ())?
-            .map(|p| target.policy(p))
-            .as_ref()
-            != Some(&checks)
+        || wanted(&store)? != checks
     {
         return Err(());
     }
     let result = match reading {
-        Ok((mut receipts, standing)) => {
+        Ok(Some((mut receipts, standing))) => {
             let (result, mut events) = store
                 .save_ci(
                     &target.project,
@@ -614,11 +654,18 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
             }
             result
         }
-        Err(_) => {
-            if background {
+        unread => {
+            // Where the origin has no checks to read, a step adds no lock (strictness.md 2).
+            let nothing = unread.is_ok().then(|| (State::None, HashSet::new()));
+            let state = if nothing.is_some() {
+                State::None
+            } else {
+                State::Unavailable
+            };
+            if background || nothing.is_some() {
                 let (state, changed) = service
                     .ci_receipts
-                    .observe(target, &checks, None, &previous, background);
+                    .observe(target, &checks, nothing, &previous, background);
                 if publish && changed {
                     for event in store
                         .ci_state_updates(&target.project, &target.head, state)
@@ -628,7 +675,7 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
                     }
                 }
             }
-            CiResult::without_receipts(State::Unavailable)
+            CiResult::without_receipts(state)
         }
     };
     service.ci_receipts.updated.notify_waiters();
@@ -656,7 +703,7 @@ fn poll(service: &Service) {
         return;
     };
     let store = store.lock().expect("store poisoned");
-    let Ok(open) = store.ci_open_heads() else {
+    let (Ok(open), Ok(mut commits)) = (store.ci_open_heads(), Commits::all(&store)) else {
         return;
     };
     let waits = service.ci_receipts.waits.lock().expect("CI waits poisoned");
@@ -694,14 +741,15 @@ fn poll(service: &Service) {
     let due = targets
         .into_iter()
         .filter_map(|(target, waiting)| {
-            let policy = target.policy(store.task_policy(&target.project).ok()??);
-            let read = observed.get(&target).filter(|o| o.checks == policy);
-            (policy != TaskCiChecks::None
+            let checks = target.checks(&mut commits).ok()??;
+            let read = observed.get(&target).filter(|o| o.checks == checks);
+            (checks != TaskCiChecks::None
                 && read.is_none_or(|o| o.due(waiting, at, o.read.elapsed())))
             .then_some((read.map(|o| o.read), target))
         })
         .min_by_key(|(at, _)| *at);
     drop(observed);
+    drop(commits);
     drop(store);
     if let Some((_, target)) = due {
         let _ = refresh(service, &target, true);
@@ -817,11 +865,11 @@ impl Condition {
         store: &Store,
         reader: &Reader,
     ) -> Result<Option<EventWaitResultMetItem>, TaskFault> {
-        let policy = store
-            .task_policy(&self.target.project)
+        let mut checks = self
+            .target
+            .checks_now(store)
             .map_err(|_| internal())?
             .ok_or_else(internal)?;
-        let mut checks = self.target.policy(policy);
         if checks == TaskCiChecks::None {
             return Err(ci_not_required());
         }
@@ -842,8 +890,10 @@ impl Condition {
             .get(&self.target)
             .filter(|o| o.checks == checks)
         {
-            if !matches!(observed.summary(), State::Passed | State::Failed) {
-                return Ok(None);
+            match observed.summary() {
+                State::Passed | State::Failed => {}
+                State::None => return Err(ci_not_required()),
+                _ => return Ok(None),
             }
             if let Some(visible) = &observed.visible {
                 receipts.retain(|r| visible.contains(&r.check_id));
@@ -953,8 +1003,14 @@ pub(crate) fn prepare_wait(
         let mut store = store.lock().expect("store poisoned");
         let project = super::project(&store, caller, "event.wait", project_id)?;
         let (policy, initialize) = super::policy::load(&store, &project, source.as_ref())?;
+        if initialize {
+            store
+                .put_task_policy(project_id, &policy)
+                .map_err(|_| internal())?;
+        }
         let target = Target::new(project_id, head, checks.unwrap_or(TaskWaitForChecks::Merge));
-        if target.policy(policy.clone()) == TaskCiChecks::None {
+        let asked = target.checks_now(&store).map_err(|_| internal())?;
+        if asked.is_none_or(|checks| checks == TaskCiChecks::None) {
             return Err(ci_not_required());
         }
         let newer = newer_than
@@ -973,11 +1029,6 @@ pub(crate) fn prepare_wait(
                     })
             })
             .transpose()?;
-        if initialize {
-            store
-                .put_task_policy(project_id, &policy)
-                .map_err(|_| internal())?;
-        }
         conditions.push(Condition {
             index: index as u64,
             target,

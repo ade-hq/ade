@@ -2,6 +2,7 @@
 
 use crate::{
     ipc::internal,
+    pick::Risk,
     store::{Store, StoreError, tasks::TaskRecord},
     tasks::TaskFault,
     wire::{
@@ -9,7 +10,7 @@ use crate::{
             Strictness, StrictnessCare, StrictnessCi, StrictnessInForce, StrictnessReview,
             StrictnessSource, StrictnessStep, StrictnessTests, StrictnessValues,
         },
-        tasks::{TaskCiChecks, TaskIndependence, TaskPolicy, TaskSummary, TaskTarget},
+        tasks::{TaskCiChecks, TaskIndependence, TaskKind, TaskPolicy, TaskSummary, TaskTarget},
     },
 };
 
@@ -64,6 +65,23 @@ impl Steps {
             project: store.project_strictness(project)?,
             branches: store.strict_branches(project)?,
         })
+    }
+
+    /// The project's policy as the person set it, without a step.
+    pub(crate) fn policy(&self) -> &TaskPolicy {
+        &self.policy
+    }
+
+    /// For a task by what it chose itself and its parent.
+    pub(crate) fn task(
+        &self,
+        store: &Store,
+        parent: Option<&str>,
+        own: Link,
+    ) -> Result<InForce, StoreError> {
+        let mut line = store.task_parents(parent)?;
+        line.push(own);
+        self.in_force(line)
     }
 
     /// For the last task of `line`, which begins with its topmost parent.
@@ -152,29 +170,50 @@ impl Steps {
 }
 
 pub(crate) fn in_force(store: &Store, task: &TaskRecord) -> Result<InForce, TaskFault> {
-    of(store, task)
+    judge(store, task)
         .map_err(|_| internal())?
         .ok_or_else(internal)
 }
 
 /// Puts what counts for the task into its summary.
 pub(crate) fn show(store: &Store, task: &mut TaskRecord) -> Result<(), StoreError> {
-    if let Some(judged) = of(store, task)? {
+    if let Some(judged) = judge(store, task)? {
         judged.show(&mut task.summary);
     }
     Ok(())
 }
 
-fn of(store: &Store, task: &TaskRecord) -> Result<Option<InForce>, StoreError> {
+/// None as long as the project has no policy.
+pub(crate) fn judge(store: &Store, task: &TaskRecord) -> Result<Option<InForce>, StoreError> {
     let Some(steps) = Steps::load(store, &task.summary.project_id)? else {
         return Ok(None);
     };
-    let mut line = store.task_parents(task.summary.parent_id.as_deref())?;
-    line.push(Link {
+    let own = Link {
         target: task.own_target.clone(),
         strictness: task.own_strictness.clone(),
-    });
-    steps.in_force(line).map(Some)
+    };
+    let judged = steps.task(store, task.summary.parent_id.as_deref(), own)?;
+    Ok(Some(judged))
+}
+
+/// The checks a task itself asks for before a merge, by the step its summary shows.
+pub(crate) fn merge_checks(policy: &TaskPolicy, task: &TaskSummary) -> TaskCiChecks {
+    let mut policy = policy.clone();
+    if let Some(step) = &task.strictness {
+        lay(&mut policy, &step.values);
+    }
+    policy.ci
+}
+
+/// The risk of a start for a task on this step when nobody names one. None: as its kind has it.
+pub(crate) fn risk(kind: TaskKind, step: StrictnessStep) -> Option<Risk> {
+    match step {
+        StrictnessStep::Maximum => Some(Risk::High),
+        StrictnessStep::Draft | StrictnessStep::Fast if kind != TaskKind::Critical => {
+            Some(Risk::Low)
+        }
+        _ => None,
+    }
 }
 
 /// The table of strictness.md 2. None for `own`, which holds its values itself.

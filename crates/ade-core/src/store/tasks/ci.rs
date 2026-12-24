@@ -5,8 +5,10 @@ use crate::{
     store::{
         Store, StoreError,
         entities::{from_json, read_many, read_one, to_json},
+        strictness::link,
         tasks::{HOLDER_COLUMNS, HOLDER_JOIN, TaskJournalEntry},
     },
+    strictness::{Link, Steps, merge_checks},
     supervisor::timestamp,
     tasks::ci_receipts::{CiEvidence, CiResult, link_receipts, standing::Standing},
     wire::{
@@ -16,7 +18,7 @@ use crate::{
             TaskCiState, TaskEventData, TaskEventKind, TaskHolder, TaskMail, TaskMailDelivery,
             TaskMailDeliveryReach, TaskMailDeliveryState, TaskMailKind, TaskMailOrigin,
             TaskMailUpdatedData, TaskMailbox, TaskNotice, TaskNoticeEvent, TaskNoticeRun,
-            TaskSubjectRef, TaskUpdatedData,
+            TaskSubjectRef, TaskSummary, TaskUpdatedData,
         },
     },
 };
@@ -33,17 +35,19 @@ struct Recipient {
     active: bool,
 }
 
-/// The PM of each open task that offers the commit, by task id.
-type Pms = HashMap<String, String>;
+/// The open tasks that offer a commit and ask for its checks, each with its PM.
+type Offering = Vec<(TaskSummary, Option<String>)>;
 
 impl Store {
+    /// The commits that open tasks offer, in projects with a policy. Whether one has to pass checks
+    /// depends on the steps of its tasks.
     pub(crate) fn ci_open_heads(&self) -> Result<Vec<(String, String)>, StoreError> {
         read_many(
             &self.connection,
             "SELECT DISTINCT t.project_id, t.head FROM tasks t
              JOIN projects p ON p.id = t.project_id
              WHERE t.state = 'open' AND t.head IS NOT NULL AND p.removed_at IS NULL
-               AND json_extract(p.task_policy, '$.ci.mode') IN ('all','required')
+               AND p.task_policy IS NOT NULL
              ORDER BY t.project_id, t.head",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -79,9 +83,9 @@ impl Store {
         at: i64,
         publish: Option<TaskCiState>,
     ) -> Result<(CiResult, Vec<SubscriptionData>), StoreError> {
-        let pms = match publish {
-            Some(_) => self.ci_pms(project, head)?,
-            None => Pms::new(),
+        let offering = match publish {
+            Some(_) => self.ci_offering(project, head)?,
+            None => Offering::new(),
         };
         let tx = self.connection.transaction()?;
         let existing = history(&tx, project, head)?;
@@ -129,7 +133,7 @@ impl Store {
         let events = publish
             .map(|previous| {
                 let changed = previous != result.state;
-                publishable_ci(&tx, project, head, &result, &pms, at, changed)
+                publishable_ci(&tx, project, head, &result, offering, at, changed)
             })
             .transpose()?
             .unwrap_or_default();
@@ -152,14 +156,30 @@ impl Store {
         )
     }
 
-    fn ci_pms(&self, project: &str, head: &str) -> Result<Pms, StoreError> {
-        let mut pms = Pms::new();
-        for task in open_tasks(&self.connection, project, head)? {
-            if let (_, Some(pm)) = self.ci_author_and_pm(project, &task.id)? {
-                pms.insert(task.id, pm);
+    fn ci_offering(&self, project: &str, head: &str) -> Result<Offering, StoreError> {
+        self.ci_tasks(project, head)?
+            .into_iter()
+            .map(|task| {
+                let (_, pm) = self.ci_author_and_pm(project, &task.id)?;
+                Ok((task, pm))
+            })
+            .collect()
+    }
+
+    /// The open tasks that offer the commit, without those whose step asks for no checks.
+    fn ci_tasks(&self, project: &str, head: &str) -> Result<Vec<TaskSummary>, StoreError> {
+        let mut tasks = open_tasks(&self.connection, project, head)?;
+        if let Some(steps) = Steps::load(self, project)? {
+            for (task, own) in &mut tasks {
+                let judged = steps.task(self, task.parent_id.as_deref(), std::mem::take(own))?;
+                judged.show(task);
             }
+            tasks.retain(|(task, _)| {
+                task.strictness.is_none()
+                    || merge_checks(steps.policy(), task) != TaskCiChecks::None
+            });
         }
-        Ok(pms)
+        Ok(tasks.into_iter().map(|(task, _)| task).collect())
     }
 
     fn ci_author_and_pm(
@@ -190,7 +210,7 @@ impl Store {
         stall: &Standing,
         at: i64,
     ) -> Result<Vec<SubscriptionData>, StoreError> {
-        let pms = self.ci_pms(project, head)?;
+        let offering = self.ci_offering(project, head)?;
         let tx = self.connection.transaction()?;
         let receipt_id = history(&tx, project, head)?
             .into_iter()
@@ -209,8 +229,8 @@ impl Store {
             stall.view.url
         );
         let mut updates = Vec::new();
-        for task in open_tasks(&tx, project, head)? {
-            for recipient in recipients(&tx, &task.id, pms.get(&task.id))? {
+        for (task, pm) in offering {
+            for recipient in recipients(&tx, &task.id, pm.as_ref())? {
                 let told = told(
                     &tx,
                     "SELECT EXISTS(SELECT 1 FROM messages m
@@ -262,7 +282,7 @@ impl Store {
         ci: TaskCiState,
     ) -> Result<Vec<SubscriptionData>, StoreError> {
         let mut updates = Vec::new();
-        for mut task in open_tasks(&self.connection, project, head)? {
+        for mut task in self.ci_tasks(project, head)? {
             task.ci = ci;
             super::settle_ci_status(&self.connection, &mut task)?;
             updates.push(SubscriptionData::TaskUpdated(Box::new(TaskUpdatedData {
@@ -273,19 +293,26 @@ impl Store {
         Ok(updates)
     }
 
+    /// By the step the task's summary shows.
     pub(crate) fn ci_task_state(
         &self,
-        project: &str,
+        task: &TaskSummary,
         head: &str,
     ) -> Result<TaskCiState, StoreError> {
-        let Some(policy) = self.task_policy(project)? else {
+        let Some(policy) = self.task_policy(&task.project_id)? else {
             return Ok(TaskCiState::None);
         };
-        if policy.ci == TaskCiChecks::None {
+        let by_step = policy.ci == TaskCiChecks::None;
+        let checks = merge_checks(&policy, task);
+        if checks == TaskCiChecks::None {
             return Ok(TaskCiState::None);
         }
-        let receipts = self.ci_evidence(project, head)?;
-        Ok(crate::tasks::ci_receipts::assess(head, &policy.ci, &receipts).state)
+        let receipts = self.ci_evidence(&task.project_id, head)?;
+        if by_step && receipts.is_empty() {
+            // Whether the origin has checks to read shows only its first answer.
+            return Ok(TaskCiState::None);
+        }
+        Ok(crate::tasks::ci_receipts::assess(head, &checks, &receipts).state)
     }
 }
 
@@ -293,7 +320,7 @@ fn open_tasks(
     connection: &Connection,
     project: &str,
     head: &str,
-) -> Result<Vec<crate::wire::tasks::TaskSummary>, StoreError> {
+) -> Result<Vec<(TaskSummary, Link)>, StoreError> {
     read_many(
         connection,
         &format!(
@@ -301,7 +328,7 @@ fn open_tasks(
              WHERE t.project_id = ?1 AND t.head = ?2 AND t.state = 'open'"
         ),
         params![project, head],
-        |row| summary(row, None),
+        |row| Ok((summary(row, None)?, link(row)?)),
     )
 }
 
@@ -310,15 +337,14 @@ fn publishable_ci(
     project: &str,
     head: &str,
     result: &CiResult,
-    pms: &Pms,
+    offering: Offering,
     at: i64,
     changed: bool,
 ) -> Result<Vec<SubscriptionData>, StoreError> {
-    let tasks = open_tasks(tx, project, head)?;
     let final_receipt = result.final_receipt();
     let history = history(tx, project, head)?;
     let mut updates = Vec::new();
-    for mut task in tasks {
+    for (mut task, pm) in offering {
         let mut last = None;
         for receipt in history
             .iter()
@@ -352,8 +378,15 @@ fn publishable_ci(
             }
         }
         if let Some(receipt) = final_receipt {
-            let pm = pms.get(&task.id);
-            updates.extend(final_notices(tx, &task.id, receipt, result.state, pm, at)?);
+            let state = result.state;
+            updates.extend(final_notices(
+                tx,
+                &task.id,
+                receipt,
+                state,
+                pm.as_ref(),
+                at,
+            )?);
         }
         if changed || last.is_some() {
             let event = last

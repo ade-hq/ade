@@ -1312,6 +1312,7 @@ impl Manager {
             use crate::pick::ReviewInput;
             use crate::wire::tasks::{TaskDispatchPurpose, TaskSubject, TaskSubjectRef};
             let mut kind = super::managed_plan::kind(&role);
+            let mut risk = None;
             let offered = args
                 .task
                 .as_ref()
@@ -1319,6 +1320,8 @@ impl Manager {
                     let db = store.lock().expect("store poisoned");
                     let task =
                         crate::tasks::chain::find(&db, caller, "agent.start", &task_args.task_id)?;
+                    risk = (task.summary.strictness.as_ref())
+                        .and_then(|held| crate::strictness::risk(task.summary.kind, held.step));
                     if task_args.purpose != TaskDispatchPurpose::Review {
                         if kind != crate::pick::Kind::Standing {
                             kind = super::managed_plan::task_kind(task.summary.kind);
@@ -1355,7 +1358,7 @@ impl Manager {
             let model = args.model.as_deref();
             let named = args.effort.as_deref();
             let effort = super::managed_plan::asked_effort(&role, client, model, named)?;
-            let request = super::managed_plan::named_start(
+            let mut request = super::managed_plan::named_start(
                 &project.id,
                 kind,
                 role.session.is_none(),
@@ -1366,6 +1369,7 @@ impl Manager {
                     effort,
                 },
             );
+            request.risk = risk;
             let asked = {
                 let task = args.task.as_ref().map(|task| task.task_id.as_str());
                 let db = store.lock().expect("store poisoned");

@@ -677,7 +677,7 @@ impl Snapshot {
                     })?
                     .filter(|task| &task.summary.project_id == project)
                     .ok_or(StoreError::InvalidData("unknown task of this project"))?;
-                let policy = store.task_policy(project)?;
+                let policy = crate::strictness::judge(store, &task)?.map(|judged| judged.policy);
                 let max_rounds = (task.max_review_rounds)
                     .or_else(|| policy.as_ref().map(|policy| policy.max_review_rounds));
                 let spent = store.task_used_review_rounds(&task)?;

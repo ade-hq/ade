@@ -117,11 +117,11 @@ impl Input {
     }
 
     pub(super) fn fresh_ci(&self, service: &Service, head: &str) -> CheckItem {
-        ci_item(ci_receipts::read_fresh(
+        ci_item(ci_receipts::read_for_merge(
             service,
             &self.project.id,
             head,
-            TaskWaitForChecks::Merge,
+            &self.ci,
         ))
     }
 

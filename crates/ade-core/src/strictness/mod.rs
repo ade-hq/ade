@@ -1,6 +1,8 @@
 //! How strictly agents work, and how they are told (strictness.md).
 
+mod commits;
 mod in_force;
 pub(crate) mod text;
 
-pub(crate) use in_force::{InForce, Link, Steps, in_force, show};
+pub(crate) use commits::{Commits, Offer, folder_target, strictest};
+pub(crate) use in_force::{InForce, Link, Steps, in_force, judge, merge_checks, risk, show};

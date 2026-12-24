@@ -181,7 +181,9 @@ impl Checkout {
                     return Err(chain::conflict("not_pushed"));
                 }
             }
-            handin_ci(service, &self.tree.project_id, head)?;
+            if self.policy.handin.ci != TaskCiChecks::None {
+                handin_ci(service, &self.tree.project_id, head)?;
+            }
         }
         Ok(ReadyCheckout {
             branch,

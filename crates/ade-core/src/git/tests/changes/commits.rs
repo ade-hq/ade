@@ -8,6 +8,8 @@ use super::*;
 use crate::wire::tasks::{TaskCiChecks, TaskHandin, TaskIndependence, TaskPolicy, TaskTarget};
 use crate::wire::worktrees::{CommitsArgs, CommitsResult, CommitsSince};
 
+mod own_target;
+
 const BRANCH: Option<CommitsSince> = Some(CommitsSince::Branch);
 const HANDED_IN: Option<CommitsSince> = Some(CommitsSince::HandedIn);
 const LAST_COMMIT: Option<CommitsSince> = Some(CommitsSince::LastCommit);

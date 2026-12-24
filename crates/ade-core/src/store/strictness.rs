@@ -6,7 +6,10 @@ use super::{
     Store, StoreError,
     entities::{from_json, optional_json, read_many, read_one, to_json, to_optional_json},
 };
-use crate::{strictness::Link, wire::strictness::Strictness};
+use crate::{
+    strictness::{Link, Offer},
+    wire::strictness::Strictness,
+};
 
 impl Store {
     /// None also when the project does not exist.
@@ -58,6 +61,44 @@ impl Store {
              SELECT target, strictness FROM line ORDER BY depth DESC",
             [parent],
             link,
+        )
+    }
+
+    /// The open tasks that offer a commit, or those that offer this one of a project.
+    pub(crate) fn task_offers(
+        &self,
+        commit: Option<(&str, &str)>,
+    ) -> Result<Vec<Offer>, StoreError> {
+        let (project, head) = commit.unzip();
+        read_many(
+            &self.connection,
+            "SELECT project_id, head, parent_id, target, strictness FROM tasks
+             WHERE state = 'open' AND head IS NOT NULL
+               AND (?1 IS NULL OR (project_id = ?1 AND head = ?2))",
+            params![project, head],
+            |row| {
+                Ok(Offer {
+                    project: row.get("project_id")?,
+                    head: row.get("head")?,
+                    parent: row.get("parent_id")?,
+                    own: link(row)?,
+                })
+            },
+        )
+    }
+
+    /// The parent and the choice of the open task that a folder last worked on.
+    pub(crate) fn folder_task(
+        &self,
+        worktree: &str,
+    ) -> Result<Option<(Option<String>, Link)>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT parent_id, target, strictness FROM tasks
+             WHERE worktree_id = ?1 AND state = 'open'
+             ORDER BY updated_at DESC, id DESC LIMIT 1",
+            [worktree],
+            |row| Ok((row.get("parent_id")?, link(row)?)),
         )
     }
 }
