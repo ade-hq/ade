@@ -30,7 +30,7 @@ case ${ADE_CONTAINER_ENGINE:-podman} in
     exec podman run --rm --pull=missing --userns=keep-id --user "$(id -u):$(id -g)" \
       --network="$network" --shm-size=1g --security-opt label=disable \
       --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
-      --env ADE_BROWSER_TIMINGS \
+      --env ADE_BROWSER_TIMINGS --env ADE_BROWSER_NIGHT \
       --volume "$PWD:/work:O" --volume "$PWD/artifacts:/work/artifacts:rw" --workdir /work \
       "$image" node node_modules/@playwright/test/cli.js test --config "$config" "$@"
     ;;
@@ -40,7 +40,7 @@ case ${ADE_CONTAINER_ENGINE:-podman} in
     exec docker run --rm --pull=missing --user "$(id -u):$(id -g)" \
       --network="$network" --shm-size=1g \
       --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
-      --env ADE_BROWSER_TIMINGS \
+      --env ADE_BROWSER_TIMINGS --env ADE_BROWSER_NIGHT \
       --volume "$PWD:/work" --workdir /work \
       "$image" node node_modules/@playwright/test/cli.js test --config "$config" "$@"
     ;;

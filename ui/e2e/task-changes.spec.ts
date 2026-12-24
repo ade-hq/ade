@@ -807,18 +807,20 @@ for (const [width, language] of [
   });
 }
 
-test("the words go when the task leaves the agent without a hand-in", async ({
-  page,
-}) => {
-  const { panel, refresh, say } = await openHandedIn(page, "en");
-  await commitNow(page, "c".repeat(40));
-  await refresh.click();
-  await expect(panel.getByRole("status")).toHaveText(say.wentOn);
-  await changeTask(page, withLead, "withdrawn");
-  await expect(panel.getByRole("alert")).toHaveText(say.stale);
-  await expect(panel).not.toContainText(say.wentOn);
-  await expect(refresh).toBeEnabled();
-});
+test(
+  "the words go when the task leaves the agent without a hand-in",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { panel, refresh, say } = await openHandedIn(page, "en");
+    await commitNow(page, "c".repeat(40));
+    await refresh.click();
+    await expect(panel.getByRole("status")).toHaveText(say.wentOn);
+    await changeTask(page, withLead, "withdrawn");
+    await expect(panel.getByRole("alert")).toHaveText(say.stale);
+    await expect(panel).not.toContainText(say.wentOn);
+    await expect(refresh).toBeEnabled();
+  },
+);
 
 for (const [what, change, step] of [
   ["a status change", { status: "working" }, null],
@@ -835,37 +837,39 @@ for (const [what, change, step] of [
     "dispatched",
   ],
 ] satisfies [string, TaskChange, TaskStep][])
-  test(`${what} during the read after the second hand-in asks for no refresh`, async ({
-    page,
-  }) => {
-    const { panel, refresh, say } = await openHandedIn(page, "en");
-    const second = "c".repeat(40);
-    await commitNow(page, second);
-    await refresh.click();
-    await expect(panel.getByRole("status")).toHaveText(say.wentOn);
-    await page.evaluate(() =>
-      (Reflect.get(window, "ADE_HOLD") as () => void)(),
-    );
-    await changeTask(
-      page,
-      { ...withLead, status: "waiting", head: second },
-      "returned",
-    );
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          (Reflect.get(window, "ADE_HELD") as () => boolean)(),
-        ),
-      )
-      .toBe(true);
-    await changeTask(page, change, step);
-    await expect(panel.getByRole("alert")).toHaveCount(0);
-    await page.evaluate(() =>
-      (Reflect.get(window, "ADE_LATE") as () => void)(),
-    );
-    await expect(panel.locator(".tc-revision")).toContainText(second);
-    await expect(panel.getByRole("alert")).toHaveCount(0);
-  });
+  test(
+    `${what} during the read after the second hand-in asks for no refresh`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const { panel, refresh, say } = await openHandedIn(page, "en");
+      const second = "c".repeat(40);
+      await commitNow(page, second);
+      await refresh.click();
+      await expect(panel.getByRole("status")).toHaveText(say.wentOn);
+      await page.evaluate(() =>
+        (Reflect.get(window, "ADE_HOLD") as () => void)(),
+      );
+      await changeTask(
+        page,
+        { ...withLead, status: "waiting", head: second },
+        "returned",
+      );
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            (Reflect.get(window, "ADE_HELD") as () => boolean)(),
+          ),
+        )
+        .toBe(true);
+      await changeTask(page, change, step);
+      await expect(panel.getByRole("alert")).toHaveCount(0);
+      await page.evaluate(() =>
+        (Reflect.get(window, "ADE_LATE") as () => void)(),
+      );
+      await expect(panel.locator(".tc-revision")).toContainText(second);
+      await expect(panel.getByRole("alert")).toHaveCount(0);
+    },
+  );
 
 test("a change of status or CI leaves the comparison and the draft of a comment", async ({
   page,
@@ -884,47 +888,60 @@ test("a change of status or CI leaves the comparison and the draft of a comment"
   ).toBeEnabled();
 });
 
-test("a new commit takes a shown comparison away as before", async ({
-  page,
-}) => {
-  const { panel, refresh, say } = await openHandedIn(page, "en");
-  await commitNow(page, "c".repeat(40));
-  await changeTask(page, {}, "head_changed");
-  await expect(panel.getByRole("alert")).toHaveText(say.stale);
-  await expect(panel.locator(".tc-view")).toHaveCount(0);
-  await expect(refresh).toBeEnabled();
-});
+test(
+  "a new commit takes a shown comparison away as before",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { panel, refresh, say } = await openHandedIn(page, "en");
+    await commitNow(page, "c".repeat(40));
+    await changeTask(page, {}, "head_changed");
+    await expect(panel.getByRole("alert")).toHaveText(say.stale);
+    await expect(panel.locator(".tc-view")).toHaveCount(0);
+    await expect(refresh).toBeEnabled();
+  },
+);
 
-test("the words need the task's own folder above them", async ({ page }) => {
-  const { tab, panel, commits, refresh, say } = await openHandedIn(page, "en");
-  await commitNow(page, "c".repeat(40));
-  await refresh.click();
-  await expect(panel.getByRole("status")).toHaveText(say.wentOn);
-  const folder = tab
-    .locator(".tab-actions")
-    .getByRole("combobox", { name: say.folder, exact: true });
-  await folder.click();
-  await page.getByRole("option", { name: say.projectFolder }).click();
-  await expect(commits.getByRole("heading", { level: 4 })).not.toHaveText(
-    say.commits,
-  );
-  await expect(panel.getByRole("alert")).toHaveText(say.stale);
-  await expect(panel).not.toContainText(say.wentOn);
-  await folder.click();
-  await page.getByRole("option", { name: "items" }).click();
-  await expect(panel.getByRole("status")).toHaveText(say.wentOn);
-});
+test(
+  "the words need the task's own folder above them",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { tab, panel, commits, refresh, say } = await openHandedIn(
+      page,
+      "en",
+    );
+    await commitNow(page, "c".repeat(40));
+    await refresh.click();
+    await expect(panel.getByRole("status")).toHaveText(say.wentOn);
+    const folder = tab
+      .locator(".tab-actions")
+      .getByRole("combobox", { name: say.folder, exact: true });
+    await folder.click();
+    await page.getByRole("option", { name: say.projectFolder }).click();
+    await expect(commits.getByRole("heading", { level: 4 })).not.toHaveText(
+      say.commits,
+    );
+    await expect(panel.getByRole("alert")).toHaveText(say.stale);
+    await expect(panel).not.toContainText(say.wentOn);
+    await folder.click();
+    await page.getByRole("option", { name: "items" }).click();
+    await expect(panel.getByRole("status")).toHaveText(say.wentOn);
+  },
+);
 
-test("an older core without the commits keeps the words of before", async ({
-  page,
-}) => {
-  const { tab, panel, commits, refresh, say } = await openHandedIn(page, "en", [
-    "worktree_changes",
-  ]);
-  await commitNow(page, "c".repeat(40));
-  await refresh.click();
-  await expect(panel.getByRole("alert")).toHaveText(say.stale);
-  await expect(panel).not.toContainText(say.wentOn);
-  await expect(tab.locator(".folder-changes")).toBeVisible();
-  await expect(commits).toHaveCount(0);
-});
+test(
+  "an older core without the commits keeps the words of before",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { tab, panel, commits, refresh, say } = await openHandedIn(
+      page,
+      "en",
+      ["worktree_changes"],
+    );
+    await commitNow(page, "c".repeat(40));
+    await refresh.click();
+    await expect(panel.getByRole("alert")).toHaveText(say.stale);
+    await expect(panel).not.toContainText(say.wentOn);
+    await expect(tab.locator(".folder-changes")).toBeVisible();
+    await expect(commits).toHaveCount(0);
+  },
+);

@@ -27,6 +27,36 @@ export function receiptName(engine, shard) {
   return `ade-shard-selection-${engine}-${shard}-of-${browserShards[engine]}`;
 }
 
+// The tag of the tests that WebKit runs only in the night run of main.
+// Chromium runs them every time.
+export const nightTag = "@nightly-webkit";
+
+/**
+ * What the shards of an engine had to run: at night the whole list, otherwise
+ * the list without the tests that WebKit leaves to the night. Each runner names
+ * those in `nightOnly`, and all of them must name the same.
+ */
+export function requiredShards(engine, shards, night) {
+  const nightOnly = shards[0].nightOnly ?? [];
+  if (engine !== "webkit" && shards.some((shard) => shard.nightOnly?.length))
+    throw new Error(`${engineNames[engine]} leaves no test to the night run`);
+  for (const shard of shards)
+    if ((shard.nightOnly ?? []).join() !== nightOnly.join())
+      throw new Error("The runners left different tests to the night run");
+  const left = new Set(nightOnly);
+  if (nightOnly.some((id) => !shards[0].baseline.includes(id)))
+    throw new Error("The runners left unknown tests to the night run");
+  return {
+    nightOnly,
+    shards: night
+      ? shards
+      : shards.map(({ baseline, selected }) => ({
+          baseline: baseline.filter((id) => !left.has(id)),
+          selected,
+        })),
+  };
+}
+
 export function verifyBrowserShards(first, ...rest) {
   const { baseline } = first;
   const expected = new Set(baseline);
@@ -91,8 +121,17 @@ if (
         readFileSync(join(directory, name, "browser-selection.json"), "utf8"),
       ),
     );
+    const required = requiredShards(engine, shards, plan?.night);
+    const count = verifyBrowserShards(...required.shards);
+    const atNight = required.nightOnly.length;
     console.log(
-      `${engine}: ${verifyBrowserShards(...shards)} test IDs across ${shards.length} shards`,
+      `${engine}: ${count} test IDs across ${shards.length} shards${
+        atNight
+          ? plan?.night
+            ? `, ${atNight} of them only at night`
+            : `, ${atNight} left to the night run`
+          : ""
+      }`,
     );
   }
 }

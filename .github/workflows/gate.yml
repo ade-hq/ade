@@ -22,8 +22,8 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: Job to run after the plan
-        required: true
+        description: Job to run after the plan, unless it is the night run
+        required: false
         type: choice
         options:
           - browser-webkit
@@ -44,6 +44,12 @@ on:
         type: choice
         default: all
         options: [all, "1", "2", "3", "4", "5", "6"]
+      # GitHub can drop a scheduled run when it is busy. This input starts the
+      # same run by hand; scripts/ci/lane.mjs takes it on main only.
+      night:
+        description: The whole night run of main, in place of a job
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -51,13 +57,16 @@ permissions:
 concurrency:
   # One active run in each of four queues. The launcher assigns a stable
   # queue to the work branch and replaces only runs for that branch.
-  # Nightly and legacy full refs use queue 0; main and diagnostics are separate,
-  # and so is each shard of a manual browser run.
+  # Legacy full refs use queue 0; main and diagnostics are separate, and so is
+  # each shard of a manual browser run. The night run, scheduled or by hand, has
+  # a queue of its own and is not stopped for a branch: no other run has the
+  # cases that WebKit leaves to it.
   group: >-
-    ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/queue-1/') && 'ade-full-gates-1' ||
+    ${{ (github.event_name == 'schedule' || inputs.night) && 'ade-night' ||
+    github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/queue-1/') && 'ade-full-gates-1' ||
     github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/queue-2/') && 'ade-full-gates-2' ||
     github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/queue-3/') && 'ade-full-gates-3' ||
-    (github.event_name == 'schedule' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/'))) && 'ade-full-gates-0' ||
+    github.event_name == 'push' && startsWith(github.ref, 'refs/heads/full/') && 'ade-full-gates-0' ||
     format('ade-gate-{0}-{1}-{2}', github.event_name, github.ref, inputs.job || 'all') }}${{
     inputs.shard && inputs.shard != 'all' && format('-shard-{0}', inputs.shard) || '' }}
   queue: max
@@ -89,6 +98,7 @@ jobs:
       job: ${{ steps.lane.outputs.job }}
       shards: ${{ steps.lane.outputs.shards }}
       job-plan: ${{ steps.lane.outputs.job-plan }}
+      night: ${{ steps.lane.outputs.night }}
       skip-browser: ${{ steps.lane.outputs.skip-browser }}
       skip-phone: ${{ steps.lane.outputs.skip-phone }}
       skip-desktop: ${{ steps.lane.outputs.skip-desktop }}
@@ -122,6 +132,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           DIAGNOSTIC_JOB: ${{ inputs.job }}
           DIAGNOSTIC_SHARD: ${{ inputs.shard }}
+          NIGHT: ${{ inputs.night }}
           BEFORE: ${{ github.event.before }}
         run: node scripts/ci/lane.mjs >> "$GITHUB_OUTPUT"
 
@@ -268,6 +279,7 @@ jobs:
           LANE: ${{ needs.plan.outputs.lane }}
           ADE_BROWSER_SHARD: ${{ matrix.shard }}
           ADE_BROWSER_TIMINGS: "1"
+          ADE_BROWSER_NIGHT: ${{ needs.plan.outputs.night }}
         run: |
           # A part that takes 80% of its limit says so, green or red: the parts need another
           # split before a run is cut.
@@ -866,7 +878,7 @@ jobs:
       ]
     if: >-
       ${{ always() && github.repository == 'ade-hq/ade' &&
-      (github.event_name == 'schedule' ||
+      (github.event_name == 'schedule' || needs.plan.outputs.night == 'true' ||
       (github.event_name == 'push' && needs.plan.outputs.lane != 'shots' && needs.plan.outputs.lane != 'shots-webkit')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -181,9 +181,10 @@ test("branch gates use four queues and main has a separate group", () => {
       ),
     );
   }
+  // The night run, by schedule or by hand, and only group runs in queue 0.
   assert.match(
     workflow.concurrency.group,
-    /github\.event_name == 'schedule'.*startsWith\(github\.ref, 'refs\/heads\/full\/'\)\)\) && 'ade-full-gates-0'/,
+    /^\$\{\{ \(github\.event_name == 'schedule' \|\| inputs\.night\) && 'ade-night' \|\|[^]*\|\|\s+github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/heads\/full\/'\) && 'ade-full-gates-0' \|\|/,
   );
   assert.ok(
     workflow.concurrency.group.includes(
@@ -592,3 +593,182 @@ test("two manual shards of one engine do not wait for each other", () => {
     workflow.concurrency.group,
   );
 });
+
+// lane.mjs as the plan job runs it for a manual run with the input `night`.
+function nightByHand({ ref = "refs/heads/main", shard = "all" } = {}) {
+  return spawnSync(
+    process.execPath,
+    [new URL("../lane.mjs", import.meta.url).pathname],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        EVENT: "workflow_dispatch",
+        GITHUB_REF: ref,
+        DIAGNOSTIC_JOB: "",
+        DIAGNOSTIC_SHARD: shard,
+        NIGHT: "true",
+      },
+    },
+  );
+}
+
+test("a night run by hand has the jobs of the scheduled one", () => {
+  const scheduled = planFor([], "refs/heads/main", "schedule");
+  assert.equal(scheduled.plan.night, true);
+  const { status, stdout, stderr } = nightByHand();
+  assert.equal(status, 0, stderr);
+  const lines = stdout.split("\n");
+  for (const line of ["lane=full", "night=true", "job="])
+    assert.ok(lines.includes(line), stdout);
+  assert.ok(
+    lines.includes(`job-plan=${JSON.stringify(scheduled.plan)}`),
+    stdout,
+  );
+});
+
+test("a night run by hand takes main and every shard only", () => {
+  for (const [input, message] of [
+    [{ ref: fullRef }, `The night run takes main only, not ${fullRef}`],
+    [{ shard: "2" }, "The night run takes every shard, not shard 2"],
+  ]) {
+    const { status, stdout, stderr } = nightByHand(input);
+    assert.equal(status, 1);
+    assert.equal(stdout, "");
+    assert.ok(stderr.includes(`Error: ${message}\n`), stderr);
+  }
+});
+
+test("no other run is the night's", () => {
+  for (const ref of [fullRef, "refs/heads/main"])
+    assert.equal(planFor(ui, ref).plan.night, false);
+  const { status, outputs } = manualRun("browser-webkit", "all");
+  assert.equal(status, 0);
+  assert.equal(outputs.night, "false");
+});
+
+test("the browser runner and the check of its receipts get one answer", () => {
+  const { plan, gate, ...jobs } = workflow.jobs;
+  const choose = plan.steps.find(({ id }) => id === "lane");
+  assert.equal(choose.env.NIGHT, "${{ inputs.night }}");
+  assert.equal(plan.outputs.night, "${{ steps.lane.outputs.night }}");
+  for (const job of browser)
+    assert.equal(
+      jobs[job].steps.find(({ name }) => name === "Run browser e2e").env
+        .ADE_BROWSER_NIGHT,
+      "${{ needs.plan.outputs.night }}",
+    );
+  assert.equal(
+    gate.steps.find(({ run }) => run?.includes("browser-shards.mjs")).env
+      .GATE_JOB_PLAN,
+    "${{ needs.plan.outputs.job-plan }}",
+  );
+  assert.ok(gate.if.includes("needs.plan.outputs.night == 'true'"));
+});
+
+// The receipts when WebKit leaves the tests c and h to the night run.
+const nightOnly = ["c", "h"];
+function receiptsWithNight(webkitRanThem) {
+  const receipts = fullReceipts();
+  for (const [name, receipt] of Object.entries(receipts)) {
+    const webkit = name.includes("-webkit-");
+    receipt.nightOnly = webkit ? nightOnly : [];
+    if (webkit && !webkitRanThem)
+      receipt.selected = receipt.selected.filter(
+        (id) => !nightOnly.includes(id),
+      );
+  }
+  return receipts;
+}
+
+function verifyFor(event, receipts) {
+  const directory = mkdtempSync(join(tmpdir(), "ade-night-"));
+  try {
+    for (const [name, receipt] of Object.entries(receipts)) {
+      mkdirSync(join(directory, name));
+      writeFileSync(
+        join(directory, name, "browser-selection.json"),
+        JSON.stringify(receipt),
+      );
+    }
+    const { plan } =
+      event === "schedule"
+        ? planFor([], "refs/heads/main", "schedule")
+        : planFor(ui);
+    return spawnSync(
+      process.execPath,
+      [new URL("../browser-shards.mjs", import.meta.url).pathname, directory],
+      {
+        encoding: "utf8",
+        env: { ...process.env, GATE_JOB_PLAN: JSON.stringify(plan) },
+      },
+    );
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+}
+
+for (const [description, event, ran, webkit] of [
+  [
+    "the night run has every test in WebKit",
+    "schedule",
+    true,
+    "12 test IDs across 6 shards, 2 of them only at night",
+  ],
+  [
+    "a branch leaves the night's tests out of WebKit alone",
+    "push",
+    false,
+    "10 test IDs across 6 shards, 2 left to the night run",
+  ],
+])
+  test(description, () => {
+    const result = verifyFor(event, receiptsWithNight(ran));
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      result.stdout,
+      `webkit: ${webkit}\nchromium: 12 test IDs across 5 shards\n`,
+    );
+  });
+
+for (const [description, event, ran, change, message] of [
+  [
+    "a night run without the night's tests",
+    "schedule",
+    false,
+    () => {},
+    "Missing test IDs: c, h",
+  ],
+  [
+    "a branch run with the night's tests",
+    "push",
+    true,
+    () => {},
+    "Unexpected test ID h",
+  ],
+  [
+    "Chromium that leaves tests to the night run",
+    "push",
+    false,
+    (receipts) => {
+      receipts[lastChromium].nightOnly = nightOnly;
+    },
+    "Chromium leaves no test to the night run",
+  ],
+  [
+    "a WebKit runner that leaves other tests to the night run",
+    "push",
+    false,
+    (receipts) => {
+      receipts[lastWebkit].nightOnly = ["c"];
+    },
+    "The runners left different tests to the night run",
+  ],
+])
+  test(`${description} fails the gate`, () => {
+    const receipts = receiptsWithNight(ran);
+    change(receipts);
+    const { status, stderr } = verifyFor(event, receipts);
+    assert.equal(status, 1);
+    assert.ok(stderr.includes(`Error: ${message}\n`), stderr);
+  });

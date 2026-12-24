@@ -261,44 +261,51 @@ for (const { width, height } of [
       }
     });
 
-    test("on a phone the first part that needs attention is open", async ({
-      page,
-    }) => {
-      test.skip(!phone, "a wide window shows every part as a card");
-      await openPage(page, `${granit}&tab=tasks`);
-      // F-90 asks the owner a question: the messages come first.
-      let task = await openTask(
-        page,
-        "F-90",
-        "Ответы об ошибках в формате RFC 9457",
+    // What no width changes runs at one width.
+    if (width === 390)
+      test(
+        "on a phone the first part that needs attention is open",
+        { tag: "@nightly-webkit" },
+        async ({ page }) => {
+          await openPage(page, `${granit}&tab=tasks`);
+          // F-90 asks the owner a question: the messages come first.
+          let task = await openTask(
+            page,
+            "F-90",
+            "Ответы об ошибках в формате RFC 9457",
+          );
+          const toggle = (name: string) =>
+            part(task, name).locator(".task-part-toggle");
+          await expect(toggle("Переписка агентов")).toHaveAttribute(
+            "aria-expanded",
+            "true",
+          );
+          for (const name of ["Путь задачи", "Запрос", "Ревью", "Проверки"])
+            await expect(toggle(name), name).toHaveAttribute(
+              "aria-expanded",
+              "false",
+            );
+          // Each folded part says in one line what is in it.
+          await expect(toggle("Путь задачи")).toContainText("сейчас: Лид");
+          await page
+            .getByRole("article")
+            .getByRole("button", { name: "Все задачи", exact: true })
+            .click();
+          // F-92's worker stopped without returning it: the path comes first.
+          task = await openTask(
+            page,
+            "F-92",
+            "Пагинация курсором в /v2/orders",
+          );
+          await expect(toggle("Путь задачи")).toHaveAttribute(
+            "aria-expanded",
+            "true",
+          );
+          await expect(part(task, "Путь задачи")).toContainText(
+            "ход закончен, задача не сдана",
+          );
+        },
       );
-      const toggle = (name: string) =>
-        part(task, name).locator(".task-part-toggle");
-      await expect(toggle("Переписка агентов")).toHaveAttribute(
-        "aria-expanded",
-        "true",
-      );
-      for (const name of ["Путь задачи", "Запрос", "Ревью", "Проверки"])
-        await expect(toggle(name), name).toHaveAttribute(
-          "aria-expanded",
-          "false",
-        );
-      // Each folded part says in one line what is in it.
-      await expect(toggle("Путь задачи")).toContainText("сейчас: Лид");
-      await page
-        .getByRole("article")
-        .getByRole("button", { name: "Все задачи", exact: true })
-        .click();
-      // F-92's worker stopped without returning it: the path comes first.
-      task = await openTask(page, "F-92", "Пагинация курсором в /v2/orders");
-      await expect(toggle("Путь задачи")).toHaveAttribute(
-        "aria-expanded",
-        "true",
-      );
-      await expect(part(task, "Путь задачи")).toContainText(
-        "ход закончен, задача не сдана",
-      );
-    });
 
     test("the request and how far each message got", async ({ page }, info) => {
       await openPage(page, `${granit}&tab=tasks`);
@@ -549,29 +556,34 @@ for (const { width, height } of [
       await capture(page, info, "checks-missing", checks);
     });
 
-    test("the owner writes the first note of an empty thread", async ({
-      page,
-    }, info) => {
-      await openPage(page, `${granit}&tab=tasks`);
-      const task = await openTask(page, "F-97", "Схема v2: таблицы");
-      await openPart(task, "Переписка агентов");
-      const messages = part(task, "Переписка агентов");
-      await expect(messages).toContainText(
-        "Агенты пока не писали друг другу по этой задаче.",
+    if (width === 390)
+      test(
+        "the owner writes the first note of an empty thread",
+        { tag: "@nightly-webkit" },
+        async ({ page }, info) => {
+          await openPage(page, `${granit}&tab=tasks`);
+          const task = await openTask(page, "F-97", "Схема v2: таблицы");
+          await openPart(task, "Переписка агентов");
+          const messages = part(task, "Переписка агентов");
+          await expect(messages).toContainText(
+            "Агенты пока не писали друг другу по этой задаче.",
+          );
+          const field = messages.getByRole("textbox", { name: "Кому: Лид" });
+          await expect(field).toBeVisible();
+          await capture(page, info, "write-first", messages);
+          await field.fill("Сначала таблицы, потом перенос данных.");
+          await messages
+            .getByRole("button", { name: "Отправить", exact: true })
+            .click();
+          const thread = messages.getByRole("list", {
+            name: "Переписка агентов",
+          });
+          await expect(thread.getByRole("listitem")).toHaveCount(1);
+          await expect(thread).toContainText(
+            "Сначала таблицы, потом перенос данных.",
+          );
+        },
       );
-      const field = messages.getByRole("textbox", { name: "Кому: Лид" });
-      await expect(field).toBeVisible();
-      await capture(page, info, "write-first", messages);
-      await field.fill("Сначала таблицы, потом перенос данных.");
-      await messages
-        .getByRole("button", { name: "Отправить", exact: true })
-        .click();
-      const thread = messages.getByRole("list", { name: "Переписка агентов" });
-      await expect(thread.getByRole("listitem")).toHaveCount(1);
-      await expect(thread).toContainText(
-        "Сначала таблицы, потом перенос данных.",
-      );
-    });
 
     test("closed tasks of each outcome and the owner's actions", async ({
       page,

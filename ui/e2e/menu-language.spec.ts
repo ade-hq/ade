@@ -68,24 +68,26 @@ const told = (page: Page) =>
   page.evaluate(() => Reflect.get(window, "adeMenuTold") as Told);
 const canOpen = async (page: Page) => (await told(page)).ready.at(-1);
 
-test("the menu takes the language chosen in «Настройки» without a reload", async ({
-  page,
-}) => {
-  await onMac(page);
-  await addWindow(page);
-  await noteMenu(page);
-  await page.goto("/?data=demo&section=settings&settings=general");
-  await expect(page.locator("[data-ui-ready]")).toBeVisible();
-  await expect
-    .poll(async () => (await told(page)).newTerminal)
-    .toEqual(["Новый терминал"]);
-  await page.getByRole("combobox", { name: "Язык" }).click();
-  await page.getByRole("option", { name: "English" }).click();
-  await expect(page.locator("html")).toHaveAttribute("lang", "en");
-  await expect
-    .poll(async () => (await told(page)).newTerminal)
-    .toEqual(["Новый терминал", "New Terminal"]);
-});
+test(
+  "the menu takes the language chosen in «Настройки» without a reload",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await onMac(page);
+    await addWindow(page);
+    await noteMenu(page);
+    await page.goto("/?data=demo&section=settings&settings=general");
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    await expect
+      .poll(async () => (await told(page)).newTerminal)
+      .toEqual(["Новый терминал"]);
+    await page.getByRole("combobox", { name: "Язык" }).click();
+    await page.getByRole("option", { name: "English" }).click();
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
+    await expect
+      .poll(async () => (await told(page)).newTerminal)
+      .toEqual(["Новый терминал", "New Terminal"]);
+  },
+);
 
 test("«New Terminal» can run while ⌘T would open a terminal", async ({
   page,
@@ -128,13 +130,17 @@ test("«New Terminal» can run while ⌘T would open a terminal", async ({
   await expect.poll(() => canOpen(page)).toBe(false);
 });
 
-test("a window without a menu bar tells it nothing", async ({ page }) => {
-  await addWindow(page);
-  await noteMenu(page);
-  await page.goto("/?data=demo&project=demo-lotos");
-  await expect(page.locator("#project-title")).toBeVisible();
-  expect(await told(page)).toEqual({ newTerminal: [], ready: [] });
-});
+test(
+  "a window without a menu bar tells it nothing",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await addWindow(page);
+    await noteMenu(page);
+    await page.goto("/?data=demo&project=demo-lotos");
+    await expect(page.locator("#project-title")).toBeVisible();
+    expect(await told(page)).toEqual({ newTerminal: [], ready: [] });
+  },
+);
 
 /** A project the core does not have yet when the window opens. */
 const added = project(

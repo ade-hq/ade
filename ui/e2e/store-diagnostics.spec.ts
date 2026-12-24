@@ -404,90 +404,96 @@ test("a paired phone shows a failed migration before projects and exports on req
   ]);
 });
 
-test("startup recovers after reconnect and drops stale diagnostics on disconnect", async ({
-  page,
-}) => {
-  await stubClipboard(page);
-  await openStore(page, { initial: "opening", lang: "en" });
-  const card = page.locator(".store-startup");
-  await expect(card.getByRole("heading")).toHaveText("Opening the database");
-  await page.evaluate(() => window.ADE_TEST_STORE.state("migrating"));
-  await expect(card.getByRole("heading")).toHaveText("Updating the database");
-  await expect(
-    card.getByRole("button", { name: "Export diagnostics" }),
-  ).toHaveCount(0);
-  await page.evaluate(() => window.ADE_TEST_STORE.state("unavailable"));
-  await expect(card.getByRole("heading")).toHaveText(
-    "The core could not open the database",
-  );
-  await card.getByRole("button", { name: "Export diagnostics" }).click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: "Copy diagnostics" }).click();
-  await page.evaluate(() => {
-    window.ADE_TEST_STORE.state("offline");
-    window.ADE_TEST_STORE.disconnect();
-  });
-  const failed = page.locator('[data-core="failed"]');
-  await expect(failed).toBeVisible();
-  await expect(card).toHaveCount(0);
-  await expect(page.locator(".store-export-dialog")).toHaveCount(0);
-  await finishClipboard(page, false);
-  await expect(page.getByText(/Could not copy automatically/)).toHaveCount(0);
-  // Keep automatic reconnects offline until the user actually activates Retry.
-  await page.evaluate(() => {
-    window.addEventListener(
-      "click",
-      (event) => {
-        if (
-          event.target instanceof Element &&
-          event.target.closest('[data-core="failed"] button')
-        ) {
-          window.ADE_TEST_STORE.state("ok");
-        }
-      },
-      { capture: true, once: true },
+test(
+  "startup recovers after reconnect and drops stale diagnostics on disconnect",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await stubClipboard(page);
+    await openStore(page, { initial: "opening", lang: "en" });
+    const card = page.locator(".store-startup");
+    await expect(card.getByRole("heading")).toHaveText("Opening the database");
+    await page.evaluate(() => window.ADE_TEST_STORE.state("migrating"));
+    await expect(card.getByRole("heading")).toHaveText("Updating the database");
+    await expect(
+      card.getByRole("button", { name: "Export diagnostics" }),
+    ).toHaveCount(0);
+    await page.evaluate(() => window.ADE_TEST_STORE.state("unavailable"));
+    await expect(card.getByRole("heading")).toHaveText(
+      "The core could not open the database",
     );
-  });
-  await failed.getByRole("button").click();
-  await expect(page.locator("#project-title")).toHaveText(project.name);
-  await expect(page).toHaveURL(/tab=worktree/);
-  await expect(card).toHaveCount(0);
-});
+    await card.getByRole("button", { name: "Export diagnostics" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Copy diagnostics" }).click();
+    await page.evaluate(() => {
+      window.ADE_TEST_STORE.state("offline");
+      window.ADE_TEST_STORE.disconnect();
+    });
+    const failed = page.locator('[data-core="failed"]');
+    await expect(failed).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await expect(page.locator(".store-export-dialog")).toHaveCount(0);
+    await finishClipboard(page, false);
+    await expect(page.getByText(/Could not copy automatically/)).toHaveCount(0);
+    // Keep automatic reconnects offline until the user actually activates Retry.
+    await page.evaluate(() => {
+      window.addEventListener(
+        "click",
+        (event) => {
+          if (
+            event.target instanceof Element &&
+            event.target.closest('[data-core="failed"] button')
+          ) {
+            window.ADE_TEST_STORE.state("ok");
+          }
+        },
+        { capture: true, once: true },
+      );
+    });
+    await failed.getByRole("button").click();
+    await expect(page.locator("#project-title")).toHaveText(project.name);
+    await expect(page).toHaveURL(/tab=worktree/);
+    await expect(card).toHaveCount(0);
+  },
+);
 
-test("Reconnect from a degraded core opens the original project", async ({
-  page,
-}) => {
-  await openStore(page, { initial: "unavailable", lang: "en" });
-  const card = page.locator(".store-startup");
-  await expect(card.getByRole("heading")).toHaveText(
-    "The core could not open the database",
-  );
-  await page.evaluate(() => window.ADE_TEST_STORE.state("ok"));
-  await card.getByRole("button", { name: "Reconnect", exact: true }).click();
-  await expect(page.locator("#project-title")).toHaveText(project.name);
-  await expect(page).toHaveURL(/tab=worktree/);
-  await expect(card).toHaveCount(0);
-  const requests = await page.evaluate(() => window.ADE_TEST_STORE.requests);
-  expect(
-    requests.filter((op) => op === "core.status").length,
-  ).toBeGreaterThanOrEqual(2);
-  expect(requests).toContain("events.subscribe");
-});
+test(
+  "Reconnect from a degraded core opens the original project",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openStore(page, { initial: "unavailable", lang: "en" });
+    const card = page.locator(".store-startup");
+    await expect(card.getByRole("heading")).toHaveText(
+      "The core could not open the database",
+    );
+    await page.evaluate(() => window.ADE_TEST_STORE.state("ok"));
+    await card.getByRole("button", { name: "Reconnect", exact: true }).click();
+    await expect(page.locator("#project-title")).toHaveText(project.name);
+    await expect(page).toHaveURL(/tab=worktree/);
+    await expect(card).toHaveCount(0);
+    const requests = await page.evaluate(() => window.ADE_TEST_STORE.requests);
+    expect(
+      requests.filter((op) => op === "core.status").length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(requests).toContain("events.subscribe");
+  },
+);
 
-test("a window open all the time shows the projects once the core opens a held store", async ({
-  page,
-}) => {
-  await openStore(page, { initial: "locked", lang: "ru" });
-  const card = page.locator('[data-store-state="locked"]');
-  await expect(card.getByRole("heading")).toHaveText("База данных занята");
-  await expect(card).toContainText(
-    "Её держит другая копия adehq или другая программа. Закройте её. adehq пробует снова сам и откроет базу, когда она освободится.",
-  );
-  await page.evaluate(() => window.ADE_TEST_STORE.state("ok"));
-  await expect(page.locator("#project-title")).toHaveText(project.name);
-  await expect(page.locator(".store-startup")).toHaveCount(0);
-});
+test(
+  "a window open all the time shows the projects once the core opens a held store",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openStore(page, { initial: "locked", lang: "ru" });
+    const card = page.locator('[data-store-state="locked"]');
+    await expect(card.getByRole("heading")).toHaveText("База данных занята");
+    await expect(card).toContainText(
+      "Её держит другая копия adehq или другая программа. Закройте её. adehq пробует снова сам и откроет базу, когда она освободится.",
+    );
+    await page.evaluate(() => window.ADE_TEST_STORE.state("ok"));
+    await expect(page.locator("#project-title")).toHaveText(project.name);
+    await expect(page.locator(".store-startup")).toHaveCount(0);
+  },
+);
 
 for (const chooseProject of [true, false]) {
   test(`a degraded desktop upgrade has one recovery and returns to ${chooseProject ? "the selected project" : "Settings"}`, async ({
@@ -699,17 +705,25 @@ test("Linux desktop offers selectable diagnostics and reports a missing backup",
   ).toBeFocused();
 });
 
-test("an absent desktop core shows the existing connection recovery", async ({
-  page,
-}) => {
-  await openStore(page, { initial: "offline", desktopMode: true, lang: "en" });
-  await expect(page.locator('[data-core="failed"]')).toBeVisible();
-  await expect(page.locator(".store-startup")).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: "Export diagnostics" }),
-  ).toHaveCount(0);
-  expect(await page.evaluate(() => window.ADE_TEST_STORE.requests)).toEqual([]);
-});
+test(
+  "an absent desktop core shows the existing connection recovery",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await openStore(page, {
+      initial: "offline",
+      desktopMode: true,
+      lang: "en",
+    });
+    await expect(page.locator('[data-core="failed"]')).toBeVisible();
+    await expect(page.locator(".store-startup")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Export diagnostics" }),
+    ).toHaveCount(0);
+    expect(await page.evaluate(() => window.ADE_TEST_STORE.requests)).toEqual(
+      [],
+    );
+  },
+);
 
 for (const lang of ["en", "ru"] as const) {
   for (const [status, en, ru] of [
@@ -734,37 +748,39 @@ for (const lang of ["en", "ru"] as const) {
       "Состояние копии базы перед обновлением неизвестно.",
     ],
   ] as const) {
-    test(`describes a ${status} pre-upgrade backup in ${lang}`, async ({
-      page,
-    }) => {
-      await openStore(page, {
-        initial: "migration_failed",
-        desktopMode: true,
-        backupMissing: status === "missing",
-        backup:
-          status === "reported" || status === "unknown" ? status : undefined,
-        lang,
-      });
-      const card = page.locator(".store-startup-card");
-      await expect(
-        card.getByText(lang === "en" ? en : ru, { exact: true }),
-      ).toBeVisible();
-      await card
-        .getByRole("button", {
-          name: lang === "en" ? "Export diagnostics" : "Экспорт диагностики",
-          exact: true,
-        })
-        .click();
-      const dialog = page.getByRole("dialog");
-      const output = await dialog.getByRole("textbox").inputValue();
-      expect(JSON.parse(output)).toEqual({
-        version: 1,
-        core_state: "degraded",
-        store_state: "migration_failed",
-        schema_version: 26,
-        backup_status: status,
-      });
-    });
+    test(
+      `describes a ${status} pre-upgrade backup in ${lang}`,
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        await openStore(page, {
+          initial: "migration_failed",
+          desktopMode: true,
+          backupMissing: status === "missing",
+          backup:
+            status === "reported" || status === "unknown" ? status : undefined,
+          lang,
+        });
+        const card = page.locator(".store-startup-card");
+        await expect(
+          card.getByText(lang === "en" ? en : ru, { exact: true }),
+        ).toBeVisible();
+        await card
+          .getByRole("button", {
+            name: lang === "en" ? "Export diagnostics" : "Экспорт диагностики",
+            exact: true,
+          })
+          .click();
+        const dialog = page.getByRole("dialog");
+        const output = await dialog.getByRole("textbox").inputValue();
+        expect(JSON.parse(output)).toEqual({
+          version: 1,
+          core_state: "degraded",
+          store_state: "migration_failed",
+          schema_version: 26,
+          backup_status: status,
+        });
+      },
+    );
   }
 
   for (const held of [false, true]) {

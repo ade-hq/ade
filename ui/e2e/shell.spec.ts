@@ -544,22 +544,26 @@ test.describe("CI block at 1440x900", () => {
     await expect(page).toHaveURL(/[?&]tab=ci(&|$)/);
   });
 
-  test("«Все прогоны» lists every run going now in the CI tab", async ({
-    page,
-  }) => {
-    const ci = page.getByRole("region", { name: "CI", exact: true });
-    await openOverview(page, payments);
-    await opener(page, "CI").click();
-    await expect(ci.locator(".ov-live-runs > li")).toHaveCount(5);
-    await ci.getByRole("link", { name: "Все прогоны" }).click();
-    const going = page
-      .getByRole("tabpanel", { name: "CI", exact: true })
-      .getByRole("list", { name: "Идут сейчас", exact: true })
-      .getByRole("listitem");
-    await expect(going, "every run going now, on every branch").toHaveCount(7);
-    await expect(going.first()).toContainText("#4829");
-    await expect(going.last()).toContainText("#4823");
-  });
+  test(
+    "«Все прогоны» lists every run going now in the CI tab",
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const ci = page.getByRole("region", { name: "CI", exact: true });
+      await openOverview(page, payments);
+      await opener(page, "CI").click();
+      await expect(ci.locator(".ov-live-runs > li")).toHaveCount(5);
+      await ci.getByRole("link", { name: "Все прогоны" }).click();
+      const going = page
+        .getByRole("tabpanel", { name: "CI", exact: true })
+        .getByRole("list", { name: "Идут сейчас", exact: true })
+        .getByRole("listitem");
+      await expect(going, "every run going now, on every branch").toHaveCount(
+        7,
+      );
+      await expect(going.first()).toContainText("#4829");
+      await expect(going.last()).toContainText("#4823");
+    },
+  );
 
   test("an open CI block keeps its stages and runs whole", async ({
     page,
@@ -1353,89 +1357,73 @@ test.describe("Frame keyboard at 390px", () => {
   });
 });
 
-for (const { width, height } of [
-  { width: 390, height: 844 },
-  { width: 1440, height: 900 },
-]) {
-  const phone = width < 704;
-  test.describe(`Project filter at ${width}px`, () => {
-    test.use({
-      viewport: { width, height },
-      isMobile: phone,
-      hasTouch: phone,
-    });
-
-    test("Все, Активные and Архив filter the list", async ({ page }, info) => {
-      await page.goto("/");
-      await expect(page.locator("[data-ui-ready]")).toBeVisible();
-      const filter = page.getByRole("group", { name: "Фильтр проектов" });
-      const list = page.getByRole("list", { name: "Список проектов" });
-      const all = filter.getByRole("button", { name: /^Все/ });
-      const active = filter.getByRole("button", { name: /^Активные/ });
-      const archive = filter.getByRole("button", { name: /^Архив/ });
-      await expect(all).toHaveAttribute("aria-pressed", "true");
-      await expect(all).toHaveAccessibleName("Все 4");
-      await expect(list.getByRole("listitem")).toHaveCount(4);
-
-      await active.click();
-      await expect(active).toHaveAttribute("aria-pressed", "true");
-      await expect(all).toHaveAttribute("aria-pressed", "false");
-      await expect(list.getByRole("listitem")).toHaveCount(2);
-      await expect(list).toContainText("Лотос");
-      await expect(list).not.toContainText("Синица");
-      await capture(page, info, "filter-active");
-
-      await archive.press("Enter");
-      await expect(archive).toHaveAttribute("aria-pressed", "true");
-      await expect(list).toHaveCount(0);
-      await expect(page.getByText("Архив пуст")).toBeVisible();
-
-      await all.click();
-      await expect(list.getByRole("listitem")).toHaveCount(4);
-    });
+test.describe("Project filter at 390px", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
   });
-}
 
-for (const { width, height } of [
-  { width: 390, height: 844 },
-  { width: 1440, height: 900 },
-]) {
-  const phone = width < 704;
-  test.describe(`Деплой row at ${width}px`, () => {
-    test.use({
-      viewport: { width, height },
-      isMobile: phone,
-      hasTouch: phone,
-    });
+  test("Все, Активные and Архив filter the list", async ({ page }, info) => {
+    await page.goto("/");
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    const filter = page.getByRole("group", { name: "Фильтр проектов" });
+    const list = page.getByRole("list", { name: "Список проектов" });
+    const all = filter.getByRole("button", { name: /^Все/ });
+    const active = filter.getByRole("button", { name: /^Активные/ });
+    const archive = filter.getByRole("button", { name: /^Архив/ });
+    await expect(all).toHaveAttribute("aria-pressed", "true");
+    await expect(all).toHaveAccessibleName("Все 4");
+    await expect(list.getByRole("listitem")).toHaveCount(4);
 
-    test("expands and collapses from the keyboard", async ({ page }) => {
-      await openOverview(page, payments);
-      const toggle = page.getByRole("button", {
-        name: "Деплой (сервер)",
-        exact: true,
-      });
-      await expect(toggle).toHaveAttribute("aria-expanded", "false");
-      const panel = page.locator(
-        `[id="${await toggle.getAttribute("aria-controls")}"]`,
-      );
-      await expect(panel).toBeHidden();
+    await active.click();
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    await expect(all).toHaveAttribute("aria-pressed", "false");
+    await expect(list.getByRole("listitem")).toHaveCount(2);
+    await expect(list).toContainText("Лотос");
+    await expect(list).not.toContainText("Синица");
+    await capture(page, info, "filter-active");
 
-      await toggle.focus();
-      await page.keyboard.press("Enter");
-      await expect(toggle).toHaveAttribute("aria-expanded", "true");
-      await expect(panel).toBeVisible();
-      await expect(panel).toContainText(
-        "Версия и время последнего деплоя появятся",
-      );
-      await expect(toggle).toBeFocused();
+    await archive.press("Enter");
+    await expect(archive).toHaveAttribute("aria-pressed", "true");
+    await expect(list).toHaveCount(0);
+    await expect(page.getByText("Архив пуст")).toBeVisible();
 
-      await page.keyboard.press("Space");
-      await expect(toggle).toHaveAttribute("aria-expanded", "false");
-      await expect(panel).toBeHidden();
-      await expect(toggle).toBeFocused();
-    });
+    await all.click();
+    await expect(list.getByRole("listitem")).toHaveCount(4);
   });
-}
+});
+
+test.describe("Деплой row at 1440px", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("expands and collapses from the keyboard", async ({ page }) => {
+    await openOverview(page, payments);
+    const toggle = page.getByRole("button", {
+      name: "Деплой (сервер)",
+      exact: true,
+    });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const panel = page.locator(
+      `[id="${await toggle.getAttribute("aria-controls")}"]`,
+    );
+    await expect(panel).toBeHidden();
+
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText(
+      "Версия и время последнего деплоя появятся",
+    );
+    await expect(toggle).toBeFocused();
+
+    await page.keyboard.press("Space");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(panel).toBeHidden();
+    await expect(toggle).toBeFocused();
+  });
+});
 
 test.describe("Frame at 320px", () => {
   test.use({

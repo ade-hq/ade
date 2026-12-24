@@ -381,105 +381,57 @@ test("restore targets one copy, cancels by keyboard and reports a new connection
   expect(await restoreCalls(page)).toHaveLength(1);
 });
 
-test("a changed list or a confirmation detached by navigation never starts restore", async ({
-  page,
-}) => {
-  await install(page, {
-    replies: {
-      daily_backup_status: [empty, empty],
-      daily_backup_list: [
-        ready,
-        "hold",
-        ready,
-        { status: "ready", choices: [newer] },
-      ],
-    },
-  });
-  await openGeneral(page);
-  await browse(page);
-  await reviewOlder(page);
-  await confirmation(page)
-    .getByRole("button", { name: "Restore backup" })
-    .click();
-  await expect
-    .poll(() => callNames(page))
-    .toEqual(["daily_backup_status", "daily_backup_list", "daily_backup_list"]);
-  await navigate(page, "projects");
-  await page.evaluate((reply) => window.ADE_TEST_DAILY.finish(reply), ready);
-  expect(await restoreCalls(page)).toEqual([]);
-  await openGeneral(page);
-  await browse(page);
-  await reviewOlder(page);
-  await confirmation(page)
-    .getByRole("button", { name: "Restore backup" })
-    .click();
-  await expect(recovery(page)).toContainText("no longer match");
-  expect(await restoreCalls(page)).toEqual([]);
-});
-
-test("a safe preflight refusal can be dismissed before a fresh list", async ({
-  page,
-}) => {
-  const unavailable = { status: "unavailable", choices: [] };
-  await install(page, {
-    replies: {
-      daily_backup_status: [empty, "hold"],
-      daily_backup_list: [ready, unavailable, ready],
-    },
-  });
-  await openGeneral(page);
-  await browse(page);
-  await reviewOlder(page);
-  await confirmation(page)
-    .getByRole("button", { name: "Restore backup" })
-    .click();
-  const section = recovery(page);
-  await expect(section).toContainText(
-    "matching desktop backup helper is unavailable",
-  );
-  const dismiss = section.getByRole("button", { name: "Dismiss" });
-  await expect(dismiss).toBeEnabled();
-  await expect(
-    picker(page).getByRole("button", { name: "List daily backups" }),
-  ).toBeDisabled();
-
-  await section.getByRole("button", { name: "Check backup status" }).click();
-  await expect(dismiss).toBeDisabled();
-  await page.evaluate(
-    (reply) => window.ADE_TEST_DAILY.finish(reply),
-    unavailable,
-  );
-  await dismiss.click();
-  await expect(section).toHaveCount(0);
-  await browse(page);
-  await expect(picker(page).getByRole("listitem")).toHaveCount(2);
-  expect(await restoreCalls(page)).toEqual([]);
-  expect(await callNames(page)).toEqual([
-    "daily_backup_status",
-    "daily_backup_list",
-    "daily_backup_list",
-    "daily_backup_status",
-    "daily_backup_list",
-  ]);
-});
-
-for (const next of ["pending", "ready"] as const) {
-  test(`a failed restore stays unconfirmed while busy and can resolve to ${next}`, async ({
-    page,
-  }) => {
+test(
+  "a changed list or a confirmation detached by navigation never starts restore",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
     await install(page, {
       replies: {
-        daily_backup_status: [
-          empty,
-          { status: "busy", choices: [] },
-          next === "pending" ? pending : empty,
-          pending,
+        daily_backup_status: [empty, empty],
+        daily_backup_list: [
+          ready,
+          "hold",
+          ready,
+          { status: "ready", choices: [newer] },
         ],
-        daily_backup_list: [ready, ready],
-        daily_backup_restore: [
-          "reject",
-          { status: "restart_failed", choices: [] },
-        ],
+      },
+    });
+    await openGeneral(page);
+    await browse(page);
+    await reviewOlder(page);
+    await confirmation(page)
+      .getByRole("button", { name: "Restore backup" })
+      .click();
+    await expect
+      .poll(() => callNames(page))
+      .toEqual([
+        "daily_backup_status",
+        "daily_backup_list",
+        "daily_backup_list",
+      ]);
+    await navigate(page, "projects");
+    await page.evaluate((reply) => window.ADE_TEST_DAILY.finish(reply), ready);
+    expect(await restoreCalls(page)).toEqual([]);
+    await openGeneral(page);
+    await browse(page);
+    await reviewOlder(page);
+    await confirmation(page)
+      .getByRole("button", { name: "Restore backup" })
+      .click();
+    await expect(recovery(page)).toContainText("no longer match");
+    expect(await restoreCalls(page)).toEqual([]);
+  },
+);
+
+test(
+  "a safe preflight refusal can be dismissed before a fresh list",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const unavailable = { status: "unavailable", choices: [] };
+    await install(page, {
+      replies: {
+        daily_backup_status: [empty, "hold"],
+        daily_backup_list: [ready, unavailable, ready],
       },
     });
     await openGeneral(page);
@@ -490,63 +442,121 @@ for (const next of ["pending", "ready"] as const) {
       .click();
     const section = recovery(page);
     await expect(section).toContainText(
-      "could not confirm the restore outcome",
+      "matching desktop backup helper is unavailable",
     );
-    await expect(section.getByRole("button", { name: "Dismiss" })).toHaveCount(
-      0,
+    const dismiss = section.getByRole("button", { name: "Dismiss" });
+    await expect(dismiss).toBeEnabled();
+    await expect(
+      picker(page).getByRole("button", { name: "List daily backups" }),
+    ).toBeDisabled();
+
+    await section.getByRole("button", { name: "Check backup status" }).click();
+    await expect(dismiss).toBeDisabled();
+    await page.evaluate(
+      (reply) => window.ADE_TEST_DAILY.finish(reply),
+      unavailable,
     );
-    await expect(page.locator("body")).not.toContainText(
-      "/fixture/private-store-path",
-    );
-    await navigate(page, "projects");
-    await expect(section).toBeVisible();
+    await dismiss.click();
+    await expect(section).toHaveCount(0);
+    await browse(page);
+    await expect(picker(page).getByRole("listitem")).toHaveCount(2);
+    expect(await restoreCalls(page)).toEqual([]);
     expect(await callNames(page)).toEqual([
       "daily_backup_status",
       "daily_backup_list",
       "daily_backup_list",
-      "daily_backup_restore",
+      "daily_backup_status",
+      "daily_backup_list",
     ]);
-    const recheck = section.getByRole("button", {
-      name: "Check backup status",
-    });
-    await recheck.click();
-    await expect(section).toContainText("helper is busy");
-    await expect(section.getByRole("button", { name: "Dismiss" })).toHaveCount(
-      0,
-    );
-    await expect(section).toContainText(
-      "could not confirm the restore outcome",
-    );
-    expect(await restoreCalls(page)).toHaveLength(1);
-    await recheck.click();
-    if (next === "ready") {
+  },
+);
+
+for (const next of ["pending", "ready"] as const) {
+  test(
+    `a failed restore stays unconfirmed while busy and can resolve to ${next}`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      await install(page, {
+        replies: {
+          daily_backup_status: [
+            empty,
+            { status: "busy", choices: [] },
+            next === "pending" ? pending : empty,
+            pending,
+          ],
+          daily_backup_list: [ready, ready],
+          daily_backup_restore: [
+            "reject",
+            { status: "restart_failed", choices: [] },
+          ],
+        },
+      });
+      await openGeneral(page);
+      await browse(page);
+      await reviewOlder(page);
+      await confirmation(page)
+        .getByRole("button", { name: "Restore backup" })
+        .click();
+      const section = recovery(page);
       await expect(section).toContainText(
-        "cannot identify which copy is installed",
+        "could not confirm the restore outcome",
       );
-      await expect(section).not.toContainText("was restored");
       await expect(
         section.getByRole("button", { name: "Dismiss" }),
-      ).toBeEnabled();
+      ).toHaveCount(0);
+      await expect(page.locator("body")).not.toContainText(
+        "/fixture/private-store-path",
+      );
+      await navigate(page, "projects");
+      await expect(section).toBeVisible();
+      expect(await callNames(page)).toEqual([
+        "daily_backup_status",
+        "daily_backup_list",
+        "daily_backup_list",
+        "daily_backup_restore",
+      ]);
+      const recheck = section.getByRole("button", {
+        name: "Check backup status",
+      });
+      await recheck.click();
+      await expect(section).toContainText("helper is busy");
+      await expect(
+        section.getByRole("button", { name: "Dismiss" }),
+      ).toHaveCount(0);
+      await expect(section).toContainText(
+        "could not confirm the restore outcome",
+      );
       expect(await restoreCalls(page)).toHaveLength(1);
-      return;
-    }
-    await expect(section).toContainText("A restore was interrupted");
-    expect(await restoreCalls(page)).toHaveLength(1);
-    await section
-      .getByRole("button", { name: "Review pending restore" })
-      .click();
-    await confirmation(page)
-      .getByRole("button", { name: "Retry restore" })
-      .click();
-    await expect(section).toContainText(
-      "verified backup was restored. The core could not start",
-    );
-    await expect(section).not.toContainText("reconnected");
-    expect(await restoreCalls(page)).toEqual([
-      { command: "daily_backup_restore", args: { id: older.id } },
-      { command: "daily_backup_restore", args: { id: interrupted.id } },
-    ]);
-  });
+      await recheck.click();
+      if (next === "ready") {
+        await expect(section).toContainText(
+          "cannot identify which copy is installed",
+        );
+        await expect(section).not.toContainText("was restored");
+        await expect(
+          section.getByRole("button", { name: "Dismiss" }),
+        ).toBeEnabled();
+        expect(await restoreCalls(page)).toHaveLength(1);
+        return;
+      }
+      await expect(section).toContainText("A restore was interrupted");
+      expect(await restoreCalls(page)).toHaveLength(1);
+      await section
+        .getByRole("button", { name: "Review pending restore" })
+        .click();
+      await confirmation(page)
+        .getByRole("button", { name: "Retry restore" })
+        .click();
+      await expect(section).toContainText(
+        "verified backup was restored. The core could not start",
+      );
+      await expect(section).not.toContainText("reconnected");
+      expect(await restoreCalls(page)).toEqual([
+        { command: "daily_backup_restore", args: { id: older.id } },
+        { command: "daily_backup_restore", args: { id: interrupted.id } },
+      ]);
+    },
+  );
 }
 
 test("an initial status failure can be rechecked before any core reply", async ({
@@ -605,98 +615,110 @@ for (const [status, message] of [
   ["unavailable", "The matching desktop backup helper is unavailable."],
   ["mismatch", "its build does not match the core build"],
 ] as const) {
-  test(`an offline startup can recheck an initial ${status} reply`, async ({
-    page,
-  }) => {
-    await install(page, {
-      connection: "offline",
-      replies: { daily_backup_status: [{ status, choices: [] }, pending] },
-    });
-    const panel = recovery(page);
-    await expect(panel).toContainText(message);
-    await expect(panel.getByRole("button", { name: "Dismiss" })).toHaveCount(0);
-    expect(await callNames(page)).toEqual(["daily_backup_status"]);
+  test(
+    `an offline startup can recheck an initial ${status} reply`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      await install(page, {
+        connection: "offline",
+        replies: { daily_backup_status: [{ status, choices: [] }, pending] },
+      });
+      const panel = recovery(page);
+      await expect(panel).toContainText(message);
+      await expect(panel.getByRole("button", { name: "Dismiss" })).toHaveCount(
+        0,
+      );
+      expect(await callNames(page)).toEqual(["daily_backup_status"]);
 
-    await panel.getByRole("button", { name: "Check backup status" }).click();
-    await expect(panel).toContainText("A restore was interrupted");
-    await expect(confirmation(page)).toHaveCount(0);
-    await panel.getByRole("button", { name: "Review pending restore" }).click();
-    await expect(confirmation(page)).toContainText("Dec 17, 2026");
-    await confirmation(page).getByRole("button", { name: "Cancel" }).click();
-    expect(await callNames(page)).toEqual([
-      "daily_backup_status",
-      "daily_backup_status",
-    ]);
-    expect(
-      await page.evaluate(() => window.ADE_TEST_DAILY.coreRequests),
-    ).toEqual([]);
-  });
+      await panel.getByRole("button", { name: "Check backup status" }).click();
+      await expect(panel).toContainText("A restore was interrupted");
+      await expect(confirmation(page)).toHaveCount(0);
+      await panel
+        .getByRole("button", { name: "Review pending restore" })
+        .click();
+      await expect(confirmation(page)).toContainText("Dec 17, 2026");
+      await confirmation(page).getByRole("button", { name: "Cancel" }).click();
+      expect(await callNames(page)).toEqual([
+        "daily_backup_status",
+        "daily_backup_status",
+      ]);
+      expect(
+        await page.evaluate(() => window.ADE_TEST_DAILY.coreRequests),
+      ).toEqual([]);
+    },
+  );
 }
 
 for (const unresolved of [false, true]) {
-  test(`an unsupported recheck ${unresolved ? "preserves unresolved recovery" : "allows dismissal after a startup failure"}`, async ({
-    page,
-  }) => {
-    await install(page, {
-      mode: "windows",
-      connection: "offline",
-      replies: {
-        daily_backup_status: [
-          unresolved ? pending : { status: "failed", choices: [] },
-          "hold",
-        ],
-      },
-    });
-    const panel = recovery(page);
-    const recheck = panel.getByRole("button", { name: "Check backup status" });
-    const dismiss = panel.getByRole("button", { name: "Dismiss" });
-    await recheck.click();
-    await expect(
-      panel.getByRole("button", { name: "Checking daily backups…" }),
-    ).toBeDisabled();
-    await expect(dismiss).toHaveCount(0);
-    await page.evaluate(() =>
-      window.ADE_TEST_DAILY.finish({ status: "unsupported", choices: [] }),
-    );
-    await expect(panel).toContainText("cannot safely hold the core stopped");
-    await expect(recheck).toHaveCount(0);
-    if (unresolved) {
+  test(
+    `an unsupported recheck ${unresolved ? "preserves unresolved recovery" : "allows dismissal after a startup failure"}`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      await install(page, {
+        mode: "windows",
+        connection: "offline",
+        replies: {
+          daily_backup_status: [
+            unresolved ? pending : { status: "failed", choices: [] },
+            "hold",
+          ],
+        },
+      });
+      const panel = recovery(page);
+      const recheck = panel.getByRole("button", {
+        name: "Check backup status",
+      });
+      const dismiss = panel.getByRole("button", { name: "Dismiss" });
+      await recheck.click();
+      await expect(
+        panel.getByRole("button", { name: "Checking daily backups…" }),
+      ).toBeDisabled();
       await expect(dismiss).toHaveCount(0);
-      await expect(page.locator("main[data-daily-offline]")).toBeVisible();
-    } else {
-      await dismiss.click();
-      await expect(panel).toHaveCount(0);
-      await expect(page.locator("main[data-daily-offline]")).toHaveCount(0);
-      await expect(page.locator('[data-core="failed"]')).toBeVisible();
-    }
-    expect(await callNames(page)).toEqual([
-      "daily_backup_status",
-      "daily_backup_status",
-    ]);
-  });
+      await page.evaluate(() =>
+        window.ADE_TEST_DAILY.finish({ status: "unsupported", choices: [] }),
+      );
+      await expect(panel).toContainText("cannot safely hold the core stopped");
+      await expect(recheck).toHaveCount(0);
+      if (unresolved) {
+        await expect(dismiss).toHaveCount(0);
+        await expect(page.locator("main[data-daily-offline]")).toBeVisible();
+      } else {
+        await dismiss.click();
+        await expect(panel).toHaveCount(0);
+        await expect(page.locator("main[data-daily-offline]")).toHaveCount(0);
+        await expect(page.locator('[data-core="failed"]')).toBeVisible();
+      }
+      expect(await callNames(page)).toEqual([
+        "daily_backup_status",
+        "daily_backup_status",
+      ]);
+    },
+  );
 }
 
-test("a healthy startup does not show a recovery banner after a helper status failure", async ({
-  page,
-}) => {
-  await install(page, {
-    replies: {
-      daily_backup_status: [{ status: "failed", choices: [] }],
-      daily_backup_list: [empty],
-    },
-  });
-  await expect(
-    page.locator("main .rail").getByText(teamProject.name, { exact: true }),
-  ).toBeVisible();
-  await expect.poll(() => callNames(page)).toEqual(["daily_backup_status"]);
-  await expect(recovery(page)).toHaveCount(0);
-  await openGeneral(page);
-  await browse(page);
-  await expect(picker(page)).toContainText(
-    "There are no verified daily backups",
-  );
-  await expect(recovery(page)).toHaveCount(0);
-});
+test(
+  "a healthy startup does not show a recovery banner after a helper status failure",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await install(page, {
+      replies: {
+        daily_backup_status: [{ status: "failed", choices: [] }],
+        daily_backup_list: [empty],
+      },
+    });
+    await expect(
+      page.locator("main .rail").getByText(teamProject.name, { exact: true }),
+    ).toBeVisible();
+    await expect.poll(() => callNames(page)).toEqual(["daily_backup_status"]);
+    await expect(recovery(page)).toHaveCount(0);
+    await openGeneral(page);
+    await browse(page);
+    await expect(picker(page)).toContainText(
+      "There are no verified daily backups",
+    );
+    await expect(recovery(page)).toHaveCount(0);
+  },
+);
 
 for (const failureBeforeSnapshot of [true, false]) {
   test(`cached project stays mounted on disconnect with helper failure ${failureBeforeSnapshot ? "before" : "after"} the first snapshot`, async ({
@@ -815,95 +837,111 @@ for (const recheckBeforeSnapshot of [true, false]) {
   });
 }
 
-test("a pending restore is reachable before any core reply and requires its own confirmation", async ({
-  page,
-}) => {
-  await install(page, {
-    connection: "offline",
-    replies: {
-      daily_backup_status: [pending, pending],
-      daily_backup_restore: [{ status: "restored", choices: [] }],
-    },
-  });
-  const section = recovery(page);
-  await expect(section).toContainText("before the database opens");
-  await expect(section).toContainText("Dec 17, 2026");
-  await expect(page.locator("body")).not.toContainText(interrupted.id);
-  expect(await page.evaluate(() => window.ADE_TEST_DAILY.coreRequests)).toEqual(
-    [],
-  );
-  const retry = section.getByRole("button", { name: "Review pending restore" });
-  await retry.click();
-  await confirmation(page).getByRole("button", { name: "Cancel" }).click();
-  expect(await callNames(page)).toEqual(["daily_backup_status"]);
-  await retry.click();
-  await confirmation(page)
-    .getByRole("button", { name: "Retry restore" })
-    .click();
-  await expect(section).toContainText("Waiting for a new connection");
-  expect(await callNames(page)).toEqual([
-    "daily_backup_status",
-    "daily_backup_status",
-    "daily_backup_restore",
-  ]);
-  expect(await restoreCalls(page)).toEqual([
-    { command: "daily_backup_restore", args: { id: interrupted.id } },
-  ]);
-});
-
-test("an empty verified list differs from an unavailable helper", async ({
-  page,
-}) => {
-  await install(page, {
-    replies: {
-      daily_backup_status: [empty],
-      daily_backup_list: [empty, { status: "unavailable", choices: [] }],
-    },
-  });
-  await openGeneral(page);
-  await browse(page);
-  await expect(picker(page)).toContainText(
-    "There are no verified daily backups",
-  );
-  await picker(page).getByRole("button", { name: "Refresh list" }).click();
-  await expect(picker(page)).toContainText(
-    "matching desktop backup helper is unavailable",
-  );
-  await expect(picker(page)).not.toContainText(
-    "There are no verified daily backups",
-  );
-  await expect(recovery(page)).toHaveCount(0);
-  expect(await restoreCalls(page)).toEqual([]);
-});
-
-test("Windows explains why daily recovery is unavailable", async ({ page }) => {
-  await install(page, { mode: "windows", replies: {} });
-  await openGeneral(page);
-  await expect(picker(page)).toContainText(
-    "cannot safely hold the core stopped",
-  );
-  await expect(
-    picker(page).getByRole("button", { name: "List daily backups" }),
-  ).toBeDisabled();
-  expect(await callNames(page)).toEqual(["daily_backup_status"]);
-});
-
-for (const mode of ["phone", "browser"] as const) {
-  test(`${mode} gets no daily commands or metadata`, async ({ page }) => {
+test(
+  "a pending restore is reachable before any core reply and requires its own confirmation",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
     await install(page, {
-      mode,
-      replies: { daily_backup_status: [pending], daily_backup_list: [ready] },
+      connection: "offline",
+      replies: {
+        daily_backup_status: [pending, pending],
+        daily_backup_restore: [{ status: "restored", choices: [] }],
+      },
+    });
+    const section = recovery(page);
+    await expect(section).toContainText("before the database opens");
+    await expect(section).toContainText("Dec 17, 2026");
+    await expect(page.locator("body")).not.toContainText(interrupted.id);
+    expect(
+      await page.evaluate(() => window.ADE_TEST_DAILY.coreRequests),
+    ).toEqual([]);
+    const retry = section.getByRole("button", {
+      name: "Review pending restore",
+    });
+    await retry.click();
+    await confirmation(page).getByRole("button", { name: "Cancel" }).click();
+    expect(await callNames(page)).toEqual(["daily_backup_status"]);
+    await retry.click();
+    await confirmation(page)
+      .getByRole("button", { name: "Retry restore" })
+      .click();
+    await expect(section).toContainText("Waiting for a new connection");
+    expect(await callNames(page)).toEqual([
+      "daily_backup_status",
+      "daily_backup_status",
+      "daily_backup_restore",
+    ]);
+    expect(await restoreCalls(page)).toEqual([
+      { command: "daily_backup_restore", args: { id: interrupted.id } },
+    ]);
+  },
+);
+
+test(
+  "an empty verified list differs from an unavailable helper",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await install(page, {
+      replies: {
+        daily_backup_status: [empty],
+        daily_backup_list: [empty, { status: "unavailable", choices: [] }],
+      },
     });
     await openGeneral(page);
-    await expect(picker(page)).toHaveCount(0);
+    await browse(page);
+    await expect(picker(page)).toContainText(
+      "There are no verified daily backups",
+    );
+    await picker(page).getByRole("button", { name: "Refresh list" }).click();
+    await expect(picker(page)).toContainText(
+      "matching desktop backup helper is unavailable",
+    );
+    await expect(picker(page)).not.toContainText(
+      "There are no verified daily backups",
+    );
     await expect(recovery(page)).toHaveCount(0);
-    expect(await callNames(page)).toEqual([]);
-    expect(
-      await page.evaluate(() =>
-        window.ADE_TEST_DAILY.coreRequests.filter((op) => op.includes("daily")),
-      ),
-    ).toEqual([]);
-  });
+    expect(await restoreCalls(page)).toEqual([]);
+  },
+);
+
+test(
+  "Windows explains why daily recovery is unavailable",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await install(page, { mode: "windows", replies: {} });
+    await openGeneral(page);
+    await expect(picker(page)).toContainText(
+      "cannot safely hold the core stopped",
+    );
+    await expect(
+      picker(page).getByRole("button", { name: "List daily backups" }),
+    ).toBeDisabled();
+    expect(await callNames(page)).toEqual(["daily_backup_status"]);
+  },
+);
+
+for (const mode of ["phone", "browser"] as const) {
+  test(
+    `${mode} gets no daily commands or metadata`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      await install(page, {
+        mode,
+        replies: { daily_backup_status: [pending], daily_backup_list: [ready] },
+      });
+      await openGeneral(page);
+      await expect(picker(page)).toHaveCount(0);
+      await expect(recovery(page)).toHaveCount(0);
+      expect(await callNames(page)).toEqual([]);
+      expect(
+        await page.evaluate(() =>
+          window.ADE_TEST_DAILY.coreRequests.filter((op) =>
+            op.includes("daily"),
+          ),
+        ),
+      ).toEqual([]);
+    },
+  );
 }
 
 async function fit(target: Locator) {

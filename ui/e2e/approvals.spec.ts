@@ -726,22 +726,28 @@ for (const width of widths) {
   });
 }
 
-test("a consent that fails approves nothing", async ({ page }) => {
-  const { overage_account: overage } = eachReason();
-  await open(page, 1440, `/?project=${teamId}`, {
-    approvals: [overage],
-    refuseConsent: true,
-  });
-  const item = approvalItem(waitingCard(page), overage.id);
-  await approvalRow(waitingCard(page), overage.id).click();
-  await item.getByRole("button", { name: "Разрешать в этом проекте" }).click();
-  await expect(item.getByRole("alert")).toHaveText(
-    "Согласие не сохранено, запрос не разрешён. Попробуйте ещё раз.",
-  );
-  expect((await writes(page)).map(({ op }) => op)).toEqual([
-    "control.overage.set",
-  ]);
-});
+test(
+  "a consent that fails approves nothing",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { overage_account: overage } = eachReason();
+    await open(page, 1440, `/?project=${teamId}`, {
+      approvals: [overage],
+      refuseConsent: true,
+    });
+    const item = approvalItem(waitingCard(page), overage.id);
+    await approvalRow(waitingCard(page), overage.id).click();
+    await item
+      .getByRole("button", { name: "Разрешать в этом проекте" })
+      .click();
+    await expect(item.getByRole("alert")).toHaveText(
+      "Согласие не сохранено, запрос не разрешён. Попробуйте ещё раз.",
+    );
+    expect((await writes(page)).map(({ op }) => op)).toEqual([
+      "control.overage.set",
+    ]);
+  },
+);
 
 test("a consent saved before its approval failed stays said", async ({
   page,
@@ -775,70 +781,74 @@ test("a consent saved before its approval failed stays said", async ({
   await expect(card.getByRole("heading", { name: /Ждёт вас/ })).toBeFocused();
 });
 
-test("a consent whose approval reply was lost waits for the core's word", async ({
-  page,
-}) => {
-  const { overage_account: overage } = eachReason();
-  // The core saves the consent and approves; the line drops before the
-  // approval's event and reply reach the window.
-  await open(page, 1440, `/?project=${teamId}`, {
-    approvals: [overage],
-    loseDecideReply: true,
-  });
-  const card = waitingCard(page);
-  await approvalRow(card, overage.id).click();
-  await approvalItem(card, overage.id)
-    .getByRole("button", { name: "Разрешать в этом проекте" })
-    .click();
-  const kept = card.locator(".approval-kept");
-  await expect(kept).toContainText(
-    "Согласие на траты сверх плана для «Claude, основной» сохранено. Ответ на сам запрос пропал вместе со связью: разрешён ли он, станет видно, когда связь с ядром вернётся.",
-  );
-  await expect(kept).not.toContainText("не разрешён");
-  await expect(kept).toContainText(
-    "Отозвать согласие можно в настройках проекта, «Траты сверх плана».",
-  );
-  // Back in reach, the window reads the approval from the core and says
-  // what became of it.
-  await controlOnline(page);
-  await expect(kept).toContainText(
-    "Согласие на траты сверх плана для «Claude, основной» сохранено, и сам запрос разрешён.",
-    // The window retries the core after 1, 2, 4 and 8 s while it is away.
-    { timeout: 15_000 },
-  );
-  await expect(approvalItem(card, overage.id)).toHaveCount(0);
-  const requests = await controlRequests(page);
-  expect(
-    requests.filter(({ op }) => !op.endsWith(".list")).map(({ op }) => op),
-  ).toEqual(["control.overage.set", "control.approval.decide"]);
-  expect(requests).toContainEqual({
-    op: "control.approval.list",
-    args: { project_id: teamId },
-  });
-});
+test(
+  "a consent whose approval reply was lost waits for the core's word",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { overage_account: overage } = eachReason();
+    // The core saves the consent and approves; the line drops before the
+    // approval's event and reply reach the window.
+    await open(page, 1440, `/?project=${teamId}`, {
+      approvals: [overage],
+      loseDecideReply: true,
+    });
+    const card = waitingCard(page);
+    await approvalRow(card, overage.id).click();
+    await approvalItem(card, overage.id)
+      .getByRole("button", { name: "Разрешать в этом проекте" })
+      .click();
+    const kept = card.locator(".approval-kept");
+    await expect(kept).toContainText(
+      "Согласие на траты сверх плана для «Claude, основной» сохранено. Ответ на сам запрос пропал вместе со связью: разрешён ли он, станет видно, когда связь с ядром вернётся.",
+    );
+    await expect(kept).not.toContainText("не разрешён");
+    await expect(kept).toContainText(
+      "Отозвать согласие можно в настройках проекта, «Траты сверх плана».",
+    );
+    // Back in reach, the window reads the approval from the core and says
+    // what became of it.
+    await controlOnline(page);
+    await expect(kept).toContainText(
+      "Согласие на траты сверх плана для «Claude, основной» сохранено, и сам запрос разрешён.",
+      // The window retries the core after 1, 2, 4 and 8 s while it is away.
+      { timeout: 15_000 },
+    );
+    await expect(approvalItem(card, overage.id)).toHaveCount(0);
+    const requests = await controlRequests(page);
+    expect(
+      requests.filter(({ op }) => !op.endsWith(".list")).map(({ op }) => op),
+    ).toEqual(["control.overage.set", "control.approval.decide"]);
+    expect(requests).toContainEqual({
+      op: "control.approval.list",
+      args: { project_id: teamId },
+    });
+  },
+);
 
-test("a card gives no consent once its account's terms changed", async ({
-  page,
-}) => {
-  const { overage_account: overage } = eachReason();
-  // The card shows «траты сверх плана не проверены»; the account now can spend.
-  await open(page, 1440, `/?project=${teamId}`, {
-    approvals: [overage],
-    overage: { [mainAccount]: "possible" },
-  });
-  const item = approvalItem(waitingCard(page), overage.id);
-  await approvalRow(waitingCard(page), overage.id).click();
-  await expect(
-    item.getByRole("button", { name: "Разрешать в этом проекте" }),
-  ).toHaveCount(0);
-  await expect(item.locator(".approval-facts")).toContainText(
-    "траты сверх плана не проверены · сейчас: может тратить сверх плана",
-  );
-  await expect(item.locator(".approval-changed")).toContainText(
-    "Условия изменились после запроса: у «Claude, основной» теперь «может тратить сверх плана».",
-  );
-  expect(await writes(page)).toEqual([]);
-});
+test(
+  "a card gives no consent once its account's terms changed",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { overage_account: overage } = eachReason();
+    // The card shows «траты сверх плана не проверены»; the account now can spend.
+    await open(page, 1440, `/?project=${teamId}`, {
+      approvals: [overage],
+      overage: { [mainAccount]: "possible" },
+    });
+    const item = approvalItem(waitingCard(page), overage.id);
+    await approvalRow(waitingCard(page), overage.id).click();
+    await expect(
+      item.getByRole("button", { name: "Разрешать в этом проекте" }),
+    ).toHaveCount(0);
+    await expect(item.locator(".approval-facts")).toContainText(
+      "траты сверх плана не проверены · сейчас: может тратить сверх плана",
+    );
+    await expect(item.locator(".approval-changed")).toContainText(
+      "Условия изменились после запроса: у «Claude, основной» теперь «может тратить сверх плана».",
+    );
+    expect(await writes(page)).toEqual([]);
+  },
+);
 
 for (const width of widths) {
   test(`a long brief folds to four lines at ${width}px`, async ({
@@ -1278,25 +1288,29 @@ for (const width of widths) {
   });
 }
 
-test("a single agent has no alternative role permissions", async ({ page }) => {
-  await open(page, 390, `/?project=${singleId}`);
-  const header = page.locator(".project-panel-overview .role-tab-header");
-  await expect(header.locator(".role-control")).toHaveAttribute(
-    "data-set",
-    "agent",
-  );
-  await header.getByRole("button", { name: "Ещё действия" }).click();
-  const menu = header.getByRole("group", { name: "Ещё действия" });
-  await expect(
-    menu.getByRole("button", { name: "Восстановление" }),
-  ).toBeVisible();
-  await expect(
-    menu.getByRole("button", { name: "Перечитывание после сжатия" }),
-  ).toBeVisible();
-  await expect(menu.getByRole("button", { name: "Права в adehq" })).toHaveCount(
-    0,
-  );
-});
+test(
+  "a single agent has no alternative role permissions",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await open(page, 390, `/?project=${singleId}`);
+    const header = page.locator(".project-panel-overview .role-tab-header");
+    await expect(header.locator(".role-control")).toHaveAttribute(
+      "data-set",
+      "agent",
+    );
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    const menu = header.getByRole("group", { name: "Ещё действия" });
+    await expect(
+      menu.getByRole("button", { name: "Восстановление" }),
+    ).toBeVisible();
+    await expect(
+      menu.getByRole("button", { name: "Перечитывание после сжатия" }),
+    ).toBeVisible();
+    await expect(
+      menu.getByRole("button", { name: "Права в adehq" }),
+    ).toHaveCount(0);
+  },
+);
 
 type PermissionState = {
   frame: number | null;

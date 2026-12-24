@@ -209,156 +209,174 @@ test.describe("the rules of the first message", () => {
   const text = labels.ru;
   const own = "Проверь вход по ссылке и напиши лиду";
 
-  test("the reviewer's text goes out when the person picks it", async ({
-    page,
-  }) => {
-    const role = await newRole(page, "ru");
-    await role.choose(text.reviewer);
-    await expect(role.task).toHaveValue(russian.reviewer);
-    await role.choose(text.worker);
-    await expect(role.task).toHaveValue(russian.worker);
-    await role.choose(text.reviewer);
-    await expect(role.task).toHaveValue(russian.reviewer);
-    expect(await role.start()).toEqual(request("ru", russian.reviewer));
-  });
+  test(
+    "the reviewer's text goes out when the person picks it",
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const role = await newRole(page, "ru");
+      await role.choose(text.reviewer);
+      await expect(role.task).toHaveValue(russian.reviewer);
+      await role.choose(text.worker);
+      await expect(role.task).toHaveValue(russian.worker);
+      await role.choose(text.reviewer);
+      await expect(role.task).toHaveValue(russian.reviewer);
+      expect(await role.start()).toEqual(request("ru", russian.reviewer));
+    },
+  );
 
-  test("another pick leaves the person's own text", async ({ page }) => {
-    const role = await newRole(page, "ru");
-    await role.task.fill(`${own}\n`);
-    await role.choose(text.reviewer);
-    await expect(role.task).toHaveValue(`${own}\n`);
-    await expect(role.task).toHaveAccessibleDescription(text.answers);
-    expect(await role.start()).toEqual(request("ru", own));
-  });
+  test(
+    "another pick leaves the person's own text",
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const role = await newRole(page, "ru");
+      await role.task.fill(`${own}\n`);
+      await role.choose(text.reviewer);
+      await expect(role.task).toHaveValue(`${own}\n`);
+      await expect(role.task).toHaveAccessibleDescription(text.answers);
+      expect(await role.start()).toEqual(request("ru", own));
+    },
+  );
 
-  test("another pick does not fill an emptied field again", async ({
-    page,
-  }) => {
-    const role = await newRole(page, "ru");
-    await role.task.fill("");
-    await role.choose(text.reviewer);
-    await expect(role.task).toHaveValue("");
-    await expect(role.task).toHaveAccessibleDescription(text.waits);
-    expect(await role.start()).toEqual(request("ru"));
-  });
+  test(
+    "another pick does not fill an emptied field again",
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const role = await newRole(page, "ru");
+      await role.task.fill("");
+      await role.choose(text.reviewer);
+      await expect(role.task).toHaveValue("");
+      await expect(role.task).toHaveAccessibleDescription(text.waits);
+      expect(await role.start()).toEqual(request("ru"));
+    },
+  );
 
   // control.md 3.3: such a core refuses every `ade` command, so there is no
   // introduction to choose.
   for (const typed of [undefined, own])
-    test(`without role control the field starts empty, ${typed ? "and a typed text goes" : "and nothing goes"}`, async ({
-      page,
-    }) => {
-      const role = await newRole(page, "ru", { available: false });
-      await expect(role.task).toHaveValue("");
-      await expect(role.task).toHaveAccessibleDescription(text.waits);
-      await expect(role.kind).toHaveCount(0);
-      if (typed) {
-        await role.task.fill(typed);
-        await expect(role.task).toHaveAccessibleDescription(text.answers);
-      }
-      expect(await role.start()).toEqual(request("ru", typed));
-    });
-
-  test("a start that goes on in the terminal brings the message too", async ({
-    page,
-  }) => {
-    const { form, task } = await newRole(page, "ru", {
-      launches: ["package_unavailable", "started"],
-    });
-    await task.fill(own);
-    await form.getByRole("switch", { name: /Писать в диалоге/ }).click();
-    await form.getByRole("button", { name: text.start, exact: true }).click();
-    await page
-      .getByRole("alert")
-      .getByRole("button", { name: "Запустить в терминале", exact: true })
-      .click();
-    await expect(form).toBeHidden();
-    expect(await starts(page)).toEqual([
-      { ...request("ru", own), managed: true },
-      { ...request("ru", own), managed: false },
-    ]);
-  });
-
-  test("a form that goes on with a session has no first message", async ({
-    page,
-  }) => {
-    const plain: Common_Terminal = {
-      ...terminals[0]!,
-      id: "01a254bc-f780-7002-8002-5eed00000628",
-      generation: 3,
-      position: 1,
-      agent: undefined,
-      accounts: undefined,
-      shell: { program: "/bin/bash", args: [] },
-      title: "Claude Code",
-      title_user: null,
-      title_program: "Claude Code",
-      hand_session: { client: "claude_code", account_id: mainAccount },
-    };
-    const tabs = [...terminals, plain];
-    const session = "0898aad5-7913-4fc5-b400-808fd31bff1b";
-    await addLateAnswers(page);
-    await open(page, "ru", `/?project=${teamId}&tab=agents`, {
-      terminals: tabs,
-    });
-    const panel = page.getByRole("tabpanel", { name: text.agents });
-    const adopt = panel
-      .locator(".roster-standalone")
-      .getByRole("button", { name: "Сделать ролью", exact: true });
-    await expect(adopt).toBeEnabled();
-    await answerWith(page, "terminal.list", {
-      terminals: tabs,
-      adoption: {
-        account_id: mainAccount,
-        client: "claude_code",
-        session_id: session,
+    test(
+      `without role control the field starts empty, ${typed ? "and a typed text goes" : "and nothing goes"}`,
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        const role = await newRole(page, "ru", { available: false });
+        await expect(role.task).toHaveValue("");
+        await expect(role.task).toHaveAccessibleDescription(text.waits);
+        await expect(role.kind).toHaveCount(0);
+        if (typed) {
+          await role.task.fill(typed);
+          await expect(role.task).toHaveAccessibleDescription(text.answers);
+        }
+        expect(await role.start()).toEqual(request("ru", typed));
       },
-    });
-    await adopt.click();
-    const form = panel.getByRole("form", { name: "Сделать ролью" });
-    await form.getByRole("textbox", { name: text.name }).fill(text.role);
-    await expect(form.getByLabel(text.task, { exact: true })).toHaveCount(0);
-    await expect(
-      form.getByRole("combobox", { name: text.introduction, exact: true }),
-    ).toHaveCount(0);
-    await form.getByRole("checkbox").check();
-    await form
-      .getByRole("button", { name: "Продолжить в роли", exact: true })
-      .click();
-    await expect(form).toBeHidden();
-    const { cwd: _cwd, ...resumed } = request("ru");
-    expect(await starts(page)).toEqual([
-      {
-        ...resumed,
-        resume_from_session: {
-          terminal_id: plain.id,
-          expect_generation: plain.generation,
+    );
+
+  test(
+    "a start that goes on in the terminal brings the message too",
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const { form, task } = await newRole(page, "ru", {
+        launches: ["package_unavailable", "started"],
+      });
+      await task.fill(own);
+      await form.getByRole("switch", { name: /Писать в диалоге/ }).click();
+      await form.getByRole("button", { name: text.start, exact: true }).click();
+      await page
+        .getByRole("alert")
+        .getByRole("button", { name: "Запустить в терминале", exact: true })
+        .click();
+      await expect(form).toBeHidden();
+      expect(await starts(page)).toEqual([
+        { ...request("ru", own), managed: true },
+        { ...request("ru", own), managed: false },
+      ]);
+    },
+  );
+
+  test(
+    "a form that goes on with a session has no first message",
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const plain: Common_Terminal = {
+        ...terminals[0]!,
+        id: "01a254bc-f780-7002-8002-5eed00000628",
+        generation: 3,
+        position: 1,
+        agent: undefined,
+        accounts: undefined,
+        shell: { program: "/bin/bash", args: [] },
+        title: "Claude Code",
+        title_user: null,
+        title_program: "Claude Code",
+        hand_session: { client: "claude_code", account_id: mainAccount },
+      };
+      const tabs = [...terminals, plain];
+      const session = "0898aad5-7913-4fc5-b400-808fd31bff1b";
+      await addLateAnswers(page);
+      await open(page, "ru", `/?project=${teamId}&tab=agents`, {
+        terminals: tabs,
+      });
+      const panel = page.getByRole("tabpanel", { name: text.agents });
+      const adopt = panel
+        .locator(".roster-standalone")
+        .getByRole("button", { name: "Сделать ролью", exact: true });
+      await expect(adopt).toBeEnabled();
+      await answerWith(page, "terminal.list", {
+        terminals: tabs,
+        adoption: {
+          account_id: mainAccount,
+          client: "claude_code",
           session_id: session,
-          confirm_stop: true,
         },
-      },
-    ]);
-  });
+      });
+      await adopt.click();
+      const form = panel.getByRole("form", { name: "Сделать ролью" });
+      await form.getByRole("textbox", { name: text.name }).fill(text.role);
+      await expect(form.getByLabel(text.task, { exact: true })).toHaveCount(0);
+      await expect(
+        form.getByRole("combobox", { name: text.introduction, exact: true }),
+      ).toHaveCount(0);
+      await form.getByRole("checkbox").check();
+      await form
+        .getByRole("button", { name: "Продолжить в роли", exact: true })
+        .click();
+      await expect(form).toBeHidden();
+      const { cwd: _cwd, ...resumed } = request("ru");
+      expect(await starts(page)).toEqual([
+        {
+          ...resumed,
+          resume_from_session: {
+            terminal_id: plain.id,
+            expect_generation: plain.generation,
+            session_id: session,
+            confirm_stop: true,
+          },
+        },
+      ]);
+    },
+  );
 
-  test("the project's single agent has no first message", async ({ page }) => {
-    await open(page, "ru", `/?project=${singleId}`, {
-      terminals: terminals.filter(({ id }) => id !== agentTerminal),
-      roles: roles.filter(({ id }) => id !== agentRole),
-    });
-    await page
-      .getByRole("button", { name: "Запустить агента", exact: true })
-      .click();
-    const form = page.locator(".single-agent-start:visible");
-    const start = form.getByRole("button", {
-      name: "Запустить Claude Code",
-      exact: true,
-    });
-    await expect(start).toBeEnabled();
-    await expect(form.getByLabel(text.task, { exact: true })).toHaveCount(0);
-    await start.click();
-    await expect.poll(() => starts(page)).toHaveLength(1);
-    const [sent] = await starts(page);
-    expect(sent).toMatchObject({ role: { key: "agent" } });
-    expect(sent).not.toHaveProperty("prompt");
-  });
+  test(
+    "the project's single agent has no first message",
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      await open(page, "ru", `/?project=${singleId}`, {
+        terminals: terminals.filter(({ id }) => id !== agentTerminal),
+        roles: roles.filter(({ id }) => id !== agentRole),
+      });
+      await page
+        .getByRole("button", { name: "Запустить агента", exact: true })
+        .click();
+      const form = page.locator(".single-agent-start:visible");
+      const start = form.getByRole("button", {
+        name: "Запустить Claude Code",
+        exact: true,
+      });
+      await expect(start).toBeEnabled();
+      await expect(form.getByLabel(text.task, { exact: true })).toHaveCount(0);
+      await start.click();
+      await expect.poll(() => starts(page)).toHaveLength(1);
+      const [sent] = await starts(page);
+      expect(sent).toMatchObject({ role: { key: "agent" } });
+      expect(sent).not.toHaveProperty("prompt");
+    },
+  );
 });

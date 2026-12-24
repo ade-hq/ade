@@ -838,16 +838,18 @@ function requests(page: Page) {
   );
 }
 
-test("the empty roster describes single-agent projects as not started", async ({
-  page,
-}) => {
-  await addCore(page, [], { projects: [solo] });
-  await openAgents(page, "/?section=agents");
-  await expect(page.locator(".global-roster-empty .empty-title")).toHaveText(
-    "Агенты не запущены",
-  );
-  await expect(group(page, "Проекты без настроенных агентов")).toBeVisible();
-});
+test(
+  "the empty roster describes single-agent projects as not started",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await addCore(page, [], { projects: [solo] });
+    await openAgents(page, "/?section=agents");
+    await expect(page.locator(".global-roster-empty .empty-title")).toHaveText(
+      "Агенты не запущены",
+    );
+    await expect(group(page, "Проекты без настроенных агентов")).toBeVisible();
+  },
+);
 
 test("single-agent project actions open the overview, start form and project mode", async ({
   page,
@@ -924,69 +926,75 @@ test("single-agent project actions open the overview, start form and project mod
   });
 });
 
-test("a project's hand-started Claude Code becomes its single agent", async ({
-  page,
-}) => {
-  await actionCore(page);
-  await openAgents(page, "/?section=agents");
-  const entry = projectWithoutRoles(page, handProject.key);
-  await expect(entry.getByText("Claude Code", { exact: true })).toBeVisible();
-  await expect(
-    entry.getByText("Запущен вручную", { exact: true }),
-  ).toBeVisible();
-  await expect(page.locator(".global-roster-summary")).toContainText(
-    "1 агент запущен вручную",
-  );
-  const adopt = entry.getByRole("button", {
-    name: "Сделать агентом",
-    exact: true,
-  });
-  await expect(adopt).toHaveClass("primary");
-  await adopt.click();
-  const form = entry.getByRole("form", {
-    name: "Сделать агентом",
-    exact: true,
-  });
-  await form.getByRole("checkbox").check();
-  await form.getByRole("button", { name: "Продолжить", exact: true }).click();
-  await expect(row(page, "Агент", handProject.name)).toBeVisible();
-  await expect(entry).toHaveCount(0);
-  await expect(page.locator(".global-roster-summary")).toHaveText(
-    "2 роли в 2 проектах",
-  );
-  const sent = await requests(page);
-  expect(sent.map(({ op }) => op)).toEqual(["terminal.list", "agent.start"]);
-  expect(sent[1]?.args).toMatchObject({
-    project_id: handProject.id,
-    role: { key: "agent", title: "Агент" },
-    resume_from_session: {
-      terminal_id: plainTab.id,
-      expect_generation: plainTab.generation,
-      session_id: handSession,
-      confirm_stop: true,
-    },
-  });
-});
+test(
+  "a project's hand-started Claude Code becomes its single agent",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await actionCore(page);
+    await openAgents(page, "/?section=agents");
+    const entry = projectWithoutRoles(page, handProject.key);
+    await expect(entry.getByText("Claude Code", { exact: true })).toBeVisible();
+    await expect(
+      entry.getByText("Запущен вручную", { exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".global-roster-summary")).toContainText(
+      "1 агент запущен вручную",
+    );
+    const adopt = entry.getByRole("button", {
+      name: "Сделать агентом",
+      exact: true,
+    });
+    await expect(adopt).toHaveClass("primary");
+    await adopt.click();
+    const form = entry.getByRole("form", {
+      name: "Сделать агентом",
+      exact: true,
+    });
+    await form.getByRole("checkbox").check();
+    await form.getByRole("button", { name: "Продолжить", exact: true }).click();
+    await expect(row(page, "Агент", handProject.name)).toBeVisible();
+    await expect(entry).toHaveCount(0);
+    await expect(page.locator(".global-roster-summary")).toHaveText(
+      "2 роли в 2 проектах",
+    );
+    const sent = await requests(page);
+    expect(sent.map(({ op }) => op)).toEqual(["terminal.list", "agent.start"]);
+    expect(sent[1]?.args).toMatchObject({
+      project_id: handProject.id,
+      role: { key: "agent", title: "Агент" },
+      resume_from_session: {
+        terminal_id: plainTab.id,
+        expect_generation: plainTab.generation,
+        session_id: handSession,
+        confirm_stop: true,
+      },
+    });
+  },
+);
 
-test("an interrupted role resumes directly from its row", async ({ page }) => {
-  await actionCore(page);
-  await openAgents(page, "/?section=agents");
-  const role = row(page, interrupted.title, recoveryProject.name);
-  await expect(role.locator(".agent-row-state")).toHaveText("Прерван");
-  await role
-    .locator("..")
-    .getByRole("button", { name: "Продолжить", exact: true })
-    .click();
-  await expect(role.locator(".agent-row-state")).toHaveText("Работает");
-  expect(await requests(page)).toContainEqual({
-    op: "agent.relaunch",
-    args: {
-      role_id: lostTab.agent.role_id,
-      expect_generation: lostTab.generation,
-      session: "resume",
-    },
-  });
-});
+test(
+  "an interrupted role resumes directly from its row",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await actionCore(page);
+    await openAgents(page, "/?section=agents");
+    const role = row(page, interrupted.title, recoveryProject.name);
+    await expect(role.locator(".agent-row-state")).toHaveText("Прерван");
+    await role
+      .locator("..")
+      .getByRole("button", { name: "Продолжить", exact: true })
+      .click();
+    await expect(role.locator(".agent-row-state")).toHaveText("Работает");
+    expect(await requests(page)).toContainEqual({
+      op: "agent.relaunch",
+      args: {
+        role_id: lostTab.agent.role_id,
+        expect_generation: lostTab.generation,
+        session: "resume",
+      },
+    });
+  },
+);
 
 for (const locale of ["ru", "en"] as const) {
   for (const width of [390, 1024, 1200, 1440]) {

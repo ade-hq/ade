@@ -67,14 +67,12 @@ const labels = {
   },
   en: {
     agents: "Agents",
-    overview: "Overview",
     add: "Add role",
     client: "Client",
     account: "Account",
     openStart: "Start the agent",
     answer: "Answer Codex about adehq's hooks",
     nothing: "Waiting for you: nothing",
-    waits: "Developer: Codex asks about adehq's hooks",
     permission: "Developer: your permission is needed",
     inTerminal: "Answer in the terminal",
     count: "Waiting for you: 1",
@@ -312,53 +310,57 @@ for (const language of ["ru", "en"] as const) {
         await frame(page, info, "asks");
       });
 
-      test("the section Overview lists and counts the role until the question closes", async ({
-        page,
-      }, info) => {
-        await open(
+      // What no language changes runs in one.
+      if (language === "ru")
+        test("the section Overview lists and counts the role until the question closes", async ({
           page,
-          language,
-          "/?section=overview",
-          codexTab(language, {
-            state: "waiting_approval",
-            notes: ["hooks_pending", "session_pending"],
-          }),
-        );
-        const row = page.locator(
-          `[data-kind="permissions"] [data-waiting="${workerTerminal}"]`,
-        );
-        await expect(row.locator(".waiting-title")).toHaveText(text.waits);
-        await expect(row.locator(".waiting-where")).toContainText(
-          text.inTerminal,
-        );
-        await expect(page.locator("[data-waiting]")).toHaveCount(1);
-        await frame(page, info, "overview");
-        await counted(page, text.count, () =>
-          frame(page, info, "overview-menu"),
-        );
-        await row.getByRole("button").click();
-        await expect(
-          page.locator(".role-tab-header [data-hook-status] p"),
-        ).toHaveText(text.asks);
-        const address = new URL(page.url()).searchParams;
-        expect(address.get("project")).toBe(teamId);
-        expect(address.get("tab")).toBe("terminals");
-        if (width < 1200) await page.locator(".topbar-menu").click();
-        await page
-          .locator(
-            width < 1200 ? "dialog.drawer[open]" : ".workspace > .sections",
-          )
-          .getByRole("link", { name: text.overview, exact: true })
-          .click();
-        await expect(row).toBeVisible();
-        const answered = codexTab(language, {
-          state: "unknown",
-          notes: ["session_pending"],
+        }, info) => {
+          await open(
+            page,
+            language,
+            "/?section=overview",
+            codexTab(language, {
+              state: "waiting_approval",
+              notes: ["hooks_pending", "session_pending"],
+            }),
+          );
+          const row = page.locator(
+            `[data-kind="permissions"] [data-waiting="${workerTerminal}"]`,
+          );
+          await expect(row.locator(".waiting-title")).toHaveText(
+            labels.ru.waits,
+          );
+          await expect(row.locator(".waiting-where")).toContainText(
+            text.inTerminal,
+          );
+          await expect(page.locator("[data-waiting]")).toHaveCount(1);
+          await frame(page, info, "overview");
+          await counted(page, text.count, () =>
+            frame(page, info, "overview-menu"),
+          );
+          await row.getByRole("button").click();
+          await expect(
+            page.locator(".role-tab-header [data-hook-status] p"),
+          ).toHaveText(text.asks);
+          const address = new URL(page.url()).searchParams;
+          expect(address.get("project")).toBe(teamId);
+          expect(address.get("tab")).toBe("terminals");
+          if (width < 1200) await page.locator(".topbar-menu").click();
+          await page
+            .locator(
+              width < 1200 ? "dialog.drawer[open]" : ".workspace > .sections",
+            )
+            .getByRole("link", { name: labels.ru.overview, exact: true })
+            .click();
+          await expect(row).toBeVisible();
+          const answered = codexTab(language, {
+            state: "unknown",
+            notes: ["session_pending"],
+          });
+          await publishTerminal(page, answered.terminals![0]!);
+          await expect(page.locator("[data-waiting]")).toHaveCount(0);
+          await expect(page.locator(".section-count")).toHaveCount(0);
         });
-        await publishTerminal(page, answered.terminals![0]!);
-        await expect(page.locator("[data-waiting]")).toHaveCount(0);
-        await expect(page.locator(".section-count")).toHaveCount(0);
-      });
 
       test("Overview lists an approval asked in a raw terminal, not a wait for a message", async ({
         page,
