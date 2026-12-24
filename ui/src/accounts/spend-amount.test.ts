@@ -64,6 +64,6 @@ it("shows the ordinary amount in the cap's line", () => {
       periods.month,
     ).replaceAll("\u00a0", " ");
   };
-  expect(line("ru")).toBe("Предел расходов · 12,50 USD в месяц");
-  expect(line("en")).toBe("Spend cap · 12.50 USD per month");
+  expect(line("ru")).toBe("Бюджет · 12,50 USD в месяц");
+  expect(line("en")).toBe("Budget · 12.50 USD per month");
 });

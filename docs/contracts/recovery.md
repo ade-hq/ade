@@ -173,7 +173,7 @@ The core looks at a standing role once a second. It takes the first obstacle tha
 | `background` | a process that the agent's turns started still runs | «работает фоновая команда агента» | "the agent's background command is still running" |
 | `background_unknown` | the list of the tab's processes is not complete | «неизвестно, остались ли фоновые команды» | "it is not known whether background commands are left" |
 | `limit_again` | the last reading shows a window used up whose reset is still to come | «лимит аккаунта снова исчерпан» | "the account's limit is used up again" |
-| `gate` | the ceiling, the project's share or another gate of the plan is reached or unknown | «достигнут потолок аккаунта или доля проекта» | "the account's ceiling or the project's share is reached" |
+| `gate` | the ceiling, the project's share or another gate of the plan is reached or unknown | «достигнут потолок аккаунта или предел проекта» | "the account's ceiling or the project's limit is reached" |
 | `no_reading` | the last reading that showed room is too old to start by | «нет свежих данных о лимите» | "there is no fresh limit reading" |
 | `paused` | the start was refused because the project is paused | «проект на паузе» | "the project is paused" |
 | `refused` | the start was refused for any other reason | «запуск сейчас не разрешён» | "a start is not allowed right now" |

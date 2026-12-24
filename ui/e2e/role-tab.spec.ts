@@ -1185,7 +1185,7 @@ for (const width of projectAccountsWidths) {
     });
     // ADE-167: the share is a select; its closed list holds the same text.
     const share = block.getByRole("combobox", { name: "Предел проекта" });
-    await expect(share).toHaveText("Все лимиты");
+    await expect(share).toHaveText("Без предела");
     await block.getByRole("button", { name: "Изменить" }).click();
     await block.getByLabel("Предел проекта (%)").fill("50");
     // ADE-73: the app's dropdown took the native select's place.
@@ -1201,7 +1201,7 @@ for (const width of projectAccountsWidths) {
     await expect(
       first.getByText("Claude Code · Резервная подписка"),
     ).toBeVisible();
-    await first.getByRole("checkbox", { name: "Предел расходов" }).check();
+    await first.getByRole("checkbox", { name: "Бюджет" }).check();
     await first.getByLabel("Сумма").fill("12,50");
     await first.getByLabel("Код валюты").fill("USD");
     await expect(
@@ -1293,7 +1293,7 @@ test(
 
       await edit.click();
       await block
-        .getByRole("checkbox", { name: ru ? "Предел расходов" : "Spend cap" })
+        .getByRole("checkbox", { name: ru ? "Бюджет" : "Budget" })
         .check();
       await amount.fill("12,505");
       await block.getByLabel(ru ? "Код валюты" : "Currency code").fill("USD");
@@ -1393,7 +1393,7 @@ test(
     await expect(share).toBeEnabled();
     await share.click();
     await expect(block.getByRole("option")).toHaveText([
-      "Все лимиты",
+      "Без предела",
       "75%",
       "50%",
       "40%",
@@ -2767,14 +2767,16 @@ test.describe("limit gates", () => {
         block.getByRole("combobox", { name: "Предел проекта" }),
       ).toHaveText("50%");
       await expect(
-        block.getByText("Доля проекта 50% достигнута, сброс в 14:00"),
+        block.getByText("Предел проекта 50% исчерпан, сброс в 14:00"),
       ).toBeVisible();
       await expect(
         block.getByText("12% из 50%", { exact: true }),
       ).toBeVisible();
       await expect(shares).toHaveCount(2);
       await expect(
-        block.getByText(/Доля включает и расход этого аккаунта вне adehq/),
+        block.getByText(
+          /Расход проекта включает и расход этого аккаунта вне adehq/,
+        ),
       ).toBeVisible();
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),

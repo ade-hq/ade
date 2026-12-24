@@ -470,7 +470,7 @@ const readings: {
     detail: [
       "Источник: ошибка квоты Qwen Code",
       /Потолок adehq 95\s%: квота исчерпана, время сброса неизвестно/,
-      "доля не считается: у квоты Qwen Code нет начала окна",
+      "расход проекта не посчитать: у квоты Qwen Code неизвестно начало периода",
     ],
     bars: "none",
   },
@@ -479,7 +479,7 @@ const readings: {
     label: "gemini-2",
     row: "Лимитов нет. Проверьте установку agy и вход. Нажмите «Обновить».",
     detail: [
-      /Проверка .+ через agy usage: окон нет/,
+      /Проверка .+ через agy usage: лимиты не получены/,
       "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
     ],
     bars: "none",
@@ -1519,7 +1519,7 @@ for (const viewport of [...sizes, { width: 1980, height: 788 }]) {
       await expect(codex.locator(".ov-limit-window")).toHaveCount(2);
       await expect(codex).toContainText(/5 ч.*42\s%.*сброс/);
       await expect(codex).toContainText(/Неделя.*75\s%.*сброс/);
-      await expect(card).not.toContainText("такого окна нет");
+      await expect(card).not.toContainText("такого лимита нет");
 
       await expect(page.locator(".ov-pm")).toContainText("Остановлен");
       const waiting = page.locator(".ov-waiting");

@@ -51,7 +51,7 @@ test("self-restart: each reason why adehq did not restart a role", () => {
     background_unknown: "it is not known whether background commands are left",
     limit_again: "the account's limit is used up again",
     no_reading: "there is no fresh limit reading",
-    gate: "the account's ceiling or the project's share is reached",
+    gate: "the account's ceiling or the project's limit is reached",
     paused: "the project is paused",
     refused: "a start is not allowed right now",
   };
