@@ -605,10 +605,11 @@ impl Manager {
                             check,
                             account.map(|row| row.account.label),
                             plan.is_some_and(|plan| plan.plan.auto_move),
-                            command.map(|_| match removed || free {
-                                true => Cut::Ended,
-                                false => Cut::EndedAtCost,
-                            }),
+                            match (free, removed) {
+                                (false, _) => Some(Cut::EndedAtCost),
+                                (true, true) => Some(Cut::Ended),
+                                (true, false) => command.map(|_| Cut::Ended),
+                            },
                         )
                     }
                 }
