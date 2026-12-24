@@ -34,7 +34,15 @@ export class CoreBye extends Error {
 export class CoreSilent extends Error {}
 
 /** This side closed the connection itself, so its end is no failure. */
-export class ClosedHere extends Error {}
+export class ClosedHere extends Error {
+  constructor(
+    message: string,
+    /** The request had gone out: whether the core got it is not known. */
+    readonly cut = false,
+  ) {
+    super(message);
+  }
+}
 
 /** How long the core may take from an open connection to its `welcome`. */
 const WELCOME_BOUND_MS = 15_000;
@@ -45,6 +53,8 @@ type Response = Extract<ServerFrame, { t: "res" }>;
 type Pending = {
   settle: (response: Response) => void;
   reject: (error: Error) => void;
+  /** Handed to the carrier, so the core may have it. */
+  sent: boolean;
 };
 type Listener<T> = (frame: T) => void;
 
@@ -260,7 +270,8 @@ export class CoreClient {
       return Promise.reject(new Error("Core request id still in use"));
 
     const signal = deferred<Result<K>>();
-    this.pending.set(id, {
+    const request: Pending = {
+      sent: false,
       settle(response) {
         if (!response.ok) {
           signal.reject(new CoreError(response.error));
@@ -277,21 +288,27 @@ export class CoreClient {
         }
       },
       reject: signal.reject,
-    });
-    void this.send({
-      t: "req",
-      id,
-      op,
-      args,
-      ...(opId ? { op_id: opId } : {}),
-    }).catch((error: unknown) => {
+    };
+    this.pending.set(id, request);
+    void this.send(
+      {
+        t: "req",
+        id,
+        op,
+        args,
+        ...(opId ? { op_id: opId } : {}),
+      },
+      () => {
+        request.sent = true;
+      },
+    ).catch((error: unknown) => {
       this.pending.delete(id);
       signal.reject(error);
     });
     return signal.promise;
   }
 
-  private send(frame: ClientFrame): Promise<void> {
+  private send(frame: ClientFrame, sending?: () => void): Promise<void> {
     if (this.failure) return Promise.reject(this.failure);
     const limit = this.negotiated?.limits.max_frame_bytes ?? PREFACE_LIMIT;
     let text: string;
@@ -304,6 +321,7 @@ export class CoreClient {
     }
     const sent = this.sends.then(async () => {
       if (this.failure) throw this.failure;
+      sending?.();
       await this.carrier.send(text);
     });
     this.sends = sent.catch((error: unknown) => this.fail(asError(error)));
@@ -352,7 +370,12 @@ export class CoreClient {
     this.failure = error;
     this.handshake?.reject(error);
     this.handshake = undefined;
-    for (const request of this.pending.values()) request.reject(error);
+    for (const request of this.pending.values())
+      request.reject(
+        error instanceof ClosedHere && request.sent
+          ? new ClosedHere(error.message, true)
+          : error,
+      );
     this.pending.clear();
     this.carrier.close();
     for (const listener of this.closures) listener(error);

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { CoreClient, prepareOperation } from "./client";
+import { ClosedHere, CoreClient, prepareOperation } from "./client";
 import { bridgeCarrier } from "./carriers";
 import { CoreHarness } from "./fake/harness";
 import { fixtureTerminalId, fixtureWelcome } from "./fake/core";
@@ -59,6 +59,27 @@ describe("IPC requests", () => {
     await failure;
     await expect(one).resolves.toEqual({ terminals: [] });
     client.close();
+  });
+
+  it("tells a request cut on its way from one that never went out", async () => {
+    const core = new CoreHarness();
+    const client = await core.connect();
+    const ask = () =>
+      client.request("terminal.list", {}).catch((error: unknown) => error);
+    const sent = ask();
+    await vi.waitFor(() => expect(core.requests).toHaveLength(1));
+    const waiting = ask();
+    client.close();
+    for (const [asked, cut] of [
+      [sent, true],
+      [waiting, false],
+      [ask(), false],
+    ] as const) {
+      const error = await asked;
+      expect(error).toBeInstanceOf(ClosedHere);
+      expect(error).toMatchObject({ cut });
+    }
+    expect(core.requests).toHaveLength(1);
   });
 
   it("serializes bridge sends and accepts the base64 channel binding", async () => {

@@ -1,27 +1,21 @@
 // Pieces the real source's controls share: an action's state while the core
 // works on it, and its error in Russian.
-import {
-  For,
-  Show,
-  createEffect,
-  createSignal,
-  useContext,
-  type Accessor,
-} from "solid-js";
+import { For, Show, createEffect, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { arrivalTicket } from "../actions/arrival";
 import {
   ProjectsSourceContext,
   connectionProblem,
   type CoreActions,
 } from "../data/projects-source";
-import { notConnected } from "../data/start-reason";
-import { CoreError, type CoreClient } from "../ipc/client";
+import { CoreError } from "../ipc/client";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
+import type { Action } from "./action";
 import { describeError, type ErrorTexts } from "./errors";
 import { heldText, holdsHref } from "./holds";
 import "./core.css";
+
+export { createAction, type Action } from "./action";
 
 export function PathSegments(props: { path: string }) {
   return (
@@ -64,86 +58,6 @@ export function useAway(): () => boolean {
       core.cachedProjects() !== null &&
       !core.terminalClient(),
     );
-}
-
-export interface Action {
-  running: Accessor<boolean>;
-  error: Accessor<unknown>;
-  /** The phase the core recorded for the running operation. */
-  phase: Accessor<string | null>;
-  /** Runs `work`; false when it failed, and the error stays on screen. */
-  run(
-    work: (track: (opId: string) => void) => Promise<unknown>,
-  ): Promise<boolean>;
-  clear(): void;
-  /**
-   * Leaves the running work to finish unseen: its end, its error and its
-   * phase no longer show, so another run can start (ADE-266 review B11).
-   */
-  abandon(): void;
-}
-
-export function createAction(core: CoreActions | undefined): Action {
-  const [opId, setOpId] = createSignal<string | null>(null);
-  const [running, setRunning] = createSignal(false);
-  const [error, setError] = createSignal<{
-    cause: unknown;
-    /** What stood for the connection when there was none to ask. */
-    missed?: CoreClient | undefined;
-  } | null>(null);
-  // «Нет связи» is untrue once there is a connection again (ADE-658).
-  createEffect(
-    () => {
-      const failed = error();
-      if (!failed || !notConnected(failed.cause)) return false;
-      const now = core?.terminalClient();
-      return now !== undefined && now !== failed.missed;
-    },
-    (connected) => {
-      if (connected) setError(null);
-    },
-  );
-  // A run started before the last `abandon` no longer touches the state.
-  let generation = 0;
-  return {
-    running,
-    error: () => error()?.cause ?? null,
-    phase: () => {
-      const id = opId();
-      return id ? (core?.phase(id) ?? null) : null;
-    },
-    async run(work) {
-      const mine = generation;
-      // A request a palette action started holds its ticket until the
-      // reply, however long that takes (arrival.ts, review B37).
-      const release = arrivalTicket()?.hold();
-      setRunning(true);
-      setError(null);
-      setOpId(null);
-      try {
-        await work((id) => {
-          if (mine === generation) setOpId(id);
-        });
-        return true;
-      } catch (cause) {
-        if (mine === generation)
-          setError({
-            cause,
-            missed: notConnected(cause) ? core?.terminalClient() : undefined,
-          });
-        return false;
-      } finally {
-        if (mine === generation) setRunning(false);
-        release?.();
-      }
-    },
-    clear: () => setError(null),
-    abandon() {
-      generation += 1;
-      setRunning(false);
-      setOpId(null);
-    },
-  };
 }
 
 /** «Снять паузу»: opens the accounts on hold. */

@@ -10,7 +10,15 @@ export class CoreNotReady extends Error {
   }
 }
 
-/** Nobody was asked: there is no connection, or this side has closed it. */
+/**
+ * This side closed the connection while the request was on its way: the core may
+ * have done what it asked.
+ */
+export function cutShort(error: unknown): boolean {
+  return error instanceof ClosedHere && error.cut;
+}
+
+/** There is no answer: no connection to ask, or this side has closed it. */
 export function notConnected(error: unknown): boolean {
   return (
     error instanceof ClosedHere ||

@@ -50,7 +50,7 @@ import type {
   Common_RolePermission,
 } from "../ipc/wire.generated";
 import type { AccountActions, ControlActions } from "../data/projects-source";
-import { notConnected } from "../data/start-reason";
+import { cutShort, notConnected } from "../data/start-reason";
 import { LimitRing } from "../overview/LimitRing";
 import type { Ring } from "../overview/limit-rings";
 import { Card, NoData } from "../overview/parts";
@@ -161,7 +161,7 @@ export function SingleAgent(props: {
   /** The card's own «нет данных» says already that there is no connection. */
   const refusal = () => {
     const error = props.controls.operationError();
-    return !client() && notConnected(error) ? null : error;
+    return !client() && notConnected(error) && !cutShort(error) ? null : error;
   };
   // control.md section 10: the approvals agents need wait here too.
   const control = useControlActions();

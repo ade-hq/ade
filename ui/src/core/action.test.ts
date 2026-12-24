@@ -1,0 +1,82 @@
+// ADE-658: how long an action says that there is no connection. A request that
+// was never sent says so until there is one again. What had gone out may have
+// been done, and its line stays.
+import { createRoot, createSignal, flush } from "solid-js";
+import { expect, test, vi } from "vitest";
+import type { CoreActions } from "../data/projects-source";
+import { deferred, type CoreClient } from "../ipc/client";
+import { CoreHarness } from "../ipc/fake/harness";
+import { strings } from "../strings";
+import { createAction } from "./action";
+import { describeError } from "./errors";
+
+async function setup() {
+  const core = new CoreHarness();
+  const first = await core.connect();
+  const next = await new CoreHarness().connect();
+  return {
+    core,
+    first,
+    next,
+    ...createRoot((dispose) => {
+      const [client, setClient] = createSignal<CoreClient | undefined>(first);
+      const source = { terminalClient: client, phase: () => null };
+      return {
+        dispose,
+        action: createAction(source as unknown as CoreActions),
+        show(shown: CoreClient | undefined) {
+          setClient(() => shown);
+          flush();
+        },
+      };
+    }),
+  };
+}
+
+test("a press without a connection says so until there is one again", async () => {
+  const { first, next, action, show, dispose } = await setup();
+  first.close();
+  await action.run(() => first.request("core.status", {}));
+  flush();
+  const said = {
+    text: strings.core.errors.not_connected,
+    detail: null,
+  };
+  expect(describeError(action.error())).toEqual(said);
+  show(undefined);
+  expect(describeError(action.error())).toEqual(said);
+  show(next);
+  expect(action.error()).toBeNull();
+  dispose();
+});
+
+test("nor does it say so when it fails after the next connection has come", async () => {
+  const { first, next, action, show, dispose } = await setup();
+  const asks = deferred<void>();
+  const run = action.run(async () => {
+    await asks.promise;
+    await first.request("core.status", {});
+  });
+  first.close();
+  show(next);
+  asks.resolve();
+  expect(await run).toBe(false);
+  flush();
+  expect(action.error()).toBeNull();
+  dispose();
+});
+
+test("a request that was cut on its way keeps its line", async () => {
+  const { core, first, next, action, show, dispose } = await setup();
+  const run = action.run(() => first.request("core.status", {}));
+  await vi.waitFor(() => expect(core.requests).toHaveLength(1));
+  first.close();
+  expect(await run).toBe(false);
+  show(undefined);
+  show(next);
+  expect(describeError(action.error())).toEqual({
+    text: strings.core.errors.request_cut,
+    detail: null,
+  });
+  dispose();
+});
