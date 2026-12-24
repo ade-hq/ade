@@ -780,5 +780,41 @@
         }
       }
     ]
+  },
+  {
+    "name": "rows counted from the scroll region",
+    "size": {
+      "cols": 20,
+      "rows": 6
+    },
+    "steps": [
+      {
+        "output": "one\r\ntwo\u001b[?6h",
+        "shows": {
+          "lines": ["one", "two"],
+          "screen": ["one", "two", "", "", "", ""],
+          "cursor": [0, 0]
+        }
+      },
+      {
+        "size": {
+          "cols": 30,
+          "rows": 6
+        },
+        "shows": {
+          "lines": ["one", "two"],
+          "screen": ["one", "two", "", "", "", ""],
+          "cursor": [0, 0]
+        }
+      },
+      {
+        "output": "\u001b[3;5r\u001b[1;1Hin",
+        "shows": {
+          "lines": ["one", "two", "in"],
+          "screen": ["one", "two", "in", "", "", ""],
+          "cursor": [2, 2]
+        }
+      }
+    ]
   }
 ]
