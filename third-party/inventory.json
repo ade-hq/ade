@@ -422,6 +422,21 @@
       ]
     },
     {
+      "id": "jsonc-parser",
+      "name": "jsonc-parser",
+      "version": "3.3.1",
+      "licence": "MIT",
+      "delivery": "embedded",
+      "mention": "jsonc-parser 3.3.1",
+      "locks": [
+        {
+          "ecosystem": "npm",
+          "name": "jsonc-parser",
+          "version": "3.3.1"
+        }
+      ]
+    },
+    {
       "id": "jsqr",
       "name": "jsQR",
       "version": "1.4.0",
