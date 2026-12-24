@@ -7,7 +7,10 @@ use ade_platform::fake::{Event, FakeConfig, ProcCtx, platform};
 use tempfile::TempDir;
 
 use super::*;
-use crate::wire::accounts::{AccountLimitReading, SignInSource};
+use crate::{
+    supervisor::dispatch_tests::FixtureShells,
+    wire::accounts::{AccountLimitReading, SignInSource},
+};
 
 const PERSON: &str = "person@example.invalid";
 
@@ -29,14 +32,22 @@ struct World {
 impl World {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let (platform, fake) = platform(FakeConfig::new(temp.path())).unwrap();
+        let (mut platform, fake) = platform(FakeConfig::new(temp.path())).unwrap();
+        // On the PATH of this world alone: the vendor's folder is another one on Windows.
+        let bin = temp.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let program = bin.join("codex");
+        fs::write(&program, "fixture").unwrap();
+        let mut env = platform.shells.base_environment(false).unwrap().env;
+        env.set("PATH", &bin);
+        platform.shells = Arc::new(FixtureShells {
+            delegate: platform.shells,
+            git: Some((bin.join("git"), env)),
+            refresh_pause: None,
+        });
         let guard = platform.lifetime.acquire_instance().unwrap();
         let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
         let root = platform.paths.canonicalize(temp.path()).unwrap();
-        let program = platform.paths.home().join(".local/bin/codex");
-        fs::create_dir_all(program.parent().unwrap()).unwrap();
-        fs::write(&program, "fixture").unwrap();
-        ade_platform::set_permission_bits(&program, 0o755).unwrap();
         let answer = Arc::new(Mutex::new(Codex::Holds(PERSON)));
         let runs = Arc::new(AtomicUsize::new(0));
         let (answering, counted) = (answer.clone(), runs.clone());
