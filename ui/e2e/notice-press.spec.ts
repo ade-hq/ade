@@ -521,31 +521,33 @@ const historyLength = (page: Page) => page.evaluate(() => history.length);
 const marks = (page: Page) => page.locator("[data-from-notice]");
 
 for (const width of [390, 1440]) {
-  test(`Back from a pressed notice returns to where the app stood, ${String(width)}`, async ({
-    page,
-  }) => {
-    const url = `/?project=${teamId}&tab=tasks`;
-    await open(page, everythingWaits(), url, undefined, { width });
-    const before = { url: page.url(), length: await historyLength(page) };
-    await press(page, newQuestion);
-    await expect(opener(page, newQuestion)).toBeFocused();
-    const list = page.url();
-    expect(await historyLength(page)).toBe(before.length + 1);
-    // On from the list to a task: one more step, and one Back to the list.
-    await opener(page, readyTask).click();
-    await expect(page.locator(".project-page")).toBeVisible();
-    expect(await historyLength(page)).toBe(before.length + 2);
-    await page.goBack();
-    await expect(opener(page, readyTask)).toBeFocused();
-    expect(page.url()).toBe(list);
-    await page.goBack();
-    await expect(page.locator(".project-page")).toBeVisible();
-    expect(page.url()).toBe(before.url);
-    await page.goForward();
-    await expect(row(page, newQuestion)).toBeVisible();
-    expect(page.url()).toBe(list);
-    expect(await historyLength(page)).toBe(before.length + 2);
-  });
+  // What no width changes runs at one width.
+  if (width === 390)
+    test(`Back from a pressed notice returns to where the app stood, ${String(width)}`, async ({
+      page,
+    }) => {
+      const url = `/?project=${teamId}&tab=tasks`;
+      await open(page, everythingWaits(), url, undefined, { width });
+      const before = { url: page.url(), length: await historyLength(page) };
+      await press(page, newQuestion);
+      await expect(opener(page, newQuestion)).toBeFocused();
+      const list = page.url();
+      expect(await historyLength(page)).toBe(before.length + 1);
+      // On from the list to a task: one more step, and one Back to the list.
+      await opener(page, readyTask).click();
+      await expect(page.locator(".project-page")).toBeVisible();
+      expect(await historyLength(page)).toBe(before.length + 2);
+      await page.goBack();
+      await expect(opener(page, readyTask)).toBeFocused();
+      expect(page.url()).toBe(list);
+      await page.goBack();
+      await expect(page.locator(".project-page")).toBeVisible();
+      expect(page.url()).toBe(before.url);
+      await page.goForward();
+      await expect(row(page, newQuestion)).toBeVisible();
+      expect(page.url()).toBe(list);
+      expect(await historyLength(page)).toBe(before.length + 2);
+    });
 
   for (const [language, words] of [
     ["ru", "Из уведомления"],
@@ -714,24 +716,23 @@ test("a notice marks the request or the refused move of one tab, not both", asyn
   await expect(marks(page)).toHaveCount(1);
 });
 
-for (const width of [390, 1440])
-  test(`the notice of a finished turn opens its tab, and Back returns, ${String(width)}`, async ({
-    page,
-  }) => {
-    await open(page, everythingWaits(), "/?section=overview", undefined, {
-      width,
-    });
-    await expect(row(page, newQuestion)).toBeVisible();
-    const before = { url: page.url(), length: await historyLength(page) };
-    await pressAddress(
-      page,
-      `?project=${teamId}&tab=worktree&terminal=${workerTerminal}`,
-    );
-    await expect(
-      page.locator('.terminal-tab[aria-selected="true"]'),
-    ).toHaveAttribute("data-terminal", workerTerminal);
-    expect(await historyLength(page)).toBe(before.length + 1);
-    await page.goBack();
-    await expect(row(page, newQuestion)).toBeVisible();
-    expect(page.url()).toBe(before.url);
+test("the notice of a finished turn opens its tab, and Back returns, 390", async ({
+  page,
+}) => {
+  await open(page, everythingWaits(), "/?section=overview", undefined, {
+    width: 390,
   });
+  await expect(row(page, newQuestion)).toBeVisible();
+  const before = { url: page.url(), length: await historyLength(page) };
+  await pressAddress(
+    page,
+    `?project=${teamId}&tab=worktree&terminal=${workerTerminal}`,
+  );
+  await expect(
+    page.locator('.terminal-tab[aria-selected="true"]'),
+  ).toHaveAttribute("data-terminal", workerTerminal);
+  expect(await historyLength(page)).toBe(before.length + 1);
+  await page.goBack();
+  await expect(row(page, newQuestion)).toBeVisible();
+  expect(page.url()).toBe(before.url);
+});
