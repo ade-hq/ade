@@ -1,6 +1,6 @@
 # How strictly agents work
 
-Task ADE-687. In the core: section 6, and the lines "at every step and without one" of section 5 (ADE-692). The steps have no code yet. A person says once how much care a project, a branch or a task gets, and the agents there work by it. Event: somebody tries an idea where nothing can be lost, and waits for tests, a review and questions meant for real money.
+Task ADE-687. In the core: the steps, sections 2, 3, 4 and 8 (ADE-691); section 6 and the lines "at every step and without one" of section 5 (ADE-692). Not built yet: what these sections leave for later, the lines "with a step" of section 5, and the choice of a step in the window. A person says once how much care a project, a branch or a task gets, and the agents there work by it. Event: somebody tries an idea where nothing can be lost, and waits for tests, a review and questions meant for real money.
 
 The step lies over the policy of [tasks.md](tasks.md) 5.6 ("tasks N"; "control N" is [control.md](control.md)). Names a person reads live only in `ui/src/i18n/{ru,en}.ts`. The wire, the store and the agents use the fixed ids of section 2.
 
@@ -76,7 +76,7 @@ The count is stored nowhere, and an account counts whatever its limits or sign-i
 
 ## 3. Which step counts
 
-The first that exists: the task's own; its nearest parent task's; that of the branch the task is merged into; the project's. A child takes its parent's step, so splitting a task does not loosen it. It does not loosen another place either: a part that is merged into another branch than its parent takes the stricter of the parent's step and that branch's (or the project's), value by value. Event: a part of "copy the test server" at `draft` changes `main`.
+The first that exists: the task's own; its nearest parent task's; that of the branch the task is merged into; the project's. A child takes its parent's step, so splitting a task does not loosen it. It does not loosen another place either: a part that is merged into another branch than its parent takes the stricter of the parent's step and that branch's (or the project's), value by value. Event: a part of "copy the test server" at `draft` changes `main`. A place without a step counts with what the policy asks for, so a part of a draft does not reach `main` without its review.
 
 **The place is the branch a task is merged into**, by its exact name, and not the one the work is done on. Otherwise loose work on `try` would reach `main` without a review: merging `try` into `main` is a task of its own, judged by the step of `main` over the whole difference. An environment is no place yet, since the core has no record of any.
 
