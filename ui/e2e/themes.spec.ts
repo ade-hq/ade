@@ -260,11 +260,11 @@ function controlBackgrounds(page: Page) {
 
 /** Shots of the same controls, as the window draws them. */
 async function controlShots(page: Page) {
-  const shot = (selector: string) => page.locator(selector).screenshot();
+  const take = (selector: string) => shot(page.locator(selector));
   return {
-    menuItem: await shot(controls.menuItem),
-    button: await shot(controls.button),
-    switch: await shot(controls.switch),
+    menuItem: await take(controls.menuItem),
+    button: await take(controls.button),
+    switch: await take(controls.switch),
   };
 }
 
@@ -285,7 +285,7 @@ async function expectDrawnAsFresh(
     await expect
       .poll(
         async () => {
-          drawn = await page.locator(controls[control]).screenshot();
+          drawn = await shot(page.locator(controls[control]));
           return drawn.equals(fresh[control]);
         },
         {
