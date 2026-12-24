@@ -318,7 +318,7 @@ pub(crate) fn stop_context_args(report: &ReportArgs) -> Option<PromptContextArgs
     }
     let mut args = root_hook_args(report, "Stop")?;
     // An older core refuses the field, so it goes only where the core needs it.
-    if !wakes.reports_begin {
+    if !wakes.reports_begin || open_wait::broken("only-where-needed") {
         let id = report.payload.get("prompt_id").and_then(Value::as_str);
         args.prompt_id = id.filter(|id| !id.is_empty()).map(str::to_owned);
     }

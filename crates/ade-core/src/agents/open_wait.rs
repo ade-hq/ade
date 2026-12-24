@@ -38,6 +38,11 @@ pub(crate) fn wakes(client: AccountClient) -> Option<Wakes> {
     }
 }
 
+/// Probe only: the rule that this run leaves out.
+pub(crate) fn broken(rule: &str) -> bool {
+    std::env::var("ADE_BREAK").is_ok_and(|name| name == rule)
+}
+
 /// The end of such a role's first message.
 const LINES: &str = "Keep one wait open: run \"ade event wait\" in the background, exactly this command.\nWhen it ends, read what it brought and confirm each letter with \"ade mail ack <id>\" or a reply.\nStart it again before you end your turn.";
 
@@ -76,13 +81,14 @@ pub(crate) fn hears_mail(set: ControlSet) -> bool {
             | ControlSet::Worker
             | ControlSet::Reviewer
             | ControlSet::Duty
-    )
+    ) || (set == ControlSet::Agent && broken("only-who-hears"))
 }
 
 /// Whether the role keeps a wait open. A dialogue is woken by the core instead (tasks.md 3.3).
 pub(crate) fn keeps(role: &AdapterRole, managed: bool) -> bool {
     !managed
         && wakes(role.client).is_some()
+        && !(broken("wait-is-no-work") && role.client == AccountClient::QwenCode)
         && role
             .control
             .as_ref()

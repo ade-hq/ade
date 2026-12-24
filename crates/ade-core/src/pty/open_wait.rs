@@ -145,8 +145,13 @@ impl Manager {
     ) -> Option<String> {
         let received = now();
         let waits = &service.mail.waits;
+        let within = if open_wait::broken("look-before-asking") {
+            Duration::ZERO
+        } else {
+            ON_ITS_WAY
+        };
         waits
-            .opens(&args.terminal_id, args.generation, ON_ITS_WAY)
+            .opens(&args.terminal_id, args.generation, within)
             .await;
         self.stop_request_of(service, args, received)
     }
@@ -191,14 +196,14 @@ impl Manager {
         let role = store.role(&adapter.binding.role_id).ok()??;
         let wakes = open_wait::wakes(role.client)?;
         // Without the client's id nothing tells its turns apart, and then nobody is asked.
-        let turn = if wakes.reports_begin {
+        let turn = if wakes.reports_begin || open_wait::broken("turn-by-its-id") {
             adapter.last_prompt_submit.unwrap_or_default().to_string()
         } else {
             args.prompt_id.clone()?
         };
         {
             let mut wait = process.open_wait.lock().ok()?;
-            if wait.asked.as_ref() == Some(&turn) {
+            if wait.asked.as_ref() == Some(&turn) && !open_wait::broken("once-in-a-turn") {
                 return None;
             }
             wait.asked = Some(turn);
@@ -228,7 +233,8 @@ impl Manager {
         let Ok(Some(mut adapter)) = store.claude_generation(terminal, generation) else {
             return;
         };
-        if adapter.binding.state != AdapterState::WaitingInput
+        if open_wait::broken("work-after-the-wait")
+            || adapter.binding.state != AdapterState::WaitingInput
             || adapter.binding.session.verification != AdapterVerification::Verified
             || !adapter.profile.current()
             || open_wait::wakes(adapter.binding.client).is_none_or(|wakes| wakes.reports_begin)
@@ -301,7 +307,7 @@ impl Manager {
             at.saturating_sub(latest) >= QUIET_MS
         };
         wait.woken &= adapter.binding.state == AdapterState::Running;
-        if wait.woken && quiet() {
+        if wait.woken && quiet() && !open_wait::broken("stands-after-silence") {
             let mut adapter = adapter.clone();
             adapter.stands_again(at);
             if store.save_claude(terminal, &adapter).is_ok() {
