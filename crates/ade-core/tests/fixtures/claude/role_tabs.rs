@@ -1292,6 +1292,8 @@ fn folder_trust_off_persists_and_a_claude_exit_without_session_end_is_recorded()
     );
 
     let trust = fixture.account_home.with_file_name(".claude.json");
+    // The question at the registration left one here. This client was never told to trust a folder.
+    let _ = fs::remove_file(&trust);
     let (sent, prompt) = std::sync::mpsc::channel();
     let config = trust.clone();
     fixture.machine.register_program(

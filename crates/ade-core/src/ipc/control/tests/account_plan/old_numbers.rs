@@ -164,3 +164,34 @@ async fn an_account_without_a_sign_in_is_passed_over_in_either_state() {
         assert_home(&last_launch(&core), &pair.second);
     }
 }
+
+/// The role goes on with the plan's other account, although its own one shows room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_leaves_an_account_without_a_sign_in_in_either_state() {
+    for state in ["signed_out", "expired"] {
+        let mut core = Core::start_with_config(
+            FakeContainment::Cgroup,
+            "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        );
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let (project, first) = (&pair.project, &pair.first.id);
+        let (started, source) = core
+            .launch(&mut owner, project, first, "worker", "worker")
+            .await;
+        let peer = verified_claude(&core, &started["terminal"], &source, false).await;
+        reboot_policy(&mut owner, &started).await;
+        let stored = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1) WHERE id = ?2";
+        let changed = core.db().execute(stored, params![state, first]);
+        assert_eq!(changed.unwrap(), 1);
+        drop(peer);
+        core.restart();
+        let successor = last_launch(&core);
+        assert_resume(&successor, &pair.second, &source);
+        let terminal = json!({"id": started["terminal"]["id"], "generation": 2});
+        let _proof = verified_claude(&core, &terminal, &successor, true).await;
+        let mut owner = core.owner().await;
+        wait_recovery(&mut owner, project, &started, "recovered").await;
+        assert_no_launch(&core);
+    }
+}
