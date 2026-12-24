@@ -3831,6 +3831,8 @@ test.describe("the client a person chose", () => {
       page,
     }, info) => {
       const view = await open(page, language, 390, waits("claude_code"));
+      // Too low for the whole menu in either language, wherever it opens.
+      await page.setViewportSize({ width: 390, height: 480 });
       await view.openMenu();
       const remove = view.menu.getByRole("button", {
         name: view.role.remove,
