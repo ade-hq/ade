@@ -40,6 +40,7 @@ mod owner_pages;
 mod project_run;
 mod prompt_context;
 mod return_dispatch;
+mod start_message;
 mod stop_reasons;
 mod turn_end;
 mod waits;

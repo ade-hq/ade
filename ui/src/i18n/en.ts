@@ -1848,6 +1848,14 @@ export const en = {
       signal: (signal: string) =>
         `Agent ended with an error (signal ${signal})`,
     },
+    endedUnreported: {
+      ended: "The new session ended before the agent sent its first report.",
+      back: "The role is back at its earlier session.",
+      worked: "The agent may have worked on the message it was started with.",
+      output:
+        "Its output is still in the terminal: read it before you send the message again.",
+      check: "Check what is already done before you send the message again.",
+    },
     transcript: {
       show: "Show output",
       hide: "Hide output",

@@ -2283,7 +2283,8 @@
       "description": "Why a role tab shows less than usual (adapters.md 6.1).",
       "enum": [
         "hooks_disabled", "hooks_pending", "launch_shape", "unsupported_version", "session_pending", "session_unverified", "resume_unconfirmed", "resume_failed",
-        "lease_held", "usage_unreadable", "managed_dialogue", "statusline_unavailable", "language_not_applied"
+        "lease_held", "usage_unreadable", "managed_dialogue", "statusline_unavailable", "language_not_applied",
+        "ended_unreported"
       ]
     },
     "SandboxMode": { "enum": ["off", "worktree"] },

@@ -530,6 +530,7 @@ impl LaunchPlan {
                 usage_incomplete: false,
                 leased_sessions: Default::default(),
                 prompt_passed: prompt.is_some(),
+                ended_unreported: false,
                 reports_enabled: settings.is_some(),
                 clear_pending: false,
                 last_input: None,
