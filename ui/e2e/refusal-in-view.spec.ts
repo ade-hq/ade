@@ -54,6 +54,7 @@ const text = {
   past: "Продолжить сессию",
   resume: "Продолжить",
   noPackage: "adehq не удалось загрузить или проверить свою копию Claude Code.",
+  unsupported: "Ядро пока не умеет это делать",
   held: /^Аккаунт на паузе до .*\d.*\. Снимите паузу или выберите другой аккаунт\.$/,
 };
 const session = "0898aad5-7913-4fc5-b400-808fd31bff1b";
@@ -301,4 +302,80 @@ test("the general list says that a stopped role's package was refused", async ({
   await refused(page, resume);
   await inView(page.getByRole("alert"), text.noPackage);
   await frame(page, info, "general-list-stopped-role");
+});
+
+const stopped: Common_Terminal = {
+  ...worker,
+  state: "exited",
+  exit: {
+    reason: "closed",
+    status: { kind: "unix_code", code: 0 },
+    forced: false,
+    at: ago(3),
+  },
+  agent: { ...worker.agent!, state: "ended" },
+};
+
+/** Presses the start on the card of the stopped role, which the core refuses. */
+async function refuseOnCard(page: Page) {
+  await open(
+    page,
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    { terminals: [stopped], launches: [held] },
+  );
+  const card = page.locator(".stopped-role");
+  const start = card.getByRole("button", { name: text.start, exact: true });
+  await expect(start).toBeEnabled();
+  await start.click();
+  await refused(page, start);
+  return { card, start };
+}
+
+test("a stopped role's refused start stands under its button", async ({
+  page,
+}, info) => {
+  const { card, start } = await refuseOnCard(page);
+  const refusal = page.locator(".project-terminals").getByRole("alert");
+  await inView(refusal, text.held);
+  // The button is there to press again, and the refusal is next to it.
+  await expect(start).toBeInViewport({ ratio: 1 });
+  const [above, below] = await Promise.all(
+    [card, refusal].map(async (part) => (await part.boundingBox())!),
+  );
+  const gap = below!.y - (above!.y + above!.height);
+  expect(gap).toBeGreaterThanOrEqual(0);
+  expect(gap).toBeLessThanOrEqual(16);
+  await frame(page, info, "stopped-role");
+});
+
+test("the agents' list keeps no copy of a refusal from the terminals", async ({
+  page,
+}) => {
+  await refuseOnCard(page);
+  await page.getByRole("tab", { name: "Агенты", exact: true }).click();
+  const panel = page.getByRole("tabpanel", { name: "Агенты" });
+  // A role that waits is in the list, and nothing was pressed for it.
+  await expect(panel.locator(".agent-row-waiting")).toHaveCount(1);
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+});
+
+test("a waiting role's refused removal is said in its row", async ({
+  page,
+}, info) => {
+  await open(page, `/?project=${teamId}&tab=agents`, {});
+  const panel = page.getByRole("tabpanel", { name: "Агенты" });
+  const row = panel.locator(".agent-row-waiting");
+  // The fixture's core removes no role.
+  const remove = row.getByRole("button", {
+    name: "Убрать роль «Лид»",
+    exact: true,
+  });
+  await expect(remove).toBeEnabled();
+  await remove.click();
+  await inView(panel.getByRole("alert"), text.unsupported);
+  await expect(
+    panel.locator(".roster-item", { has: row }).getByRole("alert"),
+  ).toHaveCount(1);
+  await expect(remove).toBeEnabled();
+  await frame(page, info, "removed-role");
 });
