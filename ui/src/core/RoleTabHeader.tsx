@@ -1568,9 +1568,6 @@ export function RoleTabHeader(props: {
           role="group"
           aria-label={text.confirmRunning}
           // ADE-621: its answer takes the focus while the key that asked can still be down.
-          ref={(element) =>
-            element.addEventListener("keydown", dropRepeatedEnter, true)
-          }
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;
             if (panel()) closeOptions();
