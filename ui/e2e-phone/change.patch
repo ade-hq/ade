@@ -1,0 +1,798 @@
+diff --git a/ui/src/data/core-source.ts b/ui/src/data/core-source.ts
+index 5725f3739..431a92898 100644
+--- a/ui/src/data/core-source.ts
++++ b/ui/src/data/core-source.ts
+@@ -141,6 +141,8 @@ export function projectList(projects: readonly Common_Project[]): Project[] {
+ export interface CoreSourceOptions {
+   /** With `early`, a connection may ask for it right behind its hello. */
+   connect: (early?: EarlyReads) => Promise<CoreClient>;
++  /** The welcome of the last connection, where the page before this one kept it. */
++  known?: Wire["welcome"];
+   listRepositories: (root: string) => Promise<readonly Repository[]>;
+   /** Waits between attempts; tests replace it. */
+   wait?: (ms: number, cancel: Promise<void>) => Promise<void>;
+@@ -361,8 +363,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+     setShown(() => connected);
+     setAsked(() => connected);
+   }
+-  /** The welcome of the last live connection. */
+-  let known: Wire["welcome"] | undefined;
++  /** The welcome of the last live connection, at first of the page before. */
++  let known = options.known;
+   /**
+    * What a return to that core asks at once, behind the hello where the
+    * connection can (ADE-661). It counts only if the same core answers, its
+diff --git a/ui/src/ipc/iroh.ts b/ui/src/ipc/iroh.ts
+index 8e43a7ed1..d8605403d 100644
+--- a/ui/src/ipc/iroh.ts
++++ b/ui/src/ipc/iroh.ts
+@@ -22,7 +22,7 @@ type PhoneWasm = {
+ 
+ let wasm: Promise<PhoneWasm> | undefined;
+ 
+-function loadWasm(): Promise<PhoneWasm> {
++export function loadWasm(): Promise<PhoneWasm> {
+   const glue = "/ade_phone.js";
+   if (!wasm) mark("wasm asked");
+   return (wasm ??= import(/* @vite-ignore */ glue)
+diff --git a/ui/src/phone/app.tsx b/ui/src/phone/app.tsx
+index 67cecd406..ae7e3336c 100644
+--- a/ui/src/phone/app.tsx
++++ b/ui/src/phone/app.tsx
+@@ -1,115 +1,47 @@
+ import { render } from "@solidjs/web";
+ import { App } from "../App";
+ import { createCoreOverviewSource } from "../data/core-overview";
+-import { createCoreSource } from "../data/core-source";
+ import { createCoreUsageSource } from "../data/core-usage";
+-import { refusesToken } from "../data/lan";
+ import { ProjectsSourceContext } from "../data/projects-source";
+-import type { HandoffCarrier } from "../ipc/carriers";
+-import { ClosedHere, CoreClient, type EarlyReads } from "../ipc/client";
+-import { irohCarrier, type RemoteCore } from "../ipc/iroh";
+-import type { Wire } from "../ipc/wire.generated";
++import { irohCarrier } from "../ipc/iroh";
+ import { OverviewSourceContext } from "../overview/overview-source";
+ import { applyTheme } from "../shell/themes";
+ import { createCoreTeamSource } from "../team/core-team-source";
+ import { TeamSourceContext } from "../team/team-source";
+ import { UsageSourceContext } from "../usage/usage-source";
+-import { buildPath, PhoneBuildError } from "./loader";
+-import { remoteSession } from "./pairing";
++import { keepBuild, keepWelcome, readWelcome, remoteSession } from "./pairing";
++import { createPhoneApp } from "./session";
+ import "../styles.css";
+ 
+ export const phoneMountVersion = 1;
+ 
+-type PhoneSession = {
+-  carrier: HandoffCarrier;
+-  welcome: Wire["welcome"];
+-  core: RemoteCore;
+-  key: Uint8Array;
+-  revoked(): void;
+-};
+-
+-export function mountPhoneApp(
+-  root: HTMLElement,
+-  { carrier, welcome, core, key, revoked }: PhoneSession,
+-) {
+-  // ADE-204: this bundle loads apart from the phone's first page and holds its
+-  // own copy of the theme module. The open terminal and the client marks read
+-  // this copy, so it follows «Как в системе» itself; the first page's copy
+-  // recolours only the page's tokens.
+-  applyTheme();
+-  const expected = buildPath(welcome.core.build);
+-  // The shell connects to find the build. Only this build's hello can
+-  // negotiate the app's features, and the core accepts one hello per stream.
+-  carrier.close();
+-  let active: CoreClient | undefined;
+-  let disposed = false;
+-  // The page is going away: no reconnect may attach a terminal again.
+-  let suspended = false;
+-
+-  async function connect(early?: EarlyReads): Promise<CoreClient> {
+-    if (suspended) throw new ClosedHere("ADE page is closing");
+-    try {
+-      const client = await remoteSession(irohCarrier(core, key), early);
+-      if (disposed || suspended) {
+-        client.close();
+-        throw new ClosedHere("ADE connection replaced");
+-      }
+-      try {
+-        if (buildPath(client.welcome.core.build) !== expected)
+-          throw new PhoneBuildError();
+-      } catch (problem) {
+-        client.close();
+-        location.reload();
+-        throw problem;
+-      }
+-      active = client;
+-      client.onClose((problem) => {
+-        if (refusesToken(problem))
+-          queueMicrotask(() => {
+-            if (active === client && !disposed) revoked();
+-          });
+-      });
+-      return client;
+-    } catch (problem) {
+-      if (!disposed && refusesToken(problem)) revoked();
+-      throw problem;
+-    }
+-  }
+-
+-  const source = createCoreSource({
+-    connect,
+-    listRepositories: () => Promise.resolve([]),
+-  });
+-  const dispose = render(
+-    () => (
+-      <ProjectsSourceContext value={source}>
+-        <OverviewSourceContext value={createCoreOverviewSource(source)}>
+-          <UsageSourceContext value={createCoreUsageSource(source)}>
+-            <TeamSourceContext value={createCoreTeamSource(source)}>
+-              <App demo="core" surface="phone" />
+-            </TeamSourceContext>
+-          </UsageSourceContext>
+-        </OverviewSourceContext>
+-      </ProjectsSourceContext>
+-    ),
+-    root,
+-  );
+-  source.start();
+-  return {
+-    resume() {
+-      suspended = false;
+-      active?.close();
+-      source.core.retry();
+-    },
+-    /** Closes the connection now so the core hands the terminals' size on. */
+-    suspend() {
+-      suspended = true;
+-      active?.close();
+-    },
+-    dispose() {
+-      disposed = true;
+-      source.stop();
+-      dispose();
+-    },
+-  };
+-}
++export const { mountPhoneApp, openPhoneApp } = createPhoneApp({
++  connect: (core, key, early) => remoteSession(irohCarrier(core, key), early),
++  lastWelcome: readWelcome,
++  keepWelcome,
++  render(root, source) {
++    // ADE-204: this bundle loads apart from the phone's first page and holds its
++    // own copy of the theme module. The open terminal and the client marks read
++    // this copy, so it follows «Как в системе» itself; the first page's copy
++    // recolours only the page's tokens.
++    applyTheme();
++    return render(
++      () => (
++        <ProjectsSourceContext value={source}>
++          <OverviewSourceContext value={createCoreOverviewSource(source)}>
++            <UsageSourceContext value={createCoreUsageSource(source)}>
++              <TeamSourceContext value={createCoreTeamSource(source)}>
++                <App demo="core" surface="phone" />
++              </TeamSourceContext>
++            </UsageSourceContext>
++          </OverviewSourceContext>
++        </ProjectsSourceContext>
++      ),
++      root,
++    );
++  },
++  reopen(core, build) {
++    keepBuild(core, build);
++    location.reload();
++  },
++});
+diff --git a/ui/src/phone/loader.ts b/ui/src/phone/loader.ts
+index f1d011480..8df14ddca 100644
+--- a/ui/src/phone/loader.ts
++++ b/ui/src/phone/loader.ts
+@@ -9,13 +9,38 @@ export function buildPath(build: string | undefined): string {
+   return `/ui/${encodeURIComponent(id)}/`;
+ }
+ 
+-export async function loadPhoneApp(build: string | undefined) {
++type PhoneModule = typeof import("./app");
++
++/** What an app offers a page. Apps from before ADE-677 have no `openPhoneApp`. */
++export type PhoneVersion = Pick<PhoneModule, "mountPhoneApp"> &
++  Partial<Pick<PhoneModule, "openPhoneApp">>;
++
++export type PhoneApp = PhoneVersion & {
++  /** Until then the page may still turn out to need another build's app. */
++  applyStyle(): void;
++  removeStyle(): void;
++};
++
++export function phoneVersion(module: Partial<PhoneModule>): PhoneVersion {
++  const { phoneMountVersion, mountPhoneApp, openPhoneApp } = module;
++  if (phoneMountVersion !== 1 || typeof mountPhoneApp !== "function")
++    throw new PhoneBuildError();
++  return typeof openPhoneApp === "function"
++    ? { mountPhoneApp, openPhoneApp }
++    : { mountPhoneApp };
++}
++
++export async function loadPhoneApp(
++  build: string | undefined,
++): Promise<PhoneApp> {
+   mark("app files asked");
+   const path = buildPath(build);
+   const script = `${path}app.js`;
+   const css = document.createElement("link");
+   css.rel = "stylesheet";
+   css.href = `${path}app.css`;
++  // Loaded now, in force only once the app is shown.
++  css.media = "not all";
+   let timeout: ReturnType<typeof setTimeout> | undefined;
+   try {
+     const loaded = new Promise<void>((resolve, reject) => {
+@@ -28,18 +53,19 @@ export async function loadPhoneApp(build: string | undefined) {
+     document.head.append(css);
+     const [module] = await Promise.race([
+       Promise.all([
+-        import(/* @vite-ignore */ script) as Promise<typeof import("./app")>,
++        import(/* @vite-ignore */ script) as Promise<Partial<PhoneModule>>,
+         loaded,
+       ]),
+       deadline,
+     ]);
+     mark("app files here");
+-    if (
+-      module.phoneMountVersion !== 1 ||
+-      typeof module.mountPhoneApp !== "function"
+-    )
+-      throw new PhoneBuildError();
+-    return { mount: module.mountPhoneApp, removeStyle: () => css.remove() };
++    return {
++      ...phoneVersion(module),
++      applyStyle: () => {
++        css.media = "all";
++      },
++      removeStyle: () => css.remove(),
++    };
+   } catch {
+     css.remove();
+     throw new PhoneBuildError();
+diff --git a/ui/src/phone/main.tsx b/ui/src/phone/main.tsx
+index f5f0c17c9..be2d03cce 100644
+--- a/ui/src/phone/main.tsx
++++ b/ui/src/phone/main.tsx
+@@ -2,12 +2,15 @@ import { render } from "@solidjs/web";
+ import { createSignal } from "solid-js";
+ import { guessDeviceName, refusesToken } from "../data/lan";
+ import { CoreBye, CoreError, mark } from "../ipc/client";
+-import { irohCarrier, type RemoteCore } from "../ipc/iroh";
++import { irohCarrier, loadWasm, type RemoteCore } from "../ipc/iroh";
+ import { applyTheme } from "../shell/themes";
+ import { strings } from "../strings";
+ import { PhonePairingPage, type PhonePhase } from "./PairingPage";
+ import { loadPhoneApp, PhoneBuildError } from "./loader";
++import { openPhone } from "./opening";
+ import {
++  keepBuild,
++  pairedWith,
+   pairPhone,
+   parseLink,
+   PhoneStorageError,
+@@ -84,39 +87,39 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
+     setError(message);
+   }
+ 
+-  async function openApp(core: RemoteCore, key: Uint8Array) {
+-    const carrier = irohCarrier(core, key);
+-    const client = await remoteSession(carrier);
+-    let failure: Error | undefined;
+-    const stopWatching = client.onClose((problem) => {
+-      failure = problem;
+-    });
+-    let removeStyle: (() => void) | undefined;
+-    try {
+-      const version = await loadPhoneApp(client.welcome.core.build);
+-      removeStyle = version.removeStyle;
+-      if (failure) throw failure;
+-      unmount?.();
+-      const app = version.mount(root, {
+-        carrier,
+-        welcome: client.welcome,
+-        core,
+-        key,
+-        revoked: () => revoked(core),
+-      });
+-      resumeApp = app.resume;
+-      suspendApp = app.suspend;
+-      unmount = () => {
+-        app.dispose();
+-        version.removeStyle();
+-      };
+-    } catch (problem) {
+-      client.close();
+-      removeStyle?.();
+-      throw problem;
+-    } finally {
+-      stopWatching();
+-    }
++  function openApp(core: RemoteCore, key: Uint8Array) {
++    return openPhone(
++      {
++        kept: pairedWith(core)?.build,
++        load: loadPhoneApp,
++        loadConnection: loadWasm,
++        async connect() {
++          const carrier = irohCarrier(core, key);
++          return { carrier, client: await remoteSession(carrier) };
++        },
++        show(app, mount, build) {
++          unmount?.();
++          unmount = undefined;
++          app.applyStyle();
++          try {
++            const mounted = mount(root);
++            resumeApp = mounted.resume;
++            suspendApp = mounted.suspend;
++            unmount = () => {
++              mounted.dispose();
++              app.removeStyle();
++            };
++          } catch (problem) {
++            app.removeStyle();
++            root.replaceChildren();
++            showPairing();
++            throw problem;
++          }
++          keepBuild(core, build);
++        },
++      },
++      { core, key, revoked: () => revoked(core) },
++    );
+   }
+ 
+   async function attempt(
+@@ -199,12 +202,7 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
+     if (link.secret !== null) {
+       void attempt(link.core, { secret: link.secret });
+     } else {
+-      const saved = readCore();
+-      if (
+-        saved?.paired &&
+-        saved.core.endpoint === link.core.endpoint &&
+-        saved.core.relay === link.core.relay
+-      ) {
++      if (pairedWith(link.core)) {
+         void attempt(link.core);
+         return;
+       }
+diff --git a/ui/src/phone/opening.ts b/ui/src/phone/opening.ts
+new file mode 100644
+index 000000000..bf4459852
+--- /dev/null
++++ b/ui/src/phone/opening.ts
+@@ -0,0 +1,95 @@
++// How the page opens the app of the core it is paired with.
++import type { HandoffCarrier } from "../ipc/carriers";
++import { CoreSilent, type CoreClient } from "../ipc/client";
++import type { PhoneApp } from "./loader";
++import type { MountedPhone, PhoneOpening, PhoneTarget } from "./session";
++
++export interface PhonePage {
++  /** The build this page was last live with on this core. */
++  kept: string | undefined;
++  load(build: string | undefined): Promise<PhoneApp>;
++  /** Loads and starts the connection's code. */
++  loadConnection(): Promise<unknown>;
++  /** The page's own connection. It only learns the build. */
++  connect(): Promise<{ carrier: HandoffCarrier; client: CoreClient }>;
++  /** Puts the app in the place of the page's own screen, or keeps that screen and throws. */
++  show(
++    app: PhoneApp,
++    mount: (root: HTMLElement) => MountedPhone,
++    build: string | undefined,
++  ): void;
++}
++
++/**
++ * The app of the kept build makes the only connection (ADE-677). False if the
++ * page has to ask the core for its build after all: the kept build's folder is
++ * gone, or its app is older than this way in or does not start.
++ */
++async function openKept(
++  page: PhonePage,
++  kept: string,
++  target: PhoneTarget,
++): Promise<boolean> {
++  // Both use the same code, so the app must find it started already.
++  const connection = page.loadConnection();
++  connection.catch(() => undefined);
++  let build: string | undefined = kept;
++  // After an update the core names its new build, whose app gets the second round.
++  for (let round = 0; round < 2 && build !== undefined; round++) {
++    let app: PhoneApp | undefined;
++    let opening: PhoneOpening | undefined;
++    try {
++      app = await page.load(build);
++      await connection;
++      opening = await app.openPhoneApp?.(build, target);
++      if (opening?.state === "ready") {
++        page.show(app, opening.mount, build);
++        return true;
++      }
++    } catch {
++      opening = undefined;
++    }
++    app?.removeStyle();
++    if (opening?.state === "revoked") {
++      target.revoked();
++      return true;
++    }
++    if (opening?.state === "silent")
++      throw new CoreSilent("Core welcome timed out");
++    if (opening?.state !== "other-build") return false;
++    build = opening.build;
++  }
++  return false;
++}
++
++export async function openPhone(
++  page: PhonePage,
++  target: PhoneTarget,
++): Promise<void> {
++  if (page.kept !== undefined && (await openKept(page, page.kept, target)))
++    return;
++  const { carrier, client } = await page.connect();
++  let failure: Error | undefined;
++  const stopWatching = client.onClose((problem) => {
++    failure = problem;
++  });
++  let app: PhoneApp | undefined;
++  try {
++    const { welcome } = client;
++    const { build } = welcome.core;
++    app = await page.load(build);
++    if (failure) throw failure;
++    const { mountPhoneApp } = app;
++    page.show(
++      app,
++      (root) => mountPhoneApp(root, { carrier, welcome, ...target }),
++      build,
++    );
++  } catch (problem) {
++    client.close();
++    app?.removeStyle();
++    throw problem;
++  } finally {
++    stopWatching();
++  }
++}
+diff --git a/ui/src/phone/pairing.ts b/ui/src/phone/pairing.ts
+index 2b140f92f..80dd53f2a 100644
+--- a/ui/src/phone/pairing.ts
++++ b/ui/src/phone/pairing.ts
+@@ -2,9 +2,11 @@ import type { Carrier } from "../ipc/carriers";
+ import { CoreClient, type EarlyReads } from "../ipc/client";
+ import { irohCarrier, type RemoteCore } from "../ipc/iroh";
+ import { base64, fromBase64 } from "../ipc/wire";
++import type { Wire } from "../ipc/wire.generated";
+ 
+ const keyStorage = "ade.remote.phone-key.v1";
+ const targetStorage = "ade.remote.core.v1";
++const welcomeStorage = "ade.remote.welcome.v1";
+ 
+ export type PairingLink = {
+   core: RemoteCore;
+@@ -14,6 +16,8 @@ export type PairingLink = {
+ export type SavedCore = {
+   core: RemoteCore;
+   paired: boolean;
++  /** The build this phone was last live with on that core. */
++  build?: string;
+ };
+ 
+ export class PhoneStorageError extends Error {}
+@@ -84,20 +88,82 @@ export function readCore(): SavedCore | null {
+     )
+       return null;
+     const core = coreFromLink(saved.endpoint, saved.relay);
+-    return core ? { core, paired: saved.paired === true } : null;
++    if (!core) return null;
++    const build = "build" in saved ? saved.build : undefined;
++    return {
++      core,
++      paired: saved.paired === true,
++      ...(typeof build === "string" ? { build } : {}),
++    };
+   } catch {
+     return null;
+   }
+ }
+ 
+-export function saveCore(core: RemoteCore, paired: boolean): void {
++export function saveCore(
++  core: RemoteCore,
++  paired: boolean,
++  build?: string,
++): void {
+   try {
+-    localStorage.setItem(targetStorage, JSON.stringify({ ...core, paired }));
++    localStorage.setItem(
++      targetStorage,
++      JSON.stringify({ ...core, paired, build }),
++    );
+   } catch {
+     throw new PhoneStorageError();
+   }
+ }
+ 
++/** What is saved about `core`, if this phone is paired with it. */
++export function pairedWith(core: RemoteCore): SavedCore | null {
++  const saved = readCore();
++  return saved?.paired &&
++    saved.core.endpoint === core.endpoint &&
++    saved.core.relay === core.relay
++    ? saved
++    : null;
++}
++
++/** Keeps the build whose app the next opening starts with. */
++export function keepBuild(core: RemoteCore, build: string | undefined): void {
++  // Another tab may have paired this phone with another core meanwhile.
++  if (!pairedWith(core)) return;
++  try {
++    saveCore(core, true, build);
++  } catch {
++    // The next opening asks the core for its build first.
++  }
++}
++
++/**
++ * Keeps what the core said of itself and of this phone: no project, agent or
++ * limit. The next page asks its first questions by it, behind its hello.
++ */
++export function keepWelcome(core: RemoteCore, welcome: Wire["welcome"]): void {
++  try {
++    localStorage.setItem(
++      welcomeStorage,
++      JSON.stringify({ endpoint: core.endpoint, welcome }),
++    );
++  } catch {
++    // The next page asks once it has its own welcome.
++  }
++}
++
++/** Only an app of the build in it may use it: that build wrote it. */
++export function readWelcome(core: RemoteCore): Wire["welcome"] | undefined {
++  try {
++    const kept = JSON.parse(localStorage.getItem(welcomeStorage) ?? "null") as {
++      endpoint: string;
++      welcome: Wire["welcome"];
++    } | null;
++    return kept?.endpoint === core.endpoint ? kept.welcome : undefined;
++  } catch {
++    return undefined;
++  }
++}
++
+ export function readKey(): Uint8Array | null {
+   try {
+     const encoded = localStorage.getItem(keyStorage);
+diff --git a/ui/src/phone/session.ts b/ui/src/phone/session.ts
+new file mode 100644
+index 000000000..0aecb6735
+--- /dev/null
++++ b/ui/src/phone/session.ts
+@@ -0,0 +1,211 @@
++// The phone's app apart from what it draws: its connections, and the two ways a
++// page starts it. The page is published apart from the apps and serves every
++// build, so an app has to work with an older page and the page with older apps.
++import { createCoreSource, type CoreSource } from "../data/core-source";
++import { refusesToken } from "../data/lan";
++import type { HandoffCarrier } from "../ipc/carriers";
++import {
++  ClosedHere,
++  CoreSilent,
++  deferred,
++  type CoreClient,
++  type EarlyReads,
++} from "../ipc/client";
++import type { RemoteCore } from "../ipc/iroh";
++import type { Wire } from "../ipc/wire.generated";
++import { buildPath, PhoneBuildError } from "./loader";
++
++/** The paired core, and the page's answer when that core refuses the phone. */
++export type PhoneTarget = {
++  core: RemoteCore;
++  key: Uint8Array;
++  revoked(): void;
++};
++
++/** What `mountPhoneApp` gets: the page has connected to learn the build. */
++export type PhoneSession = PhoneTarget & {
++  carrier: HandoffCarrier;
++  welcome: Wire["welcome"];
++};
++
++export type MountedPhone = {
++  resume(): void;
++  /** Closes the connection now so the core hands the terminals' size on. */
++  suspend(): void;
++  dispose(): void;
++};
++
++/**
++ * How `openPhoneApp` ended. The page has its own copy of the error classes, so
++ * the outcomes it tells apart are values.
++ */
++export type PhoneOpening =
++  | { state: "ready"; mount(root: HTMLElement): MountedPhone }
++  | { state: "other-build"; build: string | undefined }
++  | { state: "revoked" }
++  | { state: "silent" };
++
++/** The core runs another build than this app's. */
++class OtherBuild extends PhoneBuildError {
++  constructor(readonly build: string | undefined) {
++    super();
++  }
++}
++
++function isBuild(build: string | undefined, expected: string) {
++  try {
++    return buildPath(build) === expected;
++  } catch {
++    return false;
++  }
++}
++
++export interface PhoneAppParts {
++  /** A new connection to the core, with this app's own hello. */
++  connect(
++    core: RemoteCore,
++    key: Uint8Array,
++    early?: EarlyReads,
++  ): Promise<CoreClient>;
++  /** The welcome kept last of this core, whichever build's app kept it. */
++  lastWelcome(core: RemoteCore): Wire["welcome"] | undefined;
++  keepWelcome(core: RemoteCore, welcome: Wire["welcome"]): void;
++  render(root: HTMLElement, source: CoreSource): () => void;
++  /** Loads the page again for the app of the build the core has now. */
++  reopen(core: RemoteCore, build: string | undefined): void;
++}
++
++export function createPhoneApp({
++  connect,
++  lastWelcome,
++  keepWelcome,
++  render,
++  reopen,
++}: PhoneAppParts) {
++  function prepare(expected: string, { core, key, revoked }: PhoneTarget) {
++    let active: CoreClient | undefined;
++    let disposed = false;
++    // The page is going away: no reconnect may attach a terminal again.
++    let suspended = false;
++    let shown = false;
++    /** How the first connection ended; until the app is shown it is the page's to handle. */
++    const first = deferred<void>();
++    first.promise.catch(() => undefined);
++
++    async function open(early?: EarlyReads): Promise<CoreClient> {
++      if (suspended) throw new ClosedHere("ADE page is closing");
++      try {
++        const client = await connect(core, key, early);
++        if (disposed || suspended) {
++          client.close();
++          throw new ClosedHere("ADE connection replaced");
++        }
++        const { build } = client.welcome.core;
++        if (!isBuild(build, expected)) {
++          client.close();
++          throw new OtherBuild(build);
++        }
++        keepWelcome(core, client.welcome);
++        active = client;
++        client.onClose((problem) => {
++          if (refusesToken(problem))
++            queueMicrotask(() => {
++              if (active === client && !disposed) revoked();
++            });
++        });
++        first.resolve();
++        return client;
++      } catch (problem) {
++        first.reject(problem);
++        if (shown && !disposed) {
++          if (refusesToken(problem)) revoked();
++          else if (problem instanceof OtherBuild) reopen(core, problem.build);
++        }
++        throw problem;
++      }
++    }
++
++    // Another build's hello may have agreed on other features.
++    const last = lastWelcome(core);
++    const source = createCoreSource({
++      connect: open,
++      ...(isBuild(last?.core.build, expected) ? { known: last } : {}),
++      listRepositories: () => Promise.resolve([]),
++    });
++    function stop() {
++      disposed = true;
++      source.stop();
++    }
++
++    return {
++      connected: first.promise,
++      start: () => source.start(),
++      stop,
++      mount(root: HTMLElement): MountedPhone {
++        shown = true;
++        let dispose: () => void;
++        try {
++          dispose = render(root, source);
++        } catch (problem) {
++          stop();
++          throw problem;
++        }
++        source.start();
++        return {
++          resume() {
++            suspended = false;
++            active?.close();
++            source.core.retry();
++          },
++          suspend() {
++            suspended = true;
++            active?.close();
++          },
++          dispose() {
++            stop();
++            dispose();
++          },
++        };
++      },
++    };
++  }
++
++  return {
++    /** The way every page knows. */
++    mountPhoneApp(
++      root: HTMLElement,
++      { carrier, welcome, ...target }: PhoneSession,
++    ): MountedPhone {
++      const app = prepare(buildPath(welcome.core.build), target);
++      // The page connects to find the build. Only this build's hello can
++      // negotiate the app's features, and the core accepts one hello per stream.
++      carrier.close();
++      return app.mount(root);
++    },
++
++    /**
++     * Connects as the app of `build` before the core has said which build it
++     * runs (ADE-677). Nothing is drawn until the core has named this build, so
++     * no page of the app exists that could send or store anything. An app that
++     * cannot start rejects.
++     */
++    async openPhoneApp(
++      build: string,
++      target: PhoneTarget,
++    ): Promise<PhoneOpening> {
++      const app = prepare(buildPath(build), target);
++      app.start();
++      try {
++        await app.connected;
++      } catch (problem) {
++        app.stop();
++        if (problem instanceof OtherBuild)
++          return { state: "other-build", build: problem.build };
++        if (refusesToken(problem)) return { state: "revoked" };
++        if (problem instanceof CoreSilent) return { state: "silent" };
++        throw problem;
++      }
++      return { state: "ready", mount: app.mount };
++    },
++  };
++}

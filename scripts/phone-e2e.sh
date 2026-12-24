@@ -30,11 +30,18 @@ if [[ ${GITHUB_ACTIONS:-} == true && ! -S /run/user/$(id -u)/bus ]]; then
   bash scripts/ci/hosted-setup.sh user-bus
 fi
 
-projects=(chromium webkit)
-if [[ $# -gt 0 ]]; then
-  projects=("$1")
-fi
-for project in "${projects[@]}"; do
-  # ADE-677, a probe: only the full load of the page, measured.
-  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" load
-done
+# ADE-677, a probe: the page before and after the change on one machine.
+site=.tmp/phone-site
+mv "$site" .tmp/phone-site-after
+git apply -R ui/e2e-phone/change.patch
+bash scripts/build-phone.sh "$build"
+mv "$site" .tmp/phone-site-before
+measure() {
+  rm -rf "$site"
+  cp -r ".tmp/phone-site-$2" "$site"
+  ADE_PROBED_PAGE=$2 node ui/e2e-phone/run.mjs "$fixture" "$1" "$build" "$core" load
+  mkdir -p "artifacts/phone/frames-$2" artifacts/phone/load
+  find artifacts/phone/load -name '*.png' -exec cp {} "artifacts/phone/frames-$2/" \;
+}
+measure chromium before
+measure chromium after
