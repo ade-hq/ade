@@ -1,4 +1,4 @@
-import { flush } from "solid-js";
+import { createRoot, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../ipc/carriers";
 import { CoreClient, CoreError } from "../ipc/client";
@@ -16,7 +16,10 @@ import {
   toProject,
 } from "./core-source";
 import { createDemoSource } from "./demo-source";
+import { notConnected } from "./start-reason";
 import { describeError } from "../core/errors";
+import { createStartReads } from "../core/start-reads";
+import { createSingleStartSelection } from "../core/start-selection";
 import { strings } from "../strings";
 
 const epoch = fixtureWelcome.core.instance_id;
@@ -941,11 +944,13 @@ describe("what was read last, once this side closes the connection (ADE-658)", (
       try {
         before.close();
         await passed(1_000);
-        expect(next.requests.map(({ op }) => op)).toEqual(["core.status"]);
+        expect(next.requests.map(({ op }) => op)).toEqual(
+          same ? ["core.status", "events.subscribe"] : ["core.status"],
+        );
         expect(source.core.terminalClient()).toBe(same ? before : undefined);
         if (!same) continue;
         serve(next);
-        next.onRequest?.(next.requests[0]!);
+        for (const request of next.requests) next.onRequest?.(request);
         await passed(0);
         expect(source.core.connection()).toEqual({ state: "live" });
         const after = source.core.terminalClient();
@@ -957,6 +962,351 @@ describe("what was read last, once this side closes the connection (ADE-658)", (
       } finally {
         source.stop();
       }
+    }
+  });
+});
+
+describe("a return to the same core asks for everything at once (ADE-661)", () => {
+  afterEach(() => vi.useRealTimers());
+
+  const welcome = { ...fixtureWelcome, features: ["accounts", "account_plan"] };
+  const asked = [
+    "core.status",
+    "events.subscribe",
+    "account.plan.get",
+    "account.plan.preview",
+  ];
+  const planned = { next: { account_id: "planned" } };
+  const chosen = { account: { id: "chosen" } };
+  const passed = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    flush();
+  };
+  const ops = (core: CoreHarness) => core.requests.map(({ op }) => op);
+  function last(core: CoreHarness, op: string): Request {
+    const request = core.requests.filter((item) => item.op === op).at(-1);
+    if (!request) throw new Error(`No ${op} request`);
+    return request;
+  }
+  const refused = (code: "store_unavailable" | "not_ready") => ({
+    code,
+    message: "not now",
+    details: {},
+    retryable: false,
+    admitted: false,
+  });
+  const accept = (core: CoreHarness) =>
+    core.reply(
+      last(core, "events.subscribe"),
+      { sub: 1, cursor: { epoch, ev: 5 } },
+      5,
+    );
+  function settling<T>(promise: Promise<T>) {
+    const seen: { answer?: T; error?: unknown } = {};
+    promise.then(
+      (answer) => (seen.answer = answer),
+      (error: unknown) => (seen.error = error),
+    );
+    return seen;
+  }
+
+  /**
+   * A page that knows its plan is `mode`, back on its next connection: it has
+   * asked again, and `next` has answered nothing yet.
+   */
+  async function returned(mode: "managed" | "legacy") {
+    vi.useFakeTimers();
+    const first = new CoreHarness();
+    serve(first);
+    const next = new CoreHarness();
+    let core = first;
+    const source = createCoreSource({
+      connect: () => core.connect(welcome),
+      listRepositories: async () => [],
+    });
+    source.start();
+    await passed(0);
+    const actions = source.core.accounts();
+    const before = source.core.terminalClient();
+    if (!actions || !before) throw new Error("The window is not live");
+    const reads = actions.pageReads;
+    const read = createStartReads();
+    const ask = () =>
+      settling(
+        read(
+          reads,
+          { project_id: alpha.id, client: "claude_code" },
+          undefined,
+          () => true,
+        ),
+      );
+    ask();
+    await passed(0);
+    first.reply(last(first, "account.plan.get"), { mode });
+    await passed(0);
+    core = next;
+    before.close();
+    source.core.retry();
+    await passed(0);
+    const from = reads.from();
+    expect(from).not.toBe(before);
+    const seen = ask();
+    await passed(0);
+    return { source, next, reads, ask, before, from, seen };
+  }
+
+  it("counts what the page reads once the subscription is accepted, and refuses a press until then", async () => {
+    const { source, next, reads, before, from, seen } =
+      await returned("managed");
+    try {
+      expect(ops(next)).toEqual(asked);
+      next.reply(last(next, "account.plan.get"), { mode: "managed" });
+      next.reply(last(next, "account.plan.preview"), planned);
+      next.reply(last(next, "core.status"), status("ready"));
+      await passed(0);
+      expect(seen).toEqual({});
+      expect(source.core.terminalClient()).toBe(before);
+      await expect(source.core.registerProject("/x")).rejects.toThrow(
+        "disconnected",
+      );
+      accept(next);
+      await passed(0);
+      expect(source.core.connection()).toEqual({ state: "live" });
+      expect(seen).toEqual({ answer: { preview: planned } });
+      // Going live is no new connection to ask: nothing is read twice.
+      expect(reads.from()).toBe(from);
+      expect(source.core.terminalClient()).toBe(from);
+      expect(ops(next).filter((op) => asked.includes(op))).toEqual(asked);
+    } finally {
+      source.stop();
+    }
+  });
+
+  it.each(["migration_failed", "locked"])(
+    "shows a core whose status says degraded (%s) as before, whatever else it refused",
+    async (state) => {
+      const { source, next, reads, before, seen } = await returned("managed");
+      try {
+        next.reply(last(next, "core.status"), {
+          ...status("degraded"),
+          store: { state },
+        });
+        for (const op of asked.slice(1))
+          next.refuse(last(next, op), refused("store_unavailable"));
+        await passed(0);
+        expect(source.core.connection().state).toBe("connecting");
+        expect(source.core.startupStore()).toMatchObject({
+          core: "degraded",
+          store: state,
+        });
+        expect(notConnected(seen.error)).toBe(true);
+        expect(reads.from()).toBe(before);
+        expect(ops(next)).toEqual(asked);
+        if (state !== "locked") return;
+        // The core opens the store by itself; the window then connects anew.
+        serve(next);
+        await passed(2_000);
+        await passed(0);
+        expect(source.core.connection()).toEqual({ state: "live" });
+        expect(source.core.startupStore()).toBeNull();
+      } finally {
+        source.stop();
+      }
+    },
+  );
+
+  it("takes a refused subscription for a failed connection, not for the page's answer", async () => {
+    const { source, next, seen } = await returned("managed");
+    try {
+      next.reply(last(next, "core.status"), status("ready"));
+      next.refuse(last(next, "events.subscribe"), refused("store_unavailable"));
+      next.reply(last(next, "account.plan.get"), { mode: "managed" });
+      next.reply(last(next, "account.plan.preview"), planned);
+      await passed(0);
+      expect(source.core.connection()).toMatchObject({
+        state: "failed",
+        error: { code: "store_unavailable" },
+      });
+      expect(source.core.terminalClient()).toBeUndefined();
+      expect(notConnected(seen.error)).toBe(true);
+    } finally {
+      source.stop();
+    }
+  });
+
+  it("asks again in the old order when the core turns out to be starting", async () => {
+    const { source, next, reads, ask, before, from, seen } =
+      await returned("managed");
+    try {
+      next.reply(last(next, "core.status"), status("starting"));
+      for (const op of asked.slice(1))
+        next.refuse(last(next, op), refused("not_ready"));
+      await passed(0);
+      expect(notConnected(seen.error)).toBe(true);
+      expect(reads.from()).toBe(before);
+      await passed(100);
+      expect(ops(next)).toEqual([...asked, "core.status"]);
+      next.reply(last(next, "core.status"), status("ready"));
+      await passed(0);
+      expect(ops(next)).toEqual([...asked, "core.status", "events.subscribe"]);
+      accept(next);
+      await passed(0);
+      expect(source.core.connection()).toEqual({ state: "live" });
+      expect(reads.from()).toBe(from);
+      const again = ask();
+      await passed(0);
+      next.reply(last(next, "account.plan.get"), { mode: "managed" });
+      next.reply(last(next, "account.plan.preview"), planned);
+      await passed(0);
+      expect(again).toEqual({ answer: { preview: planned } });
+    } finally {
+      source.stop();
+    }
+  });
+
+  it.each([
+    ["managed", "legacy", "account.resolve", { account: chosen.account }],
+    ["legacy", "managed", "account.plan.preview", { preview: planned }],
+  ] as const)(
+    "never shows an answer for the mode %s once the plan's mode is %s",
+    async (known, mode, right, answer) => {
+      const { source, next, seen } = await returned(known);
+      const wrong =
+        known === "managed" ? "account.plan.preview" : "account.resolve";
+      try {
+        expect(ops(next)).toEqual([...asked.slice(0, 3), wrong]);
+        next.reply(last(next, "core.status"), status("ready"));
+        accept(next);
+        next.reply(last(next, "account.plan.get"), { mode });
+        // One is answered in time and the other refused: neither counts.
+        if (known === "managed") next.reply(last(next, wrong), planned);
+        else next.refuse(last(next, wrong), refused("not_ready"));
+        await passed(0);
+        expect(source.core.connection()).toEqual({ state: "live" });
+        expect(seen).toEqual({});
+        next.reply(
+          last(next, right),
+          right === "account.resolve" ? chosen : planned,
+        );
+        await passed(0);
+        expect(seen).toEqual({ answer });
+      } finally {
+        source.stop();
+      }
+    },
+  );
+
+  /**
+   * The single agent's start on its page, live on a core whose plan is `mode`,
+   * then back on `next`. The gate is told anew when the connection turns live,
+   * as the page's tab is, and comes out the same.
+   */
+  async function onItsPage(mode: "managed" | "legacy", next: CoreHarness) {
+    vi.useFakeTimers();
+    const answering = (core: CoreHarness) => {
+      serve(core);
+      const rest = core.onRequest;
+      core.onRequest = (request) => {
+        if (request.op === "account.plan.get") core.reply(request, { mode }, 5);
+        else if (request.op === "account.plan.preview")
+          core.reply(request, planned, 5);
+        else if (request.op === "account.resolve")
+          core.reply(request, chosen, 5);
+        else rest?.(request);
+      };
+    };
+    let core = new CoreHarness();
+    answering(core);
+    const source = createCoreSource({
+      connect: () => core.connect(welcome),
+      listRepositories: async () => [],
+    });
+    const { selection, dispose } = createRoot((dispose) => ({
+      dispose,
+      selection: createSingleStartSelection(
+        {
+          accounts: source.core.accounts,
+          projectId: () => alpha.id,
+          operationError: () => null,
+        },
+        () => "claude_code",
+        () => source.core.connection().state !== "failed",
+        () => undefined,
+      ),
+    }));
+    source.start();
+    await passed(0);
+    await passed(0);
+    const before = source.core.terminalClient();
+    if (!before) throw new Error("The window is not live");
+    core = next;
+    answering(next);
+    return {
+      source,
+      selection,
+      back: async () => {
+        before.close();
+        source.core.retry();
+        await passed(0);
+        await passed(0);
+        expect(source.core.connection()).toEqual({ state: "live" });
+        expect(source.core.terminalClient()).not.toBe(before);
+      },
+      stop: () => {
+        dispose();
+        source.stop();
+      },
+    };
+  }
+
+  it.each([
+    ["managed", "account.plan.preview", "planned"],
+    ["legacy", "account.resolve", "chosen"],
+  ] as const)(
+    "the single agent's start asks once on one return, with a %s plan",
+    async (mode, second, id) => {
+      const next = new CoreHarness();
+      const page = await onItsPage(mode, next);
+      try {
+        expect(page.selection()?.id).toBe(id);
+        await page.back();
+        expect(page.selection()?.id).toBe(id);
+        expect(
+          ops(next).filter(
+            (op) => op === "account.resolve" || op.startsWith("account.plan."),
+          ),
+        ).toEqual(["account.plan.get", second]);
+      } finally {
+        page.stop();
+      }
+    },
+  );
+
+  it("the single agent's start asks once more when the plan changed while the page was away", async () => {
+    const next = new CoreHarness();
+    const page = await onItsPage("managed", next);
+    const answer = next.onRequest;
+    next.onRequest = (request) => {
+      answer?.(request);
+      if (request.op === "events.subscribe")
+        next.emit(
+          JSON.stringify({
+            t: "evt",
+            sub: 1,
+            ev: 6,
+            name: "account.project.updated",
+            data: { settings: { project_id: alpha.id } },
+          }),
+        );
+    };
+    try {
+      await page.back();
+      expect(page.selection()?.id).toBe("planned");
+      expect(ops(next).filter((op) => op === "account.plan.get")).toHaveLength(
+        2,
+      );
+    } finally {
+      page.stop();
     }
   });
 });
