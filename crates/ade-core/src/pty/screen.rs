@@ -426,7 +426,7 @@ impl Screen {
                 } else {
                     // Older rows come as plain text, and the oldest looks give
                     // way to them down to the newest rows.
-                    if output.len() < STYLED_ROWS {
+                    if output.len() < 100 * STYLED_ROWS {
                         break 'history;
                     }
                     row.strip();
