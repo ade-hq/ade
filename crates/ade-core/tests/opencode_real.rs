@@ -2313,6 +2313,108 @@ fn probe_723_box_esc_before_a_later_request() {
     key_before_a_later_request("later-esc", "\x1b");
 }
 
+/// How the tab's wait goes for ten seconds after a request opens in a later turn. `refused`: the
+/// turn before it ended with a no to two requests; otherwise it ended by itself.
+fn later_wait(label: &str, refused: bool, pause: Duration) {
+    let later = vec![
+        calls("BRAVO", "read", json!({"path": ".env.later"}), FEW),
+        says("BRAVO", "read the last", FEW),
+    ];
+    let (mut bench, project, server) = if refused {
+        let (bench, project, server, open) = two_open(later);
+        let route = permission_route(&open[1]);
+        let status = server.reply(label, &route, &json!({"decision": "reject"}));
+        assert_eq!(status, 204);
+        (bench, project, server)
+    } else {
+        let mut bench = Bench::start([vec![says("ALPHA", "done", FEW)], later].concat());
+        let project = bench.project("one");
+        fs::write(project.path.join(".env.later"), "SOUND=loud\n").unwrap();
+        bench.launch(&project, "ALPHA go", json!({}));
+        bench.finished(&project, "ALPHA", 1);
+        let server = Private::of(&mut bench, &project);
+        (bench, project, server)
+    };
+    let ended = Instant::now();
+    thread::sleep(pause);
+    let route = format!("/api/session/{}/prompt", bench.session(&project));
+    let (status, _) = server.call(
+        "POST",
+        &route,
+        Some(&json!({"text": "BRAVO read the last"})),
+    );
+    assert_eq!(status, 200);
+    let deadline = Instant::now() + SETTLED;
+    let mut open = server.open("permission/request");
+    while open.is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+        open = server.open("permission/request");
+    }
+    let opened = Instant::now();
+    let request = open.first().expect("the later request is open")["id"].clone();
+    let request = request.as_str().unwrap().to_owned();
+
+    let mut told: Vec<(u128, String, bool)> = Vec::new();
+    while opened.elapsed() < Duration::from_secs(10) {
+        let tab = bench.tab(&project);
+        let state = tab["agent"]["state"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let named = tab["waits"]["id"]
+            .as_str()
+            .is_some_and(|id| id.ends_with(&request));
+        if told
+            .last()
+            .is_none_or(|(_, had, has)| *had != state || *has != named)
+        {
+            told.push((opened.elapsed().as_millis(), state, named));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let after = opened.duration_since(ended).as_millis();
+    let still = server.open("permission/request").len();
+    tell(&format!(
+        "PROBE wait {label}: opened {after} ms after the turn before, still open {still}, (ms since it opened, state, the wait names it) {told:?}"
+    ));
+    let route = permission_route(&open[0]);
+    assert_eq!(
+        server.reply(label, &route, &json!({"decision": "once"})),
+        204
+    );
+    bench.finished(&project, "BRAVO", 2);
+    let first = told.iter().position(|(_, _, named)| *named);
+    let first = first.expect("the wait comes while the request is open");
+    assert!(
+        told[first..].iter().all(|(_, _, named)| *named),
+        "{label}: something cleared the wait of an open request: {told:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_wait_right_after_a_refusal() {
+    later_wait("refused, at once", true, Duration::ZERO);
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_wait_ten_seconds_after_a_refusal() {
+    later_wait("refused, 10 s", true, Duration::from_secs(10));
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_wait_right_after_a_turn() {
+    later_wait("no refusal, at once", false, Duration::ZERO);
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn probe_723_wait_ten_seconds_after_a_turn() {
+    later_wait("no refusal, 10 s", false, Duration::from_secs(10));
+}
+
 /// The person writes on without looking at the box. `l` and `h` move its choice, here to "Always
 /// allow", and Enter takes it.
 #[test]
