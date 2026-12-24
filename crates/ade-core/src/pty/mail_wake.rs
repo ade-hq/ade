@@ -176,10 +176,8 @@ fn letters(
     let queued = store.role_queued_mail(role)?;
     // First, since an agent can leave a letter unread for hours.
     if queued.iter().all(|letter| told.contains(&letter.id))
-        || process.gate_pending.load(Ordering::Acquire)
-        || process.writer.handover_held()
+        || service.pty.about_to_end(service, session, process)
         || !adapter.profile.current()
-        || store.unfinished_handover(role)?.is_some()
         || service
             .mail
             .waits
