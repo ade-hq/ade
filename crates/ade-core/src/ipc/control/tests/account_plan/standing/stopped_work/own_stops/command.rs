@@ -112,7 +112,9 @@ async fn a_reached_bound_waits_for_a_command_and_stops_after_the_turn_that_reads
         told_nothing(&core, &worker.work);
         let nothing_left = json!({"background_tasks": [], "session_crons": []});
         worker.reports("Stop", nothing_left).await;
-        let _worker = worker.stands(&core).await;
+        // The stop follows at once and ends the confirmed idle with the generation, so only the stop
+        // is there to wait for.
+        report_idle(&mut worker.peer, &terminal, &worker.launch).await;
         stopped(&core, &terminal).await;
         let told = stop_notice(&core).await;
         assert!(!told.contains("command"), "nothing was cut: {told}");
