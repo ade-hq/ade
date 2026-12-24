@@ -17,10 +17,10 @@ use subtle::ConstantTimeEq;
 use crate::{
     events::ConnectionId,
     ipc::{Caller, Fault},
-    store::Store,
+    store::{Store, StoreError},
     supervisor::{Service, now},
     wire::{
-        common::{AuthScheme, CoreState, Error, ErrorCode, Principal, PrincipalKind},
+        common::{AuthScheme, CoreState, Error, ErrorCode, Principal, PrincipalKind, StoreState},
         control::{
             ControlAuthenticationReason as Reason, ControlAvailability,
             ControlUnavailableCause as Cause,
@@ -443,10 +443,12 @@ pub(in crate::ipc) fn local(
             .ok_or_else(|| unauthenticated(Reason::CapabilityUnknown))?;
         let store = store.lock().expect("store poisoned");
         principal.kind = PrincipalKind::Role;
-        principal.set = store
-            .role(&role_id)
-            .ok()
-            .flatten()
+        let row = match store.role(&role_id) {
+            // A hook needs no set, and it drops its report when its hello is refused.
+            Err(_) if scheme == AuthScheme::Peer => None,
+            row => row.map_err(unreadable)?,
+        };
+        principal.set = row
             .filter(|role| role.removed_at.is_none())
             .and_then(|role| role.control)
             .map(|saved| saved.set);
@@ -466,8 +468,7 @@ pub(in crate::ipc) fn local(
             let store = store.lock().expect("store poisoned");
             let session = store
                 .control_session_by_proof(&digest)
-                .ok()
-                .flatten()
+                .map_err(unreadable)?
                 .ok_or_else(|| unauthenticated(Reason::SessionUnknown))?;
             if session.expires_at <= now() {
                 return Err(Fault::SessionExpired(session.name));
@@ -492,6 +493,16 @@ fn session_store(service: &Service) -> Result<Arc<Mutex<Store>>, Fault> {
         // A stopping core keeps its store until its connections have ended.
         CoreState::Ready | CoreState::Stopping => service.store_handle().ok_or(Fault::ShuttingDown),
     }
+}
+
+/// A failed read of the open store. It says nothing about the caller's session or role, so the
+/// caller must not hear that either is gone.
+pub(super) fn unreadable(error: StoreError) -> Fault {
+    Fault::StoreUnavailable(if error.busy() {
+        StoreState::Locked
+    } else {
+        StoreState::Unavailable
+    })
 }
 
 impl Binding {
@@ -521,8 +532,7 @@ impl Binding {
                     .lock()
                     .expect("store poisoned")
                     .role(role_id)
-                    .ok()
-                    .flatten()
+                    .map_err(unreadable)?
                     .filter(|role| {
                         role.removed_at.is_none() && role.terminal_id.as_ref() == Some(terminal)
                     })
@@ -568,8 +578,7 @@ impl Binding {
                 .lock()
                 .expect("store poisoned")
                 .control_session_by_proof(digest)
-                .ok()
-                .flatten()
+                .map_err(unreadable)?
                 .filter(|session| {
                     Some(&session.name) == principal.session.as_ref()
                         && Some(&session.project_id) == principal.project_id.as_ref()
