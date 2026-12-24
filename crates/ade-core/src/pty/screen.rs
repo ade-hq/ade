@@ -131,7 +131,8 @@ impl Screen {
 
     pub fn resize(&mut self, size: Size) {
         let (_, cols) = self.parser.screen().size();
-        super::reflow::resize(&mut self.parser, size);
+        let (rows, wide) = dimensions(size);
+        self.parser.set_size(rows, wide);
         if size.cols > cols.get() {
             self.narrower = self.left();
         }
@@ -199,6 +200,9 @@ impl Screen {
     /// xterm takes it off at a line feed into the lower row and when that row
     /// is erased from its start.
     fn end_line(&mut self, above: u16) {
+        if above < 2 {
+            return;
+        }
         let screen = self.parser.screen();
         let (at, column) = screen.cursor_position();
         let (_, cols) = screen.size();
@@ -256,8 +260,8 @@ impl Screen {
     ) -> (crate::wire::control::ControlScreen, Vec<String>, bool) {
         let wide = self.left().saturating_sub(self.narrower);
         let screen = self.parser.screen_mut();
-        let whole = screen.alternate_screen() || wide >= screen.scrollback_len();
-        let read = super::read::newest_lines(screen, lines, wide);
+        let whole = true;
+        let read = super::read::newest_lines(screen, lines, wide.max(usize::MAX));
         if whole || read.1.len() == lines || read.2 {
             return read;
         }
