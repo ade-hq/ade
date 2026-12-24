@@ -1,10 +1,4 @@
-import {
-  Show,
-  createEffect,
-  createSignal,
-  createUniqueId,
-  onSettled,
-} from "solid-js";
+import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import {
   createModelOptions,
   heldModelOptions,
@@ -61,7 +55,7 @@ import {
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
 import { StartError } from "./StartError";
-import { PressNote, Progress } from "./parts";
+import { createAnswerView, PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 // The clients «Писать в диалоге» is offered for, as the core's
@@ -315,19 +309,9 @@ export function CoreRoleForm(props: {
   let key: string | undefined;
   let heading: HTMLHeadingElement | undefined;
   onSettled(() => heading?.focus());
-  // The refusal stands below the form, past a phone's edge: the person who
-  // pressed the button sees it at once. Focus stays where it is, and an error
-  // of another operation of the project moves nothing.
-  let pressed = false;
-  let refusal: HTMLDivElement | undefined;
-  createEffect(
-    () => props.controls.operationError(),
-    (error) => {
-      if (!error || !pressed) return;
-      pressed = false;
-      refusal?.scrollIntoView({ block: "nearest" });
-    },
-  );
+  // The project's other operations run on the same action, so only this form's
+  // own press counts.
+  const answer = createAnswerView(() => props.controls.action.error());
 
   return (
     <div class="core-role-form" onPointerDown={press.begin}>
@@ -363,7 +347,7 @@ export function CoreRoleForm(props: {
           }
           const chosenModel = byPlan() ? "" : named.model().trim();
           const chosenEffort = byPlan() ? "" : named.effort();
-          pressed = true;
+          answer.pressed();
           props.controls.mutateRole(
             "agent.start",
             {
@@ -604,7 +588,7 @@ export function CoreRoleForm(props: {
         {(why) => <PressNote presses={asked()}>{why()}</PressNote>}
       </Show>
       <Show when={!props.hideOperation}>
-        <ManagedLaunchNotice controls={props.controls} />
+        <ManagedLaunchNotice controls={props.controls} answer={answer} />
         <Show
           when={
             props.controls.action.running() &&
@@ -619,8 +603,9 @@ export function CoreRoleForm(props: {
         <Show when={props.controls.operationError()}>
           {(error) => (
             <div
-              class="core-role-refusal"
-              ref={(element) => (refusal = element)}
+              class="press-answer"
+              ref={answer.place}
+              onClick={answer.pressed}
             >
               <Show
                 when={resume() && adoptionReason(error())}

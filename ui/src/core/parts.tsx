@@ -169,9 +169,78 @@ export function Progress(props: { action: Action; what: string }) {
   );
 }
 
+const bringIntoView = (element: HTMLElement | undefined) =>
+  element?.scrollIntoView({ block: "nearest" });
+
+const settleMs = 5_000;
+
+/**
+ * Brings the answer into view and back into it while the page settles: a button of the answer can
+ * load after its words, and a list above it can be read again. The person's next move ends it.
+ */
+function keepInView(element: HTMLElement) {
+  bringIntoView(element);
+  const watch = new IntersectionObserver(
+    (entries) => {
+      if ((entries.at(-1)?.intersectionRatio ?? 1) < 1) bringIntoView(element);
+    },
+    { threshold: 1 },
+  );
+  watch.observe(element);
+  const moves = new AbortController();
+  const stop = () => {
+    watch.disconnect();
+    moves.abort();
+    clearTimeout(timer);
+  };
+  const timer = setTimeout(stop, settleMs);
+  for (const move of ["pointerdown", "wheel", "touchmove", "keydown"])
+    document.addEventListener(move, stop, {
+      capture: true,
+      passive: true,
+      signal: moves.signal,
+    });
+  return stop;
+}
+
+/**
+ * The answer to a press comes into view when it is drawn: past a phone's edge it would be missed,
+ * and the app would seem to hang. The focus stays where it is. An answer that nobody pressed for
+ * here moves nothing, nor does one that already stood on the page.
+ *
+ * `running` is for a place that answers every run of an action: each run then counts as a press.
+ */
+export function createAnswerView(
+  answer: () => unknown,
+  running: () => boolean = () => false,
+) {
+  let pressed = false;
+  let place: HTMLElement | undefined;
+  createEffect(running, (now) => {
+    if (now) pressed = true;
+  });
+  createEffect(answer, (shown) => {
+    if (!shown || !pressed) return;
+    pressed = false;
+    if (place) return keepInView(place);
+  });
+  return {
+    /** Call it when the form is sent, and when the answer's own buttons send it again. */
+    pressed: () => {
+      pressed = true;
+    },
+    /** The `ref` of the box that draws the answer; its class is `press-answer`. */
+    place: (element: HTMLElement) => {
+      place = element;
+    },
+  };
+}
+
+export type AnswerView = ReturnType<typeof createAnswerView>;
+
 /**
  * Below the button: why its press started nothing. It comes into view at each such press
- * (`presses` counts them), or the app would seem to hang.
+ * (`presses` counts them), as an answer does.
  */
 export function PressNote(props: {
   id?: string;
@@ -181,7 +250,7 @@ export function PressNote(props: {
   let note: HTMLParagraphElement | undefined;
   createEffect(
     () => props.presses,
-    () => note?.scrollIntoView({ block: "nearest" }),
+    () => bringIntoView(note),
   );
   return (
     <p

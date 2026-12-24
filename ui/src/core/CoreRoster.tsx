@@ -31,7 +31,11 @@ import {
 import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
 import { namedArgs } from "./launch-account";
-import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
+import {
+  adoptionReason,
+  CoreRoleForm,
+  type RoleLaunchDefaults,
+} from "./CoreRoleForm";
 import type { RoleAdoption } from "./RoleAdoption";
 import {
   RoleControlLine,
@@ -39,9 +43,14 @@ import {
   unverifiedLaunch,
   useRoleControl,
 } from "./RoleControl";
-import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
+import {
+  DeafMark,
+  ManagedLaunchNotice,
+  roleStateLabel,
+  UnreadMail,
+} from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
-import { PressNote } from "./parts";
+import { createAnswerView, PressNote } from "./parts";
 import { rosterModel } from "./roster-model";
 import { StartError } from "./StartError";
 import { createWaitingLaunch, type WaitingLaunch } from "./waiting-launch";
@@ -568,6 +577,19 @@ export function CoreRoster(props: {
   /** The refused start is of a role that waits here: its row says why. */
   const rowRefused = () =>
     waiting().some((role) => props.controls.startRefusal(role.key));
+  /**
+   * What neither a row nor the open form of a new role answers. Without an
+   * agent the page has the start form above the list, whose refused past
+   * session is answered here too.
+   */
+  const listError = () =>
+    !props.adding &&
+    (waiting().length > 0 || !props.controls.roleTab()) &&
+    !rowRefused() &&
+    props.controls.action.error();
+  const answer = createAnswerView(listError, () =>
+    props.controls.action.running(),
+  );
   let addButton: HTMLButtonElement | undefined;
   let opener: HTMLButtonElement | undefined;
   const add = (from: HTMLButtonElement, seed?: RoleLaunchDefaults) => {
@@ -804,15 +826,23 @@ export function CoreRoster(props: {
           </ul>
         </div>
       </Show>
-      <Show
-        when={
-          !props.adding &&
-          waiting().length > 0 &&
-          !rowRefused() &&
-          props.controls.action.error()
-        }
-      >
-        {(error) => <StartError controls={props.controls} error={error()} />}
+      <Show when={listError()}>
+        {(error) => (
+          <div class="press-answer" ref={answer.place}>
+            <Show
+              when={props.controls.managedLaunchFor()}
+              fallback={
+                <StartError
+                  controls={props.controls}
+                  error={error()}
+                  texts={() => adoptionReason(error())}
+                />
+              }
+            >
+              <ManagedLaunchNotice controls={props.controls} />
+            </Show>
+          </div>
+        )}
       </Show>
     </section>
   );

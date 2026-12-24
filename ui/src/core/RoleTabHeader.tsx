@@ -126,7 +126,7 @@ import {
 import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
-import { LiftHoldLink } from "./parts";
+import { createAnswerView, LiftHoldLink, type AnswerView } from "./parts";
 import type { RoleTask } from "./CoreRoster";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { focusQuietly } from "../actions/arrival";
@@ -234,6 +234,8 @@ function fetchFailedText(failure: string | undefined) {
 export function ManagedLaunchNotice(props: {
   controls: ProjectTerminalActions;
   terminal?: Common_Terminal;
+  /** Brings the refusal into view; its buttons ask again. */
+  answer?: AnswerView;
 }) {
   const composer = strings.terminal.dialogue.composer;
   return (
@@ -253,7 +255,12 @@ export function ManagedLaunchNotice(props: {
             }
           >
             {(failure) => (
-              <div class="role-tab-limit managed-notice" role="alert">
+              <div
+                class="role-tab-limit managed-notice press-answer"
+                role="alert"
+                ref={(element) => props.answer?.place(element)}
+                onClick={() => props.answer?.pressed()}
+              >
                 <p>
                   {failure().state === "package_unavailable"
                     ? fetchFailedText(failure().failure)
@@ -1083,8 +1090,9 @@ export function RoleTabHeader(props: {
     sessionReason() === undefined &&
     (agent().client === "claude_code" || agent().client === "codex") &&
     !agent().notes.includes("managed_dialogue");
-  let goOnPressed = false;
-  let goOnRefusal: HTMLDivElement | undefined;
+  const goOnAnswer = createAnswerView(() =>
+    props.controls.goOnRefusal(agent().role_id),
+  );
   /** Bound to the wait it was pressed for: the core refuses it once that is over. */
   const goOn = () => {
     const wait = resetWait();
@@ -1092,7 +1100,7 @@ export function RoleTabHeader(props: {
     guarded(
       text.goOn,
       (at) => {
-        goOnPressed = true;
+        goOnAnswer.pressed();
         props.controls.mutateRole("agent.relaunch", {
           ...at,
           session: "resume",
@@ -1102,16 +1110,6 @@ export function RoleTabHeader(props: {
       text.goOnWarning,
     )();
   };
-  // As the role form's refusal (ADE-489): whoever pressed the button sees it
-  // without scrolling, and the focus stays where it is.
-  createEffect(
-    () => props.controls.goOnRefusal(agent().role_id),
-    (error) => {
-      if (!error || !goOnPressed) return;
-      goOnPressed = false;
-      goOnRefusal?.scrollIntoView({ block: "nearest" });
-    },
-  );
   // ADE-483: a reason of the item's own stands under it where the opening
   // left room for it, else above the items, which must not move.
   const resumeOwn = () => {
@@ -2210,8 +2208,9 @@ export function RoleTabHeader(props: {
       <Show when={props.controls.goOnRefusal(agent().role_id)}>
         {(error) => (
           <div
-            class="role-tab-refusal"
-            ref={(element) => (goOnRefusal = element)}
+            class="press-answer"
+            ref={goOnAnswer.place}
+            onClick={goOnAnswer.pressed}
           >
             <StartError
               controls={props.controls}

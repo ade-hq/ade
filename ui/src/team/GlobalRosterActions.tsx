@@ -14,7 +14,12 @@ import { StartError } from "../core/StartError";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { ManagedLaunchNotice } from "../core/RoleTabHeader";
 import { StartForm } from "../core/SingleAgent";
-import { createAction, ErrorMessage, Progress } from "../core/parts";
+import {
+  createAction,
+  createAnswerView,
+  ErrorMessage,
+  Progress,
+} from "../core/parts";
 import {
   singleAgentMode,
   type CoreActions,
@@ -31,9 +36,24 @@ import { rosterTargetHref } from "./roster-target";
 const text = strings.team.global;
 
 export function RosterOperation(props: { controls: ProjectTerminalActions }) {
+  // The controls are of this project's place in the list alone: whatever runs
+  // on them was pressed here, and is answered here.
+  const answer = createAnswerView(
+    () => props.controls.action.error(),
+    () => props.controls.action.running(),
+  );
+  /** The stopped role that was started again; a new agent has no tab yet. */
+  const relaunched = () =>
+    props.controls
+      .terminals()
+      .find((terminal) => props.controls.managedLaunchFor(terminal));
   return (
     <>
-      <ManagedLaunchNotice controls={props.controls} />
+      <ManagedLaunchNotice
+        controls={props.controls}
+        terminal={relaunched()}
+        answer={answer}
+      />
       <Show when={!props.controls.managedPreparing()}>
         <Progress
           action={props.controls.action}
@@ -42,16 +62,20 @@ export function RosterOperation(props: { controls: ProjectTerminalActions }) {
       </Show>
       <Show when={props.controls.operationError()}>
         {(error) => (
-          <Show
-            when={adoptionReason(error())}
-            fallback={<StartError controls={props.controls} error={error()} />}
-          >
-            {(message) => (
-              <p class="core-error" role="alert">
-                {message()}
-              </p>
-            )}
-          </Show>
+          <div class="press-answer" ref={answer.place}>
+            <Show
+              when={adoptionReason(error())}
+              fallback={
+                <StartError controls={props.controls} error={error()} />
+              }
+            >
+              {(message) => (
+                <p class="core-error" role="alert">
+                  {message()}
+                </p>
+              )}
+            </Show>
+          </div>
         )}
       </Show>
     </>
