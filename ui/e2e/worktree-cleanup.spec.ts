@@ -56,6 +56,7 @@ const words = {
     summary: "Можно убрать: 6. Останутся: 5.",
     pinnedSummary: "Можно убрать: 5. Останутся: 6.",
     ready: "Можно убрать",
+    note: "Задачи закрыты, изменения уже в основной ветке.",
     byHand: "Можно убрать вручную",
     stays: "Останутся",
     nothing: "Убирать пока нечего",
@@ -107,6 +108,7 @@ const words = {
     summary: "Can be removed: 6. Will stay: 5.",
     pinnedSummary: "Can be removed: 5. Will stay: 6.",
     ready: "Can be removed",
+    note: "The tasks are closed and the changes are already in the main branch.",
     byHand: "Can be removed by hand",
     stays: "Will stay",
     nothing: "Nothing to remove yet",
@@ -302,7 +304,7 @@ function fixture(language: Language) {
       judged("main", "main_folder"),
       judged("card-form", null, {}, { task_ids: [taskId(1)] }),
       judged("mail-receipts", null, {}, { task_ids: [taskId(2)] }),
-      judged(longFolder),
+      judged(longFolder, null, {}, { task_ids: [taskId(3)] }),
       judged("refund-note", null, {}, { partly_removed: true }),
       judged("try-sandbox", "no_closed_task", {}, { holds: "automatic" }),
       judged("old-copy", "not_by_ade", {}, { holds: "automatic" }),
@@ -359,6 +361,7 @@ function fixture(language: Language) {
     tasks: [
       task(1, "Card form", "card-form", true),
       task(2, "Receipts", "mail-receipts", true),
+      task(3, "Repeat charge", longFolder, true),
       task(4, "Address fields", "address-fields", false),
     ],
     page: 5,
@@ -666,6 +669,16 @@ const group = (page: Page, name: "ready" | "byHand" | "stays") =>
 const button = (area: Page | Locator, name: string) =>
   area.getByRole("button", { name, exact: true });
 
+/** The heading, the note and the folders that can go, as they are read. */
+const readyOrder = (page: Page) =>
+  group(page, "ready")
+    .locator("h5, .wt-cleanup-note, li")
+    .evaluateAll((nodes) =>
+      nodes.map(
+        (node) => node.getAttribute("data-cleanup") ?? node.textContent,
+      ),
+    );
+
 /** No folder that stays has anything to tick. */
 async function onlyRemovableIsOffered(page: Page) {
   await expect(group(page, "stays").getByRole("checkbox")).toHaveCount(0);
@@ -869,6 +882,62 @@ test.describe("The cleanup of task folders", () => {
     await expect(
       block(page).getByRole("group", { name: say.title }).getByRole("listitem"),
     ).toHaveText([...ready].sort());
+  });
+
+  for (const language of ["ru", "en"] as const) {
+    const {
+      ready: title,
+      note,
+      cutOff,
+      changed,
+      remove,
+      yes,
+    } = words[language];
+
+    // A removal that was cut off is offered without a look at its task or at
+    // the main branch, so the note never stands over it.
+    test(`says that the changes are in the main branch only where they are, in ${language}`, async ({
+      page,
+    }) => {
+      await open(page, language);
+      await expect(listed(page, "refund-note")).toContainText(cutOff);
+      await expect
+        .poll(() => readyOrder(page))
+        .toEqual([
+          title,
+          folderId("refund-note"),
+          note,
+          folderId("card-form"),
+          folderId("mail-receipts"),
+          folderId(longFolder),
+        ]);
+      await expect(block(page).locator(".wt-cleanup-note")).toHaveCount(1);
+
+      // A folder that changed under the list leaves the note as well.
+      await change(page, "card-form", { head: "b".repeat(40) });
+      await button(page, remove(4)).click();
+      await button(page, yes).click();
+      await expect(listed(page, "card-form")).toContainText(changed);
+      await expect
+        .poll(() => readyOrder(page))
+        .toEqual([title, folderId("card-form")]);
+    });
+  }
+
+  test("has no note where only a cut-off removal can go", async ({ page }) => {
+    await open(page, "en", (setup) => {
+      setup.plan = setup.plan.filter(
+        (item) => item.partly_removed || item.reason !== null,
+      );
+      setup.worktrees = setup.worktrees.filter((item) =>
+        setup.plan.some((folder) => folder.worktree_id === item.id),
+      );
+    });
+    await expect(listed(page, "refund-note")).toContainText(say.cutOff);
+    expect(await readyOrder(page)).toEqual([
+      say.ready,
+      folderId("refund-note"),
+    ]);
   });
 
   test("counts the folders while the core judges them", async ({ page }) => {

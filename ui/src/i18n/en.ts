@@ -630,6 +630,8 @@ export const en = {
         checking: (done: number, total: number) =>
           `Checking the folders: ${numbers.format(done)} of ${numbers.format(total)}`,
         ready: "Can be removed",
+        readyNote:
+          "The tasks are closed and the changes are already in the main branch.",
         byHand: "Can be removed by hand",
         stays: "Will stay",
         remove: (count: number) => `Remove selected (${numbers.format(count)})`,

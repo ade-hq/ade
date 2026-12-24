@@ -422,15 +422,44 @@ function FolderRow(props: {
   );
 }
 
+function FolderRows(props: {
+  cleanup: Cleanup;
+  rows: readonly Row[];
+  still: boolean;
+}) {
+  return (
+    <ul>
+      <For each={props.rows} keyed={(row) => row.worktree.id}>
+        {(row) => (
+          <FolderRow cleanup={props.cleanup} row={row()} still={props.still} />
+        )}
+      </For>
+    </ul>
+  );
+}
+
 function FolderGroup(props: {
   cleanup: Cleanup;
   title: string;
+  /** What is true of every folder here that has no words of its own. */
+  note?: string;
   group: CleanupGroup;
   still: boolean;
 }) {
   const titleId = createUniqueId();
   const rows = createMemo(() =>
     props.cleanup.rows().filter((row) => groupOf(row.folder) === props.group),
+  );
+  // The core offers a removal that was cut off without asking again for its
+  // task or the main branch, and a refused folder may have changed. Both have
+  // words of their own and stand above the note.
+  const noted = createMemo(() =>
+    props.note
+      ? rows().filter((row) => props.cleanup.why(row).length === 0)
+      : [],
+  );
+  const others = createMemo(() =>
+    rows().filter((row) => !noted().includes(row)),
   );
   return (
     <Show when={rows().length > 0}>
@@ -440,17 +469,21 @@ function FolderGroup(props: {
         data-group={props.group}
       >
         <h5 id={titleId}>{props.title}</h5>
-        <ul>
-          <For each={rows()} keyed={(row) => row.worktree.id}>
-            {(row) => (
-              <FolderRow
-                cleanup={props.cleanup}
-                row={row()}
-                still={props.still}
-              />
-            )}
-          </For>
-        </ul>
+        <Show when={others().length > 0}>
+          <FolderRows
+            cleanup={props.cleanup}
+            rows={others()}
+            still={props.still}
+          />
+        </Show>
+        <Show when={noted().length > 0}>
+          <p class="wt-cleanup-note">{props.note}</p>
+          <FolderRows
+            cleanup={props.cleanup}
+            rows={noted()}
+            still={props.still}
+          />
+        </Show>
       </section>
     </Show>
   );
@@ -642,6 +675,7 @@ function CleanupBlock(props: CleanupProps) {
           <FolderGroup
             cleanup={cleanup}
             title={text.ready}
+            note={text.readyNote}
             group="ready"
             still={still()}
           />

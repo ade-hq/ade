@@ -631,6 +631,7 @@ export const ru: typeof en = {
         checking: (done: number, total: number) =>
           `Проверяем папки: ${numbers.format(done)} из ${numbers.format(total)}`,
         ready: "Можно убрать",
+        readyNote: "Задачи закрыты, изменения уже в основной ветке.",
         byHand: "Можно убрать вручную",
         stays: "Останутся",
         remove: (count: number) =>

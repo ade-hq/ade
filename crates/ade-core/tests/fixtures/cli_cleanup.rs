@@ -557,7 +557,7 @@ fn a_cut_off_removal_with_ignored_files_is_confirmed_in_two_printed_commands() {
     fs::write(half.path.join(".env"), "KEY=mine\n").unwrap();
     let text = case.told(&["worktree", "cleanup"], 0);
     assert_eq!(group(&text, &half.id), "Will stay", "{text}");
-    let asks = "It has files that are not in Git: .env. They are deleted with the folder, so check them first. The next command deletes nothing yet: it lists the files and prints the command that confirms them: ";
+    let asks = "It has files that are not in Git: .env. They are deleted with the folder, so check them first. While such files are there, the next command deletes nothing: it lists them and prints the command that confirms them: ";
     let refused = result(&mut case.printed(&text, asks), 1);
     assert!(half.path.join(".env").is_file());
     let told = String::from_utf8(refused.stderr).unwrap();

@@ -693,7 +693,7 @@ fn why(folder: &Value, plan: &Value, names: &Names, args: &Args) -> Vec<String> 
                 ),
                 // The core gives no digest before the finish. It refuses this one and prints the whole.
                 None if cut_off => (
-                    "The next command deletes nothing yet: it lists the files and prints the command that confirms them",
+                    "While such files are there, the next command deletes nothing: it lists them and prints the command that confirms them",
                     format!("ade worktree remove {id}"),
                 ),
                 // They may be gone again, and a plain removal would then delete the folder at once.

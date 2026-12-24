@@ -24,6 +24,15 @@
   font-weight: 600;
 }
 
+.wt-cleanup-note {
+  padding-block-end: var(--space-2);
+  color: var(--text-muted);
+}
+
+.wt-cleanup ul + .wt-cleanup-note {
+  padding-block-start: var(--space-4);
+}
+
 .wt-cleanup ul {
   margin: 0;
   padding: 0;
