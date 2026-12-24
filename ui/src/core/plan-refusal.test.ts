@@ -143,6 +143,26 @@ test("each cause has its line, and a restart says that the agent works on", () =
   expect(words.limits(true)).not.toBe(words.limits(false));
 });
 
+test("an unread limit does not hide the time at which another account comes back", () => {
+  const words = strings.core.planRefused;
+  const details = {
+    reason: "no_eligible_option",
+    candidates: [row(["limits_unknown"]), row(["burst_cap"], "claude_code")],
+    retry_at: until,
+  };
+  expect(planRefusal("no_account", details)).toEqual({
+    cause: "unread",
+    until,
+  });
+  for (const running of [false, true]) {
+    const time = words.other(running, until).slice(words.other(running).length);
+    expect(time).not.toBe("");
+    expect(planRefusalText("no_account", details, running)).toBe(
+      words.unread(running) + time,
+    );
+  }
+});
+
 test("a hold, an overload, a slowdown, a chosen client and a pause keep their own lines", () => {
   const limit = row(["vendor_limit_reached"]);
   const own: Record<string, unknown>[] = [

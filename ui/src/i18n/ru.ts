@@ -971,8 +971,8 @@ export const ru: typeof en = {
     planRefused: {
       limits: (running: boolean, until?: string) =>
         `${refusedStart(running)}: в плане проекта сейчас нет аккаунта с запасом лимита.${startable(until)}`,
-      unread: (running: boolean) =>
-        `${refusedStart(running)}: не удалось узнать, сколько лимита осталось на аккаунтах плана. Обновите данные на странице «Лимиты».`,
+      unread: (running: boolean, until?: string) =>
+        `${refusedStart(running)}: не удалось узнать, сколько лимита осталось на аккаунтах плана. Обновите данные на странице «Лимиты».${startable(until)}`,
       signIn: (running: boolean) =>
         `${refusedStart(running)}: в аккаунтах плана не выполнен вход. Войдите в «Настройках», в разделе «Аккаунты».`,
       other: (running: boolean, until?: string) =>
