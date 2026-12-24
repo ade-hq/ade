@@ -50,16 +50,20 @@ test("nothing is told of whole files, of no compaction, or with rereading off", 
   ).toBeUndefined();
 });
 
-test("the line begins with the time, and with the day when it was not today", () => {
+test("the line has its time in front, and the day when it was not today", () => {
   const ru = catalogs.ru.control.role;
   const en = catalogs.en.control.role;
-  expect(ru.rereadMissed(today)).toMatch(/^В 14:20 после сжатия контекста /);
-  expect(en.rereadMissed(today)).toMatch(/^At 14:20, after its context was /);
-  const before = at(23, 23, 50);
-  expect(ru.rereadPartial(before, "")).toMatch(
-    /^23 дек\., 23:50 после сжатия контекста /,
+  expect(ru.rereadMissed(today)).toBe(
+    "В 14:20 после сжатия контекста агент не получил свои файлы. Проверьте, что они на месте, и попросите агента их прочитать.",
   );
-  expect(en.rereadPartial(before, "")).toMatch(
-    /^Dec 23, 23:50, after its context was /,
+  expect(en.rereadMissed(today)).toBe(
+    "At 14:20, after its context was compacted, the agent did not get its files back. Check that they are in place, then ask the agent to read them.",
+  );
+  const before = at(23, 23, 50);
+  expect(ru.rereadPartial(before, ru.compactionSettings)).toBe(
+    "23 дек., 23:50 после сжатия контекста агент получил файлы не целиком: какого-то нет на месте или все не поместились. Проверьте их в меню роли, «Перечитывание после сжатия».",
+  );
+  expect(en.rereadPartial(before, en.compactionSettings)).toBe(
+    "Dec 23, 23:50, after its context was compacted, the agent got its files back only in part: one is missing or they did not all fit. Check them in the role's menu, “Compaction reread settings”.",
   );
 });

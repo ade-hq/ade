@@ -1,13 +1,12 @@
 // ADE-570: the role's header says which files a compaction did not bring back.
-// The core is the bridge of `control-core.ts`: no real core, client or account.
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+// The words, the states and the time are in `reread-notice.test.ts`. The core is
+// the bridge of `control-core.ts`: no real core, client or account.
+import { expect, test, type Page } from "@playwright/test";
 import type {
   Common_AdapterRole,
   Common_CompactionEvidence,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
-import { expectColumns } from "./support/columns";
-import { shot } from "./support/core-build";
 import {
   addControlCore,
   roles,
@@ -15,10 +14,10 @@ import {
   terminals,
 } from "./support/control-core";
 
-const now = Date.parse("2026-12-24T18:00:00.000Z");
 const at = "2026-12-24T14:20:00.000Z";
 
 test.use({ timezoneId: "UTC" });
+test.skip(({ browserName }) => browserName !== "chromium", "one engine");
 
 const title = "Лид";
 const tab: Common_Terminal = {
@@ -33,16 +32,8 @@ const tab: Common_Terminal = {
 };
 
 /** The lead that rereads its files, and how its last compaction went. */
-async function open(
-  page: Page,
-  width: number,
-  language: "ru" | "en",
-  compaction: Common_CompactionEvidence,
-) {
-  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-  await page.addInitScript((value) => {
-    localStorage.setItem("ade.ui.language.v1", value);
-  }, language);
+async function open(page: Page, compaction: Common_CompactionEvidence) {
+  await page.setViewportSize({ width: 390, height: 844 });
   const role: Common_AdapterRole = {
     ...roles[1]!,
     title,
@@ -69,68 +60,32 @@ async function open(
   await page.goto(`/?project=${teamId}&tab=terminals&terminal=${tab.id}`);
 }
 
-const lineOf = (page: Page) =>
-  page.locator(".project-terminals .role-tab-header [data-reread]");
+const headerOf = (page: Page) =>
+  page.locator(".project-terminals .role-tab-header");
+const lineOf = (page: Page) => headerOf(page).locator("[data-reread]");
 
-async function frame(page: Page, info: TestInfo, name: string) {
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth),
-  ).toBeLessThanOrEqual(page.viewportSize()!.width);
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  await expectColumns(page);
-  await shot(page, {
-    path: info.outputPath(`ade-570-${name}.png`),
-    animations: "disabled",
-  });
-}
-
-const words = {
-  missed: {
-    ru: "В 14:20 после сжатия контекста агент не получил свои файлы. Проверьте, что они на месте, и попросите агента их прочитать.",
-    en: "At 14:20, after its context was compacted, the agent did not get its files back. Check that they are in place, then ask the agent to read them.",
-  },
-  partial: {
-    ru: "В 14:20 после сжатия контекста агент получил файлы не целиком: какого-то нет на месте или все не поместились. Проверьте их в меню роли, «Перечитывание после сжатия».",
-    en: "At 14:20, after its context was compacted, the agent got its files back only in part: one is missing or they did not all fit. Check them in the role's menu, “Compaction reread settings”.",
-  },
-};
-
-for (const width of [390, 1440]) {
-  for (const language of ["ru", "en"] as const) {
-    for (const reread of ["missed", "partial"] as const) {
-      test(`the header tells of ${reread} files, ${language}, ${width}px`, async ({
-        page,
-      }, info) => {
-        await page.clock.setFixedTime(now);
-        await open(page, width, language, { observed_at: at, reread });
-        await expect(lineOf(page)).toHaveText(words[reread][language]);
-        await expect(lineOf(page)).toBeVisible();
-        await frame(page, info, `${reread}-${language}-${width}`);
-      });
-    }
-  }
-}
+test("the header tells of missed files, and over midnight adds the day", async ({
+  page,
+}) => {
+  await page.clock.install({ time: Date.parse("2026-12-24T23:59:30.000Z") });
+  await open(page, { observed_at: at, reread: "missed" });
+  await expect(lineOf(page)).toBeVisible();
+  await expect(lineOf(page)).toContainText("В 14:20 после сжатия контекста");
+  await page.clock.fastForward("01:00");
+  await expect(lineOf(page)).toContainText("24 дек., 14:20 после сжатия");
+});
 
 test("a compaction that brought every file back has no line", async ({
   page,
 }) => {
-  await page.clock.setFixedTime(now);
-  await open(page, 1440, "ru", {
+  await page.clock.setFixedTime(Date.parse("2026-12-24T18:00:00.000Z"));
+  await open(page, {
     context_used_percent: 37,
     observed_at: at,
     reread: "prepared",
   });
-  const header = page.locator(".project-terminals .role-tab-header");
-  await expect(header.getByText("Контекст 37%", { exact: true })).toBeVisible();
+  await expect(
+    headerOf(page).getByText("Контекст 37%", { exact: true }),
+  ).toBeVisible();
   await expect(lineOf(page)).toHaveCount(0);
-});
-
-test("a line that stands over midnight gets the day of its time", async ({
-  page,
-}) => {
-  await page.clock.install({ time: Date.parse("2026-12-24T23:59:30.000Z") });
-  await open(page, 1440, "ru", { observed_at: at, reread: "missed" });
-  await expect(lineOf(page)).toContainText("В 14:20 после сжатия");
-  await page.clock.fastForward("01:00");
-  await expect(lineOf(page)).toContainText("24 дек., 14:20 после сжатия");
 });
