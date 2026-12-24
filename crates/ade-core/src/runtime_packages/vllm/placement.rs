@@ -70,13 +70,7 @@ impl ModelShape {
     /// Reads the shape from a pinned `config.json`. Errors: `InvalidSettings` when the file is not
     /// JSON or names no attention heads.
     pub fn from_config(config: &[u8]) -> Result<Self, ServingError> {
-        let mut config: Value =
-            serde_json::from_slice(config).map_err(|_| ServingError::InvalidSettings)?;
-        let text = match config.get_mut("text_config") {
-            Some(text) if text.is_object() => text.take(),
-            _ => config,
-        };
-        ModelShape::deserialize(text)
+        ModelShape::deserialize(text_config(config)?)
             .ok()
             .filter(|shape| shape.attention_heads > 0 && shape.key_value_heads != Some(0))
             .ok_or(ServingError::InvalidSettings)
@@ -91,6 +85,17 @@ impl ModelShape {
         self.attention_heads.is_multiple_of(ranks)
             && (key_value_heads.is_multiple_of(ranks) || ranks.is_multiple_of(key_value_heads))
     }
+}
+
+/// The text part of a `config.json`: `text_config` when the model has one. Errors:
+/// `InvalidSettings` when the file is not JSON.
+pub(super) fn text_config(config: &[u8]) -> Result<Value, ServingError> {
+    let mut config: Value =
+        serde_json::from_slice(config).map_err(|_| ServingError::InvalidSettings)?;
+    Ok(match config.get_mut("text_config") {
+        Some(text) if text.is_object() => text.take(),
+        _ => config,
+    })
 }
 
 /// Which cards one launch sees, in rank order.

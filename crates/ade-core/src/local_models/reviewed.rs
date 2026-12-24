@@ -1,6 +1,9 @@
 use std::sync::LazyLock;
 
-use crate::wire::local_models::{LicenceExclusion, ReviewedModel};
+use crate::{
+    runtime_packages::vllm::memory::{CacheShape, ModelMemory},
+    wire::local_models::{LicenceExclusion, ReviewedModel},
+};
 
 pub(super) const SOURCE: &str = include_str!("reviewed-catalogue.json");
 
@@ -43,6 +46,31 @@ impl Catalogue {
         }
         Self { models, exclusions }
     }
+}
+
+/// What a model that vLLM serves needs on its cards; None for the other engines. The cache shapes
+/// are those of the pinned model configurations.
+pub(super) fn vllm_memory(model: &ReviewedModel) -> Option<ModelMemory> {
+    let (layers, key_value_heads, head_dimension) = match model.name.as_str() {
+        "Apriel-Agent-26B-A4B-Preview" => (30, 8, 256),
+        "gpt-oss-20b" => (24, 8, 64),
+        "gpt-oss-120b" => (36, 8, 64),
+        _ => return None,
+    };
+    let weights = model
+        .packages
+        .iter()
+        .filter(|pack| !pack.optional)
+        .flat_map(|pack| &pack.files)
+        .filter(|file| file.path.ends_with(".safetensors"));
+    Some(ModelMemory {
+        weights_bytes: weights.map(|file| file.bytes).sum(),
+        cache: CacheShape {
+            layers,
+            key_value_heads,
+            head_dimension,
+        },
+    })
 }
 
 fn allowed(licence: &str) -> bool {

@@ -1,4 +1,9 @@
-use crate::wire::local_models::{FitProfile, GpuMemory, MemoryFit, ReviewedFit};
+use ade_platform::CardMemory;
+
+use crate::{
+    runtime_packages::vllm::memory::{ModelMemory, required_free, smallest_total},
+    wire::local_models::{FitProfile, GpuMemory, MemoryFit, ReviewedFit},
+};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const VRAM_DRIVER_RESERVE: u64 = 64 * 1024 * 1024;
@@ -16,37 +21,68 @@ fn headroom(required: u64) -> u64 {
     required.div_ceil(5).max(512 * 1024 * 1024)
 }
 
+/// `vllm` is what a model that vLLM serves needs, with the cards it could start on.
 pub(super) fn reviewed(
     profiles: &[FitProfile],
     ram_available_bytes: Option<u64>,
     sorted_gpus: &[GpuMemory],
+    vllm: Option<(ModelMemory, &[CardMemory])>,
 ) -> ReviewedFit {
-    use MemoryFit::{Fits, Insufficient, Tight, Unknown};
-
     let placements: Vec<_> = profiles
         .iter()
         .map(|profile| match *profile {
             FitProfile::Gpu {
                 cards, vram_gib, ..
-            } => gpu_fit(cards, vram_gib, sorted_gpus),
+            } => match vllm {
+                Some((model, host)) => vllm_fit(model, cards, host),
+                None => gpu_fit(cards, vram_gib, sorted_gpus),
+            },
             FitProfile::Ram { ram_gib } | FitProfile::Server { ram_gib } => {
                 estimate_class(ram_gib, ram_available_bytes)
             }
             // Ordinary host RAM doesn't establish that the machine has unified memory.
-            FitProfile::Unified { .. } => Unknown,
+            FitProfile::Unified { .. } => MemoryFit::Unknown,
         })
         .collect();
     let fit = placements
         .iter()
         .copied()
-        .max_by_key(|fit| match fit {
-            Insufficient => 0,
-            Unknown => 1,
-            Tight => 2,
-            Fits => 3,
-        })
-        .unwrap_or(Unknown);
+        .max_by_key(rank)
+        .unwrap_or(MemoryFit::Unknown);
     ReviewedFit { fit, placements }
+}
+
+fn rank(fit: &MemoryFit) -> u8 {
+    match fit {
+        MemoryFit::Insufficient => 0,
+        MemoryFit::Unknown => 1,
+        MemoryFit::Tight => 2,
+        MemoryFit::Fits => 3,
+    }
+}
+
+/// The estimate for the `cards` best cards of the host, from the need and the free memory that a
+/// vLLM start checks, so the page promises no start that core refuses (local-engines.md 5.1).
+fn vllm_fit(model: ModelMemory, cards: u8, host: &[CardMemory]) -> MemoryFit {
+    if host.is_empty() {
+        return MemoryFit::Unknown;
+    }
+    let needed = model.needed_per_card(cards);
+    let fit = |card: &CardMemory, smallest| {
+        let available = card.memory.map(|memory| memory.available_bytes);
+        estimate(required_free(needed, card, smallest), available)
+    };
+    let mut best: Vec<_> = host.iter().collect();
+    best.sort_by_key(|card| std::cmp::Reverse(rank(&fit(card, smallest_total([*card])))));
+    let Some(group) = best.get(..usize::from(cards)) else {
+        return MemoryFit::Insufficient;
+    };
+    let smallest = smallest_total(group.iter().copied());
+    group
+        .iter()
+        .map(|card| fit(card, smallest))
+        .min_by_key(rank)
+        .unwrap_or(MemoryFit::Insufficient)
 }
 
 fn gpu_fit(cards: u8, vram_gib: u16, sorted_gpus: &[GpuMemory]) -> MemoryFit {

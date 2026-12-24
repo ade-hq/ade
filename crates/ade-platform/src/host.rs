@@ -48,9 +48,29 @@ pub struct InferenceMemory {
     pub gpus: Vec<GpuMemory>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuMemory {
     pub total_bytes: u64,
     pub available_bytes: u64,
+}
+
+/// The kernel driver of a card, which decides the compute stack that runs on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardDriver {
+    Amdgpu,
+    Nvidia,
+}
+
+/// One card as it reads now (local-engines.md 5.1, Card memory).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardMemory {
+    /// `pci:<domain>:<bus>:<device>.<function>` (local-engines.md 2.2).
+    pub id: String,
+    pub driver: CardDriver,
+    /// None when the driver gives no reading.
+    pub memory: Option<GpuMemory>,
+    /// A monitor is connected, or the system cannot tell.
+    pub may_have_screen: bool,
 }
 
 /// Available host RAM and the dedicated VRAM readings for each probed GPU.
@@ -62,6 +82,18 @@ pub async fn inference_memory() -> InferenceMemory {
     #[cfg(not(target_os = "linux"))]
     {
         InferenceMemory::default()
+    }
+}
+
+/// The AMD and NVIDIA cards of the host. Empty where ADE cannot read them.
+pub async fn card_memory() -> Vec<CardMemory> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::card_memory().await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
     }
 }
 

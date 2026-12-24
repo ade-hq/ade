@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::Failure;
 
 pub mod launch;
+pub mod memory;
 pub mod output;
 pub mod placement;
 pub mod serving;
