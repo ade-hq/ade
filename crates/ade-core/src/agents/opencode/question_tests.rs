@@ -52,9 +52,23 @@ fn a_permission_shows_the_whole_call_or_has_no_buttons() {
     assert!(question.cut && question.choices.is_empty());
     assert_eq!(question.text.len(), MAX_TEXT);
 
-    let question = Question::permission(&read, &open, Ok(json!({"path": ".env"}))).unwrap();
-    assert_eq!(question.text, ".env\n\n{\n  \"path\": \".env\"\n}");
-    assert_eq!(ids(&question), ["once", "reject"]);
+    // The file stands there once, and nothing else of the call is left out.
+    for (input, text) in [
+        (json!({"path": ".env"}), ".env"),
+        (
+            json!({"path": ".env", "limit": 5}),
+            ".env\n\n{\n  \"limit\": 5\n}",
+        ),
+        (
+            json!({"new": ".env", "path": ".env"}),
+            ".env\n\n{\n  \"path\": \".env\"\n}",
+        ),
+        (json!({}), ".env"),
+    ] {
+        let question = Question::permission(&read, &open, Ok(input)).unwrap();
+        assert_eq!(question.text, text);
+        assert_eq!(ids(&question), ["once", "reject"]);
+    }
 }
 
 #[test]

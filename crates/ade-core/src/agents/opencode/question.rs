@@ -80,6 +80,30 @@ fn same_message(request: &Value, other: &Value) -> bool {
         && request["source"]["messageID"] == other["source"]["messageID"]
 }
 
+/// What the request names, and then what else the call was given. A read names its file in both,
+/// and the page has room for a few lines.
+fn whole_call(named: &[&str], mut input: Value) -> Option<String> {
+    let fields = input.as_object_mut()?;
+    for name in named {
+        let same = fields
+            .iter()
+            .find(|(_, value)| value.as_str() == Some(*name));
+        if let Some(field) = same.map(|(field, _)| field.clone()) {
+            fields.remove(&field);
+        }
+    }
+    let names = named.join("\n");
+    if fields.is_empty() && !names.is_empty() {
+        return Some(names);
+    }
+    let rest = serde_json::to_string_pretty(&input).ok()?;
+    Some(if names.is_empty() {
+        rest
+    } else {
+        format!("{names}\n\n{rest}")
+    })
+}
+
 /// What the call was given, once the client's own record of it has that.
 async fn input(endpoint: &Endpoint, request: &Value) -> io::Result<Value> {
     let source = &request["source"];
@@ -145,21 +169,14 @@ impl Question {
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        let named = named.join("\n");
         let unread = input.is_err();
         let whole = match input {
             Ok(Value::Null) | Err(_) => None,
             Ok(input) if tool == Some("shell") => input["command"].as_str().map(str::to_owned),
-            Ok(input) => serde_json::to_string_pretty(&input).ok().map(|input| {
-                if named.is_empty() {
-                    input
-                } else {
-                    format!("{named}\n\n{input}")
-                }
-            }),
+            Ok(input) => whole_call(&named, input),
         };
         let answers = whole.is_some() && tool.is_some() && valid_id(&session) && plain(&id);
-        let (text, cut) = shortened(whole.unwrap_or(named));
+        let (text, cut) = shortened(whole.unwrap_or_else(|| named.join("\n")));
         let choices: Vec<_> = if answers && !cut {
             ["once", "reject"]
                 .map(|decision| {

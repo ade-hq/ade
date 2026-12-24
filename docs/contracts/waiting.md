@@ -128,7 +128,7 @@ The question is the request that the wait names (section 2). The core answers th
 
 | Question | `tool` and `text` | Choices | Sent |
 | --- | --- | --- | --- |
-| a permission | OpenCode's action. For `shell` the text is the whole command. For any other it is what the request names, one per line, and then the input of the call | `once`, `reject` | `POST /api/session/{session}/permission/{id}/reply` with `decision` |
+| a permission | OpenCode's action. For `shell` the text is the whole command. For any other it is what the request names, one per line, and then what else the call was given | `once`, `reject` | `POST /api/session/{session}/permission/{id}/reply` with `decision` |
 | a question of the model | the question | one for each option, with its label and explanation | `POST /api/session/{session}/form/{id}/reply` with the option's value |
 
 A request names only the parts of a command that OpenCode's rules look at, so the core reads the command from the call itself: the request names its message and its call.

@@ -2102,6 +2102,9 @@ fn a_press_after_an_answer_at_the_computer_answers_nothing_else() {
     });
     let first = bench.question(&project);
     assert_eq!(first["others"], 1, "{first}");
+    assert_eq!(first["tool"], "read", "{first}");
+    let files = [json!(".env"), json!(".env.local")];
+    assert!(files.contains(&first["text"]), "{first}");
 
     bench.types(&project, "\r");
     bench.until("the tab waits with the other request", |bench| {

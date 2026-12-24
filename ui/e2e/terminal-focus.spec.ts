@@ -915,7 +915,7 @@ test.describe("the keys under a question on a phone", () => {
       await expect(keys).toHaveCount(0);
 
       // Two requests more, and a command whose end the strip leaves out.
-      const command = `npm run build && ${"rsync -a dist/ files/ && ".repeat(9)}rm -rf dist`;
+      const command = `npm run build && ${"rsync -a dist/ files/ && ".repeat(15)}rm -rf dist`;
       const long = { ...permission, id: "permission:1:two", others: 2 };
       await asks({ ...long, tool: "shell", text: command });
       await expect(strip).toContainText("Отказ закроет и другие запросы: 2");

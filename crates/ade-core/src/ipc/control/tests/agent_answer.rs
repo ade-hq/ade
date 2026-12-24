@@ -233,7 +233,7 @@ async fn one_press_answers_the_shown_question_once() {
 
     // The tab waits with the next request, and tells so.
     let question = until(&mut other, &terminal, Some(&next)).await;
-    assert_eq!(question["text"], ".env\n\n{\n  \"path\": \".env\"\n}");
+    assert_eq!(question["text"], ".env");
     assert_eq!(question["others"], 0);
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
