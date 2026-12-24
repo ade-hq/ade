@@ -610,8 +610,7 @@ fn refresh_checks(
             && reading.receipts.is_empty()
             && old.is_empty()
             && let Some(binding) = &binding
-            && silent::expected(service, &store, &project, binding, target, at, background)
-                == Ok(false)
+            && silent::expected(service, &store, &project, binding, target, at, true) == Ok(false)
         {
             no_checks = true;
             return Ok(None);
