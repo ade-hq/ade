@@ -11,7 +11,7 @@ import {
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
-import { createStopClock, stopLine } from "../team/stop";
+import { createStopClock, stopLine, stopTone } from "../team/stop";
 import {
   AccountPlanStatus,
   roleTitle,
@@ -1501,7 +1501,9 @@ export function RoleTabHeader(props: {
             <span class="roster-task-key" translate="no">
               {props.task?.key}
             </span>{" "}
-            {stopLine(ended(), stopClock())}
+            <span class="stop-words" data-tone={stopTone(ended().why)}>
+              {stopLine(ended(), stopClock())}
+            </span>
           </p>
         )}
       </Show>

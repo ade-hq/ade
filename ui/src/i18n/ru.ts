@@ -1909,6 +1909,8 @@ export const ru: typeof en = {
         retry: "Повторить отправку",
         queued: (count: number) => `В очереди: ${count}`,
         offline: "Ожидаем Claude Code",
+        /** ADE-612: nothing is starting, and a message is refused until then. */
+        stopped: "Агент остановлен. Запустите его, чтобы отправить сообщение.",
         message: "Сообщение",
         mail: "Уведомление о письме",
         permission: (tool: string) => `Разрешить ${tool}?`,

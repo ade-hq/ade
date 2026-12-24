@@ -470,8 +470,20 @@
   flex: 1 1 14rem;
   min-inline-size: min(100%, 12rem);
   max-inline-size: 100%;
+}
+
+/* Reads as the window's other fields (.composer textarea in team.css); the
+   answer to a question is the same field, also outside the composer. */
+.managed-composer textarea,
+.managed-question textarea {
+  min-block-size: var(--touch-target);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-ui);
   resize: vertical;
-  font: inherit;
 }
 
 .managed-composer button,
@@ -622,8 +634,6 @@
 .managed-question textarea {
   inline-size: 100%;
   min-inline-size: 0;
-  resize: vertical;
-  font: inherit;
 }
 
 .managed-approval .managed-actions > button {

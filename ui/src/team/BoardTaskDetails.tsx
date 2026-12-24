@@ -21,6 +21,7 @@ import {
 import { BoardTaskForm } from "./BoardTaskForm";
 import { Badge, RichText } from "./parts";
 import type { TeamSession } from "./session";
+import { stopTone } from "./stop";
 import { AssigneeAvatar } from "./TaskBoard";
 import { createPhone } from "./TaskParts";
 import { partyOf } from "./task-wire";
@@ -105,6 +106,20 @@ export function BoardTaskDetails(props: {
   const history = createMemo(() =>
     events().filter((event) => !event.data.comment),
   );
+  /** The row of the stop that still stands: nobody must act on the older ones. */
+  const standing = createMemo(() => {
+    const { holderEnded, holderStop } = props.task;
+    if (!holderEnded) return undefined;
+    return history().find(
+      ({ kind, data }) =>
+        kind === "worker_ended" &&
+        (!holderStop?.at || data.worker_ended?.at === holderStop.at),
+    );
+  });
+  const toneOf = (event: Common_TaskEvent) =>
+    standing() === event
+      ? stopTone(event.data.worker_ended ?? null)
+      : undefined;
   const next = () => {
     const cursor = olderCursor();
     return cursor === undefined ? props.task.olderActivity : cursor;
@@ -428,7 +443,9 @@ export function BoardTaskDetails(props: {
               {(event) => (
                 <li>
                   <EventMeta session={props.session} event={event} />
-                  <p>{boardActivityText(event)}</p>
+                  <p class="stop-words" data-tone={toneOf(event)}>
+                    {boardActivityText(event)}
+                  </p>
                 </li>
               )}
             </For>
