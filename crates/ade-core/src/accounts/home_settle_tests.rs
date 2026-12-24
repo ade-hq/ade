@@ -260,6 +260,43 @@ fn a_foreign_folder_is_asked_about_once_and_overwrites_nothing() {
     assert_eq!(kept(&world.stored(&row)), before);
 }
 
+/// The page can say who is there and whom the account was recorded for.
+#[test]
+fn another_person_in_the_folder_is_named_until_the_press_or_a_new_folder() {
+    const OTHER: &str = "somebody-else@example.invalid";
+    let world = World::new();
+    let mut row = world.account();
+    row.file_id = number("another-disk:former-folder");
+    world.put(&row);
+    *world.answer.lock().unwrap() = Codex::Holds(OTHER);
+    assert_eq!(world.shown(&row).home.signed_in_as, None);
+
+    world.start();
+    let shown = world.shown(&row);
+    assert_eq!(shown.home.signed_in_as.as_deref(), Some(OTHER));
+    assert_eq!(shown.sign_in.identity.as_deref(), Some(PERSON));
+    // It is never stored: another run of the core has to ask.
+    assert_eq!(world.stored(&row).account.home.signed_in_as, None);
+
+    // One more folder at the path, whose client says nothing.
+    let home = PathBuf::from(&row.account.home.path);
+    fs::rename(&home, home.with_extension("former")).unwrap();
+    fs::create_dir(&home).unwrap();
+    *world.answer.lock().unwrap() = Codex::Fails;
+    let shown = world.shown(&row);
+    assert!(shown.home.changed);
+    assert_eq!(shown.home.signed_in_as, None);
+    world.service.settle_homes();
+    assert_eq!(world.runs(), 2);
+    assert_eq!(world.shown(&row).home.signed_in_as, None);
+
+    *world.answer.lock().unwrap() = Codex::Holds(OTHER);
+    let taken = world.service.same_account(&row.account.id, None).unwrap();
+    assert!(!taken.account.home.changed);
+    assert_eq!(taken.account.home.signed_in_as, None);
+    assert_eq!(taken.account.sign_in.identity.as_deref(), Some(OTHER));
+}
+
 /// No answer says neither «the same» nor «another»: the account waits for the person.
 #[test]
 fn a_check_that_cannot_be_done_leaves_the_account_to_the_press() {
@@ -275,7 +312,9 @@ fn a_check_that_cannot_be_done_leaves_the_account_to_the_press() {
     world.service.settle_homes();
     assert_eq!(world.runs(), 1);
     assert_eq!(kept(&world.stored(&row)), before);
-    assert!(world.shown(&row).home.changed);
+    let shown = world.shown(&row);
+    assert!(shown.home.changed);
+    assert_eq!(shown.home.signed_in_as, None);
     assert_eq!(world.refusal(&row), "home_changed");
 
     *world.answer.lock().unwrap() = Codex::Holds(PERSON);

@@ -104,6 +104,7 @@ pub(crate) fn synthetic_account(
                 origin: HomeOrigin::Adopted,
                 state: HomeState::Ok,
                 changed: false,
+                signed_in_as: None,
             },
             is_default: false,
             sign_in: Default::default(),

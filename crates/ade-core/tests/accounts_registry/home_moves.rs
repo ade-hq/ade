@@ -16,19 +16,46 @@ pub(super) fn wait_until(mut done: impl FnMut() -> bool) {
     }
 }
 
-/// A Codex signed in as `person`, with the count of its runs.
-fn codex_of(fx: &Fixture, person: &Arc<Mutex<&'static str>>) -> Arc<AtomicUsize> {
-    let runs = Arc::new(AtomicUsize::new(0));
-    let (counted, person) = (runs.clone(), person.clone());
+/// How often the stand-in Codex was asked who is signed in, and how often about the limits.
+#[derive(Default)]
+struct Asked {
+    person: AtomicUsize,
+    limits: AtomicUsize,
+}
+
+impl Asked {
+    fn person(&self) -> usize {
+        self.person.load(Ordering::SeqCst)
+    }
+
+    fn limits(&self) -> usize {
+        self.limits.load(Ordering::SeqCst)
+    }
+}
+
+/// A Codex signed in as `person`, with room in its limits.
+fn codex_of(fx: &Fixture, person: &Arc<Mutex<&'static str>>) -> Arc<Asked> {
+    let asked = Arc::new(Asked::default());
+    let (counted, person) = (asked.clone(), person.clone());
     fx.fake_codex(move |ctx, args| {
         assert_eq!(args, ["app-server"]);
-        counted.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(codex_request(&ctx)["method"], "account/read");
+        let request = codex_request(&ctx);
+        if request["method"] == "account/rateLimits/read" {
+            counted.limits.fetch_add(1, Ordering::SeqCst);
+            let window =
+                json!({"usedPercent":25,"windowDurationMins":300,"resetsAt":1_893_456_000});
+            return codex_reply(
+                &ctx,
+                json!({"rateLimits":{"limitId":"codex","primary":window}}),
+            );
+        }
+        assert_eq!(request["method"], "account/read");
+        counted.person.fetch_add(1, Ordering::SeqCst);
         let email = *person.lock().unwrap();
         let account = json!({"type":"chatgpt","email":email,"planType":"pro"});
         codex_reply(&ctx, json!({"account":account,"requiresOpenaiAuth":true}));
     });
-    runs
+    asked
 }
 
 fn stored_number(fx: &Fixture, account: &Value) -> String {
@@ -117,7 +144,7 @@ fn press(fx: &mut Fixture, account: &Value) -> Value {
 fn a_restart_that_renumbers_the_disk_leaves_every_account_usable() {
     let mut fx = Fixture::new();
     let person = Arc::new(Mutex::new(PERSON));
-    let runs = codex_of(&fx, &person);
+    let codex = codex_of(&fx, &person);
     let accounts = [
         fx.register("codex", &fx.dir("codex-work")),
         fx.register("claude_code", &fx.dir("claude-work")),
@@ -133,7 +160,7 @@ fn a_restart_that_renumbers_the_disk_leaves_every_account_usable() {
     }
     let asked = |fx: &Fixture| {
         (
-            runs.load(Ordering::SeqCst),
+            codex.person() + codex.limits(),
             fx.claude_probes.lock().unwrap().len(),
             agy.load(Ordering::SeqCst),
         )
@@ -155,7 +182,7 @@ fn a_restart_that_renumbers_the_disk_leaves_every_account_usable() {
 fn a_restored_folder_of_the_same_person_returns_with_its_projects() {
     let mut fx = Fixture::new();
     let person = Arc::new(Mutex::new(PERSON));
-    let runs = codex_of(&fx, &person);
+    let codex = codex_of(&fx, &person);
     let home = fx.dir("codex-work");
     let registered = fx.register("codex", &home);
     let account = ok(fx.read(
@@ -170,11 +197,11 @@ fn a_restored_folder_of_the_same_person_returns_with_its_projects() {
     });
     ok(fx.read("account.project.set", settings.clone()));
     restore_elsewhere(&fx, &account);
-    let before = runs.load(Ordering::SeqCst);
+    let before = codex.person();
 
     fx.restart();
     wait_until(|| stored_number(&fx, &account) == present_number(&fx, &account));
-    assert_eq!(runs.load(Ordering::SeqCst), before + 1);
+    assert_eq!(codex.person(), before + 1);
     ok(resolve(&mut fx, &account));
     let row = listed(&mut fx, &account);
     assert_kept(&row, &account);
@@ -189,31 +216,36 @@ fn a_restored_folder_of_the_same_person_returns_with_its_projects() {
 fn another_person_in_the_folder_is_refused_until_the_press() {
     let mut fx = Fixture::new();
     let person = Arc::new(Mutex::new(PERSON));
-    let runs = codex_of(&fx, &person);
+    let codex = codex_of(&fx, &person);
     let home = fx.dir("codex-work");
     let account = fx.register("codex", &home);
     restore_elsewhere(&fx, &account);
     *person.lock().unwrap() = "somebody-else@example.invalid";
-    let before = runs.load(Ordering::SeqCst) + 1;
+    let before = codex.person() + 1;
 
     fx.restart();
-    wait_until(|| runs.load(Ordering::SeqCst) == before);
+    wait_until(|| codex.person() == before);
     let details = refusal(resolve(&mut fx, &account), "account_unusable");
     assert_eq!(
         details,
         json!({"account_id":account["id"],"reason":"home_changed"})
     );
+    let other = "somebody-else@example.invalid";
+    // The page can say who is there and whom the account was recorded for.
+    wait_until(|| listed(&mut fx, &account)["home"]["signed_in_as"] == other);
     let row = listed(&mut fx, &account);
     assert_eq!(row["home"]["state"], "ok");
     assert_eq!(row["home"]["changed"], true);
     assert_eq!(row["sign_in"], account["sign_in"]);
     assert_eq!(limits_row(&fx)["home"], "changed");
-    assert_eq!(runs.load(Ordering::SeqCst), before);
+    assert_eq!(codex.limits(), 0);
+    assert_eq!(codex.person(), before);
 
     let row = press(&mut fx, &account);
     assert_kept(&row, &account);
-    assert_eq!(row["sign_in"]["identity"], "somebody-else@example.invalid");
-    assert_eq!(runs.load(Ordering::SeqCst), before + 1);
+    assert_eq!(row["sign_in"]["identity"], other);
+    assert!(row["home"].get("signed_in_as").is_none());
+    assert_eq!(codex.person(), before + 1);
     ok(resolve(&mut fx, &account));
     assert!(limits_row(&fx).get("home").is_none());
 }

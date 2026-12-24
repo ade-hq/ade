@@ -85,13 +85,37 @@ pub(crate) struct Registry {
     homes: home_binding::Homes,
     generator: generator_choices::Choices,
     // The journal is instance-local, so remember the last observed state in the same scope.
-    observed: Mutex<HashMap<String, (HomeState, bool)>>,
+    observed: Mutex<HashMap<String, SeenHome>>,
     // The last scan for homes (accounts.md 2.2): reused for `scan_reuse`, and
     // always the list `account.probe_home` accepts paths from.
     scan: Mutex<Option<ScanMemory>>,
     versions: versions::Cache,
     model_catalogs: model_catalog::Catalogs,
     pub(crate) projections: projection::Projections,
+}
+
+/// What a page shows of a folder besides what the record stores.
+#[derive(Eq, PartialEq)]
+struct SeenHome {
+    state: HomeState,
+    changed: bool,
+    signed_in_as: Option<String>,
+}
+
+impl SeenHome {
+    const USABLE: Self = Self {
+        state: HomeState::Ok,
+        changed: false,
+        signed_in_as: None,
+    };
+
+    fn of(home: &AccountHome) -> Self {
+        Self {
+            state: home.state,
+            changed: home.changed,
+            signed_in_as: home.signed_in_as.clone(),
+        }
+    }
 }
 
 /// How long a scan result answers `account.detect` without walking again.
@@ -968,9 +992,10 @@ impl Service {
             .observed
             .lock()
             .expect("account states poisoned");
-        let seen = (account.home.state, account.home.changed);
-        let previous = observed.insert(account.id.clone(), seen);
-        if previous.unwrap_or((HomeState::Ok, false)) != seen {
+        let seen = SeenHome::of(&account.home);
+        let news = observed.get(&account.id).unwrap_or(&SeenHome::USABLE) != &seen;
+        observed.insert(account.id.clone(), seen);
+        if news {
             self.hub.publish(
                 SubscriptionData::AccountUpdated {
                     account: account.clone(),
@@ -1006,6 +1031,9 @@ impl Service {
         account.home.state = home_state(canonical.as_path());
         account.home.changed =
             account.home.state == HomeState::Ok && binding == Err(HomeBindingError::Replaced);
+        if account.home.changed {
+            account.home.signed_in_as = self.other_person(&account.id, &account.home.path);
+        }
         if account.projection == Projection::Ade && binding.is_ok() {
             self.with_projection_state(account, canonical.as_path());
         }
@@ -1016,10 +1044,7 @@ impl Service {
             .observed
             .lock()
             .expect("account states poisoned")
-            .insert(
-                account.id.clone(),
-                (account.home.state, account.home.changed),
-            );
+            .insert(account.id.clone(), SeenHome::of(&account.home));
         let event = if added {
             SubscriptionData::AccountAdded {
                 account: account.clone(),
@@ -1183,6 +1208,7 @@ fn new_account(
                 origin: HomeOrigin::Adopted,
                 state: HomeState::Ok,
                 changed: false,
+                signed_in_as: None,
             },
             is_default: false,
             sign_in: Default::default(),

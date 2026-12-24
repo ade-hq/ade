@@ -29,7 +29,14 @@ pub(super) struct Homes {
     noted: Mutex<HashSet<String>>,
     /// The folder an account's client was last asked about, so a folder that stays refused is
     /// asked once and not at every pass.
-    asked: Mutex<HashMap<String, FileId>>,
+    asked: Mutex<HashMap<String, Asked>>,
+}
+
+struct Asked {
+    folder: FileId,
+    /// The person the client named there, when it is not the account's own. It is only shown: the
+    /// stored sign-in stays the account's.
+    other: Option<String>,
 }
 
 impl Homes {
@@ -47,7 +54,31 @@ impl Homes {
     /// Whether the client may be asked about this folder now; true once for each folder.
     pub(super) fn ask_once(&self, id: &str, file_id: &FileId) -> bool {
         let mut asked = self.asked.lock().expect("asked homes poisoned");
-        asked.insert(id.to_owned(), file_id.clone()).as_ref() != Some(file_id)
+        if asked.get(id).is_some_and(|last| last.folder == *file_id) {
+            return false;
+        }
+        let folder = file_id.clone();
+        asked.insert(
+            id.to_owned(),
+            Asked {
+                folder,
+                other: None,
+            },
+        );
+        true
+    }
+
+    fn name_other(&self, id: &str, other: String) {
+        let mut asked = self.asked.lock().expect("asked homes poisoned");
+        if let Some(asked) = asked.get_mut(id) {
+            asked.other = Some(other);
+        }
+    }
+
+    fn other(&self, id: &str, file_id: &FileId) -> Option<String> {
+        let asked = self.asked.lock().expect("asked homes poisoned");
+        let last = asked.get(id).filter(|last| last.folder == *file_id)?;
+        last.other.clone()
     }
 }
 
@@ -261,17 +292,27 @@ impl Service {
         };
         // Another path behind the same name is not a restored copy: the person says what it is.
         if canonical == row.canonical && self.accounts.homes.ask_once(&id, &file_id) {
+            let mut named = None;
             let same = self.rebind_home(&row, None, |sign_in| {
-                sign_in.state == SignInState::SignedIn
-                    && sign_in.identity.as_ref() == Some(&identity)
+                if sign_in.state == SignInState::SignedIn {
+                    named.clone_from(&sign_in.identity);
+                }
+                named.as_ref() == Some(&identity)
             });
-            match same {
-                Ok(Some(_)) => return self.trace("account.home_rebound"),
-                Ok(None) => {}
-                Err(_) => self.trace("account.home_check_failed"),
+            match (same, named) {
+                (Ok(Some(_)), _) => return self.trace("account.home_rebound"),
+                (Ok(None), Some(other)) => self.accounts.homes.name_other(&id, other),
+                (Ok(None), None) => {}
+                (Err(_), _) => self.trace("account.home_check_failed"),
             }
         }
         self.account_view(row);
+    }
+
+    /// Who is signed in in the replaced folder at `path`, once its client named another person.
+    pub(super) fn other_person(&self, id: &str, path: &str) -> Option<String> {
+        let file_id = self.platform.paths.file_id(Path::new(path)).ok()?;
+        self.accounts.homes.other(id, &file_id)
     }
 
     /// The person says that the folder now at the account's path is this account (accounts.md 1.3).

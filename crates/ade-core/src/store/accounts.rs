@@ -694,6 +694,7 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
                 origin: from_text(row, "home_origin")?,
                 state: HomeState::Ok,
                 changed: false,
+                signed_in_as: None,
             },
             is_default: row.get("is_default")?,
             sign_in: from_json(row, "sign_in")?,

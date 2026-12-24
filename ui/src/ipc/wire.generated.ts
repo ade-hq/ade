@@ -6767,6 +6767,7 @@ export type Common_AccountHome = {
   origin: "adopted" | "created";
   state: "ok" | "missing" | "not_a_directory";
   changed?: boolean;
+  signed_in_as?: string;
 };
 
 export type Common_AccountLimitGate = {

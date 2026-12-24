@@ -707,6 +707,7 @@ pub(super) mod fixture {
                             origin: HomeOrigin::Created,
                             state: HomeState::Ok,
                             changed: false,
+                            signed_in_as: None,
                         },
                         is_default: false,
                         sign_in: AccountSignIn::default(),

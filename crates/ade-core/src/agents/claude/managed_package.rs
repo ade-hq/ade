@@ -270,6 +270,7 @@ pub(crate) mod tests {
                 origin: HomeOrigin::Adopted,
                 state: HomeState::Ok,
                 changed: false,
+                signed_in_as: None,
             },
             is_default: true,
             sign_in: Default::default(),

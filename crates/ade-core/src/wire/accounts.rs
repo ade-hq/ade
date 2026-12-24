@@ -356,6 +356,9 @@ pub struct AccountHome {
     /// Another folder stands at the account's path, and nobody has said whose it is (1.3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changed: bool,
+    /// Whom the client named in such a folder, when it is not the account's own person (1.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in_as: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

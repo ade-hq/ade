@@ -3649,7 +3649,8 @@
         "location": { "enum": ["client_default", "ade", "elsewhere"] },
         "origin": { "enum": ["adopted", "created"] },
         "state": { "enum": ["ok", "missing", "not_a_directory"] },
-        "changed": { "description": "Present and true when another folder stands at the account's path and nobody has said yet that it is the same account (accounts.md 1.3). No launch and no reading uses it; account.check_sign_in with same_account takes it.", "type": "boolean" }
+        "changed": { "description": "Present and true when another folder stands at the account's path and nobody has said yet that it is the same account (accounts.md 1.3). No launch and no reading uses it; account.check_sign_in with same_account takes it.", "type": "boolean" },
+        "signed_in_as": { "description": "Only with changed: the person the client named in that folder in this run of the core, when it is not the account's sign_in.identity. Absent when nobody was named.", "type": "string", "maxLength": 320 }
       }
     },
     "AccountSignIn": {
