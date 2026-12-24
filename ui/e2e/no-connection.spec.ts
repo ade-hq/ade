@@ -547,6 +547,83 @@ for (const [language, width] of [
         await expect(badge).not.toHaveText(text.away);
       });
 
+    // Probe for ADE-670, not for main: «Агенты» with and without the owner's pages.
+    if (language === "ru" && width === 390)
+      for (const ownerPages of [false, true])
+        test(`probe 670: a role's form keeps what was typed, owner pages ${String(ownerPages)}`, async ({
+          page,
+          browserName,
+        }, info) => {
+          test.skip(browserName !== "chromium", "one browser answers it");
+          const typed = {
+            name: "Верстальщик",
+            kind: "Ревьюер",
+            task: "Своя первая задача, набранная до обрыва.",
+          };
+          await page.clock.install();
+          await open(
+            page,
+            `/?project=${teamId}&tab=agents`,
+            { ownerPages },
+            connectsAnew,
+          );
+          const badge = page
+            .locator(".project-head .state-badge")
+            .filter({ visible: true });
+          const panel = page.getByRole("tabpanel", { name: "Агенты" });
+          await panel
+            .getByRole("button", { name: "Добавить роль", exact: true })
+            .click();
+          const form = panel.getByRole("form", { name: "Добавить роль" });
+          const name = form.getByRole("textbox", { name: "Название роли" });
+          const kind = form.getByRole("combobox", {
+            name: "Вводная",
+            exact: true,
+          });
+          const task = form.getByLabel("Первое задание", { exact: true });
+          await name.fill(typed.name);
+          await kind.click();
+          await form
+            .getByRole("option", { name: typed.kind, exact: true })
+            .click();
+          await task.fill(typed.task);
+          await expect(kind).toHaveText(typed.kind);
+          await expect(task).toHaveValue(typed.task);
+          // Tells the same form from one that was built again.
+          await form.evaluate((element) =>
+            element.setAttribute("data-probe", "first"),
+          );
+
+          await again(page, "close");
+          const strip = page.locator('[data-core="connecting"]');
+          await expect(strip).toBeVisible({ timeout: 10_000 });
+          await page.clock.fastForward(10_000);
+          await expect(badge).toHaveText(text.away);
+          await expect.soft(form, "away: form").toBeVisible();
+          await expect.soft(name, "away: name").toHaveValue(typed.name);
+          await expect.soft(task, "away: task").toHaveValue(typed.task);
+          await frame(
+            page,
+            info.outputPath(`probe-670-away-${String(ownerPages)}.png`),
+          );
+
+          await again(page, "open");
+          await expect(badge).not.toHaveText(text.away);
+          await expect(strip).toHaveCount(0);
+          await page.clock.fastForward(1_000);
+          await expect.soft(form, "back: form").toBeVisible();
+          await expect.soft(name, "back: name").toHaveValue(typed.name);
+          await expect.soft(kind, "back: kind").toHaveText(typed.kind);
+          await expect.soft(task, "back: task").toHaveValue(typed.task);
+          await expect
+            .soft(form, "back: the same form")
+            .toHaveAttribute("data-probe", "first");
+          await frame(
+            page,
+            info.outputPath(`probe-670-back-${String(ownerPages)}.png`),
+          );
+        });
+
     test("a page that connects anew keeps the rows of the list", async ({
       page,
     }, info) => {
