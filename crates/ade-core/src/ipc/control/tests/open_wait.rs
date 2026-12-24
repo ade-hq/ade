@@ -499,6 +499,11 @@ async fn a_hand_in_wakes_a_lead_with_a_draft_and_its_wait_opens_again_or_it_is_d
         assert_eq!(lead.state(&core), AdapterState::Running);
         let (mut inbox, _) = core.capability(&lead.launch).await;
         let read = inbox.req("mail.inbox", json!({})).await;
+        println!("PROBE at once: {}", read["result"]);
+        let (mut later, _) = core.capability(&lead.launch).await;
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let after = later.req("mail.inbox", json!({})).await;
+        println!("PROBE after the record: {}", after["result"]);
         let messages = ok(&read)["messages"].as_array().unwrap();
         let ids: Vec<_> = messages.iter().map(|message| &message["id"]).collect();
         let ack = inbox.req("mail.ack", json!({"message_ids": ids})).await;
