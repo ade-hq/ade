@@ -947,7 +947,7 @@
       refused.clear();
     }
     const box = () => terminalPanel().querySelector(".terminal-screen");
-    const slider = () => box().querySelector(".xterm-slider");
+    const slider = () => box().querySelector(".xterm-vertical > .xterm-slider");
     async function frame(name) {
       const taken = await call("e2e_shot", { name: `probe-${name}` }).catch(
         (error) => String(error),
@@ -986,7 +986,7 @@
     await enableTerminalScreenReader();
     await openProject("alpha");
     await newTerminal(
-      "seq -f 'line %g of the history' 300; printf 'ADE681-%s\\n' end",
+      "PS1='$ '; seq -f 'line %g of the history' 300; printf 'ADE681-%s\\n' end",
       "ADE681-end",
     );
     await sayRefused("webgl terminal");
@@ -1091,7 +1091,7 @@
         );
     }
 
-    const run = `clear; bash '${sample}'`;
+    const run = `PS1='$ '; clear; bash '${sample}'`;
     await newTerminal(run, "ADE686-end");
     await describe("webgl");
     await frame("686-1-webgl");

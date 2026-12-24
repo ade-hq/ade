@@ -31,9 +31,9 @@ if (($# > 1)) || [[ $suite != all && $suite != scenarios && $suite != display ]]
 fi
 
 repo=$PWD
-# Probe only, never merged: the scenarios run without the repair of ADE-681, to see its check red;
-# the display suite looks at a terminal without WebGL (ADE-686).
-[[ $suite != scenarios ]] || export ADE_E2E_BREAK="$repo/ui/e2e/desktop/break-681.patch"
+# Probe only, never merged: the scenarios were seen red without the repair of ADE-681 in run
+# 51614371333 and end at once now; the display suite looks at a terminal without WebGL (ADE-686).
+[[ $suite != scenarios ]] || exit 0
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
 # The LAN run's browser uses the runner's own Podman store and session, which the scratch HOME and
 # XDG directories set below would hide from it.
