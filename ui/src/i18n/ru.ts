@@ -1766,6 +1766,8 @@ export const ru: typeof en = {
       modelDefault: "Модель по умолчанию",
       /** ADE-620: nobody picked the client, so the project's plan gives it. */
       clientByPlan: "По плану",
+      clientStays: (client: string) =>
+        `Агент останется на ${client}: при лимите он перейдёт на другой аккаунт этого клиента или дождётся сброса. Чтобы он мог сменить клиента, выберите «По плану».`,
       noAdapter: (client: string) => `${client}: пока не поддерживается`,
       launchOrder: "По порядку запуска",
       launchOrderAccount: (label: string) => `По порядку запуска: «${label}»`,

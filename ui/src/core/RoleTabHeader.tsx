@@ -102,6 +102,7 @@ import { StartError } from "./StartError";
 import {
   AnswerLanguageField,
   PermissionField,
+  RoleClientField,
   RoleProfileFields,
   WorktreeSandboxField,
 } from "./RoleControl";
@@ -360,6 +361,7 @@ export function RoleTabHeader(props: {
     | "sandbox"
     | "language"
     | "permission"
+    | "client"
   >();
   const optionsOpen = () => panel() !== undefined;
   const replacing = () => panel() === "replace";
@@ -376,6 +378,8 @@ export function RoleTabHeader(props: {
         return strings.answerLanguage.label;
       case "permission":
         return strings.rolePermission.label;
+      case "client":
+        return strings.terminal.single.client;
       case "compaction":
         return strings.control.role.compactionSettings;
       default:
@@ -885,6 +889,11 @@ export function RoleTabHeader(props: {
   /** «Запустить» resumes the session when it can, else starts a new one. */
   const startsResume = () =>
     Boolean(restoreLimit()) || (!props.sandbox && !resumeReason());
+  /** ADE-620: the client that the person chose, while the plan of the project would choose one. */
+  const chosenClient = () =>
+    !props.sandbox && accountPlan.enabled()
+      ? control()?.chosen_client
+      : undefined;
   // ADE-183: the account at its limit in plain words and the reset time, a
   // fact that also describes «Запустить». The core schedules no wait for a
   // start. With a ceiling or a project share that holds new starts (the gate
@@ -1149,7 +1158,7 @@ export function RoleTabHeader(props: {
       props.controls.clearHandoverError(agent().role_id);
       focusOptions(field);
     }
-    if (kind === "language" || kind === "permission")
+    if (kind === "language" || kind === "permission" || kind === "client")
       onSettled(() =>
         focusQuietly(
           optionsPanel?.querySelector<HTMLElement>('[role="combobox"]'),
@@ -2009,6 +2018,16 @@ export function RoleTabHeader(props: {
                     })}
                   />
                 </Show>
+                <Show when={chosenClient()}>
+                  {(client) => (
+                    <RoleAction
+                      label={strings.terminal.single.client}
+                      icon={<GearIcon />}
+                      hint={strings.accounts.clients[client()]}
+                      run={closeThen(() => toggleOptions("client"))}
+                    />
+                  )}
+                </Show>
                 <Show when={canSetSandbox()}>
                   <RoleAction
                     label={strings.worktreeSandbox.label}
@@ -2133,6 +2152,17 @@ export function RoleTabHeader(props: {
                 />
               </Show>
             </Show>
+            <Show when={chosenClient()}>
+              <RoleAction
+                label={strings.terminal.single.client}
+                run={(event) => {
+                  closeMenu();
+                  toggleOptions("client", undefined, event.currentTarget);
+                }}
+                expanded={panel() === "client"}
+                compact
+              />
+            </Show>
           </div>
         )}
       </Show>
@@ -2211,6 +2241,18 @@ export function RoleTabHeader(props: {
                 clientPrompts={clientPrompts()}
                 change={(permission) =>
                   props.controls.setProfile(agent().role_id, { permission })
+                }
+              />
+            </Match>
+            <Match when={panel() === "client"}>
+              <RoleClientField
+                chosen={control()?.chosen_client}
+                present={agent().client}
+                busy={props.controls.busy()}
+                change={(chosen) =>
+                  props.controls.setProfile(agent().role_id, {
+                    client_chosen: chosen,
+                  })
                 }
               />
             </Match>

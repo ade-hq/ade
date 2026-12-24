@@ -1,4 +1,4 @@
-import { flush } from "solid-js";
+import { createRoot, createSignal, flush } from "solid-js";
 import { expect, test } from "vitest";
 import { CoreError } from "../ipc/client";
 import type {
@@ -13,6 +13,7 @@ import {
   changedAccount,
   changedOn,
   choiceReason,
+  createClientPick,
   createNamedModel,
   launchErrorText,
   launchLine,
@@ -314,4 +315,26 @@ test("a named model holds on the client it was named on", () => {
   named.clear();
   flush();
   expect(named.model()).toBe("");
+});
+
+test("a start form opens on the client chosen before, and a pick holds until a newer choice", () => {
+  createRoot((dispose) => {
+    const [saved, setSaved] = createSignal<Common_AccountClient | undefined>(
+      "claude_code",
+    );
+    const [picked, pick] = createClientPick(saved);
+    flush();
+    expect(picked()).toBe("claude_code");
+    pick("codex");
+    flush();
+    expect(picked()).toBe("codex");
+    // By the plan is a pick too: the client chosen before does not come back.
+    pick(undefined);
+    flush();
+    expect(picked()).toBeUndefined();
+    setSaved("qwen_code");
+    flush();
+    expect(picked()).toBe("qwen_code");
+    dispose();
+  });
 });

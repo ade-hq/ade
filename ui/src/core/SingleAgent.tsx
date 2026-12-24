@@ -10,6 +10,7 @@ import {
   PermissionWarning,
   RoleProfileFields,
   WorktreeSandboxField,
+  ClientStays,
 } from "./RoleControl";
 import { shownLanguage, type RoleLanguage } from "./answer-language";
 import { profilePatch, shownPermission } from "./role-permission";
@@ -79,6 +80,7 @@ import {
   accountOptions,
   accountsOf,
   changedOn,
+  createClientPick,
   createNamedModel,
   createUnnamedPress,
   planClient,
@@ -1014,7 +1016,9 @@ export function StartForm(props: {
    */
   collapsed?: boolean;
 }) {
-  const [ownPick, setOwnPick] = createSignal<Common_AccountClient>();
+  const [ownPick, setOwnPick] = createClientPick(() =>
+    props.controls.savedClient("agent"),
+  );
   /** ADE-620: the client the person picked. Without a pick a plan gives the client. */
   const pickedClient = () => (props.onClient ? props.pickedClient : ownPick());
   const ownClient = () =>
@@ -1059,6 +1063,7 @@ export function StartForm(props: {
     title: createUniqueId(),
     lead: createUniqueId(),
     client: createUniqueId(),
+    clientStays: createUniqueId(),
     account: createUniqueId(),
     planPick: createUniqueId(),
     folder: createUniqueId(),
@@ -1102,6 +1107,9 @@ export function StartForm(props: {
   // The press sends the account the form showed; the core refuses a changed one.
   const shownPlanned = press.hold(plannedAccount);
   const planGivesClient = () => planned() && !pickedClient();
+  /** The client that a start from here keeps for the agent. */
+  const stays = () =>
+    planned() && !past.selected() ? pickedClient() : undefined;
   const accounts = () =>
     accountsOf(
       props.controls.accounts()?.list(),
@@ -1295,6 +1303,7 @@ export function StartForm(props: {
               <Dropdown
                 id={ids.client}
                 label={text.client}
+                describedBy={stays() ? ids.clientStays : undefined}
                 name="client"
                 value={
                   planGivesClient() && !past.selected() && !account()
@@ -1329,6 +1338,7 @@ export function StartForm(props: {
               />
             </div>
           </div>
+          <ClientStays id={ids.clientStays} client={stays()} />
           <Show when={ownClient()} keyed>
             {(_anew) => {
               const named = createNamedModel(client);

@@ -1,6 +1,6 @@
 // The account a role starts on in a project with a plan (accounts.md 3.4): said before the press,
 // sent with it, and the words of a refusal about it.
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal } from "solid-js";
 import { modelName } from "../clients/model-name";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
@@ -153,6 +153,31 @@ function noAccountLine(
     until,
     text.chosenClient.noModelLocked,
   );
+}
+
+/**
+ * ADE-620: the client the person picked in a start form, which opens on the one they chose for the
+ * role before. `undefined`: nobody chose, and a plan gives the client.
+ */
+export function createClientPick(
+  saved: () => Common_AccountClient | undefined,
+) {
+  const [pick, setPick] = createSignal<{ client?: Common_AccountClient }>();
+  const kept = createMemo(saved);
+  // A choice saved since, by a start or in the agent's menu, is the newer one.
+  createEffect(kept, () => {
+    setPick(undefined);
+  });
+  const picked = () => {
+    const own = pick();
+    return own ? own.client : kept();
+  };
+  return [
+    picked,
+    (client: Common_AccountClient | undefined) => {
+      setPick(client ? { client } : {});
+    },
+  ] as const;
 }
 
 /**

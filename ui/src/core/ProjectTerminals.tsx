@@ -18,7 +18,6 @@ import type {
   Common_AdapterHandover,
   Common_AdapterRole,
   Common_Terminal,
-  Common_RoleProfileInput,
 } from "../ipc/wire.generated";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
@@ -836,7 +835,15 @@ export function createProjectTerminals(
         permission: role?.profile?.permission ?? "default",
       };
     },
-    setProfile(roleId: string, patch: Common_RoleProfileInput) {
+    /** ADE-620: the client that a person chose for the role, in a project with a plan. */
+    savedClient: (key: string) =>
+      (liveRoles() ?? listedRoles()).find(
+        (role) => role.key === key || role.id === key,
+      )?.control?.chosen_client,
+    setProfile(
+      roleId: string,
+      patch: Omit<Args<"role.set_profile">, "role_id">,
+    ) {
       const connected = client();
       if (!connected || busy()) return;
       setActivity("changingRole");

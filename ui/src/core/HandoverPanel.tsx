@@ -52,6 +52,7 @@ import {
   unnamedReason,
   type LaunchPreview,
 } from "./launch-account";
+import { ClientStays } from "./RoleControl";
 import {
   OWNER_NOTE_MAX,
   WAIT_MS,
@@ -156,6 +157,7 @@ export function HandoverPanel(props: {
   const ids = {
     title: createUniqueId(),
     client: createUniqueId(),
+    clientStays: createUniqueId(),
     account: props.accountFieldId ?? createUniqueId(),
     profile: createUniqueId(),
     resumeWhy: createUniqueId(),
@@ -183,6 +185,8 @@ export function HandoverPanel(props: {
     asked: () => changedAccount(props.controls.operationError()),
   });
   const planned = () => planMode() === "managed";
+  /** ADE-620: another client than the agent's is the person's choice, and the agent stays on it. */
+  const stays = () => (planned() && !sameClient() ? client() : undefined);
   const [picked, setPicked] = createSignal<string>();
   const pickAccount = (id: string) => {
     setListed(id);
@@ -855,11 +859,13 @@ export function HandoverPanel(props: {
                 anchored
                 id={ids.client}
                 label={text.client}
+                describedBy={stays() ? ids.clientStays : undefined}
                 value={client()}
                 options={clientOptions()}
                 onChange={chooseClient}
               />
             </div>
+            <ClientStays id={ids.clientStays} client={stays()} />
           </div>
           <Show when={!props.sandbox && props.controls.accounts()}>
             <div class="single-agent-field">

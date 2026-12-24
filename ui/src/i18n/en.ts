@@ -1766,6 +1766,8 @@ export const en = {
       model: "Model",
       modelDefault: "The agent's default model",
       clientByPlan: "By the plan",
+      clientStays: (client: string) =>
+        `The agent stays on ${client}: at a limit it moves to another account of this client or waits for the reset. To let it change the client, choose By the plan.`,
       noAdapter: (client: string) => `${client}: not supported yet`,
       launchOrder: "By launch order",
       launchOrderAccount: (label: string) => `By launch order: “${label}”`,

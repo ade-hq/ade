@@ -30,6 +30,7 @@ import {
   startWaitingRole,
 } from "../core/CoreRoster";
 import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
+import { createClientPick } from "../core/launch-account";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import {
@@ -47,7 +48,6 @@ import {
   singleAgentMode,
   type Project,
 } from "../data/projects-source";
-import type { Common_AccountClient } from "../ipc/wire.generated";
 import { desktopWindow } from "../desktop";
 import { folderName, isRendered } from "../format";
 import { hasDemoMeetings } from "../meetings/demo";
@@ -138,8 +138,9 @@ export function ProjectPage(props: {
   let openTeam: ((target: TeamTarget) => void) | undefined;
   const links = createOverviewLinks(tabs, (target) => openTeam?.(target));
   const terminals = core && createProjectTerminals(core, () => projectId);
-  const [chosenSingleClient, setSingleClient] =
-    createSignal<Common_AccountClient>();
+  const [chosenSingleClient, setSingleClient] = createClientPick(() =>
+    terminals?.savedClient("agent"),
+  );
   const singleTerminal = createMemo(() =>
     leadingAgentTerminal(terminals?.terminals() ?? []),
   );

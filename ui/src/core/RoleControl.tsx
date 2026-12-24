@@ -15,6 +15,7 @@ import type {
   Session_SandboxAvailability,
 } from "../ipc/wire.generated";
 import { focusQuietly } from "../actions/arrival";
+import { ClientMark } from "../clients/ClientMark";
 import type { ControlActions } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
@@ -158,6 +159,65 @@ export function AnswerLanguageField(props: {
           {note()}
         </span>
       </Show>
+    </div>
+  );
+}
+
+/** What a client chosen in a project with a plan means for the agent (ADE-620). */
+export function ClientStays(props: {
+  id: string;
+  /** Without one the plan chooses, and nothing is said. */
+  client: Common_AccountClient | undefined;
+}) {
+  return (
+    <Show when={props.client}>
+      {(client) => (
+        <span id={props.id} class="worktree-sandbox-hint client-stays">
+          {strings.terminal.single.clientStays(
+            strings.accounts.clients[client()],
+          )}
+        </span>
+      )}
+    </Show>
+  );
+}
+
+/**
+ * The client of an agent in a project with a plan: the one its person chose, or the plan's again.
+ * It is saved at once and restarts nothing.
+ */
+export function RoleClientField(props: {
+  /** The one the person chose; without it the plan chooses. */
+  chosen: Common_AccountClient | undefined;
+  /** The client the agent runs on, which can be chosen again. */
+  present: Common_AccountClient;
+  busy?: boolean;
+  change: (chosen: boolean) => void;
+}) {
+  const words = strings.terminal.single;
+  const id = createUniqueId();
+  const own = () => props.chosen ?? props.present;
+  return (
+    <div class="single-agent-field role-client-field">
+      <label for={id}>{words.client}</label>
+      <Dropdown
+        id={id}
+        label={words.client}
+        anchored
+        value={props.chosen ? "own" : "plan"}
+        busy={props.busy}
+        describedBy={props.chosen ? `${id}-stays` : undefined}
+        options={[
+          { value: "plan", label: words.clientByPlan },
+          {
+            value: "own",
+            label: strings.accounts.clients[own()],
+            icon: () => <ClientMark client={own()} />,
+          },
+        ]}
+        onChange={(value) => props.change(value === "own")}
+      />
+      <ClientStays id={`${id}-stays`} client={props.chosen} />
     </div>
   );
 }

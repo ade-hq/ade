@@ -29,6 +29,7 @@ import {
   PermissionWarning,
   RoleProfileFields,
   WorktreeSandboxField,
+  ClientStays,
 } from "./RoleControl";
 import { shownLanguage, type RoleLanguage } from "./answer-language";
 import {
@@ -43,6 +44,7 @@ import {
   accountOptions,
   accountsOf,
   changedOn,
+  createClientPick,
   createLaunchPreview,
   createNamedModel,
   createUnnamedPress,
@@ -111,12 +113,17 @@ export function CoreRoleForm(props: {
   const live = strings.team.roster.live;
   const title = createUniqueId();
   const clientId = createUniqueId();
+  const clientStaysId = createUniqueId();
   const accountId = createUniqueId();
   const planPickId = createUniqueId();
   const confirmStopHintId = createUniqueId();
   const warningId = createUniqueId();
   /** ADE-620: the client the person picked. Without a pick a plan gives the client. */
-  const [picked, setPicked] = createSignal<Common_AccountClient>();
+  const [picked, setPicked] = createClientPick(() =>
+    props.single && !props.defaults?.resume
+      ? props.controls.savedClient("agent")
+      : undefined,
+  );
   const ownClient = () => picked() ?? props.defaults?.client ?? "claude_code";
   const [account, setAccount] = createSignal(props.defaults?.account_id ?? "");
   const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
@@ -163,6 +170,8 @@ export function CoreRoleForm(props: {
   });
   const planned = () => planMode() === "managed";
   const planGivesClient = () => planned() && !resume() && !picked();
+  /** The client that a start from here keeps for the role. */
+  const stays = () => (planned() && !resume() ? picked() : undefined);
   const accounts = () =>
     accountsOf(
       props.controls.accounts()?.list(),
@@ -434,6 +443,7 @@ export function CoreRoleForm(props: {
               <Dropdown
                 id={clientId}
                 label={text.client}
+                describedBy={stays() ? clientStaysId : undefined}
                 value={planGivesClient() && !selectedAccount() ? "" : client()}
                 disabled={busy()}
                 options={[
@@ -454,10 +464,12 @@ export function CoreRoleForm(props: {
                 }}
               />
             </div>
+            <ClientStays id={clientStaysId} client={stays()} />
             <div class="single-agent-field">
               <label for={accountId}>{text.account}</label>
               <Dropdown
                 id={accountId}
+                class="start-account"
                 label={text.account}
                 describedBy={planLine() ? planPickId : undefined}
                 value={selectedAccount()}
