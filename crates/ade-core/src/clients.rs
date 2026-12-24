@@ -344,7 +344,7 @@ const CLAUDE_CODE: ClientDefinition = ClientDefinition {
         limit_probe: Some(LimitSource::ClaudeUsageCommand),
         effort_options: &["low", "medium", "high", "xhigh", "max", "ultracode"],
         sandbox_replay: true,
-        role_profile: true,
+        role_profile: false,
     },
 };
 

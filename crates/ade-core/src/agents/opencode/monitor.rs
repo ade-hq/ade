@@ -137,7 +137,7 @@ impl Snapshot {
             asked.insert(id.to_owned(), since);
         }
         self.asked = asked;
-        waits.or_else(|| forms.first().map(|form| Unanswered::read(form, true)))
+        waits.or_else(|| forms.first().map(|form| Unanswered::read(form, false)))
     }
 
     /// Take in what a look found open, and whether a session of the tab works.

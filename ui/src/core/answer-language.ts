@@ -32,6 +32,7 @@ export function languagePatch(
   saved: RoleLanguage,
   picked: RoleLanguage | undefined,
 ): { profile?: Common_RoleProfileInput } {
+  if (client === "open_code2") return {};
   const shown = shownLanguage(client, saved, picked);
   return shown === saved ? {} : { profile: { answer_language: shown } };
 }

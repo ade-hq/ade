@@ -1223,7 +1223,7 @@ fn get(store: &Store, id: &str) -> Result<AccountRecord> {
 
 /// The person's own home of a client that ADE starts only in a separate one (accounts.md 2.3).
 fn own_home(client: AccountClient, location: HomeLocation) -> bool {
-    location == HomeLocation::ClientDefault && !client.definition().home_layout.shares_owner_home()
+    location == HomeLocation::Elsewhere && !client.definition().home_layout.shares_owner_home()
 }
 
 /// Why no launch can use the account as it was last checked.

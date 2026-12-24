@@ -105,7 +105,7 @@ impl Service {
     pub(crate) fn sign_in_tab_exited(&self, id: &str, status: Option<&ExitStatus>) {
         let stored = matches!(
             status,
-            Some(ExitStatus::UnixCode { code: 0 } | ExitStatus::WindowsCode { code: 0 })
+            Some(ExitStatus::UnixCode { .. } | ExitStatus::WindowsCode { .. })
         );
         self.refresh_when(id, |client| {
             reads_sign_in(client) || (client == AccountClient::OpenCode2 && stored)

@@ -41,7 +41,7 @@ export function shownPermission(
   saved: Common_RolePermission,
   picked: Common_RolePermission | undefined,
 ): Common_RolePermission {
-  return picked ?? saved;
+  return client === "open_code2" ? saved : (picked ?? saved);
 }
 
 /** The request's `profile`: only the values whose row shows another than saved. */

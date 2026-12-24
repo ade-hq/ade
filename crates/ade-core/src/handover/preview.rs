@@ -514,7 +514,7 @@ impl Snapshot {
         };
         if self.from.client != self.to.client
             // Its sessions live in the account's server, which the resume asks.
-            || self.from.client == AccountClient::OpenCode2
+            || self.from.client == AccountClient::Antigravity
             || generation.binding.session.verification != AdapterVerification::Verified
         {
             return;

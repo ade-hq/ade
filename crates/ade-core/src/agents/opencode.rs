@@ -146,7 +146,10 @@ pub(crate) fn sign_in_environment(env: Environment, home: &Path) -> Environment 
         .or_else(|| Switches::WITHOUT_MODEL.write("{}"));
     let mut env = isolated_environment(env, home);
     if let Some(content) = content {
-        env.set(CONTENT, content);
+        env.set(
+            CONTENT,
+            content.replace("\"automations\"", "\"automation\""),
+        );
     }
     env
 }
