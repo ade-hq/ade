@@ -530,6 +530,84 @@ describe("the core-backed team source", () => {
     expect(core.reads("t1")).toBe(reads);
   });
 
+  test("a warning stands on the row until the core says that it is over (ADE-524)", async () => {
+    const core = new FakeCore();
+    const holder = (assignment: string) => ({
+      holder: { kind: "role", role_id: "w1" } as const,
+      assignment_id: assignment,
+      purpose: "work" as const,
+    });
+    const task = summary("t1", "ALPHA-1", {
+      step: "worker",
+      holder: holder("assignment-t1"),
+    });
+    type Warning = NonNullable<
+      Common_TaskDetail["assignments"][number]["worker_warning"]
+    >;
+    const refusals: Warning = { kind: "refusals", since: at, at, count: 3 };
+    const silent: Warning = { kind: "silent", since: at, at };
+    const warned = (warning?: Warning) => {
+      const record = work(task, null);
+      const open = record.assignments[0]!;
+      return {
+        ...record,
+        assignments: [
+          { ...open, ...(warning ? { worker_warning: warning } : {}) },
+        ],
+      };
+    };
+    core.tasks = [task];
+    core.details.set("t1", warned());
+    const { changes } = await follow(core);
+    const shown = () => last(changes, "ALPHA-1")?.holderWarning;
+    let n = 0;
+    const published = async (
+      row: Common_TaskSummary,
+      kind?: Common_TaskEvent["kind"],
+      data: Common_TaskEvent["data"] = {},
+    ) => {
+      const event = {
+        n: ++n,
+        task_id: "t1",
+        project_id: projectId,
+        by: { kind: "core" } as const,
+        at,
+        data: { assignment_id: "assignment-t1", ...data },
+      };
+      core.updated(row, kind ? { ...event, kind } : null);
+      await tick();
+      await tick();
+    };
+
+    // The journal row carries the first one itself.
+    const reads = core.reads("t1");
+    await published(task, "worker_warned", { worker_warning: refusals });
+    expect(shown()).toEqual(refusals);
+    expect(core.reads("t1")).toBe(reads);
+
+    // Of two the core says which one is shown.
+    core.details.set("t1", warned(silent));
+    await published(task, "worker_warned", { worker_warning: silent });
+    expect(shown()).toEqual(silent);
+
+    // The silence ends without a row, and the refusals still stand.
+    core.details.set("t1", warned(refusals));
+    await published(task);
+    expect(shown()).toEqual(refusals);
+    await published(task, "updated", { comment: "Still counting" });
+    expect(shown()).toEqual(refusals);
+
+    // Another assignment begins without one.
+    core.details.set("t1", warned());
+    await published(
+      { ...task, holder: holder("assignment-t1-2") },
+      "dispatched",
+      { assignment_id: "assignment-t1-2" },
+    );
+    expect(shown()).toBeNull();
+    expect(last(changes, "ALPHA-1")?.holderEnded).toBeFalsy();
+  });
+
   test("board activity preserves a stopped worker until its execution resumes", async () => {
     const core = new FakeCore();
     const assignmentId = "assignment-t1";

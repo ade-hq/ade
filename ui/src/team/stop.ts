@@ -1,7 +1,11 @@
-// Why the holder of a task stopped, in the words of docs/contracts/tasks.md
-// 9.2: the roster, the role's tab, the board, the task and its journal.
+// Why the holder of a task stopped, or what looks wrong while it runs, in the
+// words of docs/contracts/tasks.md 9.2: the roster, the role's tab, the board,
+// the task and its journal.
 import { createEffect, createSignal } from "solid-js";
-import type { Common_TaskWorkerEnded } from "../ipc/wire.generated";
+import type {
+  Common_TaskWorkerEnded,
+  Common_TaskWorkerWarning,
+} from "../ipc/wire.generated";
 import { strings } from "../strings";
 import type { Task } from "./team-source";
 
@@ -17,7 +21,17 @@ export interface Stopped {
   why: HolderStop | null;
 }
 
+/** What looks wrong about a holder that runs; nothing was stopped. */
+export type HolderWarning = Common_TaskWorkerWarning;
+
+type StopTone = "warn" | "danger";
+
 const minute = 60_000;
+
+/** Whole minutes since then, for words that need at least one. */
+function minutesSince(iso: string, now: number): number {
+  return Math.max(1, Math.floor((now - Date.parse(iso)) / minute));
+}
 
 export function stoppedOf(task: Task): Stopped | null {
   return task.holderEnded
@@ -35,7 +49,7 @@ export function silent(why: HolderStop | null | undefined): boolean {
  * somebody must act. Amber where adehq or the client goes on without anybody,
  * and while a silent agent may still be working.
  */
-export function stopTone(why: HolderStop | null): "warn" | "danger" {
+export function stopTone(why: HolderStop | null): StopTone {
   return why?.goes_on || silent(why) ? "warn" : "danger";
 }
 
@@ -70,9 +84,7 @@ export function stopWords(
       // A record from before `since` existed counts from its own time.
       const from = why.since ?? why.at;
       if (!from) return words.unknown;
-      return words.silent(
-        Math.max(1, Math.floor((now - Date.parse(from)) / minute)),
-      );
+      return words.silent(minutesSince(from, now));
     }
     case "exited":
       return why.goes_on ? words.exitedGoesOn : words.exited;
@@ -115,13 +127,49 @@ export function stopLine(stopped: Stopped, now: number): string {
   return silent(stopped.why) ? words : `${words} · ${stopped.at}`;
 }
 
+/**
+ * null for a kind that this window does not know: a newer core can have one,
+ * and nobody has to act on it.
+ */
+export function warningWords(
+  warning: HolderWarning | null | undefined,
+  now: number,
+): string | null {
+  const words = strings.team.warning;
+  switch (warning?.kind) {
+    case "silent":
+      return warning.command_since
+        ? words.longCommand(minutesSince(warning.command_since, now))
+        : strings.team.stop.silent(minutesSince(warning.since, now));
+    case "repeating":
+      return words.repeating;
+    case "refusals":
+      return words.refusals;
+    default:
+      return null;
+  }
+}
+
+/** What stands at a task's holder: its stop, else what looks wrong about it. */
+export function holderMark(
+  stopped: Stopped | null | undefined,
+  warning: HolderWarning | null | undefined,
+  now: number,
+): { words: string; tone: StopTone } | null {
+  if (stopped)
+    return { words: stopLine(stopped, now), tone: stopTone(stopped.why) };
+  const words = warningWords(warning, now);
+  return words ? { words, tone: "warn" } : null;
+}
+
 /** Goes on by the minute while the words of a silent agent stand. */
 export function createStopClock(
   why: () => HolderStop | null | undefined,
+  warning?: () => HolderWarning | null | undefined,
 ): () => number {
   const [now, setNow] = createSignal(Date.now());
   createEffect(
-    () => silent(why()),
+    () => silent(why()) || warning?.()?.kind === "silent",
     (counts) => {
       setNow(Date.now());
       if (!counts) return;

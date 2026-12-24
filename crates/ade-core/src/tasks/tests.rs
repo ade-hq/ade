@@ -2054,13 +2054,28 @@ fn worker_stops_use_generation_evidence_and_activity_rearms_the_notice() {
                 .evidence,
             TaskWorkerEndedEvidence::TurnReport
         );
+        // Nothing proves an end: five minutes are no stop, and thirty give one warning.
         let next = next + 300_010;
-        assert_eq!(
-            tick(&adapter, episode(next, false, false), next + 300_000)
-                .unwrap()
-                .evidence,
-            TaskWorkerEndedEvidence::Quiet
-        );
+        let warned = || {
+            let rows = "SELECT count(*) FROM task_events
+                        WHERE task_id = ?1 AND kind = 'worker_warned'";
+            let rows: i64 = db.query_row(rows, [task_id], |row| row.get(0)).unwrap();
+            let stands = core.service.warnings.standing(assignment_id);
+            (rows, stands.is_some())
+        };
+        let silent = crate::tasks::warnings::SILENT;
+        for (at, expected) in [
+            (300_000, (0, false)),
+            (silent - 1, (0, false)),
+            (silent, (1, true)),
+            (silent + 1, (1, true)),
+        ] {
+            assert!(tick(&adapter, episode(next, false, false), next + at).is_none());
+            assert_eq!(warned(), expected, "{at}");
+        }
+        let next = next + silent + 2;
+        assert!(tick(&adapter, episode(next, false, false), next).is_none());
+        assert_eq!(warned(), (1, false), "it goes on");
         let next = next + 300_010;
         adapter.binding.state = AdapterState::WaitingApproval;
         assert_eq!(

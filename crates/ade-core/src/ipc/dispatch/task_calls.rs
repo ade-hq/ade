@@ -329,6 +329,11 @@ impl Service {
                 };
                 let mut detail = record::detail(&store, task.clone())?;
                 drop(store);
+                for assignment in &mut detail.assignments {
+                    if assignment.state == TaskAssignmentState::Open {
+                        assignment.worker_warning = self.warnings.standing(&assignment.id);
+                    }
+                }
                 if let Some(inputs) = inputs {
                     inputs.summarize(self, &mut task, &journal);
                     detail.summary = task.summary;

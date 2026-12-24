@@ -2113,8 +2113,8 @@ async fn codex_task_activity_counts_arrival_and_requires_verified_turn_evidence(
     let (mut dispatcher, _) = core.capability(&lead_launch).await;
     let service = core.service();
     for (key, verified, matching, expected) in [
-        ("pending", false, true, "quiet"),
-        ("conflicting", true, false, "quiet"),
+        ("pending", false, true, "silent"),
+        ("conflicting", true, false, "silent"),
         ("matching", true, true, "turn_report"),
     ] {
         let started = start_codex(&mut owner, &project, &account, key).await;
@@ -2181,35 +2181,48 @@ async fn codex_task_activity_counts_arrival_and_requires_verified_turn_evidence(
                 .unwrap();
             serde_json::to_value(record).unwrap()
         };
-        service
-            .pty
-            .test_observe_task_turn(&service, id, arrival + quiet - 1);
+        // Without a verified end five minutes are no stop, and thirty give one warning.
+        let warned = expected == "silent";
+        let due = if warned {
+            service
+                .pty
+                .test_observe_task_turn(&service, id, arrival + quiet);
+            arrival + crate::tasks::warnings::SILENT
+        } else {
+            arrival + quiet
+        };
+        service.pty.test_observe_task_turn(&service, id, due - 1);
         assert!(read_assignment()["worker_ended"].is_null(), "{key}");
-        service
-            .pty
-            .test_observe_task_turn(&service, id, arrival + quiet);
+        service.pty.test_observe_task_turn(&service, id, due);
         let ended = read_assignment();
-        assert_eq!(ended["worker_ended"]["reason"], "turn_ended", "{ended}");
-        assert_eq!(ended["worker_ended"]["evidence"], expected, "{ended}");
+        if warned {
+            assert!(ended["worker_ended"].is_null(), "{ended}");
+        } else {
+            assert_eq!(ended["worker_ended"]["reason"], "turn_ended", "{ended}");
+            assert_eq!(ended["worker_ended"]["evidence"], expected, "{ended}");
+        }
         assert_eq!(ended["state"], "open");
         assert_eq!(ended["holder"]["role_id"], started["role"]["id"]);
         assert!(ended["end"].is_null());
-        service
-            .pty
-            .test_observe_task_turn(&service, id, arrival + quiet + 1);
+        service.pty.test_observe_task_turn(&service, id, due + 1);
         assert_eq!(read_assignment(), ended);
+        let (row, notice) = if warned {
+            ("worker_warned", "worker_warning")
+        } else {
+            ("worker_ended", "worker_stopped")
+        };
         let events: i64 = core
             .db()
             .query_row(
-                "SELECT count(*) FROM task_events WHERE task_id=?1 AND kind='worker_ended'",
-                [task.as_str().unwrap()],
+                "SELECT count(*) FROM task_events WHERE task_id=?1 AND kind=?2",
+                [task.as_str().unwrap(), row],
                 |row| row.get(0),
             )
             .unwrap();
         assert_eq!(events, 1);
         let notices: i64 = core.db().query_row(
-            "SELECT count(*) FROM messages WHERE task_id=?1 AND to_role_id=?2 AND json_extract(notice, '$.event')='worker_stopped'",
-            params![task.as_str().unwrap(), lead["role"]["id"].as_str().unwrap()], |row| row.get(0),
+            "SELECT count(*) FROM messages WHERE task_id=?1 AND to_role_id=?2 AND json_extract(notice, '$.event')=?3",
+            params![task.as_str().unwrap(), lead["role"]["id"].as_str().unwrap(), notice], |row| row.get(0),
         ).unwrap();
         assert_eq!(notices, 1);
     }

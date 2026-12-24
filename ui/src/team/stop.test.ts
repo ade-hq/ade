@@ -3,11 +3,14 @@ import { flush } from "solid-js";
 import { afterAll, expect, test } from "vitest";
 import { catalogs, languages, setLanguage, strings } from "../strings";
 import {
+  holderMark,
   stopLine,
   stopTone,
   stopWords,
   stoppedOf,
+  warningWords,
   type HolderStop,
+  type HolderWarning,
 } from "./stop";
 import type { Task } from "./team-source";
 
@@ -304,3 +307,71 @@ for (const language of languages)
       );
     }
   });
+
+/** What looks wrong about a holder that runs (ADE-524). */
+const warning = (
+  kind: HolderWarning["kind"],
+  more: Partial<HolderWarning> = {},
+): HolderWarning => ({
+  kind,
+  since: "2026-12-24T08:55:30Z",
+  at: "2026-12-24T09:25:30Z",
+  ...more,
+});
+const warnings: [HolderWarning, { ru: string; en: string }][] = [
+  [
+    warning("silent"),
+    {
+      ru: "не подаёт признаков работы уже 34 мин",
+      en: "no sign of work for 34 min",
+    },
+  ],
+  [
+    // A long command is called a command, and its own time counts.
+    warning("silent", { command_since: "2026-12-24T08:37:10Z" }),
+    {
+      ru: "одна команда идёт уже 52 мин",
+      en: "one command has been running for 52 min",
+    },
+  ],
+  [
+    warning("repeating", { count: 20 }),
+    {
+      ru: "повторяет одно и то же действие",
+      en: "keeps repeating the same action",
+    },
+  ],
+  [
+    warning("refusals", { count: 3 }),
+    {
+      ru: "снова просит то, что ему не разрешено",
+      en: "keeps asking for what it is not allowed to do",
+    },
+  ],
+];
+
+for (const language of languages)
+  test(`each warning has its own words and nobody has to act yet, ${language}`, () => {
+    setLanguage(language);
+    flush();
+    for (const [why, words] of warnings) {
+      expect(warningWords(why, now), JSON.stringify(why)).toBe(words[language]);
+      expect(holderMark(null, why, now)).toEqual({
+        words: words[language],
+        tone: "warn",
+      });
+    }
+  });
+
+test("a stop hides the warning, and an unknown warning shows nothing", () => {
+  setLanguage("en");
+  flush();
+  const stopped = { at: "09:20", why: stop("signed_out") };
+  expect(holderMark(stopped, warning("refusals"), now)).toEqual({
+    words: `${strings.team.stop.signedOut} · 09:20`,
+    tone: "danger",
+  });
+  const newer = { ...warning("silent"), kind: "sings" };
+  expect(holderMark(null, newer as unknown as HolderWarning, now)).toBeNull();
+  expect(holderMark(null, null, now)).toBeNull();
+});

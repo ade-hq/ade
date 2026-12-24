@@ -147,6 +147,30 @@ test("the journal names why the agent stopped, as it was at that time (ADE-522)"
   expect(row()).toBe("Agent stopped working");
 });
 
+test("the journal names a warning, as it was at that time (ADE-524)", () => {
+  const at = "2026-12-15T10:00:00Z";
+  const row = (kind: string, more: object = {}) =>
+    boardActivityText({
+      n: 1,
+      task_id: "task",
+      project_id: "project",
+      at,
+      by: { kind: "core" },
+      kind: "worker_warned",
+      data: {
+        assignment_id: "work",
+        worker_warning: { kind, since: "2026-12-15T09:30:00Z", at, ...more },
+      },
+    } as unknown as Common_TaskEvent);
+  expect(row("silent")).toBe("No sign of work for 30 min");
+  expect(row("silent", { command_since: "2026-12-15T09:15:00Z" })).toBe(
+    "One command has been running for 45 min",
+  );
+  expect(row("repeating")).toBe("Keeps repeating the same action");
+  expect(row("refusals")).toBe("Keeps asking for what it is not allowed to do");
+  expect(row("from_a_newer_core")).toBe("Warning");
+});
+
 test("the journal says who was told that nobody answered (ADE-523)", () => {
   const row = (raised_to: "pm" | "owner") =>
     boardActivityText({

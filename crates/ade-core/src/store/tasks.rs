@@ -412,6 +412,7 @@ impl Store {
                     },
                     end,
                     worker_ended: optional_json(row, "worker_ended")?,
+                    worker_warning: None,
                     generations,
                     started_at: timestamp(row.get("started_at")?),
                 })

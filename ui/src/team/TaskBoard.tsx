@@ -142,7 +142,10 @@ function TaskCard(props: {
         ? text.agentWorking
         : strings.team.taskStatus[props.task.status];
   const pr = () => safePullRequest(props.task.board?.pull_request_url);
-  const now = createStopClock(() => props.task.holderStop);
+  const now = createStopClock(
+    () => props.task.holderStop,
+    () => props.task.holderWarning,
+  );
   const problem = () => holderProblem(props.session, props.task, now());
   const done = () =>
     props.childrenTasks.filter((task) => boardStatus(task) === "done").length;

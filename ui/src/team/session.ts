@@ -498,6 +498,7 @@ export function createTeamSession(
         draft.status = "waiting";
         draft.holderEnded = null;
         draft.holderStop = null;
+        draft.holderWarning = null;
         draft.updatedMinutes = 0;
       });
     },
@@ -823,6 +824,9 @@ function rowFields(task: Task): Partial<Task> {
     ...(task.holderEnded === undefined
       ? {}
       : { holderEnded: task.holderEnded, holderStop: task.holderStop }),
+    ...(task.holderWarning === undefined
+      ? {}
+      : { holderWarning: task.holderWarning }),
   };
 }
 

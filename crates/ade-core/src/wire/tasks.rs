@@ -215,7 +215,7 @@ pub struct TaskWorkerEnded {
     pub reason: TaskWorkerEndedReason,
     pub evidence: TaskWorkerEndedEvidence,
     pub at: Timestamp,
-    /// `quiet`: the last sign of work.
+    /// `quiet`, in rows of an older core: the last sign of work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<Timestamp>,
     /// The id of the tab's wait it stands on (waiting.md 1).
@@ -237,6 +237,27 @@ pub struct TaskWorkerEnded {
     /// The client's own code of a failed turn, never its message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+wire_enum!(TaskWorkerWarningKind {
+    Silent,
+    Repeating,
+    Refusals
+});
+
+/// Something that looks wrong about a worker that runs (tasks.md 2.4). It stands while the case
+/// lasts, in memory only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskWorkerWarning {
+    pub kind: TaskWorkerWarningKind,
+    pub since: Timestamp,
+    pub at: Timestamp,
+    /// `repeating` and `refusals`: how many there were when it was told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+    /// `silent`: since when the client says that a command of its own runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_since: Option<Timestamp>,
 }
 
 wire_enum!(TaskContinuesCause {
@@ -309,6 +330,9 @@ pub struct TaskAssignment {
     pub end: Option<TaskAssignmentEnd>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub worker_ended: Option<TaskWorkerEnded>,
+    /// Never stored: the core adds the one that stands when it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_warning: Option<TaskWorkerWarning>,
     pub generations: Vec<TaskGeneration>,
     pub started_at: Timestamp,
 }
@@ -625,6 +649,7 @@ wire_enum!(TaskEventKind {
     SessionChanged,
     Reassigned,
     WorkerEnded,
+    WorkerWarned,
     Raised,
     HeadChanged,
     ReviewSubmitted,
@@ -681,6 +706,9 @@ pub struct TaskEventData {
     /// `worker_ended`: a copy of the record as it was written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_ended: Option<TaskWorkerEnded>,
+    /// `worker_warned`: the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_warning: Option<TaskWorkerWarning>,
     /// `raised`: the question or the unread notice. `to` is then the PM that was asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<Uuid7>,
@@ -718,6 +746,7 @@ wire_enum!(TaskNoticeEvent {
     Verdict,
     Withdrawn,
     WorkerStopped,
+    WorkerWarning,
     Unanswered,
     Unread,
     Answered,

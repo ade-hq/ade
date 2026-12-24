@@ -25,8 +25,8 @@ import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
 import {
   createStopClock,
-  stopLine,
-  stopTone,
+  holderMark,
+  type HolderWarning,
   type Stopped,
 } from "../team/stop";
 import { ChevronRight } from "../team/icons";
@@ -493,13 +493,22 @@ export interface RoleTask {
   title: string;
   /** The role stopped and did not return it. */
   ended: Stopped | null;
+  /** What looks wrong about the role while it runs. */
+  warning?: HolderWarning | null;
   /** Other open tasks it holds, as a lead or PM does. */
   more: number;
 }
 
-/** Under a role's row: its task, and when it stopped without returning it. */
+/**
+ * Under a role's row: its task, and when it stopped without returning it or
+ * what looks wrong about it.
+ */
 function RoleTaskLine(props: { task: RoleTask }) {
-  const now = createStopClock(() => props.task.ended?.why);
+  const now = createStopClock(
+    () => props.task.ended?.why,
+    () => props.task.warning,
+  );
+  const mark = () => holderMark(props.task.ended, props.task.warning, now());
   return (
     <p class="roster-task" data-ended={props.task.ended ? "" : undefined}>
       <span class="roster-task-key" translate="no">
@@ -511,14 +520,14 @@ function RoleTaskLine(props: { task: RoleTask }) {
       <Show when={props.task.more > 0}>
         <span class="muted"> {text.roster.moreTasks(props.task.more)}</span>
       </Show>
-      <Show when={props.task.ended}>
-        {(stopped) => (
+      <Show when={mark()}>
+        {(mark) => (
           <span
             class="roster-task-ended stop-words"
-            data-tone={stopTone(stopped().why)}
+            data-tone={mark().tone}
             role="status"
           >
-            {stopLine(stopped(), now())}
+            {mark().words}
           </span>
         )}
       </Show>

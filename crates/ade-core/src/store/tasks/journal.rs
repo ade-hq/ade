@@ -738,7 +738,6 @@ pub(in crate::store) fn end_generation(
                 role: work.role.as_deref().unwrap_or("the worker"),
                 ended: &ended,
                 since: at,
-                quiet_ms: 0,
                 overloaded: false,
                 review,
             }

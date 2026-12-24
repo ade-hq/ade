@@ -6,14 +6,14 @@ use std::{sync::OnceLock, time::Instant};
 use ade_platform::ProcessIdentity;
 
 use super::*;
-use crate::agents::turn_end::OwnWork;
+use crate::agents::turn_end::Left;
 
 /// A process that has just ended a turn's work, or a hook's own, is gone at the next look.
 const LOOK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 250 } else { 5_000 });
 
 #[derive(Default)]
 pub(super) struct TurnProcesses {
-    /// Those from before the first turn. `None` inside when they could not all be read in time.
+    /// Those from before the first turn. `None` inside when they could not be read in time.
     before: OnceLock<Option<Vec<ProcessIdentity>>>,
     next_look: Mutex<Option<Instant>>,
 }
@@ -54,19 +54,23 @@ impl Running {
             return;
         };
         self.turn_processes.before.get_or_init(|| {
+            // A list that is not whole still has the client itself; an empty one saw nothing.
             let members = begins.then(|| self.tree.members().ok()).flatten()?;
-            members.complete.then_some(members.processes)
+            (members.complete || !members.processes.is_empty()).then_some(members.processes)
         });
     }
 
     /// What the turns left running, beside the processes in `waits` and the shells above them.
-    pub(super) fn left_by_turns(&self, waits: &[u32]) -> OwnWork {
+    pub(super) fn left_by_turns(&self, waits: &[u32]) -> Left {
         let Some(Some(before)) = self.turn_processes.before.get() else {
-            return OwnWork::Unknown;
+            return Left::Unread;
         };
         let Ok(now) = self.tree.members() else {
-            return OwnWork::Unknown;
+            return Left::Unread;
         };
+        if now.processes.is_empty() && !now.complete {
+            return Left::Unread;
+        }
         let mut left = now.processes;
         left.retain(|one| !before.contains(one));
         for wait in waits {
@@ -76,16 +80,29 @@ impl Running {
             }
         }
         match (left.is_empty(), now.complete) {
-            (false, _) => OwnWork::GoesOn,
-            (true, true) => OwnWork::Nothing,
-            (true, false) => OwnWork::Unknown,
+            (false, _) => Left::Work,
+            (true, true) => Left::Nothing,
+            (true, false) => Left::NoneSeen,
         }
+    }
+
+    /// Whether the client says that it stands idle: Claude Code by its notification, Codex by its
+    /// report of a finished turn.
+    pub(super) fn reported_idle(&self, adapter: &crate::claude::Generation) -> (bool, bool) {
+        let last_input = self.writer.last_write();
+        let session = &adapter.binding.session;
+        (
+            adapter.confirmed_idle(last_input),
+            session.verification == AdapterVerification::Verified
+                && self.turn_ended(last_input, session),
+        )
     }
 
     /// Looks at the processes after a turn whose client does not say whether work goes on. The
     /// caller holds the tab's lifecycle lock, so no report changes the turn meanwhile.
     pub(super) fn look_at_processes(
         &self,
+        service: &Service,
         store: &Mutex<Store>,
         terminal: &str,
     ) -> std::result::Result<(), StoreError> {
@@ -102,12 +119,29 @@ impl Running {
             *next = Some(time + LOOK_EVERY);
         }
         let read = |store: &Store| store.claude_generation(terminal, self.generation);
-        let asked = read(&store.lock().expect("store poisoned"))?
-            .is_some_and(|adapter| adapter.turn.asks_processes());
+        let note = |left| {
+            service.warnings.looked(terminal, self.generation, left);
+        };
+        let Some(adapter) = read(&store.lock().expect("store poisoned"))? else {
+            return Ok(());
+        };
+        let (idle, reported) = self.reported_idle(&adapter);
+        // An end without the client's own report of it is not kept with the turn.
+        let asked = adapter.turn.asks_processes()
+            || adapter.turn.end.is_none()
+                && match adapter.binding.client {
+                    AccountClient::ClaudeCode => idle,
+                    AccountClient::Codex => reported,
+                    _ => false,
+                };
         if !asked {
+            note(None);
             return Ok(());
         }
         let left = self.left_by_turns(&[]);
+        // Nothing tells when a turn of OpenCode begins, so its end stands by itself (tasks.md 2.4).
+        note(Some(left).filter(|_| adapter.binding.client != AccountClient::OpenCode2));
+        let left = left.own_work();
         let mut store = store.lock().expect("store poisoned");
         if let Some(mut adapter) = read(&store)?
             && let Some(end) = &mut adapter.turn.end

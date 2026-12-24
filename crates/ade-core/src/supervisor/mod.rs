@@ -172,6 +172,7 @@ pub(crate) struct Service {
     pub(crate) meetings: crate::meetings::Meetings,
     pub(crate) handover_build: Duration,
     pub(crate) worker_ended_quiet_ms: i64,
+    pub(crate) warnings: crate::tasks::warnings::Registry,
     pub(crate) usage: crate::usage::Usage,
     pub(crate) local_models: crate::local_models::Registry,
     pub(crate) handover_confirm_default: crate::handover::ConfirmDefault,
@@ -346,6 +347,7 @@ impl Service {
             handover_confirm_default: Default::default(),
             handover_build: Duration::from_secs(30),
             worker_ended_quiet_ms: 300_000,
+            warnings: Default::default(),
             client_icons,
             adapter_reports: crate::agents::ReportDiagnostics::default(),
             #[cfg(feature = "test-loopback")]

@@ -1647,6 +1647,9 @@ impl Manager {
             None
         };
         crate::tasks::publish(service, &store, since);
+        for task in service.warnings.ended(&row.id, process.generation) {
+            crate::tasks::ended::show(service, &store, &task);
+        }
         if run.is_some() {
             crate::tasks::mail::flush(service, &store);
         }
@@ -2151,7 +2154,10 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         Ok(None) => {}
                         Err(_) => service.trace("adapter.update_failed"),
                     }
-                    if process.look_at_processes(&store, &session.id).is_err() {
+                    if process
+                        .look_at_processes(&service, &store, &session.id)
+                        .is_err()
+                    {
                         service.trace("adapter.update_failed");
                     }
                     next_adapter = time + Duration::from_millis(250);
@@ -2244,9 +2250,9 @@ fn update_adapter(
     permission: Option<crate::agents::managed::Permission>,
     hook_review: Option<bool>,
 ) -> Result<Option<String>> {
-    let overloads = (process.managed.lock().expect("managed transport poisoned"))
+    let (overloads, answered) = (process.managed.lock().expect("managed transport poisoned"))
         .as_mut()
-        .map(crate::agents::managed::Runtime::take_overloads)
+        .map(|runtime| (runtime.take_overloads(), runtime.heard()))
         .unwrap_or_default();
     let mut store = store.lock().expect("store poisoned");
     let Some(mut adapter) = store
@@ -2336,11 +2342,21 @@ fn update_adapter(
         crate::tasks::mail::flush(service, &store);
     }
     observe_task_turn(service, &mut store, session, process, &adapter, now())?;
-    let grown = process
-        .dialogue
+    let (known, grown) = {
+        let mut dialogue = process.dialogue.lock().expect("PTY dialogue poisoned");
+        (dialogue.known(), dialogue.grown(&adapter, now()))
+    };
+    // The first look at a file finds only what was in it before.
+    let written = (known && grown.is_some_and(|size| size > 0)).then(now);
+    let worked = process
+        .opencode
         .lock()
-        .expect("PTY dialogue poisoned")
-        .grown(&adapter, now());
+        .expect("OpenCode monitor poisoned")
+        .as_ref()
+        .and_then(crate::agents::opencode::monitor::Monitor::worked);
+    if let Some(at) = written.max(answered).max(worked) {
+        service.warnings.alive(&session.id, process.generation, at);
+    }
     if let Some(size) = grown.filter(|size| *size == 0 || adapter.profile.current()) {
         let row = terminal(&store, &session.id)?;
         service.hub.publish(
@@ -2385,6 +2401,7 @@ fn observe_task_turn(
 ) -> Result<()> {
     let last_input = process.writer.last_write();
     let last_report = process.last_task_report.load(Ordering::Acquire);
+    let (confirmed_idle, turn_report) = process.reported_idle(adapter);
     crate::tasks::ended::observe(
         service,
         store,
@@ -2394,10 +2411,8 @@ fn observe_task_turn(
             latest: last_input
                 .max(session.ring.last_output())
                 .max(Some(last_report)),
-            confirmed_idle: adapter.confirmed_idle(last_input),
-            turn_report: adapter.binding.session.verification
-                == crate::wire::agents::AdapterVerification::Verified
-                && process.turn_ended(last_input, &adapter.binding.session),
+            confirmed_idle,
+            turn_report,
             waiting: false,
         },
         at,

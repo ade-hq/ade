@@ -173,12 +173,16 @@ export function roleTask(
   const held = session.team.tasks.filter(
     (task) => task.holder === roleId && !isClosed(task),
   );
-  const first = held.find((task) => task.holderEnded) ?? held[0];
+  const first =
+    held.find((task) => task.holderEnded) ??
+    held.find((task) => task.holderWarning) ??
+    held[0];
   if (!first) return null;
   return {
     key: first.id,
     title: first.title,
     ended: stoppedOf(first),
+    warning: first.holderWarning ?? null,
     more: held.length - 1,
   };
 }

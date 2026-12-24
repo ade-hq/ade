@@ -742,7 +742,7 @@ fn own_work(service: &Service, process: &Running, adapter: &Generation, terminal
     if waits.is_empty() {
         return work;
     }
-    process.left_by_turns(&waits)
+    process.left_by_turns(&waits).own_work()
 }
 
 /// Whether the line of a restart is in the client's own record. Its wait begins with the proof of

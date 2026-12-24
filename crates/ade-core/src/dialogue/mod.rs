@@ -311,6 +311,11 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    /// Whether the file was seen before.
+    pub(crate) fn known(&self) -> bool {
+        self.size.is_some()
+    }
+
     /// The file's length when it differs from the one last seen: the size
     /// `terminal.dialogue_updated` carries. A binding that is not verified, or the
     /// session changing (`/clear`, a new session), forgets the file.

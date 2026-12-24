@@ -22,6 +22,8 @@ pub(crate) mod status;
 pub(crate) mod stop_text;
 pub(crate) mod vendors;
 pub(crate) mod wait;
+mod warning_text;
+pub(crate) mod warnings;
 
 use serde_json::json;
 
