@@ -938,23 +938,34 @@ mod tests {
     fn a_line_the_cursor_is_on_stays_whole_in_the_history() {
         // An answer without a line end and the prompt right behind it. Neither
         // the page nor the core wraps this line again: what is on the screen
-        // is cut in both, and what has left it is not.
-        // The rows that come back down from there are whole as well.
+        // is cut in both, and what has left it is not, also when it comes back
+        // down and when the prompt has gone on below it. Rows of two widths
+        // can have blanks between them.
         let answer: String = ('a'..='z').cycle().take(400).collect();
         for sizes in [
             [(10, 4), (40, 4), (100, 4), (40, 8)],
-            [(10, 8), (10, 4), (10, 20), (10, 5)],
-            [(10, 4), (10, 8), (10, 4), (10, 20)],
+            [(10, 8), (10, 4), (12, 20), (30, 4)],
+            [(11, 4), (11, 9), (11, 4), (7, 20)],
         ] {
             let mut screen = printed(Size { cols: 40, rows: 4 }, &format!("{answer}$ "));
-            for (cols, rows) in sizes {
-                let size = Size { cols, rows };
-                screen.resize(size);
-                let returned = lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), size)).concat();
-                assert!(
-                    returned.starts_with(&answer[..280]),
-                    "{cols} by {rows} in {sizes:?}: {returned}"
-                );
+            for after in ["", "\r\n$ "] {
+                let (rows, cols) = screen.parser.screen().size();
+                let size = Size {
+                    cols: cols.get(),
+                    rows: rows.get(),
+                };
+                let head = screen.scan() + after.len() as u64;
+                screen.render(0, head, after.as_bytes(), size);
+                for (cols, rows) in sizes {
+                    let size = Size { cols, rows };
+                    screen.resize(size);
+                    let returned = lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), size));
+                    let text = returned.concat().replace(' ', "");
+                    assert!(
+                        text.starts_with(&answer[..280]),
+                        "{cols} by {rows} in {sizes:?} after {after:?}: {text}"
+                    );
+                }
             }
         }
     }
