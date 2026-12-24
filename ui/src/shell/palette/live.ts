@@ -2,7 +2,7 @@
 // and settings as the registry reads them, and the moves that take the owner
 // to an action's place. Each field is read when the palette asks, so the
 // rows follow the core.
-import { createMemo, createSignal, onSettled } from "solid-js";
+import { createSignal, onSettled } from "solid-js";
 import type {
   ActionContext,
   FoundItem,
@@ -149,13 +149,7 @@ export function createPaletteContext(deps: {
 }) {
   const { navigation, sections, source } = deps;
   const core = source.core;
-  const [demoProjects, setDemoProjects] = createSignal<readonly Project[]>([]);
-  // The core's list as its events leave it, the one the page shows: the
-  // shortcuts and the menu bar ask here with the palette never opened, so a
-  // project added since the window opened has to be in it (ADE-638).
-  const projects = createMemo((): readonly Project[] =>
-    core ? (core.cachedProjects() ?? []) : demoProjects(),
-  );
+  const [projects, setProjects] = createSignal<readonly Project[]>([]);
   const [demoTeams, setDemoTeams] = createSignal<
     ReadonlyMap<string, readonly Agent[]>
   >(new Map());
@@ -247,17 +241,14 @@ export function createPaletteContext(deps: {
     return known ?? "reading";
   };
 
-  /**
-   * Forgets what the last opening read, and reads the demo's projects and
-   * teams; the palette asks on open. The core's projects are live.
-   */
+  /** Reads the projects again, and the demo's teams; the palette asks on open. */
   const refresh = () => {
     setStarts(new Map());
     setRuns(new Map());
-    if (core) return;
     source.listProjects().then(
       (list) => {
-        setDemoProjects(list);
+        setProjects(list);
+        if (core) return;
         void Promise.all(
           list.map(async (project) => {
             const team = await deps.team.getTeam(project.id).catch(() => null);
