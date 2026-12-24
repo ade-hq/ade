@@ -528,41 +528,39 @@ async function capture(page: Page, info: TestInfo, name: string) {
 
 for (const locale of ["ru", "en"] as const) {
   const ru = locale === "ru";
-  test(`a plain Codex home keeps its history on the source in ${locale}`, async ({
-    page,
-  }) => {
-    await open(page, "terminals", locale);
-    const form = await startForm(page, locale);
-    await form
-      .getByRole("button", { name: /Studio/ })
-      .filter({ hasText: ru ? "Скопировать" : "Copy history" })
-      .click();
-    await form
-      .getByRole("combobox", { name: ru ? "Клиент" : "Client" })
-      .click();
-    await page.getByRole("option", { name: "Codex", exact: true }).click();
-    await expect(
-      form.getByText(
-        ru
-          ? "Продолжить сессию можно только на аккаунте «Home», где хранится её история."
-          : "This session can continue only on Home, where its history is.",
-        { exact: true },
-      ),
-    ).toBeVisible();
-    await expect(
-      form.getByRole("button", { name: ru ? /Скопировать/ : /Copy history/ }),
-    ).toHaveCount(0);
-    await form.locator('button[type="submit"]').click();
-    const request = await launch(page);
-    expect(request).toMatchObject({
-      op: "agent.start",
-      args: {
-        client: "codex",
-        resume_past: { client: "codex", account_id: keyAccount },
-      },
+  // What no language changes runs in one.
+  if (locale === "ru")
+    test(`a plain Codex home keeps its history on the source in ${locale}`, async ({
+      page,
+    }) => {
+      await open(page, "terminals", locale);
+      const form = await startForm(page, locale);
+      await form
+        .getByRole("button", { name: /Studio/ })
+        .filter({ hasText: "Скопировать" })
+        .click();
+      await form.getByRole("combobox", { name: "Клиент" }).click();
+      await page.getByRole("option", { name: "Codex", exact: true }).click();
+      await expect(
+        form.getByText(
+          "Продолжить сессию можно только на аккаунте «Home», где хранится её история.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(
+        form.getByRole("button", { name: /Скопировать/ }),
+      ).toHaveCount(0);
+      await form.locator('button[type="submit"]').click();
+      const request = await launch(page);
+      expect(request).toMatchObject({
+        op: "agent.start",
+        args: {
+          client: "codex",
+          resume_past: { client: "codex", account_id: keyAccount },
+        },
+      });
+      expect(request.args).not.toHaveProperty("account_id");
     });
-    expect(request.args).not.toHaveProperty("account_id");
-  });
 
   for (const width of [390, 1024, 1200, 1440]) {
     const size = `${width}-${locale}`;

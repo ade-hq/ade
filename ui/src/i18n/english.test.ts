@@ -154,3 +154,9 @@ test("palette: a project's Run and its editor", () => {
   // The word that finds «Open in IDE», which does not have it.
   expect(en.actions.keywords.editor).toContain("editor");
 });
+
+test("past-sessions: a session that stays on its account", () => {
+  expect(en.terminal.past.only("Home")).toBe(
+    "This session can continue only on Home, where its history is.",
+  );
+});
