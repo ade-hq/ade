@@ -1,9 +1,10 @@
 // The desktop window's own header controls (ADE-19), shown only where the
-// window has no system title bar: minimize, maximize or restore, and close,
+// window has no system frame: minimize, maximize or restore, and close,
 // drawn like KDE Breeze's (an 18 px circle, its glyphs in an 18 px grid).
-// The top bar's empty space moves the window and a double-click on it
-// maximizes or restores. The commands are app/src-tauri/src/window_frame.rs;
-// edges resize without code here.
+// macOS keeps its traffic lights instead (ADE-199). The top bar's empty space
+// moves the window and a double-click on it maximizes or restores, there too.
+// The commands are app/src-tauri/src/window_frame.rs; edges resize without
+// code here.
 import { invoke } from "@tauri-apps/api/core";
 import { createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";

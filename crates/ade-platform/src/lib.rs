@@ -53,7 +53,7 @@ pub use backup::{Published, Verdict, publish_backup};
 pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
 pub use desktop::{
     APP_OUTLIVES_WINDOW, DOCK_BADGE, DesktopLink, EDITOR_SUPPORTED, EditorOption, OWN_WINDOW_FRAME,
-    Opening, SchemeUnread, SystemScheme, WEBVIEW_MUST_BE_FOUND, WebviewProfile,
+    Opening, SchemeUnread, SystemScheme, TRAFFIC_LIGHTS, WEBVIEW_MUST_BE_FOUND, WebviewProfile,
     desktop_notification, editor_options, interface_locale, on_quit_request, open_editor,
     place_qwen_window, system_language, system_scheme, webview_profile,
 };

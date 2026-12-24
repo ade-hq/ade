@@ -1167,10 +1167,11 @@ select {
 }
 
 .skip-link {
+  --skip-link-block: env(safe-area-inset-top, 0px);
   position: absolute;
   /* Above the bar, which stays at the top on a phone (shell.css). */
   z-index: 23;
-  inset-block-start: env(safe-area-inset-top, 0px);
+  inset-block-start: var(--skip-link-block);
   inset-inline-start: env(safe-area-inset-left, 0px);
   display: inline-flex;
   align-items: center;
@@ -1178,7 +1179,16 @@ select {
   padding-inline: var(--space-4);
   background: var(--surface);
   color: var(--text);
-  transform: translateY(calc(-100% - env(safe-area-inset-top, 0px)));
+  transform: translateY(calc(-100% - var(--skip-link-block)));
+}
+
+/* Below macOS's traffic lights, as every surface at that corner (ADE-199), or
+   below the safe area where that is larger. */
+:root[data-traffic-lights] .skip-link {
+  --skip-link-block: max(
+    var(--traffic-lights-block),
+    env(safe-area-inset-top, 0px)
+  );
 }
 
 .skip-link:focus-visible {
