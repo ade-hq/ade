@@ -35,10 +35,19 @@ function fixtureAccount(label: string, index: number): Common_Account {
     client: index === 0 ? "claude_code" : "codex",
   };
 }
-const claude = fixtureAccount("Claude Code 1", 0);
+const claude: Common_Account = {
+  ...fixtureAccount("Antigravity 1", 0),
+  client: "antigravity",
+};
 const active = fixtureAccount("Codex 1", 1);
-const next = fixtureAccount("Codex 2", 2);
-const overflow = fixtureAccount("Codex 3", 3);
+const next: Common_Account = {
+  ...fixtureAccount("Qwen рабочий", 2),
+  client: "qwen_code",
+};
+const overflow: Common_Account = {
+  ...fixtureAccount("Qwen запасной", 3),
+  client: "qwen_code",
+};
 const extra = fixtureAccount("Codex 4", 4);
 
 const plan: Common_AccountPlan = {
@@ -377,6 +386,22 @@ async function open(
             resets_at: null,
           },
           vendor_percent: 61,
+        },
+      ],
+    },
+    {
+      account_id: next.id,
+      gates: [
+        {
+          kind: "project_share",
+          limit_percent: 30,
+          gate: {
+            state: "none",
+            percent: null,
+            window: null,
+            resets_at: null,
+          },
+          vendor_percent: null,
         },
       ],
     },
@@ -1046,3 +1071,24 @@ for (const language of ["ru", "en"] as const) {
       ).toBeLessThanOrEqual(width);
     });
 }
+
+for (const width of [390, 1024])
+  test(`probe 730 plan editor ${width}`, async ({ page }, info) => {
+    const text = catalogs.ru.accounts.plan;
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+    await open(page, "ru", projectSettings);
+    const editor = page.locator(".account-plan");
+    await editor.getByRole("button", { name: text.edit }).click();
+    await page.evaluate(() => document.fonts.ready);
+    await shot(editor, {
+      path: info.outputPath(`ade-730-plan-editor-ru-${width}.png`),
+    });
+    const row = (id: string) => editor.locator(`[data-account-id="${id}"]`);
+    await row(next.id).getByRole("spinbutton", { name: text.weekly }).fill("0");
+    await row(overflow.id)
+      .getByRole("button", { name: text.remove, exact: true })
+      .click();
+    await shot(editor, {
+      path: info.outputPath(`ade-730-plan-editor-zero-removed-ru-${width}.png`),
+    });
+  });
