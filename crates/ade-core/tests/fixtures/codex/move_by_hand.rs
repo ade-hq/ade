@@ -660,6 +660,33 @@ fn a_codex_move_without_a_native_target_restores_the_source_before_its_first_tur
     assert_eq!(tab["agent"]["session"]["verification"], "pending");
 }
 
+/// Event: the source's own settings mark the folder untrusted. Its session could not be resumed there
+/// again, which is no reason to keep the agent from the target.
+#[test]
+#[cfg(feature = "test-loopback")]
+fn a_codex_move_leaves_a_source_that_could_not_resume_the_session() {
+    let mut setup = MoveFixture::new(100, false, false);
+    setup.at_limit();
+    setup.write_hook_approval(None);
+    poll("resumable Codex rollout", || {
+        let tab = &setup.fixture.listed()[0];
+        (tab["agent"]["session"]["resumable"] == true).then_some(())
+    });
+    let path = home(&setup.source).join("config.toml");
+    let mut config = fs::read_to_string(&path)
+        .unwrap_or_default()
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    let folder = setup.started["terminal"]["cwd"].as_str().unwrap();
+    config["projects"][folder]["trust_level"] = toml_edit::value("untrusted");
+    fs::write(path, config.to_string()).unwrap();
+    let started = ok(setup.request())["move"].clone();
+    let done = setup.settled(&started);
+    assert_eq!(done["outcome"], "moved", "{done}");
+    let tab = &setup.fixture.listed()[0];
+    assert_eq!(tab["accounts"][0]["account_id"], setup.target["id"]);
+}
+
 /// Event: the target answers and then does not start, and the source's Codex is being updated or
 /// hangs by then. The agent is back on its account all the same.
 #[test]
