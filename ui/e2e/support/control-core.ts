@@ -832,6 +832,8 @@ function controlBridge(setup: BridgeSetup) {
   // While true the window's reconnects fail.
   let offline = false;
   const requests: { op: string; args: unknown }[] = [];
+  // Apart from `requests`: a page asks it on its own, and cases count those.
+  const planQuestions: Record<string, unknown>[] = [];
   let detections = 0;
   const approvals = setup.approvals.map((item) => ({ ...item }));
   let sessions = [...setup.sessions];
@@ -1372,6 +1374,7 @@ function controlBridge(setup: BridgeSetup) {
           limits: [],
         });
       case "account.plan.preview": {
+        planQuestions.push(args);
         const named = setup.planPreviews?.[String(args.role_id)];
         if (!named) break;
         return reply(id, named);
@@ -1733,6 +1736,7 @@ function controlBridge(setup: BridgeSetup) {
   Object.assign(window, {
     isTauri: true,
     ADE_CONTROL_REQUESTS: requests,
+    ADE_CONTROL_PLAN_QUESTIONS: planQuestions,
     ADE_CONTROL_ONLINE: () => {
       offline = false;
     },
@@ -1891,6 +1895,18 @@ export function detectClients(page: Page, clients: Common_AccountClientInfo[]) {
         window as unknown as { ADE_CONTROL_CLIENTS: ClientsProbe }
       ).ADE_CONTROL_CLIENTS(clients),
     clients,
+  );
+}
+
+/** What the page asked `account.plan.preview`, in order. */
+export function planQuestions(page: Page): Promise<Record<string, unknown>[]> {
+  return page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          ADE_CONTROL_PLAN_QUESTIONS: Record<string, unknown>[];
+        }
+      ).ADE_CONTROL_PLAN_QUESTIONS,
   );
 }
 

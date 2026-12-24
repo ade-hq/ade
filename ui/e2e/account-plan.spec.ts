@@ -951,13 +951,15 @@ test("The role's header shows a recorded switch once, beside the dialogue too", 
     `/?project=${teamProject.id}&tab=terminals&terminal=${workerTerminal}`,
   );
   const line = en.accounts.plan.switchedShare("Codex 1", "Codex 2", "30");
-  await expect(
-    page.locator(".role-tab-header").getByText(line, { exact: true }),
-  ).toBeVisible();
+  const inHeader = page
+    .locator(".role-tab-header")
+    .getByText(line, { exact: true });
+  await expect(inHeader).toBeVisible();
   const dialogue = page.locator(".role-view-dialogue");
   if (!(await dialogue.isVisible()))
     await page.locator(".role-tab-dialog").click();
   await expect(dialogue).toBeVisible();
+  await expect(inHeader).toBeVisible();
   await expect(page.getByText(line, { exact: true })).toHaveCount(1);
 });
 

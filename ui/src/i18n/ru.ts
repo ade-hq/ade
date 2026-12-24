@@ -116,6 +116,10 @@ const again = (until?: string) =>
 const skillsAndRules = (skills: number, rules: number) =>
   `${counted(skills, { one: "навык", few: "навыка", many: "навыков", other: "навыка" })}, ${counted(rules, { one: "правило", few: "правила", many: "правил", other: "правила" })}`;
 
+/** ADE-519: when a start is possible after a slowdown near a limit. */
+const startable = (until?: string) =>
+  until ? ` Запустить можно будет после ${moment(until)}.` : "";
+
 /** A person's own version: when they confirmed it, and what it holds. */
 const ownVersion = (version: Common_OwnSkillsVersion) => {
   const day = new Date(version.approved_at);
@@ -865,6 +869,8 @@ export const ru: typeof en = {
         "По плану проекта: модель сейчас перегружена у поставщика",
       byPlanOverloadedLine: (until?: string) =>
         `По плану проекта: модель сейчас перегружена у поставщика.${again(until)}`,
+      byPlanSlowed: (until?: string) =>
+        `По плану проекта: лимит подходящего аккаунта на исходе.${startable(until)}`,
       planPick: (client: string, model: string) =>
         `Клиента и модель выберет план: ${client}, ${model}.`,
       /** ADE-582: the core names nobody, and the plan can give any client. */
@@ -947,6 +953,13 @@ export const ru: typeof en = {
         `Агент не перезапущен и работает как раньше: модель ${model} сейчас перегружена у поставщика, другой подходящей нет.${again(until)}`,
       named: (model: string) =>
         `Модель ${model} сейчас перегружена у поставщика: первый ответ может не прийти.`,
+    },
+    /** ADE-519: only slowing down near a limit keeps the plan's accounts from a start. */
+    slowed: {
+      noneFree: (until?: string) =>
+        `Агент не запущен: лимит подходящего аккаунта на исходе.${startable(until)}`,
+      noneFreeRunning: (until?: string) =>
+        `Агент не перезапущен и работает как раньше: лимит подходящего аккаунта на исходе.${startable(until)}`,
     },
     /** ADE-565: a project on pause, where only the person starts an agent. */
     paused: {
@@ -5552,6 +5565,11 @@ export const ru: typeof en = {
       reviewSubject: "Для ревью ещё не выбран предмет проверки",
       handoverFailed: "Не удалось передать сессию другому аккаунту",
       switched: (to: string, from: string) => `Переключил с ${from} на ${to}`,
+      /** ADE-519: the plan would have taken `from`, which slows down near its limit. */
+      slowedFrom: (to: string, from: string, until?: string) =>
+        `Агент работает на «${to}»: аккаунт «${from}» замедлен до ${until ? moment(until) : "сброса лимита"}.`,
+      claudeReserve:
+        "На аккаунтах Claude осталось мало лимита, он оставлен для других задач. Агент работает на другой модели.",
       switchedShare: (to: string, from: string, share: string) =>
         `Переключил на ${to}: ${from} потратил ${share}\u00a0% на этом проекте`,
       title: "План аккаунтов",

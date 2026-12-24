@@ -975,6 +975,7 @@ export function ProjectTerminals(props: {
   const accountPlan = useRoleAccountPlan({
     actions: props.controls.accounts,
     terminal: () => (props.open && !props.sandbox ? terminal() : undefined),
+    refusal: () => props.controls.operationError(),
   });
   // What a new tab gets per client; a client whose program is missing cannot
   // be started by its button (accounts.md 3.3).

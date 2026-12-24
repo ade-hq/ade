@@ -19,6 +19,7 @@ import type {
 } from "../ipc/wire.generated";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
+import { switchLine } from "./switch-line";
 import "./account-plan.css";
 
 const text = strings.accounts.plan;
@@ -173,6 +174,8 @@ export function AccountPlanStatus(props: {
   name: (account: string) => string;
   showUsage?: boolean;
   showBlocked?: boolean;
+  /** A line beside this one says what the next start takes. */
+  nextSaid?: boolean;
   editHref?: string;
 }) {
   return (
@@ -235,7 +238,7 @@ export function AccountPlanStatus(props: {
                   </div>
                 )}
               </Show>
-              <Show when={value().next}>
+              <Show when={!props.nextSaid && value().next}>
                 {(next) => (
                   <p>
                     <span class="ov-badge">{text.next}</span>{" "}
@@ -445,6 +448,8 @@ export function usePlanRead(input: PlanInput) {
 export function useRoleAccountPlan(input: {
   actions: () => AccountActions | null;
   terminal: () => Common_Terminal | undefined;
+  /** A refused press: the core knows more now than its last answer here says. */
+  refusal: () => unknown;
 }) {
   const projectId = () => input.terminal()?.project_id ?? undefined;
   const { mode, atLimit } = usePlanRead({
@@ -470,6 +475,7 @@ export function useRoleAccountPlan(input: {
         tab && blockedByReserve(tab),
         tab?.accounts?.[0]?.account_id,
         tab?.agent && input.actions()?.lastMoveEnd(tab.agent.role_id),
+        input.refusal(),
       ] as const;
     },
   });
@@ -478,26 +484,10 @@ export function useRoleAccountPlan(input: {
       .actions()
       ?.list()
       .find((row) => row.id === id)?.label ?? text.removed;
-  const outcome = () => {
-    const result = preview.result()?.outcome;
-    if (!result) return undefined;
-    if (!result.done) {
-      const role = strings.terminal.role;
-      if (result.failure === "rolled_back") return role.moveRolledBack;
-      if (result.failure === "old_lost") return role.moveOldLost;
-      return result.transition === "handover"
-        ? text.handoverFailed
-        : role.moveFailed;
-    }
-    const to = result.to_account_id
-      ? name(result.to_account_id)
-      : text.unavailable;
-    const from = result.from_account_id
-      ? name(result.from_account_id)
-      : text.unavailable;
-    return result.share_percent === null
-      ? text.switched(to, from)
-      : text.switchedShare(to, from, strings.number(result.share_percent));
+  const outcome = (now: number) => {
+    const shown = preview.result();
+    const blocked = Boolean(input.terminal()?.account_move_blocked);
+    return shown && switchLine(shown, name, now, blocked);
   };
   return {
     mode,

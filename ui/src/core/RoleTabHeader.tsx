@@ -90,6 +90,8 @@ import {
   launchLine,
   newSessionPair,
   refusedBeforePress,
+  saysSlowdown,
+  shownAccount,
   shownArgs,
   type LaunchSession,
 } from "./launch-account";
@@ -330,6 +332,7 @@ export function RoleTabHeader(props: {
     useRoleAccountPlan({
       actions: props.controls.accounts,
       terminal: () => (props.sandbox ? undefined : props.terminal),
+      refusal: () => props.controls.operationError(),
     });
   const planHref = () =>
     `/?project=${encodeURIComponent(props.controls.projectId())}&tab=settings#project-account-plan`;
@@ -673,7 +676,9 @@ export function RoleTabHeader(props: {
         .filter((at): at is string => at != null)
         .map((at) => Date.parse(at));
       const report = hookReportDue(hooks(), props.terminal);
-      return [gate, reset, report, ...limits]
+      const slowed = accountPlan.preview.result()?.active?.slowed_from?.until;
+      const room = slowed ? Date.parse(slowed) : null;
+      return [gate, reset, report, room, ...limits]
         .filter((at): at is number => at != null && at > clock())
         .sort((a, b) => a - b)[0];
     },
@@ -862,7 +867,7 @@ export function RoleTabHeader(props: {
     return current &&
       ownMoveSpeaks(current, accountPlan.preview.result()?.outcome)
       ? moveLine()
-      : (accountPlan.outcome() ?? moveLine());
+      : (accountPlan.outcome(clock()) ?? moveLine());
   };
   const target = (): RoleTarget => ({
     role_id: agent().role_id,
@@ -1408,6 +1413,26 @@ export function RoleTabHeader(props: {
     stopped() && !managedFallback()
       ? (naming(startSession()) ?? launchAccount(startSession()))
       : undefined;
+  /**
+   * The line of the next start says it, so the plan's own row about no account does not. Beside a
+   * line about the chosen account's limit the row stays: only it names the reset.
+   */
+  const slowdownSaid = () =>
+    startAccount() !== undefined &&
+    saysSlowdown(launchPreviews[startSession()].preview()) &&
+    accountPlan.preview.result()?.slowed_from !== undefined;
+  /**
+   * One press has one answer. While the line above names the account «Запустить» starts on, or is
+   * about to, the plan's row of the next account is left out, whichever it names. When the chosen
+   * account cannot start, the row says what a start by the plan would take.
+   */
+  const nextSaid = () => {
+    if (startAccount() === undefined) return false;
+    if (naming(startSession())) return true;
+    const shown = launchPreviews[startSession()].preview();
+    const cannotStart = shown?.choice?.applies && shown.choice.reason;
+    return shownAccount(shown) !== undefined && !cannotStart;
+  };
   /** Why «Запустить» cannot start now. */
   const startReason = () =>
     (startsResume() ? resumeReason() : busyReason()) ?? naming(startSession());
@@ -2474,14 +2499,16 @@ export function RoleTabHeader(props: {
           role={roleTitle(title())}
           name={accountPlan.name}
           editHref={planHref()}
+          nextSaid={nextSaid()}
           showBlocked={
-            (props.terminal.state !== "running" &&
+            !slowdownSaid() &&
+            ((props.terminal.state !== "running" &&
               props.terminal.state !== "starting") ||
-            !!(
-              gateReason() ||
-              reachedLimit() ||
-              props.terminal.account_move_blocked
-            )
+              !!(
+                gateReason() ||
+                reachedLimit() ||
+                props.terminal.account_move_blocked
+              ))
           }
           showUsage
         />
