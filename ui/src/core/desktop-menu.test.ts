@@ -76,55 +76,58 @@ test("English keeps the names the packaged macOS check chooses", () => {
   });
 });
 
-test("the menu follows the window's language", () => {
-  createRoot((dispose) => {
-    tellDesktopMenu("mac", () => false);
-    flush();
-    expect(told("window_menu_words")).toEqual([{ words: menuWords.en }]);
-    setLanguage("ru");
-    flush();
-    expect(told("window_menu_words")).toEqual([
-      { words: menuWords.en },
-      { words: menuWords.ru },
-    ]);
-    // The core's settings are read again every two seconds.
-    setLanguage("ru");
-    flush();
-    expect(told("window_menu_words")).toHaveLength(2);
-    dispose();
+/** Runs `tell` as the page does, in an owner. Signals are written outside it. */
+function page(tell: () => void): () => void {
+  const dispose = createRoot((dispose) => {
+    tell();
+    return dispose;
   });
+  flush();
+  return dispose;
+}
+
+test("the menu follows the window's language", () => {
+  const close = page(() => tellDesktopMenu("mac", () => false));
+  expect(told("window_menu_words")).toEqual([{ words: menuWords.en }]);
+  setLanguage("ru");
+  flush();
+  expect(told("window_menu_words")).toEqual([
+    { words: menuWords.en },
+    { words: menuWords.ru },
+  ]);
+  // The core's settings are read again every two seconds.
+  setLanguage("ru");
+  flush();
+  expect(told("window_menu_words")).toHaveLength(2);
+  close();
 });
 
 test("«New Terminal» follows ⌘T, and waits while a dialog keeps the keys", () => {
-  createRoot((dispose) => {
-    const [canOpen, setCanOpen] = createSignal(false);
-    const [kept, setKept] = createSignal(false);
-    dialog.kept = kept;
-    const last = () => told("window_menu_new_terminal").at(-1);
-    tellDesktopMenu("mac", canOpen);
-    flush();
-    expect(last()).toEqual({ ready: false });
-    setCanOpen(true);
-    flush();
-    expect(last()).toEqual({ ready: true });
-    setKept(true);
-    flush();
-    expect(last()).toEqual({ ready: false });
-    setKept(false);
-    flush();
-    expect(last()).toEqual({ ready: true });
-    expect(told("window_menu_new_terminal")).toHaveLength(4);
-    dispose();
-  });
+  const [canOpen, setCanOpen] = createSignal(false);
+  const [kept, setKept] = createSignal(false);
+  dialog.kept = kept;
+  const last = () => told("window_menu_new_terminal").at(-1);
+  const close = page(() => tellDesktopMenu("mac", canOpen));
+  expect(last()).toEqual({ ready: false });
+  setCanOpen(true);
+  flush();
+  expect(last()).toEqual({ ready: true });
+  setKept(true);
+  flush();
+  expect(last()).toEqual({ ready: false });
+  setKept(false);
+  flush();
+  expect(last()).toEqual({ ready: true });
+  expect(told("window_menu_new_terminal")).toHaveLength(4);
+  close();
 });
 
 test("a system without a menu bar, and a browser, are told nothing", () => {
-  createRoot((dispose) => {
+  const close = page(() => {
     tellDesktopMenu("other", () => true);
     bridge.isTauri.mockReturnValue(false);
     tellDesktopMenu("mac", () => true);
-    flush();
-    expect(bridge.invoke).not.toHaveBeenCalled();
-    dispose();
   });
+  expect(bridge.invoke).not.toHaveBeenCalled();
+  close();
 });
