@@ -329,3 +329,80 @@ async fn a_relaunch_on_a_named_client_is_refused_with_that_client_alone() {
     }
     role.assert_untouched(&core, 1);
 }
+
+/// What the core says of Codex for an agent on Claude Code: the account a launch order names, and
+/// the plan's answer for a replacement on that client.
+async fn asked_for_codex(
+    core: &Core,
+    owner: &mut Client,
+    project: &str,
+    role: &Working,
+) -> (Value, Value) {
+    let args = json!({"client":"codex", "project_id":project});
+    let resolved = owner.req("account.resolve", args).await;
+    let mut picker = directory_test_picker(core).await;
+    let args = json!({"project_id":project, "role_id":role.started["role"]["id"],
+        "session":"new", "client":"codex"});
+    let shown = picker.req("account.plan.preview", args).await;
+    (resolved, ok(&shown).clone())
+}
+
+/// Event: a person replaces an agent of Claude Code by Codex, whose first account in the plan is
+/// used up and whose second one has room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replacement_takes_the_plans_second_account_while_the_launch_order_is_refused() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let mixed = Mixed::new(&core, &mut owner).await;
+    let (pair, codex) = (&mixed.claude, &mixed.codex);
+    let spare = Account::register(&core, &mut owner, "codex-2", AccountClient::Codex, false).await;
+    spare.catalogue(&[SOL]);
+    spare.reading(&core, 20, now() + HOUR);
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    let accounts = [(&pair.first, None), (codex, None), (&spare, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    codex.reading(&core, 100, now() + HOUR);
+
+    let (resolved, shown) = asked_for_codex(&core, &mut owner, &pair.project, &role).await;
+    let error = &resolved["error"];
+    assert_eq!(error["code"], "account_unusable", "{resolved}");
+    assert_eq!(error["details"]["account_id"], codex.id, "{resolved}");
+    assert_eq!(
+        error["details"]["reason"], "vendor_limit_reached",
+        "{resolved}"
+    );
+    assert_eq!(shown["next"]["account_id"], spare.id, "{shown}");
+
+    let press = json!({"client":"codex", "expect_account_id":spare.id});
+    let response = role.relaunch(&mut owner, 1, press).await;
+    assert_account(ok(&response), &spare);
+    assert_model(&mixed.launches.recv_timeout(BOUND).unwrap(), SOL);
+}
+
+/// Event: the same, and the plan has Codex only among the accounts it takes last. None of them is
+/// the client's default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replacement_takes_an_overflow_account_of_a_client_without_a_default() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let mixed = Mixed::new(&core, &mut owner).await;
+    let (pair, codex) = (&mixed.claude, &mixed.codex);
+    let accounts = [(&pair.first, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    plan(&core, &pair.project, &accounts, &[codex], false);
+    let update = "UPDATE accounts SET is_default = 0 WHERE client = 'codex'";
+    assert_eq!(core.db().execute(update, []).unwrap(), 1);
+
+    let (resolved, shown) = asked_for_codex(&core, &mut owner, &pair.project, &role).await;
+    let error = &resolved["error"];
+    assert_eq!(error["code"], "no_account", "{resolved}");
+    assert_eq!(error["details"]["reason"], "no_default", "{resolved}");
+    assert_eq!(shown["next"]["account_id"], codex.id, "{shown}");
+
+    let press = json!({"client":"codex", "expect_account_id":codex.id});
+    let response = role.relaunch(&mut owner, 1, press).await;
+    assert_account(ok(&response), codex);
+    assert_model(&mixed.launches.recv_timeout(BOUND).unwrap(), SOL);
+}
