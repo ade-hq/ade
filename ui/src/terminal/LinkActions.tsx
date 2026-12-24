@@ -22,7 +22,13 @@ import { openAddress } from "../output/open";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { createPhone } from "../team/TaskParts";
-import { linkAt, linkPress, linksAt, type TerminalLink } from "./links";
+import {
+  brokenPathsAt,
+  linkAt,
+  linkPress,
+  wholeLinksAt,
+  type TerminalLink,
+} from "./links";
 import "./link-actions.css";
 
 const text = strings.terminal.links;
@@ -52,6 +58,8 @@ export function LinkActions(props: {
   const [pressed, setPressed] = createSignal<Pressed>();
   const [unopened, setUnopened] = createSignal<FileToOpen>();
   let focusedBefore = false;
+  /** The joined paths that have a file: xterm asks again at every drawing. */
+  const joined = new Set<string>();
 
   function show(link: TerminalLink, x: number, y: number, touch: boolean) {
     const { terminal, screen } = props;
@@ -102,6 +110,15 @@ export function LinkActions(props: {
     editorSupported() &&
     props.client.welcome.features.includes("terminal_files");
 
+  /** Whether a path that the program broke into lines has a file when joined. */
+  async function exists(link: TerminalLink): Promise<boolean> {
+    if (joined.has(link.value)) return true;
+    if (!opensFiles()) return false;
+    const file = await findFile(link).catch(() => null);
+    if (file !== null) joined.add(link.value);
+    return file !== null;
+  }
+
   /** Opens it without the menu, or leaves it to the menu to say why not. */
   function openAtOnce(link: TerminalLink, x: number, y: number) {
     const menu = () => show(link, x, y, false);
@@ -150,15 +167,19 @@ export function LinkActions(props: {
       const box = screen.getBoundingClientRect();
       const column = Math.floor(((x - box.left) / box.width) * terminal.cols);
       const row = Math.floor(((y - box.top) / box.height) * terminal.rows);
-      const link = linkAt(
-        terminal,
-        column,
-        row + terminal.buffer.active.viewportY,
-      );
+      const at = row + terminal.buffer.active.viewportY;
+      const link =
+        linkAt(terminal, column, at) ??
+        (opensFiles()
+          ? linkAt(terminal, column, at, brokenPathsAt(terminal, at))
+          : undefined);
       // A phone has no Shift, so an address is ADE's in every program. A path
       // opens nothing there and stays the program's.
       if (!link || (link.kind === "path" && mouseTaken())) return false;
-      show(link, x, y, true);
+      void wholeLinksAt(terminal, at, exists).then((links) => {
+        const whole = linkAt(terminal, column, at, links);
+        if (whole) show(whole, x, y, true);
+      });
       return true;
     });
 
@@ -181,18 +202,25 @@ export function LinkActions(props: {
       hover,
       leave,
     };
+    let asked = 0;
     const provider = terminal.registerLinkProvider({
       provideLinks(y, found) {
-        const links = linksAt(terminal, y - 1).filter(({ own }) => !own);
-        found(
-          links.map((link) => ({
-            range: link.range,
-            text: link.value,
-            activate: (event) => activate(event, link),
-            hover,
-            leave,
-          })),
-        );
+        const question = ++asked;
+        void wholeLinksAt(terminal, y - 1, exists).then((links) => {
+          // xterm would keep a late answer as that of the row it is at by now.
+          if (question !== asked) return;
+          found(
+            links
+              .filter(({ own }) => !own)
+              .map((link) => ({
+                range: link.range,
+                text: link.value,
+                activate: (event) => activate(event, link),
+                hover,
+                leave,
+              })),
+          );
+        });
       },
     });
     return () => {
@@ -207,6 +235,7 @@ export function LinkActions(props: {
     () => {
       setPressed(undefined);
       setUnopened(undefined);
+      joined.clear();
     },
   );
 

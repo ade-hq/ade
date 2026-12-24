@@ -1,11 +1,13 @@
 // ADE-460: the addresses and paths in the terminal's rows, and whose press on
 // one of them it is (core-ipc.md 4.5.15).
 import type { IBufferRange, Terminal } from "@xterm/xterm";
-import { detectOutput, webTarget } from "../output/detect";
+import { detectOutput, webTarget, type OutputLink } from "../output/detect";
 import { cellAt, readRows } from "./rows";
 
 /** How far a wrapped line is followed. */
 const REACH = 200;
+/** Over how many lines a path is followed that the program broke itself. */
+const PIECES = 10;
 
 export type TerminalLink = {
   kind: "link" | "path";
@@ -37,19 +39,51 @@ function filePath(target: string, words: string): string | undefined {
 const sameAddress = (words: string, value: string) =>
   words === value || webTarget(words)?.href === (webTarget(value)?.href ?? "");
 
-/** The links that touch a row of the buffer, whole when they are wrapped. */
-export function linksAt(terminal: Terminal, row: number): TerminalLink[] {
+/** A line as the program ended it, over its soft wraps. */
+type Line = ReturnType<typeof readRows> & {
+  /** Its first row, and the row after its last one. */
+  first: number;
+  end: number;
+};
+
+function lineAt(terminal: Terminal, row: number): Line {
   const buffer = terminal.buffer.active;
   let first = row;
   while (row - first < REACH && buffer.getLine(first)?.isWrapped) first--;
   let end = row + 1;
   while (end - row < REACH && buffer.getLine(end)?.isWrapped) end++;
-  const { source, links, rows } = readRows(terminal, first, end);
+  return { first, end, ...readRows(terminal, first, end) };
+}
+
+/** Where a line's text begins, or -1 when it has none. */
+const indent = (line: Line) => line.source.search(/\S/);
+
+/** The links in lines read as one, without the indentation between them. */
+function linksIn(terminal: Terminal, lines: Line[]): TerminalLink[] {
+  const buffer = terminal.buffer.active;
+  const rows: { row: number; offset: number; skipped: number }[] = [];
+  const links: OutputLink[] = [];
+  let source = "";
+  for (const [index, line] of lines.entries()) {
+    const skipped = index > 0 ? indent(line) : 0;
+    const moved = source.length - skipped;
+    for (const { row, offset } of line.rows)
+      rows.push(
+        offset === 0
+          ? { row, offset: source.length, skipped }
+          : { row, offset: offset + moved, skipped: 0 },
+      );
+    for (const { start, end, target } of line.links)
+      links.push({ start: start + moved, end: end + moved, target });
+    const next = index < lines.length - 1;
+    source += line.source.slice(skipped, next ? -1 : undefined);
+  }
 
   function cell(offset: number) {
     const at = rows.filter((candidate) => candidate.offset <= offset).at(-1);
     if (!at) return { x: 0, y: 0, width: 1 };
-    const { x, width } = cellAt(buffer.getLine(at.row), offset - at.offset);
+    const inRow = offset - at.offset + at.skipped;
+    const { x, width } = cellAt(buffer.getLine(at.row), inRow);
     return { x, y: at.row, width };
   }
 
@@ -81,15 +115,92 @@ export function linksAt(terminal: Terminal, row: number): TerminalLink[] {
     });
 }
 
+/** The links that touch a row of the buffer, whole when they are wrapped. */
+export function linksAt(terminal: Terminal, row: number): TerminalLink[] {
+  return linksIn(terminal, [lineAt(terminal, row)]);
+}
+
+/** Whether a line goes to the last column, as one does that had no more room. */
+function fillsRow(terminal: Terminal, line: Line): boolean {
+  const row = terminal.buffer.active.getLine(line.end - 1);
+  const last = row?.getCell(row.length - 1);
+  return !!last && (last.getWidth() === 0 || !!last.getChars().trim());
+}
+
+/**
+ * The paths through a row that the program may have broken into lines itself:
+ * a line up to the last column, then an indented one (ADE-697). Only a file at
+ * the joined path tells them from lines that have nothing to do with each other.
+ * The one that starts first and goes on the furthest comes first.
+ */
+export function brokenPathsAt(terminal: Terminal, row: number): TerminalLink[] {
+  const here = lineAt(terminal, row);
+  const lines = [here];
+  // A path goes on past a line only when nothing else is in it.
+  const passes = (line: Line) => !/\S\s+\S/.test(line.source);
+  for (let line = here; lines.length < PIECES && indent(line) > 0;) {
+    const before = line.first > 0 && lineAt(terminal, line.first - 1);
+    if (!before || !fillsRow(terminal, before)) break;
+    lines.unshift(before);
+    if (!passes(before)) break;
+    line = before;
+  }
+  const at = lines.length - 1;
+  for (let line = here; lines.length < PIECES && fillsRow(terminal, line);) {
+    const after = lineAt(terminal, line.end);
+    if (indent(after) <= 0) break;
+    lines.push(after);
+    if (!passes(after)) break;
+    line = after;
+  }
+
+  const paths: TerminalLink[] = [];
+  for (const [from, head] of lines.slice(0, at + 1).entries())
+    for (const tail of lines.slice(Math.max(at, from + 1)).reverse()) {
+      const joined = lines.slice(from, lines.indexOf(tail) + 1);
+      const path = linksIn(terminal, joined).find(
+        ({ kind, own, range: { start, end } }) =>
+          kind === "path" && !own && start.y <= head.end && end.y > tail.first,
+      );
+      if (path) paths.push(path);
+    }
+  return paths;
+}
+
+/**
+ * The links that touch a row, each path that the program broke itself whole and
+ * in place of its pieces. `exists` says whether there is a file at such a path.
+ */
+export async function wholeLinksAt(
+  terminal: Terminal,
+  row: number,
+  exists: (path: TerminalLink) => Promise<boolean>,
+): Promise<TerminalLink[]> {
+  let links = linksAt(terminal, row);
+  const position = ({ x, y }: { x: number; y: number }) =>
+    y * terminal.cols + x;
+  const apart = (a: IBufferRange, b: IBufferRange) =>
+    position(a.end) < position(b.start) || position(b.end) < position(a.start);
+  const whole: TerminalLink[] = [];
+  for (const path of brokenPathsAt(terminal, row)) {
+    if (!whole.every(({ range }) => apart(range, path.range))) continue;
+    if (!(await exists(path))) continue;
+    whole.push(path);
+    links = links.filter(({ range }) => apart(range, path.range));
+  }
+  return [...links, ...whole];
+}
+
 /** The link at a cell, both counted from 0, the row in the whole buffer. */
 export function linkAt(
   terminal: Terminal,
   column: number,
   row: number,
+  links = linksAt(terminal, row),
 ): TerminalLink | undefined {
   const position = (x: number, y: number) => y * terminal.cols + x;
   const at = position(column + 1, row + 1);
-  return linksAt(terminal, row).find(
+  return links.find(
     ({ range: { start, end } }) =>
       position(start.x, start.y) <= at && at <= position(end.x, end.y),
   );

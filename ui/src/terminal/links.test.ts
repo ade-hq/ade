@@ -1,7 +1,7 @@
 import type { Terminal } from "@xterm/xterm";
 import { describe, expect, it } from "vitest";
 import { splitPlace } from "../output/detect";
-import { linkAt, linkPress, linksAt, type Press } from "./links";
+import { linkAt, linkPress, linksAt, wholeLinksAt, type Press } from "./links";
 
 type Row = {
   text: string;
@@ -151,6 +151,92 @@ describe("links in the terminal's rows", () => {
     ["'Мои заметки/план.md':3", "Мои заметки/план.md:3"],
   ])("cuts what goes on after the place in %s", (text, value) => {
     expect(values(screen(60, [{ text }]))).toEqual([["path", value]]);
+  });
+});
+
+describe("a path that the program broke into lines itself", () => {
+  /** The links of a row, and the paths that were asked for on the way. */
+  async function whole(terminal: Terminal, row: number, files: string[]) {
+    const asked: string[] = [];
+    const links = await wholeLinksAt(terminal, row, ({ value }) => {
+      asked.push(value);
+      return Promise.resolve(files.includes(splitPlace(value).path));
+    });
+    return { links, asked };
+  }
+  const found = async (terminal: Terminal, row: number, files: string[]) =>
+    (await whole(terminal, row, files)).links.map(({ value }) => value);
+
+  const path = "/work/demo/docs/reports/2041/notes.md";
+  const broken = () =>
+    screen(20, [
+      { text: "Saved in /work/demo/" },
+      { text: "  docs/reports/2041/" },
+      { text: "  notes.md:42. More" },
+      { text: "  src/app.ts" },
+    ]);
+
+  it("is one link from each of its rows when its file is there", async () => {
+    for (const row of [0, 1, 2]) {
+      const { links, asked } = await whole(broken(), row, [path]);
+      expect(links).toEqual([
+        {
+          kind: "path",
+          value: `${path}:42`,
+          range: { start: { x: 10, y: 1 }, end: { x: 13, y: 3 } },
+          own: false,
+        },
+      ]);
+      expect(asked).toEqual([`${path}:42`]);
+    }
+    expect(await found(broken(), 3, [path])).toEqual(["src/app.ts"]);
+  });
+
+  it("stays in pieces when there is no file", async () => {
+    for (const row of [0, 1, 2, 3])
+      expect((await whole(broken(), row, [])).links).toEqual(
+        linksAt(broken(), row),
+      );
+  });
+
+  it("does not make one of two paths in two rows", async () => {
+    const terminal = screen(14, [
+      { text: "- src/first.ts" },
+      { text: "  src/other.ts" },
+    ]);
+    const files = ["src/first.ts", "src/other.ts"];
+    expect(await found(terminal, 0, files)).toEqual(["src/first.ts"]);
+    expect(await found(terminal, 1, files)).toEqual(["src/other.ts"]);
+  });
+
+  it("ends where its file does, though the line goes to the edge", async () => {
+    const terminal = screen(15, [
+      { text: "In src/reports/" },
+      { text: "  annual2041.md" },
+      { text: "  and more" },
+    ]);
+    const files = ["src/reports/annual2041.md"];
+    for (const row of [0, 1])
+      expect(await found(terminal, row, files)).toEqual(files);
+  });
+
+  it("asks only for a line up to the edge and an indented one", async () => {
+    const short = [{ text: "In src/reports/a" }, { text: "  nnual.md" }];
+    const flush = [{ text: "In src/reports/a" }, { text: "nnual.md" }];
+    const files = ["src/reports/annual.md"];
+    expect((await whole(screen(17, short), 0, files)).asked).toEqual([]);
+    expect((await whole(screen(16, flush), 0, files)).asked).toEqual([]);
+    expect((await whole(screen(16, short), 0, files)).asked).toEqual(files);
+  });
+
+  it("leaves an address in its lines", async () => {
+    const terminal = screen(20, [
+      { text: "https://example.org/" },
+      { text: "  docs/notes.md" },
+    ]);
+    const { links, asked } = await whole(terminal, 0, []);
+    expect(links).toEqual(linksAt(terminal, 0));
+    expect(asked).toEqual([]);
   });
 });
 

@@ -1227,7 +1227,11 @@ test("a press on a link is ADE's or the program's, never both", async ({
     );
   });
   const file = "/home/user/project/demo/src/app.ts";
-  await open(page, role, { files: { "src/app.ts": file } });
+  const deep = "docs/reports/2041/notes.md";
+  const deepFile = `/home/user/project/demo/${deep}`;
+  await open(page, role, {
+    files: { "src/app.ts": file, [deep]: deepFile },
+  });
   await expect
     .poll(async () => (await recorded(page, "sizes")).length)
     .toBeGreaterThan(0);
@@ -1298,6 +1302,36 @@ test("a press on a link is ADE's or the program's, never both", async ({
   await expect(choices).toHaveText(["Копировать ссылку"]);
   await page.keyboard.press("Escape");
   expect(await input(page)).toBe("");
+
+  // ADE-697: the program broke a path at the last column and indented the rest.
+  // Either row lights up the whole path and opens it.
+  const cols = Number(await field.getAttribute("data-cols"));
+  const [head, tail] = [deep.slice(0, 12), deep.slice(12)];
+  await outputRead(
+    page,
+    `${"Saved in".padEnd(cols - head.length)}${head}\r\n  ${tail}\r\n`,
+    "mark-broken",
+  );
+  const lit = () =>
+    rows.locator("span").evaluateAll((cells) =>
+      cells
+        .filter((cell) => cell.style.textDecoration === "underline")
+        .map((cell) => cell.textContent.trim())
+        .join(""),
+    );
+  for (const piece of [head, tail]) {
+    const row = rows.filter({ hasText: piece });
+    const box = (await row.getByText(piece).boundingBox())!;
+    await page.mouse.move(box.x + box.width - 12, box.y + box.height / 2);
+    await expect.poll(lit).toBe(deep);
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect(menu.locator(".link-menu-target")).toHaveText(deep);
+    await choices.filter({ hasText: "Открыть в IDE" }).click();
+    opened.push(["open_file", { id: "code", file: deepFile }]);
+    await expect.poll(() => openedOutside(page)).toEqual(opened);
+    await expect(menu).toHaveCount(0);
+  }
 
   // Now the program takes the mouse.
   await outputRead(page, "\x1b[?1000h\x1b[?1006h", "mark-2");
