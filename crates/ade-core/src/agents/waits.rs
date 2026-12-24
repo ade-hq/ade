@@ -170,10 +170,15 @@ impl Asked {
     }
 }
 
+/// The id of a wait for a request that has an id in its client.
+pub(crate) fn request_id(generation: u64, request: &str) -> String {
+    format!("permission:{generation}:{request}")
+}
+
 /// The id a notice and its row share for one request.
 pub(crate) fn permission_id(generation: u64, asked: &Asked, since: i64) -> String {
     match &asked.request {
-        Some(request) => format!("permission:{generation}:{request}"),
+        Some(request) => request_id(generation, request),
         None => format!("permission:{generation}:{since}"),
     }
 }

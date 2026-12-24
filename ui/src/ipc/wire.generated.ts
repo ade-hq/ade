@@ -693,6 +693,16 @@ export type Wire = {
       result: Common_agent_client_prompts_result;
       idempotent: false;
     };
+    "agent.question": {
+      args: Common_agent_question_args;
+      result: Common_agent_question_result;
+      idempotent: false;
+    };
+    "agent.answer": {
+      args: Common_agent_answer_args;
+      result: Common_agent_answer_result;
+      idempotent: false;
+    };
     "role.list": {
       args: Common_adapter_role_list_args;
       result: Common_adapter_role_list_result;
@@ -2391,6 +2401,22 @@ export type Common_agent_client_prompts_args = {
 export type Common_agent_client_prompts_result = {
   prompts: "asks" | "does_not_ask" | "reviews" | "unknown";
 };
+
+export type Common_agent_question_args = {
+  terminal_id: Common_Uuid7;
+};
+
+export type Common_agent_question_result = {
+  question: Common_AgentQuestion | null;
+};
+
+export type Common_agent_answer_args = {
+  terminal_id: Common_Uuid7;
+  id: string;
+  choice: Common_AgentChoiceId;
+};
+
+export type Common_agent_answer_result = Record<string, unknown>;
 
 export type Common_adapter_role_list_args = {
   project_id?: Common_Uuid7;
@@ -4756,6 +4782,18 @@ export type Common_DialogueItem =
     };
 
 export type Common_AnswerLanguage = "ru" | "en";
+
+export type Common_AgentQuestion = {
+  id: string;
+  kind: "permission" | "question";
+  tool?: string;
+  text: string;
+  cut: boolean;
+  others: number;
+  choices: Common_AgentQuestionChoice[];
+};
+
+export type Common_AgentChoiceId = string;
 
 export type Common_RecoveryAuthority = "none" | "ade" | "duty" | "outside";
 
@@ -7199,6 +7237,12 @@ export type Common_DialogueSender =
   | {
       kind: "core";
     };
+
+export type Common_AgentQuestionChoice = {
+  id: Common_AgentChoiceId;
+  label?: string;
+  detail?: string;
+};
 
 export type Common_RecoveryCause = "reboot" | "reset" | "crash";
 

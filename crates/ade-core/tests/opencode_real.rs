@@ -68,7 +68,15 @@ const REAL_TURN: Duration = Duration::from_secs(8 * 60);
 const TURN_BEGINS: Duration = Duration::from_secs(2 * 60);
 /// What this file asks the core for. `control` is not among it: the core grants it only inside a
 /// delegated unit, and the first case also runs outside of one.
-const FEATURES: [&str; 4] = ["agents", "accounts", "usage", "create_project"];
+const FEATURES: [&str; 5] = [
+    "agents",
+    "accounts",
+    "usage",
+    "create_project",
+    "agent_answer",
+];
+/// What OpenCode's own window says over a request for permission.
+const DIALOG: &str = "Permission required";
 
 /// The core's own reading of requests.
 static DECODER: LazyLock<RequestDecoder> = LazyLock::new(|| RequestDecoder::new().unwrap());
@@ -115,6 +123,18 @@ fn calls(prompt: &str, tool: &str, arguments: Value, tokens: Tokens) -> Value {
         "response": {
             "toolCalls": [{"name": tool, "arguments": arguments.to_string()}],
             "usage": provider_usage(tokens),
+        },
+    })
+}
+
+/// The model's first answer to a turn: it reads two files that OpenCode asks about, in one message.
+fn two_reads(prompt: &str) -> Value {
+    let read = |path: &str| json!({"name": "read", "arguments": json!({"path": path}).to_string()});
+    json!({
+        "match": {"userMessage": prompt, "hasToolResult": false},
+        "response": {
+            "toolCalls": [read(".env"), read(".env.local")],
+            "usage": provider_usage(FEW),
         },
     })
 }
@@ -377,6 +397,15 @@ fn stop_args(role: &Value, generation: &Value) -> Value {
 }
 
 /// Types into a tab, as the person does.
+fn question_args(terminal: &Value) -> Value {
+    json!({"terminal_id": terminal})
+}
+
+/// A press on a button of the page.
+fn press_args(terminal: &Value, question: &Value, choice: &str) -> Value {
+    json!({"terminal_id": terminal, "id": question, "choice": choice})
+}
+
 fn type_into(platform: &Platform, tab: &Value, keys: &str) {
     let mut link = Link::open(platform).unwrap();
     let attached = link.read(
@@ -1005,6 +1034,33 @@ impl Bench {
         assert_eq!(self.requests(prompt).len(), 1, "{prompt}: no answer yet");
     }
 
+    /// The question that the page shows of the tab, once the tab says that it waits with it.
+    fn question(&mut self, project: &Project) -> Value {
+        let terminal = self.tab(project)["id"].clone();
+        let mut question = Value::Null;
+        self.until("the core has the question", |bench| {
+            let answer = bench.link.read("agent.question", question_args(&terminal));
+            question = answer["question"].clone();
+            !question.is_null() && question["id"] == bench.tab(project)["waits"]["id"]
+        });
+        question
+    }
+
+    /// Presses a button of a question the page has shown.
+    fn answered(&mut self, project: &Project, question: &Value, choice: &str) {
+        let args = press_args(&self.tab(project)["id"], &question["id"], choice);
+        self.link.call("agent.answer", args, None);
+    }
+
+    /// The same, when the question is answered already.
+    fn comes_too_late(&mut self, project: &Project, question: &Value, choice: &str) {
+        let args = press_args(&self.tab(project)["id"], &question["id"], choice);
+        let response = self.link.ask("agent.answer", args, None);
+        assert_eq!(response["error"]["code"], "conflict", "{response}");
+        let details = &response["error"]["details"];
+        assert_eq!(details["reason"], "question_answered", "{response}");
+    }
+
     /// The turn ends without the tab ever waiting for the person.
     fn finishes_unasked(&mut self, project: &Project, prompt: &str) {
         let deadline = Instant::now() + BOUND;
@@ -1586,6 +1642,9 @@ fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
         "profile": {"permission": "full", "answer_language": "ru"},
     });
     link.request("account.read_limits", limits_args(&id), None);
+    link.request("agent.question", question_args(&id), None);
+    let press = press_args(&id, &json!("permission:1:per_1"), "once");
+    link.request("agent.answer", press, None);
     let create = create_args(&root.join("projects/two"), &id, "ALPHA");
     link.request("project.plan", json!({"args": create}), None);
     let create = json!({"args": create, "plan_hash": "0".repeat(64)});
@@ -1950,6 +2009,117 @@ fn a_question_of_the_model_waits_for_the_person_with_full_access_too() {
             "{permission}: {request}"
         );
     }
+}
+
+/// Event: the person is away and answers on the phone. A press answers the question it was shown
+/// with, once, and a refusal closes the other request of its message too.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_press_on_the_page_answers_the_question_it_was_shown_with_once() {
+    let command = "echo one > one.txt && echo two";
+    let question = json!({"questions": [{
+        "question": "Which colour?", "header": "Colour",
+        "options": [
+            {"label": "Blue", "description": "The first one"},
+            {"label": "Red", "description": "The second one"},
+        ],
+    }]});
+    let mut bench = Bench::start(vec![
+        calls("ALPHA", "shell", json!({"command": command}), FEW),
+        says("ALPHA", "ran", FEW),
+        calls("BRAVO", "question", question, FEW),
+        says("BRAVO", "red it is", FEW),
+        two_reads("CHARLIE"),
+        says("CHARLIE", "never said", FEW),
+    ]);
+    bench.settings(|settings| {
+        settings["permissions"] = json!([{"action": "shell", "resource": "*", "effect": "ask"}]);
+    });
+    let project = bench.project("one");
+    fs::write(project.path.join(".env.local"), "SHAPE=round\n").unwrap();
+
+    bench.launch(&project, "ALPHA run it", json!({}));
+    let shown = bench.question(&project);
+    assert_eq!(shown["kind"], "permission", "{shown}");
+    assert_eq!(shown["tool"], "shell", "{shown}");
+    assert_eq!(shown["text"], command, "{shown}");
+    assert_eq!(shown["others"], 0, "{shown}");
+    assert_eq!(shown["choices"], json!([{"id": "once"}, {"id": "reject"}]));
+    assert!(!project.path.join("one.txt").exists(), "it still waits");
+    bench.answered(&project, &shown, "once");
+    bench.comes_too_late(&project, &shown, "once");
+    bench.finished(&project, "ALPHA", 2);
+    assert!(project.path.join("one.txt").exists());
+
+    bench.sends(&project, "BRAVO ask me");
+    let shown = bench.question(&project);
+    assert_eq!(shown["kind"], "question", "{shown}");
+    assert_eq!(shown["text"], "Which colour?", "{shown}");
+    assert_eq!(
+        shown["choices"],
+        json!([
+            {"id": "option_1", "label": "Blue", "detail": "The first one"},
+            {"id": "option_2", "label": "Red", "detail": "The second one"},
+        ])
+    );
+    bench.answered(&project, &shown, "option_2");
+    bench.comes_too_late(&project, &shown, "option_1");
+    bench.finished(&project, "BRAVO", 2);
+    let request = bench.newest_request("BRAVO");
+    assert!(request.contains("=\\\"Red\\\""), "{request}");
+
+    bench.sends(&project, "CHARLIE read both");
+    bench.until("both requests are open", |bench| {
+        bench.question(&project)["others"] == 1
+    });
+    let shown = bench.question(&project);
+    bench.answered(&project, &shown, "reject");
+    bench.until("the turn has ended", |bench| {
+        bench.state(&project) == "waiting_input"
+    });
+    bench.comes_too_late(&project, &shown, "once");
+    let terminal = bench.tab(&project)["id"].clone();
+    let after = bench.link.read("agent.question", question_args(&terminal));
+    assert_eq!(after["question"], Value::Null, "the refusal closed both");
+    assert_eq!(
+        bench.requests("CHARLIE").len(),
+        1,
+        "the model goes no further"
+    );
+}
+
+/// Event: the person has answered at the computer, and a phone still shows the button.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_press_after_an_answer_at_the_computer_answers_nothing_else() {
+    let mut bench = Bench::start(vec![two_reads("ALPHA"), says("ALPHA", "read both", FEW)]);
+    let project = bench.project("one");
+    fs::write(project.path.join(".env.local"), "SHAPE=round\n").unwrap();
+    bench.launch(&project, "ALPHA read both", json!({}));
+    bench.waits_for_the_person(&project, "ALPHA");
+    bench.until("the client shows its dialog", |bench| {
+        bench.shown(&project, DIALOG) > 0
+    });
+    let first = bench.question(&project);
+    assert_eq!(first["others"], 1, "{first}");
+
+    bench.types(&project, "\r");
+    bench.until("the tab waits with the other request", |bench| {
+        let waits = bench.tab(&project)["waits"]["id"].clone();
+        waits.is_string() && waits != first["id"]
+    });
+    bench.comes_too_late(&project, &first, "reject");
+    let second = bench.question(&project);
+    assert_ne!(second["id"], first["id"]);
+    assert_eq!(second["others"], 0, "{second}");
+    assert_eq!(bench.requests("ALPHA").len(), 1, "the other still waits");
+    bench.answered(&project, &second, "once");
+    bench.finished(&project, "ALPHA", 2);
+    let request = bench.newest_request("ALPHA");
+    assert!(
+        request.contains("COLOUR=green") && request.contains("SHAPE=round"),
+        "{request}"
+    );
 }
 
 /// 2.5.1 lets an organization keep a request from `--auto`. 2.4.1 has no such policy.

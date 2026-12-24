@@ -1217,9 +1217,9 @@ The choices of a permission are `once` and `reject`, without a label: the page h
 3. The core sends the answer to the client for this one request. It types nothing, so the terminal's size keeps its owner (4.5.6).
 4. The question closes, the tab's wait ends or gives way to the next one, and the core reads the client again.
 
-When the client's server does not answer within 4 s, the result is `timeout` with `what: "answer"`, and the question stays as it was. The same answer can be sent again: the client takes one for each request. If the first did arrive, the second gets `question_answered`.
+When the client's server does not answer within 4 s, the result is `timeout` with `what: "answer"` and `after_ms`, and the question stays as it was. The same answer can be sent again: the client takes one for each request. If the first did arrive, the second gets `question_answered`.
 
-Errors: `not_found`, `terminal_not_running`, `conflict`, `invalid_argument`, `timeout`. Events: `terminal.updated`.
+Errors: `not_found`, `terminal_not_running`, `conflict`, `invalid_argument`, `timeout`, and `internal` when the client's server refuses the answer for another reason. Events: `terminal.updated`.
 
 ### 4.6 Settling operations left running at start-up
 

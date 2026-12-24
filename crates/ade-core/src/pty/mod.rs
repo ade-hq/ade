@@ -21,6 +21,8 @@ pub(crate) use lifecycle::window_close;
 pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
 mod output;
 mod prompt_context;
+mod question;
+pub(crate) use question::AnswerWait;
 mod read;
 mod reflow;
 mod rest;
@@ -1959,6 +1961,19 @@ pub(crate) mod tests_hook {
         monitor
             .get_or_insert_with(Monitor::alone)
             .finds(permissions, forms);
+    }
+
+    /// The monitor of an OpenCode launch on a stand-in for its private server, for a running tab
+    /// of another client.
+    pub(crate) fn follow_server(
+        manager: &super::Manager,
+        terminal: &str,
+        url: &str,
+        cwd: std::path::PathBuf,
+    ) {
+        let monitor = Monitor::of_standin(url, cwd);
+        let process = running(manager, terminal);
+        *process.opencode.lock().expect("OpenCode monitor poisoned") = Some(monitor);
     }
 
     /// The processes of a running tab, to end them as its program itself would.

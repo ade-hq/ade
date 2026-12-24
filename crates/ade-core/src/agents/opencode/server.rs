@@ -19,12 +19,14 @@ use serde_json::{Value, json};
 use super::{
     CONFIG, PASSWORD, SETTINGS,
     choice::{Choice, Model, Seen, Settings},
-    files, pinned, valid_id,
+    files, pinned,
+    question::Answered,
+    valid_id,
 };
 use crate::{agents::claude::LaunchPlan, lan::records::save_json};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(8);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
 const QUOTA_TIMEOUT: Duration = Duration::from_secs(18);
 /// Within the HTTP client's own bound for one read.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(18);
@@ -822,6 +824,29 @@ impl Endpoint {
             &[("limit", "50"), ("type", "assistant"), page],
         ))
         .await
+    }
+
+    /// One message of a session. The caller has checked both ids.
+    pub(super) async fn message(&self, session: &str, id: &str) -> io::Result<Value> {
+        let route = format!("/api/session/{session}/message/{id}");
+        body(self.request(Method::GET, &route))
+            .await?
+            .get_mut("data")
+            .map(Value::take)
+            .ok_or_else(unavailable)
+    }
+
+    /// Send the person's answer to one open request. OpenCode takes the first for each.
+    pub(super) async fn reply(&self, route: &str, answer: &Value) -> Answered {
+        let request = self.request(Method::POST, route).json(answer);
+        match request.timeout(REQUEST_TIMEOUT).send().await {
+            Ok(response) if response.status().is_success() => Answered::Taken,
+            Ok(response) => match response.status() {
+                StatusCode::NOT_FOUND | StatusCode::CONFLICT => Answered::Gone,
+                _ => Answered::Refused,
+            },
+            Err(_) => Answered::Silent,
+        }
     }
 
     pub(crate) async fn quota(&self) -> io::Result<Value> {

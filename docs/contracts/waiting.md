@@ -120,7 +120,7 @@ A press on the notice opens the row, as in section 4.
 
 Contract of ADE-723. While a tab waits with `permission` or `question`, the core can hold a record of that question: whose request it is in the client, what it asks, and what can be answered. A phone shows it as a strip with buttons under the terminal, and a press goes back as `agent.answer` with the `id` of the wait (core-ipc.md 4.5.16). A button is never turned into a key, and none says "do not ask again".
 
-The record lives in memory, with the wait, and is stored nowhere. The first answer closes it, whichever device it came from. An answer at the computer closes it too. The client itself decides which was first: of eight replies sent to OpenCode at once, it took one and refused seven.
+The record lives in memory, with the wait, and is stored nowhere. The first answer closes it, whichever device it came from. An answer at the computer closes it too, as soon as the client tells of it. The client itself decides which was first: of eight replies sent to OpenCode at once, it took one and refused seven.
 
 ### 6.1 OpenCode
 
@@ -153,6 +153,8 @@ OpenCode would take an empty answer to a question and any text that is no option
 
 `reject` therefore stays on the page while several requests are open, and the page says what may be left (6.3).
 
+OpenCode tells of a settled request (`permission.replied`, `form.replied`, `form.cancelled`) before it takes it from its list. The core looks at once on each of them, as on a new request, and leaves the request that the event names out of what it finds. Event: the person answers at the computer, and the phone goes on showing the question until the next look, up to 4 s.
+
 **Limit: a message right after a refusal in OpenCode 2.5.1.** A message that reaches OpenCode within the first tenths of a second after a refusal can be taken and not worked on, also when the person refuses at the computer. It then stands in OpenCode's inbox until the next message, and the model gets both. In the probe 12 of 16 messages sent within 0.1 s stayed there, and none of 8 sent after 0.2 s or 1 s. 2.4.1 does not do it.
 
 So the core sends no message to a session within one second after a refusal in it that it knows of, and one that is due then waits for the rest of that second. The core knows of a refusal from its own `agent.answer`, and from OpenCode's event `permission.replied` with `reply: "reject"`, which comes for a refusal at the computer too. An answer to another open question is no message and does not wait. Event: something is due for the agent just as its person refuses, and it lies unread until the next message.
@@ -166,7 +168,7 @@ Today nothing can meet it: a letter to an agent waits in its mailbox (tasks.md 3
 - `text` is cut, or the core could not read the call that the request belongs to. Nobody allows what they could not see.
 - A form that is not one question of the model with one answer from a list: several questions, several answers to one, a field to fill in.
 - A form of OpenCode's own or of an MCP server. OpenCode's question before its first web search saves the answer for good, and an MCP server's form names no session.
-- More than 16 options.
+- More than 16 options, or options whose words are longer than 16,384 bytes together.
 - The client has no record yet: every client but OpenCode.
 
 The model's question in OpenCode always takes an own answer too. The strip offers the options only, and an own answer is typed in the terminal.
@@ -175,8 +177,10 @@ The model's question in OpenCode always takes an own answer too. The strip offer
 
 - A tap counts only when it began on a button of the question that is still shown, and not within half a second of the answer before it. Event: a double tap on "Allow once" while the message has a second request, whose button then stands in the same place.
 - A text that the strip does not show whole has "Show in full", and "Allow once" works only after that was opened. "Deny" works at once. Event: the part of a long command that matters stands below what the strip shows.
-- After a press the page says that the answer was sent, never that the thing was allowed or done.
-- After a `reject` with `others` above 0, while the tab waits for nothing, it says that the terminal may still show a closed question and that Enter there closes it. Event: the person refuses one of several requests and types the next message into the box that stays, and the message is lost. It can happen after every such refusal in OpenCode 2.5.1.
+- After `once` and after an answer to a question the page says that the answer was sent, never that the thing was allowed or done.
+- After a `reject` it says that the agent has stopped and waits to be told what to do next, because a refusal ends the turn (6.1). Event: the person refuses on the phone and waits for an agent that waits for them. It happens after every refusal that leaves no other question open.
+- After a `reject` with `others` above 0 it says besides that the terminal may still show a closed question, and that Enter closes it before the next message is typed. Event: the person refuses one of several requests and types the next message into the box that stays, and the message is lost. It can happen after every such refusal in OpenCode 2.5.1.
+- That line goes after Enter or Esc in the terminal, or when the agent's next turn begins. As long as it stands, the row of keys stands under it, although the tab waits for nothing: the line tells the person to press Enter there.
 - After `question_answered` it says that the question is already answered, and reads the tab's question again.
 
 ### 6.4 Older cores and pages

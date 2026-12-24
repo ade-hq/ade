@@ -2338,9 +2338,17 @@ fn update_adapter(
         .expect("PTY launch poisoned")
         .as_mut()
         .is_some_and(|launch| launch.expire(Instant::now()));
+    // One request can follow another with the state unchanged.
+    let asks_anew = process
+        .opencode
+        .lock()
+        .expect("OpenCode monitor poisoned")
+        .as_ref()
+        .is_some_and(crate::agents::opencode::monitor::Monitor::asks_anew);
     if process
         .adapter_dirty
         .swap(false, std::sync::atomic::Ordering::AcqRel)
+        || asks_anew
         || adapter.binding != before.binding
         || adapter.session_model != before.session_model
         || reread_changed
