@@ -51,6 +51,8 @@ Readiness has two levels (lead decision 3):
 | `degraded` | The store cannot be used: `store.state` is `store_too_new`, `migration_failed`, `foreign`, `locked` or `unavailable` (6.2). | `core.status`, `core.reload_environment`, `events.unsubscribe` and `events.subscribe` to `["core"]` work. Every other operation returns `store_unavailable` with `details.state`. The core stays degraded until it is restarted, except with `locked`: it opens the store by itself once the store is free, and goes through `starting` to `ready` (6.2). |
 | `stopping` | Ordered stop in progress (1.5). | New requests get `shutting_down`; then `bye`. |
 
+The `hello` of a CLI session (control.md 3.4) needs the store as well, because the store holds the sessions. Before the core is `ready` it is answered with a `bye` that carries the same code, message and details as any other request would get: `not_ready` or `store_unavailable`, and `shutting_down` once a stopping core has no store. The core answers before it looks at the proof, so a known and an unknown proof get the same `bye`. Event: an agent runs a command while the store is held, hears `unauthenticated`, and believes that it has lost its access.
+
 A missing Git is not a core state: `git.available` is false, Git operations return `unavailable` with `details.dependency: "git"`, and terminals work.
 
 ### 1.4 Window or phone closes: detach
