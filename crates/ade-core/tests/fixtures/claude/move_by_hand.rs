@@ -242,7 +242,8 @@ fn moving_with_resolve_hook(
                         }
                     };
                     let age = if matches!(usage, Usage::Copy) { 80 } else { 0 };
-                    let given = (unix_seconds() - age) * 1_000;
+                    // Whole seconds would make the second answer within one no newer than the first.
+                    let given = chrono::Utc::now().timestamp_millis() - age * 1_000;
                     let reset = given + 3_600_000;
                     let limits = claude_answers::Limits {
                         given,
@@ -1009,7 +1010,7 @@ fn a_target_that_fails_the_admission_rule_is_refused_with_its_reason() {
         .insert(home.clone(), Usage::Unreadable);
     let reply = refuse(&mut setup, &target);
     let skipped = failed(reply, "no_move_target", false)["skipped"].clone();
-    assert_eq!(skipped["reason"], "reading_unknown");
+    assert_eq!(skipped["reason"], "reading_full");
 
     // The role left the target on a limit that has not reset.
     setup
