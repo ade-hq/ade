@@ -218,17 +218,53 @@ impl Service {
         }
     }
 
+    /// What the owner handed over before their Rulesync changed, while nothing of it is written
+    /// (homes.md 1.5). Only then is a folder that ADE updates reviewed and handed over again.
+    pub(super) fn unwritten_handover(
+        &self,
+        row: &AccountRecord,
+    ) -> Result<Option<(Manifest, Inputs)>> {
+        if row.account.projection != Projection::Ade
+            || !self
+                .projection_states()
+                .read(&row.account.id)
+                .map_err(projection_error)?
+                .needs_new_review()
+        {
+            return Ok(None);
+        }
+        self.generator_manifests()
+            .read_adoption(&row.account.id)
+            .map_err(projection_error)
+    }
+
     pub(crate) fn generator_options(
         &self,
         store: &Mutex<Store>,
         args: &GeneratorGetArgs,
     ) -> Result<GeneratorOptions> {
-        let (_, context) =
-            self.generator_context(store, &args.account_id, args.source.as_deref())?;
+        // A new review starts from the source handed over, which may be one the owner named.
+        let handed = if args.source.is_none() {
+            let row = get(&store.lock().expect("store poisoned"), &args.account_id)?;
+            self.unwritten_handover(&row)?
+                .map(|(_, inputs)| inputs.source)
+                .filter(|source| source.is_dir())
+                .map(|source| path_text(&source))
+        } else {
+            None
+        };
+        let (_, context) = self.generator_context(
+            store,
+            &args.account_id,
+            args.source.as_deref().or(handed.as_deref()),
+        )?;
         let sources: Vec<_> = generator::sources(&context.detection, &context.spec).collect();
         let selected = match &args.source {
             Some(source) => Some(context.selected_source(source)?),
-            None => sources.first().copied(),
+            None => handed
+                .as_deref()
+                .and_then(|source| context.selected_source(source).ok())
+                .or_else(|| sources.first().copied()),
         };
         let _layer = self
             .accounts
@@ -457,7 +493,8 @@ impl Service {
         args: &GeneratorPreviewArgs,
     ) -> Result<GeneratorPreview> {
         let (row, context) = self.generator_context(store, &args.account_id, Some(&args.source))?;
-        if row.account.projection == Projection::Ade {
+        let handed = self.unwritten_handover(&row)?;
+        if row.account.projection == Projection::Ade && handed.is_none() {
             return Err(invalid("/args/account_id", "home_already_managed"));
         }
         let source = context.selected_source(&args.source)?;
@@ -547,6 +584,10 @@ impl Service {
                     current_hash: row.current_hash.clone(),
                     generated_hash: row.generated_hash.clone(),
                     blocked: row.blocked,
+                    chosen: !row.blocked
+                        && handed
+                            .as_ref()
+                            .is_some_and(|(handed, _)| handed.entry(&row.target.id).is_some()),
                 })
                 .collect(),
         };
@@ -566,10 +607,13 @@ impl Service {
         Ok(result)
     }
 
+    /// The runtime that the projection runs with, installed when it is missing (homes.md 1.11).
     fn generator_runtime(&self) -> Result<Runtime> {
-        tokio::runtime::Handle::current()
-            .block_on(crate::homes::provision::ensure_runtime(&self.platform))
-            .map_err(|cause| projection_error(cause.into()))
+        self.accounts
+            .projections
+            .finder(&self.platform)
+            .find()
+            .map_err(projection_error)
     }
 
     pub(super) fn approve_generator_handover(
@@ -773,7 +817,7 @@ mod tests {
         },
         store::Change,
         wire::{
-            accounts::{AccountKind, ProjectionStateName, UpdateArgs},
+            accounts::{AccountKind, ProjectionChoice, ProjectionStateName, UpdateArgs},
             common::{AuthScheme, PrincipalKind},
         },
     };
@@ -884,14 +928,14 @@ mod tests {
         }
     }
 
-    /// The person changes their Rulesync while the first write waits for a client. Every further
-    /// try is refused, and so is a new handover, until the account names another writer.
+    /// The person changes their Rulesync while the first write waits for a client. Nothing is
+    /// written then, and the same account is reviewed and handed over once more.
     #[test]
-    fn a_rulesync_changed_before_the_first_write_refuses_it_until_the_folder_is_given_back() {
+    fn a_rulesync_changed_before_the_first_write_is_reviewed_and_handed_over_again() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
             return;
         }
-        let (service, runtime, _scratch) = fixture::real();
+        let (service, _scratch) = fixture::real();
         let store = service.store_handle().unwrap();
         let user_home = service.platform.paths.home();
         let put = |path: &Path, text: &str| {
@@ -899,20 +943,22 @@ mod tests {
             std::fs::write(path, text).unwrap();
         };
         let home = user_home.join(".claude");
-        let written = home.join("rules/fruit.md");
-        put(&written, "apples\n");
-        let source = user_home.join(".aiglobal");
+        let fruit = home.join("rules/fruit.md");
+        let nuts = home.join("rules/nuts.md");
+        put(&fruit, "apples\n");
+        // A folder that only the person can name: no detection looks there.
+        let source = user_home.join("orchard");
         put(
             &source.join("rulesync.jsonc"),
             r#"{"targets": ["claudecode"], "features": ["rules"]}"#,
         );
-        let own_rule = |body: &str| {
+        let own_rule = |name: &str, body: &str| {
             put(
-                &source.join(".rulesync/rules/fruit.md"),
-                &format!("---\nroot: false\ntargets: [\"*\"]\ndescription: Fruit\n---\n{body}\n"),
+                &source.join(format!(".rulesync/rules/{name}.md")),
+                &format!("---\nroot: false\ntargets: [\"*\"]\ndescription: Food\n---\n{body}\n"),
             );
         };
-        own_rule("pears");
+        own_rule("fruit", "pears");
 
         let client = AccountClient::ClaudeCode;
         let folder = service
@@ -936,86 +982,31 @@ mod tests {
         let owner: Principal =
             serde_json::from_value(json!({"kind": PrincipalKind::Owner, "via": AuthScheme::Peer}))
                 .unwrap();
-        let update = |args: serde_json::Value| {
-            let args: UpdateArgs = serde_json::from_value(args).unwrap();
-            service
-                .update_account(&store, &owner, &args)
-                .map(|answer| answer.account)
+        let preview = || {
+            let args: GeneratorPreviewArgs =
+                serde_json::from_value(json!({"account_id": id, "source": source})).unwrap();
+            service.generator_preview(&store, &args)
         };
-        // What `account.generator.preview` does once it has the pinned runtime, which the call
-        // itself would download.
-        let review = || {
-            let (row, context) = service
-                .generator_context(&store, &id, Some(&path_text(&source)))
-                .unwrap();
-            let layer_source = LayerSource::read(&context.fs, &source).unwrap();
-            let layer = LayerPaths::new(&*service.platform.paths).layer;
-            let owner_roots = owner_roots(&context.fs, &layer_source, &layer).unwrap();
-            let git = RunnerGit(&service.git);
-            let repo = SourceRepo::open(&*service.platform.paths, &git).unwrap();
-            let revision = repo.head().unwrap();
-            let generated = Engine {
-                platform: &service.platform,
-                fs: &context.fs,
-                runtime: &runtime,
-                source: &repo,
-            }
-            .project(&ProjectRequest {
-                account_id: &id,
-                n: 0,
-                client,
-                features: &[Feature::Rules],
-                revision: &revision,
-                owner_trees: &owner_roots,
-                home: &context.spec,
-                approvals: &Approvals::default(),
-                active: None,
-            })
-            .unwrap();
-            let detected = context
-                .detection
-                .home(&context.spec.root)
-                .map_or(&[][..], |report| report.targets.as_slice());
-            let owned = service
-                .owned_manifests(&store.lock().unwrap(), &id)
-                .unwrap();
-            let review = handover::review(
-                &context.fs,
-                &context.roots(),
-                detected,
-                &owned,
-                generated,
-                Inputs {
-                    source: source.clone(),
-                    source_revision: revision,
-                    owner_roots,
-                    features: vec![Feature::Rules.name().into()],
-                    generated_hashes: Vec::new(),
-                },
-            );
-            let rule = review
+        let row = |review: &GeneratorPreview, path: &Path| {
+            let found = review
                 .targets
                 .iter()
-                .position(|row| Path::new(&row.target.id.path) == written)
-                .expect("the rule is among the files to hand over");
-            let named = Uuid::now_v7().to_string();
-            service.accounts.generator.reviews.lock().unwrap().insert(
-                id.clone(),
-                SavedReview {
-                    id: named.clone(),
-                    file_id: row.file_id,
-                    review,
-                },
-            );
-            (named, rule)
+                .find(|row| Path::new(&row.path) == path);
+            let found = found.expect("the file is among those to hand over");
+            assert!(!found.blocked);
+            (found.id, found.chosen)
         };
-        let hand_over = |(review, rule): (String, usize)| {
-            update(json!({
+        let hand_over = |review: &GeneratorPreview, target: usize| {
+            let args: UpdateArgs = serde_json::from_value(json!({
                 "account_id": id,
                 "projection": "ade",
                 "confirm_sole_writer": true,
-                "handover": {"review": review, "targets": [rule]},
+                "handover": {"review": review.review, "targets": [target]},
             }))
+            .unwrap();
+            service
+                .update_account(&store, &owner, &args)
+                .map(|answer| answer.account)
         };
 
         // Any process that names this folder is a client at work, until its input closes.
@@ -1024,57 +1015,73 @@ mod tests {
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let waiting = hand_over(review()).unwrap().projection_state.unwrap();
+        let first = preview().unwrap();
+        let (target, chosen) = row(&first, &fruit);
+        assert!(!chosen, "nothing is ticked in the first review");
+        let waiting = hand_over(&first, target).unwrap().projection_state.unwrap();
         assert_eq!(waiting.state, ProjectionStateName::Waiting);
         assert_eq!(waiting.reason.as_deref(), Some(CLIENT_RUNNING));
+        // What waits is still the handover they approved.
+        let refused = preview().map(|_| ()).unwrap_err();
+        assert_eq!(refused.details["reason"], "home_already_managed");
 
-        own_rule("plums");
+        own_rule("fruit", "plums");
+        own_rule("nuts", "walnuts");
+        put(&nuts, "hazelnuts\n");
         drop(at_work.stdin.take());
         at_work.wait().unwrap();
         service.projection_tick();
 
-        let nothing_written = |when: &str| {
+        let asks_for_a_review = |when: &str, file: &str| {
             let kept = service.projection_states().read(&id).unwrap();
             assert_eq!(kept.state, StateName::Failed, "{when}");
-            assert_eq!(kept.reason.as_deref(), Some("source"), "{when}");
-            assert_eq!(
-                kept.paths,
-                ["the owner's tree changed since this revision"],
-                "{when}"
-            );
-            assert_eq!(std::fs::read_to_string(&written).unwrap(), "apples\n");
+            assert_eq!(kept.reason.as_deref(), Some("source_changed"), "{when}");
+            assert_eq!(std::fs::read_to_string(&fruit).unwrap(), file, "{when}");
         };
-        nothing_written("the write that waited");
+        asks_for_a_review("the write that waited", "apples\n");
 
-        let again = service
-            .projection_apply(&store, &id)
+        // Their own Rulesync runs too: the check before a launch leaves the answer as it is, and
+        // ADE's copy, asked for after a pause, ends in it again.
+        put(&fruit, "cherries\n");
+        drop(service.before_launch(&id));
+        asks_for_a_review("the check of changed files", "cherries\n");
+        let paused = service.projection_apply(&store, &id).unwrap().projection;
+        assert_eq!(paused.state, ProjectionStateName::Paused);
+        let restored = service
+            .projection_resolve(
+                &store,
+                &id,
+                &paused.pause.unwrap().pause_id,
+                ProjectionChoice::Restore,
+            )
             .map(|_| ())
             .unwrap_err();
-        assert_eq!(again.code, ErrorCode::ProjectionFailed);
-        assert_eq!(again.details["reason"], "source");
-        nothing_written("another try");
+        assert_eq!(restored.code, ErrorCode::ProjectionFailed);
+        assert_eq!(restored.details["reason"], "source_changed");
+        asks_for_a_review("the copy asked for", "cherries\n");
 
-        let preview: GeneratorPreviewArgs =
-            serde_json::from_value(json!({"account_id": id, "source": source})).unwrap();
-        let refused = service
-            .generator_preview(&store, &preview)
-            .map(|_| ())
-            .unwrap_err();
-        assert_eq!(refused.details["reason"], "home_already_managed");
-        let refused = hand_over(review()).map(|_| ()).unwrap_err();
-        assert_eq!(refused.code, ErrorCode::ProjectionNeedsConfirm);
-        nothing_written("a second handover");
-
-        // The way that is left: another program becomes the writer, then the folder is handed over
-        // as it was the first time.
-        let given_back = update(json!({"account_id": id, "projection": "external"})).unwrap();
-        assert_eq!(given_back.projection, Projection::External);
-        let account = hand_over(review()).unwrap();
+        let args: GeneratorGetArgs = serde_json::from_value(json!({"account_id": id})).unwrap();
+        let options = service.generator_options(&store, &args).unwrap();
+        assert_eq!(options.layer.unwrap().folder, path_text(&source));
+        let again = preview().unwrap();
+        let (target, chosen) = row(&again, &fruit);
+        assert!(chosen, "what they chose before is ticked");
+        assert!(!row(&again, &nuts).1, "what appeared since is not");
+        let account = hand_over(&again, target).unwrap();
         assert_eq!(account.id, id);
+        assert_eq!(account.projection, Projection::Ade);
         assert_eq!(
             account.projection_state.unwrap().state,
             ProjectionStateName::Ok
         );
-        assert!(std::fs::read_to_string(&written).unwrap().contains("plums"));
+        let written = std::fs::read_to_string(&fruit).unwrap();
+        assert!(written.contains("plums") && !written.contains("cherries"));
+        assert_eq!(std::fs::read_to_string(&nuts).unwrap(), "hazelnuts\n");
+
+        // Once it is written, the folder is ADE's as any other.
+        let refused = preview().map(|_| ()).unwrap_err();
+        assert_eq!(refused.details["reason"], "home_already_managed");
+        let refused = hand_over(&again, target).map(|_| ()).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::ProjectionNeedsConfirm);
     }
 }

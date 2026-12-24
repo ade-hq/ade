@@ -76,7 +76,7 @@ impl Default for Projections {
 
 impl Projections {
     /// The runtime finder: ADE's provisioned runtime (1.11) unless a test set another.
-    fn finder(&self, platform: &Arc<ade_platform::Platform>) -> Arc<dyn RulesyncFinder> {
+    pub(super) fn finder(&self, platform: &Arc<ade_platform::Platform>) -> Arc<dyn RulesyncFinder> {
         let mut finder = self.finder.write().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(finder.get_or_insert_with(|| Arc::new(Provisioned::new(Arc::clone(platform)))))
     }
@@ -767,9 +767,9 @@ pub(super) mod fixture {
         }
     }
 
-    /// A core without accounts that runs Git, Node and the locked Rulesync for real, and that
-    /// runtime. Linux only, as the fixtures of S11-b.
-    pub(in crate::accounts) fn real() -> (Service, Runtime, TempDir) {
+    /// A core without accounts that runs Git, Node and the locked Rulesync for real. Linux only, as
+    /// the fixtures of S11-b.
+    pub(in crate::accounts) fn real() -> (Service, TempDir) {
         let search = std::env::var_os("PATH").expect("a PATH");
         let on_path = |program: &str| {
             std::env::split_paths(&search)
@@ -811,12 +811,12 @@ pub(super) mod fixture {
                 .expect("the locked dependencies are installed"),
         );
         *service.accounts.projections.finder.write().unwrap() =
-            Some(Arc::new(service::Found(runtime.clone())));
+            Some(Arc::new(service::Found(runtime)));
         let mut env = Environment::new();
         env.set("PATH", &search);
         env.set("HOME", paths.home());
         refresh_git(&service.git, paths.home(), Some(on_path("git")), env).unwrap();
-        (service, runtime, scratch)
+        (service, scratch)
     }
 }
 

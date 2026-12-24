@@ -696,7 +696,8 @@ impl Service {
             if args.projection != Some(Projection::Ade)
                 || args.confirm_sole_writer != Some(true)
                 || row.account.home.origin != HomeOrigin::Adopted
-                || row.account.projection == Projection::Ade
+                || (row.account.projection == Projection::Ade
+                    && self.unwritten_handover(&row)?.is_none())
             {
                 return Err(needs_confirm(json!({"account_id": args.account_id})));
             }
@@ -770,7 +771,11 @@ impl Service {
         if let Some(projection) = args.projection {
             row.account.projection = projection;
         }
-        if row.account != original || row.sole_writer_confirmed_at != confirmation {
+        // A second handover of the same folder changes nothing in the row itself.
+        if row.account != original
+            || row.sole_writer_confirmed_at != confirmation
+            || adoption.is_some()
+        {
             row.sole_writer_confirmed_at = confirmation;
             row.touch(at);
             let _pass = self

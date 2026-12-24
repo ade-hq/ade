@@ -167,6 +167,8 @@ type Setup = {
   accounts: Common_Account[];
   epoch: string;
   at: string;
+  /** The personal folder was handed over once, and nothing is written yet. */
+  handedOver?: boolean;
 } & FixtureBuild;
 
 /** The core's side of the desktop bridge, in the page before the app loads. */
@@ -256,6 +258,7 @@ function coreBridge(setup: Setup) {
   const destination = `${rulesync}/rulesync.local.jsonc`;
   const content =
     '{"inputRoots":["/fixture/data/rulesync-layer","/fixture/rules/.rulesync"]}';
+  const written = { state: "ok", reason: null, paths: [] };
   let layerOn = false;
   Object.assign(window, {
     isTauri: true,
@@ -368,6 +371,7 @@ function coreBridge(setup: Setup) {
                       current_hash: "a",
                       generated_hash: "b",
                       blocked: false,
+                      ...(setup.handedOver && { chosen: true }),
                     },
                     {
                       id: 1,
@@ -380,17 +384,44 @@ function coreBridge(setup: Setup) {
                       generated_hash: null,
                       blocked: true,
                     },
+                    ...(setup.handedOver
+                      ? [
+                          {
+                            id: 2,
+                            path: "/fixture/.qwen-personal/skills/since",
+                            key: null,
+                            scope: "adopted_home",
+                            kind: "dir",
+                            size: null,
+                            current_hash: "c",
+                            generated_hash: "d",
+                            blocked: false,
+                          },
+                        ]
+                      : []),
                   ],
                   left_out: [],
                 });
                 break;
               case "account.update":
+                if (setup.handedOver)
+                  send({
+                    t: "evt",
+                    sub: 1,
+                    ev: ev + 1,
+                    name: "account.projection.updated",
+                    data: {
+                      account_id: frame.args.account_id,
+                      projection: written,
+                    },
+                  });
                 reply(frame.id, {
                   account: {
                     ...setup.accounts.find(
                       (account) => account.id === frame.args.account_id,
                     ),
                     projection: "ade",
+                    ...(setup.handedOver && { projection_state: written }),
                   },
                 });
                 break;
@@ -690,3 +721,102 @@ for (const width of [390, 1440]) {
     ]);
   });
 }
+
+// ADE-690: their Rulesync changed before the files were written. The row leads
+// to the review, and the same account is handed over once more.
+test(
+  "files are reviewed and handed over again after their Rulesync changed",
+  { tag: "@chromium" },
+  async ({ page }, info) => {
+    const width = 390;
+    await page.setViewportSize({ width, height: 844 });
+    await addCoreBridge(page, coreBridge, {
+      project,
+      accounts: accounts.map((account) =>
+        account.id === personalId
+          ? {
+              ...account,
+              projection: "ade" as const,
+              projection_state: {
+                state: "failed" as const,
+                reason: "source_changed" as const,
+                paths: [],
+              },
+            }
+          : account,
+      ),
+      epoch,
+      at,
+      handedOver: true,
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    const personal = row(
+      page.locator('section.accounts-client[data-client="qwen_code"]'),
+      "Qwen личный",
+    );
+    const line = personal.locator("[data-handover]");
+    await expect(line.getByRole("status")).toHaveText(
+      "Ваш источник Rulesync изменился после просмотра файлов, поэтому adehq ничего не записал в эту папку. Посмотрите файлы ещё раз и передайте их заново.",
+    );
+    // Another try would end the same, so it is not offered.
+    await expect(line.getByRole("button")).toHaveText([
+      "Посмотреть файлы заново",
+    ]);
+    await line.getByRole("button").click();
+
+    const block = personal.locator(".accounts-generator");
+    const before = block.getByRole("checkbox", { name: /QWEN\.md/ });
+    const since = block.getByRole("checkbox", { name: /skills\/since/ });
+    const confirmation = block.getByRole("checkbox", {
+      name: "Выбранные файлы и записи будет обновлять только adehq",
+    });
+    const handover = block.getByRole("button", {
+      name: "Передать выбранное adehq",
+    });
+    await expect(before).toBeChecked();
+    await expect(before).toBeInViewport();
+    await expect(since).toBeEnabled();
+    await expect(since).not.toBeChecked();
+    await expect(confirmation).not.toBeChecked();
+    await expect(handover).toBeDisabled();
+    // Who updates the folder is not asked again.
+    await expect(block.getByRole("radio")).toHaveCount(0);
+    await noSideScroll(page, width);
+    await shot(personal, {
+      path: info.outputPath("handover-review-again-390.png"),
+      animations: "disabled",
+    });
+
+    await confirmation.check();
+    await handover.click();
+    await expect(
+      block.getByText(
+        "Передача сохранена. adehq записал выбранные файлы и записи.",
+      ),
+    ).toBeVisible();
+    await expect(line).toHaveCount(0);
+    const calls = await page.evaluate(() =>
+      (
+        window as unknown as {
+          ADE_CORE_CALLS: { op: string; args: unknown }[];
+        }
+      ).ADE_CORE_CALLS.filter(
+        ({ op }) =>
+          op === "account.update" || op.startsWith("account.generator."),
+      ),
+    );
+    expect(calls).toMatchObject([
+      { op: "account.generator.get", args: { account_id: personalId } },
+      { op: "account.generator.preview", args: { source: "/fixture/rules" } },
+      {
+        op: "account.update",
+        args: {
+          account_id: personalId,
+          projection: "ade",
+          confirm_sole_writer: true,
+          handover: { targets: [0] },
+        },
+      },
+    ]);
+  },
+);

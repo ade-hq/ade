@@ -816,6 +816,9 @@ pub struct GeneratorTarget {
     pub current_hash: Option<String>,
     pub generated_hash: Option<String>,
     pub blocked: bool,
+    /// Handed over before the owner's Rulesync changed, so ticked in the new review.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chosen: bool,
 }
 
 fn ceiling_patch<'de, D: serde::Deserializer<'de>>(
