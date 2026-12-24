@@ -2089,10 +2089,7 @@ impl Pick<'_> {
         windows: &[&AccountLimitWindow],
         new_session: bool,
     ) -> Vec<Blocker> {
-        let mut blockers: Vec<_> = (account.gates.iter())
-            .filter_map(gate_blocker)
-            .filter(|blocker| Some(blocker.reason) != account.unavailable)
-            .collect();
+        let mut blockers: Vec<_> = (account.gates.iter()).filter_map(gate_blocker).collect();
         let known: Vec<_> = (windows.iter())
             .filter(|window| reset(window).is_none_or(|reset| reset > self.snapshot.at))
             .filter_map(|window| Some((gate::percent(window)?, reset(window))))
