@@ -1138,6 +1138,7 @@ export const ru: typeof en = {
       notInstalled: "не установлен",
       none: "нет аккаунта",
       unusable: (label: string) => `аккаунт «${label}» недоступен`,
+      allUnusable: "аккаунты недоступны",
       unknown: "не удалось проверить",
     },
     account: "Аккаунт",
@@ -1206,6 +1207,7 @@ export const ru: typeof en = {
       registered: (label: string) =>
         `Аккаунт «${label}» можно выбрать в этой форме.`,
     },
+    pickAccount: "Выберите аккаунт",
     defaultAccount: (label: string | null) =>
       label ? `По умолчанию · ${label}` : "По умолчанию",
     limitLine: (value: string) => `Лимит: ${value}`,

@@ -461,6 +461,11 @@ export function createProjectTerminals(
   };
   const operationError = () =>
     managedRefusal() || goOnRefusal() ? null : action.error();
+  /**
+   * ADE-643: the role whose open replacement form made the last press. The form stands over the
+   * page, on a phone over all of it, and shows the refusal itself.
+   */
+  const [pressedForm, setPressedForm] = createSignal<string>();
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
@@ -753,6 +758,10 @@ export function createProjectTerminals(
     accounts,
     action,
     operationError,
+    pressedForm,
+    setPressedForm,
+    /** The same for the page, which shows no refusal that an open form shows. */
+    pageError: () => (pressedForm() ? null : operationError()),
     /** Why the role's restart after its limit was refused: its header says so. */
     goOnRefusal: (roleId: string) => goOnRefusal(roleId),
     /** Why the last start of the role was refused, until another operation ends. */
@@ -1006,7 +1015,7 @@ export function ProjectTerminals(props: {
     return program ? agentLaunchError(program, action.error()) : null;
   };
   const operationError = () => (
-    <Show when={props.controls.operationError()}>
+    <Show when={props.controls.pageError()}>
       {(error) => (
         <Show
           when={launchError()}
