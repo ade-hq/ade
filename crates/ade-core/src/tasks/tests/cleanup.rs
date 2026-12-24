@@ -52,9 +52,19 @@ impl RealCore {
         real.git(&repo, &["commit", "-m", "files"]);
         let added = real.change("project.register", json!({"path": repo})).await;
         real.project = added["project"]["id"].as_str().unwrap().into();
-        // Only a team project closes tasks.
-        let mode = json!({"project_id": real.project, "mode": "team"});
-        real.ask("project.set_agent_mode", mode).await;
+        // Only a team project closes tasks. The request for it needs the feature `control`, which not
+        // every computer offers.
+        real.core
+            .service
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .apply(&[Change::SetAgentMode {
+                project: &real.project,
+                mode: AdapterAgentMode::Team,
+            }])
+            .unwrap();
         Some(real)
     }
 
