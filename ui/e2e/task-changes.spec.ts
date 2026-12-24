@@ -103,6 +103,9 @@ function bridge(setup: Setup) {
   // The last commit of the task's branch, and the last one the core has told of.
   let tip = head;
   let told = head;
+  // The next merge.check waits for ADE_LATE.
+  let hold = false;
+  let late: (() => void) | undefined;
   const { limits } = setup.welcome;
   const core = { ...setup.welcome.core, boot: "fixture", build: setup.build };
   const status = {
@@ -302,6 +305,11 @@ function bridge(setup: Setup) {
           told = tip;
           tell("head_changed", { head: tip });
         }
+        if (hold) {
+          hold = false;
+          late = () => answer(request);
+          return;
+        }
         return reply({
           check: {
             project_id,
@@ -352,8 +360,14 @@ function bridge(setup: Setup) {
     ADE_COMMIT: (commit: string) => {
       tip = commit;
     },
+    ADE_HOLD: () => {
+      hold = true;
+    },
+    ADE_HELD: () => !!late,
+    ADE_LATE: () => late?.(),
     ADE_TASK: (change: TaskChange, step: TaskStep) => {
       Object.assign(task, change);
+      if (step === "head_changed") told = tip;
       tell(step);
     },
     __TAURI_INTERNALS__: {
@@ -803,6 +817,81 @@ test("the words go when the task leaves the agent without a hand-in", async ({
   await changeTask(page, withLead, "withdrawn");
   await expect(panel.getByRole("alert")).toHaveText(say.stale);
   await expect(panel).not.toContainText(say.wentOn);
+  await expect(refresh).toBeEnabled();
+});
+
+for (const [what, change, step] of [
+  ["a status change", { status: "working" }, null],
+  [
+    "a dispatch to the reviewer",
+    {
+      step: "review",
+      holder: {
+        holder: { kind: "role", role_id: leadRole },
+        assignment_id: "01a254bc-f780-7008-8008-000000000014",
+        purpose: "review",
+      },
+    },
+    "dispatched",
+  ],
+] satisfies [string, TaskChange, TaskStep][])
+  test(`${what} during the read after the second hand-in asks for no refresh`, async ({
+    page,
+  }) => {
+    const { panel, refresh, say } = await openHandedIn(page, "en");
+    const second = "c".repeat(40);
+    await commitNow(page, second);
+    await refresh.click();
+    await expect(panel.getByRole("status")).toHaveText(say.wentOn);
+    await page.evaluate(() =>
+      (Reflect.get(window, "ADE_HOLD") as () => void)(),
+    );
+    await changeTask(
+      page,
+      { ...withLead, status: "waiting", head: second },
+      "returned",
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (Reflect.get(window, "ADE_HELD") as () => boolean)(),
+        ),
+      )
+      .toBe(true);
+    await changeTask(page, change, step);
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+    await page.evaluate(() =>
+      (Reflect.get(window, "ADE_LATE") as () => void)(),
+    );
+    await expect(panel.locator(".tc-revision")).toContainText(second);
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+  });
+
+test("a change of status or CI leaves the comparison and the draft of a comment", async ({
+  page,
+}) => {
+  const { panel } = await openHandedIn(page, "en");
+  await panel.getByRole("button", { name: /Head 7/ }).press("Enter");
+  const field = panel.getByRole("textbox");
+  await field.fill("Check this return value");
+  await changeTask(page, { status: "waiting" }, null);
+  await changeTask(page, { ci: "running" }, "ci_updated");
+  await expect(panel.locator(".tc-revision")).toContainText(diff.head);
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await expect(field).toHaveValue("Check this return value");
+  await expect(
+    panel.getByRole("button", { name: "Send comment" }),
+  ).toBeEnabled();
+});
+
+test("a new commit takes a shown comparison away as before", async ({
+  page,
+}) => {
+  const { panel, refresh, say } = await openHandedIn(page, "en");
+  await commitNow(page, "c".repeat(40));
+  await changeTask(page, {}, "head_changed");
+  await expect(panel.getByRole("alert")).toHaveText(say.stale);
+  await expect(panel.locator(".tc-view")).toHaveCount(0);
   await expect(refresh).toBeEnabled();
 });
 
