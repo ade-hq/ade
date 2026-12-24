@@ -60,7 +60,7 @@ const MODELS_BOUND: Duration = Duration::from_secs(5);
 /// on a real card.
 const MEMORY_RETURN_BOUND: Duration = Duration::from_secs(5);
 const MEMORY_RETURN_POLL: Duration = Duration::from_millis(200);
-const MEMORY_SETTLED_READINGS: u32 = 5;
+const MEMORY_SETTLED_READINGS: u32 = 1;
 /// The longest catalogue name the server is asked to serve.
 const MODEL_NAME_LIMIT: usize = 128;
 
