@@ -93,7 +93,6 @@ function NewProjectDialog(props: { core: CoreActions }) {
             )}
           </Show>
           <Progress action={action} what={text.adding} />
-          <ActionError action={action} />
           <div class="core-form-actions">
             <button type="submit" class="primary" disabled={action.running()}>
               {text.submit}
@@ -102,6 +101,7 @@ function NewProjectDialog(props: { core: CoreActions }) {
               {text.cancel}
             </button>
           </div>
+          <ActionError action={action} />
         </form>
       </dialog>
     </>

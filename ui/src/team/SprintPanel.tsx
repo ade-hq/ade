@@ -156,13 +156,6 @@ export function SprintEditor(props: {
             />
           </div>
         </fieldset>
-        <Show when={error()}>
-          {(refusal) => (
-            <p class="role-error press-answer" role="alert" ref={answer.place}>
-              {boardError(refusal())}
-            </p>
-          )}
-        </Show>
         <div class="approval-actions">
           <button
             type="submit"
@@ -180,6 +173,13 @@ export function SprintEditor(props: {
             {board.cancel}
           </button>
         </div>
+        <Show when={error()}>
+          {(refusal) => (
+            <p class="role-error press-answer" role="alert" ref={answer.place}>
+              {boardError(refusal())}
+            </p>
+          )}
+        </Show>
       </form>
     </section>
   );
@@ -537,13 +537,6 @@ export function SprintCompletion(props: {
           </div>
         )}
       </Show>
-      <Show when={error()}>
-        {(refusal) => (
-          <p class="role-error press-answer" role="alert" ref={answer.place}>
-            {boardError(refusal())}
-          </p>
-        )}
-      </Show>
       <div class="approval-actions">
         <button
           type="button"
@@ -562,6 +555,13 @@ export function SprintCompletion(props: {
           {board.cancel}
         </button>
       </div>
+      <Show when={error()}>
+        {(refusal) => (
+          <p class="role-error press-answer" role="alert" ref={answer.place}>
+            {boardError(refusal())}
+          </p>
+        )}
+      </Show>
     </section>
   );
 }

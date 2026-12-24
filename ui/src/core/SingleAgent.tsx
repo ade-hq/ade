@@ -1281,6 +1281,16 @@ export function StartForm(props: {
     return undefined;
   };
   const busy = () => props.controls.busy();
+  /**
+   * A team's page stays here for a past session and leaves for «Терминалы» with a new one. Only
+   * the first is answered here.
+   */
+  const [resumed, setResumed] = createSignal(false);
+  const refusal = () =>
+    resumed() ? props.controls.startRefusal("agent") : undefined;
+  const answer = createAnswerView(refusal, () =>
+    props.controls.action.running(),
+  );
 
   return (
     <>
@@ -1318,6 +1328,7 @@ export function StartForm(props: {
             unnamed.made();
             return;
           }
+          setResumed(Boolean(resume && props.onStarted));
           props.controls.mutateRole(
             "agent.start",
             {
@@ -1578,6 +1589,24 @@ export function StartForm(props: {
           </button>
         </div>
       </form>
+      <Show when={refusal()}>
+        {(error) => (
+          <div class="press-answer" ref={answer.place}>
+            <Show
+              when={props.controls.managedLaunchFor()}
+              fallback={
+                <StartError
+                  controls={props.controls}
+                  error={error()}
+                  texts={() => adoptionReason(error())}
+                />
+              }
+            >
+              <ManagedLaunchNotice controls={props.controls} />
+            </Show>
+          </div>
+        )}
+      </Show>
       <Show when={!props.collapsed && blocked()}>
         {(reason) => (
           <Show

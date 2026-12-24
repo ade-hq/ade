@@ -437,7 +437,6 @@ export function AccountForm(props: {
               : form.saving
         }
       />
-      <ActionError action={action} texts={accountErrorText} />
       <div class="core-form-actions">
         <button class="primary" type="submit" disabled={!ready()}>
           {mode.kind === "register"
@@ -455,6 +454,7 @@ export function AccountForm(props: {
           {text.cancel}
         </button>
       </div>
+      <ActionError action={action} texts={accountErrorText} />
     </form>
   );
 }

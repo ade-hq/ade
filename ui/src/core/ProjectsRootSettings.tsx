@@ -77,7 +77,6 @@ function RootEditor(props: { core: CoreActions; root: string }) {
             }}
           />
           <Progress action={action} what={text.saving} />
-          <ActionError action={action} plain />
           <div class="core-form-actions">
             <button
               class="primary"
@@ -100,6 +99,7 @@ function RootEditor(props: { core: CoreActions; root: string }) {
               {text.cancel}
             </button>
           </div>
+          <ActionError action={action} plain />
         </form>
       </Show>
       <Show when={saved()}>

@@ -91,7 +91,11 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
     return () => clearInterval(timer);
   });
 
-  async function act(work: (client: CoreClient) => Promise<unknown>) {
+  async function act(
+    control: string,
+    work: (client: CoreClient) => Promise<unknown>,
+  ) {
+    answer.pressed(control);
     setBusy(true);
     setError(null);
     try {
@@ -113,13 +117,19 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
       ? number
       : null;
   };
-  async function configure(enabled: boolean, value: number) {
-    await act((client) =>
+  async function configure(control: string, enabled: boolean, value: number) {
+    await act(control, (client) =>
       client.request("lan.configure", { enabled, port: value }),
     );
     if (status()?.port === value && Number(draft()?.trim()) === value)
       setDraft(null);
   }
+
+  const refusal = (control: string) => (
+    <Show when={answer.at(control) && error()}>
+      {(failed) => <ErrorMessage error={failed().cause} place={answer.place} />}
+    </Show>
+  );
 
   return (
     <section class="lan" aria-labelledby={titleId}>
@@ -139,10 +149,11 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
             const enabled = event.currentTarget.checked;
             event.currentTarget.checked = current.enabled;
             if (enabled) setConfirmation(current.port);
-            else void configure(false, current.port);
+            else void configure("switch", false, current.port);
           }}
         />
       </label>
+      {refusal("switch")}
       <p class="muted">{settingText("lan_enabled", "description")}</p>
       <p class="lan-warning">{text.plainHttp}</p>
 
@@ -169,7 +180,7 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
               const current = status();
               if (value === null || !current) return;
               if (current.enabled) setConfirmation(value);
-              else void configure(false, value);
+              else void configure("port", false, value);
             }}
           >
             {text.savePort}
@@ -194,7 +205,7 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
               onClick={() => {
                 const port = pending();
                 setConfirmation(undefined);
-                void configure(true, port);
+                void configure("port", true, port);
               }}
             >
               {text.confirmChange}
@@ -210,6 +221,7 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
         )}
       </Show>
 
+      {refusal("port")}
       <Show when={status()}>
         {(current) => (
           <div class="lan-state" role="status" data-lan={current().state}>
@@ -265,7 +277,9 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
             class="primary"
             disabled={busy()}
             onClick={() =>
-              void act((client) => client.request("lan.pairing_code", {}))
+              void act("code", (client) =>
+                client.request("lan.pairing_code", {}),
+              )
             }
           >
             {status()?.pairing ? text.newCode : text.showCode}
@@ -273,11 +287,7 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
         </div>
       </Show>
 
-      <Show when={error()}>
-        {(failed) => (
-          <ErrorMessage error={failed().cause} place={answer.place} />
-        )}
-      </Show>
+      {refusal("code")}
       <Show when={!error() && pollError()}>
         {(failed) => <ErrorMessage error={failed().cause} />}
       </Show>
@@ -313,7 +323,7 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
                     aria-label={text.revokeLabel(device.name)}
                     disabled={busy()}
                     onClick={() =>
-                      void act((client) =>
+                      void act(device.id, (client) =>
                         client.request("device.revoke", {
                           device_id: device.id,
                         }),
@@ -322,6 +332,7 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
                   >
                     {text.revoke}
                   </button>
+                  {refusal(device.id)}
                 </li>
               )}
             </For>

@@ -2144,17 +2144,6 @@ export function AccountImport(props: { actions: AccountActions }) {
                     </fieldset>
                   )}
                 </Show>
-                <Show when={failure()}>
-                  {(error) => (
-                    <p
-                      class="accounts-warning press-answer"
-                      role="alert"
-                      ref={answer.place}
-                    >
-                      {error().file} {error().field} {reason(error().reason)}
-                    </p>
-                  )}
-                </Show>
                 <Show when={preview()}>
                   <p class="muted">{text.reviewHint}</p>
                 </Show>
@@ -2193,6 +2182,17 @@ export function AccountImport(props: { actions: AccountActions }) {
                     {text.cancel}
                   </button>
                 </div>
+                <Show when={failure()}>
+                  {(error) => (
+                    <p
+                      class="accounts-warning press-answer"
+                      role="alert"
+                      ref={answer.place}
+                    >
+                      {error().file} {error().field} {reason(error().reason)}
+                    </p>
+                  )}
+                </Show>
               </>
             }
           >

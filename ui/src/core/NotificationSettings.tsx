@@ -27,11 +27,7 @@ function OwnerNotifications(props: { client: CoreClient }) {
   const [status, setStatus] = createSignal<Status>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown }>();
-  // Nobody pressed for the first reading, before which there is no status.
-  const answer = createAnswerView(
-    error,
-    () => busy() && status() !== undefined,
-  );
+  const answer = createAnswerView(error);
   const waiting = () => {
     const pairing = status()?.pairing;
     return pairing?.state === "waiting" ? pairing : undefined;
@@ -76,6 +72,7 @@ function OwnerNotifications(props: { client: CoreClient }) {
   function configure(channel: "desktop" | "telegram", enabled: boolean) {
     const current = status();
     if (!current) return;
+    answer.pressed(channel);
     void act(() =>
       props.client.request("notifications.configure", {
         ...current.channels,
@@ -83,6 +80,14 @@ function OwnerNotifications(props: { client: CoreClient }) {
       }),
     );
   }
+
+  const refusal = (control?: string) => (
+    <Show when={answer.at(control) && error()}>
+      {(problem) => (
+        <ErrorMessage error={problem().cause} place={answer.place} />
+      )}
+    </Show>
+  );
 
   return (
     <section class="notification-settings" aria-labelledby={heading}>
@@ -96,6 +101,7 @@ function OwnerNotifications(props: { client: CoreClient }) {
         disabled={busy() || !status()}
         onChange={(enabled) => configure("desktop", enabled)}
       />
+      {refusal("desktop")}
       <SettingsSwitch
         label={settingText("telegram_notifications", "label")}
         hint={settingText("telegram_notifications", "description")}
@@ -103,6 +109,7 @@ function OwnerNotifications(props: { client: CoreClient }) {
         disabled={busy() || !status()}
         onChange={(enabled) => configure("telegram", enabled)}
       />
+      {refusal("telegram")}
 
       <Show when={status()?.channels.telegram}>
         <div class="lan-state">
@@ -115,14 +122,15 @@ function OwnerNotifications(props: { client: CoreClient }) {
                 <button
                   type="button"
                   disabled={busy()}
-                  onClick={() =>
+                  onClick={() => {
+                    answer.pressed();
                     void act(() =>
                       props.client.request(
                         "notifications.connect_telegram",
                         {},
                       ),
-                    )
-                  }
+                    );
+                  }}
                 >
                   {text.connect}
                 </button>
@@ -143,11 +151,12 @@ function OwnerNotifications(props: { client: CoreClient }) {
             <button
               type="button"
               disabled={busy()}
-              onClick={() =>
+              onClick={() => {
+                answer.pressed();
                 void act(() =>
                   props.client.request("notifications.disconnect_telegram", {}),
-                )
-              }
+                );
+              }}
             >
               {text.disconnect}
             </button>
@@ -174,11 +183,7 @@ function OwnerNotifications(props: { client: CoreClient }) {
           </Show>
         </div>
       </Show>
-      <Show when={error()}>
-        {(problem) => (
-          <ErrorMessage error={problem().cause} place={answer.place} />
-        )}
-      </Show>
+      {refusal()}
     </section>
   );
 }

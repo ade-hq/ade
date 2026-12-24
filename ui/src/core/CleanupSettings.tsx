@@ -14,7 +14,7 @@ import { CoreError, type CoreClient } from "../ipc/client";
 import type { Worktrees_CleanupMode } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { language, strings } from "../strings";
-import { createAction, ActionError } from "./parts";
+import { createAction, createAnswerView, ErrorMessage } from "./parts";
 import {
   cleanupElsewhere,
   settingText,
@@ -139,7 +139,9 @@ function createSaved(props: {
       };
     },
   );
-  const change = (id: string, value: string | number, next: Partial<Saved>) =>
+  const answer = createAnswerView(action.error, action.running);
+  const change = (id: string, value: string | number, next: Partial<Saved>) => {
+    answer.pressed(id);
     void action.run(async () => {
       const client = props.core.terminalClient();
       if (!client) throw new CoreNotReady("disconnected");
@@ -155,10 +157,17 @@ function createSaved(props: {
         changes += 1;
       }
     });
+  };
   return {
     saved,
     action,
     change,
+    /** Why the setting `id` was not saved, right under it. */
+    refusal: (id: string) => (
+      <Show when={answer.at(id) && action.error()}>
+        {(error) => <ErrorMessage error={error()} plain place={answer.place} />}
+      </Show>
+    ),
     live: () => props.core.connection().state === "live",
     /** The guard of all three is `owner_only`. */
     owner: () =>
@@ -168,7 +177,7 @@ function createSaved(props: {
 
 /** For «Папка проектов». */
 export function CleanupSettings(props: { core: CoreActions }) {
-  const { saved, action, change, live, owner } = createSaved(props);
+  const { saved, action, change, refusal, live, owner } = createSaved(props);
   const daysId = createUniqueId();
   const daysHint = createUniqueId();
   return (
@@ -199,6 +208,7 @@ export function CleanupSettings(props: { core: CoreActions }) {
               />
             </Show>
           </div>
+          {refusal(computerSetting)}
           {/* Only the automatic cleanup waits, so it has them beside it. */}
           <Show when={saved().days !== undefined}>
             <form
@@ -249,7 +259,7 @@ export function CleanupSettings(props: { core: CoreActions }) {
               </Show>
             </form>
           </Show>
-          <ActionError action={action} plain />
+          {refusal(daysSetting)}
         </div>
       )}
     </Show>
@@ -262,7 +272,7 @@ export function ProjectCleanupSettings(props: {
   projectId: string;
   open: boolean;
 }) {
-  const { saved, action, change, live, owner } = createSaved(props);
+  const { saved, action, change, refusal, live, owner } = createSaved(props);
   const titleId = createUniqueId();
   const daysId = createUniqueId();
   /** On a phone, in place of the list. */
@@ -323,6 +333,7 @@ export function ProjectCleanupSettings(props: {
                 />
               </Show>
             </div>
+            {refusal(projectSetting)}
             <Show when={days() !== undefined}>
               <div class="settings-row">
                 <span class="settings-row-text">
@@ -332,7 +343,6 @@ export function ProjectCleanupSettings(props: {
                 <output aria-labelledby={daysId}>{days()}</output>
               </div>
             </Show>
-            <ActionError action={action} plain />
           </div>
         </section>
       )}

@@ -445,9 +445,6 @@ function CreateWorktree(props: {
           </p>
         )}
       </Show>
-      <Show when={connected(props.core) && action.error()}>
-        {(error) => <ErrorMessage error={error()} plain place={answer.place} />}
-      </Show>
       <div class="core-form-actions">
         <button
           type="submit"
@@ -457,6 +454,9 @@ function CreateWorktree(props: {
           {text.create}
         </button>
       </div>
+      <Show when={connected(props.core) && action.error()}>
+        {(error) => <ErrorMessage error={error()} plain place={answer.place} />}
+      </Show>
     </form>
   );
 }

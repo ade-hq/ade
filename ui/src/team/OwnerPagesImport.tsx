@@ -76,7 +76,7 @@ export function OwnerPagesImport(props: {
       setProblem("");
     } catch {
       if (!active) return;
-      answer.pressed();
+      answer.pressed(kind);
       setProblem(text.pickFailed);
     }
   }
@@ -84,6 +84,7 @@ export function OwnerPagesImport(props: {
   async function inspect() {
     const live = props.client();
     if (!live || busy()) return;
+    answer.pressed();
     clearPreview();
     setSummary(undefined);
     setBusy(true);
@@ -133,6 +134,7 @@ export function OwnerPagesImport(props: {
     const live = props.client();
     const id = preview()?.preview_id;
     if (!live || !id || busy()) return;
+    answer.pressed();
     const operation =
       pending() ??
       prepareOperation("owner_pages.import_confirm", {
@@ -161,6 +163,13 @@ export function OwnerPagesImport(props: {
   }
 
   const hold = () => busy() || Boolean(pending());
+  const refusal = (control?: string) => (
+    <Show when={answer.at(control) && problem()}>
+      <p class="press-answer" role="alert" ref={answer.place}>
+        {problem()}
+      </p>
+    </Show>
+  );
   return (
     <>
       <button
@@ -245,6 +254,7 @@ export function OwnerPagesImport(props: {
                           </button>
                         </Show>
                       </div>
+                      {refusal(kind)}
                       <Show
                         when={path()}
                         fallback={
@@ -343,11 +353,6 @@ export function OwnerPagesImport(props: {
                 </p>
               )}
             </Show>
-            <Show when={problem()}>
-              <p class="press-answer" role="alert" ref={answer.place}>
-                {problem()}
-              </p>
-            </Show>
             <div class="owner-pages-row">
               <button
                 type="button"
@@ -388,6 +393,7 @@ export function OwnerPagesImport(props: {
                 </button>
               </Show>
             </div>
+            {refusal()}
           </div>
         </dialog>
       </Show>

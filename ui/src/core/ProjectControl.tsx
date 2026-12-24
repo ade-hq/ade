@@ -1,6 +1,7 @@
 // A project's role control in its «Настройки» (control.md section 10): one
 // agent or a team (`project.set_agent_mode`), and the consents to spending
 // past a plan (5.4), each with «Отозвать».
+import type { JSX } from "@solidjs/web";
 import {
   For,
   Show,
@@ -327,6 +328,8 @@ function ConsentItem(props: {
   actions: ControlActions;
   busy: boolean;
   onRevoke: (consent: Common_ControlConsent, label: string) => void;
+  /** Why this consent was not revoked. */
+  children: JSX.Element;
 }) {
   const account = () => props.actions.account(props.consent.account_id);
   const label = () => account()?.label ?? text.consents.removedAccount;
@@ -378,6 +381,7 @@ function ConsentItem(props: {
       >
         {text.consents.revoke}
       </button>
+      {props.children}
     </li>
   );
 }
@@ -423,6 +427,7 @@ export function ProjectConsents(props: {
 
   const revoke = async (consent: Common_ControlConsent, label: string) => {
     const index = consents()?.indexOf(consent) ?? 0;
+    answer.pressed(consent.account_id);
     setBusy(true);
     setError(null);
     try {
@@ -496,16 +501,20 @@ export function ProjectConsents(props: {
                     actions={props.actions}
                     busy={busy()}
                     onRevoke={(item, label) => void revoke(item, label)}
-                  />
+                  >
+                    <Show when={answer.at(consent().account_id) && error()}>
+                      {(failure) => (
+                        <ErrorMessage
+                          error={failure().cause}
+                          place={answer.place}
+                        />
+                      )}
+                    </Show>
+                  </ConsentItem>
                 )}
               </For>
             </ul>
           </Show>
-        )}
-      </Show>
-      <Show when={error()}>
-        {(failure) => (
-          <ErrorMessage error={failure().cause} place={answer.place} />
         )}
       </Show>
     </section>

@@ -616,9 +616,6 @@ export function NewProject(props: {
 
         <Show when={props.step === "agents" && joining()}>
           <Progress action={join} what={strings.core.newProject.adding} />
-          <Show when={joinError()}>
-            {(error) => <ErrorMessage error={error()} place={answer.place} />}
-          </Show>
         </Show>
         <Show
           when={
@@ -665,6 +662,9 @@ export function NewProject(props: {
               </Show>
             </Show>
           </div>
+        </Show>
+        <Show when={props.step === "agents" && joining() && joinError()}>
+          {(error) => <ErrorMessage error={error()} place={answer.place} />}
         </Show>
       </section>
     </section>

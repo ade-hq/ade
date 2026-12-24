@@ -1093,6 +1093,12 @@ export function RoleTabHeader(props: {
   const goOnAnswer = createAnswerView(() =>
     props.controls.goOnRefusal(agent().role_id),
   );
+  const packageAnswer = createAnswerView(
+    () =>
+      props.controls.managedLaunchFor(props.terminal) &&
+      props.controls.roleRefusal("agent.relaunch", agent().role_id),
+    () => props.controls.action.running(),
+  );
   /** Bound to the wait it was pressed for: the core refuses it once that is over. */
   const goOn = () => {
     const wait = resetWait();
@@ -1589,7 +1595,11 @@ export function RoleTabHeader(props: {
   );
   /** ADE-257: the managed Claude launch being prepared, or why it was refused. */
   const versionNote = () => (
-    <ManagedLaunchNotice controls={props.controls} terminal={props.terminal} />
+    <ManagedLaunchNotice
+      controls={props.controls}
+      terminal={props.terminal}
+      answer={packageAnswer}
+    />
   );
 
   const confirmation = () => (

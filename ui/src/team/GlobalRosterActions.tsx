@@ -35,32 +35,61 @@ import { rosterTargetHref } from "./roster-target";
 
 const text = strings.team.global;
 
+/** Why the stopped role of this row did not start again, right under its button. */
+export function RowRefusal(props: {
+  controls: ProjectTerminalActions;
+  terminal: Common_Terminal;
+}) {
+  const refusal = () =>
+    props.controls.roleRefusal(
+      "agent.relaunch",
+      props.terminal.agent?.role_id ?? "",
+    );
+  const answer = createAnswerView(refusal, () =>
+    props.controls.action.running(),
+  );
+  const launch = () => props.controls.managedLaunchFor(props.terminal);
+  return (
+    <Show when={launch() || (props.controls.operationError() && refusal())}>
+      <div class="press-answer" ref={answer.place}>
+        <Show
+          when={launch()}
+          fallback={<StartError controls={props.controls} error={refusal()} />}
+        >
+          <ManagedLaunchNotice
+            controls={props.controls}
+            terminal={props.terminal}
+          />
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
 export function RosterOperation(props: { controls: ProjectTerminalActions }) {
   // The controls are of this project's place in the list alone: whatever runs
-  // on them was pressed here, and is answered here.
-  const answer = createAnswerView(
-    () => props.controls.action.error(),
-    () => props.controls.action.running(),
-  );
-  /** The stopped role that was started again; a new agent has no tab yet. */
-  const relaunched = () =>
+  // on them was pressed here, and is answered here or in a role's row.
+  const inRow = () =>
     props.controls
       .terminals()
-      .find((terminal) => props.controls.managedLaunchFor(terminal));
+      .some(
+        ({ agent }) =>
+          agent && props.controls.roleRefusal("agent.relaunch", agent.role_id),
+      );
+  const answer = createAnswerView(
+    () => !inRow() && props.controls.action.error(),
+    () => props.controls.action.running(),
+  );
   return (
     <>
-      <ManagedLaunchNotice
-        controls={props.controls}
-        terminal={relaunched()}
-        answer={answer}
-      />
+      <ManagedLaunchNotice controls={props.controls} answer={answer} />
       <Show when={!props.controls.managedPreparing()}>
         <Progress
           action={props.controls.action}
           what={strings.terminal[props.controls.activity()]}
         />
       </Show>
-      <Show when={props.controls.operationError()}>
+      <Show when={!inRow() && props.controls.operationError()}>
         {(error) => (
           <div class="press-answer" ref={answer.place}>
             <Show
@@ -257,6 +286,7 @@ export function ProjectWithoutRoles(props: {
           </button>
         </Show>
       </div>
+      <ActionError action={mode} />
       <Show when={single() && starting()}>
         <div ref={(element) => (startForm = element)}>
           <StartForm
@@ -271,8 +301,8 @@ export function ProjectWithoutRoles(props: {
             }}
           />
         </div>
+        <RosterOperation controls={controls} />
       </Show>
-      <ActionError action={mode} />
       <Show when={props.hand.length}>
         <StandaloneAgents
           controls={controls}
@@ -285,7 +315,9 @@ export function ProjectWithoutRoles(props: {
           }
         />
       </Show>
-      <RosterOperation controls={controls} />
+      <Show when={!(single() && starting())}>
+        <RosterOperation controls={controls} />
+      </Show>
     </div>
   );
 }

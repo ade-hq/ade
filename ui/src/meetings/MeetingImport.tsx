@@ -75,6 +75,7 @@ export function MeetingImport(props: {
   };
 
   async function choose() {
+    answer.pressed("files");
     setChoosing(true);
     setError(undefined);
     try {
@@ -112,6 +113,7 @@ export function MeetingImport(props: {
     event.preventDefault();
     const client = props.client;
     if (!client || !eligible()) return;
+    answer.pressed();
     setBusy(true);
     setError(undefined);
     try {
@@ -131,6 +133,16 @@ export function MeetingImport(props: {
       setBusy(false);
     }
   }
+
+  const refusal = (control?: string) => (
+    <Show when={answer.at(control) && error()}>
+      {(cause) => (
+        <p class="press-answer" role="alert" ref={answer.place}>
+          {meetingError(cause())}
+        </p>
+      )}
+    </Show>
+  );
 
   return (
     <dialog
@@ -200,6 +212,7 @@ export function MeetingImport(props: {
         >
           {text.choose}
         </button>
+        {refusal("files")}
         <Show when={!props.client}>
           <p class="muted">{text.desktopImport}</p>
         </Show>
@@ -278,13 +291,6 @@ export function MeetingImport(props: {
         <Show when={props.catalogue.importing}>
           <p role="status">{text.refusal.busy}</p>
         </Show>
-        <Show when={error()}>
-          {(cause) => (
-            <p class="press-answer" role="alert" ref={answer.place}>
-              {meetingError(cause())}
-            </p>
-          )}
-        </Show>
         <footer>
           <button
             type="button"
@@ -302,6 +308,7 @@ export function MeetingImport(props: {
             {text.start}
           </button>
         </footer>
+        {refusal()}
       </form>
     </dialog>
   );

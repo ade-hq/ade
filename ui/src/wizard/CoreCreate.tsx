@@ -1498,10 +1498,6 @@ export function CorePlanStep(props: {
         </Show>
       </Show>
 
-      <Show when={sendError()}>
-        {(error) => <ErrorMessage error={error()} place={answer.place} />}
-      </Show>
-
       <div class="wizard-actions">
         <Show when={!bound() && !reviewing()}>
           <button type="button" onClick={() => props.onBack()}>
@@ -1559,6 +1555,9 @@ export function CorePlanStep(props: {
           </button>
         </Show>
       </div>
+      <Show when={sendError()}>
+        {(error) => <ErrorMessage error={error()} place={answer.place} />}
+      </Show>
     </div>
   );
 }

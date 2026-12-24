@@ -448,16 +448,7 @@ export function TerminalSessionDialog(props: {
         <Show when={props.programBlock}>
           {(message) => <p role="alert">{message()}</p>}
         </Show>
-        <Show
-          when={shownError()}
-          fallback={
-            <Show when={refused()}>
-              <div class="press-answer" ref={answer.place}>
-                {props.operationError()}
-              </div>
-            </Show>
-          }
-        >
+        <Show when={shownError()}>
           {(error) => <ErrorMessage error={error()} />}
         </Show>
         <div class="core-form-actions">
@@ -468,6 +459,11 @@ export function TerminalSessionDialog(props: {
             {strings.terminal.role.cancel}
           </button>
         </div>
+        <Show when={refused() && !shownError()}>
+          <div class="press-answer" ref={answer.place}>
+            {props.operationError()}
+          </div>
+        </Show>
       </form>
     </dialog>
   );

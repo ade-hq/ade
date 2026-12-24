@@ -309,13 +309,6 @@ export function ProposalCard(props: {
               <Show when={changed()}>
                 <p role="status">{text.stale}</p>
               </Show>
-              <Show when={problem()}>
-                {(message) => (
-                  <p class="press-answer" role="alert" ref={answer.place}>
-                    {message()}
-                  </p>
-                )}
-              </Show>
               <button
                 type="button"
                 class="owner-page-button owner-page-primary"
@@ -328,6 +321,13 @@ export function ProposalCard(props: {
                     ? text.retrySave
                     : text.saveVerdict}
               </button>
+              <Show when={problem()}>
+                {(message) => (
+                  <p class="press-answer" role="alert" ref={answer.place}>
+                    {message()}
+                  </p>
+                )}
+              </Show>
             </Show>
             <div class="owner-pages-row">
               <Show

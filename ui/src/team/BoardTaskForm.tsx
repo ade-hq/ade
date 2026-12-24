@@ -436,13 +436,6 @@ export function BoardTaskForm(props: {
           </div>
         </div>
       </fieldset>
-      <Show when={error()}>
-        {(message) => (
-          <p class="role-error press-answer" role="alert" ref={answer.place}>
-            {message()}
-          </p>
-        )}
-      </Show>
       <div class="approval-actions">
         <button
           type="submit"
@@ -463,6 +456,13 @@ export function BoardTaskForm(props: {
           {text.cancel}
         </button>
       </div>
+      <Show when={error()}>
+        {(message) => (
+          <p class="role-error press-answer" role="alert" ref={answer.place}>
+            {message()}
+          </p>
+        )}
+      </Show>
     </form>
   );
 }

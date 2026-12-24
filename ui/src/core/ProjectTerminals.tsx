@@ -54,7 +54,12 @@ import {
   newRoleProfile as newRoleValues,
   type RoleProfileValues,
 } from "./role-permission";
-import { createAction, createAnswerView, Progress } from "./parts";
+import {
+  createAction,
+  createAnswerView,
+  Progress,
+  type AnswerView,
+} from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { newerHandover, unfinished } from "./handover";
 import {
@@ -1026,7 +1031,7 @@ export function ProjectTerminals(props: {
     const program = props.controls.attemptedAgent();
     return program ? agentLaunchError(program, action.error()) : null;
   };
-  const operationError = () => (
+  const operationError = (place?: AnswerView["place"]) => (
     <Show when={props.controls.operationError()}>
       {(error) => (
         <Show
@@ -1036,11 +1041,16 @@ export function ProjectTerminals(props: {
               controls={props.controls}
               error={error()}
               texts={moveErrorText}
+              place={place}
             />
           }
         >
           {(message) => (
-            <div class="core-error" role="alert">
+            <div
+              class="core-error press-answer"
+              role="alert"
+              ref={(element) => place?.(element)}
+            >
               <p>{message().text}</p>
               <a
                 href={message().install}
@@ -1285,6 +1295,28 @@ export function ProjectTerminals(props: {
   const stoppedAnswer = createAnswerView(stoppedRefusal, () =>
     action.running(),
   );
+  // An open dialog, a stopped role's card and a role's header answer for themselves.
+  const barAnswer = createAnswerView(
+    () =>
+      !choosing() &&
+      !stoppedRefusal() &&
+      (props.controls.operationError() || props.controls.managedLaunchFor()) &&
+      action.error(),
+    () => action.running(),
+  );
+  /** Right under the buttons: the tabs' line with the header, or what starts the first tab. */
+  const barAnswers = () => (
+    <>
+      <ManagedLaunchNotice controls={props.controls} answer={barAnswer} />
+      <Show when={!props.controls.managedPreparing()}>
+        <Progress action={action} what={text[props.controls.activity()]} />
+      </Show>
+      <Show when={!stoppedRefusal()}>{operationError(barAnswer.place)}</Show>
+    </>
+  );
+  /** The single agent's own form stands above the other buttons. */
+  const entryRefused = () =>
+    Boolean(props.agentEntry && props.controls.startRefusal("agent"));
   const stoppedCard = () => (
     <Show when={!managed() && stoppedRole() ? terminal() : undefined}>
       {(current) => (
@@ -1686,6 +1718,7 @@ export function ProjectTerminals(props: {
       </h4>
       <Show when={!props.sandbox}>
         {props.agentEntry?.()}
+        <Show when={!terminal() && entryRefused()}>{barAnswers()}</Show>
         <Show when={choosing()} keyed>
           {(program) => (
             <TerminalSessionDialog
@@ -1693,7 +1726,7 @@ export function ProjectTerminals(props: {
               program={program}
               single={Boolean(props.single)}
               freshLabel={launchName(program)}
-              operationError={operationError}
+              operationError={() => operationError()}
               programBlock={
                 launchBlocked(program) ? launchHint(program) : undefined
               }
@@ -1708,11 +1741,7 @@ export function ProjectTerminals(props: {
           </div>
         </Show>
       </Show>
-      <ManagedLaunchNotice controls={props.controls} />
-      <Show when={!props.controls.managedPreparing()}>
-        <Progress action={action} what={text[props.controls.activity()]} />
-      </Show>
-      <Show when={!stoppedRefusal()}>{operationError()}</Show>
+      <Show when={!terminal() && !entryRefused()}>{barAnswers()}</Show>
       <Show
         when={props.sandbox}
         fallback={
@@ -1770,6 +1799,7 @@ export function ProjectTerminals(props: {
           <Show when={!isRole() && terminal()}>{standaloneHeader}</Show>
         </div>
       </Show>
+      <Show when={terminal()}>{barAnswers()}</Show>
       <div
         class="terminal-panel"
         id={panelId}

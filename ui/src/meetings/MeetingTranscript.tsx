@@ -246,13 +246,6 @@ function TranscriptEditor(props: {
             {renamed ? text.refusal.speaker_name : text.refusal.segment_text}
           </p>
         </Show>
-        <Show when={failure()}>
-          {(cause) => (
-            <p class="press-answer" role="alert" ref={answer.place}>
-              {meetingError(cause())}
-            </p>
-          )}
-        </Show>
         <footer>
           <button
             type="button"
@@ -270,6 +263,13 @@ function TranscriptEditor(props: {
             {text.saveEdit}
           </button>
         </footer>
+        <Show when={failure()}>
+          {(cause) => (
+            <p class="press-answer" role="alert" ref={answer.place}>
+              {meetingError(cause())}
+            </p>
+          )}
+        </Show>
       </form>
     </dialog>
   );

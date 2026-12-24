@@ -31,11 +31,7 @@ import {
 import { ChevronRight } from "../team/icons";
 import { clientNames, terminalClient } from "../terminal/agents";
 import { namedArgs } from "./launch-account";
-import {
-  adoptionReason,
-  CoreRoleForm,
-  type RoleLaunchDefaults,
-} from "./CoreRoleForm";
+import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
 import type { RoleAdoption } from "./RoleAdoption";
 import {
   RoleControlLine,
@@ -43,12 +39,7 @@ import {
   unverifiedLaunch,
   useRoleControl,
 } from "./RoleControl";
-import {
-  DeafMark,
-  ManagedLaunchNotice,
-  roleStateLabel,
-  UnreadMail,
-} from "./RoleTabHeader";
+import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { createAnswerView, ErrorMessage, PressNote } from "./parts";
 import { rosterModel } from "./roster-model";
@@ -577,16 +568,6 @@ export function CoreRoster(props: {
   /** The refused start is of a role that waits here: its row says why. */
   const rowRefused = () =>
     waiting().some((role) => props.controls.startRefusal(role.key));
-  /**
-   * Without an agent the page has the start form above the list, whose role is
-   * "agent": its refused past session is answered here. What was pressed in a
-   * row is answered in the row, and other tabs answer for themselves.
-   */
-  const listError = () =>
-    !props.adding && !rowRefused() && props.controls.startRefusal("agent");
-  const answer = createAnswerView(listError, () =>
-    props.controls.action.running(),
-  );
   let addButton: HTMLButtonElement | undefined;
   let opener: HTMLButtonElement | undefined;
   const add = (from: HTMLButtonElement, seed?: RoleLaunchDefaults) => {
@@ -837,24 +818,6 @@ export function CoreRoster(props: {
             </For>
           </ul>
         </div>
-      </Show>
-      <Show when={listError()}>
-        {(error) => (
-          <div class="press-answer" ref={answer.place}>
-            <Show
-              when={props.controls.managedLaunchFor()}
-              fallback={
-                <StartError
-                  controls={props.controls}
-                  error={error()}
-                  texts={() => adoptionReason(error())}
-                />
-              }
-            >
-              <ManagedLaunchNotice controls={props.controls} />
-            </Show>
-          </div>
-        )}
       </Show>
     </section>
   );
