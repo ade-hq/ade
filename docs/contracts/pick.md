@@ -52,6 +52,8 @@ gets the whole digest as its name. Without a copy the file is not replaced (`os_
 `copy_failed`). To take the release's rules, the page sends `{"version": 2}`, which holds no change.
 When the system does not give the file, `os_error` carries the `path` and a `reason`: `no_access`,
 `is_folder`, or `system` with the system's own words in `system`.
+Until the file can be read, adehq starts no agent by itself. The owner can still start one on an
+account that they name, in a project with a plan or without one, since such a start asks no rules.
 
 | Field | Meaning |
 | --- | --- |

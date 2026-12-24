@@ -524,6 +524,8 @@ export const ru: typeof en = {
       file: (path: string) => `Файл: ${path}`,
       place: (line: number, column: number) =>
         `Строка ${String(line)}, символ ${String(column)}:`,
+      damagedStarts:
+        "Пока файл не исправлен, adehq сам агентов не запускает. Вы можете запустить агента вручную, если сами выберете аккаунт.",
       copyNote: "Перед заменой adehq сохранит копию файла рядом с ним.",
       savedWithCopy: (path: string) =>
         `Правила сохранены. Копия повреждённого файла: ${path}`,

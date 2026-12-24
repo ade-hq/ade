@@ -204,6 +204,30 @@ async fn the_owner_starts_and_restarts_an_agent_in_a_paused_project() {
 }
 
 /// Event: the computer restarted while the project stood on pause.
+/// Event: the policy file is damaged, and the person needs an agent before it is repaired. The
+/// page tells them that they can start one if they choose the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_starts_an_agent_on_a_chosen_account_while_the_policy_is_damaged() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let without_a_plan = core.project("without-a-plan");
+    core.write_pick_policy("{");
+
+    // The plan chooses by the policy.
+    let refused = start(&mut owner, &pair.project, "by-plan").await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "invalid_pick_policy",
+        "{refused}"
+    );
+    assert_no_launch(&core);
+
+    let second = &pair.second;
+    for project in [&pair.project, &without_a_plan] {
+        Working::start(&core, &mut owner, project, Some(second), second).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_waits_for_the_end_of_the_pause() {
     let mut core = Core::start_fixture(

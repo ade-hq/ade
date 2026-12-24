@@ -636,6 +636,7 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
                     {file().why} {text.correctFile}
                   </p>
                   <p>{text.file(file().path)}</p>
+                  <p>{text.damagedStarts}</p>
                 </>
               )}
             </Show>
@@ -670,12 +671,13 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
                 </p>
               )}
             </Show>
+            <p>{text.damagedStarts}</p>
           </div>
         )}
       </Show>
       <details
         class="pick-policy-advanced"
-        hidden={!editable()}
+        hidden={!editable() || (!!loadError() && !base())}
         open={advanced()}
         onToggle={(event) => {
           if (manualEditing()) {

@@ -2041,6 +2041,8 @@ const damagedLines = `{
     "${singleProject.id}": {"paused_models": [{"client": "codex", "model": "gpt-6.2-sol", "since": "2026-12-20T10:00:00Z", "reason_code": "operator_hold"}]}
   },
 }`;
+const damagedStarts =
+  "Пока файл не исправлен, adehq сам агентов не запускает. Вы можете запустить агента вручную, если сами выберете аккаунт.";
 const corrected = damagedLines.replace(/,\n}$/, "\n}");
 const sentPolicy = (page: Page) =>
   page.evaluate(() => Reflect.get(window, "pickPolicySent") as unknown);
@@ -2089,6 +2091,9 @@ for (const width of [390, 1024, 1200, 1440]) {
     );
     await expect(notice.getByText(`Файл: ${policyPath}`)).toBeVisible();
     await expect(notice.getByText("Строка 12, символ 4:")).toBeVisible();
+    await expect(
+      notice.getByText(damagedStarts, { exact: true }),
+    ).toBeVisible();
     await expect(notice.locator("mark")).toHaveText(",");
     const document = editor.getByRole("textbox", { name: text.document });
     await expect(document).toHaveValue(damagedLines);
@@ -2193,8 +2198,9 @@ for (const width of [390, 1440]) {
     );
     await expect(notice.getByText(`Файл: ${policyPath}`)).toBeVisible();
     await expect(
-      editor.getByRole("textbox", { name: labels.ru.document }),
-    ).toHaveCount(0);
+      notice.getByText(damagedStarts, { exact: true }),
+    ).toBeVisible();
+    await expect(editor.locator(".pick-policy-advanced")).toBeHidden();
     await capture(page, info, `ru-${width}-no-access`, notice);
     await editor
       .getByRole("button", { name: "Загрузить правила заново" })
@@ -2361,14 +2367,11 @@ test("shows a failed policy load and opens the editor for retry", async ({
   const editor = await open(page, "en", "unavailable");
   const disclosure = editor.locator(".pick-policy-advanced");
   const notice = editor.locator("div:has(+ .pick-policy-advanced)");
-  await expect(disclosure).toHaveJSProperty("open", true);
   await expect(notice.getByRole("alert")).toContainText(
     "Operating system error",
   );
-  await disclosure.locator("summary").click();
-  await expect(disclosure).toHaveJSProperty("open", false);
-  await expect(notice.getByRole("alert")).toBeVisible();
-  await disclosure.locator("summary").click();
+  // It would be empty without a policy.
+  await expect(disclosure).toBeHidden();
   await editor.getByRole("button", { name: "Reload policy" }).click();
   await expect(
     disclosure.getByRole("textbox", { name: labels.en.document }),

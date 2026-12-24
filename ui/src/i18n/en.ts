@@ -525,6 +525,8 @@ export const en = {
       file: (path: string) => `File: ${path}`,
       place: (line: number, column: number) =>
         `Line ${String(line)}, character ${String(column)}:`,
+      damagedStarts:
+        "Until the file is fixed, adehq starts no agents by itself. You can still start an agent yourself if you choose the account.",
       copyNote: "Before replacing the file, adehq saves a copy beside it.",
       savedWithCopy: (path: string) =>
         `Policy saved. Copy of the damaged file: ${path}`,
