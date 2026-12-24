@@ -261,15 +261,8 @@ function bridge(
         if (managed.install) managed.install.phase = "cancelled";
         break;
       case "start_managed":
-        managed.installed_version = managed.staged_version;
-        managed.staged_version = null;
         managed.install = null;
-        managed.process = { state: "running", version: managed.pin_version };
-        local.state = "connected";
-        local.version = managed.pin_version;
-        local.using_managed = true;
-        local.models = [];
-        local.job = null;
+        managed.transition = "starting";
         break;
       case "activate_managed":
         managed.failure = { code: "readiness" };
@@ -322,6 +315,17 @@ function bridge(
     managed.staged_version = managed.pin_version;
     managed.storage_path = "/home/owner/.local/share/ade/runtimes/ollama";
     managed.can_install = false;
+  });
+  window.addEventListener("ade-fixture-start-ready", () => {
+    managed.transition = null;
+    managed.installed_version = managed.staged_version;
+    managed.staged_version = null;
+    managed.process = { state: "running", version: managed.pin_version };
+    local.state = "connected";
+    local.version = managed.pin_version;
+    local.using_managed = true;
+    local.models = [];
+    local.job = null;
   });
   window.addEventListener("ade-fixture-stage-update", () => {
     managed.staged_version = "0.40.23";
@@ -756,6 +760,15 @@ async function captureManaged(
       exact: true,
     })
     .click();
+  await expect(engine.getByRole("status")).toHaveText(
+    ru
+      ? "Запускаем Ollama… В первый раз это может занять минуту"
+      : "Starting Ollama… The first start can take a minute",
+  );
+  await capture(page, info, `${language}-managed-starting`, undefined, engine);
+  await page.evaluate(() =>
+    dispatchEvent(new Event("ade-fixture-start-ready")),
+  );
   await expect(engine.getByRole("status")).toHaveText(
     ru ? "Запущена" : "Running",
   );
