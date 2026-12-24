@@ -56,7 +56,6 @@ const words = {
     keep: "Сохранить как заметку",
     thread: "Переписка агентов",
     askedYou: "вопрос вам",
-    read: "прочитано",
   },
   en: {
     noAnswer: "No answer from Лид for 9 h",
@@ -622,13 +621,15 @@ for (const width of [390, 1440]) {
       .locator(`[data-message="${leadSilent}"]`);
     const field = message.getByRole("textbox");
     await field.fill("Да, проверяем.");
-    // The task is read again, with this question still open: the list of
-    // questions is there before the thread, and only a new thread says "read".
-    const other = page.locator(`[data-message="${bothSilent}"]`);
-    await expect(other).not.toContainText(ru.read);
+    // The task is read again, with this question still open. The list of
+    // questions comes before the thread, and only a new thread has the answer.
     await waitingCore(page, "settle", bothSilent);
-    await expect(other.getByRole("textbox")).toHaveCount(0);
-    await expect(other).toContainText(ru.read);
+    await expect(
+      page.locator(`[data-message="${bothSilent}"]`).getByRole("textbox"),
+    ).toHaveCount(0);
+    await expect(
+      page.locator(`[data-message="${bothSilent.slice(0, -1)}e"]`),
+    ).toBeVisible();
     await expect(field).toHaveValue("Да, проверяем.");
     await expect(field).toBeFocused();
 

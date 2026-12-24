@@ -1197,15 +1197,29 @@ function controlBridge(setup: BridgeSetup) {
       if (!waiting || !mail) return;
       waiting.answered.add(id);
       waiting.late.add(id);
-      const message: Common_TaskMail = {
-        ...mail,
-        delivery: { ...mail.delivery, state: "acked" },
-      };
-      // A task that is read again says so in its thread.
-      waiting.thread = waiting.thread?.map((item) =>
-        item.id === id ? message : item,
-      );
-      publish("mail.updated", { message });
+      // The other role's answer is in the thread of a task that is read again.
+      if (
+        mail.kind === "question" &&
+        mail.from.kind === "role" &&
+        waiting.thread
+      )
+        waiting.thread = [
+          {
+            ...mail,
+            id: `${id.slice(0, -1)}e`,
+            from: mail.to,
+            to: mail.from,
+            kind: "answer",
+            text: "Уже решили.",
+            reply_to: id,
+            sent_at: new Date().toISOString(),
+            raised: undefined,
+          },
+          ...waiting.thread,
+        ];
+      publish("mail.updated", {
+        message: { ...mail, delivery: { ...mail.delivery, state: "acked" } },
+      });
     } else {
       waiting?.failing.clear();
       for (const whole of Object.values(waiting?.wholeInputs ?? {}))
