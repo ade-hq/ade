@@ -16,6 +16,13 @@ const tapEvents = [
 ] as const;
 
 /**
+ * What xterm sends its rows for a finger's move, and then for each frame that
+ * they run on after a quick lift. An undocumented name, read in 6.1.0-beta.340:
+ * "stops rows that run on" in terminal-keys.spec.ts turns red if it changes.
+ */
+const MOVED = "-xterm-gesturechange";
+
+/**
  * Call it once the terminal is open: xterm's own listeners on the document have
  * to come first, for they decide whether the touch is taken. `mayScroll` says
  * whether a finger may scroll now, as it does for the wheel.
@@ -26,9 +33,18 @@ export function handleTouch(
 ): () => void {
   const page = screen.ownerDocument;
   let tap: { id: number; x: number; y: number; at: number } | undefined;
+  /** Set from a move of the rows until the next frame, which may move them on. */
+  let moving = 0;
+
+  function onMoved() {
+    cancelAnimationFrame(moving);
+    moving = requestAnimationFrame(() => (moving = 0));
+  }
 
   function onStart(event: TouchEvent) {
-    const touch = event.touches.length === 1 ? event.touches[0] : undefined;
+    // A finger on rows that still run on stops them, and does not tap.
+    const touch =
+      event.touches.length === 1 && !moving ? event.touches[0] : undefined;
     tap = touch && {
       id: touch.identifier,
       x: touch.clientX,
@@ -61,6 +77,8 @@ export function handleTouch(
       !start ||
       touch?.identifier !== start.id ||
       event.timeStamp - start.at > TAP_MS ||
+      // Another finger is still down, on the rows or beside them.
+      event.touches.length > 0 ||
       // Nobody took the touch: the browser makes the mouse events itself.
       !event.defaultPrevented
     )
@@ -82,11 +100,14 @@ export function handleTouch(
       );
   }
 
+  screen.addEventListener(MOVED, onMoved);
   screen.addEventListener("touchstart", onStart, { passive: true });
   screen.addEventListener("touchmove", onMove, { passive: true });
   screen.addEventListener("touchcancel", onCancel);
   page.addEventListener("touchend", onEnd);
   return () => {
+    cancelAnimationFrame(moving);
+    screen.removeEventListener(MOVED, onMoved);
     screen.removeEventListener("touchstart", onStart);
     screen.removeEventListener("touchmove", onMove);
     screen.removeEventListener("touchcancel", onCancel);
