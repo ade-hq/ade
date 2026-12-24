@@ -51,8 +51,7 @@ pub(super) fn resize<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, size: S
     // wrap again, its rows stay in the history as they are, whole, unless some
     // of them come down.
     let (upper, lower) = shown.rows.split_at(usize::from(shown.cursor.0) + 1);
-    let own = upper.iter().skip(1).all(|row| row.joined);
-    let stays = own || size.cols == old.cols;
+    let stays = size.cols == old.cols || upper.iter().skip(1).all(|row| row.joined);
     // Rows that can come down onto the screen: one for each that is added to it
     // while the cursor is in the last one, and one for each that a wider line
     // gives up.
@@ -68,22 +67,25 @@ pub(super) fn resize<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, size: S
             wanted += joined(upper);
         }
     }
-    let above = if stays && wanted == 0 { 0 } else { reach };
+    let above = if stays { wanted.min(reach) } else { reach };
     let mut rows = line_before(screen, 0, true, above);
     let mut taken = rows.len();
     let mut edge = taken;
     if let Some(first) = shown.rows.first_mut() {
         first.joined = edge > 0;
     }
-    // The history can hold that line in rows of an earlier width. They get the
-    // one of the rows they come beside, so that nothing is cut off them.
-    let (on, cols) = if own {
-        (0, width)
-    } else {
-        let more = shown.rows.iter().skip(1).take_while(|row| row.joined);
-        (1 + more.count(), usize::from(old.cols))
-    };
-    if rows.iter().any(|row| row.cells.len() != cols) {
+    // The history can hold that line in rows of an earlier width. None of it is
+    // cut off, and no more rows come down than would have with their ends cut.
+    let cols = usize::from(old.cols);
+    let mut more = 0;
+    if stays {
+        wanted -= edge;
+        rows = fit(&rows, width);
+        more = rows.len() - edge;
+        edge = rows.len();
+    } else if rows.iter().any(|row| row.cells.len() != cols) {
+        let next = shown.rows.iter().skip(1);
+        let on = 1 + next.take_while(|row| row.joined).count();
         rows.extend(shown.rows.drain(..on));
         rows = wrap(&cells(&rows), cols);
         rows.resize_with(rows.len().max(on), || Row {
@@ -92,9 +94,7 @@ pub(super) fn resize<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, size: S
         });
         edge = rows.len() - on;
     }
-    if stays {
-        wanted = wanted.saturating_sub(edge);
-    } else if size.cols > old.cols {
+    if !stays && size.cols > old.cols {
         wanted += edge;
     }
     rows.append(&mut shown.rows);
@@ -109,7 +109,7 @@ pub(super) fn resize<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, size: S
     let unread = history - taken;
     let base = unread + lines.len() + edge;
     let mut buffer = Buffer {
-        unread,
+        fixed: unread + more,
         above: unread + lines.len(),
         rows,
         base,
@@ -151,7 +151,7 @@ pub(super) fn resize<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>, size: S
             }
         }
         let mut buffer = Buffer {
-            unread: 0,
+            fixed: 0,
             above: 0,
             rows: std::mem::take(&mut over.rows),
             base: 0,
@@ -282,6 +282,29 @@ fn wrap(cells: &[vt100::Cell], cols: usize) -> Vec<Row> {
     }
 }
 
+/// Rows of a line with those wider than `cols` wrapped to it. Where that leaves
+/// a short row it is the first, the farthest from the rest of the line.
+fn fit(rows: &[Row], cols: usize) -> Vec<Row> {
+    let wide = |row: &Row| row.cells.len() > cols;
+    let mut fitted = Vec::with_capacity(rows.len());
+    for run in rows.chunk_by(|row, next| wide(row) == wide(next)) {
+        if !run.iter().any(wide) {
+            fitted.extend_from_slice(run);
+            continue;
+        }
+        let cells = cells(run);
+        let (short, full) = cells.split_at(cells.len() % cols);
+        if !short.is_empty() {
+            fitted.extend(wrap(short, cols));
+        }
+        fitted.extend(wrap(full, cols));
+    }
+    for row in fitted.iter_mut().skip(1) {
+        row.joined = true;
+    }
+    fitted
+}
+
 /// Draws rows from the top of an empty screen, in and with the default style.
 /// Those that do not fit scroll into the history.
 fn draw(rows: &[Row], cols: usize, text: &mut String) {
@@ -343,8 +366,8 @@ fn push(text: &mut String, sequence: std::fmt::Arguments<'_>) {
 
 /// The rows of a terminal, counted from the start of its history.
 struct Buffer {
-    /// Rows at the start that were not read. They stay where they are.
-    unread: usize,
+    /// How many rows stay in the history whatever happens.
+    fixed: usize,
     /// Rows before `rows`.
     above: usize,
     rows: Vec<Row>,
@@ -372,7 +395,7 @@ impl Buffer {
         for _ in old..new {
             // Rows come back from the history only while the cursor is in the
             // last row.
-            if self.base > self.unread && self.count() <= self.base + self.cursor + pulled + 1 {
+            if self.base > self.fixed && self.count() <= self.base + self.cursor + pulled + 1 {
                 self.base -= 1;
                 pulled += 1;
             } else {
@@ -409,7 +432,7 @@ impl Buffer {
         }
         self.rows = rows;
         for _ in 0..removed {
-            if self.base > self.unread {
+            if self.base > self.fixed {
                 self.base -= 1;
                 continue;
             }
