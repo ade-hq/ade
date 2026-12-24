@@ -867,6 +867,15 @@ export const en = {
     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
     conversationOpen: (terminal: string) =>
       `This conversation is open in the terminal “${terminal}”. End it there, then continue here.`,
+    /** An older Antigravity takes the person's own settings, which lead off the subscription. */
+    antigravityRoute: {
+      provider: (version: string) =>
+        `The agent was not started: in this version of Antigravity, your modelProvider setting would move it from the subscription to paying by an API key. Update Antigravity to ${version} or later, or remove modelProvider.`,
+      cloud: (version: string) =>
+        `The agent was not started: in this version of Antigravity, signing in through Google Cloud (the enableAdc setting) would move it from the subscription to paying through Google Cloud. Update Antigravity to ${version} or later, or switch enableAdc off.`,
+      both: (version: string) =>
+        `The agent was not started: in this version of Antigravity, your modelProvider and enableAdc (Google Cloud sign-in) settings would move it from the subscription to paying by an API key or through Google Cloud. Update Antigravity to ${version} or later, or remove both settings.`,
+    },
     /** OpenCode does not start without a model the person chose or set. */
     openCodeModel: {
       notChosen:
@@ -1797,6 +1806,11 @@ export const en = {
         /** The refusal of a resume: the update alone does not help that session. */
         tooOldToResume: (client: string) =>
           `The session was not resumed: the ${client} version is too old or unknown. Update ${client} and start a new session.`,
+        /** The same for a client whose session goes on after the update. */
+        tooOldUntilUpdated: (client: string) =>
+          `The session was not resumed: the ${client} version is too old or unknown. Update ${client} and try again.`,
+        offToResume: (client: string) =>
+          `The session was not resumed: hooks are switched off in the ${client} settings, and without them ${appName} cannot see what the agent does. Switch them on and try again.`,
         beforeStart: `At the start Codex will ask about ${appName}'s hooks: trust them, and ${appName} will see what the agent is doing and when it waits for you.`,
         asks: `The agent waits for your answer: Codex asks whether to trust ${appName}'s hooks. Answer in the agent's tab: through the hooks ${appName} sees what the agent is doing.`,
         asksShort: `Answer Codex about ${appName}'s hooks`,

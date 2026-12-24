@@ -112,7 +112,7 @@ import type { ProjectTerminalActions } from "./ProjectTerminals";
 import type { RolePlaces } from "./RolePlace";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
 import {
-  adoptionReason,
+  adoptionText,
   writesInDialogue,
   type RoleLaunchDefaults,
 } from "./CoreRoleForm";
@@ -280,7 +280,7 @@ export function SingleAgent(props: {
               <StartError
                 controls={props.controls}
                 error={error()}
-                texts={() => adoptionReason(error())}
+                texts={adoptionText}
               />
             )}
           </Show>
