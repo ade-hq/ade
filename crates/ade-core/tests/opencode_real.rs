@@ -14,6 +14,9 @@
 //! core against the core. The second needs neither program too and runs before the others: a
 //! session goes on only when the end of its last process is proved, and the core can prove an end
 //! only inside a delegated unit of the user's systemd.
+//!
+//! One case has a real model instead of the script: a small one of an open licence, in the server
+//! ADE pins for local models, on the same loopback. It runs in a job of its own.
 #![cfg(feature = "test-loopback")]
 
 use std::{
@@ -54,6 +57,10 @@ const TRACE: &str = "trace.jsonl";
 const LOG: &str = "core.log";
 /// What the person types where a provider's key belongs. No provider made it.
 const TYPED: &str = "made-up-words-of-no-provider";
+/// How the account's settings name the real model.
+const REAL_MODEL: &str = "local/small";
+/// A hosted runner's processor reads 9000 tokens, about what the client sends, in 100 s.
+const REAL_TURN: Duration = Duration::from_secs(10 * 60);
 /// What this file asks the core for. `control` is not among it: the core grants it only inside a
 /// delegated unit, and the first case also runs outside of one.
 const FEATURES: [&str; 3] = ["agents", "accounts", "usage"];
@@ -1010,6 +1017,26 @@ impl Bench {
         serde_json::from_str(&self.environment(project, "OPENCODE_CONFIG_CONTENT")).unwrap()
     }
 
+    /// The model's messages in the tab's session, as the client's own server keeps them.
+    fn model_messages(&mut self, project: &Project) -> Vec<Value> {
+        let session = self.session(project);
+        let password = self.environment(project, "OPENCODE_PASSWORD");
+        let port = self.port(project);
+        let output = Command::new("curl")
+            .args(["--silent", "--fail", "--max-time", "10"])
+            .args(["--user", &format!("opencode:{password}")])
+            .arg(format!(
+                "http://127.0.0.1:{port}/api/session/{session}/message?limit=200&order=asc"
+            ))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "the session's messages");
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut messages = answer["data"].as_array().unwrap().clone();
+        messages.retain(|message| message["type"] == "assistant");
+        messages
+    }
+
     /// Gives the tab's session another model, by the request the client itself sends for it.
     fn changes_model(&mut self, project: &Project, model: &str) {
         let session = self.session(project);
@@ -1260,6 +1287,47 @@ fn start_provider(root: &Path, answers: Vec<Value>) -> (Provider, String) {
         thread::sleep(Duration::from_millis(50));
     }
     (provider, format!("http://127.0.0.1:{port}"))
+}
+
+/// The real model on loopback, without a key, in the server that ADE pins for local models.
+fn start_model() -> (Provider, String) {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string();
+    let server = Command::new(required("ADE_MODEL_SERVER"))
+        .args(["--host", "127.0.0.1", "--port", &port, "--alias", "small"])
+        .args(["--ctx-size", "32768", "--parallel", "1", "--device", "none"])
+        .args(["--no-webui", "--metrics", "--offline", "--model"])
+        .arg(required("ADE_MODEL_FILE"))
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut server = Provider(server);
+    let url = format!("http://127.0.0.1:{port}");
+    let deadline = Instant::now() + 5 * BOUND;
+    while fetched(&format!("{url}/health")).is_none() {
+        if let Some(status) = server.0.try_wait().unwrap() {
+            panic!("the model's server did not start: {status}");
+        }
+        assert!(Instant::now() < deadline, "the model is not loaded");
+        thread::sleep(Duration::from_millis(200));
+    }
+    (server, url)
+}
+
+/// What a server on loopback answers, once it answers without an error.
+fn fetched(url: &str) -> Option<String> {
+    let output = Command::new("curl")
+        .args(["--silent", "--fail", "--max-time", "10", url])
+        .output()
+        .unwrap();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).unwrap())
 }
 
 #[derive(Debug)]
@@ -2157,4 +2225,118 @@ fn a_key_typed_in_the_sign_in_tab_sets_up_an_account_that_stays_metered() {
     assert_eq!(account["kind"], "api_key", "{account}");
     let limits = row(&limits, "account_id");
     assert_eq!(limits["metered"], true, "{limits}");
+}
+
+/// No script here, so the case judges what ADE makes of the turn and never the model's words: the
+/// turn ends, it has an answer, its tokens are counted once and the tab waits for the next message.
+/// Whether the model used a tool is printed.
+#[test]
+#[ignore = "needs a real model; its own job in opencode-real.yml runs it"]
+fn a_real_model_answers_a_turn_that_ends_and_is_counted_once() {
+    const PROMPT: &str = "Read the file note.txt with the read tool and tell me the word in it.";
+    let (_model, url) = start_model();
+    let mut bench = Bench::start(Vec::new());
+    bench.settings(|settings| {
+        settings["model"] = json!(REAL_MODEL);
+        settings["providers"]["local"] = json!({
+            "name": "Local",
+            "package": "@opencode/ai/providers/openai-compatible",
+            "settings": {"baseURL": format!("{url}/v1")},
+            "models": {"small": {
+                "capabilities": {"tools": true, "input": ["text"], "output": ["text"]},
+                "limit": {"context": 32_768, "output": 1_024},
+            }},
+        });
+        // So small a model can go from tool to tool without an end.
+        settings["agents"] = json!({"build": {"steps": 4}});
+    });
+    let project = bench.project("one");
+    fs::write(project.path.join("note.txt"), "heron\n").unwrap();
+    let started = Instant::now();
+    bench.launch(&project, PROMPT, json!({"model": REAL_MODEL}));
+    bench.until("the model works on the turn", |bench| {
+        bench.state(&project) == "running"
+    });
+    loop {
+        let agent = bench.tab(&project)["agent"].clone();
+        if agent["state"] == "waiting_input" && agent["idle_confirmed_at"].is_string() {
+            break;
+        }
+        // Nobody knows what such a model asks for. The person says yes to it.
+        if agent["state"] == "waiting_approval" {
+            eprintln!("the model's turn waits for the person, who says yes");
+            bench.confirms(&project);
+        }
+        assert!(
+            started.elapsed() < REAL_TURN,
+            "the turn does not end: {}",
+            bench.picture()
+        );
+        thread::sleep(Duration::from_millis(500));
+    }
+    eprintln!("the turn took {:?}", started.elapsed());
+    eprintln!("{}", bench.picture());
+
+    let tab = bench.tab(&project);
+    assert_eq!(tab["agent"]["last_error"], Value::Null, "{tab}");
+    assert_eq!(tab["agent"]["model"], REAL_MODEL, "{tab}");
+    let messages = bench.model_messages(&project);
+    let mut answer = String::new();
+    let mut expected = Tokens::default();
+    for message in &messages {
+        // What the turn ends with is the answer, not what the model says on its way to a tool.
+        answer.clear();
+        assert_eq!(message["error"], Value::Null, "{message}");
+        assert_eq!(message["model"]["providerID"], "local", "{message}");
+        let tokens = &message["tokens"];
+        let count = |value: &Value| value.as_u64().unwrap_or_else(|| panic!("{message}"));
+        let reasoning = count(&tokens["reasoning"]);
+        let output = count(&tokens["output"]) + reasoning;
+        let step = [
+            count(&tokens["input"]),
+            count(&tokens["cache"]["read"]),
+            output,
+            reasoning,
+        ];
+        expected = add(expected, step);
+        for part in message["content"].as_array().unwrap() {
+            if part["type"] == "tool" {
+                let (name, state) = (&part["name"], &part["state"]);
+                eprintln!("tool call: {name} {} {}", state["status"], state["input"]);
+            } else if part["type"] == "text" {
+                answer += part["text"].as_str().unwrap();
+            }
+        }
+    }
+    eprintln!("the answer: {answer:?}, tokens {expected:?}");
+    assert!(!answer.trim().is_empty(), "the turn ends with an answer");
+    // The person sees it in the tab: a word of its last line that they did not write themselves.
+    let line = answer.trim().lines().last().unwrap();
+    let words = line.split(|letter: char| !letter.is_alphanumeric());
+    let own = words.filter(|word| !PROMPT.contains(word));
+    match own.max_by_key(|word| word.len()) {
+        Some(word) => bench.until("the answer is on the screen", |bench| {
+            bench.shown(&project, word) > 0
+        }),
+        None => eprintln!("every word of the last line is the person's: read the screen above"),
+    }
+
+    // The client's own text is long, and the server wrote at least what is counted.
+    let [input, cached, output, _] = expected;
+    assert!(input + cached > 1_000 && output > 0, "{expected:?}");
+    let metrics = fetched(&format!("{url}/metrics")).unwrap();
+    let written = metrics
+        .lines()
+        .find_map(|line| line.strip_prefix("llamacpp:tokens_predicted_total "))
+        .and_then(|count| count.trim().parse::<u64>().ok())
+        .expect("the server's own count");
+    assert!(output <= written, "{output} counted, {written} written");
+    bench.expect_counted(&project, expected);
+
+    assert_eq!(bench.state(&project), "waiting_input");
+    assert_eq!(
+        bench.sent(),
+        Vec::<Value>::new(),
+        "nothing for the stand-in"
+    );
 }
