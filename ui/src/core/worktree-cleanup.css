@@ -24,19 +24,6 @@
   font-weight: 600;
 }
 
-/* ADE-610: the heading of a long list opens it, as the shell's collapsible row
-   does, in the size of the other headings here. */
-.wt-cleanup .row-heading {
-  padding-block: 0;
-}
-
-.wt-cleanup .row-toggle {
-  min-block-size: var(--touch-target);
-  padding: 0;
-  font-size: inherit;
-  font-weight: inherit;
-}
-
 .wt-cleanup-note {
   padding-block-end: var(--space-2);
   color: var(--text-muted);
