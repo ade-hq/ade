@@ -128,7 +128,7 @@ export function LinkActions(props: {
 
     function onPress(event: MouseEvent) {
       const taken = mouseTaken();
-      press = linkPress(event, mac, taken);
+      press = linkPress(event, mac, false);
       // Alt with a click moves a shell's cursor by arrow keys. A program that
       // takes the mouse must not get them for a press that is not its own.
       terminal.options.altClickMovesCursor = !taken;

@@ -598,7 +598,7 @@ export function TerminalView(props: {
       ? handleTouch(
           terminal.screenElement,
           mayScroll,
-          (x, y) => takeTap?.(x, y) ?? false,
+          (x, y) => !takeTap && x + y < 0,
         )
       : undefined;
     const resizeObserver = new ResizeObserver(scheduleFit);
@@ -901,7 +901,7 @@ export function TerminalView(props: {
               title={strings.terminal.output.title}
               aria-controls={actionsOpen() ? actionsId : undefined}
               aria-expanded={actionsOpen() ? "true" : "false"}
-              onClick={() => (actionsOpen() ? closeActions() : showActions())}
+              onClick={() => actionsOpen() && closeActions()}
             >
               <ListIcon />
               <span aria-hidden="true">{strings.terminal.output.short}</span>
