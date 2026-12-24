@@ -469,11 +469,9 @@
 }
 
 /* A name that leads to the role's terminal: one line, whole in its tooltip.
-   The holder stops clipping, so the focus ring shows, and a long name must
-   not widen its step. */
+   The holder stops clipping, so the focus ring shows. */
 .stepper-holder:has(> .team-link) {
   display: block;
-  min-inline-size: 0;
   overflow: visible;
 }
 

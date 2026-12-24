@@ -180,7 +180,7 @@ impl Look<'_> {
                 return Ok(Some(self.broken(Reason::Refused, end)));
             }
             (Some(end), Some(TurnOutcome::SignedOut)) => {
-                return Ok(Some(self.broken(Reason::SignedOut, end)));
+                return Ok(Some(self.broken(Reason::TurnFailed, end)));
             }
             _ => {}
         }

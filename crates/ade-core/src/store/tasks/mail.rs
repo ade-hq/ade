@@ -650,7 +650,7 @@ pub(in crate::store) fn repeat_notices(
     connection.execute(
         "UPDATE messages SET state = 'queued', acked_at = NULL, delivered_at = NULL,
              delivered_terminal_id = NULL, delivered_generation = NULL, nudge = NULL
-         WHERE to_role_id = ?1 AND kind = 'notice' AND state = 'acked' AND deliveries = 1
+         WHERE to_role_id = ?1 AND kind = 'notice' AND state = 'acked' AND deliveries = 0
              AND json_extract(notice, '$.event') IN ('hand_in', 'verdict', 'worker_stopped')
              AND EXISTS (
                  SELECT 1 FROM (
