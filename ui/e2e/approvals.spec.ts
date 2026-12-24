@@ -501,7 +501,7 @@ const why: Record<string, string> = {
   ignored_files: "В папке есть игнорируемые файлы",
   cli_write: "Запрос из командной строки без сессии",
   cli_session: "Доступ из командной строки на неделю",
-  unmeasured_limit: "расход подписки не измерить, а у проекта стоит предел",
+  unmeasured_limit: "Расход подписки не измерить, а у проекта стоит предел",
 };
 
 /** The same reasons, short, as the closed row names them. */
