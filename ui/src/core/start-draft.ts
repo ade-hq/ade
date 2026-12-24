@@ -143,7 +143,7 @@ type ReplaceValues = {
 /**
  * What stands in the open «Заменить агента». The header that shows the form
  * leaves the page without a connection; the form is open again with it, until
- * the person closes it or the agent is replaced (ADE-673).
+ * the person closes it, chooses another tab or the agent is replaced (ADE-673).
  */
 export function createReplaceDraft() {
   let open: string | undefined;
@@ -162,6 +162,10 @@ export function createReplaceDraft() {
     },
     close(form: string) {
       if (open === form) open = undefined;
+    },
+    /** Another tab of «Терминалы» is chosen: the form goes with its header. */
+    leaveTab() {
+      if (open?.startsWith("terminals:")) open = undefined;
     },
     /** `start` is what the form opens with. */
     fields(

@@ -218,3 +218,13 @@ test("«Заменить агента» is open again with its fields for the sa
   expect(anew.account[0]()).toBe("b");
   expect(draft.profile.language[0]()).toBeUndefined();
 });
+
+test("another tab of «Терминалы» closes its «Заменить агента», not the one on «Обзор»", () => {
+  const draft = createReplaceDraft();
+  draft.open("terminals:role:1");
+  draft.leaveTab();
+  expect(draft.isOpen("terminals:role:1")).toBe(false);
+  draft.open("overview:role:1");
+  draft.leaveTab();
+  expect(draft.isOpen("overview:role:1")).toBe(true);
+});
