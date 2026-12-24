@@ -371,13 +371,14 @@ test("a replaced folder is named on both pages and taken by one press", async ({
   await openLimits(page, 390, 844);
   const row = limitsOf(page, claudeId);
   await expect(row).toContainText(replaced);
-  await expect(row).not.toContainText("34");
   await expect(limitsOf(page, qwenId)).toContainText(
     "Папки аккаунта нет: лимиты не читаются",
   );
   await expect(limitsOf(page, antigravityId)).toContainText("21");
   await row.locator("[data-usage-row]").first().click();
   await expect(row.getByText("Папка аккаунта недоступна")).toBeVisible();
+  // The former folder's numbers are nowhere, in the opened row too.
+  await expect(row).not.toContainText("34");
   await row.getByRole("link", { name: "Открыть в «Аккаунтах»" }).click();
 
   const claude = accountOf(page, claudeId);
@@ -452,7 +453,11 @@ async function draw(page: Page, info: TestInfo, name: string) {
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(width);
-  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    // In a full page shot the sticky bar covers rows unless it is at the top.
+    window.scrollTo(0, 0);
+  });
   await shot(page, {
     path: info.outputPath(`replaced-folder-${name}-${width}.png`),
     fullPage: true,

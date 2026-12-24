@@ -126,7 +126,7 @@ function QwenConsoleAction(props: { account: LimitsAccount; hint?: boolean }) {
 
 function StaleChip(props: { account: LimitsAccount }) {
   return (
-    <Show when={props.account.reading.state === "stale"}>
+    <Show when={props.account.reading.state === "stale" && !props.account.home}>
       <span class="usage-chip">{text.stale}</span>
     </Show>
   );
@@ -307,9 +307,10 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
   const [allProjects, setAllProjects] = createSignal(false);
   let projects: HTMLUListElement | undefined;
   const reading = () => props.account.reading;
+  // The last numbers belong to the former folder, so a refused one shows none.
   const windows = () => {
     const current = reading();
-    return "windows" in current ? current : null;
+    return "windows" in current && !props.account.home ? current : null;
   };
   const why = () =>
     signedOut(props.account) ? null : limitStatus(props.account);
@@ -902,10 +903,12 @@ function AccountCells(
   );
 }
 
-/** When the reading was taken; nothing for an account without one. */
+/** When the shown reading was taken; nothing for an account without one. */
 function ReadTime(props: { account: LimitsAccount }) {
   const at = () =>
-    "read_at" in props.account.reading ? props.account.reading.read_at : null;
+    "read_at" in props.account.reading && !props.account.home
+      ? props.account.reading.read_at
+      : null;
   return <Show when={at()}>{(time) => strings.usage.moment(time())}</Show>;
 }
 
