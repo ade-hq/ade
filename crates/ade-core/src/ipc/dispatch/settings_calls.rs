@@ -132,6 +132,7 @@ impl Service {
     ) -> Result<(Value, bool)> {
         match setting.id.as_str() {
             "language"
+            | "theme"
             | "terminal_screen_reader"
             | "terminal_option_as_meta"
             | "developer_mode"

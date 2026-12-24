@@ -363,6 +363,8 @@ mod tests {
             ("terminal_screen_reader", json!(false)),
             ("developer_mode", json!(false)),
             ("show_deploy", json!(true)),
+            // ADE-204: the theme follows each device's scheme by default.
+            ("theme", json!("system")),
             // The web bundle's own default (ui/src/terminal/preferences.ts).
             ("terminal_option_as_meta", json!(false)),
             ("skip_folder_trust", json!(config.skip_folder_trust)),

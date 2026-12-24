@@ -157,6 +157,66 @@ pub fn interface_locale() -> Option<String> {
     }
 }
 
+/// The colour scheme the system states (ADE-204), as the interface reads it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SystemScheme {
+    Dark,
+    Light,
+    /// The system states no preference.
+    #[serde(rename = "none")]
+    Unstated,
+}
+
+/// The colour scheme from the desktop portal. The window's own theme cannot tell "no preference"
+/// from light on Linux: tao 0.38 reads the same setting and answers light for both. A desktop
+/// without the portal states none. `None` elsewhere: Windows and macOS always state a scheme, and
+/// the window's theme is it.
+#[cfg(target_os = "linux")]
+pub async fn system_scheme() -> Option<SystemScheme> {
+    use std::time::Duration;
+
+    use zbus::{OwnedVariant, Variant};
+
+    // `Read` answers a variant inside a variant.
+    fn number(value: &Variant<'_>) -> Option<u32> {
+        match value {
+            Variant::U32(number) => Some(*number),
+            Variant::Variant(inner) => number(inner),
+            _ => None,
+        }
+    }
+
+    let result = tokio::time::timeout(Duration::from_secs(1), async {
+        let bus = zbus::Connection::session().await?;
+        let proxy = zbus::Proxy::new(
+            &bus,
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+        )
+        .await?;
+        proxy
+            .call::<_, _, OwnedVariant>("Read", &("org.freedesktop.appearance", "color-scheme"))
+            .await
+    })
+    .await;
+    let stated = result
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|value| number(&value));
+    Some(match stated {
+        Some(1) => SystemScheme::Dark,
+        Some(2) => SystemScheme::Light,
+        _ => SystemScheme::Unstated,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn system_scheme() -> Option<SystemScheme> {
+    None
+}
+
 /// The system's interface language as a BCP 47 tag, where no page can tell it: on Linux
 /// `interface_locale`, elsewhere the first of the languages the user chose in the system, which
 /// WebView2 and WKWebView follow too.

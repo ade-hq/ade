@@ -1306,6 +1306,17 @@ fn role_tab_can_read_and_change_registered_settings() {
         true
     );
     assert_eq!(run(&["reset", "terminal_screen_reader"], 0)["value"], false);
+    // ADE-204: the theme is an app setting the core keeps (core-ipc 20).
+    let theme = owner.call("settings.get", json!({"id":"theme"}), None);
+    assert_eq!(theme["value"], "system");
+    assert_eq!(theme["configured"], false);
+    assert_eq!(run(&["set", "theme", "light"], 0)["value"], "light");
+    let theme = owner.call("settings.get", json!({"id":"theme"}), None);
+    assert_eq!(theme["value"], "light");
+    assert_eq!(theme["configured"], true);
+    let invalid = run(&["set", "theme", "auto"], 1);
+    assert_eq!(invalid["code"], "invalid_argument");
+    assert_eq!(run(&["reset", "theme"], 0)["value"], "system");
     assert_eq!(run(&["set", "show_deploy", "false"], 0)["value"], false);
     assert_eq!(
         owner.call(

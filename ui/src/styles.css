@@ -64,7 +64,7 @@
     U+F400-F533;
 }
 
-/* Colours come from the theme block (shell/themes/dark.css). */
+/* Colours come from the theme blocks (shell/themes/). */
 :root {
   --font-ui: Inter, system-ui, sans-serif;
   --font-terminal: "JetBrains Mono", ui-monospace, monospace;

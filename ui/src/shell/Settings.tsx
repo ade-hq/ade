@@ -56,6 +56,7 @@ import {
   UsersIcon,
 } from "./icons";
 import { opensInPlace } from "./Sections";
+import { isThemeChoice, themeChoice } from "./themes";
 
 const text = strings.shell;
 
@@ -203,6 +204,18 @@ function languageOptions() {
   );
 }
 
+/** «Тёмная», «Светлая», «Как в системе», in the registry's order (ADE-204). */
+function themeOptions() {
+  const allowed = settingsRegistry.find(
+    (setting) => setting.id === "theme",
+  )?.allowed;
+  return (Array.isArray(allowed) ? allowed : []).flatMap((choice) =>
+    isThemeChoice(choice)
+      ? [{ value: choice, label: text.theme.names[choice] }]
+      : [],
+  );
+}
+
 function General(props: { offerDeveloper: boolean; panelKey: string }) {
   const core = useCore();
   const action = createAction(core);
@@ -230,6 +243,23 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
           options={languageOptions()}
           onChange={(value) =>
             void action.run(() => savePreference(core, "language", value))
+          }
+        />
+      </div>
+    ),
+    theme: () => (
+      <div class="theme-setting settings-row">
+        <span class="settings-row-text">
+          <span id="settings-theme-label">{settingText("theme", "label")}</span>
+          <span class="muted">{settingText("theme", "description")}</span>
+        </span>
+        <Dropdown
+          label={settingText("theme", "label")}
+          value={themeChoice()}
+          disabled={action.running()}
+          options={themeOptions()}
+          onChange={(value) =>
+            void action.run(() => savePreference(core, "theme", value))
           }
         />
       </div>

@@ -2,6 +2,7 @@ import { onSettled } from "solid-js";
 import type { CoreActions } from "../data/projects-source";
 import { CoreError, type CoreClient } from "../ipc/client";
 import { setDeveloperMode } from "../shell/developer";
+import { setThemeChoice } from "../shell/themes";
 import { setLanguage } from "../strings";
 import { setOptionAsMeta, setScreenReaderMode } from "../terminal/preferences";
 
@@ -17,6 +18,9 @@ const apply = {
   },
   developer_mode(value: unknown) {
     if (typeof value === "boolean") setDeveloperMode(value);
+  },
+  theme(value: unknown) {
+    if (typeof value === "string") setThemeChoice(value);
   },
 };
 
@@ -101,7 +105,9 @@ export function syncPreferences(core: CoreActions | undefined) {
               active &&
               started === revision &&
               core?.terminalClient() === client &&
-              result.configured
+              // The theme's copy follows a reset too, or the next start
+              // would show the choice that was reset (ADE-204).
+              (result.configured || id === "theme")
             )
               apply[id](result.value);
           }),

@@ -8,17 +8,22 @@ import type {
   Common_ClientIcon,
   Common_ClientIconId,
 } from "../ipc/wire.generated";
+import type { ThemeId } from "../shell/themes";
 import type { ClientId } from "../team/team-source";
+import openAiBlossomBlack from "./marks/OAI_OpenAI-Blossom_Black.svg";
 import openAiBlossom from "./marks/OAI_OpenAI-Blossom_White.svg";
 
 export type ClientIconId = Common_ClientIconId;
 
 /**
  * Vendor marks shipped unmodified, only for a client ADE starts: OpenAI's for
- * Codex. GitHub's and Cursor's come with the clients (marks/SOURCES.md).
+ * Codex. GitHub's and Cursor's come with the clients (marks/SOURCES.md). Each
+ * theme takes the vendor's own file for it, never a recoloured copy: the
+ * white mark on the dark theme, the black one on the light theme (ADE-204).
  */
-const vendorMarks: Partial<Record<ClientIconId, string>> = {
-  codex: openAiBlossom,
+const vendorMarks: Record<ThemeId, Partial<Record<ClientIconId, string>>> = {
+  dark: { codex: openAiBlossom },
+  light: { codex: openAiBlossomBlack },
 };
 
 /**
@@ -50,13 +55,17 @@ export function localIconUrls(icons: readonly Common_ClientIcon[]): LocalIcons {
   return urls;
 }
 
-/** The owner's icon, else the vendor mark, else the letter; `failed` are skipped. */
+/**
+ * The owner's icon, else the vendor mark for the theme, else the letter;
+ * `failed` are skipped.
+ */
 export function markSource(
   client: ClientIconId,
   local: LocalIcons,
   failed: ReadonlySet<string> = new Set(),
+  theme: ThemeId = "dark",
 ): MarkSource {
-  const src = [local[client], vendorMarks[client]].find(
+  const src = [local[client], vendorMarks[theme][client]].find(
     (url) => url !== undefined && !failed.has(url),
   );
   if (src) return { kind: "image", src };

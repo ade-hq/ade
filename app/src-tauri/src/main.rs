@@ -198,6 +198,9 @@ fn main() {
                 window.state::<Bridge>().close_label(window.label());
                 qwen_console::window_destroyed(window);
             }
+            WindowEvent::ThemeChanged(_) if window.label() == "main" => {
+                window_frame::tell_scheme(window.app_handle());
+            }
             #[cfg(not(feature = "e2e"))]
             WindowEvent::CloseRequested { api, .. }
                 if window.label() == "main"
