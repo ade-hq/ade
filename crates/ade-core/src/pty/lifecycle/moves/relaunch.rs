@@ -296,7 +296,7 @@ impl Manager {
             automatic: None,
             plan_pick: to.pick,
             billing_shown: false,
-            codex_rights: CodexRights::default(),
+            codex_rights: None,
         }
         .drive_with_hold(hold);
         receipt
