@@ -141,6 +141,8 @@ export function keepBuild(core: RemoteCore, build: string | undefined): void {
  * limit. The next page asks its first questions by it, behind its hello.
  */
 export function keepWelcome(core: RemoteCore, welcome: Wire["welcome"]): void {
+  // As in keepBuild.
+  if (!pairedWith(core)) return;
   try {
     localStorage.setItem(
       welcomeStorage,

@@ -2,6 +2,7 @@
 // pair of an old and a new one has to work, and an app whose build the core
 // does not run may ask nothing of it.
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CoreSource } from "../data/core-source";
 import type { CarrierHandlers, HandoffCarrier } from "../ipc/carriers";
 import { CoreClient, CoreSilent, type EarlyReads } from "../ipc/client";
 import { fixtureWelcome } from "../ipc/fake/core";
@@ -105,6 +106,7 @@ function phone(core: Core, kept?: string) {
     revoked: 0,
     reopened: [] as (string | undefined)[],
     mounted: undefined as MountedPhone | undefined,
+    source: undefined as CoreSource | undefined,
     welcome: undefined as Wire["welcome"] | undefined,
   };
   function publish(
@@ -119,7 +121,8 @@ function phone(core: Core, kept?: string) {
       keepWelcome: (_core, welcome) => {
         state.welcome = welcome;
       },
-      render: () => {
+      render: (_root, source) => {
+        state.source = source;
         const dispose = render();
         state.shown.push(build);
         return dispose;
@@ -396,11 +399,17 @@ describe("the page and the app of the core's build", () => {
     const { state, publish, open } = start(core, "b1");
     publish("b1", "new");
     await open();
-    await live(core, "b1");
+    // Only a session that was live is known to its return.
+    await vi.waitFor(() =>
+      expect(state.source?.core.connection().state).toBe("live"),
+    );
     state.mounted?.suspend();
     core.build = "b2";
     core.asked.length = 0;
+    core.held = [];
     state.mounted?.resume();
+    await live(core, "b1");
+    core.arrive();
     await vi.waitFor(() => expect(state.reopened).toEqual(["b2"]));
     expect(core.hellos).toEqual(["b1", "b1"]);
     expect(core.asked).toEqual(["b1 core.status", "b1 events.subscribe"]);

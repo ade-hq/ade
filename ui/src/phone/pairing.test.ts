@@ -36,6 +36,7 @@ describe("what is kept beside the paired core (ADE-677)", () => {
   });
 
   it("gives a core's last welcome back for that core only", () => {
+    saveCore(core, true);
     expect(readWelcome(core)).toBeUndefined();
     keepWelcome(core, fixtureWelcome);
     expect(readWelcome(core)).toEqual(fixtureWelcome);
@@ -46,5 +47,7 @@ describe("what is kept beside the paired core (ADE-677)", () => {
     saveCore(other, true);
     keepBuild(core, "b1");
     expect(readCore()).toEqual({ core: other, paired: true });
+    keepWelcome(core, fixtureWelcome);
+    expect(readWelcome(core)).toBeUndefined();
   });
 });
