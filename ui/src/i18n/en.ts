@@ -5189,7 +5189,7 @@ export const en = {
       listLabel: "Account limits",
       columns: {
         account: "Account",
-        other: "Other windows",
+        other: "Other limits",
         read: "Last read",
         projects: "Projects",
       },
@@ -5262,9 +5262,9 @@ export const en = {
       } satisfies Record<Common_AccountLimitSource, string>,
       readAt: (time: string) => `Read ${at(time)}`,
       empty: (time: string, source: string) =>
-        `Checked ${at(time)} through ${source}: no usable windows`,
+        `Checked ${at(time)} through ${source}: no limits received`,
       emptyDetail:
-        "adehq does not keep why: the read failed, the reply was out of bounds, or it had no windows",
+        "adehq does not keep why: the read failed, the reply was out of bounds, or it had no limits",
       why: {
         signed_out: "Not signed in: limits will appear after sign-in",
         quota_only: "Qwen Code reports a limit only once the quota is used up",
@@ -5312,7 +5312,7 @@ export const en = {
         `Checked ${at(time)} through agy usage: no windows`,
       agyDetail:
         "the client is missing or outdated, the account folder is not suitable, the run failed, or the report is incomplete; adehq does not tell these apart",
-      incomplete: "Not all windows were read",
+      incomplete: "Not all limits were read",
       classes: { five_hour: "5h", week: "Week" },
       /** The model groups Antigravity limits together, by its own names. */
       groups: {
@@ -5331,8 +5331,8 @@ export const en = {
         place === null ? "separate limit" : `separate limit ${place}`,
       resets: (time: string) => `resets ${moment(time)}`,
       notLater: (time: string) => `resets by ${moment(time)}`,
-      wasReset: (time: string) => `window reset ${at(time)}, no new data`,
-      ended: (time: string) => `window ended by ${moment(time)}, no new data`,
+      wasReset: (time: string) => `limit reset ${at(time)}, no new data`,
+      ended: (time: string) => `limit reset by ${moment(time)}, no new data`,
       reached: "used up",
       quotaReached: "Quota used up",
       resetUnknown: "reset time unknown",
@@ -5360,7 +5360,7 @@ export const en = {
         "The account's use is divided between projects by what adehq recorded. If nothing was recorded in this period, each project is counted all of it.",
       now: (value: string) => `now ${value}`,
       counted: (value: string) => `${value} counted`,
-      windowReached: "window used up",
+      windowReached: "limit used up",
       quotaReachedCeiling: "quota used up, reset time unknown",
       noCurrentWindow: "windows have reset, no new data",
       unknown: "no data",
@@ -6382,10 +6382,10 @@ export const en = {
       order: `${appName} picks the first account listed for each client when you start from a project.`,
       autoMove: "Automatically move sessions",
       autoMoveNote: `At a verified limit, ${appName} moves the session to another subscription among the project's accounts at no extra cost.`,
-      share: "Project share",
-      shareChanged: (share: string) => `Project share: ${share}.`,
+      share: "Project limit",
+      shareChanged: (share: string) => `Project limit: ${share}.`,
       preferred: "Preferred accounts",
-      sharePercent: "Project share (%)",
+      sharePercent: "Project limit (%)",
       shareHint: "Leave empty to use all limits.",
       accountingNote:
         "At its share, the project starts no new sessions on the account and its running ones stop at the end of their turn. Other projects keep running.",

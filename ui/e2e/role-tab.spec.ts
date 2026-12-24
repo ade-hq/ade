@@ -1184,10 +1184,10 @@ for (const width of projectAccountsWidths) {
       animations: "disabled",
     });
     // ADE-167: the share is a select; its closed list holds the same text.
-    const share = block.getByRole("combobox", { name: "Доля проекта" });
+    const share = block.getByRole("combobox", { name: "Предел проекта" });
     await expect(share).toHaveText("Все лимиты");
     await block.getByRole("button", { name: "Изменить" }).click();
-    await block.getByLabel("Доля проекта (%)").fill("50");
+    await block.getByLabel("Предел проекта (%)").fill("50");
     // ADE-73: the app's dropdown took the native select's place.
     await block.getByRole("combobox", { name: "Добавить аккаунт" }).click();
     await block
@@ -1358,7 +1358,7 @@ test.describe("English project accounts copy", () => {
   }
 });
 
-// ADE-167: «Доля проекта» is a select that saves at once; the saved accounts
+// ADE-167: «Предел проекта» is a select that saves at once; the saved accounts
 // go back unchanged.
 test(
   "the project's share saves at once with its accounts unchanged",
@@ -1387,7 +1387,7 @@ test(
     });
     await page.goto(`/?project=${projectId}&tab=settings`);
     const block = page.getByRole("region", { name: "Аккаунты проекта" });
-    const share = block.getByRole("combobox", { name: "Доля проекта" });
+    const share = block.getByRole("combobox", { name: "Предел проекта" });
     // A share set in «Изменить» stays among the choices.
     await expect(share).toHaveText("40%");
     await expect(share).toBeEnabled();
@@ -2764,7 +2764,7 @@ test.describe("limit gates", () => {
       const shares = block.getByRole("definition");
       // ADE-167: the share is a select, no longer a definition of its own.
       await expect(
-        block.getByRole("combobox", { name: "Доля проекта" }),
+        block.getByRole("combobox", { name: "Предел проекта" }),
       ).toHaveText("50%");
       await expect(
         block.getByText("Доля проекта 50% достигнута, сброс в 14:00"),

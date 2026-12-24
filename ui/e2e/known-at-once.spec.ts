@@ -1124,7 +1124,7 @@ test(
     const tabs = page.getByRole("tablist", { name: "Разделы проекта" });
     const block = page.getByRole("region", { name: "Аккаунты проекта" });
     // ADE-167: the share is a select; its closed list holds the same text.
-    const share = block.getByRole("combobox", { name: "Доля проекта" });
+    const share = block.getByRole("combobox", { name: "Предел проекта" });
     await expect(share).toHaveText("Все лимиты");
     await expect(block.getByRole("button", { name: "Изменить" })).toBeEnabled();
     await tabs.getByRole("tab", { name: "Обзор", exact: true }).click();

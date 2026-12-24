@@ -397,7 +397,7 @@ const readings: {
     row: /сброс /,
     detail: [
       /не позже /,
-      "Прочитаны не все окна",
+      "Прочитаны не все лимиты",
       "Неделя (отдельный лимит)",
       "сохранён у роли",
     ],
@@ -422,12 +422,12 @@ const readings: {
   {
     label: "claude-6",
     row: "устарело",
-    detail: [/окно сброшено .+, новых данных нет/],
+    detail: [/лимит сброшен .+, новых данных нет/],
     bars: "some",
   },
   {
     label: "claude-7",
-    row: /окно сброшено .+, новых данных нет/,
+    row: /лимит сброшен .+, новых данных нет/,
     detail: [
       // The limit that was set, not what was used of it.
       /Предел проекта 50\s%: лимит сброшен, новых данных нет/,
@@ -438,9 +438,9 @@ const readings: {
   { label: "codex-2", row: /сброс /, bars: "some" },
   {
     label: "codex-3",
-    row: /Проверка .+ через Codex: пригодных окон нет/,
+    row: /Проверка .+ через Codex: лимиты не получены/,
     detail: [
-      "adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было окон",
+      "adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было лимитов",
     ],
     bars: "none",
   },
@@ -453,8 +453,8 @@ const readings: {
     label: "codex-5",
     row: "исчерпан",
     detail: [
-      /окно закончилось не позже .+, новых данных нет/,
-      /Потолок adehq 90\s%: окно исчерпано, до /,
+      /лимит сброшен не позже .+, новых данных нет/,
+      /Потолок adehq 90\s%: лимит исчерпан, до /,
       /Предел проекта 30\s% исчерпан: засчитано 41\s%/,
     ],
     bars: "some",
@@ -2587,7 +2587,7 @@ const parityLabels = {
     grantExpiry: "Credits expire",
     pace: "Daily spend",
     updated: "Updated",
-    other: "Other windows",
+    other: "Other limits",
     projects: "Projects",
     signedOut: "Not signed in: limits will appear after sign-in",
   },
@@ -2603,7 +2603,7 @@ const parityLabels = {
     grantExpiry: "Кредиты действуют до",
     pace: "Расход в день",
     updated: "Обновлено",
-    other: "Другие окна",
+    other: "Другие лимиты",
     projects: "Проекты",
     signedOut: "Аккаунт не вошёл: лимиты появятся после входа",
   },

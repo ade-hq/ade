@@ -5241,7 +5241,7 @@ export const ru: typeof en = {
       listLabel: "Лимиты аккаунтов",
       columns: {
         account: "Аккаунт",
-        other: "Другие окна",
+        other: "Другие лимиты",
         read: "Прочитано",
         projects: "Проекты",
       },
@@ -5313,9 +5313,9 @@ export const ru: typeof en = {
       } satisfies Record<Common_AccountLimitSource, string>,
       readAt: (time: string) => `Прочитано ${moment(time)}`,
       empty: (time: string, source: string) =>
-        `Проверка ${moment(time)} через ${source}: пригодных окон нет`,
+        `Проверка ${moment(time)} через ${source}: лимиты не получены`,
       emptyDetail:
-        "adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было окон",
+        "adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было лимитов",
       why: {
         signed_out: "Аккаунт не вошёл: лимиты появятся после входа",
         quota_only: "Qwen Code сообщает лимит, только когда квота исчерпана",
@@ -5363,7 +5363,7 @@ export const ru: typeof en = {
         `Проверка ${moment(time)} через agy usage: окон нет`,
       agyDetail:
         "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
-      incomplete: "Прочитаны не все окна",
+      incomplete: "Прочитаны не все лимиты",
       classes: { five_hour: "5 ч", week: "Неделя" },
       /** The model groups Antigravity limits together, by its own names. */
       groups: {
@@ -5382,9 +5382,9 @@ export const ru: typeof en = {
         place === null ? "отдельный лимит" : `отдельный лимит ${place}`,
       resets: (time: string) => `сброс ${moment(time)}`,
       notLater: (time: string) => `сброс не позже ${moment(time)}`,
-      wasReset: (time: string) => `окно сброшено ${at(time)}, новых данных нет`,
+      wasReset: (time: string) => `лимит сброшен ${at(time)}, новых данных нет`,
       ended: (time: string) =>
-        `окно закончилось не позже ${moment(time)}, новых данных нет`,
+        `лимит сброшен не позже ${moment(time)}, новых данных нет`,
       reached: "исчерпан",
       quotaReached: "Квота исчерпана",
       resetUnknown: "время сброса неизвестно",
@@ -5412,7 +5412,7 @@ export const ru: typeof en = {
         "Расход аккаунта делится между проектами по записям adehq. Если за этот срок записей нет, каждому проекту засчитан весь расход.",
       now: (value: string) => `сейчас ${value}`,
       counted: (value: string) => `засчитано ${value}`,
-      windowReached: "окно исчерпано",
+      windowReached: "лимит исчерпан",
       quotaReachedCeiling: "квота исчерпана, время сброса неизвестно",
       noCurrentWindow: "окна сброшены, новых данных нет",
       unknown: "нет данных",
@@ -6426,10 +6426,10 @@ export const ru: typeof en = {
       autoMove: "Автоматически переносить сессии",
       autoMoveNote:
         "При подтверждённом лимите переносит сессию на другую подписку из аккаунтов проекта без доплат.",
-      share: "Доля проекта",
-      shareChanged: (share: string) => `Доля проекта: ${share}.`,
+      share: "Предел проекта",
+      shareChanged: (share: string) => `Предел проекта: ${share}.`,
       preferred: "Предпочтительные аккаунты",
-      sharePercent: "Доля проекта (%)",
+      sharePercent: "Предел проекта (%)",
       shareHint: "Оставьте поле пустым, чтобы использовать все лимиты.",
       accountingNote:
         "Дойдя до своей доли, проект не запускает новые сессии на аккаунте, а работающие останавливаются в конце хода. Другие проекты продолжают работать.",
