@@ -193,7 +193,8 @@ jobs:
       MODEL_SERVER_SHA256: 8a5ea845a3630203d1e0c5fe492b6e31b148a267374456106e0b6dcfe0259274
       # OpenCode sends a limit with a turn and none with its request for the conversation's title, and
       # a small model can think about a title without an end. --predict is for a request without one.
-      MODEL_SERVER_FLAGS: --ctx-size 32768 --parallel 1 --predict 1024 --device none --no-webui --metrics --offline
+      # --reasoning off: a title that is thought about takes the only slot for a minute and stays empty.
+      MODEL_SERVER_FLAGS: --ctx-size 32768 --parallel 1 --predict 1024 --reasoning off --device none --no-webui --metrics --offline
     steps:
       - *checkout
       - *both-pins
