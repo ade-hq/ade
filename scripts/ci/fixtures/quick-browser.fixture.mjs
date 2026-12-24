@@ -13,7 +13,6 @@ import {
 const spec = (name, cases) => ({ path: `ui/e2e/${name}.spec.ts`, cases });
 const paths = (files) => files.map(({ path }) => path).sort();
 const parallel = (name, cases) => ({ ...spec(name, cases), parallel: true });
-const both = (files) => ({ webkit: files, chromium: files });
 
 test("new and changed specs run, a deleted one and other folders do not", () => {
   assert.deepEqual(
@@ -36,9 +35,9 @@ test("a helper alone starts no job and is named in the summary", () => {
   const { specs, helpers } = chooseFiles([
     { status: "M", path: "ui/e2e/support/labels.ts" },
   ]);
-  const plan = planJobs(both(specs));
+  const plan = planJobs(specs);
   assert.deepEqual(plan.rows, []);
-  const text = summary({ counted: both([]), helpers, ...plan });
+  const text = summary({ files: [], helpers, ...plan });
   assert.match(text, /No spec file/);
   assert.match(
     text,
@@ -46,99 +45,27 @@ test("a helper alone starts no job and is named in the summary", () => {
   );
 });
 
-// A spec of Playwright's list names the projects that run it.
-const listed = (...projects) => ({
-  tests: projects.map((projectName) => ({ projectName })),
-});
-const everywhere = listed("chromium", "webkit");
-
 test("the cases are counted through nested groups", () => {
   const report = {
     suites: [
       {
         file: "team.spec.ts",
-        specs: [everywhere],
-        suites: [
-          {
-            specs: [everywhere, everywhere],
-            suites: [{ specs: [everywhere] }],
-          },
-        ],
+        specs: [{}],
+        suites: [{ specs: [{}, {}], suites: [{ specs: [{}] }] }],
       },
     ],
   };
-  assert.deepEqual(
-    countCases(report, ["ui/e2e/team.spec.ts"]),
-    both([spec("team", 4)]),
-  );
+  assert.deepEqual(countCases(report, ["ui/e2e/team.spec.ts"]), [
+    spec("team", 4),
+  ]);
   assert.throws(
     () => countCases(report, ["ui/e2e/lost.spec.ts"]),
     /lists no case in ui\/e2e\/lost/,
   );
 });
 
-test("each engine counts its own cases and leaves out a file without one", () => {
-  const report = {
-    suites: [
-      {
-        file: "looks.spec.ts",
-        specs: [listed("webkit")],
-        suites: [{ specs: [listed("webkit"), listed("webkit")] }],
-      },
-      {
-        file: "mixed.spec.ts",
-        specs: [everywhere, listed("webkit"), listed("chromium")],
-        suites: [{ specs: [listed("chromium")] }],
-      },
-    ],
-  };
-  const counted = countCases(report, [
-    "ui/e2e/looks.spec.ts",
-    "ui/e2e/mixed.spec.ts",
-  ]);
-  assert.deepEqual(counted, {
-    webkit: [spec("looks", 3), spec("mixed", 2)],
-    chromium: [spec("mixed", 3)],
-  });
-  const plan = planJobs(counted);
-  assert.deepEqual(
-    plan.rows.map(({ engine, files }) => [engine, files]),
-    [
-      ["webkit", "ui/e2e/looks.spec.ts ui/e2e/mixed.spec.ts"],
-      ["chromium", "ui/e2e/mixed.spec.ts"],
-    ],
-  );
-  const text = summary({ counted, helpers: [], ...plan });
-  assert.match(text, /\| WebKit \|.*\| 5 \|/);
-  assert.match(text, /\| Chromium \|.*\| 3 \|/);
-});
-
-test("files of one engine start no job in the other", () => {
-  const { rows } = planJobs({ webkit: [spec("looks", 3)], chromium: [] });
-  assert.deepEqual(
-    rows.map(({ engine }) => engine),
-    ["webkit"],
-  );
-});
-
-test("a file without a case in either engine stops the run", () => {
-  const good = { file: "good.spec.ts", specs: [everywhere] };
-  const specs = ["ui/e2e/good.spec.ts", "ui/e2e/spoiled.spec.ts"];
-  for (const suites of [
-    // Playwright leaves out a file whose cases carry the tags of both engines.
-    [good],
-    [good, { file: "spoiled.spec.ts", specs: [] }],
-    [good, { file: "spoiled.spec.ts", specs: [], suites: [{ specs: [] }] }],
-    [good, { file: "spoiled.spec.ts", specs: [listed()] }],
-  ])
-    assert.throws(
-      () => countCases({ suites }, specs),
-      /lists no case in ui\/e2e\/spoiled/,
-    );
-});
-
 test("few files take one job in each engine", () => {
-  const { rows, left } = planJobs(both([spec("b", 40), spec("a", 9)]));
+  const { rows, left } = planJobs([spec("b", 40), spec("a", 9)]);
   assert.deepEqual(rows, [
     {
       engine: "webkit",
@@ -158,7 +85,7 @@ test("few files take one job in each engine", () => {
 
 test("more cases take more jobs, and every file runs once", () => {
   const files = Array.from({ length: 8 }, (_, i) => spec(`f${i}`, 60));
-  const { rows, left } = planJobs(both(files));
+  const { rows, left } = planJobs(files);
   assert.deepEqual(
     rows.map(({ name, part }) => [name, part]),
     [
@@ -207,12 +134,12 @@ test("a file goes to a job with a free worker before it is left out", () => {
 
 test("what does not fit into the last job is named", () => {
   const files = Array.from({ length: 13 }, (_, i) => spec(`f${i + 10}`, 80));
-  const plan = planJobs(both(files));
+  const plan = planJobs(files);
   const webkit = plan.rows.filter(({ engine }) => engine === "webkit");
   assert.equal(webkit.length, mostJobs);
   assert.deepEqual(plan.left.webkit, ["ui/e2e/f22.spec.ts"]);
   assert.deepEqual(plan.left.chromium, []);
-  const text = summary({ counted: both(files), helpers: [], ...plan });
+  const text = summary({ files, helpers: [], ...plan });
   assert.match(text, /Not run in WebKit[\s\S]*ui\/e2e\/f22\.spec\.ts/);
   assert.doesNotMatch(text, /Not run in Chromium/);
 });
@@ -264,11 +191,11 @@ test("a long parallel file and a long serial file take two jobs", () => {
 
 test("a parallel file that cannot end under 8 minutes is named", () => {
   // Four workers take 79 cases each in WebKit.
-  assert.deepEqual(planJobs(both([parallel("long", 316)])).left.webkit, []);
+  assert.deepEqual(planJobs([parallel("long", 316)]).left.webkit, []);
   const files = [parallel("long", 317)];
-  const plan = planJobs(both(files));
+  const plan = planJobs(files);
   assert.deepEqual(plan.left.webkit, ["ui/e2e/long.spec.ts"]);
   assert.deepEqual(plan.left.chromium, []);
-  const text = summary({ counted: both(files), helpers: [], ...plan });
+  const text = summary({ files, helpers: [], ...plan });
   assert.match(text, /Not run in WebKit[\s\S]*ui\/e2e\/long\.spec\.ts/);
 });
