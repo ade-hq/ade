@@ -1192,6 +1192,11 @@ export type Wire = {
       result: Common_task_result;
       idempotent: true;
     };
+    "task.not_done.seen": {
+      args: Common_task_not_done_seen_args;
+      result: Common_task_result;
+      idempotent: true;
+    };
     "task.policy.get": {
       args: Common_task_policy_get_args;
       result: Common_task_policy_result;
@@ -3431,6 +3436,7 @@ export type Common_task_return_args = {
   summary: Common_TaskText;
   head?: Common_CommitId;
   report?: string;
+  not_done?: Common_TaskNotDoneItem[];
 };
 
 export type Common_task_recall_args = {
@@ -3473,6 +3479,10 @@ export type Common_task_reopen_args = {
   task_id: Common_Uuid7;
   why: Common_TaskText;
   regression?: boolean;
+};
+
+export type Common_task_not_done_seen_args = {
+  task_id: Common_Uuid7;
 };
 
 export type Common_task_policy_get_args = {
@@ -5824,6 +5834,7 @@ export type Common_TaskSummary = {
   ci_standing?: Common_TaskCiStanding;
   ci_told?: Common_Uuid7[];
   outcome: Common_TaskOutcome | null;
+  not_done?: Common_TaskNotDone;
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
 };
@@ -6010,6 +6021,8 @@ export type Common_TaskContinues = {
 export type Common_task_same_maker_args = {
   why: Common_TaskText;
 };
+
+export type Common_TaskNotDoneItem = string;
 
 export type Common_TaskOutcome =
   "merged" | "abandoned" | "superseded" | "unknown";
@@ -7817,6 +7830,13 @@ export type Common_TaskCiStanding = {
   since: Common_Timestamp;
   url: string;
   can_approve?: boolean;
+};
+
+export type Common_TaskNotDone = {
+  items: Common_TaskNotDoneItem[] | null;
+  assignment_id: Common_Uuid7;
+  at: Common_Timestamp;
+  seen_at?: Common_Timestamp;
 };
 
 export type Common_TaskActor =

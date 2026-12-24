@@ -310,7 +310,8 @@ pub(super) fn write_record(connection: &Connection, task: &TaskRecord) -> Result
         "UPDATE tasks SET title = ?2, kind = ?3, body = ?4, words = ?5, worktree_id = ?6,
              branch = ?7, stacked_on = ?8, max_review_rounds = ?9, updated_at = ?10,
              head = ?11, report_id = ?12, state = ?13, last_step = ?14, close = ?15,
-             earlier_closes = ?16, opened_at = ?17, closed_at = ?18, parent_id = ?19, board = ?20
+             earlier_closes = ?16, opened_at = ?17, closed_at = ?18, parent_id = ?19, board = ?20,
+             not_done = ?21
          WHERE id = ?1",
         params![
             summary.id,
@@ -341,6 +342,7 @@ pub(super) fn write_record(connection: &Connection, task: &TaskRecord) -> Result
                     .as_ref()
                     .ok_or(StoreError::InvalidData("missing task board"))?
             )?,
+            summary.not_done.as_ref().map(to_json).transpose()?,
         ],
     )?;
     Ok(())

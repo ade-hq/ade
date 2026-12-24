@@ -191,6 +191,7 @@ pub(crate) fn create(
                 ci_standing: None,
                 ci_told: None,
                 outcome: None,
+                not_done: None,
                 created_at: timestamp(at),
                 updated_at: timestamp(at),
             },

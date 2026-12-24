@@ -177,6 +177,7 @@ requests! {
     TaskReassign(IdempotentCall<tasks::TaskReassignArgs>) => "task.reassign", "tasks", "task_reassign_request";
     TaskClose(IdempotentCall<tasks::TaskCloseArgs>) => "task.close", "tasks", "task_close_request";
     TaskReopen(IdempotentCall<tasks::TaskReopenArgs>) => "task.reopen", "tasks", "task_reopen_request";
+    TaskNotDoneSeen(IdempotentCall<tasks::TaskNotDoneSeenArgs>) => "task.not_done.seen", "tasks", "task_not_done_seen_request";
     TaskPolicyGet(Call<tasks::TaskPolicyGetArgs>) => "task.policy.get", "tasks", "task_policy_get_request";
     TaskPolicySet(Call<tasks::TaskPolicySetArgs>) => "task.policy.set", "tasks", "task_policy_set_request";
     MailSend(IdempotentCall<tasks::MailSendArgs>) => "mail.send", "tasks", "mail_send_request";
