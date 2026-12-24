@@ -291,7 +291,10 @@ test("controls take the new theme's background in an open window, both ways, and
   await link.evaluate((element, name) => {
     Reflect.set(window, name, false);
     element.addEventListener("transitionrun", (event) => {
-      if (event.propertyName === "background-color")
+      if (
+        event instanceof TransitionEvent &&
+        event.propertyName === "background-color"
+      )
         Reflect.set(window, name, true);
     });
   }, "hoverAnimated");
