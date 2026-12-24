@@ -6,7 +6,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use ade_platform::Stage;
@@ -124,6 +124,11 @@ impl Service {
     pub(super) fn claude_turn(&self, row: &AccountRecord) -> Option<Turn> {
         let until = Instant::now() + self.accounts.vendor_timeout;
         self.accounts.folders.enter(row.canonical.as_path(), until)
+    }
+
+    fn holds_claude(&self, row: &AccountRecord, bound: Duration) -> bool {
+        let folder = row.canonical.as_path();
+        self.accounts.folders.holds(folder, bound)
     }
 
     /// The reading of a Claude Code account from its client (accounts.md 4.1).
@@ -413,11 +418,11 @@ impl Service {
             return Ok(stored());
         }
         let next_turn = || {
-            // A move is not refused for a client that ends soon. A role that goes on asks again.
-            if start != Start::Again {
-                self.accounts.folders.holds(row.canonical.as_path(), HELD);
-            }
-            self.claude_turn(row)
+            self.claude_turn(row).or_else(|| {
+                // A move is not refused for a client that ends soon. A role that goes on asks again.
+                let gone = start != Start::Again && !self.holds_claude(row, HELD);
+                gone.then(|| self.claude_turn(row))?
+            })
         };
         let Some(turn) = next_turn() else {
             return Ok(Live::NoAnswer);
@@ -470,16 +475,10 @@ impl Service {
         signed_in: bool,
     ) -> Result<Option<AccountSignIn>> {
         let at = now();
-        if self
-            .accounts
-            .folders
-            .holds(row.canonical.as_path(), Duration::ZERO)
-        {
-            // The client there has just named its plan, which is enough for a check.
-            return Ok(Some(by_answer(at)));
-        }
         let Some(turn) = self.claude_turn(row) else {
-            return Ok(None);
+            // A client that is held has just named its plan, which is enough for a check.
+            let named = self.holds_claude(row, Duration::ZERO);
+            return Ok(named.then(|| by_answer(at)));
         };
         let turn = if signed_in {
             turn
