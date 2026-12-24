@@ -264,13 +264,19 @@ function RunPreview(props: { runs?: readonly CiRun[]; title: string }) {
   );
 }
 
+/**
+ * GitHub's runs were not read, and without a core nobody asks for them: so GitHub is not the cause
+ * (ADE-648), and nothing is loading (ADE-665).
+ */
+export const ciNotAsked = (away: boolean, state?: CiReadState): boolean =>
+  away && (state === "unavailable" || state === "loading");
+
 export function CiEmpty(props: { state?: CiReadState }) {
   const away = useAway();
   const message = () => (props.state ? text.empty[props.state] : undefined);
   return (
     <Show
-      // ADE-648: without a core nobody asks GitHub, so GitHub is not the cause.
-      when={away() && props.state === "unavailable"}
+      when={ciNotAsked(away(), props.state)}
       fallback={
         <NoData
           title={message()?.title ?? text.none}

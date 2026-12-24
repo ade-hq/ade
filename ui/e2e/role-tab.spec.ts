@@ -7,6 +7,8 @@ import {
   answerWith,
   holdAnswers,
   pressThroughAnswer,
+  refuseFromLoad,
+  refuseNoMore,
   releaseAnswers,
   sentTimes,
 } from "./support/late-answer";
@@ -2882,6 +2884,72 @@ test.describe("account move", () => {
       ]);
     });
   }
+
+  // ADE-665: both reads turned into "nothing", so there was nowhere to move to.
+  test("a refused read of the accounts and of the billing is told, and asked again by a press", async ({
+    page,
+    browserName,
+  }, info) => {
+    test.skip(browserName !== "chromium", "one browser checks the reads");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addLateAnswers(page);
+    await refuseFromLoad(page, ["account.list", movePreview]);
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: restored,
+      epoch,
+      at,
+      accounts: [subscription, second],
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const head = page.locator(".terminal-head");
+    const unread = (words: string) =>
+      page
+        .getByRole("alert")
+        .filter({ hasText: words })
+        .filter({ visible: true });
+    const accounts = unread("Не удалось загрузить аккаунты.");
+    const again = { name: "Повторить", exact: true };
+    await expect(accounts).toBeVisible();
+    await head.getByRole("button", { name: "Ещё действия" }).click();
+    await expect(
+      head.getByRole("button", { name: "Сменить аккаунт…" }),
+    ).toBeVisible();
+    await expect(head).not.toContainText("Нет другого аккаунта");
+    await page.keyboard.press("Escape");
+    await shot(page, {
+      path: info.outputPath("ade-665-accounts-ru-390.png"),
+      animations: "disabled",
+    });
+
+    await refuseNoMore(page, "account.list");
+    await accounts.getByRole("button", again).click();
+    await expect(accounts).toHaveCount(0);
+
+    await answerWith(page, movePreview, { billing_route_verified: true });
+    await page
+      .locator(".role-tab-limit")
+      .getByRole("button", { name: "Сменить аккаунт", exact: true })
+      .click();
+    const form = page.getByRole("form", {
+      name: "Перенести на другой аккаунт",
+    });
+    await expect(form.getByRole("combobox", { name: "Аккаунт" })).toHaveText(
+      second.label,
+    );
+    const billing = unread("Не удалось проверить, как оплачивается");
+    await expect(billing).toBeVisible();
+    await shot(page, {
+      path: info.outputPath("ade-665-billing-ru-390.png"),
+      animations: "disabled",
+    });
+    await refuseNoMore(page, movePreview);
+    await billing.getByRole("button", again).click();
+    await expect(billing).toHaveCount(0);
+    await expect(form.getByText(/расходы на API/)).toHaveCount(0);
+  });
 
   // ADE-591: the press relies on what the form shows. Where the core no longer
   // confirms the billing, it refuses, and only a press under the warning counts.

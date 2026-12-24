@@ -1735,6 +1735,9 @@ export const en = {
       moveTo: "Account",
       moveUnsentLoss: "Any unsent text left in the terminal will be lost.",
       moveBillingWarning: `${appName} could not verify subscription billing. This move may incur API charges.`,
+      /** ADE-665: the core refused to say; “Retry” stands beside it. */
+      moveBillingUnread:
+        "Could not check how this account is billed. This move may incur API charges.",
       moveBillingChanged:
         "The move did not start: subscription billing is no longer verified. To move anyway, press Move again.",
       moveApply: "Move",
@@ -6536,6 +6539,9 @@ export const en = {
         "adehq keeps no keys. After adding, set the key up in the account's folder with the vendor's steps, shown on the account's card.",
       openCodeKeyNote:
         "adehq keeps no keys. After adding, press Sign in and type the key in the terminal: OpenCode itself keeps it.",
+      /** A folder whose client says that it is signed in with a key. */
+      keySetNote:
+        "adehq keeps no keys. The key is already set up in this folder.",
       pickTitle: "Client folder",
       alreadySignedIn:
         "A sign-in is already there in this folder: there is no need to sign in again.",
