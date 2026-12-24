@@ -149,7 +149,7 @@ Each runs under the task's lock, in one transaction with its journal row, its re
 | `task.reassign` | the holder named in `from`, the PM, the owner | the receiver is live and its set fits the purpose | Gives open `plan` and `lead` assignments, the unread mail of `from`, and the open questions of the workers under them (3.6), read or not, to another role or session. The assignments keep their id, and nothing under them changes. Event: the lead itself moves into ADE, and six tasks are in progress under its session. |
 | `task.close`, `task.reopen` | 2.6 | 2.6 | 2.6 |
 
-`task.return` has three results. `ready`: the work is done. `blocked`: it cannot go on without a decision, which `summary` names. `declined`: the role should not have this task, for example because it is another role's. `summary` is at most 2,000 characters; `report` is the full text, at most 256 KiB, stored by the core, so a report does not depend on a file that a worktree's removal deletes. Not built yet: `not_done` names what was asked and left out, and with a step in force a `ready` return needs it, empty when all was done ([strictness.md](strictness.md) 7).
+`task.return` has three results. `ready`: the work is done. `blocked`: it cannot go on without a decision, which `summary` names. `declined`: the role should not have this task, for example because it is another role's. `summary` is at most 2,000 characters; `report` is the full text, at most 256 KiB, stored by the core, so a report does not depend on a file that a worktree's removal deletes. Not built yet: `not_done` names what was asked and left out, and with a step in force a `ready` return needs it, empty when all was done ([strictness.md](strictness.md) 6).
 
 Checks for `ready` on a `work` assignment whose task has a worktree:
 
@@ -192,7 +192,7 @@ You are <role title> in project <project name>. Your task is <KEY>: <title>.
 Read it first: ade task show <KEY>
 [You take over from <role title>, which stopped: <cause>. The folder is as it left it.]
 [<note>]
-[<how strict to work on this task: strictness.md 6, not built yet>]
+[<how strict to work on this task: strictness.md 5, not built yet>]
 Work in this folder. When you are done, commit.
 [Push your branch.]
 [Wait for the quick checks: ade event wait --ci <commit> --handin]
@@ -920,7 +920,7 @@ One per project, changed with `task.policy.set` by the owner only, whatever the 
 
 The defaults are computed when the policy is first read and are stored then, so a later change of accounts does not change a rule silently. A change applies to the next check; receipts stay as they are.
 
-**The step over the policy** ([strictness.md](strictness.md), not built yet). The owner chooses how strictly agents work, for the project, for a branch that tasks are merged into, or for one task. The step then decides `independence`, `max_review_rounds` and whether `ci` and `handin.ci` are waited for. It is stored apart and laid over the policy at each read, for the task that is judged, and this record keeps what the owner set by hand. Without a step, as in every project that exists when it is built, the policy holds alone. `task.policy.get` shows the policy with the project's step laid over; `task.policy.set` stores only what differs from that, and a change of one of these fields makes the project's step `own`. A task can name its own `target`; without one it is the policy's.
+**The step over the policy** ([strictness.md](strictness.md), not built yet). The owner chooses how strictly agents work, for the project, for a branch that tasks are merged into, or for one task. The step then decides `independence`, `max_review_rounds` and whether `ci` and `handin.ci` are waited for. It is stored apart, with who chose it and when, and laid over the policy at each read, for the task that is judged. This record keeps what the owner set by hand. Without a step, as in every project that exists when it is built, the policy holds alone. `task.policy.get` shows the policy with the project's step laid over; `task.policy.set` stores only what differs from that, and a change of one of these fields makes the project's step `own`. A task can name its own `target`; without one it is the policy's.
 
 This repository's own policy, as an example:
 
@@ -1210,7 +1210,7 @@ CREATE TABLE task_dispatch_queue (
 CREATE UNIQUE INDEX task_dispatch_queue_active ON task_dispatch_queue(task_id) WHERE state = 'queued';
 ```
 
-The columns and tables of the steps come with a migration of their own (strictness.md 9).
+The columns and tables of the steps come with a migration of their own (strictness.md 8).
 
 `superseded_at` is set when a valid replacement dispatch supersedes the queued request. The queue index is independent of the assignment indexes. Holder lookup, assignment attempt counts and `role_busy` read the same assignment rows as before.
 
@@ -1306,7 +1306,7 @@ These rows join the table of control 4.3, with its letters and its columns, and 
 | `task.policy.set` | no | no | no | no | no | no | no |
 | `strictness.get` (not built yet) | P | P | P | P | P | P | all |
 | `strictness.set` (not built yet) | P, ask | P, ask | no | no | no | no | no |
-| `strictness.allow_mistakes`, `strictness.end_mistakes`, `task.not_done.seen` (not built yet) | no | no | no | no | no | no | no |
+| `task.not_done.seen` (not built yet) | no | no | no | no | no | no | no |
 | `strictness.conflict` (not built yet) | P | P | P | P | P | P | no |
 
 In single-agent projects, the mailbox operations reach project-run failure messages only, and waits accept the mailbox condition only.
@@ -1762,7 +1762,7 @@ Each command is one operation unless the table says otherwise. The program, `--j
 
 | Command | Operation |
 | --- | --- |
-| `ade task list [--mine] [--closed]`, `ade task show <KEY>`, `ade task events <KEY>`, `ade task report <id>` | `task.list`, `task.get`, `task.events`, `task.report` |
+| `ade task list [--mine] [--closed]`, `ade task show <KEY>` (not built yet: it also prints `words` and the step, strictness.md 5), `ade task events <KEY>`, `ade task report <id>` | `task.list`, `task.get`, `task.events`, `task.report` |
 | `ade task create --title --kind [--body <file>] [--words <text> --said-at --source] [--parent <KEY>] [--stacked-on <KEY>] [--key <KEY>]` | `task.create` |
 | `ade task update <KEY> ...`, with `--head <commit>` after a rebase, `--stacked-on <KEY>\|none`, `--max-rounds <n>` | `task.update` |
 | `ade task dispatch <KEY> --to <role>\|session:<name> --for lead\|work\|review [--note] [--continues <role> --cause limit\|exited\|replaced] [--same-maker <why>]` | `task.dispatch`. Shows the queued dispatch id and blocking reason if the return stop or an approval is pending (2.2). `--continues` takes the role whose `work` is taken over, and the command sends that assignment's id. |
@@ -1819,7 +1819,7 @@ The views exist on demo data and keep their layout. A core-backed `TeamSource` r
 | «Обзор», the row for the team | as today, with real numbers, at most eight open tasks | `task.list` |
 | «Агенты», a role | its task beside the set and the starter of control 10, and after `worker_ended` or with a `worker_warning` the words for its reason (below), with the time. The role tab's header has the same line, unless it already shows the tab's own wait. A lead or PM without an open wait shows «не слышит сообщения» in both places (3.3), and the tab says under it what to do, except while the agent is at its limit: a message then only meets the limit again. The task shows it under «Путь задачи» | `TaskSummary.holder`, `worker_ended`, `worker_warning`; `deaf` on the terminal |
 | Project «Настройки», new part «Слияние» | the policy as plain choices: who reviews, how many rounds, which checks, the target branch | `task.policy.get`, `task.policy.set` |
-| Overview, not built yet | a row for a return that names something as not done, until the owner has seen it (strictness.md 7) | `TaskSummary.not_done` |
+| Overview, not built yet | a row for a return that names something as not done, until the owner has seen it (strictness.md 6) | `TaskSummary.not_done` |
 | «Модели» | 8.2 in place of «Рейтинга пока нет» | `usage.models` |
 
 The owner can answer, write to a role, close, reopen and recall a task, and change the policy. Tasks are created by the PM: the owner says in the PM's chat what is wanted, as today, so there is no form for it (O-5).
