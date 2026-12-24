@@ -670,6 +670,27 @@ async fn the_free_memory_is_read_after_the_stop_until_the_old_server_has_given_i
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_launch_after_a_stop_takes_its_share_once_the_free_memory_no_longer_grows() {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    fixture.read_cards(|| vec![card(LARGE_CARD, 24 * GIB, 20 * GIB)]);
+    let settings = fixture.card_settings("model", LARGE_CARD);
+    fixture.serving.start(&settings).await.unwrap();
+    fixture.serving.stop().unwrap();
+
+    // The memory comes back in steps, and the first of them is enough for a start.
+    let readings = AtomicUsize::new(0);
+    fixture.read_cards(move || {
+        let step = readings.fetch_add(1, Ordering::Relaxed).min(2);
+        vec![card(LARGE_CARD, 24 * GIB, [12, 16, 20][step] * GIB)]
+    });
+    fixture.serving.start(&settings).await.unwrap();
+    let args = fs::read_to_string(fixture.runtime().join("args")).unwrap();
+    assert!(args.contains("--gpu-memory-utilization 0.6458 "), "{args}");
+    fixture.serving.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_model_over_the_total_memory_of_a_card_never_stops_the_running_server() {
     let mut fixture = Fixture::new();
     fixture.install(FIRST).await;

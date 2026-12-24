@@ -53,9 +53,9 @@ const READY_POLL: Duration = Duration::from_millis(200);
 const CONNECT_BOUND: Duration = Duration::from_secs(5);
 /// One `/v1/models` request of the readiness check or of telemetry.
 const MODELS_BOUND: Duration = Duration::from_secs(5);
-/// How long a shortage is read again after a server of this slot has ended. The driver gives its
-/// memory back later, and wipes it first (local-engines.md 5.1). A guess until the first run on a
-/// real card.
+/// How long and how often the free memory is read again after a server of this slot has ended. The
+/// driver gives the memory back later, buffer by buffer, and wipes it first (local-engines.md 5.1).
+/// Both are guesses until the first run on a real card.
 const MEMORY_RETURN_BOUND: Duration = Duration::from_secs(5);
 const MEMORY_RETURN_POLL: Duration = Duration::from_millis(200);
 /// The longest catalogue name the server is asked to serve.
@@ -350,7 +350,8 @@ impl VllmServing {
     }
 
     /// The share of a launch, from the memory that is free now. No server of this slot runs any
-    /// more. A shortage soon after one has ended is read again until its memory is back.
+    /// more. Soon after one has ended its memory is still coming back, so a shortage is read again,
+    /// and so is a share that grows: a smaller one would shorten the context for the whole run.
     async fn launch_memory(
         &self,
         settings: &VllmSettings,
@@ -358,20 +359,24 @@ impl VllmServing {
         let Some(needed) = settings.needed_per_card()? else {
             return Ok(None);
         };
+        let mut last = None;
         loop {
             let cards = (self.cards)().await;
-            match launch_share(&settings.requested.devices, &cards, needed) {
+            let share = launch_share(&settings.requested.devices, &cards, needed);
+            let returning = match &share {
+                Ok(share) => last.replace(*share).is_none_or(|last| *share > last),
                 Err(ServingError::GpuMemoryShortage {
                     required, total, ..
-                }) if required <= total
-                    && self
-                        .ended
-                        .is_some_and(|ended| ended.elapsed() < MEMORY_RETURN_BOUND) =>
-                {
-                    tokio::time::sleep(MEMORY_RETURN_POLL).await;
-                }
-                share => return share.map(Some),
+                }) => required <= total,
+                Err(_) => false,
+            };
+            let just_ended = self
+                .ended
+                .is_some_and(|ended| ended.elapsed() < MEMORY_RETURN_BOUND);
+            if !(returning && just_ended) {
+                return share.map(Some);
             }
+            tokio::time::sleep(MEMORY_RETURN_POLL).await;
         }
     }
 
