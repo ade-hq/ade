@@ -8,6 +8,7 @@ use super::Failure;
 pub mod launch;
 pub mod output;
 pub mod placement;
+pub mod serving;
 #[cfg(test)]
 mod tests;
 

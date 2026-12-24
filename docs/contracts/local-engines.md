@@ -100,7 +100,7 @@ A placement is `{devices, tensor_parallel}`. `devices` lists device ids in the e
 
 | Platform | Engine | Backend | CPU path | Status today | Order |
 | --- | --- | --- | --- | --- | --- |
-| `linux-x86_64` | vLLM | `rocm` | yes, the CPU API path | GPU verification pending | 2 (this issue) |
+| `linux-x86_64` | vLLM | `rocm` | no: the ROCm build of vLLM has no compiled CPU part, so it cannot serve without a card | GPU verification pending | 2 (this issue) |
 | `linux-x86_64` | Strata | `hip` | no | GPU verification pending | 1 |
 | `linux-x86_64` | llama-server | `vulkan` | yes, from 22-A | GPU verification pending | 4 |
 | `linux-x86_64`, `linux-arm64` | Ollama | `cpu` | yes | runs today; ADE makes no GPU claim for it | — |
@@ -148,6 +148,22 @@ Every serving adapter keeps the rules of the Strata bridge (local-models.md, Str
 - When changed settings fail to start, core writes the previous settings back and starts them again.
 - Telemetry and answers need the live process that core owns (`Supervisor::owns_live_root`): once it has exited, both fail before they reach any server it left behind.
 
+### 5.1 vLLM serving (20-B)
+
+`runtime_packages::vllm::serving` serves one saved profile from the `vllm` slot of the package store. Like the Strata bridge, no `local_models` operation reaches it yet: the `engine` action calls it once the vLLM rows exist (24-B), and until then section 4 keeps refusing.
+
+- **Profile.** One owner-only file, `profile.json` in the slot, holds the catalogue name, the model folder and the requested placement (2.3). The caller checks the placement first and hands the adapter the tensor-parallel size and the device mask of 20-A. Start writes the profile after recovery and before the launch, so a refused start keeps the saved one. Start reads the slot's inventory first: with neither a staged nor an active build it returns `runtime` (`package_missing`) and writes no profile.
+- **Launch.** Core starts the package's entrypoint through `Supervisor::start` with the arguments and variables of 20-A and a port on IPv4 loopback that core picks. The environment is explicit: nothing is inherited apart from `PATH` on Linux and macOS and `SystemRoot` on Windows. The API key is new for each launch and reaches the server only through `VLLM_API_KEY` [vllm-key]; it stays out of arguments, files and errors. Every launch gets a new private `state/runtime-<id>` folder in the slot for `HOME`, `VLLM_CACHE_ROOT` and `VLLM_CONFIG_ROOT` [vllm-envs], and older folders are removed once the new launch is ready.
+- **Sockets.** vLLM opens its ZeroMQ sockets at `ipc://$VLLM_RPC_BASE_PATH/<uuid4>`, a name of 36 characters [vllm-ipc], and Python's `multiprocessing` makes its sockets in a folder under `TMPDIR` [py-mp]. A Unix socket path holds at most 107 bytes on Linux and 103 on macOS, without the terminating NUL [unix-7] [macos-un]; the core socket keeps the same limits (platform.md 2.1). The slot folder in a data folder of normal length is longer than that: `…/runtimes/vllm/state/runtime-<32 characters>/<uuid4>` is about 123 bytes. So each launch also gets a short private folder, `v` and six hexadecimal digits, in the platform's runtime folder (`AdeDirs::runtime`, platform.md 2.1), and `VLLM_RPC_BASE_PATH` and `TMPDIR` name it. Start refuses with `runtime` (`process`), before it writes the profile, when the platform has no absolute runtime folder or when that folder and a name of 36 characters exceed the limit of the host. vLLM has no Windows build (section 3), so Windows checks no limit. The folder ends with its launch: stop removes it once the supervisor has proved the tree gone, a launch that fails removes its own once the supervisor has proved that tree gone and cleared its record, and a launch that becomes ready removes every other such folder. Event: the review of 20-B found that the slot folder left no room for these sockets, and the fake server opened none.
+- **Readiness.** vLLM loads the model before it answers, so a launch is ready when `/v1/models`, read with the key, lists the catalogue name (20-A). A reply that lists only other models fails readiness at once, since another server answers on that port. A root that exits, or ten minutes without readiness, fails it too.
+- **Staged build and rollback.** `start` launches the staged build when the slot has one, and the supervisor makes it active only once it is ready. When it does not become ready, core starts the active build again with the same profile and returns the failure of the staged build (section 4). `rollback` first reads the slot's inventory: without a previous build it returns `runtime` (`package_missing`) and the server keeps running untouched. Otherwise it stops the server and starts the previous build the same way: it becomes active once it is ready, and otherwise the active build starts again.
+- **Changed settings.** `apply` reads the saved profile, stops the server and starts the new profile. When it does not start, core stops whatever runs, since a staged build that fails brings the active build back with the new settings (section 4). It then writes the profile it read back, or removes the new one when none was saved, and returns the first failure. Only settings that ran in this core start again, on the active build. With no launch in memory, after a core restart or a stop, nothing starts: the saved placement has not been checked against the host's cards (2.3), so the next start with checked settings uses it.
+- **Stop.** The tree ends with the supervisor's proof; vLLM drains on the terminate signal. Recovery, the record and the macOS rule are those of section 5.
+- **Telemetry and answers.** Both need `Supervisor::owns_live_root`. Telemetry reads `/v1/models` and reports the effective backend: `cpu` on the CPU path and the row's backend on a card launch, the build's version as the variant, and the GPU status of section 3. vLLM reports no device sensors, so `devices` is empty. An answer posts the catalogue name with `stream: true` and reads it with the shared reader and the answer builder of 20-A. A stream that ends before `[DONE]` is `interrupted`, also right after a finish reason.
+- **CPU API path.** A placement without devices on a row with `cpu_fallback` runs the same launch with `VLLM_TARGET_DEVICE=cpu` and empty masks (20-A), and answers through the same API. No vLLM row has one today: the `linux-x86_64` `rocm` row has `cpu_fallback: false` (section 3), so a start without devices on it is `no_cpu_path` (2.3), and an install before its GPU evidence is refused. Event: the package run of 20-B started the ROCm build on the CPU with every setting of this section, and the engine's own output showed that the build has no compiled CPU part.
+
+Hosted Linux, macOS and Windows jobs run the adapter against a fake package with real processes: start, answers, a crash, a core restart, a staged build that fails, rollback, changed settings and stop. In those jobs the fake server binds a real Unix socket with a name of 36 characters in the short folder, under a data folder where the slot folder would exceed the limit. They load no weights. The upstream Linux CPU smoke job of the vLLM package workflow runs this adapter against a real vLLM, the separate `0.34.0+cpu` build that job installs: an ignored case installs a build through the store whose launcher only runs that vLLM, the adapter starts it with its own arguments and environment and the tiny model of the CPU smoke, waits for readiness with the key, reads one answer and stops the tree. The CPU build's own variables, such as `VLLM_CPU_KVCACHE_SPACE`, are set in that launcher and not by the adapter. The first answer of the ROCm package comes with its GPU evidence on a real card, through the ignored `real_` test.
+
 ## 6. Wire and store
 
 `local_models.schema.json` adds to `view` the optional `engines` and `devices`, and to `action` the `engine` variant, with `$defs` `engine_id`, `serving_engine`, `engine_platform`, `engine_backend`, `engine` (whose optional `progress` and `failure` reuse `managed_install` and `managed_failure`), `engine_refusal`, `device`, `placement`, `engine_placement`, `placement_refusal` and `engine_command`. `local_models.valid.json` and `local_models.invalid.json` carry an example of each. `wire/local_models.rs` gets the matching types, and `ui/src/ipc/wire.generated.ts` is regenerated from the schema.
@@ -166,7 +182,7 @@ The Engines block owns the page (#24), on phone and desktop at 390 and 1440 px. 
 | IF-2 | `wire/local_models.rs`, `local_models/mod.rs` (the `unsupported` refusal), the generated wire file | ~400 | IF-1 | the new examples round-trip; every engine command is refused. Core sends no rows or devices yet: each adapter adds its rows (24-B), and the device inventory its list (26-A) |
 | IF-3 | `runtime_packages/serving.rs`: the types and the answer reader of section 5 | ~350 | IF-1 | reader tests: split chunks, error event with and without an `error` key, oversized event, early end, null fields, the finish reason |
 | 20-A | `runtime_packages/vllm/`: arguments, `TensorParallel`, device-mask and shard checks, text and tool-call parsing | ~700 | IF-3 | fixture tests per refusal of 2.3 |
-| 20-B | vLLM start, stop, recovery and rollback, and the CPU API path | ~800 | IF-3, #50 | section 5 rules on hosted Linux, macOS and Windows |
+| 20-B | vLLM start, stop, recovery and rollback (5.1) | ~800 | IF-3, #50 | section 5 rules on hosted Linux, macOS and Windows |
 | 21-B | vLLM Metal profile and serving in `runtime_packages/vllm/metal.rs` | ~500 | 20-B | the `macos-arm64` vLLM row leaves `no_package` |
 | 24-A | the Engines block on fixtures | ~600 | IF-1 approved | section 7 at 390 and 1440 px |
 | 26-B | requested and effective placement, refusals and rollback, `runtime_packages/placement.rs` | ~500 | 20-B | every code of 2.3 |
@@ -176,6 +192,7 @@ The Engines block owns the page (#24), on phone and desktop at 390 and 1440 px. 
 
 - R1. A device id that changes after a driver update or a slot move makes a saved placement point at a missing card. The request then gets `unknown_device` and the owner chooses again; core never picks a card by itself.
 - R2. Every value list here is closed. A new engine, backend or refusal code extends it in a contract change, and an older page shows the row without the new detail.
+- R3. On macOS the runtime folder stays in Application Support while the core socket fits there, so a long home folder can leave too little room for the socket names of vLLM, and its launch is refused. Recommendation: settle it with the Metal package (order 3).
 - O-1. `apple-gpu` as the one device id of an Apple Silicon Mac. Recommendation: keep it until a Mac with two GPUs is supported; the platform card (#26) can replace it with the registry id.
 
 ## 10. Sources read on 2026-12-23
@@ -183,3 +200,12 @@ The Engines block owns the page (#24), on phone and desktop at 390 and 1440 px. 
 - [vLLM parallelism and scaling](https://docs.vllm.ai/en/stable/serving/parallelism_scaling/): `--tensor-parallel-size` splits one model across GPUs.
 - [vLLM conserving memory](https://docs.vllm.ai/en/stable/configuration/conserving_memory/): the visible-devices variable chooses the GPUs a launch uses.
 - local-models.md, Strata serving bridge, version 1 (#50).
+
+Read on 2026-12-24:
+
+- [vllm-envs] vLLM 0.34.0 `vllm/envs.py`: `VLLM_CACHE_ROOT`, `VLLM_CONFIG_ROOT` and `VLLM_RPC_BASE_PATH`, whose default is the system temporary folder.
+- [vllm-ipc] vLLM 0.34.0 `vllm/utils/network_utils.py`, `get_open_zmq_ipc_path`: `ipc://{VLLM_RPC_BASE_PATH}/{uuid4()}`.
+- [py-mp] Python 3.12 `multiprocessing/util.py`, `get_temp_dir`, and `multiprocessing/connection.py`, `arbitrary_address`: a `pymp-` folder from `tempfile.mkdtemp` and `listener-` socket names in it.
+- [unix-7] Linux `unix(7)`: `sun_path` holds 108 bytes with the terminating NUL.
+- [macos-un] macOS `sys/un.h`: `sun_path` holds 104 bytes with the terminating NUL.
+- [vllm-key] vLLM 0.34.0 `vllm/entrypoints/serve/middleware/register.py`: the server requires a key from `--api-key`, or else from `VLLM_API_KEY`.

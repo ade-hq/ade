@@ -142,7 +142,23 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Generate one token on CPU with a tiny fixture model
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build web assets for ade-core
+        run: bun run build
+
+      # The same vLLM also serves one answer through core's vLLM adapter (local-engines.md 5.1).
+      - name: Generate one token on CPU with a tiny fixture model and answer once through the core adapter
         run: python3 scripts/ci/vllm/package.py cpu-smoke "$RUNNER_TEMP/ade-vllm-cpu" "$RUNNER_TEMP/ade-vllm-cpu-output"
 
       - name: Upload CPU smoke evidence
