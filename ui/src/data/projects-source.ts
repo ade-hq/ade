@@ -104,6 +104,8 @@ export interface Project {
   /** The core's canonical path; the demo has none. */
   canonical_path?: string;
   sandbox?: true;
+  /** The owner's pick policy pauses it (core-ipc 4.3). */
+  paused?: true;
   /** adapters.md 9; a core before S2 sends none. */
   agent_mode?: "single" | "team";
   /** Lines of history per terminal (core-ipc 24.1); an older core sends none. */

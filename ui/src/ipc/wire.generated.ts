@@ -1855,6 +1855,7 @@ export type Common_Project = {
   agent_mode?: Common_AdapterAgentMode;
   creation?: Common_ProjectCreationRef;
   terminal_history_lines?: Common_TerminalHistoryLines;
+  paused?: true;
 };
 
 export type Common_ProjectCreation = {

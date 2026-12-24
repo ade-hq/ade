@@ -175,6 +175,10 @@ fn register_as(
         }
         let (mut wire_project, worktrees) = snapshot(&store, project.clone())?;
         wire_project.summary.worktrees.possible_survivors = count_survivors(&worktrees, &holders);
+        // A restored project keeps its place in the policy.
+        wire_project.paused = crate::pick::paused_projects(&paths.dirs().config)
+            .contains(&wire_project.id)
+            .then_some(true);
         let result = RegisterResult {
             project: wire_project,
             outcome,
@@ -699,6 +703,8 @@ fn snapshot(store: &Store, row: ProjectRecord) -> Result<(Project, Vec<WorktreeR
         agent_mode,
         creation,
         terminal_history_lines,
+        // The policy file is not in the store: `Service::mark_paused`.
+        paused: None,
         sandbox: row.origin.sandbox(),
         origin: Some(row.origin.public()),
         summary: ProjectSummary {

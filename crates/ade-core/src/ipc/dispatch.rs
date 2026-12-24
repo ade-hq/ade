@@ -1988,11 +1988,15 @@ fn dispatch_module(
             })
         }
         Request::ProjectList(call) => service.with_git_context(store, |context| {
-            git_response(if features.create_project {
+            let mut listed = if features.create_project {
                 crate::projects::list_with_creations(context, call.args)
             } else {
                 crate::projects::list_without_creations(context, call.args)
-            })
+            };
+            if let Ok(list) = &mut listed {
+                service.mark_paused(&mut list.projects);
+            }
+            git_response(listed)
         }),
         Request::ProjectPlan(call) => service.with_git_context(store, |context| {
             git_response(crate::projects::create::plan(service, context, &call.args))

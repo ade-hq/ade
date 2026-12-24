@@ -481,6 +481,8 @@ fn put_project(context: &GitContext<'_>, row: &mut ProjectRecord) -> Result<(), 
             agent_mode,
             creation,
             terminal_history_lines,
+            // The policy file is not in the store: `Service::mark_paused`.
+            paused: None,
             sandbox: row.origin.sandbox(),
             summary: ProjectSummary {
                 worktrees: WorktreeCounts {

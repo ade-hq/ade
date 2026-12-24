@@ -1815,6 +1815,7 @@ export const ru: typeof en = {
         `Запустить ${client} отдельно от агента проекта`,
       terminalsEmpty: "Терминалов пока нет.",
       waitingNone: "Ждёт вас: ничего",
+      waitingUnknown: "Ждёт вас: нет данных",
       mode: "Режим: один агент",
       team: "Собрать команду",
       teamQuestion: "Перейти в командный режим?",
@@ -4277,6 +4278,7 @@ export const ru: typeof en = {
     badge: {
       active: "Активен",
       idle: "Не запущен",
+      paused: "На паузе",
       away: "Нет связи",
     },
     header: {

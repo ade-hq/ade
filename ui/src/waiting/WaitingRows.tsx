@@ -37,7 +37,7 @@ import {
 } from "../core/moves";
 import { restartObstacle, waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
-import type { UnreadCase } from "./raised";
+import { raisedToOwner, saysHowLong, type UnreadCase } from "./raised";
 import { answeredInDialogue, waitsSince, type Waiting } from "./waiting";
 import "./waiting.css";
 
@@ -59,6 +59,8 @@ export function RowText(props: {
   marked?: boolean;
   /** Of an open question: a narrow row says it in this line, not beside the text. */
   minutes?: number | false;
+  /** The line says for how long already, so a narrow row does not say it again. */
+  timed?: boolean;
 }) {
   return (
     <span class="waiting-summary">
@@ -68,9 +70,12 @@ export function RowText(props: {
       <span class="waiting-where">
         <KeyText text={props.where.filter(Boolean).join(" · ")} />
         <Show when={typeof props.minutes === "number"}>
+          {/* Empty too it gives the text the width of the time beside it. */}
           <span class="waiting-since">
-            {" · "}
-            <span>{strings.overview.ago(props.minutes as number)}</span>
+            <Show when={!props.timed}>
+              {" · "}
+              <span>{strings.overview.ago(props.minutes as number)}</span>
+            </Show>
           </span>
         </Show>
         <Show when={props.marked}>
@@ -101,6 +106,8 @@ function PanelRow(props: {
   /** The open row has the whole title, and its panel does not say it again. */
   whole?: boolean;
   where: readonly (string | undefined | null | false)[];
+  /** `where` says for how long already. */
+  timed?: boolean;
   at: string;
   children: JSX.Element;
 }) {
@@ -129,6 +136,7 @@ function PanelRow(props: {
           where={props.where}
           marked={marked()}
           minutes={props.whole && open() && minutesSince(props.at)}
+          timed={props.timed}
         />
         <Since at={props.at} />
         <span class="chevron" aria-hidden="true">
@@ -247,6 +255,11 @@ export function QuestionRow(props: {
           ? [taskKey(), strings.team.task.answer.closed]
           : [props.waiting.noAnswer(props.mail), taskKey()]),
       ]}
+      timed={
+        !props.waiting.closedQuestion(props.mail.id) &&
+        raisedToOwner(props.mail) &&
+        saysHowLong(props.mail.raised)
+      }
       at={waitsSince.questions(props.mail)}
     >
       <div class="ov-question-body">

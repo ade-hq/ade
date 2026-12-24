@@ -2,9 +2,8 @@ import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { FirstRun } from "../core/FirstRun";
 import { NewProjectButton } from "../core/NewProject";
-import { useCore } from "../core/parts";
+import { useAway, useCore } from "../core/parts";
 import {
-  connectionProblem,
   leadingAgent,
   longestWaiting,
   linkedWorktreeCount,
@@ -22,12 +21,6 @@ import { creationLine, unfinishedLine } from "../wizard/creation";
 const text = strings.projects;
 const filterText = strings.shell.filter;
 const cardText = strings.shell.card;
-
-/** No core answers (ADE-549): what runs and who does what is unknown. */
-export function useAway(): () => boolean {
-  const core = useCore();
-  return () => Boolean(core && connectionProblem(core.connection()));
-}
 
 /**
  * ADE-266 (a): how many of the project's terminals run, as its terminal tabs
@@ -47,6 +40,16 @@ export function useRunning(): (project: Project) => number | null {
   };
 }
 
+/**
+ * The plan starts nobody in this project (ADE-549). A folder with a problem and
+ * a lost connection have their own words, which come first.
+ */
+export function usePaused(): (project: Project) => boolean {
+  const away = useAway();
+  return (project) =>
+    Boolean(project.paused) && project.state === "ok" && !away();
+}
+
 /** A project with a live terminal: the «Активные» filter and the green dot. */
 export function isActiveProject(
   project: Project,
@@ -57,15 +60,15 @@ export function isActiveProject(
 
 /**
  * The row's dot: green when active, amber or red for a problem, amber too
- * while an agent waits for the owner, grey otherwise.
+ * while an agent waits for the owner or the project is paused, grey otherwise.
  */
 function projectTone(
   project: Project,
   running: number | null,
-  waits: boolean,
+  amber: boolean,
 ): "active" | "idle" | "warn" | "danger" {
   if (project.state === "not_a_repository") return "danger";
-  if (project.state !== "ok" || waits) return "warn";
+  if (project.state !== "ok" || amber) return "warn";
   return isActiveProject(project, running) ? "active" : "idle";
 }
 
@@ -182,6 +185,7 @@ function ProjectCounts(props: { project: Project; id: string }) {
   const worktrees = () => linkedWorktreeCount(props.project);
   const count = useRunning();
   const running = () => count(props.project);
+  const paused = usePaused();
   return (
     <Show
       when={props.project.state === "ok"}
@@ -224,6 +228,9 @@ function ProjectCounts(props: { project: Project; id: string }) {
             </span>
           </Show>
         </span>
+        <Show when={paused(props.project)}>
+          <span class="project-item-paused">{strings.shell.badge.paused}</span>
+        </Show>
       </span>
     </Show>
   );
@@ -238,6 +245,7 @@ function ProjectItem(props: {
   const core = useCore();
   const away = useAway();
   const running = useRunning();
+  const paused = usePaused();
   const nameId = createUniqueId();
   const detailsId = createUniqueId();
   const rootLabelId = createUniqueId();
@@ -303,9 +311,12 @@ function ProjectItem(props: {
         data-tone={projectTone(
           props.project,
           running(props.project),
-          Boolean(
-            core && !away() && longestWaiting(core.terminals(props.project.id)),
-          ),
+          paused(props.project) ||
+            Boolean(
+              core &&
+              !away() &&
+              longestWaiting(core.terminals(props.project.id)),
+            ),
         )}
         aria-hidden="true"
       />

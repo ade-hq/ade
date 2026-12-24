@@ -47,7 +47,7 @@ struct Seat {
 const SEATS: [Seat; 5] = [
     Seat {
         key: "pm",
-        title: "PM",
+        title: "ПМ",
         task: None,
         steps: [
             "Собираю план для демо-приложения.",

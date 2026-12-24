@@ -45,12 +45,17 @@ pub(super) fn dispatch(
     }
     match request {
         Request::PickPolicyGet(_) => policy_get(service.platform.paths.as_ref(), store),
-        Request::PickPolicyReplace(call) => replace(
-            service.platform.paths.as_ref(),
-            store,
-            required(receipt)?,
-            &call.args,
-        ),
+        Request::PickPolicyReplace(call) => {
+            let paused = service.paused_projects();
+            let reply = replace(
+                service.platform.paths.as_ref(),
+                store,
+                required(receipt)?,
+                &call.args,
+            );
+            service.publish_pauses(store, &paused);
+            reply
+        }
         Request::PickHoldList(call) => {
             let filter = call
                 .args
