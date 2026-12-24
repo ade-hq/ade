@@ -143,6 +143,10 @@ impl Manager {
             return;
         };
         self.follow_lines(service, &store);
+        #[cfg(test)]
+        for terminal in std::mem::take(&mut *crate::PROBE_TYPES.lock().unwrap()) {
+            self.test_type(&terminal, b"go on\r");
+        }
         let core = format!("{self:p}");
         crate::probe_note(&core, "pass begins".into());
         let found = self.at_limit(&store.lock().expect("store poisoned"));
@@ -285,6 +289,16 @@ impl Manager {
             Some(obstacle) => obstacle,
             None => match self.press(service, store, role) {
                 Ok(()) => {
+                    #[cfg(test)]
+                    {
+                        if crate::probe("types-now") {
+                            self.test_type(&role.terminal, b"go on\r");
+                        }
+                        if crate::probe("types-next") {
+                            let mut later = crate::PROBE_TYPES.lock().unwrap();
+                            later.push(role.terminal.clone());
+                        }
+                    }
                     service.trace("recovery.standing_restart");
                     return Ok(false);
                 }

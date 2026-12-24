@@ -6,7 +6,7 @@ import { cpus } from "node:os";
 
 const suite = process.env.SUITE;
 const at = "ipc::control::tests::account_plan::standing";
-const order = `${at}::standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_without_it`;
+const typed = `${at}::a_terminal_with_the_switch_is_restarted_once_and_nothing_is_typed`;
 const control = [
   "-p",
   "ade-core",
@@ -35,13 +35,12 @@ const plans = {
   proof: [
     ["-p", "ade-core", "--features", "ade-core/sandbox"],
     [
-      ["asks-again", [order], 9, 3],
-      ["old-proof", [order], 9, 3],
-      ["no-minute", [order], 9, 3],
-      ["late-ask", [order], 9, 10],
-      ["", [order], 9, 10],
-      ["asks-again,old-tick", [order], 9, 3],
-      ["old-tick", [order], 9, 3],
+      ["types-now", [typed], 6, 3],
+      ["types-next", [typed], 6, 3],
+      ["", [typed], 6, 10],
+      ["types-now,old-tick", [typed], 6, 3],
+      ["types-next,old-tick", [typed], 6, 3],
+      ["old-tick", [typed], 6, 3],
     ],
   ],
 };

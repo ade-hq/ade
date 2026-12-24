@@ -51,6 +51,10 @@ pub use agents::hook_main;
 pub use agents::mcp;
 pub use notifications::Language;
 
+/// Probe only: terminals the core restarted and types into at its next look.
+#[cfg(test)]
+pub(crate) static PROBE_TYPES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// Probe only: what happened to a terminal, an account or a core, in order.
 static PROBE_LOG: std::sync::Mutex<Vec<(std::time::Instant, String, String)>> =
     std::sync::Mutex::new(Vec::new());

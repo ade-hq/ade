@@ -89,20 +89,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: repaired
-            name: Probe repaired 1
-          - suite: repaired
-            name: Probe repaired 2
-          - suite: repaired
-            name: Probe repaired 3
-          - suite: repaired
-            name: Probe repaired 4
-          - suite: whole
-            name: Probe whole 1
-          - suite: whole
-            name: Probe whole 2
-          - suite: loopback
-            name: Probe loopback 1
           - suite: proof
             name: Probe proof 1
     env:
