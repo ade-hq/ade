@@ -533,6 +533,12 @@ export type WaitingFixture = {
   holdAnswer?: boolean;
   /** The messages of tasks, newest first; without them a thread is empty. */
   thread?: Common_TaskMail[];
+  /**
+   * `settle` also puts the other role's answer into the thread, which shows
+   * that a task was read again. Without it the question only closes, as at the
+   * end of its asker's work.
+   */
+  threadAnswers?: boolean;
   tasks: Common_TaskDetail[];
   /** `task.events` by task id; a task without them has none. */
   events?: Record<string, Common_TaskEvent[]>;
@@ -1197,6 +1203,26 @@ function controlBridge(setup: BridgeSetup) {
       if (!waiting || !mail) return;
       waiting.answered.add(id);
       waiting.late.add(id);
+      if (
+        waiting.threadAnswers &&
+        mail.kind === "question" &&
+        mail.from.kind === "role" &&
+        waiting.thread
+      )
+        waiting.thread = [
+          {
+            ...mail,
+            id: `${id.slice(0, -1)}e`,
+            from: mail.to,
+            to: mail.from,
+            kind: "answer",
+            text: "Уже решили.",
+            reply_to: id,
+            sent_at: new Date().toISOString(),
+            raised: undefined,
+          },
+          ...waiting.thread,
+        ];
       publish("mail.updated", {
         message: { ...mail, delivery: { ...mail.delivery, state: "acked" } },
       });

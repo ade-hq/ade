@@ -611,7 +611,9 @@ for (const width of [390, 1440]) {
   test(`on the task's page what is typed stays when somebody else answers first, ${String(width)}`, async ({
     page,
   }) => {
-    await open(page, { width });
+    const setup = nobodyAnswers();
+    setup.waiting.threadAnswers = true;
+    await open(page, { width, setup });
     await opener(page, leadSilent).click();
     await row(page, leadSilent)
       .getByRole("button", { name: `${ru.task} PAY-12` })
@@ -621,11 +623,15 @@ for (const width of [390, 1440]) {
       .locator(`[data-message="${leadSilent}"]`);
     const field = message.getByRole("textbox");
     await field.fill("Да, проверяем.");
-    // The task is read again, with this question still open.
+    // The task is read again, with this question still open. The list of
+    // questions comes before the thread, and only a new thread has the answer.
     await waitingCore(page, "settle", bothSilent);
     await expect(
       page.locator(`[data-message="${bothSilent}"]`).getByRole("textbox"),
     ).toHaveCount(0);
+    await expect(
+      page.locator(`[data-message="${bothSilent.slice(0, -1)}e"]`),
+    ).toBeVisible();
     await expect(field).toHaveValue("Да, проверяем.");
     await expect(field).toBeFocused();
 
