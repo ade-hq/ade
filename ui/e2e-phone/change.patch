@@ -1,0 +1,535 @@
+diff --git a/ui/src/components/ProjectPage.tsx b/ui/src/components/ProjectPage.tsx
+index fce60847a..16c8f464f 100644
+--- a/ui/src/components/ProjectPage.tsx
++++ b/ui/src/components/ProjectPage.tsx
+@@ -33,12 +33,12 @@ import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
+ import { createClientPick } from "../core/launch-account";
+ import { createRoleAdoption } from "../core/RoleAdoption";
+ import { CoreProjectRemoval } from "../core/SettingsPanel";
++import { createSingleStartSelection } from "../core/start-selection";
+ import {
+   AgentIdle,
+   AgentLimits,
+   SingleAgent,
+   StartForm,
+-  createSingleStartSelection,
+ } from "../core/SingleAgent";
+ import { CoreWorktreeTab } from "../core/WorktreePanel";
+ import type { RolePlaces } from "../core/RolePlace";
+diff --git a/ui/src/core/SingleAgent.tsx b/ui/src/core/SingleAgent.tsx
+index 7183c1436..7ff7f1973 100644
+--- a/ui/src/core/SingleAgent.tsx
++++ b/ui/src/core/SingleAgent.tsx
+@@ -14,6 +14,10 @@ import {
+ } from "./RoleControl";
+ import { shownLanguage, type RoleLanguage } from "./answer-language";
+ import { profilePatch, shownPermission } from "./role-permission";
++import {
++  createSingleStartSelection,
++  type StartSelection,
++} from "./start-selection";
+ import {
+   For,
+   Loading,
+@@ -49,17 +53,13 @@ import type {
+   Owner_pages_proposal,
+   Common_RolePermission,
+ } from "../ipc/wire.generated";
+-import type { AccountActions, ControlActions } from "../data/projects-source";
+-import { neverSent, notConnected } from "../data/start-reason";
++import type { ControlActions } from "../data/projects-source";
++import { neverSent } from "../data/start-reason";
+ import { LimitRing } from "../overview/LimitRing";
+ import type { Ring } from "../overview/limit-rings";
+ import { Card, NoData } from "../overview/parts";
+-import {
+-  planReason,
+-  reasonClient,
+-  usePlanRead,
+-} from "../accounts/AccountPlanStatus";
+-import { CoreError, type CoreClient } from "../ipc/client";
++import { usePlanRead } from "../accounts/AccountPlanStatus";
++import type { CoreClient } from "../ipc/client";
+ import { Dropdown } from "../shell/Dropdown";
+ import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
+ import { createPress } from "../shell/press";
+@@ -97,7 +97,6 @@ import {
+   planItem,
+   planPick,
+   type LaunchPair,
+-  type LaunchPreview,
+   unnamedReason,
+ } from "./launch-account";
+ import { createClientPrompts } from "./client-prompts";
+@@ -834,123 +833,6 @@ function windowName(window: Common_AccountLimitWindow): string {
+   return models ? `${period} (${models})` : period;
+ }
+ 
+-type StartSelection = {
+-  id?: string;
+-  reason?: string;
+-  managed?: true;
+-  /** The plan's own answer: the account with the client and the model it starts. */
+-  preview?: LaunchPreview;
+-  /** Asks the core once more; this answer stands until then. */
+-  again: () => void;
+-};
+-
+-export function createSingleStartSelection(
+-  controls: ProjectTerminalActions,
+-  startClient: () => Common_AccountClient,
+-  open: () => boolean,
+-  /** The client the person picked; without one the plan gives it. */
+-  picked: () => Common_AccountClient | undefined,
+-) {
+-  const [selection, setSelection] = createSignal<StartSelection>();
+-  const [asked, setAsked] = createSignal(0);
+-  const again = () => setAsked((times) => times + 1);
+-  const { accounts, projectId } = controls;
+-  let previousActions: AccountActions | null = null;
+-  let previousClient: Common_AccountClient | undefined;
+-  let previousPick: Common_AccountClient | undefined;
+-  createEffect(
+-    () => ({
+-      actions: open() ? accounts() : null,
+-      client: startClient(),
+-      chosen: picked(),
+-      version: accounts()?.projectRevision(projectId()),
+-      accounts: accounts()?.list(),
+-      refusal: controls.operationError(),
+-      asked: asked(),
+-    }),
+-    ({ actions, client, chosen }) => {
+-      // Account and plan events refresh the selection without clearing the
+-      // rings, and so does the next connection to the same core (ADE-658).
+-      if (
+-        actions !== previousActions ||
+-        client !== previousClient ||
+-        chosen !== previousPick
+-      )
+-        setSelection(undefined);
+-      previousActions = actions;
+-      previousClient = client;
+-      previousPick = chosen;
+-      if (!actions) return;
+-      let active = true;
+-      async function select() {
+-        if (!actions) return;
+-        try {
+-          const project_id = projectId();
+-          if (actions.planAvailable()) {
+-            const saved = await actions.getPlan(project_id);
+-            if (!active) return;
+-            if (saved.mode === "managed") {
+-              const preview = await actions.previewPlan({
+-                project_id,
+-                target: "new_agent",
+-                ...(chosen ? { client: chosen } : {}),
+-              });
+-              if (active) {
+-                setSelection({
+-                  again,
+-                  managed: true,
+-                  id: preview.next?.account_id,
+-                  preview,
+-                  reason: preview.reason
+-                    ? planReason(
+-                        preview.reason,
+-                        reasonClient(preview, actions.list()),
+-                      )
+-                    : undefined,
+-                });
+-              }
+-              return;
+-            }
+-          }
+-          const { account } = await actions.resolve({ project_id, client });
+-          if (active) setSelection({ again, id: account.id });
+-        } catch (error) {
+-          // Without a core there is no answer; the next connection asks again.
+-          if (!active || notConnected(error)) return;
+-          if (error instanceof CoreError) {
+-            if (error.code === "no_account") {
+-              setSelection({
+-                again,
+-                reason:
+-                  error.payload.details.reason === "no_default"
+-                    ? strings.core.noDefaultAccount
+-                    : text.limitsNoAccount(strings.accounts.clients[client]),
+-              });
+-              return;
+-            }
+-            const { account_id, reason } = error.payload.details;
+-            if (typeof account_id === "string") {
+-              setSelection({
+-                again,
+-                id: account_id,
+-                reason:
+-                  typeof reason === "string" ? planReason(reason) : undefined,
+-              });
+-              return;
+-            }
+-          }
+-          setSelection({ again, reason: text.limitsUnavailable });
+-        }
+-      }
+-      void select();
+-      return () => {
+-        active = false;
+-      };
+-    },
+-  );
+-  return selection;
+-}
+-
+ /** The bound account, or the core's selection for the next start. */
+ export function AgentLimits(props: {
+   controls: ProjectTerminalActions;
+diff --git a/ui/src/core/start-reads.ts b/ui/src/core/start-reads.ts
+new file mode 100644
+index 000000000..1cd7c4a1f
+--- /dev/null
++++ b/ui/src/core/start-reads.ts
+@@ -0,0 +1,45 @@
++// What a start without a chosen account comes to: the project's plan, and the
++// answer that hangs on the plan's mode.
++import type { AccountActions } from "../data/projects-source";
++import type { Args, Result } from "../ipc/wire";
++
++type Reads = Pick<AccountActions, "getPlan" | "previewPlan" | "resolve">;
++type StartAnswer =
++  | { preview: Result<"account.plan.preview"> }
++  | { account: Result<"account.resolve">["account"] };
++
++/**
++ * Asks for both at once, the second by the mode the plan had last (ADE-661).
++ * When the mode turns out changed, that answer is dropped and the right one is
++ * asked for. Undefined once nobody wants the answer any more.
++ */
++export function createStartReads() {
++  let last: { project: string; managed: boolean } | undefined;
++  return async (
++    reads: Reads,
++    input: Args<"account.resolve"> & { project_id: string },
++    chosen: Args<"account.resolve">["client"] | undefined,
++    wanted: () => boolean,
++  ): Promise<StartAnswer | undefined> => {
++    const { project_id } = input;
++    const preview = () =>
++      reads.previewPlan({
++        project_id,
++        target: "new_agent",
++        ...(chosen ? { client: chosen } : {}),
++      });
++    const known = last?.project === project_id ? last.managed : undefined;
++    const plan = reads.getPlan(project_id);
++    const previewed = known === true ? preview() : undefined;
++    const resolved = known === false ? reads.resolve(input) : undefined;
++    // Asked for the other mode, a refusal says as little as an answer.
++    previewed?.catch(() => undefined);
++    resolved?.catch(() => undefined);
++    const managed = (await plan).mode === "managed";
++    last = { project: project_id, managed };
++    if (!wanted()) return;
++    if (managed) return { preview: await (previewed ?? preview()) };
++    const { account } = await (resolved ?? reads.resolve(input));
++    return { account };
++  };
++}
+diff --git a/ui/src/core/start-selection.ts b/ui/src/core/start-selection.ts
+new file mode 100644
+index 000000000..b5d73172e
+--- /dev/null
++++ b/ui/src/core/start-selection.ts
+@@ -0,0 +1,134 @@
++// The account and the client the next start of a project's one agent takes, as
++// the core names them (accounts.md 3.1 and 3.4), with why there is none.
++import { createEffect, createMemo, createSignal } from "solid-js";
++import { planReason, reasonClient } from "../accounts/AccountPlanStatus";
++import { sameStamp } from "../data/kept";
++import type { AccountActions } from "../data/projects-source";
++import { notConnected } from "../data/start-reason";
++import { CoreError } from "../ipc/client";
++import type { Common_AccountClient } from "../ipc/wire.generated";
++import { strings } from "../strings";
++import type { LaunchPreview } from "./launch-account";
++import type { ProjectTerminalActions } from "./ProjectTerminals";
++import { createStartReads } from "./start-reads";
++
++const text = strings.terminal.single;
++
++export type StartSelection = {
++  id?: string;
++  reason?: string;
++  managed?: true;
++  /** The plan's own answer: the account with the client and the model it starts. */
++  preview?: LaunchPreview;
++  /** Asks the core once more; this answer stands until then. */
++  again: () => void;
++};
++
++export function createSingleStartSelection(
++  controls: Pick<
++    ProjectTerminalActions,
++    "accounts" | "projectId" | "operationError"
++  >,
++  startClient: () => Common_AccountClient,
++  open: () => boolean,
++  /** The client the person picked; without one the plan gives it. */
++  picked: () => Common_AccountClient | undefined,
++) {
++  const [selection, setSelection] = createSignal<StartSelection>();
++  const [asked, setAsked] = createSignal(0);
++  const again = () => setAsked((times) => times + 1);
++  const { accounts, projectId } = controls;
++  const read = createStartReads();
++  let previousActions: AccountActions | null = null;
++  let previousClient: Common_AccountClient | undefined;
++  let previousPick: Common_AccountClient | undefined;
++  // A connection that turns live has these told anew, the page's tab among
++  // them. Told the same, nothing is asked again: that would drop the answer to
++  // what went out with the subscription (ADE-661).
++  const inputs = createMemo(
++    () => ({
++      actions: open() ? accounts() : null,
++      from: accounts()?.pageReads.from(),
++      client: startClient(),
++      chosen: picked(),
++      version: accounts()?.projectRevision(projectId()),
++      accounts: accounts()?.list(),
++      refusal: controls.operationError(),
++      asked: asked(),
++    }),
++    {
++      equals: (previous, next) =>
++        sameStamp(Object.values(previous), Object.values(next)),
++    },
++  );
++  createEffect(inputs, ({ actions, client, chosen }) => {
++    // Account and plan events refresh the selection without clearing the
++    // rings, and so does the next connection to the same core (ADE-658).
++    if (
++      actions !== previousActions ||
++      client !== previousClient ||
++      chosen !== previousPick
++    )
++      setSelection(undefined);
++    previousActions = actions;
++    previousClient = client;
++    previousPick = chosen;
++    if (!actions) return;
++    let active = true;
++    async function select() {
++      if (!actions) return;
++      try {
++        const input = { project_id: projectId(), client };
++        const answer = actions.planAvailable()
++          ? await read(actions.pageReads, input, chosen, () => active)
++          : await actions.pageReads.resolve(input);
++        if (!active || !answer) return;
++        if ("account" in answer) {
++          setSelection({ again, id: answer.account.id });
++          return;
++        }
++        const { preview } = answer;
++        setSelection({
++          again,
++          managed: true,
++          id: preview.next?.account_id,
++          preview,
++          reason: preview.reason
++            ? planReason(preview.reason, reasonClient(preview, actions.list()))
++            : undefined,
++        });
++      } catch (error) {
++        // Without a core there is no answer; the next connection asks again.
++        if (!active || notConnected(error)) return;
++        if (error instanceof CoreError) {
++          if (error.code === "no_account") {
++            setSelection({
++              again,
++              reason:
++                error.payload.details.reason === "no_default"
++                  ? strings.core.noDefaultAccount
++                  : text.limitsNoAccount(strings.accounts.clients[client]),
++            });
++            return;
++          }
++          const { account_id, reason } = error.payload.details;
++          if (typeof account_id === "string") {
++            setSelection({
++              again,
++              id: account_id,
++              reason:
++                typeof reason === "string" ? planReason(reason) : undefined,
++            });
++            return;
++          }
++        }
++        setSelection({ again, reason: text.limitsUnavailable });
++      }
++    }
++    void select();
++    return () => {
++      active = false;
++    };
++  });
++  return selection;
++}
+diff --git a/ui/src/data/core-source.ts b/ui/src/data/core-source.ts
+index b42399960..e006e4993 100644
+--- a/ui/src/data/core-source.ts
++++ b/ui/src/data/core-source.ts
+@@ -349,10 +349,60 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+    * whatever is asked of it is refused at once.
+    */
+   const [shown, setShown] = createSignal<CoreClient | undefined>(undefined);
++  /** The connection the pages' own reads go to; on a return, before it is shown. */
++  const [asked, setAsked] = createSignal<CoreClient | undefined>(undefined);
+   let held: ReturnType<typeof setTimeout> | undefined;
+   function show(connected: CoreClient | undefined) {
+     clearTimeout(held);
+     setShown(() => connected);
++    setAsked(() => connected);
++  }
++  /** The core of the last live connection. */
++  let known: string | undefined;
++  /**
++   * What a return to that core asks right behind its status (ADE-661). It
++   * counts only if the status says ready and the subscription is accepted;
++   * otherwise everything goes on as if it had not been asked.
++   */
++  let ahead:
++    | {
++        client: CoreClient;
++        subscription: ReturnType<typeof store.connect>;
++        /** Whether the subscription was accepted. */
++        accepted: Promise<boolean>;
++        settle: (accepted: boolean) => void;
++      }
++    | undefined;
++  function askAhead(connected: CoreClient) {
++    let settle!: (accepted: boolean) => void;
++    const accepted = new Promise<boolean>((resolve) => {
++      settle = resolve;
++    });
++    ahead = {
++      client: connected,
++      subscription: store.connect(connected),
++      accepted,
++      settle,
++    };
++    setAsked(() => connected);
++  }
++  function dropAhead() {
++    if (!ahead) return;
++    ahead.settle(false);
++    ahead = undefined;
++    store.disconnect();
++    setAsked(() => untrack(shown));
++  }
++  async function pageRead<T>(
++    read: (connected: CoreClient) => Promise<T>,
++  ): Promise<T> {
++    const early = ahead;
++    if (!early) return read(live());
++    const answer = read(early.client);
++    // Its refusal, too, waits for the subscription.
++    answer.catch(() => undefined);
++    if (!(await early.accepted)) throw new CoreNotReady("disconnected");
++    return answer;
+   }
+   let started = false;
+   let stopped = false;
+@@ -379,6 +429,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+         connected.request("core.status", {}),
+       );
+       requireCurrent(connected);
++      if (status.core.state !== "ready") dropAhead();
+       setStartupStore(readStoreStartup(status));
+       // A core of another build may still answer: that is not the replacement.
+       if (
+@@ -443,7 +494,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+         const build = connected.welcome.core.build ?? null;
+         setCoreBuild(build);
+         setRoleControl(offersControl(connected));
+-        const status = await readStartup(connected);
++        const startup = readStartup(connected);
++        const { instance_id, state } = connected.welcome.core;
++        if (instance_id === known && state === "ready") askAhead(connected);
++        const status = await startup;
+         requireCurrent(connected);
+         // A degraded replacement can serve its startup status. Project topics
+         // and live actions have to wait for a ready core.
+@@ -455,7 +509,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+           const subscription = await answered(
+             "events.subscribe",
+             SNAPSHOT_BOUND_MS,
+-            store.connect(connected),
++            ahead?.subscription ?? store.connect(connected),
+           );
+           requireCurrent(connected);
+           if (!subscription.ok)
+@@ -466,8 +520,11 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+           setSnapshotKnown(true);
+           last = null;
+           liveSince = Date.now();
++          known = instance_id;
+           show(connected);
+           setConnection({ state: "live" });
++          ahead?.settle(true);
++          ahead = undefined;
+           // A later healthy connection can supersede a completed restart's failure.
+           if (
+             !replacement &&
+@@ -499,6 +556,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+             ? ended
+             : problem;
+         connected?.close();
++        dropAhead();
+         if (client === connected) client = undefined;
+         // The replacement did start, and then it failed: that is a window
+         // without a core, whose own reason and tries say more.
+@@ -735,6 +793,22 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+       ),
+     savePlan: (args) => live().request("account.plan.set", args),
+     previewPlan: (args) => live().request("account.plan.preview", args),
++    pageReads: {
++      from: asked,
++      getPlan: (project_id) =>
++        pageRead((connected) =>
++          connected.request(
++            "account.plan.get",
++            project_id ? { project_id } : {},
++          ),
++        ),
++      previewPlan: (args) =>
++        pageRead((connected) =>
++          connected.request("account.plan.preview", args),
++        ),
++      resolve: (args) =>
++        pageRead((connected) => connected.request("account.resolve", args)),
++    },
+     projectRevision: (projectId) =>
+       store.projectAccountChanges().get(projectId),
+     lastMoveEnd: (roleId) => store.moveEnds().get(roleId),
+diff --git a/ui/src/data/projects-source.ts b/ui/src/data/projects-source.ts
+index 47eed434a..b3a424d29 100644
+--- a/ui/src/data/projects-source.ts
++++ b/ui/src/data/projects-source.ts
+@@ -655,6 +655,15 @@ export interface AccountActions {
+   previewPlan(
+     args: Args<"account.plan.preview">,
+   ): Promise<Result<"account.plan.preview">>;
++  /**
++   * The same for what a page reads by itself, never for a press. On a return to
++   * the same core these go out with the subscription, and what they bring
++   * counts once that is accepted (ADE-661).
++   */
++  pageReads: Pick<AccountActions, "getPlan" | "previewPlan" | "resolve"> & {
++    /** The connection they go to; the next one asks anew. */
++    from(): CoreClient | undefined;
++  };
+   projectRevision(projectId: string): number | undefined;
+   /** The role's move that ended last, as the core's events tell it, in whatever window it began. */
+   lastMoveEnd(roleId: string): string | undefined;
