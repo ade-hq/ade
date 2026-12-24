@@ -96,7 +96,8 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   merge check KEY... | approve KEY... --head COMMIT | record KEY... --commit COMMIT
   Receipt-backed writes take [--op-id OP_ID]. Approval waits take [--timeout SECONDS].
   While adehq is starting, a command that writes tries again for up to 30 seconds, and so does
-  every command with --session. Any other command ends at once: run it again.
+  every command with --session. Without one, settings, mail ack, review resolve and commands that
+  only read end at once: run them again.
   settings list | get ID | explain ID | set ID VALUE | reset ID
   limits | spend | models
   operation OP_ID

@@ -97,7 +97,7 @@ A caller without a session gets a `welcome` from a core that is still starting, 
 | --- | --- | --- |
 | Only reads | It ends at once with the core's answer, exit 1. | |
 | Writes with an `op_id` | `ade` sends the request again every 250 ms. What the command reads first (the project that `--project` names; a role, task, worktree or account by its name) is asked again in the same way, and the write goes out only after those answers. There is one deadline for all of them, 30 s after the first answer that was not ready. | `unknown`, exit 5, with the `op_id`, also when the write was never sent; `ade operation <op_id>` then answers `not_found`. |
-| Writes without one: `session open`, `role keep`, `role reap` | What it reads first waits in the same way. The write is sent once. | The core's last answer, exit 1. The write was never sent. |
+| Writes without one: `session open`, `role keep`, `role reap`, `role set-sandbox` | What it reads first waits in the same way. The write is sent once. | The core's last answer, exit 1. The write was never sent. |
 
 Event: a script creates a worktree right after adehq was started. After its hello, a command in a role tab or with `--session` follows the same rows when the core restarts under it. `worktree cleanup --remove` with several folders waits like this up to its first removal. `settings set`, `settings reset`, `mail ack` and `review resolve` do not wait: the core refuses them to a caller without a session.
 
