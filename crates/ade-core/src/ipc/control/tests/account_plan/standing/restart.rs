@@ -59,7 +59,6 @@ impl Commands {
         let (send, launches) = mpsc::channel();
         core.launches = launches;
         let asked = commands.clone();
-        let registrations = claude_answers::Registrations::default();
         core.machine.register_program(
             core.root.path().canonicalize().unwrap().join("bin/claude"),
             Arc::new(move |ctx: ProcCtx, args| {
@@ -67,13 +66,11 @@ impl Commands {
                 match words.as_slice() {
                     ["--version"] => ctx.write_out(b"2.1.318 (Claude Code)\n").unwrap(),
                     ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
-                        registrations.status(&ctx);
                         let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                         let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
                                             "configDirectory": home.map(PathBuf::from)});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                     }
-                    ["--safe-mode", ..] if registrations.open(&ctx) => claude_answers::answer(&ctx),
                     ["--safe-mode", ..] => ctx.write_out(b"unreadable\n").unwrap(),
                     _ => {
                         let session = args

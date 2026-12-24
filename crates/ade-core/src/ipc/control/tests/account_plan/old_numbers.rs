@@ -1,5 +1,6 @@
 //! The automatic choice counts the age of a reading from the time at which the service gave the
-//! numbers, not from the time at which the core asked (ADE-721, accounts.md 4.2).
+//! numbers, not from the time at which the core asked (ADE-721, accounts.md 4.2). Here is also what
+//! it makes of an account whose sign-in is not proven.
 use super::*;
 
 const MINUTE: i64 = 60_000;
@@ -117,4 +118,49 @@ async fn a_move_of_the_core_goes_by_the_stored_reading_while_the_service_gives_n
     let (_, launch, _peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     assert_home(&launch, &pair.second);
     assert_no_launch(&core);
+}
+
+/// A client that has not answered says nothing of who pays for the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_whose_client_has_not_answered_is_not_told_as_unverified_billing() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let unknown = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'unknown')";
+    assert_eq!(core.db().execute(unknown, []).unwrap(), 2);
+    let refused = start(&mut owner, &pair.project, "unanswered").await;
+    let candidates = refused["error"]["details"]["candidates"]
+        .as_array()
+        .unwrap();
+    for account in [&pair.first, &pair.second] {
+        let mut seen = 0;
+        for candidate in candidates {
+            if candidate["account_id"] != account.id {
+                continue;
+            }
+            let reasons = candidate["reasons"].as_array().unwrap();
+            let count = |reason: &str| reasons.iter().filter(|told| *told == reason).count();
+            assert_eq!(count("vendor_limit_unknown"), 1, "{candidate}");
+            assert_eq!(count("billing_unverified"), 0, "{candidate}");
+            seen += 1;
+        }
+        assert!(seen > 0, "{refused}");
+    }
+    assert_no_launch(&core);
+}
+
+/// The page tells a lost sign-in from a folder in which nobody is signed in. The choice does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_without_a_sign_in_is_passed_over_in_either_state() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    for (state, key) in [("signed_out", "out"), ("expired", "lost")] {
+        let stored = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1) WHERE id = ?2";
+        let changed = core.db().execute(stored, params![state, pair.first.id]);
+        assert_eq!(changed.unwrap(), 1);
+        let started = start(&mut owner, &pair.project, key).await;
+        assert_account(ok(&started), &pair.second);
+        assert_home(&last_launch(&core), &pair.second);
+    }
 }

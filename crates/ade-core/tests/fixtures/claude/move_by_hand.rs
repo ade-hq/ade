@@ -29,6 +29,8 @@ enum Usage {
     Unreadable,
     /// The service gives no numbers for some minutes.
     Refused,
+    /// The service gives none, and the client has its own copy of 80 seconds ago.
+    Copy,
 }
 
 struct Launch {
@@ -228,7 +230,7 @@ fn moving_with_resolve_hook(
                         .copied()
                         .unwrap_or(Usage::Room);
                     let used = match usage {
-                        Usage::Room => 25,
+                        Usage::Room | Usage::Copy => 25,
                         Usage::Full => 100,
                         Usage::Unreadable => {
                             process.write_out(b"not json\n").unwrap();
@@ -239,7 +241,8 @@ fn moving_with_resolve_hook(
                             return;
                         }
                     };
-                    let given = unix_seconds() * 1_000;
+                    let age = if matches!(usage, Usage::Copy) { 80 } else { 0 };
+                    let given = (unix_seconds() - age) * 1_000;
                     let reset = given + 3_600_000;
                     let limits = claude_answers::Limits {
                         given,
@@ -1047,6 +1050,33 @@ fn a_target_that_fails_the_admission_rule_is_refused_with_its_reason() {
     );
 }
 
+/// The page tells a lost sign-in from a folder in which nobody is signed in. A move does not.
+#[test]
+fn a_target_without_a_sign_in_is_refused_in_either_state() {
+    let Some(mut setup) = at_limit() else { return };
+    let (target, home) = (setup.target.clone(), setup.target_home.clone());
+    let generation = setup.generation();
+    let asked = setup.claude.probes(&home);
+    for state in ["signed_out", "expired"] {
+        let stored = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1) WHERE id = ?2";
+        let changed = setup
+            .fixture
+            .db()
+            .execute(stored, params![state, target.as_str().unwrap()]);
+        assert_eq!(changed.unwrap(), 1);
+        let reply = setup.fixture.mv_move(&setup.first, generation, &target);
+        let skipped = failed(reply, "no_move_target", false)["skipped"].clone();
+        assert_eq!(
+            skipped,
+            json!({"account_id": target, "reason": "signed_out"}),
+            "{state}"
+        );
+    }
+    assert_eq!(setup.claude.probes(&home), asked);
+    assert_eq!(setup.fixture.mv_tab(&setup.tab())["state"], "running");
+    assert_eq!(setup.claude.launches(), 1);
+}
+
 #[test]
 fn a_target_over_its_ceiling_or_the_projects_share_is_refused() {
     let Some(mut setup) = at_limit() else { return };
@@ -1147,6 +1177,14 @@ fn without_new_numbers_a_target_goes_by_its_stored_reading() {
     let started = setup.start_move();
     assert_eq!(started["state"], "waiting_turn_end");
     assert!(setup.claude.statuses(&home) > ran);
+}
+
+#[test]
+fn a_copy_that_is_newer_than_the_stored_reading_counts_for_a_move() {
+    let Some(mut setup) = at_limit() else { return };
+    setup.claude.says(&setup.target_home, Usage::Copy);
+    setup.fixture.mv_reading(&setup.target, 10, 8 * 60);
+    assert_eq!(setup.start_move()["state"], "waiting_turn_end");
 }
 
 #[test]

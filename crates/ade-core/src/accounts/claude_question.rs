@@ -46,7 +46,7 @@ pub(super) enum Asked {
     Unable(UsageNoneWhy, Turn),
     /// The client has ended. Without `Said` its answer tells nothing of the sign-in.
     Said(Option<Said>, Turn),
-    /// The client goes on without us.
+    /// The client goes on without us, or could not even be asked for its version.
     NoAnswer,
 }
 
@@ -78,11 +78,26 @@ pub(super) fn by_answer(at: i64) -> AccountSignIn {
     }
 }
 
-/// An account that was signed in, and of which its client says that nobody is, has lost its
-/// sign-in: whoever ended it, the page offers a new one.
-pub(super) fn lost(stored: &AccountSignIn, told: AccountSignIn) -> AccountSignIn {
-    let was = matches!(stored.state, SignInState::SignedIn | SignInState::Expired);
-    if was && told.state == SignInState::SignedOut {
+/// The account when its client has no sign-in any more. It is `expired` only when our own question
+/// met the refusal of the service. Without that a person can have signed out as well.
+fn ended(stored: &AccountSignIn, refused: bool, at: i64) -> AccountSignIn {
+    AccountSignIn {
+        state: if refused {
+            SignInState::Expired
+        } else {
+            SignInState::SignedOut
+        },
+        source: SignInSource::VendorStatus,
+        checked_at: Some(timestamp(at)),
+        expires_at: None,
+        ..stored.clone()
+    }
+}
+
+/// A lost sign-in stays lost until a new one: after the refusal the client says no more than that
+/// nobody is signed in.
+pub(super) fn still_lost(stored: &AccountSignIn, told: AccountSignIn) -> AccountSignIn {
+    if stored.state == SignInState::Expired && told.state == SignInState::SignedOut {
         AccountSignIn {
             state: SignInState::Expired,
             ..told
@@ -184,7 +199,7 @@ impl Service {
             // It can go well the next time, so nothing else may run in its place.
             Err(why @ UsageNoneWhy::ClaudeProbeFailed) => {
                 self.store_claude_answer(row, Answer::none(why), None, ask)?;
-                return Ok(Asked::Said(None, turn));
+                return Ok(Asked::NoAnswer);
             }
             Err(why) => return Ok(Asked::Unable(why, turn)),
         };
@@ -245,7 +260,8 @@ impl Service {
             Run::Ended(output, turn) => {
                 let answer = claude_usage::answer(output, &state, now());
                 let said = answer.said;
-                if ask != Ask::Check || said != Some(Said::Nobody) {
+                let gone = matches!(said, Some(Said::Nobody | Said::Refused));
+                if ask != Ask::Check || !gone {
                     self.store_claude_answer(row, answer, Some(&question.version), ask)?;
                 }
                 Ok(Asked::Said(said, turn))
@@ -308,9 +324,13 @@ impl Service {
         let Some(mut current) = store.account(id).map_err(store_error)? else {
             return Ok(());
         };
-        let same_folder = current.file_id == row.file_id && current.canonical == row.canonical;
+        // Another folder than the account's: a person has just said that it takes the account's
+        // place, and that check stores what it finds. Or the account went elsewhere meanwhile.
+        if current.file_id != row.file_id || current.canonical != row.canonical {
+            return Ok(());
+        }
         // A status-line update can supersede a reading while the block still applies.
-        if let (Outcome::Block(_), Some(version), true) = (&answer.outcome, version, same_folder) {
+        if let (Outcome::Block(_), Some(version)) = (&answer.outcome, version) {
             store
                 .block_claude_usage_probe(id, version)
                 .map_err(store_error)?;
@@ -318,22 +338,15 @@ impl Service {
         self.require_account_home(row)?;
         self.require_account_home(&current)?;
         // An answer from across a sign-in change belongs to neither sign-in.
-        if !same_folder
-            || current.account.kind != row.account.kind
+        if current.account.kind != row.account.kind
             || current.account.sign_in != row.account.sign_in
             || current.account.sign_in.state != SignInState::SignedIn
         {
             return Ok(());
         }
         let at = now();
-        if answer.said == Some(Said::Nobody) {
-            let told = AccountSignIn {
-                state: SignInState::SignedOut,
-                checked_at: Some(timestamp(at)),
-                expires_at: None,
-                ..current.account.sign_in.clone()
-            };
-            let sign_in = lost(&current.account.sign_in, told);
+        if let Some(said @ (Said::Nobody | Said::Refused)) = answer.said {
+            let sign_in = ended(&current.account.sign_in, said == Said::Refused, at);
             store
                 .save_account_sign_in(&mut current, sign_in, at)
                 .map_err(store_error)?;
@@ -403,10 +416,13 @@ impl Service {
         };
         let turn = match asked {
             Asked::Said(Some(Said::Fresh), turn) => turn,
-            Asked::Said(Some(Said::Nobody), _) => return Ok(Live::Nobody),
+            Asked::Said(Some(Said::Nobody | Said::Refused), _) => return Ok(Live::Nobody),
             Asked::Said(Some(Said::Named), _) if start == Start::Again => {
                 return Ok(Live::SignIn(by_answer(now())));
             }
+            // The client has ended without a word that adehq knows, and the next time can be no
+            // better. The role goes on by the stored sign-in, as any start does.
+            Asked::Said(None, _) if start == Start::Again => return Ok(stored()),
             // The service refuses the numbers for some minutes after several starts in a row. The
             // stored ones say whether there is room, and without room nothing more is asked.
             Asked::Said(Some(Said::Named), turn) if self.claude_room(&row.account.id)? => turn,
@@ -451,6 +467,9 @@ impl Service {
                 // A person has asked, and a folder that is never asked has no other answer.
                 Asked::Unable(_, turn) | Asked::Said(Some(Said::Fresh | Said::Nobody), turn) => {
                     turn
+                }
+                Asked::Said(Some(Said::Refused), _) => {
+                    return Ok(Some(ended(&row.account.sign_in, true, at)));
                 }
                 Asked::Said(Some(Said::Named | Said::Organisation), _) => {
                     return Ok(Some(by_answer(at)));
