@@ -8,6 +8,7 @@ mod introduction;
 mod keep_model;
 mod named_model;
 mod new_roles;
+mod open_code;
 mod open_wait;
 mod past_sessions;
 mod paused;
