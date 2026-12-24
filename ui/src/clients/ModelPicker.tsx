@@ -68,6 +68,8 @@ export function ModelPicker(props: {
   disabled?: boolean;
   /** The plan sets both: they stand locked, and a choice made here comes back after it. */
   planned?: boolean;
+  /** The plan gives the model where none is named here; `line` says which one. */
+  plan?: { line?: string };
   modelName?: string;
   effortName?: string;
   describedBy?: string;
@@ -78,6 +80,7 @@ export function ModelPicker(props: {
   const modelId = createUniqueId();
   const customId = createUniqueId();
   const effortId = createUniqueId();
+  const planId = createUniqueId();
   const [typing, setEditing] = createSignal(false);
   const editing = () => typing() && !props.planned;
   const chosen = () => (props.planned ? "" : props.model);
@@ -227,7 +230,8 @@ export function ModelPicker(props: {
     if (custom) onSettled(() => input?.focus());
   };
   // The plan's model is not this client's own one.
-  const namedDefault = () => (props.planned ? undefined : defaultModel());
+  const namedDefault = () =>
+    props.planned || props.plan ? undefined : defaultModel();
   const defaultLabel = () => {
     const model = namedDefault();
     return model ? text.namedDefault(modelName(model)) : text.default;
@@ -239,7 +243,11 @@ export function ModelPicker(props: {
         <Dropdown
           id={modelId}
           label={text.model}
-          describedBy={props.describedBy}
+          describedBy={
+            [props.describedBy, props.plan?.line ? planId : undefined]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
           onOpen={() => props.live?.setOpen("model", true)}
           onClose={() => props.live?.setOpen("model", false)}
           footer={
@@ -256,7 +264,9 @@ export function ModelPicker(props: {
             {
               value: "",
               label: defaultLabel(),
-              hint: priceHint(defaultModel() ?? "", defaultPrice()),
+              hint: props.plan
+                ? undefined
+                : priceHint(defaultModel() ?? "", defaultPrice()),
               description: namedDefault() ?? undefined,
             },
             ...models().map((model) => ({
@@ -282,6 +292,13 @@ export function ModelPicker(props: {
           onChange={chooseModel}
           disabled={disabled()}
         />
+        <Show when={props.plan?.line}>
+          {(line) => (
+            <small id={planId} class="handover-why">
+              {line()}
+            </small>
+          )}
+        </Show>
         <Show when={editing()}>
           <label for={customId}>{text.custom}</label>
           <input

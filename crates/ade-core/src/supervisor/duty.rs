@@ -22,10 +22,11 @@ use super::{
 };
 use crate::{
     ipc::receipts::Receipt,
-    pty::RecoveryAttempt as Attempt,
+    pick::CAPACITY_BLOCK_MS,
+    pty::{RecoveryAttempt as Attempt, SESSION_OPEN},
     store::{
-        Change, EndReason, Episode, EpisodeState, GenerationRecord, HistoryRow, RecoveryMail,
-        RecoveryPolicy, RecoveryWrite, Store, StoreError,
+        AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord, HistoryRow,
+        RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
     wire::{
         JsonObject,
@@ -37,7 +38,7 @@ use crate::{
         common::{Error, ErrorCode},
         control::ControlSet,
         events::SubscriptionData,
-        tasks::TaskNoticeEvent,
+        tasks::{TaskAssignmentState, TaskHolder, TaskNoticeEvent, TaskPurpose},
     },
 };
 
@@ -206,6 +207,13 @@ pub(crate) fn tick(service: &Arc<Service>) {
 /// newer reading or the owner changed it since the wait last looked, and a
 /// wait on a hold when it is lifted (recovery.md, account eligibility).
 fn newer_evidence(store: &Store, episode: &Episode) -> bool {
+    // No overload lasts longer than its block: a clock that was ahead has been set back since.
+    let latest = now().saturating_add(CAPACITY_BLOCK_MS);
+    if episode.wait_reason.as_deref() == Some("model_overloaded")
+        && episode.wait_due_at.is_some_and(|until| until > latest)
+    {
+        return true;
+    }
     let (Some(account), Some(checked)) = (episode.account_id.as_deref(), episode.checked_at) else {
         return false;
     };
@@ -214,7 +222,7 @@ fn newer_evidence(store: &Store, episode: &Episode) -> bool {
     }
     if !matches!(
         episode.wait_reason.as_deref(),
-        Some("limit" | "reading" | "gate" | "sign_in_check")
+        Some("limit" | "reading" | "gate" | "sign_in_check" | "model_overloaded")
     ) {
         return false;
     }
@@ -266,24 +274,10 @@ fn scan(
             continue;
         };
         // Between its stop and its start a role that the core restarts is down on purpose.
-        if generation.ended_at.is_none()
-            || store.episode_of(&role.id, generation.n)?.is_some()
-            || service.pty.restarts(terminal)
-        {
+        if generation.ended_at.is_none() || service.pty.restarts(terminal) {
             continue;
         }
-        // An attempt's own end belongs to the episode that launched it: a
-        // given-up or cancelled episode keeps the role down.
-        if let Some(last) = store.last_episode(&role.id)?
-            && (generation.n <= last.current_generation
-                || (last.state != EpisodeState::Recovered
-                    && last
-                        .target_generation
-                        .is_some_and(|target| generation.n <= target)))
-        {
-            continue;
-        }
-        let Some(cause) = classify(store, &policy, &generation, drains)? else {
+        let Some(cause) = opens(store, &policy, &generation, drains, false)? else {
             continue;
         };
         open(service, store, &policy, &role, &generation, cause)?;
@@ -292,12 +286,113 @@ fn scan(
     Ok(opened)
 }
 
+/// Why a new episode opens for the ended generation of a role that has none open, if one does.
+fn opens(
+    store: &Store,
+    policy: &RecoveryPolicy,
+    generation: &GenerationRecord,
+    drains: &HashMap<(String, u64), bool>,
+    at_limit: bool,
+) -> Result<Option<RecoveryCause>> {
+    let role = &policy.role_id;
+    if store.episode_of(role, generation.n)?.is_some() {
+        return Ok(None);
+    }
+    // An attempt's own end belongs to the episode that launched it: a
+    // given-up or cancelled episode keeps the role down.
+    if let Some(last) = store.last_episode(role)?
+        && (generation.n <= last.current_generation
+            || (last.state != EpisodeState::Recovered
+                && last
+                    .target_generation
+                    .is_some_and(|target| generation.n <= target)))
+    {
+        return Ok(None);
+    }
+    classify(store, policy, generation, drains, at_limit)
+}
+
+/// Whether the generation that an open episode watches ended in a way the episode goes on after.
+fn ends_again(
+    store: &Store,
+    episode: &Episode,
+    generation: &GenerationRecord,
+    drains: &HashMap<(String, u64), bool>,
+    at_limit: bool,
+) -> Result<bool> {
+    Ok(match store.recovery_policy(&episode.role_id)? {
+        Some(policy) if policy.writer().is_some() && policy.revision == episode.revision => {
+            classify(store, &policy, generation, drains, at_limit)?.is_some()
+        }
+        _ => false,
+    })
+}
+
+/// What recovery makes of this end, asked before the end is written, so that whoever gave out the
+/// work hears both at once (tasks.md 2.4). `at_limit` is the limit that the same transaction
+/// records for the generation.
+pub(crate) fn after_exit(
+    store: &Store,
+    generation: &GenerationRecord,
+    drains: &HashMap<(String, u64), bool>,
+    at_limit: bool,
+) -> Result<AfterExit> {
+    if !matches!(
+        generation.end_reason,
+        Some(EndReason::Exited | EndReason::CoreCrash | EndReason::Reboot)
+    ) {
+        return Ok(AfterExit::Stays);
+    }
+    let Some(role) = store.role_id(&generation.terminal_id)? else {
+        return Ok(AfterExit::Stays);
+    };
+    // Start-up settles the generation before it reads what the adapter held.
+    let at_limit = at_limit
+        || store
+            .claude_generation(&generation.terminal_id, generation.n)?
+            .is_some_and(|adapter| {
+                adapter.profile.current() && crate::store::held_limit(&adapter).is_some()
+            });
+    if let Some(episode) = store.open_episode(&role)? {
+        let same = episode.target_generation == Some(generation.n)
+            && match episode.state {
+                EpisodeState::Starting | EpisodeState::Verifying => true,
+                EpisodeState::Watching => {
+                    ends_again(store, &episode, generation, drains, at_limit)?
+                }
+                _ => false,
+            };
+        return Ok(if same {
+            AfterExit::SameStop
+        } else {
+            AfterExit::Stays
+        });
+    }
+    let Some(policy) = store
+        .recovery_policy(&role)?
+        .filter(|policy| policy.writer().is_some())
+    else {
+        return Ok(AfterExit::Stays);
+    };
+    Ok(match opens(store, &policy, generation, drains, at_limit)? {
+        Some(cause) if !given_up(store, &role, cause, now())? => AfterExit::GoesOn,
+        _ => AfterExit::Stays,
+    })
+}
+
+/// At the cap a new crash is given up at once and the role stays down.
+fn given_up(store: &Store, role: &str, cause: RecoveryCause, at: i64) -> Result<bool> {
+    Ok(cause == RecoveryCause::Crash
+        && store.crash_admissions_since(role, at - DAY_MS, None)? >= CRASH_EPISODES)
+}
+
 /// Which switch an ended generation qualifies for, if any (recovery.md, qualifying stops).
 fn classify(
     store: &Store,
     policy: &RecoveryPolicy,
     generation: &GenerationRecord,
     drains: &HashMap<(String, u64), bool>,
+    at_limit: bool,
 ) -> Result<Option<RecoveryCause>> {
     let Some(ended_at) = generation.ended_at else {
         return Ok(None);
@@ -324,7 +419,7 @@ fn classify(
     // The limit is the one the generation held when it ended, recorded before
     // the adapter's end cleared it, or when an orderly drain began.
     let limit = gate_stop
-        || (reason != EndReason::Closed && (mark.at_limit || drain == Some(&true)))
+        || (reason != EndReason::Closed && (at_limit || mark.at_limit || drain == Some(&true)))
         // The core stopped the role at its limit to restart it, and the start failed.
         || (reason == EndReason::SpawnFailed
             && store.restarted_by_core(&policy.role_id, generation.n)?);
@@ -413,10 +508,7 @@ fn open(
             .and_then(|value| value.as_str().map(str::to_owned))
     });
     service.trace("recovery.opened");
-    if cause == RecoveryCause::Crash
-        && store.crash_admissions_since(&role.id, at - DAY_MS, None)? >= CRASH_EPISODES
-    {
-        // At the cap: give up once on the new crash and keep the role down.
+    if given_up(store, &role.id, cause, at)? {
         return finish_failed(
             service,
             store,
@@ -468,7 +560,7 @@ fn settle_after_restart(
             }
             let policy = store.recovery_policy(&episode.role_id)?;
             let again = match &policy {
-                Some(policy) => classify(store, policy, &generation, drains)?,
+                Some(policy) => classify(store, policy, &generation, drains, false)?,
                 None => None,
             };
             match again {
@@ -770,9 +862,10 @@ fn schedule_wait(
         // No usable evidence: probe at 1, 5, then 15 minutes for a day at most.
         let started = *episode.wait_started_at.get_or_insert(at);
         if at.saturating_sub(started) >= DAY_MS {
-            // A day on pause or with an invalid policy says nothing about a reading.
+            // A day on pause, with an invalid policy or beside an open terminal says nothing about
+            // a reading.
             let why = match reason {
-                "project_paused" | crate::pick::PolicyError::CODE => reason,
+                "project_paused" | crate::pick::PolicyError::CODE | SESSION_OPEN => reason,
                 _ => "no_evidence",
             };
             return finish_failed(service, store, &mut episode, why, Vec::new(), at);
@@ -1006,13 +1099,7 @@ fn watch(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) ->
         return Ok(());
     };
     if generation.ended_at.is_some() {
-        let again = match guard.recovery_policy(&episode.role_id)? {
-            Some(policy) if policy.writer().is_some() && policy.revision == episode.revision => {
-                classify(&guard, &policy, &generation, &HashMap::new())?
-            }
-            _ => None,
-        };
-        if again.is_some() {
+        if ends_again(&guard, &episode, &generation, &HashMap::new(), false)? {
             current.current_generation = target;
             current.state = EpisodeState::Waiting;
             current.confirmed_at = None;
@@ -1144,12 +1231,63 @@ fn finish_failed(
     owner.op_id = Some(notice);
     history.push(owner);
     service.trace("recovery.failed");
-    store.apply(&[Change::PutRecovery(RecoveryWrite {
+    let work = open_work(store, &episode.role_id)?;
+    // Once, when the PM gave out the work itself.
+    let given = work
+        .as_ref()
+        .and_then(|(_, dispatcher)| dispatcher.clone())
+        .filter(|to| mail.as_ref().is_none_or(|mail| &mail.to != to))
+        .map(|to| -> Result<_> {
+            Ok(RecoveryMail {
+                id: Uuid::now_v7().to_string(),
+                project_id: episode.project_id.clone(),
+                to,
+                event: TaskNoticeEvent::RecoveryFailed,
+                text: outcome_text(store, episode, TaskNoticeEvent::RecoveryFailed)?,
+                at,
+            })
+        })
+        .transpose()?;
+    let mut changes = vec![Change::PutRecovery(RecoveryWrite {
         policy: None,
         episode: Some(episode),
         history: &history,
         mail: mail.as_ref(),
-    })])
+    })];
+    if let Some(mail) = &given {
+        changes.push(Change::PutRecovery(RecoveryWrite {
+            policy: None,
+            episode: None,
+            history: &[],
+            mail: Some(mail),
+        }));
+    }
+    changes.push(Change::StaysStopped {
+        role: &episode.role_id,
+        at,
+    });
+    store.apply(&changes)?;
+    if let Some((task, _)) = work {
+        crate::tasks::ended::show(service, store, &task);
+    }
+    Ok(())
+}
+
+/// The task a role works on or reviews, and who gave it out.
+fn open_work(store: &Store, role: &str) -> Result<Option<(String, Option<TaskHolder>)>> {
+    for task in store.task_open_for_role(role)? {
+        let list = store.task_assignments(&task)?;
+        let own = list.iter().find(|assignment| {
+            assignment.state == TaskAssignmentState::Open
+                && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
+                && matches!(&assignment.holder, TaskHolder::Role { role_id } if role_id == role)
+        });
+        if let Some(own) = own {
+            let dispatcher = crate::tasks::chain::dispatcher(&list, own);
+            return Ok(Some((task, dispatcher)));
+        }
+    }
+    Ok(None)
 }
 
 /// Close the episode without a notice: an owner's stop, a superseding start,
@@ -1186,22 +1324,7 @@ fn pm_notice(
         history.push(row);
         return Ok(None);
     };
-    let role = store.role(&episode.role_id)?;
-    let title = role.as_ref().map_or("A role", |role| role.title.as_str());
-    let cause = match episode.cause {
-        RecoveryCause::Reboot => "a reboot or core restart",
-        RecoveryCause::Reset => "a limit reset",
-        RecoveryCause::Crash => "a crash",
-    };
-    let text = match event {
-        TaskNoticeEvent::Recovered => {
-            format!("{title} was recovered after {cause} and resumed its session.")
-        }
-        _ => format!(
-            "{title} was not recovered after {cause}: {}.",
-            episode.reason.as_deref().unwrap_or("unknown")
-        ),
-    };
+    let text = outcome_text(store, episode, event)?;
     let id = Uuid::now_v7().to_string();
     episode.mail_id = Some(id.clone());
     row.op_id = Some(id.clone());
@@ -1209,11 +1332,30 @@ fn pm_notice(
     Ok(Some(RecoveryMail {
         id,
         project_id: episode.project_id.clone(),
-        to_role_id: pm,
+        to: TaskHolder::Role { role_id: pm },
         event,
         text,
         at,
     }))
+}
+
+fn outcome_text(store: &Store, episode: &Episode, event: TaskNoticeEvent) -> Result<String> {
+    let role = store.role(&episode.role_id)?;
+    let title = role.as_ref().map_or("A role", |role| role.title.as_str());
+    let cause = match episode.cause {
+        RecoveryCause::Reboot => "a reboot or core restart",
+        RecoveryCause::Reset => "a limit reset",
+        RecoveryCause::Crash => "a crash",
+    };
+    Ok(match event {
+        TaskNoticeEvent::Recovered => {
+            format!("{title} was recovered after {cause} and resumed its session.")
+        }
+        _ => format!(
+            "{title} was not recovered after {cause}: {}.",
+            episode.reason.as_deref().unwrap_or("unknown")
+        ),
+    })
 }
 
 /// The PM who hears about a role: the one its recovery policy names, else the

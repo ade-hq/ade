@@ -40,7 +40,7 @@ pub(crate) mod window_close;
 
 pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;
-pub(crate) use claude::PreparedLaunch;
+pub(crate) use claude::{PreparedLaunch, saved_session};
 pub(crate) use cleanup::FolderTasks;
 pub use creations::{CreationRecord, Journal, Substep};
 pub(crate) use handovers::HandoverAccount;
@@ -382,6 +382,16 @@ pub enum Admission {
     Revoked,
 }
 
+/// What an exit means for whoever gave out the work (tasks.md 2.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterExit {
+    Stays,
+    /// Recovery starts the role again.
+    GoesOn,
+    /// An attempt of a recovery that is still open: its outcome is told, not this end.
+    SameStop,
+}
+
 /// Ordered entity changes applied inside one SQLite transaction
 /// (§2.8, §4.3, §4.4, §4.5).
 #[derive(Debug, Clone, Copy)]
@@ -402,6 +412,18 @@ pub enum Change<'a> {
     PutTerminal(&'a TerminalRecord),
     SetTerminalAccounts(&'a str, &'a [crate::wire::accounts::AccountBinding]),
     PutGeneration(&'a GenerationRecord),
+    /// The same row as its process ends, with what recovery makes of that end.
+    EndGeneration(&'a GenerationRecord, AfterExit),
+    /// Recovery gave up on the role, so its open work stays stopped (tasks.md 2.4).
+    StaysStopped {
+        role: &'a str,
+        at: Millis,
+    },
+    /// The role starts with a fresh session (tasks.md 3.2).
+    RepeatNotices {
+        role: &'a str,
+        within: Millis,
+    },
     PutRole(&'a crate::wire::agents::AdapterRole, Millis),
     LinkRole {
         terminal: &'a str,

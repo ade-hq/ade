@@ -1,4 +1,5 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import {
   anchorFor,
   complete,
@@ -9,6 +10,7 @@ import {
   type ChangeFile,
   type ChangeLine,
   type Comparison,
+  type FilePage,
   type Side,
 } from "./task-changes";
 import { changesText as t } from "./task-changes-text";
@@ -24,6 +26,103 @@ function fileName(file: ChangeFile) {
 
 const prefix = { add: "+ ", delete: "- ", context: "  ", hunk: "  " };
 
+/** Files with their changed lines, a page at a time. */
+export function FilePages<File extends ChangeFile>(props: {
+  pages: FilePage<File>[];
+  page: number;
+  turn: (page: number) => void;
+  /** What to say above a file's lines, or where it has none to show. */
+  notes: (file: File) => string[];
+  /** Names over the two columns of line numbers. */
+  columns?: { old: string; new: string };
+  gutter?: (file: File, line: ChangeLine, side: Side) => JSX.Element;
+  /** A row that stands for a whole folder has no status of a file. */
+  folder?: (file: File) => boolean;
+}) {
+  let heading: HTMLElement | undefined;
+  function move(delta: number) {
+    props.turn(
+      Math.min(props.pages.length - 1, Math.max(0, props.page + delta)),
+    );
+    onSettled(() => heading?.focus());
+  }
+  const gutter = (file: File, line: ChangeLine, side: Side) =>
+    props.gutter?.(file, line, side) ?? (
+      <span>{lineNumber(file, line, side) ?? ""}</span>
+    );
+
+  return (
+    <>
+      <Show when={props.pages.length > 1}>
+        <p tabindex="-1" ref={(element) => (heading = element)}>
+          {t().page} {props.page + 1} / {props.pages.length}
+        </p>
+      </Show>
+      <For each={props.pages[props.page]}>
+        {({ file, lines }) => (
+          <section class="tc-file">
+            <h5>
+              <Show when={!props.folder?.(file)}>{t()[file.status]} · </Show>
+              <bdi translate="no">{fileName(file)}</bdi>
+            </h5>
+            <For each={props.notes(file)}>{(note) => <p>{note}</p>}</For>
+            <Show when={!props.notes(file).length && !lines.length}>
+              <p class="muted">{t().noLines}</p>
+            </Show>
+            <Show when={!file.binary && lines.length}>
+              <div
+                class="tc-lines tc-scroll"
+                tabindex="0"
+                role="group"
+                aria-label={fileName(file)}
+              >
+                <Show when={props.columns}>
+                  {(columns) => (
+                    <div class="tc-row tc-label">
+                      <span>{columns().old}</span>
+                      <span>{columns().new}</span>
+                      <span />
+                    </div>
+                  )}
+                </Show>
+                <For each={lines}>
+                  {(line) => (
+                    <div class="tc-row" data-kind={line.kind}>
+                      {gutter(file, line, "old")}
+                      {gutter(file, line, "new")}
+                      <code translate="no">
+                        {prefix[line.kind]}
+                        {line.text.slice(0, lineLimit)}
+                        <Show when={line.text.length > lineLimit}>
+                          <strong> […] {t().shortened}</strong>
+                        </Show>
+                      </code>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </section>
+        )}
+      </For>
+      <Show when={props.pages.length > 1}>
+        <div class="tc-controls">
+          <button type="button" disabled={!props.page} onClick={() => move(-1)}>
+            {t().previous}
+          </button>
+          <button
+            type="button"
+            disabled={props.page + 1 >= props.pages.length}
+            onClick={() => move(1)}
+          >
+            {t().next}
+          </button>
+        </div>
+      </Show>
+    </>
+  );
+}
+
 // Both callers key this view by the loaded comparison. Pagination and
 // acknowledgement therefore belong to exactly one immutable revision.
 export function ChangesView(props: {
@@ -38,11 +137,6 @@ export function ChangesView(props: {
   const pages = pagesOf(diff);
   const [page, setPage] = createSignal(0);
   const [ambiguous, setAmbiguous] = createSignal(false);
-  let heading: HTMLElement | undefined;
-  function move(delta: number) {
-    setPage((n) => Math.min(pages.length - 1, Math.max(0, n + delta)));
-    onSettled(() => heading?.focus());
-  }
 
   function gutter(file: ChangeFile, line: ChangeLine, side: Side) {
     const number = lineNumber(file, line, side);
@@ -95,72 +189,17 @@ export function ChangesView(props: {
       <Show when={ambiguous()}>
         <p role="alert">{t().stale}</p>
       </Show>
-      <Show when={pages.length > 1}>
-        <p tabindex="-1" ref={(element) => (heading = element)}>
-          {t().page} {page() + 1} / {pages.length}
-        </p>
-      </Show>
-      <For each={pages[page()]}>
-        {({ file, lines }) => (
-          <section class="tc-file">
-            <h5 class="tc-scroll" tabindex="0">
-              {t()[file.status]} · <bdi translate="no">{fileName(file)}</bdi>
-            </h5>
-            <Show when={file.truncated}>
-              <p>{t().truncated}</p>
-            </Show>
-            <Show when={file.binary}>
-              <p>{t().binary}</p>
-            </Show>
-            <Show when={!file.binary && !file.truncated && !lines.length}>
-              <p class="muted">{t().noLines}</p>
-            </Show>
-            <Show when={!file.binary && lines.length}>
-              <div
-                class="tc-lines tc-scroll"
-                tabindex="0"
-                role="group"
-                aria-label={fileName(file)}
-              >
-                <div class="tc-row tc-label">
-                  <span>{t().old}</span>
-                  <span>{t().new}</span>
-                  <span />
-                </div>
-                <For each={lines}>
-                  {(line) => (
-                    <div class="tc-row" data-kind={line.kind}>
-                      {gutter(file, line, "old")}
-                      {gutter(file, line, "new")}
-                      <code translate="no">
-                        {prefix[line.kind]}
-                        {line.text.slice(0, lineLimit)}
-                        <Show when={line.text.length > lineLimit}>
-                          <strong> […] {t().shortened}</strong>
-                        </Show>
-                      </code>
-                    </div>
-                  )}
-                </For>
-              </div>
-            </Show>
-          </section>
-        )}
-      </For>
-      <Show when={pages.length > 1}>
-        <div class="tc-controls">
-          <button type="button" disabled={!page()} onClick={() => move(-1)}>
-            {t().previous}
-          </button>
-          <button
-            type="button"
-            disabled={page() + 1 >= pages.length}
-            onClick={() => move(1)}
-          >
-            {t().next}
-          </button>
-        </div>
-      </Show>
+      <FilePages
+        pages={pages}
+        page={page()}
+        turn={setPage}
+        columns={{ old: t().old, new: t().new }}
+        gutter={gutter}
+        notes={(file) => [
+          ...(file.truncated ? [t().truncated] : []),
+          ...(file.binary ? [t().binary] : []),
+        ]}
+      />
       <Show when={props.acknowledge}>
         <Show when={complete(diff)} fallback={<p>{t().incomplete}</p>}>
           <button

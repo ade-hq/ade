@@ -50,6 +50,12 @@ struct MailAuthor {
     owner_source: Option<TaskMailSource>,
 }
 
+/// What a worker asked about its task.
+pub(crate) struct OwnQuestion {
+    pub(crate) open: bool,
+    pub(crate) answered_at: Option<Millis>,
+}
+
 /// Whose unconfirmed messages a read is about.
 #[derive(Clone, Copy)]
 pub(crate) struct Inbox<'a> {
@@ -296,12 +302,30 @@ impl Store {
         )
     }
 
+    /// The questions of this role about the task (tasks.md 2.4): whether one waits for its answer,
+    /// and when the last one got it.
+    pub(crate) fn own_question(&self, task: &str, role: &str) -> Result<OwnQuestion, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT coalesce(max(answered_at IS NULL AND state <> 'failed'), 0), max(answered_at)
+             FROM messages WHERE task_id = ?1 AND from_role_id = ?2 AND kind = 'question'",
+            params![task, role],
+            |row| {
+                Ok(OwnQuestion {
+                    open: row.get(0)?,
+                    answered_at: row.get(1)?,
+                })
+            },
+        )?)
+    }
+
     /// The queued ones among `ids` reach a reader: a role's live generation,
-    /// named here, or a session. A notice needs no confirmation.
+    /// named here, or a session. A notice needs no confirmation, except one that a wait took
+    /// while the agent stood `idle`: its text is not in the conversation yet (tasks.md 3.2).
     pub(crate) fn deliver_mail(
         &mut self,
         ids: &[String],
         generation: Option<(&str, u64)>,
+        idle: bool,
         at: Millis,
     ) -> Result<(), StoreError> {
         let (terminal, number) = match generation {
@@ -313,10 +337,10 @@ impl Store {
             transaction.execute(
                 "UPDATE messages SET deliveries = deliveries + 1, delivered_at = ?2,
                      delivered_terminal_id = ?3, delivered_generation = ?4,
-                     state = iif(kind = 'notice', 'acked', 'delivered'),
-                     acked_at = iif(kind = 'notice', ?2, acked_at)
+                     state = iif(kind = 'notice' AND NOT ?5, 'acked', 'delivered'),
+                     acked_at = iif(kind = 'notice' AND NOT ?5, ?2, acked_at)
                  WHERE id = ?1 AND state = 'queued'",
-                params![id, at, terminal, number],
+                params![id, at, terminal, number, idle],
             )?;
         }
         transaction.commit()?;
@@ -332,11 +356,36 @@ impl Store {
         Ok(())
     }
 
-    /// Deliveries that waited `lease_ms` for their confirmation.
+    /// The agent ended a turn at `read` that began after these notices came: it has them now.
+    /// Returns whether there were any.
+    pub(crate) fn confirm_notices(
+        &mut self,
+        terminal: &str,
+        generation: u64,
+        read: Millis,
+    ) -> Result<bool, StoreError> {
+        let ids = read_many(
+            &self.connection,
+            "SELECT m.id FROM messages m JOIN terminals t ON t.role_id = m.to_role_id
+             WHERE t.id = ?1 AND m.state = 'delivered' AND m.kind = 'notice'
+                 AND m.delivered_terminal_id = ?1 AND m.delivered_generation = ?2
+                 AND m.delivered_at < ?3 ORDER BY m.id",
+            params![terminal, integer(generation)?, read],
+            |row| Ok(row.get::<_, String>(0)?),
+        )?;
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        self.ack_mail(&ids, read)?;
+        Ok(true)
+    }
+
+    /// Deliveries that waited `lease_ms` for their confirmation. No time runs for a notice.
     pub(crate) fn expire_mail(&mut self, lease_ms: Millis, at: Millis) -> Result<(), StoreError> {
         let ids = read_many(
             &self.connection,
-            "SELECT id FROM messages WHERE state = 'delivered' AND delivered_at <= ?1 ORDER BY id",
+            "SELECT id FROM messages WHERE state = 'delivered' AND kind <> 'notice'
+                 AND delivered_at <= ?1 ORDER BY id",
             [at.saturating_sub(lease_ms)],
             |row| Ok(row.get::<_, String>(0)?),
         )?;
@@ -451,24 +500,27 @@ impl Store {
     }
 }
 
-/// Unconfirmed deliveries go back to the queue, or fail after the third one.
+/// Unconfirmed deliveries go back to the queue, or fail after the third one. A notice never fails:
+/// nobody would hear that it did. Its unconfirmed delivery does not count either, so that a fresh
+/// session still hears it once more after the one that arrived.
 pub(super) fn release(
     connection: &Connection,
     ids: &[String],
     at: Millis,
 ) -> Result<(), StoreError> {
     for id in ids {
-        let deliveries: i64 = connection.query_row(
-            "SELECT deliveries FROM messages WHERE id = ?1",
-            [id],
+        let used_up: bool = connection.query_row(
+            "SELECT deliveries >= ?2 AND kind <> 'notice' FROM messages WHERE id = ?1",
+            params![id, DELIVERIES],
             |row| row.get(0),
         )?;
-        if deliveries >= DELIVERIES {
+        if used_up {
             fail(connection, id, TaskMailDeliveryFailed::NotAcknowledged, at)?;
         } else {
             connection.execute(
                 "UPDATE messages SET state = 'queued', delivered_at = NULL,
-                     delivered_terminal_id = NULL, delivered_generation = NULL, nudge = NULL
+                     delivered_terminal_id = NULL, delivered_generation = NULL, nudge = NULL,
+                     deliveries = deliveries - (kind = 'notice')
                  WHERE id = ?1 AND state = 'delivered'",
                 [id],
             )?;
@@ -586,4 +638,30 @@ pub(super) fn release_generation(
         |row| Ok(row.get::<_, String>(0)?),
     )?;
     release(connection, &ids, at)
+}
+
+/// A fresh session has nothing of the conversation before it. What the role's last generation was
+/// told of its tasks shortly before its end comes once more, and only once (tasks.md 3.2).
+pub(in crate::store) fn repeat_notices(
+    connection: &Connection,
+    role: &str,
+    within: Millis,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "UPDATE messages SET state = 'queued', acked_at = NULL, delivered_at = NULL,
+             delivered_terminal_id = NULL, delivered_generation = NULL, nudge = NULL
+         WHERE to_role_id = ?1 AND kind = 'notice' AND state = 'acked' AND deliveries = 1
+             AND json_extract(notice, '$.event') IN ('hand_in', 'verdict', 'worker_stopped')
+             AND EXISTS (
+                 SELECT 1 FROM (
+                     SELECT g.terminal_id, g.n, g.ended_at FROM generations g
+                     JOIN terminals t ON t.id = g.terminal_id
+                     WHERE t.role_id = ?1 AND g.ended_at IS NOT NULL
+                     ORDER BY g.ended_at DESC, g.n DESC LIMIT 1
+                 ) last WHERE last.terminal_id = delivered_terminal_id
+                     AND last.n = delivered_generation AND delivered_at >= last.ended_at - ?2
+             )",
+        params![role, within],
+    )?;
+    Ok(())
 }

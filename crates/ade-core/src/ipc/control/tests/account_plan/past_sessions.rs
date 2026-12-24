@@ -1,4 +1,6 @@
 //! Continue a hand-started conversation through the owner's real start operations.
+mod one_process;
+
 use super::*;
 
 fn past(core: &Core, home: &std::path::Path, account_id: Option<&str>) -> (Value, PathBuf) {
@@ -304,22 +306,21 @@ async fn a_stale_selection_cannot_resume_the_older_claude_copy() {
     assert_eq!(launch.session, source["session_id"].as_str().unwrap());
 }
 
-// The managed Claude package is qualified on Linux x64 and arm64 only.
+// The managed Claude package is qualified on Linux and macOS, x64 and arm64 (adapters.md 13.6).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_dialogue_resumes_the_selected_claude_session_on_its_source() {
+    use crate::claude::managed_package::tests::qualified_native;
     use crate::runtime_packages::{
         NpmPackage, Store,
-        tests::{install_npm_fixture, linux_platform},
+        tests::{install_npm_fixture, npm_platform},
     };
 
     let core = Core::start(FakeContainment::Cgroup);
-    let Some(platform) = linux_platform(&core.root.path().join("native")) else {
+    let Some(platform) = npm_platform(&core.root.path().join("native")) else {
         return;
     };
-    let native = match std::env::consts::ARCH {
-        "x86_64" => "@anthropic-ai/claude-code-linux-x64",
-        "aarch64" => "@anthropic-ai/claude-code-linux-arm64",
-        _ => return,
+    let Some(native) = qualified_native() else {
+        return;
     };
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, true).await;
@@ -400,22 +401,21 @@ async fn managed_dialogue_resumes_the_selected_claude_session_on_its_source() {
     assert_no_launch(&core);
 }
 
-// The managed Claude package is qualified on Linux x64 and arm64 only.
+// The managed Claude package is qualified on Linux and macOS, x64 and arm64 (adapters.md 13.6).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_permission_request_shows_in_the_state_and_is_announced_once() {
+    use crate::claude::managed_package::tests::qualified_native;
     use crate::runtime_packages::{
         NpmPackage,
-        tests::{install_npm_fixture, linux_platform},
+        tests::{install_npm_fixture, npm_platform},
     };
 
     let core = Core::start(FakeContainment::Cgroup);
-    let Some(platform) = linux_platform(&core.root.path().join("native")) else {
+    let Some(platform) = npm_platform(&core.root.path().join("native")) else {
         return;
     };
-    let native = match std::env::consts::ARCH {
-        "x86_64" => "@anthropic-ai/claude-code-linux-x64",
-        "aarch64" => "@anthropic-ai/claude-code-linux-arm64",
-        _ => return,
+    let Some(native) = qualified_native() else {
+        return;
     };
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;

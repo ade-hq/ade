@@ -35,6 +35,33 @@ fn session_mode(tree: &dyn ProcessTree) -> bool {
     matches!(tree.containment(), Containment::Session { .. })
 }
 
+/// How long a test asks `unit()` again while it answers `NoneFound`. A macOS proof with a step past
+/// its bound leaves `NoneFound` (platform.md 1.5.1), so on a loaded machine one such answer is no
+/// fault; an answer still `NoneFound` at this deadline is.
+pub const SLOW_PROOF_DEADLINE: Duration = WAIT;
+
+/// Asks `unit()` again while it answers `NoneFound`, until `SLOW_PROOF_DEADLINE`. Any other answer
+/// returns at once, so a wrong one fails the caller's assertion without waiting; at the deadline
+/// the answer is `NoneFound`.
+pub fn unit_past_none_found(tree: &dyn ProcessTree) -> UnitState {
+    let mut unit = UnitState::NoneFound;
+    wait_until(SLOW_PROOF_DEADLINE, || {
+        unit = tree.unit().expect("unit");
+        unit != UnitState::NoneFound
+    });
+    unit
+}
+
+/// The answer a stop or a close reported, unless it reported `NoneFound`: a slow proof may answer
+/// so, and only `unit()` after it, asked by `unit_past_none_found`, tells that from a wrong answer.
+pub fn reported_or_unit_after(reported: &UnitState, tree: &dyn ProcessTree) -> UnitState {
+    if *reported == UnitState::NoneFound {
+        unit_past_none_found(tree)
+    } else {
+        reported.clone()
+    }
+}
+
 fn killed(env: &Env) -> ExitStatus {
     if env.windows {
         ExitStatus::WindowsCode { code: 1 }
@@ -113,14 +140,16 @@ pub fn tree_normal_end_session(env: &Env) {
     let child = env.spawn_piped(&["--exit", "0"], STDIN_ONLY);
     assert!(child.tree.wait(WAIT).expect("wait").is_some());
     let root_exited = Instant::now();
-    let unit = child.tree.unit().expect("unit");
-    if session_mode(child.tree.as_ref()) {
-        assert_eq!(
-            unit,
-            UnitState::NoneFound,
-            "session mode never proves Empty"
-        );
+    // A macOS proof that did not finish in time leaves `NoneFound`, so the test asks again (1.5.1);
+    // the fake answers `NoneFound` on every host.
+    let unit = if cfg!(target_os = "macos") && !env.is_fake() {
+        unit_past_none_found(child.tree.as_ref())
     } else {
+        child.tree.unit().expect("unit")
+    };
+    // macOS proves the session empty, never the unit (1.5.1, Mac-3); Linux session mode cannot.
+    let proves = !session_mode(child.tree.as_ref());
+    if proves {
         assert_eq!(
             unit,
             UnitState::Empty,
@@ -130,8 +159,23 @@ pub fn tree_normal_end_session(env: &Env) {
             root_exited.elapsed(),
             describe_normal_end(child.tree.as_ref())
         );
+    } else if cfg!(target_os = "macos") && !env.is_fake() {
+        assert_eq!(
+            unit,
+            UnitState::SessionEmpty,
+            "root {:?}, exit {:?}, unit read {:?}",
+            child.tree.identity(),
+            child.tree.try_wait(),
+            root_exited.elapsed()
+        );
+    } else {
+        assert_eq!(
+            unit,
+            UnitState::NoneFound,
+            "Linux session mode never proves Empty"
+        );
     }
-    assert_eq!(unit.proves_empty(), !session_mode(child.tree.as_ref()));
+    assert_eq!(unit.proves_empty(), proves);
 }
 
 fn describe_normal_end(tree: &dyn ProcessTree) -> String {

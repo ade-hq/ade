@@ -433,8 +433,8 @@ for (const locale of locales)
       );
       await expect(row("Example design")).toContainText(
         ru
-          ? "Модель и усилие выберет план."
-          : "The plan picks the model and effort.",
+          ? "Клиента, модель и усилие выберет план."
+          : "The plan picks the client, the model and the effort.",
       );
       await expect(row("Example design")).not.toContainText("fixture-model");
 

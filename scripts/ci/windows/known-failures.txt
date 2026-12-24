@@ -3,35 +3,10 @@
 # A name that is not here makes the nightly run red. Take a line out when its test is repaired;
 # failures.txt in the run's artifact has the names of that run in this form.
 
-ade-core --lib: agents::qwen::tests::a_relative_or_home_runtime_directory_resolves_as_qwen_resolves_it
-ade-core --lib: agents::qwen::tests::the_runtime_directory_follows_the_environment_then_the_settings_then_the_home
-ade-core --lib: dialogue::tests::a_kept_codex_home_needs_the_hook_and_a_new_generations_report
-ade-core --lib: homes::catalogue::tests::one_ade_mcp_key_per_server_by_project_and_none_for_the_owners_name
-ade-core --lib: homes::layer::config::tests::each_condition_that_fails_is_named_and_the_line_is_still_shown
-ade-core --lib: homes::layer::config::tests::the_line_is_the_layer_then_his_roots_in_his_order
-ade-core --lib: homes::running::tests::only_the_clients_program_with_this_home_counts
-ade-core --lib: ipc::control::tests::account_plan::a_failed_failback_preflight_is_not_retried_on_idle_ticks
-ade-core --lib: ipc::control::tests::account_plan::a_later_window_with_room_does_not_prove_the_departure_reset
-ade-core --lib: ipc::control::tests::account_plan::a_plan_edit_after_admission_refuses_without_a_process
-ade-core --lib: ipc::control::tests::account_plan::a_target_gated_after_move_admission_creates_no_successor_process
-ade-core --lib: ipc::control::tests::account_plan::a_verified_limit_with_both_pools_exhausted_stops_and_notifies_once
-ade-core --lib: ipc::control::tests::account_plan::explicit_stop_takes_precedence_over_reboot_recovery
-ade-core --lib: ipc::control::tests::account_plan::managed_start_applies_tuple_order_account_order_and_pool_order
 ade-core --lib: ipc::control::tests::account_plan::past_sessions::a_refused_terminal_start_leaves_no_copy_on_the_target
 ade-core --lib: ipc::control::tests::account_plan::past_sessions::an_adopted_claude_source_carries_only_the_chosen_file_into_a_role_start
-ade-core --lib: ipc::control::tests::account_plan::past_sessions::single_terminal_continues_on_the_source_even_when_the_plan_prefers_another_account
 # Until ADE-473: Claude Code's limits cannot be read on Windows, so the role has no account to move to.
 ade-core --lib: ipc::control::tests::account_plan::paused::a_pause_between_the_check_and_the_stop_leaves_the_agent_running
-ade-core --lib: ipc::control::tests::account_plan::reached_gate_hands_the_role_across_clients_with_saved_context
-ade-core --lib: ipc::control::tests::account_plan::reached_gate_moves_the_verified_session_once
-ade-core --lib: ipc::control::tests::account_plan::reboot_replaces_a_blocked_exact_account_using_the_same_session
-ade-core --lib: ipc::control::tests::account_plan::reboot_with_both_pools_exhausted_records_the_wait_without_attempting_spawn
-ade-core --lib: ipc::control::tests::account_plan::reordering_after_the_departure_does_not_create_a_failback
-ade-core --lib: ipc::control::tests::account_plan::restarting_before_successor_proof_settles_the_move_once
-ade-core --lib: ipc::control::tests::account_plan::unsupported_resume_can_use_a_fresh_session_with_the_verified_conversation
-ade-core --lib: ipc::control::tests::account_plan::verified_reset_gives_one_idle_failback_to_the_preferred_account
-ade-core --lib: ipc::control::tests::matrix::an_assigned_duty_recovers_only_through_the_recovery_admission
-ade-core --lib: ipc::control::tests::matrix::overlapping_duty_requests_start_one_resume_and_cancel_nothing
 ade-core --lib: ipc::websocket::tests::control_sets_mode_and_consent_over_the_owner_connection
 ade-core --lib: ipc::websocket::tests::websocket_enforces_pre_and_post_welcome_limits_and_rejects_client_binary
 ade-core --lib: ipc::websocket::tests::websocket_hello_checks_origin_token_and_version
@@ -41,7 +16,6 @@ ade-core --lib: ipc::websocket::tests::websocket_reports_unknown_and_invalid_req
 ade-core --lib: ipc::websocket::tests::websocket_requires_the_subprotocol_header
 ade-core --lib: ipc::websocket::tests::websocket_retry_reads_the_committed_receipt_after_the_worktree_is_gone
 ade-core --lib: ipc::websocket::tests::websocket_snapshot_replay_live_and_lag_fence_share_the_response_order
-ade-core --lib: pty::lifecycle::roles::tests::a_qwen_resume_looks_in_the_runtime_directory_the_settings_name
 ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_completion_needs_both_a_usage_limit_and_a_full_account_reading
 ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_move_completes_before_the_first_turn_on_the_target
 ade-core --test claude_adapter: role_tabs::codex::moves::a_codex_move_without_a_native_target_restores_the_source_before_its_first_turn

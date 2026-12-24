@@ -129,6 +129,8 @@ pub(crate) struct Reader {
     pub(crate) holder: TaskHolder,
     /// A role's generation as its connection names it.
     pub(crate) generation: Option<(String, u64)>,
+    /// The answer ends a wait, which the agent can have left open between its turns.
+    waits: bool,
 }
 
 impl Reader {
@@ -152,7 +154,20 @@ impl Reader {
             project_id: project_id.ok_or_else(denied)?,
             holder,
             generation,
+            waits: op == "event.wait",
         })
+    }
+
+    /// The agent stands between two turns, so its conversation gets only the word that the wait
+    /// is over, and not yet what it brought (tasks.md 3.2).
+    fn idle(&self, store: &Store) -> Result<bool, TaskFault> {
+        let Some((terminal, number)) = self.generation.as_ref().filter(|_| self.waits) else {
+            return Ok(false);
+        };
+        Ok(store
+            .claude_generation(terminal, *number)
+            .map_err(|_| internal())?
+            .is_some_and(|adapter| adapter.turn.end.is_some()))
     }
 
     pub(crate) fn inbox<'a>(&'a self, task_id: Option<&'a str>) -> Inbox<'a> {
@@ -178,6 +193,7 @@ impl Reader {
             return Err(crate::ipc::Fault::CapabilityRevoked.into_error());
         }
         let at = now();
+        let idle = self.idle(store)?;
         let mut bytes = 0;
         let mut ids = Vec::new();
         let messages: Vec<TaskMail> = messages
@@ -192,7 +208,7 @@ impl Reader {
                     ids.push(message.id.clone());
                     message.delivery.deliveries += 1;
                     message.delivery.delivered_at = Some(timestamp(at));
-                    if message.kind == TaskMailKind::Notice {
+                    if message.kind == TaskMailKind::Notice && !idle {
                         message.delivery.state = TaskMailDeliveryState::Acked;
                         message.delivery.acked_at = Some(timestamp(at));
                     } else {
@@ -214,6 +230,7 @@ impl Reader {
             reader: self.clone(),
             ids,
             receipts,
+            idle,
             at,
             claim,
         };
@@ -228,6 +245,7 @@ pub(crate) struct Delivery {
     /// The queued messages the answer carries.
     ids: Vec<String>,
     receipts: Vec<String>,
+    idle: bool,
     at: Millis,
     claim: Claim,
 }
@@ -264,7 +282,7 @@ impl Delivery {
             .map(|(terminal, number)| (terminal.as_str(), *number));
         if store
             .consume_ci_notices(self.reader.inbox(None), &self.receipts, self.at)
-            .and_then(|()| store.deliver_mail(&self.ids, generation, self.at))
+            .and_then(|()| store.deliver_mail(&self.ids, generation, self.idle, self.at))
             .is_err()
         {
             service.trace("mail.delivery_failed");

@@ -35,9 +35,9 @@ img.client-mark {
 }
 
 /* The owner's own icon is the vendor's artwork as published, made for a
-   light page: a light plate, without the ring. */
+   light page: a light plate in every theme, without the ring. */
 img.client-mark[data-plate="light"] {
-  --client-mark-plate: var(--text);
+  --client-mark-plate: var(--plate-light);
   box-shadow: none;
 }
 

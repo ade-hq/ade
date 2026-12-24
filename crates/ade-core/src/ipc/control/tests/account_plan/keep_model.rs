@@ -4,11 +4,11 @@
 use super::*;
 use crate::pick::Kind;
 
-const HOUR: i64 = 3_600_000;
-const OPUS: &str = "claude-opus-5-5";
+pub(super) const HOUR: i64 = 3_600_000;
+pub(super) const OPUS: &str = "claude-opus-5-5";
 const SONNET: &str = "claude-sonnet-5-5";
-const SOL: &str = "gpt-6.2-sol";
-const CLAUDE: &str = "claude_code";
+pub(super) const SOL: &str = "gpt-6.2-sol";
+pub(super) const CLAUDE: &str = "claude_code";
 
 /// An agent that somebody started on this account, model and effort, idle in a verified session.
 struct Named {
@@ -56,7 +56,7 @@ impl Named {
 }
 
 /// The kind's table does not offer the pair, in the policy as it is now.
-fn assert_unlisted(core: &Core, project: &str, [model, effort]: [&str; 2]) {
+pub(super) fn assert_unlisted(core: &Core, project: &str, [model, effort]: [&str; 2]) {
     let service = core.service();
     let handle = service.store_handle().unwrap();
     let config = &service.platform.paths.dirs().config;
@@ -106,13 +106,13 @@ fn assert_started_on(launch: &Launch, [model, effort]: [&str; 2]) {
 }
 
 /// The client was started on the pair, and the role keeps it.
-async fn assert_on(core: &Core, started: &Value, launch: &Launch, pair: [&str; 2]) {
+pub(super) async fn assert_on(core: &Core, started: &Value, launch: &Launch, pair: [&str; 2]) {
     assert_started_on(launch, pair);
     assert_saved(core, started, [CLAUDE, pair[0], pair[1]]).await;
 }
 
 /// The role's choices as the history keeps them, oldest first.
-fn decisions(core: &Core, started: &Value) -> Vec<Value> {
+pub(super) fn decisions(core: &Core, started: &Value) -> Vec<Value> {
     let db = core.db();
     let mut rows = db
         .prepare(
@@ -128,7 +128,11 @@ fn decisions(core: &Core, started: &Value) -> Vec<Value> {
     .collect()
 }
 
-fn reasons<'a>(decision: &'a Value, account: &Account, [model, effort]: [&str; 2]) -> Vec<&'a str> {
+pub(super) fn reasons<'a>(
+    decision: &'a Value,
+    account: &Account,
+    [model, effort]: [&str; 2],
+) -> Vec<&'a str> {
     let considered = decision["considered"].as_array().unwrap();
     let row = considered
         .iter()
@@ -149,7 +153,7 @@ fn own(model: &str, effort: &str) -> Value {
 }
 
 /// The owner's policy as the release has it, with a change.
-fn policy(core: &Core, change: impl FnOnce(&mut Value)) {
+pub(super) fn policy(core: &Core, change: impl FnOnce(&mut Value)) {
     let release = crate::pick::ActivePolicy::release();
     let mut policy = serde_json::to_value(&*release).unwrap();
     change(&mut policy);
@@ -584,6 +588,55 @@ async fn a_paused_model_goes_on_in_its_session_and_starts_no_new_one() {
         let saved = if carried { pair } else { [SONNET, "high"] };
         assert_saved(&core, &agent.started, [CLAUDE, saved[0], saved[1]]).await;
         assert_no_launch(&core);
+    }
+}
+
+/// Event: the account of an agent at `ultracode` is used up, and a person restarts the same session
+/// by the plan on a model they name. The effort counts as `max`: it runs there where the owner's
+/// ceiling allows it, and is refused with the reason where not. It never becomes `medium`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_on_a_named_model_does_not_lower_the_effort_without_a_word() {
+    for allowed in [true, false] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let two = Pair::claude(&core, &mut owner, false).await;
+        // Nothing moves on its own here: the press does it.
+        let accounts = [(&two.first, None), (&two.second, None)];
+        plan(&core, &two.project, &accounts, &[], false);
+        let pair = [SONNET, "ultracode"];
+        let agent = Named::start(&core, &mut owner, &two.project, &two.first, pair).await;
+        if allowed {
+            policy(&core, |policy| {
+                policy["owner"]["effort_ceiling"] = json!("max");
+            });
+        }
+        two.first.reading(&core, 100, now() + HOUR);
+        let args = json!({"role_id":agent.started["role"]["id"], "expect_generation":1,
+            "grace_ms":0, "session":"resume", "by_plan":true, "model":OPUS});
+        if allowed {
+            // The answer comes once the session is proven on the other account.
+            let pressed = tokio::spawn(async move {
+                owner.mutation("agent.relaunch", args, Uuid::now_v7()).await
+            });
+            let launch = last_launch(&core);
+            assert_resume(&launch, &two.second, &agent.launch);
+            assert_started_on(&launch, [OPUS, "max"]);
+            let _proof = verified_claude(&core, &agent.terminal(2), &launch, true).await;
+            assert_account(ok(&pressed.await.unwrap()), &two.second);
+        } else {
+            let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+            assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+            let candidates = refused["error"]["details"]["candidates"].as_array();
+            // The table's own rows stand beside it as not requested.
+            let asked = candidates.unwrap().iter().find(|candidate| {
+                candidate["account_id"] == two.second.id
+                    && candidate["model"] == OPUS
+                    && candidate["effort"] == "max"
+            });
+            let asked = asked.unwrap_or_else(|| panic!("not weighed: {refused}"));
+            assert_eq!(asked["reasons"], json!(["effort_above_ceiling"]));
+            assert_no_launch(&core);
+        }
     }
 }
 

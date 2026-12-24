@@ -173,7 +173,7 @@ impl LaunchAccount {
                     .resolve_program(OsStr::new(name), scoped)
                     .ok()?;
                 let version = detect_version(platform, &program, cwd, scoped)?;
-                let version = version.trim();
+                let version = crate::agents::opencode::version_in(&version);
                 crate::agents::opencode::pinned(version).then(|| (program, version.to_owned()))
             })
             .ok_or_else(|| client_not_installed(AccountClient::OpenCode2))
@@ -530,6 +530,7 @@ impl LaunchPlan {
                 usage_incomplete: false,
                 leased_sessions: Default::default(),
                 prompt_passed: prompt.is_some(),
+                ended_unreported: false,
                 reports_enabled: settings.is_some(),
                 clear_pending: false,
                 last_input: None,
@@ -539,12 +540,16 @@ impl LaunchPlan {
                 before_notice: None,
                 notice_limit: None,
                 turn: Default::default(),
+                overloads: Vec::new(),
+                failed_turn: None,
                 last_status: None,
                 quota_reset: None,
                 limit_input: None,
                 quota_mark: None,
                 ended_in: None,
                 continuation: None,
+                session_model: None,
+                model_before: None,
             },
             settings,
             files: Vec::new(),

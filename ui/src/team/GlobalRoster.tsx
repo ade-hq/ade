@@ -25,7 +25,6 @@ import { modelIdAttributes } from "../clients/model-name";
 import {
   createCoreRoster,
   createRoleAccount,
-  rosterModel,
   rosterTone,
   type RoleTask,
 } from "../core/CoreRoster";
@@ -41,6 +40,8 @@ import {
   DeafMark,
   UnreadMail,
 } from "../core/RoleTabHeader";
+import { rosterModel } from "../core/roster-model";
+import { createWaitingLaunch } from "../core/waiting-launch";
 import {
   ProjectsSourceContext,
   singleAgentMode,
@@ -51,6 +52,7 @@ import type {
   Common_AdapterRole,
   Common_Terminal,
 } from "../ipc/wire.generated";
+import { createPress, type Hold } from "../shell/press";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import {
@@ -97,10 +99,13 @@ function RosterRow(props: {
   roleId: string;
   name: string;
   tone: Tone;
-  client: ClientIconId;
+  /** None while nobody can say which client starts: `model` says so then. */
+  client: ClientIconId | undefined;
   model: string;
   modelId: string | null;
   account: string;
+  /** What a card says of the account: it has no column names. `alone`: of the model too. */
+  onCard?: { line: string; alone: boolean };
   accountMissing: boolean;
   state: string;
   task: RoleTask | null;
@@ -146,16 +151,31 @@ function RosterRow(props: {
         </Show>
       </AgentRowName>
       <span id={detailsId} class="agent-row-details">
-        <span class="agent-row-model" {...modelIdAttributes(props.modelId)}>
-          <ClientName client={props.client}>{props.model}</ClientName>
+        <span
+          class="agent-row-model"
+          data-table-only={props.onCard?.alone ? "" : undefined}
+          {...modelIdAttributes(props.modelId)}
+        >
+          <Show when={props.client} fallback={props.model}>
+            {(client) => (
+              <ClientName client={client()}>{props.model}</ClientName>
+            )}
+          </Show>
         </span>
         <span
           class="agent-row-account"
           data-missing={props.accountMissing ? "" : undefined}
           translate="no"
-          title={props.account}
+          title={props.onCard?.line ?? props.account}
         >
-          {props.account}
+          <Show when={props.onCard} fallback={props.account}>
+            {(card) => (
+              <>
+                <span data-card-only="">{card().line}</span>
+                <span data-table-only="">{props.account}</span>
+              </>
+            )}
+          </Show>
         </span>
         <span class="agent-row-state" title={props.state}>
           <span class="agent-state" data-tone={props.tone}>
@@ -338,12 +358,31 @@ function CoreTabRow(props: {
 
 /** A role of the core that waits for its first start. */
 function CoreWaitingRow(props: {
+  controls: ProjectTerminalActions;
+  hold: Hold;
   role: Common_AdapterRole;
   task: RoleTask | null;
   href: (roleId: string) => string;
   projectTitle: string;
 }) {
   const live = text.roster.live;
+  // The client and the model of the role's row in its project's list.
+  const launch = createWaitingLaunch(
+    props.controls,
+    () => props.role,
+    props.hold,
+  );
+  const words = strings.core.launchAccount;
+  const onCard = () => {
+    const alone = !launch.pair();
+    if (launch.accountByPlan())
+      return {
+        line: alone ? words.planPicksAll : words.planPicksAccount,
+        alone,
+      };
+    // The model's cell says the same words, and once is enough.
+    return alone ? { line: live.accountAtLaunch, alone } : undefined;
+  };
   return (
     <RosterRow
       href={props.href(props.role.id)}
@@ -351,10 +390,11 @@ function CoreWaitingRow(props: {
       roleId={props.role.id}
       name={props.role.title}
       tone="muted"
-      client={props.role.client}
-      model={rosterModel(props.role)}
-      modelId={props.role.model ?? null}
-      account={live.accountAtLaunch}
+      client={launch.pair()?.client}
+      model={launch.model()}
+      modelId={launch.pair()?.model ?? null}
+      account={launch.accountByPlan() ? words.planPicks : live.accountAtLaunch}
+      onCard={onCard()}
       accountMissing={false}
       state={live.waiting}
       unreadMail={props.role.unread_mail}
@@ -370,6 +410,7 @@ function CoreGroup(props: {
   core: CoreActions;
   project: Project;
   team: ProjectTeam;
+  hold: Hold;
   href: (roleId: string) => string;
   report: Report;
 }) {
@@ -440,6 +481,8 @@ function CoreGroup(props: {
               {(item) => (
                 <li class="roster-item">
                   <CoreWaitingRow
+                    controls={controls}
+                    hold={props.hold}
                     role={item()}
                     task={taskOf(item().id)}
                     href={props.href}
@@ -523,7 +566,7 @@ function Failed(props: {
 }
 
 /** One project's roles, read as its own page reads them. */
-function ProjectGroup(props: { project: Project; report: Report }) {
+function ProjectGroup(props: { project: Project; hold: Hold; report: Report }) {
   const core = useContext(ProjectsSourceContext).core;
   const project = props.project;
   // A live session this page starts ends with the page (project-team.ts).
@@ -542,6 +585,7 @@ function ProjectGroup(props: { project: Project; report: Report }) {
         core={core}
         project={props.project}
         team={team}
+        hold={props.hold}
         href={href}
         report={props.report}
       />
@@ -560,6 +604,8 @@ function ProjectGroup(props: { project: Project; report: Report }) {
 
 export function GlobalRoster() {
   const source = useContext(ProjectsSourceContext);
+  // A row that changes above the pressed one would move it from under the finger.
+  const press = createPress();
   const projects = createMemo(() => source.listProjects());
   const [counts, setCounts] = createSignal<Counts>(new Map());
   const report: Report = (projectId, count) =>
@@ -606,7 +652,7 @@ export function GlobalRoster() {
     projects().every((project) => known(project)?.roles === 0);
 
   return (
-    <div class="global-roster">
+    <div class="global-roster" onPointerDown={press.begin}>
       <Loading
         fallback={
           <p class="muted" role="status">
@@ -657,7 +703,11 @@ export function GlobalRoster() {
                   />
                 )}
               >
-                <ProjectGroup project={project()} report={report} />
+                <ProjectGroup
+                  project={project()}
+                  hold={press.hold}
+                  report={report}
+                />
               </Errored>
             )}
           </For>

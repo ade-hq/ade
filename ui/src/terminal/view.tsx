@@ -1,4 +1,10 @@
-import { detectPlatform, terminalNeedsCtrlKHelp } from "../actions/keys";
+import {
+  detectPlatform,
+  type Keys,
+  keysLabel,
+  terminalKeys,
+  terminalNeedsCtrlKHelp,
+} from "../actions/keys";
 import { isTauri } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ILinkHandler, type IMarker } from "@xterm/xterm";
@@ -14,6 +20,7 @@ import { utf8 } from "../ipc/wire";
 import { OutputActions } from "../output/OutputActions";
 import type { OutputAction } from "../output/detect";
 import { ListIcon, UnplugIcon } from "../shell/icons";
+import { activeTheme } from "../shell/themes";
 import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
@@ -742,6 +749,11 @@ export function TerminalView(props: {
       attachWhileLoading = undefined;
     },
   );
+  // ADE-204: a running terminal takes the new theme's colours at once.
+  createEffect(activeTheme, () => {
+    const emulator = mounted();
+    if (emulator) emulator.terminal.options.theme = terminalTheme();
+  });
   createEffect(screenReaderMode, (enabled) => {
     const emulator = mounted();
     if (emulator) emulator.terminal.options.screenReaderMode = enabled;
@@ -803,10 +815,17 @@ export function TerminalView(props: {
   }
 
   // ADE-281: on a Mac the palette is ⌘K, so Ctrl+K reaches the terminal.
-  const keyboardText = () =>
-    terminalNeedsCtrlKHelp(detectPlatform(navigator))
-      ? `${strings.terminal.keyboardExit} ${strings.terminal.keyboardShell}`
-      : strings.terminal.keyboardExit;
+  // Mac-4: the keys are named as the system names them (keys.ts).
+  const keyboardText = () => {
+    const platform = detectPlatform(navigator);
+    const label = (keys: Keys) => keysLabel(keys, platform);
+    const exit = strings.terminal.keyboardExit(label(terminalKeys.leave));
+    if (!terminalNeedsCtrlKHelp(platform)) return exit;
+    return `${exit} ${strings.terminal.keyboardShell(
+      label(terminalKeys.shellCtrlK),
+      label(terminalKeys.ctrlK),
+    )}`;
+  };
 
   return (
     <>

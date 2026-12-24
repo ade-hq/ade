@@ -1569,6 +1569,16 @@
                 "properties": {
                   "reason": {
                     "enum": ["pending", "unverified", "missing", "lease_held"]
+                  },
+                  "terminal": {
+                    "description": "lease_held: the plain terminal that has the conversation open, when it is one that holds it (adapters.md I4). Its tab is named after the client and its place.",
+                    "type": "object",
+                    "required": ["id", "client", "position"],
+                    "properties": {
+                      "id": { "$ref": "#/$defs/Uuid7" },
+                      "client": { "$ref": "#/$defs/AccountClient" },
+                      "position": { "type": "integer", "minimum": 0 }
+                    }
                   }
                 }
               }
@@ -2236,6 +2246,16 @@
         "bound_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
       }
     },
+    "AdapterModelChange": {
+      "description": "The model a session goes on with and the one it ran on before (adapters.md 6.8). picked: model is the person's choice in ADE, else OpenCode's settings name it.",
+      "type": "object",
+      "required": ["model", "before", "picked"],
+      "properties": {
+        "model": { "$ref": "#/$defs/AdapterModel" },
+        "before": { "$ref": "#/$defs/AdapterModel" },
+        "picked": { "type": "boolean" }
+      }
+    },
     "AdapterLimit": {
       "description": "Why the turn stopped at a limit and when it resets, if known (adapters.md 6.1-6.3). The account's limit reading (accounts.md) fills resets_at when the agent CLI's report has none.",
       "type": "object",
@@ -2263,7 +2283,8 @@
       "description": "Why a role tab shows less than usual (adapters.md 6.1).",
       "enum": [
         "hooks_disabled", "hooks_pending", "launch_shape", "unsupported_version", "session_pending", "session_unverified", "resume_unconfirmed", "resume_failed",
-        "lease_held", "usage_unreadable", "managed_dialogue", "statusline_unavailable", "language_not_applied"
+        "lease_held", "usage_unreadable", "managed_dialogue", "statusline_unavailable", "language_not_applied",
+        "ended_unreported"
       ]
     },
     "SandboxMode": { "enum": ["off", "worktree"] },
@@ -2386,6 +2407,10 @@
         "gate_stop": {
           "description": "The gate that stopped this generation at the end of its turn, as the core recorded it (accounts.md 4.4); omitted when no ceiling or project share stopped it.",
           "$ref": "#/$defs/AccountGateStop"
+        },
+        "model_change": {
+          "description": "OpenCode 2 (adapters.md 6.8): this launch took the session up on another model than it last ran on. Omitted when it is the same, and once the client changes the model again.",
+          "$ref": "#/$defs/AdapterModelChange"
         }
       }
     },
@@ -2508,7 +2533,7 @@
     },
     "RecoveryCause": { "enum": ["reboot", "reset", "crash"] },
     "RoleRecovery": {
-      "description": "The owner's recovery switches and where the role's recovery stands (recovery.md). waiting is a reason code; next_check_at is the open episode's next due check.",
+      "description": "The owner's recovery switches and where the role's recovery stands (recovery.md). waiting is a reason code; an app without words for it shows the code. session_open: the role's conversation is open in a plain terminal of the project. next_check_at is the open episode's next due check.",
       "type": "object",
       "required": ["on_reboot", "on_reset", "on_crash", "pm_role_id", "authority", "revision", "duty_role_id", "state", "cause", "attempts", "waiting", "next_check_at", "deadline_at", "last"],
       "properties": {
@@ -4037,7 +4062,7 @@
       "type": "object",
       "required": ["signal", "detail", "reading"],
       "properties": {
-        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held"] },
+        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held", "model_overloaded"] },
         "detail": { "type": "string", "maxLength": 512 },
         "reading": { "oneOf": [{ "$ref": "#/$defs/AccountLimitReading" }, { "type": "null" }] }
       }
@@ -4083,8 +4108,8 @@
       "required": ["account_id", "reason"],
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
-        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "unavailable"] },
-        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again (accounts.md 5.3). Absent when no reset is known.", "$ref": "#/$defs/Timestamp" }
+        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "model_overloaded", "unavailable"] },
+        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again (accounts.md 5.3). Absent when no reset is known. model_overloaded: when the core tries the move again (pick.md). Absent once it has.", "$ref": "#/$defs/Timestamp" }
       }
     },
     "Waits": {
@@ -4727,7 +4752,8 @@
         "terminal_id": { "$ref": "#/$defs/Uuid7" },
         "expect_generation": { "type": "integer", "minimum": 1 },
         "to_account_id": { "$ref": "#/$defs/Uuid7" },
-        "confirm_spend": { "description": "The owner saw, for this move, the warning that the target may spend money and confirmed it. Counts only after S4 enforces a project cap: until then a metered or unknown-overage target is refused with metered_target whatever this says; after S4 such a target needs this and the enforced cap (5.1).", "type": "boolean" }
+        "confirm_spend": { "description": "The owner saw, for this move, the warning that the target may spend money and confirmed it. Counts only after S4 enforces a project cap: until then a metered or unknown-overage target is refused with metered_target whatever this says; after S4 such a target needs this and the enforced cap (5.1).", "type": "boolean" },
+        "expect_billing_route_verified": { "description": "The form showed the target's billing_route_verified as true. When it no longer is, at the admission or right before the launch, the target does not start and the refusal is billing_changed (5.1). Absent or false, the move goes on whatever the route is.", "type": "boolean" }
       },
       "additionalProperties": false
     },
@@ -5525,7 +5551,12 @@
       { "type": "object", "required": ["kind", "head"], "properties": { "kind": { "const": "commit" }, "head": { "$ref": "#/$defs/CommitId" } }, "additionalProperties": false },
       { "type": "object", "required": ["kind", "report_id"], "properties": { "kind": { "const": "report" }, "report_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false } ] },
     "TaskGeneration": { "description": "One role generation that held an assignment (tasks.md 5.1).", "type": "object", "required": ["terminal_id", "generation", "client", "model", "vendors", "started_at", "ended_at"], "properties": { "terminal_id": { "$ref": "#/$defs/Uuid7" }, "generation": { "type": "integer", "minimum": 1 }, "client": { "$ref": "#/$defs/AccountClient" }, "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] }, "vendors": { "description": "The vendor of the launch model, then of other models its usage records name.", "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } }, "started_at": { "$ref": "#/$defs/Timestamp" }, "ended_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } },
-    "TaskWorkerEnded": { "description": "tasks.md 2.4.", "type": "object", "required": ["reason", "evidence", "at"], "properties": { "reason": { "enum": ["turn_ended", "exited", "at_limit", "needs_approval"] }, "evidence": { "enum": ["confirmed_idle", "turn_report", "quiet", "process_exit", "adapter_state"] }, "at": { "$ref": "#/$defs/Timestamp" } } },
+    "TaskWorkerEnded": { "description": "tasks.md 2.4.", "type": "object", "required": ["reason", "evidence", "at"], "properties": { "reason": { "enum": ["turn_ended", "exited", "at_limit", "needs_approval", "needs_answer", "limit_reset", "no_account", "resumed_idle", "start_unconfirmed", "signed_out", "turn_failed", "refused"] }, "evidence": { "enum": ["confirmed_idle", "turn_report", "quiet", "process_exit", "adapter_state", "turn_error"] }, "at": { "$ref": "#/$defs/Timestamp" },
+      "since": { "description": "quiet only: the last sign of work; the window counts its minutes from here.", "$ref": "#/$defs/Timestamp" },
+      "wait": { "description": "The id of the tab's wait it stands on (waiting.md 1).", "type": "string", "maxLength": 200 },
+      "until": { "description": "The reset of the limit, or the end of the hold, when known.", "$ref": "#/$defs/Timestamp" },
+      "goes_on": { "description": "at_limit and exited: the agent goes on without anybody.", "type": "boolean" },
+      "error": { "description": "signed_out, turn_failed and refused: the client's own code, never its message.", "type": "string", "maxLength": 64 } } },
     "TaskContinues": { "description": "The assignment this one takes over from another agent (tasks.md 2.7).", "type": "object", "required": ["assignment_id", "cause"], "properties": { "assignment_id": { "$ref": "#/$defs/Uuid7" }, "cause": { "enum": ["limit", "exited", "replaced"] } }, "additionalProperties": false },
     "TaskAssignmentEnd": { "type": "object", "required": ["reason", "at"], "properties": { "reason": { "enum": ["returned", "reviewed", "withdrawn", "taken_over", "closed", "role_removed", "start_failed"] }, "result": { "description": "With returned only.", "enum": ["ready", "blocked", "declined"] }, "summary": { "$ref": "#/$defs/TaskText" }, "report": { "$ref": "#/$defs/TaskReportRef" }, "head": { "$ref": "#/$defs/CommitId" }, "handin_receipt_ids": { "description": "The CI receipts the hand-in checks were accepted with (tasks.md 2.2).", "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/Uuid7" } }, "at": { "$ref": "#/$defs/Timestamp" } } },
     "TaskAssignment": { "type": "object", "required": ["id", "task_id", "parent_id", "holder", "purpose", "attempt", "by", "note", "subject", "continues", "same_maker_id", "state", "end", "worker_ended", "generations", "started_at"], "properties": {
@@ -5644,7 +5675,7 @@
       "n": { "type": "integer", "minimum": 1 }, "task_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
       "kind": { "enum": ["created", "updated", "dispatched", "dispatch_queued", "dispatch_settled", "returned", "withdrawn", "session_changed", "reassigned", "worker_ended", "head_changed", "review_submitted", "finding_resolved", "fix_verified", "same_maker_allowed", "review_carried", "ci_updated", "merge_approved", "merged", "closed", "reopened", "regression"] },
       "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" },
-      "data": { "description": "The rows and changes the event names.", "type": "object", "properties": { "queued_dispatch": { "$ref": "#/$defs/TaskQueuedDispatch" }, "board": { "$ref": "#/$defs/TaskBoard" }, "comment": { "$ref": "#/$defs/TaskCommentBody" }, "assignment_id": { "$ref": "#/$defs/Uuid7" }, "receipt_id": { "$ref": "#/$defs/Uuid7" }, "finding": { "$ref": "#/$defs/TaskFindingId" }, "head": { "$ref": "#/$defs/CommitId" }, "fields": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 64 } }, "cause": { "description": "session_changed: the first four. dispatched with continues: the last three.", "enum": ["restart", "resume", "move", "handover", "limit", "exited", "replaced"] }, "from": { "$ref": "#/$defs/TaskHolder" }, "to": { "$ref": "#/$defs/TaskHolder" }, "note": { "$ref": "#/$defs/TaskText" } } } } },
+      "data": { "description": "The rows and changes the event names.", "type": "object", "properties": { "queued_dispatch": { "$ref": "#/$defs/TaskQueuedDispatch" }, "board": { "$ref": "#/$defs/TaskBoard" }, "comment": { "$ref": "#/$defs/TaskCommentBody" }, "assignment_id": { "$ref": "#/$defs/Uuid7" }, "receipt_id": { "$ref": "#/$defs/Uuid7" }, "finding": { "$ref": "#/$defs/TaskFindingId" }, "head": { "$ref": "#/$defs/CommitId" }, "fields": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 64 } }, "cause": { "description": "session_changed: the first four. dispatched with continues: the last three.", "enum": ["restart", "resume", "move", "handover", "limit", "exited", "replaced"] }, "from": { "$ref": "#/$defs/TaskHolder" }, "to": { "$ref": "#/$defs/TaskHolder" }, "note": { "$ref": "#/$defs/TaskText" }, "worker_ended": { "description": "worker_ended: a copy of the record as it was written.", "$ref": "#/$defs/TaskWorkerEnded" } } } } },
     "TaskMailTo": { "oneOf": [
       { "type": "object", "required": ["kind", "role_id"], "properties": { "kind": { "const": "role" }, "role_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false },
       { "type": "object", "required": ["kind", "session"], "properties": { "kind": { "const": "cli" }, "session": { "$ref": "#/$defs/Slug" } }, "additionalProperties": false },
@@ -5652,7 +5683,7 @@
       { "type": "object", "required": ["kind"], "properties": { "kind": { "enum": ["dispatcher", "owner"] } }, "additionalProperties": false } ] },
     "TaskMailText": { "type": "string", "minLength": 1, "maxLength": 16384 },
     "TaskNotice": { "description": "What a notice is about, so a reader tells the events apart without parsing text (tasks.md 3.1).", "type": "object", "required": ["event", "n", "assignment_id", "receipt_id"], "properties": {
-      "subject": { "description": "hand_in when ready, and verdict: what it is about.", "$ref": "#/$defs/TaskSubjectRef" },
+      "subject": { "description": "hand_in when ready, verdict, and worker_stopped of a review: what it is about.", "$ref": "#/$defs/TaskSubjectRef" },
       "queued_dispatch_id": { "$ref": "#/$defs/Uuid7" },
       "error": { "$ref": "#/$defs/ErrorV1" },
       "event": { "enum": ["dispatched", "dispatch_settled", "hand_in", "verdict", "withdrawn", "worker_stopped", "ci_final", "ci_stalled", "reassigned", "closed", "mail_failed", "recovered", "recovery_failed"] },

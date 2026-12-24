@@ -46,19 +46,16 @@ async fn dialogue_core() -> Option<Core> {
 }
 
 /// The program of the managed Claude package, installed through the loopback registry, and its
-/// version. The package is qualified on Linux x64 and arm64 only.
+/// version. The package is qualified on Linux and macOS, x64 and arm64 (adapters.md 13.6).
 pub(super) async fn dialogue_package(core: &Core) -> Option<(PathBuf, &'static str)> {
+    use crate::claude::managed_package::tests::qualified_native;
     use crate::runtime_packages::{
         NpmPackage,
-        tests::{install_npm_fixture, linux_platform},
+        tests::{install_npm_fixture, npm_platform},
     };
 
-    let platform = linux_platform(&core.root.path().join("native"))?;
-    let native = match std::env::consts::ARCH {
-        "x86_64" => "@anthropic-ai/claude-code-linux-x64",
-        "aarch64" => "@anthropic-ai/claude-code-linux-arm64",
-        _ => return None,
-    };
+    let platform = npm_platform(&core.root.path().join("native"))?;
+    let native = qualified_native()?;
     let version = include_str!("../../../../../runtime/claude-managed-version.txt").trim();
     let package = NpmPackage {
         runtime: "claude-code",

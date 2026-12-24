@@ -781,11 +781,18 @@ impl Manager {
             else {
                 return Ok(());
             };
-            if !super::moves::managed_idle(self, session, &process, &adapter, input)
-                || !process.writer.resting_since(input)
-                || !super::managed_plan::read(&db, &project)?
-                    .is_some_and(|plan| plan.revision() == revision)
-            {
+            let Some(plan) = super::managed_plan::read(&db, &project)?
+                .filter(|plan| plan.revision() == revision)
+                .filter(|_| {
+                    super::moves::managed_idle(self, session, &process, &adapter, input)
+                        && process.writer.resting_since(input)
+                })
+            else {
+                return Ok(());
+            };
+            let role = super::roles::live_role(&db, &adapter.binding.role_id)?;
+            let left = (source.as_str(), generation);
+            if super::managed_plan::failback_waits(&db, &plan, &role, account, left)? {
                 return Ok(());
             }
             // Consume before ranking or launching. The original reset and

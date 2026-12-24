@@ -33,7 +33,7 @@ use super::registry::{
     find_listed, inspect_checkout, kept_record, project, recognised, view, worktree,
 };
 use super::remove::{
-    foreign_ignored, foreign_lock, grouped, in_main, is_checkout_of, publication_evidence,
+    digest, foreign_ignored, foreign_lock, grouped, in_main, is_checkout_of, publication_evidence,
     survivors,
 };
 use super::runner::git_failure;
@@ -149,6 +149,7 @@ pub fn cleanup_plan(
         .cleanup_pass(&project.id)
         .map_err(store_error)?;
     Ok(CleanupPlanResult {
+        // The defaults of the three settings. The dispatcher, which reads them, puts in the saved ones.
         mode: CleanupMode::Suggest,
         project_mode: CleanupProjectMode::Inherit,
         days: 3,
@@ -508,6 +509,7 @@ struct Judged {
     head: Option<String>,
     task_ids: Vec<String>,
     evidence: Option<Evidence>,
+    ignored_digest: Option<String>,
     kept: Option<Kept>,
     partly_removed: bool,
 }
@@ -536,12 +538,14 @@ fn walk(
         branch: row.branch.clone(),
         head: row.head.clone(),
         evidence: None,
+        ignored_digest: None,
     };
     let kept = walk.go().err();
     Judged {
         branch: walk.branch,
         head: walk.head,
         evidence: walk.evidence,
+        ignored_digest: walk.ignored_digest,
         kept,
         partly_removed: cut_off.is_some(),
         task_ids: tasks.map(|tasks| tasks.named).unwrap_or_default(),
@@ -560,6 +564,7 @@ fn judge(context: &GitContext<'_>, project: &ProjectRecord, row: &WorktreeRecord
         holds: kept.as_ref().map(|kept| kept.holds),
         details: kept.map(|kept| kept.details).unwrap_or_default(),
         partly_removed: judged.partly_removed,
+        ignored_digest: judged.ignored_digest,
     }
 }
 
@@ -809,6 +814,8 @@ struct Walk<'a> {
     head: Option<String>,
     /// What lets the folder go, once Git was asked.
     evidence: Option<Evidence>,
+    /// With `ignored_files`: what a removal from the folder's own row asks the person to agree to.
+    ignored_digest: Option<String>,
 }
 
 impl<'a> Walk<'a> {
@@ -843,7 +850,14 @@ impl<'a> Walk<'a> {
             });
         }
 
-        going_unasked(&read, &index, &status, self.cut_off)?;
+        if let Err(kept) = going_unasked(&read, &index, &status, self.cut_off) {
+            // Before its finish a cut-off removal can show other files than after it.
+            if kept.reason == FolderReason::IgnoredFiles && self.cut_off.is_none() {
+                let ignored: Vec<_> = foreign_ignored(&status).collect();
+                self.ignored_digest = digest(&ignored).ok();
+            }
+            return Err(kept);
+        }
 
         if programs_unknown {
             return Err(keeps_from_pass(

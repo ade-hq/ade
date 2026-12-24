@@ -1698,6 +1698,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+  /* A long folder name is cut in its field; it does not widen the panel. */
+  min-inline-size: 0;
 }
 
 .facts {
@@ -1916,6 +1918,10 @@
     margin-block-end: var(--space-2);
   }
 
+  .tab-actions > .dropdown {
+    flex: 1 1 100%;
+  }
+
   .wt-entry {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2032,7 +2038,7 @@
   font-size: var(--text-sm);
 }
 
-.project-settings .settings-field-control {
+.settings-section .settings-field-control {
   display: flex;
   flex: 1 1 16rem;
   flex-wrap: wrap;
@@ -2042,7 +2048,7 @@
 }
 
 /* As the other text fields of the window (core.css, .core-form input). */
-.project-settings .settings-field-control > input {
+.settings-section .settings-field-control > input {
   flex: 1 1 10rem;
   min-inline-size: 0;
   min-block-size: var(--touch-target);
@@ -2054,7 +2060,7 @@
   font-family: var(--font-terminal);
 }
 
-.project-settings .settings-field-control > input:focus-visible {
+.settings-section .settings-field-control > input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }

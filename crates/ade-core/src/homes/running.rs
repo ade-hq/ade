@@ -126,7 +126,7 @@ mod tests {
 
     use super::*;
 
-    struct Table(BTreeMap<u32, (PathBuf, Option<&'static str>)>);
+    struct Table(BTreeMap<u32, (PathBuf, Option<PathBuf>)>);
 
     impl ProcessTable for Table {
         fn pids(&self) -> Vec<u32> {
@@ -144,33 +144,42 @@ mod tests {
             Ok(self
                 .0
                 .get(&pid)
-                .and_then(|(_, home)| home.map(OsString::from)))
+                .and_then(|(_, home)| home.clone().map(PathBuf::into_os_string)))
+        }
+    }
+
+    /// A Unix absolute path as an absolute path of this platform: the gate counts only a home
+    /// variable that is absolute, and on Windows that needs a drive.
+    fn absolute(unix: &str) -> PathBuf {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            PathBuf::from(format!("C:{}", unix.replace('/', "\\")))
+        } else {
+            PathBuf::from(unix)
         }
     }
 
     #[test]
     fn only_the_clients_program_with_this_home_counts() {
+        let (codex, shell) = (absolute("/opt/codex"), absolute("/bin/sh"));
+        let (own, other) = (
+            absolute("/d/accounts/codex/a1"),
+            absolute("/d/accounts/codex/a2"),
+        );
         let home = ClientHome {
             client: Client::Codex,
-            home: PathBuf::from("/d/accounts/codex/a1"),
-            plain: PathBuf::from("/u/.codex"),
-            programs: vec![PathBuf::from("/opt/codex")],
+            home: own.clone(),
+            plain: absolute("/u/.codex"),
+            programs: vec![codex.clone()],
         };
         let table = Table(BTreeMap::from([
-            (
-                1,
-                (PathBuf::from("/opt/codex"), Some("/d/accounts/codex/a1")),
-            ),
-            (
-                2,
-                (PathBuf::from("/opt/codex"), Some("/d/accounts/codex/a2")),
-            ),
-            (3, (PathBuf::from("/opt/codex"), None)),
-            (4, (PathBuf::from("/bin/sh"), Some("/d/accounts/codex/a1"))),
+            (1, (codex.clone(), Some(own.clone()))),
+            (2, (codex.clone(), Some(other))),
+            (3, (codex, None)),
+            (4, (shell, Some(own))),
         ]));
         assert_eq!(processes_in_home(&table, &home), vec![1]);
         let plain = ClientHome {
-            home: PathBuf::from("/u/.codex"),
+            home: absolute("/u/.codex"),
             ..home
         };
         assert_eq!(processes_in_home(&table, &plain), vec![3]);

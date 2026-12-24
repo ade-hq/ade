@@ -559,6 +559,31 @@ fn a_codex_move_completes_before_the_first_turn_on_the_target() {
     assert_eq!(tab["agent"]["session"]["id"], SESSION_ID);
 }
 
+/// The launch's own environment passes the check that the form's preview passed.
+#[test]
+#[cfg(feature = "test-loopback")]
+fn a_codex_move_shown_as_paid_by_the_subscription_goes_on() {
+    let mut setup = MoveFixture::new(100, false, false);
+    setup.at_limit();
+    setup.write_hook_approval(None);
+    poll("resumable Codex rollout", || {
+        let tab = &setup.fixture.listed()[0];
+        (tab["agent"]["session"]["resumable"] == true).then_some(())
+    });
+    let mut args = json!({
+        "terminal_id":setup.started["terminal"]["id"],"expect_generation":1,
+        "to_account_id":setup.target["id"],
+    });
+    let preview = ok(setup.fixture.read("account.move.preview", args.clone()));
+    assert_eq!(preview["billing_route_verified"], true);
+    args["expect_billing_route_verified"] = json!(true);
+    let started = ok(setup.fixture.write("account.move", args))["move"].clone();
+    let done = setup.settled(&started);
+    assert_eq!(done["outcome"], "moved", "{done}");
+    let tab = &setup.fixture.listed()[0];
+    assert_eq!(tab["accounts"][0]["account_id"], setup.target["id"]);
+}
+
 #[test]
 #[cfg(feature = "test-loopback")]
 fn a_codex_move_without_a_native_target_restores_the_source_before_its_first_turn() {

@@ -14,6 +14,7 @@ pub(crate) mod locale;
 mod machine;
 #[cfg(feature = "window")]
 pub(crate) mod message;
+pub(crate) mod notices;
 mod paths;
 pub(crate) use paths::path_for_file;
 mod process;
@@ -47,7 +48,7 @@ pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError>
         reason: "no sandbox on macOS until S9 qualifies one (contract section 7)",
     });
     Ok(Platform {
-        machine_load: Arc::new(machine::MacMachineLoad),
+        machine_load: Arc::new(machine::MacMachineLoad::default()),
         network: Arc::new(crate::unix::network::UnixNetwork),
         pty,
         processes,

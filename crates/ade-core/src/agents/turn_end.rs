@@ -176,6 +176,14 @@ impl Turn {
         }
     }
 
+    /// The client itself says that the turn is over and that nothing of its own goes on.
+    pub(crate) fn left_nothing(&self) -> bool {
+        self.end.is_some()
+            && self.named.whole
+            && self.named.tasks.is_empty()
+            && self.named.wake_ups.is_empty()
+    }
+
     /// Whether the tab's processes have to be looked at. Once nothing is left of what the turns
     /// started, nothing can come back before the next turn.
     pub(crate) fn asks_processes(&self) -> bool {

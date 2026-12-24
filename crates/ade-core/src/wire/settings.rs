@@ -50,6 +50,16 @@ pub struct Definition {
     pub summary: Option<Text>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed_in: Option<String>,
+    /// For the core and the screens of this build only; no client is sent it.
+    #[serde(skip_serializing)]
+    pub not_yet: Option<NotYet>,
+}
+
+/// A value that the contract has and this build does not do yet, with the words that say so.
+#[derive(Debug, Clone, Deserialize)]
+pub struct NotYet {
+    pub value: Value,
+    pub reason: Text,
 }
 
 #[derive(Serialize, Deserialize)]

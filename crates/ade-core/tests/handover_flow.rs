@@ -1131,6 +1131,36 @@ fn a_refused_launch_and_a_failed_spawn_keep_preferences_and_binding() {
     }
 }
 
+/// The message of a launch without a process reached nobody (adapters.md 5.1).
+#[test]
+fn a_failed_spawn_with_a_message_tells_of_no_unreported_session() {
+    let mut fixture = Fixture::new();
+    let source = fixture.start("claude_code");
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    let original = fixture.bind(&source["terminal"], &launch);
+    let stopped = fixture.write(
+        "agent.stop",
+        json!({"role_id": source["role"]["id"], "expect_generation": 1, "grace_ms": 0}),
+    );
+    ok(&stopped);
+    fixture.fail_spawn.store(true, Ordering::Release);
+    let failed = fixture.write(
+        "agent.relaunch",
+        json!({
+            "role_id": source["role"]["id"], "expect_generation": 1, "session": "new",
+            "prompt": "Continue with the sample."
+        }),
+    );
+    assert_eq!(failed["error"]["code"], "spawn_failed", "{failed}");
+    let tabs = fixture.read("terminal.list", json!({"project_id": fixture.project}));
+    let tab = &ok(&tabs)["terminals"][0];
+    assert_eq!(tab["generation"], 2);
+    assert_eq!(tab["agent"]["session"]["id"], original);
+    let notes = tab["agent"]["notes"].as_array().unwrap();
+    assert!(!notes.contains(&json!("ended_unreported")), "{notes:?}");
+    assert_eq!(fixture.role()["history"], json!([]));
+}
+
 /// The request's language goes to the successor and is saved with it, not before.
 #[test]
 fn a_handover_brings_its_language_with_the_successor() {

@@ -43,7 +43,9 @@ import {
   createUnnamedPress,
   isPaused,
   launchLine,
+  overloadedLine,
   planItem,
+  planModel,
   refusedBeforePress,
   shownAccount,
   shownArgs,
@@ -200,8 +202,13 @@ export function HandoverPanel(props: {
     planned() && !picked() && sameClient()
       ? (props.currentAccount() ?? "")
       : account();
-  const [model, setModel] = createSignal(agent().model ?? "");
-  const [effort, setEffort] = createSignal(agent().effort ?? "");
+  // The header names the model of OpenCode's session, which can differ from the person's choice.
+  const chosen = () =>
+    current() === "open_code2"
+      ? props.controls.savedModel(agent().role_id)
+      : agent();
+  const [model, setModel] = createSignal(chosen().model ?? "");
+  const [effort, setEffort] = createSignal(chosen().effort ?? "");
   const [context, setContext] = createSignal<"resume" | "new">();
   const [when, setWhen] = createSignal<"wait" | "now">();
   const [note, setNote] = createSignal<boolean>();
@@ -217,8 +224,8 @@ export function HandoverPanel(props: {
     const back = next === current();
     setListed(back ? (props.currentAccount() ?? "") : "");
     setPicked(undefined);
-    setModel(back ? (agent().model ?? "") : "");
-    setEffort(back ? (agent().effort ?? "") : "");
+    setModel(back ? (chosen().model ?? "") : "");
+    setEffort(back ? (chosen().effort ?? "") : "");
     setShowing(false);
   };
 
@@ -571,6 +578,13 @@ export function HandoverPanel(props: {
       ? unnamedReason(launch.preview())
       : undefined,
   );
+  /** A new session on the plan's account, with no model named here, gets the plan's own. */
+  const planGives = press.hold(() => {
+    const shown = launch.preview();
+    if (!planned() || !fresh() || picked() || model().trim()) return undefined;
+    if (picked() === undefined && shown?.choice?.applies) return undefined;
+    return { line: planModel(shown?.next, modelOptions.options()?.models) };
+  });
   /** The project's pause, or why the field shows no account that can start. */
   const choiceLine = press.hold(() => {
     const shown = launch.preview();
@@ -580,8 +594,8 @@ export function HandoverPanel(props: {
     if (picked() === undefined)
       return isPaused(shown) || (choice && (!choice.applies || choice.reason))
         ? line(shown)
-        : undefined;
-    if (!shown || !isPaused(shown)) return undefined;
+        : overloadedLine(shown);
+    if (!shown || !isPaused(shown)) return overloadedLine(shown);
     // The core has not weighed an account picked here, so only the pause is said of it.
     return picked()
       ? strings.accounts.plan.paused
@@ -592,7 +606,7 @@ export function HandoverPanel(props: {
     Boolean(account()) &&
     Boolean(props.currentAccount()) &&
     account() !== props.currentAccount();
-  const modelChanged = () => sameClient() && model() !== (agent().model ?? "");
+  const modelChanged = () => sameClient() && model() !== (chosen().model ?? "");
   const contextLines = (): string[] => {
     if (fresh()) return [];
     const lines: string[] = [];
@@ -870,6 +884,7 @@ export function HandoverPanel(props: {
                 live={modelOptions}
                 model={model()}
                 effort={effort()}
+                plan={planGives()}
                 anchored
                 describedBy={
                   profileProblem(catalogError()) ? ids.profile : undefined

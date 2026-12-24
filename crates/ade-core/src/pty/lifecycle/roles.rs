@@ -5,6 +5,8 @@ mod adoption;
 mod introduction_tests;
 #[cfg(test)]
 mod launchers_in_use_tests;
+#[cfg(test)]
+mod lease_tests;
 pub(crate) mod recovery;
 pub(crate) mod window_close;
 
@@ -17,7 +19,9 @@ pub(super) mod roles_approval;
 use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
-    agents::{continuation, role_profile::check_permission, standing::Line},
+    agents::{
+        continuation, opencode::server::Refusal, role_profile::check_permission, standing::Line,
+    },
     claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
     projects::sandbox,
     store::{HistoryRow, ProjectRecord},
@@ -274,8 +278,8 @@ fn relaunchable(
     Ok((role, row, Some(binding)))
 }
 
-/// OpenCode has no way to pass a profile that ADE has seen work, so a request that sets one for it
-/// is refused. A clear is not (control.md 4.1).
+/// A client without the `role_profile` capability (OpenCode today) takes no profile, so a request
+/// that sets one for it is refused. A clear is not (control.md 4.1).
 pub(super) fn refuse_profile_client(
     profile: Option<RoleProfileInput>,
     client: AccountClient,
@@ -861,6 +865,10 @@ impl Manager {
                     }
                     _ => None,
                 };
+                // A named model belongs to its client, as on a relaunch: a choice on another
+                // client waits for a start that can use it (accounts.md 3.4).
+                let chosen =
+                    chosen.filter(|(client, _)| args.model.is_none() || *client == args.client);
                 (plan.filter(|_| chosen.is_none()), chosen)
             } else {
                 (None, None)
@@ -872,12 +880,14 @@ impl Manager {
         // The account the person chose for the role goes before the plan, as if they named it now.
         let own_account;
         let args = if let Some((client, account)) = &chosen {
-            let same = *client == args.client;
+            let levels = client.definition().capabilities.effort_options;
+            let known = |effort: &String| levels.contains(&effort.as_str());
+            if *client != args.client && !args.effort.as_ref().is_none_or(known) {
+                return Err(invalid("/args/effort"));
+            }
             own_account = StartArgs {
                 client: *client,
                 account_id: Some(account.clone()),
-                model: args.model.clone().filter(|_| same),
-                effort: args.effort.clone().filter(|_| same),
                 ..args.clone()
             };
             &own_account
@@ -1221,7 +1231,15 @@ impl Manager {
                 })
                 .transpose()?
                 .flatten();
-            let request = super::managed_plan::new_start(&project.id, kind, role.session.is_none());
+            let model = args.model.as_deref();
+            let named = args.effort.as_deref();
+            let effort = super::managed_plan::asked_effort(&role, args.client, model, named)?;
+            let request = super::managed_plan::named_start(
+                &project.id,
+                kind,
+                role.session.is_none(),
+                (args.client, model, effort),
+            );
             let asked = {
                 let task = args.task.as_ref().map(|task| task.task_id.as_str());
                 let db = store.lock().expect("store poisoned");
@@ -1817,7 +1835,7 @@ impl Manager {
                     )?;
                     check_pause(service, store, &receipt.request.principal, &project)?;
                     if let Some(pick) = &launch.account_pick {
-                        pick.recheck(service, store, None)?;
+                        pick.recheck_admitted(service, store, None)?;
                     }
                     check_go_on(store, &launch)?;
                     if let Some(approval) = &launch.approval {
@@ -2283,6 +2301,8 @@ impl Manager {
         let assignment_id;
         let save_sandbox;
         let mode;
+        // A relaunch, a move and a handover have kept their choice where they were admitted.
+        let admits = !admitted && handover.is_none();
         {
             let mut store = store.lock().expect("store poisoned");
             if service.window_close_pending() {
@@ -2302,8 +2322,10 @@ impl Manager {
             let paused_since_stop = replaces_running
                 && !by_person
                 && paused(service, &store, &role.project_id).unwrap_or(true);
-            if let Some(pick) = &account_pick {
-                pick.recheck(service, &store, None)?;
+            match &account_pick {
+                Some(pick) if admits => drop(pick.recheck(service, &store, None)?),
+                Some(pick) => drop(pick.recheck_admitted(service, &store, None)?),
+                None => {}
             }
             if let Some(account) = &account {
                 if adopting && gated {
@@ -2408,8 +2430,6 @@ impl Manager {
             if let Some(pick) = &account_pick {
                 plan.recorded["decision_id"] = json!(pick.decision_id());
             }
-            // A relaunch, a move and a handover have kept their choice where they were admitted.
-            let admits = !admitted && handover.is_none();
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)
                 .map_err(store_failure)?;
@@ -2449,6 +2469,12 @@ impl Manager {
                     changes.push(Change::SetRoleProfile(&role.id, profile, row.updated_at));
                 }
                 changes.extend(choice.change(&role.id, account.as_ref(), saves_account));
+            }
+            if plan.generation.binding.session_mode == AdapterSessionMode::New {
+                changes.push(Change::RepeatNotices {
+                    role: &role.id,
+                    within: service.mail.lease_ms,
+                });
             }
             if let Some((episode, history)) = &recovery {
                 changes.push(Change::PutRecovery(crate::store::RecoveryWrite {
@@ -3165,6 +3191,25 @@ fn plan_start(
         );
         refuse_command_file(&service.platform, &plan, profile)?;
     }
+    if scenario.is_none() && role.client == AccountClient::OpenCode2 {
+        // The role's own server, while it has one. Nothing of the role is stopped yet.
+        let running = service
+            .pty
+            .get(&row.id)
+            .and_then(|session| session.running())
+            .and_then(|process| {
+                let monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+                monitor.as_ref().map(|monitor| monitor.endpoint.clone())
+            });
+        crate::agents::opencode::server::settle(&mut plan, running.as_ref())
+            .map_err(opencode_refused)?;
+        if let Some(session) = options.resume.and_then(|binding| binding.id.as_deref()) {
+            let store = service.store_handle().ok_or_else(internal)?;
+            let store = store.lock().expect("store poisoned");
+            plan.generation.model_before =
+                store.last_session_model(session).map_err(store_failure)?;
+        }
+    }
     // Recorded with a real Claude Code in the terminal and in the dialogue (control.md 7.4).
     if service.control_availability.available
         && role.control.as_ref().is_some_and(|control| {
@@ -3259,6 +3304,60 @@ fn plan_start(
         past: None,
         sent: None,
     })
+}
+
+/// Why OpenCode does not start (adapters.md 6.8). A launch without a model that the person chose
+/// or set could send their text to one that they did not.
+pub(super) fn opencode_refused(cause: Refusal) -> Failure {
+    match cause {
+        Refusal::NotChosen => error(
+            ErrorCode::Unsupported,
+            "Choose a model: adehq found none in OpenCode's settings. Without one, OpenCode may \
+             send your text to a free model of its own.",
+            false,
+            json!({"what": "opencode_model_not_chosen", "reason": "opencode_model_not_chosen"}),
+        ),
+        Refusal::NotListed(model) => error(
+            ErrorCode::Unsupported,
+            &format!(
+                "OpenCode did not find the model {model}. Check OpenCode's sign-in and settings, \
+                 or choose another model."
+            ),
+            false,
+            json!({
+                "what": "opencode_model_not_found", "reason": "opencode_model_not_found",
+                "model": model,
+            }),
+        ),
+        Refusal::NotTaken(model) => error(
+            ErrorCode::Unsupported,
+            &format!(
+                "OpenCode did not confirm the model {model}. The agent was not started and no \
+                 text was sent. Try again."
+            ),
+            false,
+            json!({
+                "what": "opencode_model_not_confirmed", "reason": "opencode_model_not_confirmed",
+                "model": model,
+            }),
+        ),
+        Refusal::Unreadable => error(
+            ErrorCode::Unsupported,
+            "adehq did not start OpenCode: it could not read its settings in the environment \
+             variable OPENCODE_CONFIG_CONTENT. Correct the value or remove the variable, then \
+             restart the adehq core.",
+            false,
+            json!({
+                "what": "opencode_content_unreadable", "reason": "opencode_content_unreadable",
+            }),
+        ),
+        Refusal::Server => error(
+            ErrorCode::SpawnFailed,
+            "OpenCode 2 private server could not start",
+            false,
+            json!({"platform_code": "opencode_server"}),
+        ),
+    }
 }
 
 /// Full access for Codex has quotes in its arguments, which `cmd.exe` cannot pass on, so a Codex
@@ -3660,25 +3759,34 @@ pub(super) fn check_lease(
     {
         return Err(not_resumable("outside_authority"));
     }
-    let Some(lease) = store
+    if let Some(lease) = store
         .claude_lease(id, &role.id, binding.client)
         .map_err(store_failure)?
-    else {
-        return Ok(());
-    };
-    if lease.role != role.id && before_stop {
-        return Err(error(
-            ErrorCode::SessionBusy,
-            "Another role holds the session lease",
-            true,
-            json!({}),
-        ));
-    }
-    if before_stop && lease.active && lease.terminal == row.id && lease.generation == row.generation
     {
-        return Ok(());
+        if lease.role != role.id && before_stop {
+            return Err(error(
+                ErrorCode::SessionBusy,
+                "Another role holds the session lease",
+                true,
+                json!({}),
+            ));
+        }
+        let stopped_by_this = before_stop
+            && lease.active
+            && lease.terminal == row.id
+            && lease.generation == row.generation;
+        if !stopped_by_this {
+            return Err(not_resumable("lease_held"));
+        }
     }
-    Err(not_resumable("lease_held"))
+    // A plain terminal has no lease, but its client writes the same session file.
+    match store
+        .session_terminal(binding.client, id, &row.id)
+        .map_err(store_failure)?
+    {
+        Some(open) => Err(super::past::session_open(binding.client, &open)),
+        None => Ok(()),
+    }
 }
 
 pub(super) fn not_resumable(reason: &str) -> Failure {
@@ -3835,12 +3943,11 @@ mod tests {
         assert_eq!(home(None, &env), owner.join(".qwen"));
         assert_eq!(home(Some(&account), &env), account);
 
+        // Written as JSON, so a Windows path's backslashes are escaped and the file still parses.
         std::fs::write(
             account.join("settings.json"),
-            format!(
-                r#"{{"advanced": {{"runtimeOutputDir": "{}"}}}}"#,
-                root.path().join("runtime").display()
-            ),
+            serde_json::json!({"advanced": {"runtimeOutputDir": root.path().join("runtime")}})
+                .to_string(),
         )
         .unwrap();
         assert_eq!(home(Some(&account), &env), root.path().join("runtime"));

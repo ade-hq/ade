@@ -36,7 +36,10 @@ use super::{
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const BURST_SPAN_MS: i64 = 20 * MINUTE_MS;
-const CAPACITY_BLOCK_MS: i64 = 30 * MINUTE_MS;
+/// The blocker of a model whose provider had no capacity.
+pub(crate) const OVERLOADED: &str = "capacity_block";
+/// How long a model that refused for lack of capacity stays out.
+pub(crate) const CAPACITY_BLOCK_MS: i64 = 30 * MINUTE_MS;
 const PACE_SPAN_MS: i64 = 6 * HOUR_MS;
 const HIGH_RISK_PERCENT: u8 = 90;
 /// A Claude week used this far lets another subscription go first, while that one is below the
@@ -175,6 +178,22 @@ impl Successor {
     }
 }
 
+/// What a start names (pick.md, "A start that names a model"). The kind's table gives the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    /// The client of the model. Without a model the table chooses the client too.
+    pub client: AccountClient,
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+    pub unbound_worker: bool,
+}
+
+impl Named {
+    fn asks_for(&self, client: AccountClient, model: &str) -> bool {
+        (self.model.as_deref()).is_none_or(|named| client == self.client && model == named)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
     New {
@@ -189,6 +208,7 @@ pub enum Intent {
     Continue(Prior),
     Retry(Prior, Failure),
     Successor(Successor),
+    Named(Named),
 }
 
 /// An account this task stopped on at its limit.
@@ -218,7 +238,28 @@ impl Request {
         match &self.intent {
             Intent::Continue(prior) | Intent::Retry(prior, _) => Some(prior),
             Intent::Successor(successor) => Some(&successor.prior),
-            Intent::New { .. } | Intent::Override { .. } => None,
+            Intent::New { .. } | Intent::Override { .. } | Intent::Named(_) => None,
+        }
+    }
+
+    /// The models that an agent already runs on or that a start names. ADE's own list of models
+    /// does not limit them.
+    pub(crate) fn models(&self) -> impl Iterator<Item = (AccountClient, &str)> {
+        let named = match &self.intent {
+            Intent::Named(named) => named.model.as_deref().map(|model| (named.client, model)),
+            _ => None,
+        };
+        let own = self.pairs().iter();
+        own.map(|pair| (pair.client, pair.model.as_str()))
+            .chain(named)
+    }
+
+    /// A worker without a task or a session, which the plan can place anywhere.
+    fn unbound_worker(&self) -> bool {
+        match &self.intent {
+            Intent::New { unbound_worker } => *unbound_worker,
+            Intent::Named(named) => named.unbound_worker,
+            _ => false,
         }
     }
 
@@ -370,6 +411,46 @@ pub struct CapacityBlock {
     pub model: String,
     pub effort: Option<Effort>,
     pub at: i64,
+}
+
+impl CapacityBlock {
+    /// The blocks in force at `at`, for every place that chooses or admits a new session.
+    pub(crate) fn in_force(store: &Store, at: i64) -> Result<Vec<Self>, StoreError> {
+        store.overloaded_models(at)
+    }
+
+    /// When the last of these blocks that concerns the tuple ends. One dated later than `now`
+    /// does not count: the clock was ahead when it was written.
+    pub(crate) fn end<'a>(
+        blocks: impl IntoIterator<Item = &'a Self>,
+        tuple: &Tuple,
+        effort: Option<Effort>,
+        now: i64,
+    ) -> Option<i64> {
+        (blocks.into_iter())
+            .filter(|block| block.at <= now && block.covers(tuple, effort))
+            .map(|block| block.at.saturating_add(CAPACITY_BLOCK_MS))
+            .filter(|until| *until > now)
+            .max()
+    }
+
+    /// The client's record names the version that ran. The policy may have only the family, and
+    /// nobody knows which version that starts, so it is blocked too, as by a pause. `[1m]` is no
+    /// other model: it sets how much of the conversation this one gets.
+    fn covers(&self, tuple: &Tuple, effort: Option<Effort>) -> bool {
+        let (blocked, coded) = encoded(self.client, &self.model);
+        let model = encoded(tuple.client, &tuple.model).0;
+        let same = if self.client == AccountClient::ClaudeCode {
+            model.split('[').next() == blocked.split('[').next()
+                || short_claude_name(model).is_some_and(|family| of_family(blocked, family))
+        } else {
+            model == blocked
+        };
+        let from = self.effort.or(coded);
+        self.client == tuple.client
+            && same
+            && (from.zip(effort)).is_none_or(|(from, effort)| effort >= from)
+    }
 }
 
 /// The task a reviewer is picked for, and the authors they must be independent of.
@@ -1296,9 +1377,13 @@ impl Pick<'_> {
             return Err(refusal);
         }
         let table = |kind| -> Vec<Row> {
-            (self.policy.options(&self.request.project_id, kind).iter())
-                .map(|option| self.row(kind, option, false))
-                .collect()
+            let options = self.policy.options(&self.request.project_id, kind).iter();
+            match intent {
+                Intent::Named(named) => self.named_rows(named, kind, options),
+                _ => options
+                    .map(|option| self.row(kind, option, false))
+                    .collect(),
+            }
         };
         let usable = |rows: &[Row]| rows.iter().any(|row| row.usable);
         // The fallback is consulted once, and only when risk or retry strength leaves nothing.
@@ -1312,6 +1397,16 @@ impl Pick<'_> {
             }
             Intent::Retry(_, Failure::Model) if !usable(&rows) => return Err("no_stronger_option"),
             Intent::New { .. } | Intent::Retry(..) => return Ok(rows),
+            Intent::Named(named) => {
+                if let Some(model) = named.model.as_ref().filter(|_| rows.is_empty()) {
+                    rows.push(self.unlisted(&Tuple {
+                        client: named.client,
+                        model: model.clone(),
+                        effort: named.effort,
+                    }));
+                }
+                return Ok(rows);
+            }
             Intent::Override { tuple, .. } => (tuple, None),
             Intent::Continue(prior) if prior.tuple.effective().is_none() => {
                 return Err("effort_unknown");
@@ -1331,18 +1426,48 @@ impl Pick<'_> {
                 "unlisted_tuple"
             });
         }
+        let mut row = self.unlisted(wanted);
+        row.item.tier = tier;
+        rows.push(row);
+        Ok(rows)
+    }
+
+    /// A tuple that the kind's table does not have.
+    fn unlisted(&self, tuple: &Tuple) -> Row {
         let option = PickOption {
-            client: wanted.client,
-            model: wanted.model.clone(),
+            client: tuple.client,
+            model: tuple.model.clone(),
             tier: 0,
-            effort: wanted.effort,
+            effort: tuple.effort,
             risk: vec![self.risk],
             while_lasts: false,
         };
         let mut row = self.row(self.kind, &option, false);
-        row.item.tier = tier;
-        rows.push(row);
-        Ok(rows)
+        row.item.tier = None;
+        row
+    }
+
+    /// The table's options for what a start names. The named model stands for any risk, and the
+    /// named effort takes the place of the option's own.
+    fn named_rows<'p>(
+        &self,
+        named: &Named,
+        kind: Kind,
+        options: impl Iterator<Item = &'p PickOption>,
+    ) -> Vec<Row> {
+        let mut rows: Vec<Row> = Vec::new();
+        for option in options.filter(|option| named.asks_for(option.client, &option.model)) {
+            let mut option = option.clone();
+            option.effort = named.effort.or(option.effort);
+            if named.model.is_some() {
+                option.risk = vec![self.risk];
+            }
+            let row = self.row(kind, &option, false);
+            if rows.iter().all(|kept| kept.item.tuple != row.item.tuple) {
+                rows.push(row);
+            }
+        }
+        rows
     }
 
     /// The agent's own pairs before the table, which does not offer them a second time.
@@ -1459,10 +1584,7 @@ impl Pick<'_> {
             self.review
                 .and_then(|(review, authors)| review.blocker(authors, maker)),
         );
-        let mut blockers: Vec<_> = reasons.into_iter().map(Blocker::never).collect();
-        if let Some(until) = self.capacity_block(&tuple, effort) {
-            blockers.push(Blocker::at("capacity_block", Some(until)));
-        }
+        let blockers = reasons.into_iter().map(Blocker::never).collect();
         Row {
             item: Candidate {
                 kind,
@@ -1531,28 +1653,27 @@ impl Pick<'_> {
         }
     }
 
-    fn capacity_block(&self, tuple: &Tuple, effort: Option<Effort>) -> Option<i64> {
+    /// The end of the last block on the model a new session would run on. A start whose caller
+    /// names the model has none: the form tells a person about it before the press.
+    fn capacity_block(&self, item: &Candidate) -> Option<i64> {
         let failed = match &self.request.intent {
+            Intent::Named(named) if named.model.is_some() => return None,
             Intent::Retry(prior, Failure::Capacity { at }) => Some(CapacityBlock {
                 client: prior.tuple.client,
                 model: prior.tuple.model.clone(),
-                effort: prior.tuple.effort,
+                // The others refuse the model at every effort.
+                effort: (prior.tuple.effort).filter(|_| {
+                    matches!(
+                        prior.tuple.client,
+                        AccountClient::Codex | AccountClient::Antigravity
+                    )
+                }),
                 at: *at,
             }),
             _ => None,
         };
-        let model = encoded(tuple.client, &tuple.model).0;
-        (self.snapshot.capacity_blocks.iter().chain(&failed))
-            .filter(|block| {
-                let (blocked, coded) = encoded(block.client, &block.model);
-                let from = block.effort.or(coded);
-                block.client == tuple.client
-                    && blocked == model
-                    && (from.zip(effort)).is_none_or(|(from, effort)| effort >= from)
-            })
-            .map(|block| block.at.saturating_add(CAPACITY_BLOCK_MS))
-            .filter(|until| *until > self.snapshot.at)
-            .max()
+        let blocks = self.snapshot.capacity_blocks.iter().chain(&failed);
+        CapacityBlock::end(blocks, &item.tuple, item.effort, self.snapshot.at)
     }
 
     /// The accounts of a pool in order, each with the policy's own overflow maximum.
@@ -1623,6 +1744,8 @@ impl Pick<'_> {
             }
             if ranked.len() == before {
                 let mut item = row.item.clone();
+                // Only an account's own list says which models there are, and none was read.
+                (item.blockers).retain(|blocker| blocker.reason != "model_unsupported");
                 item.blockers.push(Blocker::never("no_account_in_plan"));
                 unplaced.push(item);
             }
@@ -1732,12 +1855,7 @@ impl Pick<'_> {
     /// A Claude subscription of this pool that can take the tuple and has used less than half of
     /// its week. New workers alone look for one, and only a nearly used week gives way to it.
     fn week_spare(&self, group: &[Placed<'_>]) -> Option<(String, f64)> {
-        if !matches!(
-            self.request.intent,
-            Intent::New {
-                unbound_worker: true
-            }
-        ) {
+        if !self.request.unbound_worker() {
             return None;
         }
         group.iter().find_map(|(_, account, item)| {
@@ -1753,7 +1871,9 @@ impl Pick<'_> {
                 tuple, account_id, ..
             } => (tuple, account_id.as_ref()),
             Intent::Continue(prior) => (&prior.tuple, None),
-            Intent::New { .. } | Intent::Retry(..) | Intent::Successor(_) => return None,
+            Intent::New { .. } | Intent::Retry(..) | Intent::Successor(_) | Intent::Named(_) => {
+                return None;
+            }
         };
         if !item.is(tuple) {
             return Some("tuple_not_requested");
@@ -1844,6 +1964,10 @@ impl Pick<'_> {
         }
         if new {
             item.blockers.extend(self.burst_blocker(account));
+            // Last, since it is over soonest: the other reasons say more about the account.
+            let overloaded = self.capacity_block(&item);
+            item.blockers
+                .extend(overloaded.map(|until| Blocker::at(OVERLOADED, Some(until))));
         }
         item.read_at = (account.reading.as_ref()).map(|reading| reading.read_at.clone());
         item.windows = windows.into_iter().map(window_use).collect();
@@ -1988,12 +2112,9 @@ impl Pick<'_> {
     /// it to the kinds that stay.
     fn claude_reserve(&self) -> Option<Reserve> {
         let rule = &self.policy.claude_reserve;
-        let Intent::New {
-            unbound_worker: true,
-        } = self.request.intent
-        else {
+        if !self.request.unbound_worker() {
             return None;
-        };
+        }
         if !rule.enabled || rule.stay_kinds.contains(&self.kind) {
             return None;
         }
@@ -2155,10 +2276,23 @@ fn base_name(model: &str) -> String {
     (model.rsplit('/').next().unwrap_or(model)).to_ascii_lowercase()
 }
 
-fn is_fable(model: &str) -> bool {
+pub(super) fn of_family(model: &str, family: &str) -> bool {
     base_name(model)
         .split(['-', '['])
-        .any(|part| part == "fable")
+        .any(|part| part == family)
+}
+
+fn is_fable(model: &str) -> bool {
+    of_family(model, "fable")
+}
+
+/// The family that a Claude name without a version stands for: `opus`, `opus[1m]`.
+pub(super) fn short_claude_name(model: &str) -> Option<&'static str> {
+    let name = base_name(model);
+    let name = name.split('[').next()?;
+    ["fable", "haiku", "opus", "sonnet"]
+        .into_iter()
+        .find(|family| *family == name)
 }
 
 /// Antigravity writes the effort into the model id (`gemini-4-neon-high`): the model without it,

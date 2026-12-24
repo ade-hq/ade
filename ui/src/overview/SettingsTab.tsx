@@ -5,6 +5,7 @@ import { Show, createMemo, createUniqueId } from "solid-js";
 import { AccountPlanEditor } from "../accounts/AccountPlanEditor";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
 import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
+import { ProjectCleanupSettings } from "../core/CleanupSettings";
 import { createAction, ErrorMessage } from "../core/parts";
 import { useControlActions } from "../core/ApprovalRows";
 import {
@@ -149,6 +150,15 @@ export function SettingsTab(props: {
           core={props.core!}
           lines={props.project.terminal_history_lines ?? 0}
         />
+      </Show>
+      <Show when={props.core}>
+        {(core) => (
+          <ProjectCleanupSettings
+            core={core()}
+            projectId={props.project.id}
+            open={props.open}
+          />
+        )}
       </Show>
       <Show when={!props.project.sandbox && props.core && control()}>
         {(actions) => (

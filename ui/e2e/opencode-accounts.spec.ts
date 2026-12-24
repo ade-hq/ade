@@ -174,7 +174,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     await expect(
       card.getByRole("heading", { name: "OpenCode 2", exact: true }),
     ).toBeVisible();
-    await expect(card.locator("p")).toHaveCount(2);
+    await expect(card.locator("p")).toHaveCount(3);
     await expect(card.getByRole("button")).toHaveCount(0);
     await expect(card.getByRole("combobox")).toHaveCount(0);
     await card.scrollIntoViewIfNeeded();

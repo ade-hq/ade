@@ -107,6 +107,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         window_frame::window_action,
         window_frame::window_maximized,
         opens::window_watch_opens,
+        opens::window_badge,
     ]
 }
 
@@ -129,6 +130,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         window_frame::window_action,
         window_frame::window_maximized,
         opens::window_watch_opens,
+        opens::window_badge,
         e2e::e2e_log,
         e2e::e2e_finish,
         e2e::e2e_hidden_webview,
@@ -197,6 +199,9 @@ fn main() {
             WindowEvent::Destroyed => {
                 window.state::<Bridge>().close_label(window.label());
                 qwen_console::window_destroyed(window);
+            }
+            WindowEvent::ThemeChanged(_) if window.label() == "main" => {
+                window_frame::tell_scheme(window.app_handle());
             }
             #[cfg(not(feature = "e2e"))]
             WindowEvent::CloseRequested { api, .. }

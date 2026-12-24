@@ -5,35 +5,117 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::Ipv4Addr,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
-use ade_platform::{LaunchSpec, PipedStdio, Platform, ProcessTree, Signal};
+use ade_platform::{
+    LaunchSpec, PipedStdio, Platform, PlatformError, ProcessTree, RecordedTree, Signal,
+};
 use reqwest::{Client, Method, RequestBuilder, Response, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{PASSWORD, model_selection, pinned, valid_id};
-use crate::agents::claude::LaunchPlan;
+use super::{
+    CONFIG, PASSWORD, SETTINGS,
+    choice::{Choice, Model, Seen, Settings},
+    files, pinned, valid_id,
+};
+use crate::{agents::claude::LaunchPlan, lan::records::save_json};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(8);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
 const QUOTA_TIMEOUT: Duration = Duration::from_secs(18);
+/// Within the HTTP client's own bound for one read.
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(18);
+/// OpenCode answers before its plugins are up, and until then it knows no agent of the person.
+const PLUGINS_BOUND: Duration = Duration::from_secs(20);
+/// Its model list grows while the providers load.
+const LISTED_BOUND: Duration = Duration::from_secs(10);
+/// It reads a changed settings file again after a tenth of a second, and then its plugins.
+const TAKEN_BOUND: Duration = Duration::from_secs(10);
+const ASK_EVERY: Duration = Duration::from_millis(200);
 const MAX_BODY: usize = 2 * 1024 * 1024;
+/// The models of every provider the person signed in to.
+const MAX_LIST: usize = 16 * 1024 * 1024;
 const MAX_READY: u64 = 4096;
 
+/// The private server of one launch. It writes the session, so the launch has not ended while this
+/// process can still run.
 pub(crate) struct Lease {
     stdin: Option<Box<dyn Write + Send>>,
-    tree: Box<dyn ProcessTree>,
+    tree: Arc<dyn ProcessTree>,
+    ended: bool,
+    /// Its processes, for a later core to look for: from its start on, and once more before it is
+    /// told to end.
+    record: RecordedTree,
+}
+
+/// A private server that was told to end and is not proved gone.
+pub(crate) struct Left {
+    pub tree: Arc<dyn ProcessTree>,
+    pub record: RecordedTree,
+}
+
+impl Lease {
+    /// A server that cannot be recorded is ended at once: if it outlived this core, no later one
+    /// could tell that it still writes the session.
+    pub(crate) fn new(
+        stdin: Option<Box<dyn Write + Send>>,
+        tree: Box<dyn ProcessTree>,
+    ) -> Result<Self, PlatformError> {
+        let record = match tree.record() {
+            Ok(record) => record,
+            Err(failure) => {
+                drop(stdin);
+                let _ = tree.stop(Signal::Kill, Duration::ZERO);
+                return Err(failure);
+            }
+        };
+        Ok(Self {
+            stdin,
+            tree: Arc::from(tree),
+            ended: false,
+            record,
+        })
+    }
+
+    /// End the server and wait for it, bounded. `None` only when its processes are proved gone. A
+    /// second call looks again and ends nothing.
+    pub(crate) fn end(&mut self) -> Option<Left> {
+        let unit = if self.ended {
+            self.tree.unit()
+        } else {
+            self.ended = true;
+            if let Ok(record) = self.tree.record() {
+                self.record = record;
+            }
+            // The pinned server interprets EOF as the end of its lease.
+            drop(self.stdin.take());
+            let _ = self.tree.wait(Duration::from_millis(350));
+            self.tree
+                .stop(Signal::Terminate, Duration::ZERO)
+                .map(|stop| stop.unit)
+        };
+        if unit.is_ok_and(|unit| unit.proves_empty()) {
+            return None;
+        }
+        Some(Left {
+            tree: self.tree.clone(),
+            record: self.record.clone(),
+        })
+    }
+
+    pub(crate) fn tree(&self) -> Arc<dyn ProcessTree> {
+        self.tree.clone()
+    }
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        // The pinned server interprets EOF as the end of its lease.
-        drop(self.stdin.take());
-        let _ = self.tree.wait(Duration::from_millis(350));
-        let _ = self.tree.stop(Signal::Terminate, Duration::ZERO);
+        if !self.ended {
+            self.end();
+        }
     }
 }
 
@@ -44,12 +126,37 @@ pub(crate) struct Endpoint {
     http: Client,
     cwd: PathBuf,
     scoped_tmp: Option<PathBuf>,
+    /// Its launch had a model picked in ADE, which stands among the settings it shows.
+    picked: bool,
 }
 
 pub(crate) struct Attached {
-    pub lease: Lease,
     pub endpoint: Endpoint,
     pub session: String,
+    /// The model the session was given.
+    pub model: Model,
+    /// The client answers permission requests itself (`--auto`).
+    pub auto: bool,
+}
+
+/// Why an OpenCode launch does not go on.
+#[derive(Debug)]
+pub(crate) enum Refusal {
+    /// The person picked no model and the settings name none.
+    NotChosen,
+    /// OpenCode does not have the model.
+    NotListed(String),
+    /// OpenCode did not show in time that it goes by the model.
+    NotTaken(String),
+    /// ADE cannot read the settings text in the person's environment.
+    Unreadable,
+    Server,
+}
+
+impl From<io::Error> for Refusal {
+    fn from(_: io::Error) -> Self {
+        Self::Server
+    }
 }
 
 #[derive(Deserialize)]
@@ -70,11 +177,18 @@ struct SessionData {
     parent_id: Option<String>,
     #[serde(default)]
     time: SessionTime,
+    #[serde(default)]
+    model: Value,
 }
 
 #[derive(Default, Deserialize)]
 struct SessionTime {
     archived: Option<i64>,
+}
+
+/// What the monitor reads of its session.
+pub(crate) struct Session {
+    pub model: Option<Model>,
 }
 
 #[derive(Deserialize)]
@@ -103,21 +217,27 @@ fn loopback_url(raw: &str) -> io::Result<Url> {
     }
 }
 
-fn start(platform: &Platform, spec: &LaunchSpec) -> io::Result<(Lease, Endpoint)> {
+/// `server` takes the lease as soon as the process runs, so a start that fails later leaves it with
+/// the launch that has to end it.
+fn start(
+    platform: &Platform,
+    spec: &LaunchSpec,
+    server: &mut Option<Lease>,
+) -> io::Result<Endpoint> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| unavailable())?;
     let password = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, bytes);
-    let mut server = spec.clone();
-    server.tag.push_str(":opencode-server");
-    server.args = ["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"]
+    let mut serve = spec.clone();
+    serve.tag.push_str(":opencode-server");
+    serve.args = ["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"]
         .into_iter()
         .map(Into::into)
         .collect();
-    server.env.set(PASSWORD, &password);
+    serve.env.set(PASSWORD, &password);
     let mut child = platform
         .processes
         .spawn_piped(
-            &server,
+            &serve,
             PipedStdio {
                 stdin: true,
                 stdout: true,
@@ -125,11 +245,8 @@ fn start(platform: &Platform, spec: &LaunchSpec) -> io::Result<(Lease, Endpoint)
             },
         )
         .map_err(|_| unavailable())?;
-    let lease = Lease {
-        stdin: child.stdin.take(),
-        tree: child.tree,
-    };
-    if lease.stdin.is_none() {
+    let lease = Lease::new(child.stdin.take(), child.tree).map_err(|_| unavailable())?;
+    if server.insert(lease).stdin.is_none() {
         return Err(unavailable());
     }
     let stdout = child.stdout.take().ok_or_else(unavailable)?;
@@ -163,16 +280,14 @@ fn start(platform: &Platform, spec: &LaunchSpec) -> io::Result<(Lease, Endpoint)
         .map(PathBuf::from)
         .ok_or_else(unavailable)?
         .canonicalize()?;
-    Ok((
-        lease,
-        Endpoint {
-            url,
-            password,
-            http,
-            cwd,
-            scoped_tmp: Some(scoped_tmp),
-        },
-    ))
+    Ok(Endpoint {
+        url,
+        password,
+        http,
+        cwd,
+        scoped_tmp: Some(scoped_tmp),
+        picked: false,
+    })
 }
 
 fn local_client() -> io::Result<Client> {
@@ -191,30 +306,89 @@ fn local_client() -> io::Result<Client> {
         .map_err(|_| unavailable())
 }
 
+fn version(plan: &LaunchPlan) -> io::Result<&str> {
+    plan.generation
+        .client_version
+        .as_deref()
+        .filter(|version| pinned(version))
+        .ok_or_else(unavailable)
+}
+
+/// Start runs on a core blocking worker. The short-lived runtime also lets the fixture use this
+/// path without an application runtime.
+fn runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
+fn pick(plan: &LaunchPlan) -> io::Result<Option<Model>> {
+    let binding = &plan.generation.binding;
+    Model::picked(binding.model.as_deref(), binding.effort.as_deref())
+}
+
+/// Settle what OpenCode takes only at its start, and refuse what can be refused before anything
+/// of the role is stopped: a launch without a model, and one whose model is not there.
+///
+/// `running` is the server the role has now. It is asked where it can say more than ADE, which
+/// starts none for a question: whichever server is there also runs the person's automations.
+pub(crate) fn settle(plan: &mut LaunchPlan, running: Option<&Endpoint>) -> Result<(), Refusal> {
+    let pick = pick(plan)?;
+    let files = files::read(&plan.spec.env, &plan.spec.cwd);
+    let named = pick.is_some() || files.name_a_model();
+    let told = match running.filter(|endpoint| endpoint.serves(&plan.spec, pick.is_some())) {
+        Some(endpoint) => runtime()?.block_on(endpoint.would_take(pick.clone())),
+        None => Err(Refusal::Server),
+    };
+    match told {
+        Ok(()) => {}
+        Err(Refusal::Server) if named => {}
+        Err(Refusal::Server) => return Err(Refusal::NotChosen),
+        Err(refusal) => return Err(refusal),
+    }
+    let switches = files.settings().switches(pick.as_ref());
+    super::settle(plan, &switches)
+}
+
+/// Start the launch's own server, and give it the model before a client or a message can reach
+/// it. ADE's settings file is on disk already, without a model. `server` holds the process from
+/// its start, also when this fails.
 pub(crate) fn attach(
     platform: &Platform,
     spec: &mut LaunchSpec,
     plan: &LaunchPlan,
-) -> io::Result<Attached> {
-    let version = plan
-        .generation
-        .client_version
-        .as_deref()
-        .filter(|version| pinned(version))
-        .ok_or_else(unavailable)?;
+    server: &mut Option<Lease>,
+) -> Result<Attached, Refusal> {
+    let version = version(plan)?;
     let resume = plan.generation.binding.session.id.as_deref();
-    let model = model_selection(
-        plan.generation.binding.model.as_deref(),
-        plan.generation.binding.effort.as_deref(),
-    )?;
-    let (lease, endpoint) = start(platform, spec)?;
-    let pid = lease.tree.identity().pid;
-    // Start runs on a core blocking worker. The short-lived runtime also lets
-    // the fixture use this path without an application runtime.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let session = runtime.block_on(endpoint.select_session(version, pid, resume, model))?;
+    let pick = pick(plan)?;
+    let file = spec
+        .env
+        .get(OsStr::new(CONFIG))
+        .map(PathBuf::from)
+        .ok_or_else(unavailable)?;
+    let mut settings = plan
+        .settings
+        .as_ref()
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(unavailable)?;
+    let mut endpoint = start(platform, spec, server)?;
+    endpoint.picked = pick.is_some();
+    let pid = server.as_ref().ok_or_else(unavailable)?.tree.identity().pid;
+    let (session, model) = runtime()?.block_on(async {
+        endpoint.owned(version, pid).await?;
+        let choice = endpoint.choose(pick).await?;
+        choice.write(&mut settings);
+        save_json(platform.paths.as_ref(), &file, &settings).map_err(|_| unavailable())?;
+        endpoint.takes(&choice, TAKEN_BOUND).await?;
+        let session = endpoint
+            .select_session(version, pid, resume, Some(&choice.model))
+            .await?;
+        // A client that starts on a half-loaded list takes the first model on it.
+        endpoint.lists(&choice.model).await?;
+        Ok::<_, Refusal>((session, choice.model))
+    })?;
     spec.args.extend([
         "--server".into(),
         endpoint.url.as_str().into(),
@@ -223,10 +397,18 @@ pub(crate) fn attach(
     ]);
     spec.env.set(PASSWORD, &endpoint.password);
     Ok(Attached {
-        lease,
         endpoint,
         session,
+        model,
+        auto: spec.args.iter().any(|arg| arg == "--auto"),
     })
+}
+
+/// Whether a settings file as the server names it is ADE's own.
+fn ades_own(entry: &Value) -> bool {
+    entry["path"]
+        .as_str()
+        .is_some_and(|path| Path::new(path).file_name() == Some(OsStr::new(SETTINGS)))
 }
 
 impl Endpoint {
@@ -238,6 +420,7 @@ impl Endpoint {
             http: local_client().unwrap(),
             cwd,
             scoped_tmp: None,
+            picked: false,
         }
     }
 
@@ -265,13 +448,7 @@ impl Endpoint {
         directory.is_absolute() && directory.canonicalize().is_ok_and(|path| path == self.cwd)
     }
 
-    async fn select_session(
-        &self,
-        version: &str,
-        pid: u32,
-        resume: Option<&str>,
-        model: Option<Value>,
-    ) -> io::Result<String> {
+    async fn owned(&self, version: &str, pid: u32) -> io::Result<()> {
         let info = body(self.request(Method::GET, "/api/info")).await?;
         if info["version"].as_str() != Some(version.trim())
             || info["pid"].as_u64() != Some(u64::from(pid))
@@ -288,6 +465,168 @@ impl Endpoint {
         {
             return Err(unavailable());
         }
+        Ok(())
+    }
+
+    /// Whether this server can speak for a launch of that spec: the same folder and account, and
+    /// for a launch without a pick none in its own settings.
+    fn serves(&self, spec: &LaunchSpec, picked: bool) -> bool {
+        (picked || !self.picked)
+            && self.matches_location(&spec.cwd)
+            && spec
+                .env
+                .get(OsStr::new("TMPDIR"))
+                .and_then(|tmp| Path::new(tmp).canonicalize().ok())
+                .is_some_and(|tmp| self.scoped_tmp.as_ref() == Some(&tmp))
+    }
+
+    /// The person's settings as OpenCode joins them.
+    async fn settings(&self) -> io::Result<Settings> {
+        let mut entries = self.entries().await?;
+        entries.retain(|entry| !ades_own(entry));
+        Ok(Settings {
+            entries,
+            agents: self.list("/api/agent").await?,
+        })
+    }
+
+    /// Whether the next launch finds its model, as this server knows the settings and models.
+    async fn would_take(&self, pick: Option<Model>) -> Result<(), Refusal> {
+        let settings = self.settings().await?;
+        // A pick stands above the files. Without one, the model they name has to be there too,
+        // also when the agent has its own.
+        let preset = settings.preset().filter(|_| pick.is_none());
+        let model = settings.choose(pick).ok_or(Refusal::NotChosen)?.model;
+        let preset = preset.filter(|preset| preset.name != model.name);
+        for model in [Some(model), preset].into_iter().flatten() {
+            // It may run without OpenCode's own free models, and the next one with them.
+            if !model.own() {
+                self.lists(&model).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Choose by the person's settings.
+    async fn choose(&self, pick: Option<Model>) -> Result<Choice, Refusal> {
+        self.until(PLUGINS_BOUND, "/api/plugin", |plugins| !plugins.is_empty())
+            .await?
+            .then_some(())
+            .ok_or(Refusal::Server)?;
+        let choice = self.settings().await?.choose(pick);
+        let choice = choice.ok_or(Refusal::NotChosen)?;
+        self.lists(&choice.model).await?;
+        Ok(choice)
+    }
+
+    /// Wait until the server goes by ADE's settings file, which it reads again by itself, and
+    /// would give a new session the model that is named.
+    async fn takes(&self, choice: &Choice, bound: Duration) -> Result<(), Refusal> {
+        let started = tokio::time::Instant::now();
+        loop {
+            if let Ok(seen) = self.seen().await
+                && choice.taken(&seen)
+            {
+                let Some(named) = choice.astray(&seen) else {
+                    return Ok(());
+                };
+                self.until(bound, "/api/model", |models| named.listed(models))
+                    .await?
+                    .then_some(())
+                    .ok_or_else(|| Refusal::NotListed(named.name.clone()))?;
+            }
+            if started.elapsed() >= bound {
+                return Err(Refusal::NotTaken(choice.model.name.clone()));
+            }
+            tokio::time::sleep(ASK_EVERY).await;
+        }
+    }
+
+    /// What the server goes by now.
+    async fn seen(&self) -> io::Result<Seen> {
+        let entries = self.entries().await?;
+        Ok(Seen {
+            own: entries
+                .iter()
+                .find(|entry| ades_own(entry))
+                .map(|entry| entry["info"].clone())
+                .unwrap_or_default(),
+            all: Settings {
+                entries,
+                agents: self.list("/api/agent").await?,
+            },
+            default: self.data("/api/model/default").await?,
+        })
+    }
+
+    /// Wait until the server has the model.
+    async fn lists(&self, model: &Model) -> Result<(), Refusal> {
+        self.until(LISTED_BOUND, "/api/model", |models| model.listed(models))
+            .await?
+            .then_some(())
+            .ok_or_else(|| Refusal::NotListed(model.name.clone()))
+    }
+
+    /// Ask for a list until it is as wanted. An error is one only if it is the last answer: the
+    /// first requests make the server load the worktree.
+    async fn until(
+        &self,
+        bound: Duration,
+        route: &str,
+        wanted: impl Fn(&[Value]) -> bool,
+    ) -> io::Result<bool> {
+        let started = tokio::time::Instant::now();
+        loop {
+            let answer = self.list(route).await;
+            if answer.as_ref().is_ok_and(|list| wanted(list)) {
+                return Ok(true);
+            }
+            if started.elapsed() >= bound {
+                return answer.map(|_| false);
+            }
+            tokio::time::sleep(ASK_EVERY).await;
+        }
+    }
+
+    /// A list of the tab's worktree.
+    async fn list(&self, route: &str) -> io::Result<Vec<Value>> {
+        match self.data(route).await? {
+            Value::Array(list) => Ok(list),
+            _ => Err(unavailable()),
+        }
+    }
+
+    async fn data(&self, route: &str) -> io::Result<Value> {
+        match self.located(route).await? {
+            Value::Object(mut envelope) => Ok(envelope.remove("data").unwrap_or_default()),
+            _ => Err(unavailable()),
+        }
+    }
+
+    /// The settings files in their order. This route answers without an envelope.
+    async fn entries(&self) -> io::Result<Vec<Value>> {
+        match self.located("/api/config").await? {
+            Value::Array(entries) => Ok(entries),
+            _ => Err(unavailable()),
+        }
+    }
+
+    async fn located(&self, route: &str) -> io::Result<Value> {
+        let directory = self.cwd.to_str().ok_or_else(unavailable)?;
+        let request = self
+            .request_with_query(Method::GET, route, &[("location[directory]", directory)])
+            .timeout(REQUEST_TIMEOUT);
+        decode(response_ok(request).await?, MAX_LIST).await
+    }
+
+    async fn select_session(
+        &self,
+        version: &str,
+        pid: u32,
+        resume: Option<&str>,
+        model: Option<&Model>,
+    ) -> io::Result<String> {
+        self.owned(version, pid).await?;
         let payload = if let Some(id) = resume {
             if !valid_id(id) {
                 return Err(unavailable());
@@ -295,8 +634,8 @@ impl Endpoint {
             body(self.request(Method::GET, &format!("/api/session/{id}"))).await?
         } else {
             let mut create = json!({"location": {"directory": self.cwd}});
-            if let Some(model) = &model {
-                create["model"] = model.clone();
+            if let Some(model) = model {
+                create["model"] = model.selection();
             }
             body(self.request(Method::POST, "/api/session").json(&create)).await?
         };
@@ -311,10 +650,12 @@ impl Endpoint {
         {
             return Err(unavailable());
         }
-        if let (Some(id), Some(model)) = (resume, model) {
+        if let (Some(id), Some(model)) = (resume, model)
+            && Model::read(&session.model).as_ref() != Some(model)
+        {
             response_ok(
                 self.request(Method::POST, &format!("/api/session/{id}/model"))
-                    .json(&json!({"model": model}))
+                    .json(&json!({"model": model.selection()}))
                     .timeout(REQUEST_TIMEOUT),
             )
             .await?;
@@ -340,25 +681,54 @@ impl Endpoint {
         Ok(response)
     }
 
-    pub(crate) async fn owns_session(&self, id: &str) -> bool {
+    /// The tab's own session, while it is one.
+    pub(crate) async fn session(&self, id: &str) -> Option<Session> {
         if !valid_id(id) {
-            return false;
+            return None;
         }
-        let Ok(payload) = body(self.request(Method::GET, &format!("/api/session/{id}"))).await
-        else {
-            return false;
-        };
-        let Ok(response) = serde_json::from_value::<SessionResponse>(payload) else {
-            return false;
-        };
-        response.data.id == id
-            && response.data.parent_id.is_none()
-            && response.data.time.archived.is_none()
-            && self.matches_location(&response.data.location.directory)
+        let payload = body(self.request(Method::GET, &format!("/api/session/{id}")))
+            .await
+            .ok()?;
+        let session = serde_json::from_value::<SessionResponse>(payload)
+            .ok()?
+            .data;
+        (session.id == id
+            && session.parent_id.is_none()
+            && session.time.archived.is_none()
+            && self.matches_location(&session.location.directory))
+        .then(|| Session {
+            model: Model::read(&session.model),
+        })
     }
 
-    pub(crate) async fn permissions(&self, id: &str) -> io::Result<Value> {
-        body(self.request(Method::GET, &format!("/api/session/{id}/permission"))).await
+    /// Give the session the person's first message. The answer comes once OpenCode has it for
+    /// good, which waits for the plugins; it is asked once, since a late answer can still be a
+    /// yes.
+    pub(crate) async fn prompt(&self, id: &str, text: &str) -> io::Result<()> {
+        response_ok(
+            self.request(Method::POST, &format!("/api/session/{id}/prompt"))
+                .json(&json!({"text": text}))
+                .timeout(PROMPT_TIMEOUT),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Open permission requests of the tab's worktree. The server belongs to this tab, and the
+    /// client shows a subagent's request in the parent session, so none is left out.
+    pub(crate) async fn permissions(&self) -> io::Result<Value> {
+        self.pending("/api/permission/request").await
+    }
+
+    /// Open forms: a question of the model, or an MCP server's request for input.
+    pub(crate) async fn forms(&self) -> io::Result<Value> {
+        self.pending("/api/form").await
+    }
+
+    async fn pending(&self, route: &str) -> io::Result<Value> {
+        let directory = self.cwd.to_str().ok_or_else(unavailable)?;
+        let query = [("location[directory]", directory)];
+        body(self.request_with_query(Method::GET, route, &query)).await
     }
 
     pub(crate) async fn active(&self) -> io::Result<Value> {
@@ -410,10 +780,14 @@ async fn response_ok(request: RequestBuilder) -> io::Result<Response> {
     }
 }
 
-async fn decode_body(mut response: Response) -> io::Result<Value> {
+async fn decode_body(response: Response) -> io::Result<Value> {
+    decode(response, MAX_BODY).await
+}
+
+async fn decode(mut response: Response, bound: usize) -> io::Result<Value> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-        if bytes.len().saturating_add(chunk.len()) > MAX_BODY {
+        if bytes.len().saturating_add(chunk.len()) > bound {
             return Err(unavailable());
         }
         bytes.extend_from_slice(&chunk);
@@ -438,6 +812,12 @@ mod tests {
     };
 
     use super::*;
+
+    fn start(platform: &Platform, spec: &LaunchSpec) -> io::Result<(Lease, Endpoint)> {
+        let mut server = None;
+        let endpoint = super::start(platform, spec, &mut server)?;
+        Ok((server.unwrap(), endpoint))
+    }
 
     #[test]
     fn sidecar_lease_owns_readiness_and_signals_eof_per_account() {
@@ -643,6 +1023,283 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
+        }
+    }
+
+    /// The first line of a request for something of this worktree.
+    fn located(worktree: &Path, route: &str) -> String {
+        let mut url = Url::parse("http://127.0.0.1").unwrap();
+        url.query_pairs_mut()
+            .append_pair("location[directory]", worktree.to_str().unwrap());
+        format!("GET {route}?{} HTTP/1.1", url.query().unwrap())
+    }
+
+    /// A server that is asked these routes of the worktree in this order.
+    async fn answering(
+        worktree: &Path,
+        answers: Vec<(&str, Value)>,
+    ) -> (Endpoint, tokio::task::JoinHandle<()>) {
+        let lines: Vec<_> = answers
+            .into_iter()
+            .map(|(route, data)| {
+                // The settings files come without an envelope.
+                let body = if route == "/api/config" {
+                    data
+                } else {
+                    json!({"location": {"directory": worktree}, "data": data})
+                };
+                (located(worktree, route), body)
+            })
+            .collect();
+        let responses = lines
+            .iter()
+            .map(|(line, body)| (line.as_str(), "200 OK", body.clone()))
+            .collect();
+        fixture(worktree.to_owned(), responses).await
+    }
+
+    async fn all_asked(server: tokio::task::JoinHandle<()>) {
+        tokio::time::timeout(REQUEST_TIMEOUT, server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    fn standin(id: &str) -> Value {
+        json!({"providerID": "standin", "id": id})
+    }
+
+    /// ADE's own settings file as a server names it.
+    fn ades_file(info: Value) -> Value {
+        json!({"type": "document", "path": format!("/made/up/{SETTINGS}"), "info": info})
+    }
+
+    /// OpenCode answers before it has read the person's plugins, agents and models.
+    #[tokio::test]
+    async fn the_model_is_chosen_by_the_settings_once_the_server_has_them() {
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().canonicalize().unwrap();
+        let own = ades_file(json!({"model": standin("earlier")}));
+        let preset = json!([own, {"type": "document", "info": {
+            "model": standin("preset"),
+        }}]);
+        for (pick, entries, chosen, more) in [
+            (
+                None,
+                preset,
+                Some("standin/preset"),
+                vec![
+                    // The list is still loading.
+                    ("/api/model", json!([])),
+                    ("/api/model", json!([standin("other"), standin("preset")])),
+                ],
+            ),
+            (
+                Some("standin/pick"),
+                json!([]),
+                Some("standin/pick"),
+                vec![("/api/model", json!([standin("pick")]))],
+            ),
+            // Nothing of the person's names a model: no list is asked for, since none of it is
+            // their choice.
+            (None, json!([own]), None, vec![]),
+        ] {
+            let mut answers = vec![
+                ("/api/plugin", json!([])),
+                ("/api/plugin", json!([{"id": "made-up"}])),
+                ("/api/config", entries),
+                ("/api/agent", json!([{"id": "build"}, {"id": "title"}])),
+            ];
+            answers.extend(more);
+            let (endpoint, server) = answering(&worktree, answers).await;
+            let choice = endpoint.choose(Model::picked(pick, None).unwrap()).await;
+            match chosen {
+                Some(name) => {
+                    let choice = choice.unwrap_or_else(|_| panic!("{name} is chosen"));
+                    assert_eq!(choice.model.name, name);
+                    let mut file = serde_json::Map::new();
+                    choice.write(&mut file);
+                    assert_eq!(file["agents"]["title"]["model"], name);
+                }
+                None => assert!(matches!(choice, Err(Refusal::NotChosen))),
+            }
+            all_asked(server).await;
+        }
+    }
+
+    /// No client starts and no message goes on a server that does not show the model.
+    #[tokio::test]
+    async fn a_launch_waits_until_the_server_shows_both_models_and_ends_without_them() {
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().canonicalize().unwrap();
+        let settings = Settings {
+            entries: vec![],
+            agents: vec![json!({"id": "title"})],
+        };
+        let pick = Model::picked(Some("standin/pick"), None).unwrap();
+        let choice = settings.choose(pick).unwrap();
+        let round = |own: Value, title: Value, default: &str| {
+            vec![
+                ("/api/config", json!([ades_file(own)])),
+                ("/api/agent", json!([{"id": "title", "model": title}])),
+                ("/api/model/default", standin(default)),
+            ]
+        };
+        let named = || json!({"model": standin("pick")});
+        let before = || round(json!({}), Value::Null, "other");
+        let without_title = || round(named(), Value::Null, "pick");
+        let after = || round(named(), standin("pick"), "pick");
+
+        let answers = [before(), without_title(), after()].concat();
+        let (endpoint, server) = answering(&worktree, answers).await;
+        endpoint.takes(&choice, TAKEN_BOUND).await.unwrap();
+        all_asked(server).await;
+
+        for shown in [before(), without_title()] {
+            let (endpoint, server) = answering(&worktree, shown).await;
+            let refusal = endpoint.takes(&choice, Duration::ZERO).await;
+            assert!(
+                matches!(&refusal, Err(Refusal::NotTaken(model)) if model == "standin/pick"),
+                "{refusal:?}"
+            );
+            all_asked(server).await;
+        }
+    }
+
+    /// The agent has its own model, so the launch would run. But the file names one that is gone,
+    /// and what the person starts inside the client would get the first one on the list.
+    #[tokio::test]
+    async fn a_launch_ends_when_the_strongest_file_names_a_model_that_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().canonicalize().unwrap();
+        let file = json!({"type": "document", "info": {"model": standin("gone")}});
+        let agents = json!([
+            {"id": "build", "model": standin("agent")},
+            {"id": "title", "model": standin("agent")},
+        ]);
+        let settings = Settings {
+            entries: vec![file.clone()],
+            agents: agents.as_array().unwrap().clone(),
+        };
+        let choice = settings.choose(None).unwrap();
+        assert_eq!(choice.model.name, "standin/agent");
+        let round = |default: &str| {
+            vec![
+                ("/api/config", json!([ades_file(json!({})), file])),
+                ("/api/agent", agents.clone()),
+                ("/api/model/default", standin(default)),
+            ]
+        };
+        let first = || json!([standin("first"), standin("agent")]);
+        let answers = [round("first"), vec![("/api/model", first())]].concat();
+        let (endpoint, server) = answering(&worktree, answers).await;
+        let refusal = endpoint.takes(&choice, Duration::ZERO).await;
+        assert!(
+            matches!(&refusal, Err(Refusal::NotListed(model)) if model == "standin/gone"),
+            "{refusal:?}"
+        );
+        all_asked(server).await;
+
+        // It was only late.
+        let late = json!([standin("first"), standin("gone")]);
+        let models = vec![("/api/model", first()), ("/api/model", late)];
+        let answers = [round("first"), models, round("gone")].concat();
+        let (endpoint, server) = answering(&worktree, answers).await;
+        endpoint.takes(&choice, TAKEN_BOUND).await.unwrap();
+        all_asked(server).await;
+    }
+
+    /// Asked before the running agent is stopped for the next launch.
+    #[tokio::test]
+    async fn a_running_server_says_whether_the_next_launch_finds_its_model() {
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().canonicalize().unwrap();
+        let earlier = ades_file(json!({"model": standin("earlier")}));
+        let models = || ("/api/model", json!([standin("pick")]));
+        for (pick, more, refused) in [
+            (Some("standin/pick"), vec![models()], false),
+            // This server can be without OpenCode's own free models. The next one has them.
+            (Some("opencode/made-up-free"), vec![], false),
+            // The last launch's model is not the person's setting.
+            (None, vec![], true),
+        ] {
+            let mut answers = vec![
+                ("/api/config", json!([earlier])),
+                ("/api/agent", json!([{"id": "build"}])),
+            ];
+            answers.extend(more);
+            let (endpoint, server) = answering(&worktree, answers).await;
+            let told = endpoint
+                .would_take(Model::picked(pick, None).unwrap())
+                .await;
+            match told {
+                Ok(()) => assert!(!refused),
+                Err(refusal) => assert!(refused && matches!(refusal, Refusal::NotChosen)),
+            }
+            all_asked(server).await;
+        }
+        // The agent's own model is there, and the one the file names is not looked for with a pick.
+        let file = json!({"type": "document", "info": {"model": standin("preset")}});
+        let listed = || {
+            (
+                "/api/model",
+                json!([standin("agent"), standin("pick"), standin("preset")]),
+            )
+        };
+        for (pick, more) in [
+            (None, vec![listed(), listed()]),
+            (Some("standin/pick"), vec![listed()]),
+        ] {
+            let build = json!({"id": "build", "model": standin("agent")});
+            let mut answers = vec![
+                ("/api/config", json!([earlier, file])),
+                ("/api/agent", json!([build])),
+            ];
+            answers.extend(more);
+            let (endpoint, server) = answering(&worktree, answers).await;
+            let pick = Model::picked(pick, None).unwrap();
+            endpoint.would_take(pick).await.unwrap();
+            all_asked(server).await;
+        }
+        // One that is gone says nothing.
+        let (endpoint, server) = answering(&worktree, vec![]).await;
+        all_asked(server).await;
+        let told = endpoint.would_take(None).await;
+        assert!(matches!(told, Err(Refusal::Server)));
+    }
+
+    #[test]
+    fn a_server_is_asked_only_about_a_launch_of_its_own_folder_and_account() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let dirs = ["one", "two", "account", "other"].map(|name| root.join(name));
+        for dir in &dirs {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let [one, two, account, other] = dirs;
+        let mut endpoint = Endpoint::fixture("http://127.0.0.1:9", one.clone());
+        endpoint.scoped_tmp = Some(account.clone());
+        for (cwd, tmp, expected) in [
+            (&one, &account, true),
+            (&two, &account, false),
+            (&one, &other, false),
+        ] {
+            let mut env = Environment::new();
+            env.set("TMPDIR", tmp.as_os_str());
+            let spec = LaunchSpec {
+                program: root.join("opencode2"),
+                args: vec![],
+                cwd: cwd.clone(),
+                env,
+                tag: "opencode-fixture".into(),
+                sandbox: None,
+            };
+            assert_eq!(endpoint.serves(&spec, false), expected, "{cwd:?} {tmp:?}");
+            // With a pick of its own launch it shows no settings without one.
+            endpoint.picked = true;
+            assert!(!endpoint.serves(&spec, false));
+            assert_eq!(endpoint.serves(&spec, true), expected, "{cwd:?} {tmp:?}");
+            endpoint.picked = false;
         }
     }
 

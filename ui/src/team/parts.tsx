@@ -6,6 +6,7 @@ import { initial } from "../format";
 import { strings } from "../strings";
 import { PartyLink } from "./PartyLink";
 import { blockedStates, type TeamSession } from "./session";
+import { stopTone, stopWords } from "./stop";
 import {
   isClosed,
   taskSteps,
@@ -69,22 +70,42 @@ export const mergeTone: Record<MergeStatus, Tone> = {
   merged: "ok",
 };
 
-export function Badge(props: { tone: Tone; children: string }) {
+/** `wraps`: words that can be longer than the place they stand in. */
+export function Badge(props: {
+  tone: Tone;
+  wraps?: boolean;
+  children: string;
+}) {
   return (
-    <span class="team-badge" data-tone={props.tone}>
+    <span
+      class="team-badge"
+      data-tone={props.tone}
+      data-wraps={props.wraps ? "" : undefined}
+    >
       {props.children}
     </span>
   );
 }
 
 /** Why the task's agent cannot move it now, if it cannot. */
-export function holderProblem(session: TeamSession, task: Task): string | null {
+export function holderProblem(
+  session: TeamSession,
+  task: Task,
+  now: number,
+): { words: string; tone: Tone } | null {
   if (isClosed(task)) return null;
-  // tasks.md 2.4: the holder ended its turn and did not return the task.
-  if (task.holderEnded) return text.workerEnded;
+  // tasks.md 2.4: the holder stopped and did not return the task.
+  if (task.holderEnded) {
+    const why = task.holderStop ?? null;
+    return {
+      words: stopWords(why, now, task.step === "review"),
+      tone: stopTone(why),
+    };
+  }
   const state = session.agent(task.holder)?.state;
   if (!state || !blockedStates.includes(state)) return null;
-  return text.holderProblem[state as keyof typeof text.holderProblem] ?? null;
+  const words = text.holderProblem[state as keyof typeof text.holderProblem];
+  return words ? { words, tone: "danger" } : null;
 }
 
 /** "работает", or "завис · нет вывода 47 мин" with the detail a state has. */

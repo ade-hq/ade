@@ -20,7 +20,7 @@ const START_BOUND: i64 = 60_000;
 /// start with a first message that has drawn nothing for this long stands at a question.
 const SILENT_START_BOUND: i64 = 300_000;
 /// ADE tries its own move first where the project asks for it.
-const OWN_MOVE_BOUND: i64 = 60_000;
+pub(crate) const OWN_MOVE_BOUND: i64 = 60_000;
 /// Claude Code often goes on by itself at the reset.
 const RESUME_BOUND: i64 = 60_000;
 /// How long after a reset the core may take to prove it and to look whether the agent stands. No

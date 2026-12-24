@@ -67,8 +67,10 @@ import {
   accountLimitLabel,
   roleStateLabel,
 } from "./RoleTabHeader";
+import type { RoleTask } from "./CoreRoster";
 import type { AttemptedLaunch } from "./launch-account";
 import { StartError } from "./StartError";
+import { endedUnreported } from "./ended-unreported";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
@@ -118,6 +120,13 @@ function StoppedCard(props: {
           >
             <time datetime={at()}>{text.stoppedRole.at(at())}</time>
           </Show>
+        )}
+      </Show>
+      <Show when={endedUnreported(props.terminal.agent)}>
+        {(line) => (
+          <p class="ended-unreported" role="status">
+            {line()}
+          </p>
         )}
       </Show>
       <div ref={(element) => props.startRef(element)} />
@@ -252,6 +261,11 @@ export function createProjectTerminals(
   // ADE-529: the refusal of a restart after a limit, shown where it was pressed.
   const [goOnRefused, setGoOnRefused] = createSignal<{
     roleId: string;
+    error: unknown;
+  }>();
+  // ADE-582: the refusal of a role's start, shown under its row.
+  const [startRefused, setStartRefused] = createSignal<{
+    key: string;
     error: unknown;
   }>();
   // ADE-506: only the starts a person makes here set it. Recovery, a move, a
@@ -485,6 +499,8 @@ export function createProjectTerminals(
           .catch((error: unknown) => {
             if ("go_on" in args && args.go_on && "role_id" in args)
               setGoOnRefused({ roleId: args.role_id, error });
+            if (op === "agent.start" && "role" in args)
+              setStartRefused({ key: args.role.key, error });
             throw error;
           });
         if ("terminal" in result) {
@@ -662,22 +678,29 @@ export function createProjectTerminals(
   function moveAccount(
     args: Args<"account.move">,
     onSuccess?: () => void,
-    onFailure?: () => void,
+    onFailure?: (error: unknown) => void,
   ) {
     const connected = client();
     if (!connected || busy()) return;
     setAttemptedAgent(undefined);
     setManagedLaunch(undefined);
     setActivity("changingRole");
+    let refusal: unknown;
     void action
       .run(async (track) => {
         const operation = prepareOperation("account.move", args);
         track(operation.opId);
-        setMoved((await operation.attempt(connected)).move);
+        const result = await operation
+          .attempt(connected)
+          .catch((error: unknown) => {
+            refusal = error;
+            throw error;
+          });
+        setMoved(result.move);
         onSuccess?.();
       })
       .then((ok) => {
-        if (!ok) onFailure?.();
+        if (!ok) onFailure?.(refusal);
       });
   }
 
@@ -721,6 +744,13 @@ export function createProjectTerminals(
     operationError,
     /** Why the role's restart after its limit was refused: its header says so. */
     goOnRefusal: (roleId: string) => goOnRefusal(roleId),
+    /** Why the last start of the role was refused, until another operation ends. */
+    startRefusal(key: string) {
+      const refused = startRefused();
+      return refused?.key === key && action.error() === refused.error
+        ? refused.error
+        : undefined;
+    },
     activity,
     attemptedAgent,
     attemptedLaunch,
@@ -777,6 +807,13 @@ export function createProjectTerminals(
     savedSandbox: (key: string) =>
       liveRoles()?.find((role) => role.key === key || role.id === key)
         ?.sandbox ?? "off",
+    /** What the person chose for the role; its session can run another model. */
+    savedModel(key: string) {
+      const role = (liveRoles() ?? listedRoles()).find(
+        (each) => each.key === key || each.id === key,
+      );
+      return { model: role?.model ?? null, effort: role?.effort ?? null };
+    },
     setSandbox(roleId: string, sandbox: Args<"role.set_sandbox">["sandbox"]) {
       const connected = client();
       if (!connected || busy()) return;
@@ -824,6 +861,8 @@ export function createProjectTerminals(
     worktrees,
     worktreeId,
     setWorktree,
+    /** The terminal a person or an address chose, not the first one shown. */
+    chosen: () => terminals().find((item) => item.id === chosen()),
     // Review B42: a terminal chosen after the owner's key or pointer is
     // their own move, which a palette action's late reply leaves alone.
     setChosen: (id: string) => {
@@ -884,6 +923,8 @@ export function ProjectTerminals(props: {
   ) => JSX.Element;
   /** The tab whose «Запустить» starts the project's agent, for the empty line. */
   agentTab: string;
+  /** The task a role holds, from the task journal; none without it. */
+  taskOf?: (roleId: string) => RoleTask | null;
 }) {
   const heading = createUniqueId();
   const panelId = createUniqueId();
@@ -1361,6 +1402,7 @@ export function ProjectTerminals(props: {
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
             }
             onScreen={managed() ? undefined : showScreen}
+            task={props.taskOf?.(activeAtMount.agent!.role_id)}
           />
         );
       }}
@@ -1815,6 +1857,7 @@ export function ProjectTerminals(props: {
                   grown={() => props.controls.dialogueUpdate(current().id)}
                   reread={props.controls.dialogueSnapshots}
                   managed={managed()}
+                  ended={endedUnreported(current().agent)}
                   outcome={accountPlan.outcome()}
                   nudge={() => {
                     const agent = current().agent;
@@ -1827,6 +1870,10 @@ export function ProjectTerminals(props: {
                         client={client}
                         terminal={current()}
                         terminalId={id}
+                        starting={
+                          props.controls.managedLaunchFor(current())?.state ===
+                          "preparing"
+                        }
                       />
                     )}
                   </Show>

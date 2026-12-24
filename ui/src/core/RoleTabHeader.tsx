@@ -11,6 +11,7 @@ import {
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
+import { createStopClock, stopLine, stopTone } from "../team/stop";
 import {
   AccountPlanStatus,
   roleTitle,
@@ -56,6 +57,7 @@ import {
 } from "./RoleControl";
 import { RecoveryForm } from "./RoleRecovery";
 import { hookStatus } from "./hook-status";
+import { modelChangeText } from "./opencode-model";
 import {
   HookStatusLine,
   explainsLaunch,
@@ -74,7 +76,10 @@ import {
   moveStepText,
   moveTargets as targetsOf,
   originBars,
+  ownMoveSpeaks,
   plainHome,
+  refusedForBilling,
+  returnedForBilling,
   signInBars,
 } from "./moves";
 import { handoverErrorText, runningLine, unfinished } from "./handover";
@@ -82,6 +87,7 @@ import {
   accountName,
   createLaunchPreview,
   launchLine,
+  newSessionPair,
   refusedBeforePress,
   shownArgs,
   type LaunchSession,
@@ -91,6 +97,7 @@ import {
   createClientPrompts,
   longestClientPromptsLine,
 } from "./client-prompts";
+import { rosterModel } from "./roster-model";
 import { StartError } from "./StartError";
 import {
   AnswerLanguageField,
@@ -118,6 +125,7 @@ import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
 import { LiftHoldLink } from "./parts";
+import type { RoleTask } from "./CoreRoster";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
@@ -125,6 +133,19 @@ import type { ActionState } from "../actions/types";
 import { isRendered } from "../format";
 
 const text = strings.terminal.role;
+
+/** How long a new billing warning stands before a press under it counts. */
+const WARNING_STANDS_MS = 500;
+
+/**
+ * A held Enter is one press: its repeats can meet a warning, or a control, that
+ * came after the key went down. Taken on the way in, before any control reads it.
+ */
+const dropRepeatedEnter = (event: KeyboardEvent) => {
+  if (event.key !== "Enter" || !event.repeat) return;
+  event.preventDefault();
+  event.stopPropagation();
+};
 
 /** The role and generation an action is meant for (adapters.md 8). */
 type RoleTarget = { role_id: string; expect_generation: number };
@@ -284,6 +305,8 @@ export function RoleTabHeader(props: {
   stoppedStartMount?: HTMLDivElement;
   /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
   onScreen?: () => void;
+  /** The task the role holds, for the line that says why it stopped. */
+  task?: RoleTask | null;
   /**
    * The header sits in the same card as the project's terminal tabs.
    * The selected tab names the agent, and the line holds only its client,
@@ -456,11 +479,33 @@ export function RoleTabHeader(props: {
       .catch(() => null);
     return { to: account, verified: answer?.billing_route_verified === true };
   });
+  // ADE-591: a refusal over the billing is later than the answer it contradicts, and stands
+  // until the core answers again.
+  const [refusedBilling, setRefusedBilling] =
+    createSignal<ReturnType<typeof movePreview>>(null);
+  const moveBilling = () => {
+    const answer = movePreview();
+    return answer && answer === refusedBilling()
+      ? { ...answer, verified: false }
+      : answer;
+  };
   // The move form's notices, over its button.
   const press = createPress();
   const losesLine = press.hold(() => props.terminal.unsent_line);
-  const moveUnverified = () => !movePreview()?.verified;
+  const moveUnverified = () => !moveBilling()?.verified;
   const billingUnverified = press.hold(moveUnverified);
+  // The second of two quick presses can come together with the warning: one counts only when
+  // the warning has stood for a moment. A memo, so that another target's answer under the same
+  // warning does not start it again.
+  const warningDrawn = createMemo(() => moving() && billingUnverified());
+  const [warningStood, setWarningStood] = createSignal(false);
+  createEffect(warningDrawn, (drawn) => {
+    setWarningStood(false);
+    if (!drawn) return;
+    const timer = setTimeout(() => setWarningStood(true), WARNING_STANDS_MS);
+    return () => clearTimeout(timer);
+  });
+  const warningIsNew = () => billingUnverified() && !warningStood();
   const shownMoveTargets = press.hold(() => (moving() ? moveTargets() : []));
   // The account as the core last published it, with its ceiling's state.
   const liveAccount = () =>
@@ -795,7 +840,10 @@ export function RoleTabHeader(props: {
           ?.label ?? text.unknown,
       );
     if (current.state === "failed") {
-      if (current.outcome === "rolled_back") return text.moveRolledBack;
+      if (current.outcome === "rolled_back")
+        return returnedForBilling(current)
+          ? text.moveBillingReturned
+          : text.moveRolledBack;
       if (current.outcome === "old_lost") return text.moveOldLost;
       if (current.failure?.code === "interrupted") return text.moveInterrupted;
       // Refused before the agent was stopped.
@@ -806,8 +854,9 @@ export function RoleTabHeader(props: {
     return `${moveStepText(current) ?? text.moveFailed}. ${text.moving}`;
   };
   const switchLine = () => {
-    const state = ownMove()?.state;
-    return state && state !== "done" && state !== "failed"
+    const current = ownMove();
+    return current &&
+      ownMoveSpeaks(current, accountPlan.preview.result()?.outcome)
       ? moveLine()
       : (accountPlan.outcome() ?? moveLine());
   };
@@ -941,13 +990,19 @@ export function RoleTabHeader(props: {
     accountPlan.mode() === "loading" || launchPreviews[session].loading()
       ? strings.accounts.plan.checking
       : undefined;
-  const launchAccount = (session: LaunchSession) =>
-    launchLine(
-      launchPreviews[session].preview(),
-      session,
-      currentAccount(),
-      nameOf,
-    );
+  const launchAccount = (session: LaunchSession) => {
+    const shown = launchPreviews[session].preview();
+    const line = launchLine(shown, session, currentAccount(), nameOf);
+    // A chosen account that cannot start starts nothing.
+    const blocked = shown?.choice?.applies && shown.choice.reason;
+    const pair =
+      session === "new" && !blocked
+        ? newSessionPair(shown, agent())
+        : undefined;
+    return line && pair
+      ? `${line}. ${strings.core.launchAccount.newPair(rosterModel(pair))}`
+      : line;
+  };
   const shownNow = (session: LaunchSession) =>
     accountPlan.mode() !== "none"
       ? shownArgs(launchPreviews[session].preview())
@@ -1434,9 +1489,24 @@ export function RoleTabHeader(props: {
   );
   /** A wait of the tab itself comes first (docs/contracts/tasks.md 9.2). */
   const deaf = () => props.terminal.deaf && !props.terminal.waits;
+  /** Why the role left its task, unless the tab shows its own wait. */
+  const taskStop = () => (props.terminal.waits ? null : props.task?.ended);
+  const stopClock = createStopClock(() => taskStop()?.why);
   /** Why the role waits, and a launch the client did not confirm. */
   const roleNotes = () => (
     <>
+      <Show when={taskStop()}>
+        {(ended) => (
+          <p class="role-tab-notice" role="status">
+            <span class="roster-task-key" translate="no">
+              {props.task?.key}
+            </span>{" "}
+            <span class="stop-words" data-tone={stopTone(ended().why)}>
+              {stopLine(ended(), stopClock())}
+            </span>
+          </p>
+        )}
+      </Show>
       {/* At a limit a message only meets the limit again. */}
       <Show when={deaf() && agent().state !== "at_limit"}>
         <p class="role-tab-notice">{text.deafAdvice}</p>
@@ -1460,6 +1530,13 @@ export function RoleTabHeader(props: {
       </Show>
       <Show when={hookProblem()}>
         {(kind) => <HookStatusLine kind={kind()} client={agent().client} />}
+      </Show>
+      <Show when={agent().model_change}>
+        {(change) => (
+          <p class="role-tab-notice" role="status">
+            {modelChangeText(change())}
+          </p>
+        )}
       </Show>
       <Show when={limitUnknown()}>
         <p class="role-tab-notice" data-limit="unknown">
@@ -2205,7 +2282,10 @@ export function RoleTabHeader(props: {
               <form
                 class="core-form role-tab-settings"
                 aria-label={text.moveAction}
-                ref={(element) => (optionsForm = element)}
+                ref={(element) => {
+                  optionsForm = element;
+                  element.addEventListener("keydown", dropRepeatedEnter, true);
+                }}
                 onPointerDown={press.begin}
                 onKeyDown={(event) => {
                   if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -2214,18 +2294,23 @@ export function RoleTabHeader(props: {
                 }}
                 onSubmit={(event) => {
                   event.preventDefault();
+                  if (warningIsNew()) return;
                   const to = moveChoice(shownMoveTargets());
                   // Nothing is sent until the core has answered about the
                   // target picked: a read gives the earlier answer till then.
                   if (
                     !to ||
                     latest(moveTo) !== moveTo() ||
-                    movePreview()?.to !== to
+                    moveBilling()?.to !== to
                   )
                     return;
                   // A warning that came during the press is drawn after it,
                   // and the next press sends the move.
                   if (moveUnverified() && !billingUnverified()) return;
+                  // Under the warning the person relies on nothing.
+                  const relied = billingUnverified()
+                    ? {}
+                    : { expect_billing_route_verified: true };
                   setFailedReads(0);
                   guarded(text.moveApply, (at) =>
                     props.controls.moveAccount(
@@ -2233,11 +2318,15 @@ export function RoleTabHeader(props: {
                         terminal_id: props.terminal.id,
                         expect_generation: at.expect_generation,
                         to_account_id: to,
+                        ...relied,
                       },
                       () => {
                         if (moving()) closeOptions();
                       },
-                      () => {
+                      (error) => {
+                        const answer = movePreview();
+                        if (answer && answer.to === refusedForBilling(error))
+                          setRefusedBilling(answer);
                         if (moving()) focusOptions();
                       },
                     ),
@@ -2278,7 +2367,11 @@ export function RoleTabHeader(props: {
                         label: account.label,
                       }))}
                       disabled={props.controls.busy()}
-                      onChange={setMoveTo}
+                      onChange={(account) => {
+                        // A question asked about another target is over.
+                        setPending(undefined);
+                        setMoveTo(account);
+                      }}
                     />
                   </div>
                 </div>
@@ -2297,6 +2390,7 @@ export function RoleTabHeader(props: {
                     type="submit"
                     class="primary"
                     disabled={Boolean(pending() || moveReason())}
+                    aria-disabled={warningIsNew() ? "true" : undefined}
                   >
                     {text.moveApply}
                   </button>

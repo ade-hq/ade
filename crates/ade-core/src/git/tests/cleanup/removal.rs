@@ -389,6 +389,46 @@ fn what_changes_after_the_list_was_shown_keeps_the_folder_at_each_step() {
     assert!(case.log(None, None).entries.is_empty());
 }
 
+/// `ade` prints the removal from the folder's own row with it, for a person to run.
+#[test]
+fn the_list_gives_the_digest_of_the_ignored_files_and_a_later_file_makes_it_useless() {
+    let Some(case) = case().and_then(Case::where_programs_are_told) else {
+        return;
+    };
+    let folder = case.done("own-key");
+    builds(&folder);
+    assert_eq!(case.judged(&folder.id).ignored_digest, None);
+    write(&folder.path.join(".env"), "KEY=mine\n");
+    let remove = |digest: Option<String>| {
+        let mut args = remove_args(&folder.id);
+        args.ignored_digest = digest;
+        remove_worktree(&case.context(), &request("worktree.remove"), args)
+    };
+
+    let shown = case.judged(&folder.id).ignored_digest;
+    assert_eq!(
+        json!(shown),
+        remove(None).unwrap_err().details["digest"],
+        "both name the same files"
+    );
+    write(&folder.path.join("dist/.env"), "KEY=other\n");
+    let before = files(&folder);
+    let refused = remove(shown).unwrap_err();
+    assert_eq!(refused.code, "worktree_has_ignored", "{refused:?}");
+    assert_eq!(files(&folder), before);
+
+    remove(case.judged(&folder.id).ignored_digest).unwrap();
+    assert!(!folder.path.exists());
+
+    // What a cut-off removal shows before its finish is not what the removal will count.
+    let folder = case.folder("cut-off");
+    write(&folder.path.join(".env"), "KEY=mine\n");
+    case.cut_off(&folder, &[]);
+    let judged = case.judged(&folder.id);
+    assert_eq!(judged.reason, Some(FolderReason::IgnoredFiles));
+    assert_eq!(judged.ignored_digest, None);
+}
+
 #[test]
 fn a_link_goes_and_what_it_leads_to_stays() {
     let Some(case) = case() else {

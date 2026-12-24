@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   chooseFiles,
   countCases,
+  isParallel,
   mostJobs,
   planJobs,
   splitFiles,
@@ -11,6 +12,7 @@ import {
 
 const spec = (name, cases) => ({ path: `ui/e2e/${name}.spec.ts`, cases });
 const paths = (files) => files.map(({ path }) => path).sort();
+const parallel = (name, cases) => ({ ...spec(name, cases), parallel: true });
 
 test("new and changed specs run, a deleted one and other folders do not", () => {
   assert.deepEqual(
@@ -140,4 +142,60 @@ test("what does not fit into the last job is named", () => {
   const text = summary({ files, helpers: [], ...plan });
   assert.match(text, /Not run in WebKit[\s\S]*ui\/e2e\/f22\.spec\.ts/);
   assert.doesNotMatch(text, /Not run in Chromium/);
+});
+
+test("the parallel mode of a whole file is read from its source", () => {
+  assert.equal(
+    isParallel('import x;\n\ntest.describe.configure({ mode: "parallel" });\n'),
+    true,
+  );
+  assert.equal(
+    isParallel(
+      'test.describe.configure({\n  timeout: 60_000,\n  mode: "parallel",\n});\n',
+    ),
+    true,
+  );
+  for (const source of [
+    'test.describe("group", () => {\n  test.describe.configure({ mode: "parallel" });\n});\n',
+    '// test.describe.configure({ mode: "parallel" });\n',
+    'test.describe.configure({ timeout: 60_000 });\nconst a = { mode: "parallel" };\n',
+    'test.describe.configure({ mode: "serial" });\n',
+  ])
+    assert.equal(isParallel(source), false, source);
+});
+
+test("a long parallel file leaves other files only the time that remains", () => {
+  const long = parallel("long", 200);
+  const others = Array.from({ length: 3 }, (_, i) => spec(`f${i}`, 60));
+  const { jobs, left } = splitFiles([long, ...others], "webkit");
+  assert.deepEqual(jobs.map(paths), [paths([long]), paths(others)]);
+  assert.deepEqual(left, []);
+});
+
+test("a long serial file still has a worker to itself", () => {
+  const files = [
+    spec("serial", 150),
+    ...Array.from({ length: 3 }, (_, i) => spec(`f${i}`, 80)),
+  ];
+  assert.deepEqual(splitFiles(files, "webkit"), { jobs: [files], left: [] });
+});
+
+test("a long parallel file and a long serial file take two jobs", () => {
+  const long = parallel("long", 200);
+  const serial = spec("serial", 150);
+  const small = spec("small", 10);
+  const { jobs, left } = splitFiles([long, serial, small], "webkit");
+  assert.deepEqual(jobs.map(paths), [paths([long, small]), paths([serial])]);
+  assert.deepEqual(left, []);
+});
+
+test("a parallel file that cannot end under 8 minutes is named", () => {
+  // Four workers take 79 cases each in WebKit.
+  assert.deepEqual(planJobs([parallel("long", 316)]).left.webkit, []);
+  const files = [parallel("long", 317)];
+  const plan = planJobs(files);
+  assert.deepEqual(plan.left.webkit, ["ui/e2e/long.spec.ts"]);
+  assert.deepEqual(plan.left.chromium, []);
+  const text = summary({ files, helpers: [], ...plan });
+  assert.match(text, /Not run in WebKit[\s\S]*ui\/e2e\/long\.spec\.ts/);
 });

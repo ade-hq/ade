@@ -1096,6 +1096,7 @@ pub(crate) fn run_service(
         .notify_ready()
         .map_err(StartError::platform)?;
     service.trace("endpoint.serving");
+    tracing::info!("IPC listener ready");
     serving(&service);
 
     let io = Acceptors {
@@ -1261,6 +1262,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 let service = service.clone();
                 clients.spawn_blocking(move || {
                     crate::pty::lifecycle::managed_plan::follow_holds(&service);
+                    crate::pty::lifecycle::managed_plan::follow_overloads(&service);
                     duty::tick(&service);
                 });
             }

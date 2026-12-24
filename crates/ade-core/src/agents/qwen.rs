@@ -16,6 +16,7 @@ use super::{
         Generation, LaunchPlan, LaunchRequest, LaunchedGeneration, UsageRecord, random_uuid,
         version_at_least,
     },
+    overload::{Evidence, FailedTurn, OVERLOADED},
     turn_end::{Named, OwnTask, TaskKind, TurnOutcome, WakeUp},
 };
 use crate::{
@@ -652,6 +653,10 @@ impl Generation {
                 WaitingInput
             }
             Some("StopFailure") => {
+                self.failed_turn = prompt().map(|prompt| FailedTurn {
+                    at,
+                    evidence: Evidence::Qwen { prompt },
+                });
                 let error = body.get("error").and_then(Value::as_str);
                 if body.get("error_details").and_then(Value::as_str) == Some(SIGN_IN_REQUIRED) {
                     self.effects.push(Effect::SignInExpired);
@@ -808,6 +813,7 @@ struct ApiError {
     status: u64,
     auth_type: Option<String>,
     message: Option<String>,
+    model: Option<String>,
 }
 
 impl ApiError {
@@ -872,6 +878,7 @@ fn prompt_evidence(path: &Path, prompt: &str) -> PromptEvidence {
                     status,
                     auth_type: event["auth_type"].as_str().map(str::to_owned),
                     message: event["error_message"].as_str().map(str::to_owned),
+                    model: event["model"].as_str().map(str::to_owned),
                 });
                 evidence.success_auth = None;
             }
@@ -882,6 +889,18 @@ fn prompt_evidence(path: &Path, prompt: &str) -> PromptEvidence {
         }
     }
     evidence
+}
+
+/// The model that had no capacity for the failed prompt, `Some(None)` when its last error is
+/// another one, and `None` while the file has no error of it. A turn of an API-key provider run
+/// in the same session says nothing about the subscription's model.
+pub(super) fn overloaded(path: &Path, prompt: &str) -> Option<Option<String>> {
+    let evidence = prompt_evidence(path, prompt);
+    let error = evidence.error?;
+    let refused = error.status == OVERLOADED
+        && error.auth_type.as_deref() == Some(SUBSCRIPTION_AUTH)
+        && evidence.success_auth.is_none();
+    Some(error.model.filter(|_| refused))
 }
 
 /// One response of a Qwen Code session file (adapters.md 7).
@@ -1004,6 +1023,17 @@ mod tests {
         assert_eq!(expand_variables("cost $ 5 $", &env), "cost $ 5 $");
     }
 
+    /// `path`, written with a root and no drive, as Node's `path.resolve` reads it from `cwd`: on
+    /// Windows it keeps the drive of `cwd`; elsewhere it is the path as written.
+    fn rooted(cwd: &Path, path: &str) -> PathBuf {
+        let mut rooted: PathBuf = cwd
+            .components()
+            .take_while(|part| matches!(part, std::path::Component::Prefix(_)))
+            .collect();
+        rooted.push(path);
+        rooted
+    }
+
     /// Adapter review B3: the order of qw-src `getRuntimeBaseDir` and `setRuntimeBaseDir`.
     #[test]
     fn the_runtime_directory_follows_the_environment_then_the_settings_then_the_home() {
@@ -1030,21 +1060,23 @@ mod tests {
         assert_eq!(dir(&env, None), owner.join(".qwen"));
         assert_eq!(dir(&env, Some(&account)), account);
 
-        // The settings, lowest layer first: system defaults, user, workspace, system.
+        // The settings, lowest layer first: system defaults, user, workspace, system. A value
+        // with a root and no drive resolves as Node's `path.resolve` does: on Windows it takes
+        // the drive of the working directory, so the expected path keeps the drive of `cwd`.
         setting(&defaults, "/from/defaults");
-        assert_eq!(dir(&env, Some(&account)), Path::new("/from/defaults"));
+        assert_eq!(dir(&env, Some(&account)), rooted(&cwd, "/from/defaults"));
         setting(&account.join("settings.json"), "/from/user");
-        assert_eq!(dir(&env, Some(&account)), Path::new("/from/user"));
+        assert_eq!(dir(&env, Some(&account)), rooted(&cwd, "/from/user"));
         setting(&cwd.join(".qwen/settings.json"), "/from/workspace");
-        assert_eq!(dir(&env, Some(&account)), Path::new("/from/workspace"));
+        assert_eq!(dir(&env, Some(&account)), rooted(&cwd, "/from/workspace"));
         setting(&system, "/from/system");
-        assert_eq!(dir(&env, Some(&account)), Path::new("/from/system"));
+        assert_eq!(dir(&env, Some(&account)), rooted(&cwd, "/from/system"));
 
         // The environment outranks every setting; an empty value is no value.
         set(&mut env, "QWEN_RUNTIME_DIR", "/from/environment");
-        assert_eq!(dir(&env, Some(&account)), Path::new("/from/environment"));
+        assert_eq!(dir(&env, Some(&account)), rooted(&cwd, "/from/environment"));
         set(&mut env, "QWEN_RUNTIME_DIR", "");
-        assert_eq!(dir(&env, Some(&account)), Path::new("/from/system"));
+        assert_eq!(dir(&env, Some(&account)), rooted(&cwd, "/from/system"));
     }
 
     #[test]
@@ -1061,7 +1093,9 @@ mod tests {
         assert_eq!(dir("~"), owner);
         assert_eq!(dir("~/runtime"), owner.join("runtime"));
         assert_eq!(dir("~\\runtime"), owner.join("runtime"));
-        assert_eq!(dir("/abs/./x/../y"), Path::new("/abs/y"));
+        // A root without a drive takes the working directory's drive on Windows, as Node's
+        // `path.resolve` does; elsewhere the path stays as written.
+        assert_eq!(dir("/abs/./x/../y"), rooted(&cwd, "/abs/y"));
 
         // A setting may use the launch environment.
         let account = root.path().join("account");
@@ -1079,7 +1113,7 @@ mod tests {
         );
         assert_eq!(
             runtime_dir(&env, &cwd, &owner, Some(&account)),
-            Path::new("/mnt/data/qwen")
+            rooted(&cwd, "/mnt/data/qwen")
         );
     }
 

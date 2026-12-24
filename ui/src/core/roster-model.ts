@@ -1,0 +1,24 @@
+// A role's client and model in one name, the same in every list and line that says them.
+import type { Common_AdapterRole } from "../ipc/wire.generated";
+import { strings } from "../strings";
+import { clientModel } from "../team/session";
+
+const role = strings.terminal.role;
+
+/** The roster's short client names, as the team's table has them. */
+const teamClient = {
+  claude_code: "claude",
+  codex: "codex",
+  qwen_code: "qwen",
+  antigravity: "antigravity",
+} as const;
+
+export function rosterModel(
+  roleInfo: Pick<Common_AdapterRole, "client" | "model">,
+) {
+  if (roleInfo.client === "open_code2") return roleInfo.model ?? role.default;
+  return clientModel({
+    client: teamClient[roleInfo.client],
+    model: roleInfo.model ?? role.default,
+  });
+}

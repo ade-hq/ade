@@ -1,7 +1,7 @@
 use std::{
     ffi::OsStr,
     fs,
-    net::Ipv4Addr,
+    net::{Ipv4Addr, SocketAddr, TcpListener},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak, mpsc},
     thread,
@@ -32,6 +32,7 @@ use crate::{
 };
 
 mod account_plan;
+mod cleanup_settings;
 mod introduction;
 mod matrix;
 mod open_wait;
@@ -39,6 +40,8 @@ mod owner_pages;
 mod project_run;
 mod prompt_context;
 mod return_dispatch;
+mod start_message;
+mod stop_reasons;
 mod turn_end;
 mod waits;
 mod worktree_changes;
@@ -82,6 +85,8 @@ struct Core {
     trace: Arc<Trace>,
     root: tempfile::TempDir,
     program_files: Option<PathBuf>,
+    /// ADE-49: the base environment names no `ProgramFiles`, as no Windows profile block does.
+    without_program_files: bool,
     machine: Arc<FakeHandle>,
     owner_pid: u32,
 }
@@ -97,6 +102,16 @@ impl Core {
 
     fn start_with_claude_managed_settings(settings: &str) -> Self {
         Self::start_fixture(FakeContainment::Cgroup, "", Some(settings))
+    }
+
+    /// A core whose base environment names no `ProgramFiles`. On a Windows host the fake names
+    /// one, as a real profile block does; without it a launch finds no root for Claude Code's
+    /// managed settings.
+    fn start_without_program_files() -> Self {
+        let mut core = Self::start(FakeContainment::Cgroup);
+        core.without_program_files = true;
+        core.restart();
+        core
     }
 
     fn start_fixture(
@@ -192,7 +207,7 @@ impl Core {
         let client = machine.another_instance();
         let owner_pid = client.processes.current().unwrap().pid;
         let lifetime = client.lifetime;
-        let (service, thread) = Self::serve(platform, &bin, program_files.as_deref(), None);
+        let (service, thread) = Self::serve(platform, &bin, program_files.as_deref(), false, None);
         Self {
             service,
             lifetime,
@@ -201,6 +216,7 @@ impl Core {
             trace,
             root,
             program_files,
+            without_program_files: false,
             machine: Arc::new(machine),
             owner_pid,
         }
@@ -210,12 +226,15 @@ impl Core {
         mut platform: Platform,
         bin: &Path,
         program_files: Option<&Path>,
+        without_program_files: bool,
         codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
     ) -> (Weak<Service>, thread::JoinHandle<Result<(), StartError>>) {
         let mut env = platform.shells.base_environment(false).unwrap().env;
         env.set("PATH", bin);
         if let Some(program_files) = program_files {
             env.set("ProgramFiles", program_files);
+        } else if without_program_files {
+            env.remove(OsStr::new("ProgramFiles"));
         }
         platform.shells = Arc::new(FixtureShells {
             delegate: platform.shells,
@@ -261,6 +280,7 @@ impl Core {
             self.machine.another_instance(),
             &bin,
             self.program_files.as_deref(),
+            self.without_program_files,
             codex_processes,
         );
         self.service = service;
@@ -510,6 +530,28 @@ impl Client {
         self.call(op, args, Some(id)).await
     }
 
+    /// Turns the LAN listener on, which the fixture binds to loopback, and gives its address.
+    /// Another socket can take the free port before the core does, so the core's word that this
+    /// very port is in use gets another one, a few times. Any other answer fails at once and is
+    /// printed with the core's reason.
+    async fn listen_on_lan(&mut self) -> SocketAddr {
+        let mut tries_left = 5;
+        loop {
+            tries_left -= 1;
+            let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let address = free.local_addr().unwrap();
+            drop(free);
+            let args = json!({"enabled":true,"port":address.port()});
+            let lan = self.req("lan.configure", args).await;
+            let status = ok(&lan);
+            if status["state"] == "listening" {
+                return address;
+            }
+            let taken = status["failure"] == "port_in_use" && status["port"] == address.port();
+            assert!(taken && tries_left > 0, "{tries_left} tries left: {lan}");
+        }
+    }
+
     async fn call(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
         self.id += 1;
         let mut request = json!({"t":"req","id":self.id,"op":op,"args":args});
@@ -595,7 +637,7 @@ fn stop_core(core: &mut Core) {
 
 fn start_again(core: &mut Core) {
     let bin = core.root.path().canonicalize().unwrap().join("bin");
-    let (service, thread) = Core::serve(core.machine.another_instance(), &bin, None, None);
+    let (service, thread) = Core::serve(core.machine.another_instance(), &bin, None, false, None);
     core.service = service;
     core.thread = Some(thread);
 }
@@ -1324,7 +1366,7 @@ async fn sandbox_grants_follow_the_delegated_set_and_start_scope() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paired_phone_can_use_the_sandbox_preference_and_launch_arguments() {
-    use std::net::{TcpListener, TcpStream};
+    use std::net::TcpStream;
     use tungstenite::{
         Message, client,
         client::IntoClientRequest,
@@ -1340,17 +1382,7 @@ async fn a_paired_phone_can_use_the_sandbox_preference_and_launch_arguments() {
         .await;
     let (mut pm, _) = core.capability(&pm_process).await;
 
-    // The fixture binds the actual LAN listener to loopback.
-    let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = reservation.local_addr().unwrap();
-    drop(reservation);
-    let lan = owner
-        .req(
-            "lan.configure",
-            json!({"enabled":true,"port":address.port()}),
-        )
-        .await;
-    assert_eq!(ok(&lan)["state"], "listening");
+    let address = owner.listen_on_lan().await;
     let code = ok(&owner.req("lan.pairing_code", json!({})).await)["code"].clone();
     let connect = |auth: Value| {
         let stream = TcpStream::connect_timeout(&address, BOUND).unwrap();

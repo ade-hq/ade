@@ -43,7 +43,8 @@ fn on_path(program: &str) -> PathBuf {
     let path = std::env::var_os("PATH").expect("a PATH");
     std::env::split_paths(&path)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(program))
+        // Windows names a program file with its extension, `git.exe`.
+        .map(|dir| dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX)))
         .find(|candidate| candidate.is_file())
         .unwrap_or_else(|| panic!("{program} on the runner's PATH"))
 }
@@ -990,11 +991,17 @@ fn a_name_with_wildcard_characters_is_never_a_pattern_for_other_files() {
     let git = RunnerGit(&tools.runner);
     let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
     repo.revise(&change()).unwrap();
-    // `*.md` is a legal name under `rules/`, and a pattern if Git reads it as one.
+    // `*.md` is a legal name under `rules/`, and a pattern if Git reads it as one. Windows allows
+    // no `*` in a file name, so there the new file carries only the brackets.
+    let name = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ".rulesync/rules/[a].md"
+    } else {
+        ".rulesync/rules/[a]*.md"
+    };
     let head = repo
         .revise(&Change {
             put: vec![(
-                ".rulesync/rules/[a]*.md".into(),
+                name.into(),
                 b"---\nroot: false\ntargets: [\"*\"]\ndescription: w\nglobs: [\"**/*\"]\n---\nw\n"
                     .to_vec(),
             )],
@@ -1006,17 +1013,14 @@ fn a_name_with_wildcard_characters_is_never_a_pattern_for_other_files() {
     let rules = repo.dir().join(".rulesync/rules");
     assert!(rules.join("overview.md").exists());
     assert!(rules.join("second.md").exists());
-    assert!(rules.join("[a]*.md").exists());
+    assert!(repo.dir().join(name).exists());
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(repo.dir())
         .args(["show", "--name-only", "--format=", "HEAD"])
         .output()
         .unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        ".rulesync/rules/[a]*.md"
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), name);
 }
 
 #[test]

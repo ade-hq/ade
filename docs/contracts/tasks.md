@@ -223,7 +223,7 @@ For a role continuing in its current generation, the notice of `task.dispatch` c
 
 ### 2.4 When a worker finishes, asks or stops
 
-Contract of ADE-492. ADE-521 is built: the core keeps what each client says at the end of a turn (adapters 6.7), and nothing is told from it yet. ADE-522 adds the reasons, their times and words, ADE-524 the warnings. Until then the code knows the reasons `exited`, `at_limit`, `needs_approval` and `turn_ended` and has no warnings.
+Contract of ADE-492. ADE-521 and ADE-522 are built: the core keeps what each client says at the end of a turn (adapters 6.7) and tells the reasons below. ADE-524 adds the warnings.
 
 Whoever gave out an open `work` or `review` assignment hears each of these once, as a notice (3.1):
 
@@ -252,7 +252,9 @@ It applies to open `work` and `review` assignments. Standing at the prompt is no
 
 The 60 s are for a person who sits at the tab: an answered request, a new sign-in or a message ends the matter there, and each notice costs the lead a turn. The person's own notice does not wait for them (waiting.md 4).
 
-`at_limit` does not wait until the work is known to stand, as the person's row does. The lead may have another agent free now, and the reset can be days away. `goes_on` says whether the agent will go on without anybody: Claude Code in a terminal by itself, a role with ADE's recovery for this case (recovery.md), or neither. `until` is the reset, or the end of a hold on the account. `exited` carries `goes_on` too, when ADE will bring the role back. If that fails, the dispatcher gets the `recovery_failed` notice beside the PM.
+`at_limit` does not wait until the work is known to stand, as the person's row does. The lead may have another agent free now, and the reset can be days away. `goes_on` says whether the agent will go on without anybody: Claude Code in a terminal by itself, a role with ADE's recovery for this case (recovery.md), or neither. `until` is the reset, or the end of a hold on the account. Both can become known after the stop was told, or stop being true: the record then follows them, without a row or a notice. `exited` carries `goes_on` too, when ADE will bring the role back. If that fails, the dispatcher gets the `recovery_failed` notice beside the PM.
+
+At the vendor's limit with no account left for it, the core stops the agent itself (accounts.md 4.4 and 5.2), and nobody looks at a stopped agent again. `no_account` is therefore told as the core finds that out, and it has no `wait` where the stopped tab keeps none.
 
 **When a turn has ended with nothing handed in.** All of these hold:
 
@@ -274,6 +276,8 @@ Then `turn_ended` is recorded 60 s after the end where the client itself says 1 
 | OpenCode | the end of its execution (`agents/opencode/monitor.rs`) | not known. ADE starts no OpenCode role | five minutes |
 
 A turn that ended without a `Stop`, by Escape or an error, has no lists (recorded for `StopFailure` with 2.1.357); there the processes decide for every client. Without proof nothing is recorded as an end. The tab then gets the warning `silent` at its time, so the case is told later and in other words, and is not lost. That is the price for a helper that a client starts after its first turn began and keeps: it counts as work until the warning.
+
+Until ADE-524 builds that warning, a worker that nothing proves idle or at work is still recorded as `turn_ended` after `worker_ended_quiet_ms` without output, input or a report, with the evidence `quiet` and with `since`, the last sign of work; its notice and its words on the screen say that there is no sign of work, and not that a turn has ended. Work that is known to go on is never recorded so.
 
 Event: an agent starts a build in the background, says "I will look at the result" and ends its turn. Until now it was reported as stopped after five minutes, and a lead that believes this starts a second agent in the same folder.
 
@@ -309,7 +313,7 @@ Events: a test hangs on a lock, and the screen shows a running clock until the m
 
 1. One record and one notice per stop. A stop is one wait of the tab, by its `id`, or one ended turn. Another reason in the same stand is a new stop: a limit that has reset without the agent going on follows `at_limit`. A turn that begins ends only a stop that was an ended turn: `turn_ended`, `turn_failed`, `signed_out` or `refused`. A stop that stands on a wait of the tab stays until that wait ends or changes its `id` (waiting.md 2), and `at_limit` stays as long as that limit. When a stop is over, `worker_ended` is cleared and the next one records again. Event: a worker stands at its limit, a background command of its own ends, and the turn that this begins fails at the same limit; nothing new has happened. The journal keeps each one: its row carries a copy of the reason, the evidence and the times, since the next stop replaces the field of the assignment. A warning's row does the same.
 2. A second return after a fix is a new event: each attempt has its own assignment (2.7). So is a return after a stop, and a stop after an answer.
-3. A stop that ADE caused on somebody's order (`agent.stop`, a relaunch, a move, a handover) is not `exited`.
+3. A stop that ADE caused on somebody's order (`agent.stop`, a relaunch, a move, a handover) is not `exited`. When an attempt of a recovery ends while its episode is open, that is still the stop which the recovery took over: `worker_ended` says `exited` with `goes_on` again, without a second row or notice. When the recovery gives up, `goes_on` goes in the transaction that writes `recovery_failed`.
 4. A return, a verdict or a recall ends the assignment, and nothing is recorded or warned about after it.
 5. The record ends nothing. The assignment stays open and the role stays the holder, since the agent may go on as soon as somebody answers. The dispatcher looks, then writes to the role, recalls the task, restarts the role, or gives the task to another agent (2.7).
 6. The record, its journal row and the notice are one transaction, before anything is sent. What then happens to the notice while the lead works, stands, is stopped or starts again is 3.3, and 3.6 when nobody reads it.
@@ -1338,7 +1342,8 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
     { "type": "object", "required": ["kind", "head"], "properties": { "kind": { "const": "commit" }, "head": { "$ref": "#/$defs/CommitId" } }, "additionalProperties": false },
     { "type": "object", "required": ["kind", "report_id"], "properties": { "kind": { "const": "report" }, "report_id": { "$ref": "#/$defs/Uuid7" } }, "additionalProperties": false } ] },
   "TaskGeneration": { "description": "One role generation that held an assignment (tasks.md 5.1).", "type": "object", "required": ["terminal_id", "generation", "client", "model", "vendors", "started_at", "ended_at"], "properties": { "terminal_id": { "$ref": "#/$defs/Uuid7" }, "generation": { "type": "integer", "minimum": 1 }, "client": { "$ref": "#/$defs/AccountClient" }, "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] }, "vendors": { "description": "The vendor of the launch model, then of other models its usage records name.", "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } }, "started_at": { "$ref": "#/$defs/Timestamp" }, "ended_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } },
-  "TaskWorkerEnded": { "description": "tasks.md 2.4.", "type": "object", "required": ["reason", "evidence", "at"], "properties": { "reason": { "enum": ["turn_ended", "exited", "at_limit", "needs_approval", "needs_answer", "limit_reset", "no_account", "resumed_idle", "start_unconfirmed", "signed_out", "turn_failed", "refused"] }, "evidence": { "description": "quiet stands only in records written before ADE-522.", "enum": ["confirmed_idle", "turn_report", "quiet", "process_exit", "adapter_state", "turn_error"] }, "at": { "$ref": "#/$defs/Timestamp" },
+  "TaskWorkerEnded": { "description": "tasks.md 2.4.", "type": "object", "required": ["reason", "evidence", "at"], "properties": { "reason": { "enum": ["turn_ended", "exited", "at_limit", "needs_approval", "needs_answer", "limit_reset", "no_account", "resumed_idle", "start_unconfirmed", "signed_out", "turn_failed", "refused"] }, "evidence": { "description": "quiet: nothing proves that the turn has ended (until ADE-524).", "enum": ["confirmed_idle", "turn_report", "quiet", "process_exit", "adapter_state", "turn_error"] }, "at": { "$ref": "#/$defs/Timestamp" },
+    "since": { "description": "quiet only: the last sign of work; the window counts its minutes from here.", "$ref": "#/$defs/Timestamp" },
     "wait": { "description": "The id of the tab's wait it stands on (waiting.md 1).", "type": "string", "maxLength": 200 },
     "until": { "description": "The reset of the limit, or the end of the hold, when known.", "$ref": "#/$defs/Timestamp" },
     "goes_on": { "description": "at_limit and exited: the agent goes on without anybody.", "type": "boolean" },
@@ -1802,6 +1807,8 @@ New strings, in `ru.ts` and `en.ts`. The names are proposals for the card's scre
 | merged without an approval | «влито без проверки» | "merged without a check" |
 | review items | «другой производитель модели», «все замечания закрыты», «основная ветка внутри» | "another model maker", "all findings settled", "contains the target branch" |
 
+A reason has one colour in every place that shows it. It is red where somebody must act, and amber where nobody has to yet: with `goes_on`, whatever the reason, and for a `turn_ended` that only `quiet` stands on. In the journal only the stop that still stands has a colour.
+
 The journal of a task names the reason with the same words in place of one "agent stopped" for all. A window that does not know a reason, because the core is newer, shows «агент остановился» / "agent stopped working" and never an empty place; for a warning it does not know it shows nothing.
 
 The name of a role is never declined: a Russian string has it as the subject or before a colon.
@@ -1828,7 +1835,7 @@ Control's cards (CT-1 to CT-9) can land before or after these. The tests give th
 | S3-T7 | «Модели»: `task_usage` in the usage batch, credit, sample and rating (8.1, 8.2), the `Usage…` types, the view with its rating and its counts, and the amendment of usage 4.3 to 4.5. | 600-900 | S3-T2, S3-T9; S4-L1 and S4-L3 | `crates/ade-core/src/store/claude.rs` and `store/usage.rs`, `crates/ade-core/src/usage/`, `ui/src/` (the view) | A hand count over a seeded store: tokens before the first assignment count for none, those after a return for the returned task, a second task's for the second; the sums per assignment add up to the role's buckets from its first assignment on; a replayed batch adds nothing. Credit at 89% and 90%, by launch models without usage, `mixed` after a replaced author of another model, and `unattributed`. The rating at 9 and 10 tasks and at 79% and 80% coverage. A reopened task counts by its last close. A verification by the lead does not change `passed_first_review`. Without the feature `usage.models` answers byte for byte as before. |
 | S3-T8 | Commands: every row of 9.1 in the `ade` program, `--task` and `--for` on `ade role start`, the repeated wait with its new connection after a restart. | 700-1,000 | S3-T2, S3-T3, S3-T9; CT-2 and CT-3, CT-5 for `role start`, CT-4 for sessions | `crates/ade-core/src/cli/{tasks,mail,events,reviews,merge}.rs` (new), `cli/roles.rs` | Against a real core process: each command's operation, its output with and without `--json`, and its exit code for done, refused, not allowed, unconfirmed and no core; `event wait` prints `deadline` and exits 0. `<KEY>` left out by a worker means its task, and by a lead is a usage error. A report over 256 KiB, a findings file that is no JSON and a missing file are usage errors, and nothing is sent. A wait of 20 s survives a restart of the core in between and reports a return that happened during it. |
 
-The cards of ADE-492, for 2.3, 2.4, 3.2, 3.3 and 3.6. ADE-521, ADE-527 and ADE-530 are built.
+The cards of ADE-492, for 2.3, 2.4, 3.2, 3.3 and 3.6. ADE-521, ADE-522, ADE-527 and ADE-530 are built.
 
 | # | Card | Needs |
 | --- | --- | --- |

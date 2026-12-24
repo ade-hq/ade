@@ -389,6 +389,8 @@ impl WinLifetime {
             .map_err(|e| PlatformError::io("create the stop event", e))?;
         if event.is_none() {
             self.mark("stop_event_taken_by_another_user");
+            // Only `stop()`'s force path can end this core (platform 3.3, logging.md 3).
+            tracing::warn!("stop event unavailable");
         }
         let stop = self.stop.clone();
         let (listener, window) = StopListener::start(&self.stop_event, event, move |cause| {

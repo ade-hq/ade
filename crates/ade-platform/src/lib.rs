@@ -51,9 +51,10 @@ pub use api::shell::*;
 pub use backup::{Published, Verdict, publish_backup};
 pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
 pub use desktop::{
-    APP_OUTLIVES_WINDOW, DesktopLink, EDITOR_SUPPORTED, EditorOption, OWN_WINDOW_FRAME, Opening,
-    WEBVIEW_MUST_BE_FOUND, WebviewProfile, desktop_notification, editor_options, interface_locale,
-    on_quit_request, open_editor, place_qwen_window, system_language, webview_profile,
+    APP_OUTLIVES_WINDOW, DOCK_BADGE, DesktopLink, EDITOR_SUPPORTED, EditorOption, OWN_WINDOW_FRAME,
+    Opening, SystemScheme, WEBVIEW_MUST_BE_FOUND, WebviewProfile, desktop_notification,
+    editor_options, interface_locale, on_quit_request, open_editor, place_qwen_window,
+    system_language, system_scheme, webview_profile,
 };
 #[cfg(feature = "window")]
 pub use desktop::{on_toolkit_end, system_message};

@@ -7,6 +7,7 @@ import type {
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
+import { details as detailsOf } from "./launch-account";
 
 export type Moves = Readonly<Record<string, Common_AccountMove>>;
 
@@ -104,12 +105,17 @@ const text = strings.terminal.role;
 export function moveSkipText(reason: string, until?: string) {
   if (until && reason === "account_held") return text.moveSkippedHeld(until);
   if (until && reason === "slowed") return text.moveSkippedSlowed(until);
+  if (until && reason === "model_overloaded")
+    return text.moveSkippedOverloaded(until);
   return text.moveSkipped[reason] ?? text.autoMoveSkipped[reason];
 }
 
-const heldSkips = (terminal: Common_Terminal) =>
+type Passing = "account_held" | "model_overloaded";
+
+/** The accounts that a hold or their overloaded model keeps from the agent. */
+const passingSkips = (terminal: Common_Terminal, reason: Passing) =>
   terminal.account_move_blocked?.skipped.filter(
-    (skip) => skip.reason === "account_held",
+    (skip) => skip.reason === reason,
   ) ?? [];
 
 /**
@@ -117,33 +123,101 @@ const heldSkips = (terminal: Common_Terminal) =>
  * `until` away when the hold is lifted or has run out.
  */
 export const holdEnded = (terminal: Common_Terminal): boolean =>
-  heldSkips(terminal).some((skip) => !skip.until);
+  passingSkips(terminal, "account_held").some((skip) => !skip.until);
 
-/** When the first hold ends that keeps a stopped or limited agent where it is. */
-export const blockedByHold = (terminal: Common_Terminal): string | undefined =>
-  holdEnded(terminal)
-    ? undefined
-    : heldSkips(terminal)
-        .flatMap((skip) => skip.until ?? [])
-        .sort()[0];
+const firstEnd = (terminal: Common_Terminal, reason: Passing) =>
+  passingSkips(terminal, reason)
+    .flatMap((skip) => skip.until ?? [])
+    .sort()[0];
+
+/** What keeps a stopped or limited agent where it is and ends first, and when. */
+function blockedBy(
+  terminal: Common_Terminal,
+): { reason: Passing; until: string } | undefined {
+  if (holdEnded(terminal)) return undefined;
+  const held = firstEnd(terminal, "account_held");
+  const overloaded = firstEnd(terminal, "model_overloaded");
+  if (overloaded && (!held || overloaded < held))
+    return { reason: "model_overloaded", until: overloaded };
+  return held ? { reason: "account_held", until: held } : undefined;
+}
+
+/** When the hold ends that the agent waits for. */
+export function blockedByHold(terminal: Common_Terminal): string | undefined {
+  const first = blockedBy(terminal);
+  return first?.reason === "account_held" ? first.until : undefined;
+}
+
+/** When the core tries again for an agent that waits for an overloaded model. */
+export function blockedByOverload(
+  terminal: Common_Terminal,
+): string | undefined {
+  const first = blockedBy(terminal);
+  return first?.reason === "model_overloaded" ? first.until : undefined;
+}
+
+/**
+ * Whether a stopped agent waits for the person because that time has passed and
+ * the core moved nothing: automatic moves are off by now. The core takes `until`
+ * away then, as for a hold.
+ */
+export const overloadEnded = (terminal: Common_Terminal): boolean =>
+  terminal.state !== "running" &&
+  !blockedBy(terminal) &&
+  passingSkips(terminal, "model_overloaded").length > 0;
 
 /** The accounts that still stand in the way, each with its reason. */
 export const standingSkips = (terminal: Common_Terminal) =>
   terminal.account_move_blocked?.skipped.filter(
-    (skip) => skip.reason !== "account_held" || skip.until,
+    ({ reason, until }) =>
+      until || (reason !== "account_held" && reason !== "model_overloaded"),
   ) ?? [];
 
-/** Why the agent waits with a blocked move: a hold, or no room anywhere. */
+/** Why the agent waits with a blocked move: a hold, its model, or no room anywhere. */
 export function moveBlockedText(terminal: Common_Terminal): string {
-  if (holdEnded(terminal)) return text.moveHoldEnded(terminal.title);
-  const until = blockedByHold(terminal);
-  return until
-    ? text.moveHeld(terminal.title, until)
-    : text.moveBlocked(terminal.title);
+  const { title } = terminal;
+  if (holdEnded(terminal)) return text.moveHoldEnded(title);
+  const first = blockedBy(terminal);
+  if (first?.reason === "account_held")
+    return text.moveHeld(title, first.until);
+  if (first) return text.moveOverloaded(title, first.until);
+  return overloadEnded(terminal)
+    ? text.moveStartAgain(title)
+    : text.moveBlocked(title);
 }
+
+// The subscription was shown as paying, and that ended before the move could go
+// on (accounts.md 5.1): refused at once, or taken back before the launch.
+const BILLING_CHANGED = "billing_changed";
+
+/** The account a move was refused for because its billing is no longer verified. */
+export function refusedForBilling(error: unknown): string | undefined {
+  const { reason, account_id } = detailsOf(error);
+  return reason === BILLING_CHANGED && typeof account_id === "string"
+    ? account_id
+    : undefined;
+}
+
+export const returnedForBilling = (move: Common_AccountMove): boolean =>
+  move.outcome === "rolled_back" &&
+  move.failure?.details.reason === BILLING_CHANGED;
+
+/**
+ * Whether the role's own move has the line, not the plan's word of the last
+ * switch: while it runs, and when only it says why it went back, until a later
+ * switch. The core makes both ids, UUIDv7, so their order is that of time.
+ */
+export const ownMoveSpeaks = (
+  move: Common_AccountMove,
+  planned: { id: string } | null | undefined,
+): boolean =>
+  !settled(move) ||
+  (returnedForBilling(move) && (!planned || planned.id <= move.move_id));
 
 /** The refusal of the owner's target says why that account was refused. */
 export const moveErrorText: ErrorTexts = (code, details) => {
+  if (code === "conflict" && details.reason === BILLING_CHANGED)
+    return text.moveBillingChanged;
   if (code === "move_not_supported" && details.reason === "codex_trust_pending")
     return strings.terminal.role.moveCodexTrustPending;
   // The core does not say which of the two accounts it is.

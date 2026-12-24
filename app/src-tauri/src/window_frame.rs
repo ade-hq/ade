@@ -5,13 +5,16 @@
 //! (`undecorated_resizing.rs`, `attach_resize_handler`).
 //!
 //! The window also tells the interface the system locale before the page loads
-//! (`ade_platform::interface_locale`).
+//! (`ade_platform::interface_locale`), and the system's colour scheme then and on each change
+//! (ADE-204).
 
-use ade_platform::{EDITOR_SUPPORTED, OWN_WINDOW_FRAME, interface_locale};
+use ade_platform::{
+    EDITOR_SUPPORTED, OWN_WINDOW_FRAME, SystemScheme, interface_locale, system_scheme,
+};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::time::Duration;
-use tauri::{AppHandle, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Theme, WebviewWindowBuilder, webview::PageLoadEvent};
 
 /// How long a busy WebView2 gets before the one more try. Its team advises to wait and try again,
 /// without a time (WebView2Feedback #2065); the person sees no window meanwhile, so it is short.
@@ -28,6 +31,9 @@ struct DesktopWindow {
     locale: Option<String>,
     own_frame: bool,
     editor_supported: bool,
+    /// Absent where only the window's theme tells it, which exists once the window does; the
+    /// page's media query is right there until then.
+    color_scheme: Option<SystemScheme>,
 }
 
 /// `open`, with one more try when ADE is opened again while its last window is still closing.
@@ -62,6 +68,7 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
         locale: interface_locale(),
         own_frame: OWN_WINDOW_FRAME,
         editor_supported: EDITOR_SUPPORTED,
+        color_scheme: tauri::async_runtime::block_on(system_scheme()),
     };
     let script = format!(
         "Object.defineProperty(window, \"__ADE_DESKTOP__\", {{ value: Object.freeze({}) }});",
@@ -72,12 +79,42 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     // vendor pages build their own windows and do not get this.
     let mut builder = WebviewWindowBuilder::from_config(app, config)?
         .initialization_script(script)
-        .enable_clipboard_access();
+        .enable_clipboard_access()
+        .on_page_load(|window, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                tell_scheme(window.app_handle());
+            }
+        });
     if OWN_WINDOW_FRAME {
         builder = builder.decorations(false);
     }
     builder.build()?;
     Ok(())
+}
+
+/// Tells the interface the system's colour scheme: what the platform reads, else the window's
+/// theme, which follows the system's setting. `ui/src/shell/themes.ts` listens.
+pub fn tell_scheme(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        let scheme = match system_scheme().await {
+            Some(scheme) => scheme,
+            None => match window.theme() {
+                Ok(Theme::Dark) => SystemScheme::Dark,
+                Ok(Theme::Light) => SystemScheme::Light,
+                _ => return,
+            },
+        };
+        let Ok(detail) = serde_json::to_string(&scheme) else {
+            return;
+        };
+        // A window that closed meanwhile has no page to tell.
+        let _ = window.eval(format!(
+            "window.dispatchEvent(new CustomEvent(\"ade-color-scheme\", {{ detail: {detail} }}));"
+        ));
+    });
 }
 
 /// What the header asks of its window.

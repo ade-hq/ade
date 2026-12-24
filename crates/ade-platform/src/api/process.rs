@@ -72,8 +72,13 @@ pub enum UnitState {
     Empty,
     /// Proven: this many members live (cgroup or job).
     Live { members: usize },
-    /// Session mode: nothing found, which does not prove the unit is empty.
+    /// Session mode: nothing found, which does not prove the unit is empty; on macOS the proof of
+    /// 1.5.1 failed or did not finish.
     NoneFound,
+    /// macOS session mode: the proof of 1.5.1 holds. The terminal's session, its kept groups and
+    /// every member any check has seen are gone; a process that left the session while no check
+    /// saw it may still live, so this does not prove the unit empty.
+    SessionEmpty,
     /// Session mode: these members were found.
     Found { members: Vec<ProcessIdentity> },
     /// The check could not finish: it timed out, an OS call failed, or the unit was still being
@@ -82,7 +87,8 @@ pub enum UnitState {
 }
 
 impl UnitState {
-    /// True only for Empty. The single test behind the core's `none` (decision 16).
+    /// True only for Empty, never for SessionEmpty. The single test behind the core's `none`
+    /// (decision 16).
     pub fn proves_empty(&self) -> bool {
         matches!(self, UnitState::Empty)
     }

@@ -34,7 +34,7 @@ The block follows the holds in force. Once a second the core compares the standi
 
 A block can also name an account with the reason `slowed`: it has some of its limit left, and adehq keeps that part near the limit (pick.md, "The pace of an account"). `until` is then when a start is possible there again, absent when no reset is known. The reason only explains an account in a block: a stopped agent still gets its block from a hold, as above. Setting `full` pace does not change the block, because a move chooses as if every account were slowed.
 
-Contract of ADE-505, not built yet: a block can name an account with the reason `model_overloaded`. Only the overload of its model keeps the agent from it, and `until` is when adehq tries the move again by itself (pick.md, "An overloaded model"). For a stopped agent such a skip alone also makes a block, because otherwise nothing would show why it stands and when the next try comes. The wait is `move_blocked` as before: until then the person can name another account or model. A failed try writes the new `until` into the same block, so its `id` stays and the person is told once. A successful one ends the wait.
+A block can name an account with the reason `model_overloaded`. Only the overload of its model keeps the agent from it, and `until` is when adehq tries the move again by itself (pick.md, "An overloaded model"). For a stopped agent such a skip alone also makes a block, because otherwise nothing would show why it stands and when the next try comes. The wait is `move_blocked` as before: until then the person can name another account or model. A failed try writes the new `until` into the same block, so its `id` stays and the person is told once. A successful one ends the wait.
 
 Codex reports nothing before its first turn, so its silence after a start without a first message is normal. A start with one is `start_unconfirmed` when Codex is still `starting` or `unknown` with a `pending` binding, no turn has been reported and the terminal has had neither output nor input for five minutes, as at its question about the folder. Its screen moves all through a turn, so a turn that no hook reports, as with an account that has none of ADE's, is no wait. New output, such as a redraw when the tab is opened, ends the wait and starts the five minutes again; the notice still comes once.
 
@@ -91,7 +91,7 @@ The notice comes also while the tab is open in the focused window: the core does
 
 ## 5. The same wait, told to the lead
 
-Contract of ADE-492, not built yet: ADE-522, and ADE-523 for the two rows at the end. When the waiting role holds an open `work` or `review` assignment, the one who gave the task hears of the wait too, once for each `id`, as `worker_stopped` (tasks.md 2.4). This is the same rule read once more and no second one, so the lead is never told of a wait that the person does not see, and neither is told of a permission that was answered in time.
+Contract of ADE-492. The two rows at the end are not built yet (ADE-523). When the waiting role holds an open `work` or `review` assignment, the one who gave the task hears of the wait too, once for each `id`, as `worker_stopped` (tasks.md 2.4). This is the same rule read once more and no second one, so the lead is never told of a wait that the person does not see, and neither is told of a permission that was answered in time.
 
 | `reason` here | Reason for the lead | The lead hears |
 | --- | --- | --- |

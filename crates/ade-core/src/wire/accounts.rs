@@ -198,7 +198,8 @@ wire_enum!(MoveSignal {
     CodexUsageLimitExceeded,
     CodexUsageLimitLine,
     QwenQuotaExhausted,
-    AccountHeld
+    AccountHeld,
+    ModelOverloaded
 });
 wire_enum!(MoveTrigger {
     Manual,
@@ -235,6 +236,7 @@ wire_enum!(MoveSkipReason {
     CodexTrustPending,
     AccountHeld,
     Slowed,
+    ModelOverloaded,
     Unavailable
 });
 
@@ -586,7 +588,8 @@ pub struct AccountMoveSkip {
     pub account_id: Uuid7,
     pub reason: MoveSkipReason,
     /// The end of the hold, for `account_held`. Absent once that hold is over. For `slowed`, when
-    /// a start is possible there again, if that is known.
+    /// a start is possible there again, if that is known. For `model_overloaded`, when the core
+    /// tries the move again; absent once it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
 }
@@ -803,7 +806,7 @@ fn ceiling_patch<'de, D: serde::Deserializer<'de>>(
 args!(AccountIdArgs { account_id: Uuid7 } optional {});
 args!(AccountProjectGetArgs { project_id: Uuid7 } optional {});
 args!(MoveArgs { terminal_id: Uuid7, expect_generation: u64, to_account_id: Uuid7 } optional {
-    confirm_spend: bool,
+    confirm_spend: bool, expect_billing_route_verified: bool,
 });
 args!(MoveGetArgs { move_id: Uuid7 } optional {});
 args!(MovePreviewArgs { terminal_id: Uuid7, expect_generation: u64, to_account_id: Uuid7 } optional {});

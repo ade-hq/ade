@@ -3,13 +3,16 @@
 import { Show } from "solid-js";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
+import { overloadedText } from "./holds";
 import {
   accountName,
   changedAccount,
   createLaunchPreview,
   details,
+  isOverloaded,
   isPaused,
   launchErrorText,
+  namedArgs,
   type AttemptedLaunch,
 } from "./launch-account";
 import { ErrorMessage } from "./parts";
@@ -50,8 +53,14 @@ function LaunchRefusal(props: {
       const attempted = props.attempted;
       if (!role_id || !attempted) return undefined;
       const project_id = props.controls.projectId();
+      // The button sends the model of the refused start again, so the account is the one for it.
       if (attempted.op === "agent.start")
-        return { project_id, role_id, session: "new" };
+        return {
+          project_id,
+          role_id,
+          session: "new",
+          ...namedArgs(attempted.args),
+        };
       const { session, client, model, effort } = attempted.args;
       return {
         project_id,
@@ -85,7 +94,11 @@ function LaunchRefusal(props: {
                 ? tabRole()
                   ? strings.core.paused.noPlan
                   : strings.core.paused.noPlanHere
-                : text.planNoRoom}
+                : isOverloaded(planned.preview())
+                  ? text.planOverloaded(
+                      planned.preview()?.retry_at ?? undefined,
+                    )
+                  : text.planNoRoom}
             </p>
           </Show>
         }
@@ -159,6 +172,11 @@ export function StartError(props: {
       (id) => accountName(props.controls.accounts(), id),
       running(),
     );
+  const texts: ErrorTexts = (code, details) =>
+    // A note says by itself that the earlier agent works on.
+    (running() && !props.note
+      ? overloadedText(code, details, true)
+      : undefined) ?? props.texts?.(code, details);
   const again = (plan: ByPlan) => {
     if (props.byPlan) {
       props.byPlan(plan);
@@ -178,11 +196,7 @@ export function StartError(props: {
     <Show
       when={line()}
       fallback={
-        <ErrorMessage
-          error={props.error}
-          texts={props.texts}
-          note={props.note}
-        />
+        <ErrorMessage error={props.error} texts={texts} note={props.note} />
       }
     >
       {(words) => (

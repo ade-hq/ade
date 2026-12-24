@@ -2,10 +2,12 @@
 // token block: 4.5:1 for text, 3:1 for large text and UI parts (focus ring,
 // state dots). Mixed backgrounds are mixed here the way CSS `color-mix(in
 // srgb, …)` mixes them, and glass (ADE-206) is laid over what shows through
-// it the way the browser lays a translucent fill over its backdrop.
+// it the way the browser lays a translucent fill over its backdrop. The light
+// theme's terminal palette must also read on its own background, and the
+// owner's theme choice resolves as ADE-204 says.
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { themes } from "./themes";
+import { isThemeChoice, resolveTheme, systemScheme, themes } from "./themes";
 
 type Rgb = readonly [number, number, number];
 /** A colour and its opacity, 0 to 1. */
@@ -121,6 +123,19 @@ const pairs: readonly [Colour, Colour, number, string][] = [
   ["--ok", "--surface", text, "«успешно», live terminals"],
   ["--warn", "--surface", text, "«идёт», a folder problem"],
   ["--danger", "--surface", text, "«ошибка», a broken repository"],
+  // ADE-615: why an agent stopped, on its own 12% tint (.team-badge[data-wraps]).
+  [
+    "--warn",
+    { mix: ["--warn", 12, "--surface"] },
+    text,
+    "a stop that adehq settles itself",
+  ],
+  [
+    "--danger",
+    { mix: ["--danger", 12, "--surface"] },
+    text,
+    "a stop that needs somebody",
+  ],
   ["--on-accent", "--accent-primary", text, "primary buttons"],
   ["--on-accent", "--accent-gradient-end", text, "the gradient button's end"],
   ["--on-accent", "--accent-primary-hover", text, "a primary button hovered"],
@@ -255,4 +270,89 @@ describe.each(themes.map((theme) => theme.id))("theme %s", (theme) => {
       ).toBeGreaterThanOrEqual(ratio);
     },
   );
+});
+
+/** The 16 ANSI colours, which the light theme keeps readable as text. */
+const ansi = [
+  "black",
+  "red",
+  "green",
+  "yellow",
+  "blue",
+  "magenta",
+  "cyan",
+  "white",
+].flatMap((name) => [`--terminal-${name}`, `--terminal-bright-${name}`]);
+
+describe("theme light terminal", () => {
+  const values = tokens("light");
+  const opaque = (name: string): Rgb => {
+    const found = values.get(name);
+    if (!found || found[3] !== 1) throw new Error(`light: no opaque ${name}`);
+    return [found[0], found[1], found[2]];
+  };
+
+  test.each(ansi)("%s on the terminal background meets 4.5:1", (name) => {
+    expect(
+      contrast(opaque(name), opaque("--terminal-background")),
+    ).toBeGreaterThanOrEqual(text);
+  });
+});
+
+describe("theme light controls", () => {
+  const values = tokens("light");
+
+  // The dropdown's button and a switch that is off have no other edge.
+  test.each(["--canvas", "--surface", "--surface-raised"])(
+    "--border on %s meets 3:1",
+    (background) => {
+      const edge = values.get("--border");
+      const under = values.get(background);
+      if (!edge || !under) throw new Error(`light: no ${background} pair`);
+      expect(
+        contrast([edge[0], edge[1], edge[2]], [under[0], under[1], under[2]]),
+      ).toBeGreaterThanOrEqual(part);
+    },
+  );
+});
+
+describe("the system's scheme", () => {
+  test("no preference stated by the desktop wins over a light media query", () => {
+    expect(systemScheme("none", "light")).toBeNull();
+    expect(resolveTheme("system", systemScheme("none", "light"))).toBe("dark");
+  });
+
+  test("a scheme the desktop states wins over the media query", () => {
+    expect(systemScheme("light", "dark")).toBe("light");
+    expect(systemScheme("dark", "light")).toBe("dark");
+  });
+
+  test("the media query decides where the desktop states nothing", () => {
+    expect(systemScheme(null, "light")).toBe("light");
+    expect(systemScheme(null, null)).toBeNull();
+  });
+});
+
+describe("the theme choice", () => {
+  test("a chosen theme shows whatever the system's scheme", () => {
+    expect(resolveTheme("light", "dark")).toBe("light");
+    expect(resolveTheme("dark", "light")).toBe("dark");
+    expect(resolveTheme("light", null)).toBe("light");
+  });
+
+  test("«Как в системе» follows the system's scheme", () => {
+    expect(resolveTheme("system", "light")).toBe("light");
+    expect(resolveTheme("system", "dark")).toBe("dark");
+  });
+
+  test("«Как в системе» falls back to dark when the system states none", () => {
+    expect(resolveTheme("system", null)).toBe("dark");
+  });
+
+  test("only the three choices are kept", () => {
+    for (const choice of ["dark", "light", "system"])
+      expect(isThemeChoice(choice)).toBe(true);
+    for (const value of ["", "Light", "auto", null])
+      expect(isThemeChoice(value)).toBe(false);
+  });
 });

@@ -4,6 +4,7 @@ import { linkedWorktreeCount, type Project } from "../data/projects-source";
 import { OpenInIde } from "../core/Editor";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { FolderChanges } from "./FolderChanges";
 import { TabPanel } from "./TabPanel";
 import { TaskChanges } from "./TaskChanges";
 
@@ -15,6 +16,10 @@ export function CodeTab(props: {
   folders: DropdownOption<string>[];
   checkout: string;
   selectCheckout: (id: string) => void;
+  /** The chosen folder as the core knows it; undefined before it lists it. */
+  worktree?: { id: string; name: string };
+  /** A chosen task leads to the folder it is done in. */
+  selectTaskFolder: (worktree: string | null) => void;
 }) {
   const checkoutName = () =>
     props.folders.find((folder) => folder.value === props.checkout)?.label ??
@@ -40,23 +45,41 @@ export function CodeTab(props: {
           <dd>{strings.number(linkedWorktreeCount(props.project))}</dd>
         </div>
       </dl>
-      <Show when={props.editorFolder}>
-        {(folder) => (
-          <div class="tab-actions">
-            <Show when={props.folders.length > 1}>
-              <Dropdown
-                label={strings.editor.folder}
-                value={props.checkout}
-                options={props.folders}
-                onChange={props.selectCheckout}
-              />
-            </Show>
-            <OpenInIde folder={folder()} targetName={checkoutName()} />
-          </div>
-        )}
+      <Show when={props.folders.length > 1 || props.editorFolder}>
+        <div class="tab-actions">
+          <Show when={props.folders.length > 1}>
+            <Dropdown
+              label={strings.editor.folder}
+              value={props.checkout}
+              options={props.folders}
+              onChange={props.selectCheckout}
+            />
+          </Show>
+          <Show when={props.editorFolder}>
+            {(folder) => (
+              <OpenInIde folder={folder()} targetName={checkoutName()} />
+            )}
+          </Show>
+        </div>
       </Show>
       <Show when={props.project.id} keyed>
-        {(project) => <TaskChanges project={project} />}
+        {(project) => (
+          <>
+            <Show when={props.worktree}>
+              {(worktree) => (
+                <FolderChanges
+                  project={project}
+                  worktree={worktree().id}
+                  folder={worktree().name}
+                />
+              )}
+            </Show>
+            <TaskChanges
+              project={project}
+              onTask={(task) => props.selectTaskFolder(task.worktree_id)}
+            />
+          </>
+        )}
       </Show>
     </TabPanel>
   );

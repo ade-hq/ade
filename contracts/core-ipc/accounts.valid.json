@@ -1177,6 +1177,22 @@
       }
     },
     {
+      "name": "account move request from a form that showed the billing as verified",
+      "ref": "accounts.schema.json#/$defs/move_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.move",
+        "op_id": "019c0000-0000-7000-8000-000000000006",
+        "args": {
+          "terminal_id": "019c0000-0000-7000-8000-000000000002",
+          "expect_generation": 1,
+          "to_account_id": "019c0000-0000-7000-8000-000000000005",
+          "expect_billing_route_verified": true
+        }
+      }
+    },
+    {
       "name": "account move response",
       "ref": "accounts.schema.json#/$defs/move_response",
       "message": {
@@ -1554,6 +1570,38 @@
               {
                 "account_id": "019c0000-0000-7000-8000-000000000004",
                 "reason": "codex_trust_pending"
+              }
+            ],
+            "created_at": "2026-01-01T00:00:00.000Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "account.move.blocked event for a model without capacity",
+      "ref": "events.schema.json#/$defs/account_move_blocked",
+      "message": {
+        "t": "evt",
+        "sub": 1,
+        "ev": 1,
+        "name": "account.move.blocked",
+        "data": {
+          "block": {
+            "block_id": "019c0000-0000-7000-8000-000000000003",
+            "terminal_id": "019c0000-0000-7000-8000-000000000002",
+            "role_id": "019c0000-0000-7000-8000-000000000005",
+            "client": "claude_code",
+            "from_account_id": "019c0000-0000-7000-8000-000000000001",
+            "evidence": {
+              "signal": "model_overloaded",
+              "detail": "The model that could take this agent has no capacity at its provider",
+              "reading": null
+            },
+            "skipped": [
+              {
+                "account_id": "019c0000-0000-7000-8000-000000000004",
+                "reason": "model_overloaded",
+                "until": "2026-01-01T00:30:00.000Z"
               }
             ],
             "created_at": "2026-01-01T00:00:00.000Z"

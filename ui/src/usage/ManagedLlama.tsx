@@ -1,11 +1,13 @@
 import { Match, Show, Switch, createUniqueId } from "solid-js";
 import type {
+  Local_models_engine as EngineRow,
   Local_models_llama as Llama,
   Local_models_llama_command as Command,
   Local_models_managed_failure as Failure,
   Local_models_managed_install as Transfer,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { EngineFacts } from "./Engines";
 import { installing, managedFailure } from "./ManagedOllama";
 
 const text = strings.localModels;
@@ -68,7 +70,12 @@ function canCancel(transfer: Transfer | null | undefined) {
   );
 }
 
-export function ManagedLlama(props: Actions) {
+export function ManagedLlama(
+  props: Actions & {
+    /** The llama-server row of the Engines snapshot, when core sends one (local-engines.md 2.1). */
+    row?: EngineRow;
+  },
+) {
   const runtime = () => props.engine.runtime;
   const process = () => runtime().process;
   const install = () => runtime().install;
@@ -101,6 +108,7 @@ export function ManagedLlama(props: Actions) {
           <Show when={running() && props.engine.loaded_model}>
             {(model) => <p class="muted">{model()}</p>}
           </Show>
+          <Show when={props.row}>{(row) => <EngineFacts row={row()} />}</Show>
           <Show when={failure()}>
             {(problem) => (
               <p role="alert">{failureText(problem(), props.size)}</p>

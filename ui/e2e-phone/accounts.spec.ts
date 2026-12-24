@@ -848,6 +848,63 @@ test("starts Codex in the home of the account shown beside the start", async ({
   ).toHaveCount(0);
 });
 
+// ADE-204 review: «Как в системе» on a paired phone. The app loads apart from
+// the first page, so the open terminal and Codex's mark must follow the
+// system's change too, both ways, on the same connection.
+test("an open Codex terminal follows the system's scheme both ways without reconnecting", async ({
+  page,
+  request,
+}) => {
+  await page.addInitScript(() => (window.ADE_RENDERER = "dom"));
+  const screen = await openAccounts(page, request);
+  await readTerminals(page);
+  await create(client(screen, "Codex"), "Codex рабочий");
+  const terminals = await openProjectTerminals(page);
+  await openLaunches(terminals);
+  await terminals
+    .getByRole("button", {
+      name: "Запустить Codex отдельно от агента проекта",
+      exact: true,
+    })
+    .click();
+  await expect(terminals.locator(".xterm-accessibility-tree")).toContainText(
+    "ADE57 CODEX_HOME=",
+  );
+  const tab = terminals.getByRole("tab", { selected: true });
+  const mark = tab.locator("img.client-mark");
+  const rows = terminals.locator(".xterm-rows");
+  const colour = () =>
+    rows.evaluate((element) => getComputedStyle(element).color);
+  const theme = () =>
+    page.evaluate(() => document.documentElement.dataset.theme);
+  const terminal = await tab.getAttribute("data-terminal");
+  await expect.poll(theme).toBe("dark");
+  await expect.poll(colour).toBe("rgb(241, 241, 243)");
+  const darkMark = await mark.getAttribute("src");
+  expect(darkMark).toBeTruthy();
+  const sockets: string[] = [];
+  page.on("websocket", (socket) => sockets.push(socket.url()));
+
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect.poll(theme).toBe("light");
+  await expect.poll(colour).toBe("rgb(22, 26, 40)");
+  await expect(mark).not.toHaveAttribute("src", darkMark ?? "");
+  const lightMark = await mark.getAttribute("src");
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect.poll(theme).toBe("dark");
+  await expect.poll(colour).toBe("rgb(241, 241, 243)");
+  await expect(mark).toHaveAttribute("src", darkMark ?? "");
+  expect(lightMark).not.toBe(darkMark);
+
+  // The same terminal on the same connection: nothing reconnected.
+  await expect(tab).toHaveAttribute("data-terminal", terminal ?? "");
+  await expect(terminals.locator(".xterm-accessibility-tree")).toContainText(
+    "ADE57 CODEX_HOME=",
+  );
+  expect(sockets).toEqual([]);
+});
+
 for (const state of ["running", "exited"] as const) {
   test(`starts plain Codex beside the ${state} Claude role`, async ({
     page,

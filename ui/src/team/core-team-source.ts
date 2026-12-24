@@ -40,6 +40,7 @@ import { CoreNotReady, type CoreSource } from "../data/core-source";
 import { strings } from "../strings";
 import { createDemoTeamSource } from "./demo-team-source";
 import { mergeChecksKey, type TaskJournalActions } from "./task-actions";
+import { stoppedOf, type HolderStop, type Stopped } from "./stop";
 import { createTaskJournalActions } from "./task-actions-core";
 import {
   detailTask,
@@ -101,6 +102,21 @@ const ENDED_READS = 40;
 
 type Apply = (change: TeamChange) => void;
 
+/** A stop of a holder that the core recorded at `iso`. */
+function stoppedAt(iso: string, why: HolderStop | null): Stopped {
+  return { at: strings.team.at(iso), why };
+}
+
+/** Work or a review whose holder does nothing now. */
+function standsStill(summary: Common_TaskSummary): boolean {
+  const purpose = summary.holder?.purpose;
+  return (
+    summary.state === "open" &&
+    summary.status !== "working" &&
+    (purpose === "work" || purpose === "review")
+  );
+}
+
 /** A party on screen as a mail address. */
 function addressOf(party: Party): Common_TaskMailTo {
   return party.startsWith("cli:")
@@ -145,10 +161,10 @@ interface Feed {
   pending: Map<string, ReturnType<typeof setTimeout>>;
   stop: (() => void) | null;
   /**
-   * When the holder ended its turn without returning the task (tasks.md
+   * When and why the holder stopped without returning the task (tasks.md
    * 2.4), by task id; null once something happened after it.
    */
-  ended: Map<string, string | null>;
+  ended: Map<string, Stopped | null>;
   /** Role ids whose names the window has read, and their names. */
   named: Set<string>;
   names: Record<Party, string>;
@@ -350,14 +366,17 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   /** A board row, with what the window knows of the holder's stop. */
   function row(feed: Feed, summary: Common_TaskSummary) {
     const task = summaryTask(summary, keysOf(feed));
-    if (feed.ended.has(summary.id))
-      task.holderEnded = feed.ended.get(summary.id) ?? null;
+    if (feed.ended.has(summary.id)) {
+      const stopped = feed.ended.get(summary.id);
+      task.holderEnded = stopped?.at ?? null;
+      task.holderStop = stopped?.why ?? null;
+    }
     return task;
   }
 
   /**
-   * Whether the holder of a task ended its turn without returning it (tasks.md
-   * 2.4), read from its record; the row follows when that changed.
+   * Whether the holder of a task stopped without returning it (tasks.md 2.4),
+   * read from its record; the row follows when that changed.
    */
   async function readMarker(client: CoreClient, feed: Feed, id: string) {
     let start = summaryTicket(feed, id);
@@ -374,11 +393,13 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     const open = task.assignments.find(
       (item) => item.id === task.holder?.assignment_id,
     );
-    const at = open?.worker_ended
-      ? strings.team.at(open.worker_ended.at)
+    const stopped = open?.worker_ended
+      ? stoppedAt(open.worker_ended.at, open.worker_ended)
       : null;
-    if (at === (feed.ended.get(id) ?? null)) return;
-    feed.ended.set(id, at);
+    // The reset, and whether the agent goes on, can change on one stop.
+    const known = feed.ended.get(id) ?? null;
+    if (JSON.stringify(stopped) === JSON.stringify(known)) return;
+    feed.ended.set(id, stopped);
     emit(feed, { kind: "task", task: row(feed, task) });
   }
 
@@ -556,7 +577,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       keysOf(feed),
     );
     if (!journal) task.activity = undefined;
-    feed.ended.set(id, task.holderEnded ?? null);
+    feed.ended.set(id, stoppedOf(task));
     return task;
   }
 
@@ -676,15 +697,22 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       const currentAssignment =
         assignment !== undefined && assignment === journal?.data.assignment_id;
       if (journal?.kind === "worker_ended" && currentAssignment)
-        feed.ended.set(summary.id, strings.team.at(journal.at));
+        feed.ended.set(
+          summary.id,
+          stoppedAt(journal.at, journal.data.worker_ended ?? null),
+        );
       else if (
         previousAssignment !== assignment ||
         (journal?.kind === "session_changed" && currentAssignment)
       ) {
         feed.ended.set(summary.id, null);
-      } else if (!journal && feed.ended.get(summary.id))
+      } else if (
+        !journal &&
+        (feed.ended.get(summary.id) || standsStill(summary))
+      )
         // The core clears the stop without a journal row when the holder
-        // goes on (tasks.md 2.4): a change of status alone reads it again.
+        // goes on, and writes it again when a recovery has failed (tasks.md
+        // 2.4): a change of status alone reads it again.
         void readMarker(client, feed, summary.id).catch(() => undefined);
       emit(feed, { kind: "task", task: row(feed, summary) });
       if (feed.opened.has(summary.id)) refreshDetail(feed, summary.id);

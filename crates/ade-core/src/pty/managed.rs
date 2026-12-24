@@ -574,6 +574,7 @@ mod tests {
         let session = manager.session(&row).unwrap();
         let process = Arc::new(Running {
             opencode: Mutex::default(),
+            server: Mutex::default(),
             managed: Mutex::new(Some(runtime)),
             codex_role: false,
             codex_native: Default::default(),

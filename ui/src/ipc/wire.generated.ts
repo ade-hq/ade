@@ -2009,6 +2009,7 @@ export type Worktrees_CleanupFolder = {
   holds: "all" | "automatic" | null;
   details: Worktrees_FolderDetails;
   partly_removed: boolean;
+  ignored_digest?: string;
 } & unknown &
   unknown &
   unknown &
@@ -2729,6 +2730,7 @@ export type Common_account_move_args = {
   expect_generation: number;
   to_account_id: Common_Uuid7;
   confirm_spend?: boolean;
+  expect_billing_route_verified?: boolean;
 };
 
 export type Common_account_move_result = {
@@ -2961,6 +2963,8 @@ export type Local_models_view = {
   managed?: Local_models_managed;
   using_managed?: boolean;
   llama?: Local_models_llama | null;
+  engines?: Local_models_engine[];
+  devices?: Local_models_device[];
 };
 
 export type Local_models_action =
@@ -3012,6 +3016,12 @@ export type Local_models_action =
   | {
       action: "llama";
       command: Local_models_llama_command;
+    }
+  | {
+      action: "engine";
+      engine: Local_models_serving_engine;
+      backend: Local_models_engine_backend;
+      command: Local_models_engine_command;
     };
 
 export type Search_query_args = {
@@ -4195,6 +4205,7 @@ export type Common_AdapterBinding = {
   usage: Common_AdapterTokens | null;
   notes: Common_AdapterNote[];
   gate_stop?: Common_AccountGateStop;
+  model_change?: Common_AdapterModelChange;
 };
 
 export type Common_AccountMoveBlocked = {
@@ -5469,6 +5480,32 @@ export type Local_models_llama = {
   } | null;
 };
 
+export type Local_models_engine = {
+  engine: Local_models_engine_id;
+  platform: Local_models_engine_platform;
+  backend: Local_models_engine_backend | null;
+  install: "not_installed" | "installing" | "staged" | "installed";
+  version: string | null;
+  process: "stopped" | "running" | "crashed" | "failed";
+  cpu_fallback: boolean;
+  gpu: "none" | "verification_pending" | "verified";
+  refusal: Local_models_engine_refusal | null;
+  placement?: Local_models_engine_placement;
+  progress?: Local_models_managed_install;
+  failure?: Local_models_managed_failure;
+  transition?: "starting" | "stopping" | "rolling_back";
+  model?: string;
+};
+
+export type Local_models_device = {
+  id: string;
+  backends: Local_models_engine_backend[];
+  name: string;
+  total_bytes: number;
+  available_bytes: number | null;
+  unified: boolean;
+};
+
 export type Local_models_llama_command =
   | {
       kind: "install";
@@ -5497,6 +5534,30 @@ export type Local_models_llama_command =
   | {
       kind: "rollback";
       model: string;
+    };
+
+export type Local_models_serving_engine = "strata" | "vllm";
+
+export type Local_models_engine_backend =
+  "cpu" | "cuda13" | "hip" | "metal" | "rocm" | "vulkan";
+
+export type Local_models_engine_command =
+  | {
+      kind: "install";
+    }
+  | {
+      kind: "cancel_install";
+    }
+  | {
+      kind: "start";
+      model: string;
+      placement?: Local_models_placement;
+    }
+  | {
+      kind: "stop";
+    }
+  | {
+      kind: "rollback";
     };
 
 export type Search_kind = "project" | "role" | "task" | "mail";
@@ -5786,6 +5847,7 @@ export type Common_TaskEvent = {
     from?: Common_TaskHolder;
     to?: Common_TaskHolder;
     note?: Common_TaskText;
+    worker_ended?: Common_TaskWorkerEnded;
   };
 };
 
@@ -6705,7 +6767,8 @@ export type Common_AdapterNote =
   | "usage_unreadable"
   | "managed_dialogue"
   | "statusline_unavailable"
-  | "language_not_applied";
+  | "language_not_applied"
+  | "ended_unreported";
 
 export type Common_AccountGateStop = {
   gate:
@@ -6720,6 +6783,12 @@ export type Common_AccountGateStop = {
   resets_at: Common_Timestamp | null;
 };
 
+export type Common_AdapterModelChange = {
+  model: Common_AdapterModel;
+  before: Common_AdapterModel;
+  picked: boolean;
+};
+
 export type Common_AccountMoveEvidence = {
   signal:
     | "claude_stop_failure_rate_limit"
@@ -6727,7 +6796,8 @@ export type Common_AccountMoveEvidence = {
     | "codex_usage_limit_exceeded"
     | "codex_usage_limit_line"
     | "qwen_quota_exhausted"
-    | "account_held";
+    | "account_held"
+    | "model_overloaded";
   detail: string;
   reading: Common_AccountLimitReading | null;
 };
@@ -6745,6 +6815,7 @@ export type Common_AccountMoveSkip = {
     | "codex_trust_pending"
     | "account_held"
     | "slowed"
+    | "model_overloaded"
     | "unavailable";
   until?: Common_Timestamp;
 };
@@ -7528,6 +7599,34 @@ export type Local_models_managed_failure =
       available: number;
     };
 
+export type Local_models_engine_id =
+  "ollama" | "llama_server" | "strata" | "vllm";
+
+export type Local_models_engine_platform =
+  "linux-x86_64" | "linux-arm64" | "macos-arm64" | "windows-x86_64";
+
+export type Local_models_engine_refusal = {
+  code:
+    | "no_adapter"
+    | "unsupported_system"
+    | "no_package"
+    | "incompatible_glibc"
+    | "amdgpu_unavailable"
+    | "kfd_access"
+    | "render_node_access";
+};
+
+export type Local_models_engine_placement = {
+  requested: Local_models_placement | null;
+  effective: Local_models_placement | null;
+  refusal: Local_models_placement_refusal | null;
+};
+
+export type Local_models_placement = {
+  devices: string[];
+  tensor_parallel: number | null;
+};
+
 export type Common_ControlRequester =
   | {
       kind: "role";
@@ -7805,6 +7904,35 @@ export type Common_TaskClose = {
   )[];
   by: Common_TaskActor;
   at: Common_Timestamp;
+};
+
+export type Common_TaskWorkerEnded = {
+  reason:
+    | "turn_ended"
+    | "exited"
+    | "at_limit"
+    | "needs_approval"
+    | "needs_answer"
+    | "limit_reset"
+    | "no_account"
+    | "resumed_idle"
+    | "start_unconfirmed"
+    | "signed_out"
+    | "turn_failed"
+    | "refused";
+  evidence:
+    | "confirmed_idle"
+    | "turn_report"
+    | "quiet"
+    | "process_exit"
+    | "adapter_state"
+    | "turn_error";
+  at: Common_Timestamp;
+  since?: Common_Timestamp;
+  wait?: string;
+  until?: Common_Timestamp;
+  goes_on?: boolean;
+  error?: string;
 };
 
 export type Common_TaskPullRequestUrl = string;
@@ -8348,6 +8476,16 @@ export type Local_models_catalogue_file = {
   sha256: string;
 };
 
+export type Local_models_placement_refusal = {
+  code:
+    | "unknown_device"
+    | "backend_unsupported"
+    | "tensor_parallel_unsupported"
+    | "device_count"
+    | "no_cpu_path"
+    | "shards";
+};
+
 export type Common_ControlTerms = {
   sandbox?: Common_SandboxMode;
   sandbox_by?: Common_SandboxAuthority;
@@ -8399,17 +8537,6 @@ export type Common_TaskAssignmentEnd = {
   report?: Common_TaskReportRef;
   head?: Common_CommitId;
   handin_receipt_ids?: Common_Uuid7[];
-  at: Common_Timestamp;
-};
-
-export type Common_TaskWorkerEnded = {
-  reason: "turn_ended" | "exited" | "at_limit" | "needs_approval";
-  evidence:
-    | "confirmed_idle"
-    | "turn_report"
-    | "quiet"
-    | "process_exit"
-    | "adapter_state";
   at: Common_Timestamp;
 };
 

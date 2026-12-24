@@ -6,6 +6,7 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   onSettled,
   useContext,
@@ -16,6 +17,7 @@ import { AccountsSettings } from "../accounts/AccountsSettings";
 import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
 import { SettingsSwitch } from "../components/SettingsSwitch";
+import { CleanupSettings } from "../core/CleanupSettings";
 import { CliSessions } from "../core/CliSessions";
 import { DailyBackupSettings } from "../core/DailyBackups";
 import { EditorSetting } from "../core/Editor";
@@ -56,6 +58,7 @@ import {
   UsersIcon,
 } from "./icons";
 import { opensInPlace } from "./Sections";
+import { isThemeChoice, themeChoice } from "./themes";
 
 const text = strings.shell;
 
@@ -203,6 +206,18 @@ function languageOptions() {
   );
 }
 
+/** «Тёмная», «Светлая», «Как в системе», in the registry's order (ADE-204). */
+function themeOptions() {
+  const allowed = settingsRegistry.find(
+    (setting) => setting.id === "theme",
+  )?.allowed;
+  return (Array.isArray(allowed) ? allowed : []).flatMap((choice) =>
+    isThemeChoice(choice)
+      ? [{ value: choice, label: text.theme.names[choice] }]
+      : [],
+  );
+}
+
 function General(props: { offerDeveloper: boolean; panelKey: string }) {
   const core = useCore();
   const action = createAction(core);
@@ -230,6 +245,23 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
           options={languageOptions()}
           onChange={(value) =>
             void action.run(() => savePreference(core, "language", value))
+          }
+        />
+      </div>
+    ),
+    theme: () => (
+      <div class="theme-setting settings-row">
+        <span class="settings-row-text">
+          <span id="settings-theme-label">{settingText("theme", "label")}</span>
+          <span class="muted">{settingText("theme", "description")}</span>
+        </span>
+        <Dropdown
+          label={settingText("theme", "label")}
+          value={themeChoice()}
+          disabled={action.running()}
+          options={themeOptions()}
+          onChange={(value) =>
+            void action.run(() => savePreference(core, "theme", value))
           }
         />
       </div>
@@ -346,10 +378,11 @@ export function SettingsPage(props: {
       control: source.control !== undefined,
       owner: owner(),
     });
-  const shown = (): SettingsSection => {
+  // The sections change once the core is live; the open one is not drawn anew.
+  const shown = createMemo((): SettingsSection => {
     const current = picked();
     return current && sections().includes(current) ? current : "general";
-  };
+  });
   let content: HTMLDivElement | undefined;
   const focusTitle = () =>
     requestAnimationFrame(() => {
@@ -395,7 +428,10 @@ export function SettingsPage(props: {
         return <CliSessions />;
       case "folder":
         return core ? (
-          <ProjectsRootSettings />
+          <>
+            <ProjectsRootSettings />
+            <CleanupSettings core={core} />
+          </>
         ) : (
           <NeedsCore section={section} />
         );

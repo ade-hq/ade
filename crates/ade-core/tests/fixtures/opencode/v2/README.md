@@ -10,3 +10,11 @@ supplies them. The third response has no usage in either source.
 
 The Console payload uses the [usage limits source](https://github.com/anomalyco/opencode/blob/d98c6c183c72d0f9aa66108721b2a27c04936df2/packages/core/src/usage-limits.ts).
 Its Go entitlement has two windows and a shared workspace budget.
+
+`pending.json` holds what can wait for a person. The question has the fields the
+[question tool](https://github.com/anomalyco/opencode/blob/d98c6c183c72d0f9aa66108721b2a27c04936df2/packages/core/src/tool/plugin/question.ts)
+gives its [form](https://github.com/anomalyco/opencode/blob/d98c6c183c72d0f9aa66108721b2a27c04936df2/packages/schema/src/form.ts),
+the elicitation has the `global` owner an MCP server's form has, and the two
+requests follow the
+[permission schema](https://github.com/anomalyco/opencode/blob/d98c6c183c72d0f9aa66108721b2a27c04936df2/packages/schema/src/permission.ts).
+2.4.1 has the same shapes, but no `required` mark.

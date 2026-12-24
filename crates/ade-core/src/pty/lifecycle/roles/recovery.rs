@@ -16,7 +16,7 @@ use crate::{
     supervisor::duty::MAX_ATTEMPTS,
     wire::{
         JsonObject,
-        accounts::{LimitVerdict, SignInState},
+        accounts::{LimitVerdict, MoveSkipReason, SignInState, parse_limit_timestamp},
         agents::{
             AdapterState, RecoveryAuthority, RecoveryHistoryKind, RecoverySetArgs, RecoverySource,
         },
@@ -24,12 +24,18 @@ use crate::{
     },
 };
 
+/// The role's session is open in a plain terminal: it goes on when that one has ended.
+pub(crate) const SESSION_OPEN: &str = "session_open";
+
 /// Crash episodes with admitted launches per role in a rolling day.
 const CRASH_EPISODES: u32 = 3;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 use super::super::managed_plan::PAUSED;
 use super::*;
+
+/// The wait for a provider that has no capacity for the session's model (recovery.md).
+const OVERLOADED: &str = "model_overloaded";
 
 /// What one due check of a waiting episode came to.
 pub(crate) enum Attempt {
@@ -53,6 +59,48 @@ pub(crate) enum Attempt {
     Cancel(&'static str),
     /// The admitted attempt failed to spawn.
     Failed(String),
+}
+
+impl Attempt {
+    fn overloaded(until: i64, account: &str) -> Self {
+        Self::Wait {
+            reason: OVERLOADED,
+            until: Some(until),
+            evidence: true,
+            account: Some(account.to_owned()),
+        }
+    }
+
+    /// Another account offers nothing before its model has capacity, and `self` is what the own
+    /// one says: a wait for the earlier of the two. A hold keeps its reason whichever that is,
+    /// because its lift wakes the wait; a reading wakes its own.
+    fn or_overloaded(self, other: Self) -> Self {
+        let Self::Wait { until: free, .. } = &other else {
+            return other;
+        };
+        match self {
+            Self::Wait {
+                reason: "account_held",
+                until,
+                evidence,
+                account,
+            } => Self::Wait {
+                reason: "account_held",
+                until: until.into_iter().chain(*free).min(),
+                evidence,
+                account,
+            },
+            Self::Wait { until, .. } if until.is_none() || until <= *free => self,
+            _ => other,
+        }
+    }
+}
+
+/// What the plan's pick did for the session on another account.
+enum Carried {
+    Started(JsonObject),
+    /// Its line would begin a turn on a model without capacity until then.
+    Overloaded(i64),
 }
 
 /// The recovery attempt a launch carries to its spawn transaction.
@@ -447,7 +495,7 @@ impl Manager {
         others: Vec<crate::wire::accounts::AccountMoveSkip>,
     ) -> Result<()> {
         use super::super::managed_plan::{held_skip, wait_for_hold};
-        let store = store.lock().expect("store poisoned");
+        let mut store = store.lock().expect("store poisoned");
         let Some(account) = store
             .claude_account(&episode.terminal_id, episode.current_generation)
             .map_err(store_failure)?
@@ -458,10 +506,11 @@ impl Manager {
             .into_iter()
             .collect();
         skipped.extend(others);
+        let role = live_role(&store, &episode.role_id)?;
         wait_for_hold(
             service,
-            &store,
-            &live_role(&store, &episode.role_id)?,
+            &mut store,
+            &role,
             episode.current_generation,
             &account.account_id,
             None,
@@ -502,14 +551,16 @@ impl Manager {
             ..
         } = &exact;
         let mut order = Some(_order);
-        let mut replace = |otherwise| {
+        let mut replace = |otherwise: Attempt| {
             if !plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
                 return Ok(otherwise);
             }
             drop(order.take());
-            Ok(self
-                .recover_on_successor(service, store, &exact, episode, op_id, duty)?
-                .unwrap_or(otherwise))
+            let other = self.recover_on_successor(service, store, &exact, episode, op_id, duty)?;
+            Ok(match other {
+                Some(other) => otherwise.or_overloaded(other),
+                None => otherwise,
+            })
         };
         let wait = |reason, until, evidence| Attempt::Wait {
             reason,
@@ -642,6 +693,16 @@ impl Manager {
             role_location(service, &db, &project.id, &role_cwd(row))?
         };
         let (choice, line) = go_on(service, store, episode, role, duty.is_some())?;
+        // The line begins a turn at once, and nobody is there to repeat a failed one.
+        if line.is_some() {
+            let overloaded = super::super::managed_plan::running_overloaded(
+                &store.lock().expect("store poisoned"),
+                role,
+            )?;
+            if let Some(until) = overloaded {
+                return Ok(Attempt::overloaded(until, source));
+            }
+        }
         let mut launch = match plan_role(
             service,
             role.clone(),
@@ -747,6 +808,9 @@ impl Manager {
                     Some("account_policy") => Attempt::GiveUp("account_policy".into()),
                     Some("attempts") => Attempt::GiveUp("attempts".into()),
                     Some("crash_budget") => Attempt::GiveUp("crash_budget".into()),
+                    _ if super::super::past::is_session_open(&failure) => {
+                        wait(SESSION_OPEN, None, false)
+                    }
                     _ if failure.code == ErrorCode::AccountUnusable => wait("gate", None, false),
                     _ if failure.retryable => wait("busy", None, false),
                     _ => Attempt::GiveUp(code),
@@ -807,8 +871,13 @@ impl Manager {
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &mut skipped);
+                    let free = skipped
+                        .iter()
+                        .filter(|skip| skip.reason == MoveSkipReason::ModelOverloaded)
+                        .filter_map(|skip| parse_limit_timestamp(skip.until.as_deref()?))
+                        .min();
                     self.recovery_waits_for_hold(service, store, episode, skipped)?;
-                    return Ok(None);
+                    return Ok(free.map(|until| Attempt::overloaded(until, &exact.source)));
                 }
                 Err(cause) => return Err(cause),
             };
@@ -841,6 +910,10 @@ impl Manager {
                     Err(not_resumable("different_client"))
                 };
             let result = match resume {
+                Ok(Carried::Overloaded(until)) => {
+                    return Ok(Some(Attempt::overloaded(until, &exact.source)));
+                }
+                Ok(Carried::Started(result)) => Ok(result),
                 Err(cause)
                     if cause.code == ErrorCode::MoveNotSupported
                         || cause.code == ErrorCode::NotResumable =>
@@ -871,7 +944,7 @@ impl Manager {
                         },
                     )
                 }
-                result => result,
+                Err(cause) => Err(cause),
             };
             let cause = match result {
                 Ok(result) => {
@@ -911,7 +984,7 @@ impl Manager {
         (adapter, id): (&crate::claude::Generation, &str),
         (pick, mut admission): (Arc<super::super::managed_plan::Pick>, Admission),
         duty: Option<(&str, &Receipt)>,
-    ) -> Result<Result<JsonObject>> {
+    ) -> Result<Result<Carried>> {
         use super::super::{handovers, managed_plan, moves};
         let operations = self.project_role_operations(&exact.project.id);
         let _order = operations.lock().expect("role operations poisoned");
@@ -942,11 +1015,19 @@ impl Manager {
             };
             (target, role, location)
         };
+        pick.apply(&mut role);
+        let (choice, line) = go_on(service, store, &admission.episode, &role, duty.is_some())?;
+        if line.is_some()
+            && let Some(until) = managed_plan::overloaded_until(
+                &store.lock().expect("store poisoned"),
+                &pick.selected.tuple,
+            )?
+        {
+            return Ok(Ok(Carried::Overloaded(until)));
+        }
         if let Err(cause) = moves::prepare_recovery_resume(service, adapter, &target, id) {
             return Ok(Err(cause));
         }
-        pick.apply(&mut role);
-        let (choice, line) = go_on(service, store, &admission.episode, &role, duty.is_some())?;
         admission.line = line.is_some();
         let mut launch = match plan_role(
             service,
@@ -973,14 +1054,15 @@ impl Manager {
         launch.plan.generation.continuation = Some(choice);
         launch.recovery = Some(admission);
         launch.account_pick = Some(pick);
-        Ok(self.launch_role(
+        let launched = self.launch_role(
             service,
             store,
             duty.map(|(_, receipt)| receipt),
             &session,
             (launch, turn),
             false,
-        ))
+        );
+        Ok(launched.map(Carried::Started))
     }
 
     /// An idle Codex resume's proof where R3 has one (accounts.md 5.4): the
@@ -1150,6 +1232,14 @@ impl Manager {
             return stop(Attempt::Cancel("outside_authority"));
         }
         if let Err(failure) = check_lease(store, &role, &row, binding, false) {
+            if super::super::past::is_session_open(&failure) {
+                return stop(Attempt::Wait {
+                    reason: SESSION_OPEN,
+                    until: None,
+                    evidence: false,
+                    account: None,
+                });
+            }
             return give_up(
                 failure
                     .details
@@ -1362,7 +1452,11 @@ impl Manager {
                 Ok(store
                     .claude_lease(id, &role.id, binding.client)
                     .map_err(store_failure)?
-                    .is_some())
+                    .is_some()
+                    || store
+                        .session_terminal(binding.client, id, "")
+                        .map_err(store_failure)?
+                        .is_some())
             };
             let busy = |reason: &str, message: &str| {
                 error(

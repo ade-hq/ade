@@ -9,6 +9,7 @@ import type {
   Common_Account,
   Common_AccountClient,
   Common_AccountModelOption,
+  Common_AdapterRole,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 
@@ -91,6 +92,17 @@ export function shownAccount(
   return choice?.applies ? choice.account_id : preview?.next?.account_id;
 }
 
+/** The model and the effort of a role that waits: asked in the preview, then sent by the press. */
+export function namedArgs(role: {
+  model?: string | null;
+  effort?: string | null;
+}) {
+  return {
+    ...(role.model ? { model: role.model } : {}),
+    ...(role.effort ? { effort: role.effort } : {}),
+  };
+}
+
 /** What the press sends of the account it showed. */
 export function shownArgs(preview: LaunchPreview | undefined) {
   const account = shownAccount(preview);
@@ -105,7 +117,17 @@ export function planItem(preview: LaunchPreview | undefined, name: Name) {
 }
 
 const noAccount = (preview: LaunchPreview) =>
-  isPaused(preview) ? paused.planItem : text.byPlanNone;
+  isPaused(preview)
+    ? paused.planItem
+    : isOverloaded(preview)
+      ? text.byPlanOverloaded
+      : text.byPlanNone;
+
+/** The same on a line of its own, with the time of the next try. */
+const noAccountLine = (preview: LaunchPreview) =>
+  isOverloaded(preview)
+    ? text.byPlanOverloadedLine(preview.retry_at ?? undefined)
+    : noAccount(preview);
 
 /**
  * A press while the plan's item names no account starts nothing, it asks the plan again.
@@ -121,7 +143,19 @@ export function createUnnamedPress(unnamed: () => boolean) {
 
 /** Why such a press started nothing; without a preview the core gave no answer. */
 export const unnamedReason = (preview: LaunchPreview | undefined) =>
-  preview ? noAccount(preview) : strings.terminal.single.limitsUnavailable;
+  preview ? noAccountLine(preview) : strings.terminal.single.limitsUnavailable;
+
+/** `models`: the list of the account the plan names. It names a model better than its id does. */
+const givenModel = (
+  { model }: NonNullable<LaunchPreview["next"]>,
+  models: readonly Common_AccountModelOption[] | undefined,
+) => models?.find(({ id }) => id === model)?.display_name ?? modelName(model);
+
+/** The model of a replacement on the plan's account: the person has picked its client. */
+export const planModel = (
+  next: LaunchPreview["next"] | undefined,
+  models: readonly Common_AccountModelOption[] | undefined,
+) => (next ? text.planModel(givenModel(next, models)) : undefined);
 
 /**
  * What a new agent on the plan's item starts with, whatever client the form is on: the plan sets
@@ -131,15 +165,33 @@ export const unnamedReason = (preview: LaunchPreview | undefined) =>
 export function planPick(
   next: LaunchPreview["next"] | undefined,
   named: string | undefined,
-  /** The model list of that account, which names a model better than its id does. */
   models: readonly Common_AccountModelOption[] | undefined,
 ): string | undefined {
   if (!next || next.account_id !== named) return undefined;
-  const { client, model } = next;
   return text.planPick(
-    strings.accounts.clients[client],
-    models?.find(({ id }) => id === model)?.display_name ?? modelName(model),
+    strings.accounts.clients[next.client],
+    givenModel(next, models),
   );
+}
+
+/** A client and its model; without a model it starts on its own default. */
+export type LaunchPair = Pick<Common_AdapterRole, "client" | "model">;
+
+/**
+ * What a new session of the role runs. The plan sets the client and the model; an account the
+ * person chose keeps the role's model on the role's own client. `undefined`: the core names nobody.
+ */
+export function newSessionPair(
+  preview: LaunchPreview | undefined,
+  role: LaunchPair,
+): LaunchPair | undefined {
+  const choice = preview?.choice;
+  if (choice?.applies)
+    return choice.client === role.client
+      ? { client: role.client, model: role.model }
+      : { client: choice.client, model: null };
+  const next = preview?.next;
+  return next ? { client: next.client, model: next.model || null } : undefined;
 }
 
 /** The client of the account the plan's item names. */
@@ -155,6 +207,23 @@ export function planClient(
 /** The project is on pause: only the person starts an agent there, and knows of it first. */
 export const isPaused = (preview: LaunchPreview | undefined) =>
   preview?.reason === "project_paused";
+
+/** The provider has no capacity for the model now (pick.md, "An overloaded model"). */
+export const isOverloaded = (preview: LaunchPreview | undefined) =>
+  preview?.reason === "capacity_block";
+
+/** The line of a waiting role is a sentence then, too long for the account's column. */
+export const needsWholeRow = (preview: LaunchPreview | undefined) =>
+  isPaused(preview) || isOverloaded(preview);
+
+/**
+ * Of an overloaded model that the person named. The press starts it all the same, so this is said
+ * before it.
+ */
+export const overloadedLine = (preview: LaunchPreview | undefined) =>
+  isOverloaded(preview) && preview?.next
+    ? strings.core.overloaded.named(modelName(preview.next.model))
+    : undefined;
 
 export function choiceReason(reason: unknown, until: unknown): string {
   const words = text.reasons;
@@ -198,8 +267,12 @@ export function launchLine(
 ): string | undefined {
   if (!preview) return undefined;
   const line = accountLine(preview, session, current, name);
-  if (!isPaused(preview)) return line ?? text.byPlanNone;
-  return line === undefined ? noPlan : paused.starts(line);
+  if (isPaused(preview))
+    return line === undefined ? noPlan : paused.starts(line);
+  if (line === undefined) return noAccountLine(preview);
+  const starts = !(preview.choice?.applies && preview.choice.reason);
+  const overloaded = starts ? overloadedLine(preview) : undefined;
+  return overloaded ? `${overloaded} ${line}` : line;
 }
 
 /** `undefined`: neither the person's choice nor the plan gives an account. */

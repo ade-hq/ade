@@ -813,6 +813,7 @@
       "mention": "OpenAI Blossom",
       "prefix": "ui/src/clients/marks/",
       "files": [
+        "ui/src/clients/marks/OAI_OpenAI-Blossom_Black.svg",
         "ui/src/clients/marks/OAI_OpenAI-Blossom_White.svg"
       ],
       "notice": "ui/src/clients/marks/SOURCES.md",

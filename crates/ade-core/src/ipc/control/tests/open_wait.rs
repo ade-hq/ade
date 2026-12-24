@@ -134,14 +134,19 @@ impl Agent {
 
     /// `ade event wait` in the background, open once this returns.
     async fn waits(&self, core: &Core, conditions: Value) -> Client {
+        let service = core.service();
+        let calls = || service.mail.waits.calls(&self.terminal, 1);
+        let before = calls();
         let (mut wait, _) = core.capability(&self.launch).await;
         let args = json!({"for": conditions, "wait_ms": 20_000});
         wait.send(&json!({"t": "req", "id": 1, "op": "event.wait", "args": args}))
             .await;
-        // An answer on the same connection proves that the core has read the wait.
-        wait.send(&json!({"t": "req", "id": 2, "op": "control.context", "args": {}}))
-            .await;
-        assert_eq!(wait.read().await["id"], 2);
+        // The core reads a wait beside the connection's other requests, so only its list proves
+        // that the wait is open.
+        until("the open wait", || {
+            calls().iter().any(|call| !before.contains(call))
+        })
+        .await;
         wait
     }
 

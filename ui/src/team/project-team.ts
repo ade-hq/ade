@@ -24,6 +24,7 @@ import {
 } from "solid-js";
 import { ProjectsSourceContext } from "../data/projects-source";
 import { createTeamSession, type TeamSession } from "./session";
+import { stoppedOf } from "./stop";
 import type { RoleTask } from "../core/CoreRoster";
 import {
   TeamSourceContext,
@@ -177,7 +178,7 @@ export function roleTask(
   return {
     key: first.id,
     title: first.title,
-    ended: first.holderEnded ?? null,
+    ended: stoppedOf(first),
     more: held.length - 1,
   };
 }

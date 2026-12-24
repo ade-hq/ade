@@ -1735,6 +1735,10 @@ impl CallTrace {
             "error": error,
             "elapsed_ms": self.received_at.elapsed().as_millis(),
         });
+        // Every error response passes here: the operation and the code only (logging.md 3).
+        if let Some(code) = error {
+            tracing::warn!(op = %self.op, code = %crate::log::wire(&code), "request failed");
+        }
         service.platform.trace.emit(
             &tag.to_string(),
             None,
@@ -1894,9 +1898,12 @@ fn dispatch_module(
         Request::WorktreePin(call) => service.with_git_context(store, |context| {
             git_response(git::pin_worktree(context, &call.args))
         }),
-        Request::WorktreeCleanupPlan(call) => service.with_git_context(store, |context| {
-            git_response(git::cleanup_plan(context, &call.args))
-        }),
+        Request::WorktreeCleanupPlan(call) => {
+            let settings = service.cleanup_settings(&call.args.project_id);
+            service.with_git_context(store, |context| {
+                git_response(git::cleanup_plan(context, &call.args).map(|plan| settings.on(plan)))
+            })
+        }
         Request::WorktreeCleanupLog(call) => service.with_git_context(store, |context| {
             git_response(git::cleanup_log(context, &call.args))
         }),
@@ -1915,12 +1922,21 @@ fn dispatch_module(
                     .map(|approval| approval.approval_id.as_str()),
             );
             service.with_git_context(store, |context| {
-                git_response(git::create_worktree_with_approval(
+                let created = git::create_worktree_with_approval(
                     context,
                     request,
                     call.args.clone(),
                     Some((service, &approval)),
-                ))
+                );
+                match &created {
+                    Ok(result) => tracing::info!(
+                        worktree = %result.worktree.id,
+                        project = %result.worktree.project_id,
+                        "worktree created"
+                    ),
+                    Err(error) => tracing::warn!(code = %error.code, "worktree create failed"),
+                }
+                git_response(created)
             })
         }
         Request::WorktreeRemove(call) => {
@@ -1932,12 +1948,21 @@ fn dispatch_module(
                     .map(|approval| approval.approval_id.as_str()),
             );
             service.with_git_context(store, |context| {
-                git_response(git::remove_worktree_with_approval(
+                let removed = git::remove_worktree_with_approval(
                     context,
                     request,
                     call.args.clone(),
                     Some((service, &approval)),
-                ))
+                );
+                match &removed {
+                    Ok(_) => tracing::info!(worktree = %call.args.worktree_id, "worktree removed"),
+                    Err(error) => tracing::warn!(
+                        worktree = %call.args.worktree_id,
+                        code = %error.code,
+                        "worktree remove failed"
+                    ),
+                }
+                git_response(removed)
             })
         }
         Request::ProjectList(call) => service.with_git_context(store, |context| {

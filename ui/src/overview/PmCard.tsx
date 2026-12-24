@@ -18,11 +18,11 @@ import { ClientName } from "../clients/ClientMark";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import {
   createRoleAccount,
-  rosterModel,
   rosterTone,
   type CoreProjectRoster,
 } from "../core/CoreRoster";
 import type { ProjectTerminalActions } from "../core/ProjectTerminals";
+import { rosterModel } from "../core/roster-model";
 import { roleStateLabel } from "../core/RoleTabHeader";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";

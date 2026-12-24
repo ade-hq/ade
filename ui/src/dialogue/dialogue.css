@@ -64,6 +64,24 @@
   font-weight: 600;
 }
 
+/* ADE-585: the line has a row of its own between the state and the buttons. */
+.stopped-role:has(> .ended-unreported) {
+  max-inline-size: 36rem;
+}
+
+.stopped-role > .ended-unreported {
+  flex: 1 0 100%;
+  font-weight: 400;
+}
+
+/* In the head: the pane is taller than a phone's screen, and its end is out of sight. */
+.dialogue-head > .ended-unreported {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 .role-view-terminal:has(> .stopped-role):not(:has(> .transcript-drawer)) {
   align-content: center;
   min-block-size: 18rem;
@@ -131,6 +149,11 @@
      opening in the terminal changes; the terminal keeps the rest. */
   .role-view[data-role] {
     grid-template-columns: minmax(0, 1fr) clamp(18rem, 34%, 26rem);
+  }
+
+  /* ADE-585: the stopped card beside the dialogue says it. */
+  .dialogue:not([data-managed]) .ended-unreported {
+    display: none;
   }
 }
 
@@ -447,8 +470,20 @@
   flex: 1 1 14rem;
   min-inline-size: min(100%, 12rem);
   max-inline-size: 100%;
+}
+
+/* Reads as the window's other fields (.composer textarea in team.css); the
+   answer to a question is the same field, also outside the composer. */
+.managed-composer textarea,
+.managed-question textarea {
+  min-block-size: var(--touch-target);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-ui);
   resize: vertical;
-  font: inherit;
 }
 
 .managed-composer button,
@@ -599,8 +634,6 @@
 .managed-question textarea {
   inline-size: 100%;
   min-inline-size: 0;
-  resize: vertical;
-  font: inherit;
 }
 
 .managed-approval .managed-actions > button {

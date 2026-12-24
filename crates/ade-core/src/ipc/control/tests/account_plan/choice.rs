@@ -701,6 +701,37 @@ async fn a_handover_of_the_model_alone_starts_that_model_on_the_plans_account() 
     assert_eq!(person_choice(&core, &role.started), None);
 }
 
+/// Event: the person replaces an agent, picks an effort and leaves the model on its default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_of_the_effort_alone_starts_the_plans_model_with_it() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    // Nothing moves on its own here: the press does it.
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    // The table has no such effort for the model it gives, so the effort is the person's.
+    let wanted = ["claude-sonnet-5-5", "low"];
+    super::keep_model::assert_unlisted(&core, &pair.project, wanted);
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    pair.first.reading(&core, 100, now() + HOUR);
+    let args = role.args(
+        1,
+        json!({"client":"claude_code", "model":null, "effort":wanted[1],
+            "expect_account_id":pair.second.id,
+            "handover":{"note":"skip", "confirm":false}}),
+    );
+    let pressed =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let launch = last_launch(&core);
+    assert_home(&launch, &pair.second);
+    let current = json!({"id":role.terminal()["id"], "generation":2});
+    let _proof = verified_claude(&core, &current, &launch, false).await;
+    assert_account(ok(&pressed.await.unwrap()), &pair.second);
+    super::keep_model::assert_on(&core, &role.started, &launch, wanted).await;
+}
+
 /// What a start or a relaunch says when the plan gives no account: the code, and the reasons of
 /// each account.
 fn no_account(response: &Value, accounts: &[&Account]) -> Vec<Value> {

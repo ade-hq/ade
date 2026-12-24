@@ -19,6 +19,7 @@ mod own_skills;
 mod plan_editor;
 mod profile_recovery;
 pub(crate) use launch::{CODEX_OVERRIDES, QWEN_RUNTIME_VARIABLE, is_account_variable, plain_home};
+pub(crate) use models::{model_id, valid_effort};
 pub(crate) use profile_recovery::ProfileRoleChoice;
 pub(crate) mod limits;
 pub(crate) mod moves;

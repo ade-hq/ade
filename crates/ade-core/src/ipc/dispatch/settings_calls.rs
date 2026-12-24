@@ -2,13 +2,14 @@ use serde_json::{Value, json};
 
 use super::{autostart_result, error, internal, module_error, not_found, object};
 use crate::{
-    settings::{Definition, Scope, definition},
+    settings::{CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE, Definition, Scope, definition},
     supervisor::{Service, settings::NEW_ROLES_PERMISSION},
     wire::{
         JsonObject,
         common::{Error, ErrorCode, Principal, PrincipalKind},
         control::SetAgentModeArgs,
         settings::SettingResult,
+        worktrees::CleanupMode,
     },
 };
 
@@ -59,6 +60,16 @@ impl Service {
                         ),
                         false,
                         json!({"what": id}),
+                    ));
+                }
+                if let SettingChange::Set(value) = change
+                    && let Some(not_yet) = setting.not_yet(value)
+                {
+                    return Err(error(
+                        ErrorCode::InvalidArgument,
+                        &not_yet.reason.en,
+                        false,
+                        json!({"pointer": "/args/value", "id": id, "reason": "not_yet_available"}),
                     ));
                 }
                 Some(match change {
@@ -132,6 +143,7 @@ impl Service {
     ) -> Result<(Value, bool)> {
         match setting.id.as_str() {
             "language"
+            | "theme"
             | "terminal_screen_reader"
             | "terminal_option_as_meta"
             | "developer_mode"
@@ -142,6 +154,17 @@ impl Service {
                     preference.unwrap_or_else(|| setting.default.clone()),
                     configured,
                 ))
+            }
+            CLEANUP_MODE | CLEANUP_DAYS | CLEANUP_PROJECT_MODE => {
+                let saved = self.ui_preference(&setting.id, project, change)?;
+                let configured = saved.is_some();
+                let value = match saved {
+                    // The plan counts it as `off` too (core-ipc 4.4.9).
+                    Some(value) if setting.not_yet(&value).is_some() => json!(CleanupMode::Off),
+                    Some(value) => value,
+                    None => setting.default.clone(),
+                };
+                Ok((value, configured))
             }
             "start_at_login" => {
                 let result = match change {
