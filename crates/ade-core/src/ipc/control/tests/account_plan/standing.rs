@@ -147,31 +147,42 @@ impl Role {
     }
 }
 
+/// Changes the store under the core's own lock. The core reads a generation, an account or a
+/// recovery and saves it whole in one hold: a write beside the lock would be lost in that save.
+fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
+    let store = store(core);
+    let _held = store.lock().unwrap();
+    write()
+}
+
 /// Moves the stored times instead of waiting: the roles came to the limit two hours ago, and it
 /// was read then.
 fn two_hours_ago(core: &Core, pair: &Pair, roles: &[&Role], reset: i64) {
-    let db = core.db();
-    for role in roles {
-        let moved = db
-            .execute(
-                "UPDATE generations
-                 SET launch = json_set(launch, '$.adapter.binding.state_since', ?2)
-                 WHERE terminal_id = ?1",
-                params![
-                    role.terminal["id"].as_str(),
-                    timestamp(now() - 120 * MINUTE)
-                ],
-            )
-            .unwrap();
-        assert_eq!(moved, 1);
-    }
-    five_hour(core, &pair.first, (100, reset), now() - 110 * MINUTE);
+    under_lock(core, || {
+        let db = core.db();
+        for role in roles {
+            let moved = db
+                .execute(
+                    "UPDATE generations
+                     SET launch = json_set(launch, '$.adapter.binding.state_since', ?2)
+                     WHERE terminal_id = ?1",
+                    params![
+                        role.terminal["id"].as_str(),
+                        timestamp(now() - 120 * MINUTE)
+                    ],
+                )
+                .unwrap();
+            assert_eq!(moved, 1);
+        }
+        pair.first
+            .reading_at(core, 100, reset, now() - 110 * MINUTE);
+    });
 }
 
 /// One write: a pass that saw the reading as taken just now would not ask the vendor beside it,
 /// and would ask again only a minute later.
 fn five_hour(core: &Core, account: &Account, (used, reset): (u8, i64), read_at: i64) {
-    account.reading_at(core, used, reset, read_at);
+    under_lock(core, || account.reading_at(core, used, reset, read_at));
 }
 
 fn stored(core: &Core, account: &Account) -> Value {

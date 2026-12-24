@@ -146,21 +146,24 @@ impl Commands {
 /// `has_room_after` for a tab that has had several generations.
 async fn has_room(core: &Core, pair: &Pair, role: &Role, reset: i64) {
     let stood = traced(core, STANDS);
-    let moved = core
-        .db()
-        .execute(
-            "UPDATE generations
-             SET launch = json_set(launch, '$.adapter.binding.state_since', ?3)
-             WHERE terminal_id = ?1 AND n = ?2",
-            params![
-                role.terminal["id"].as_str(),
-                role.terminal["generation"].as_i64(),
-                timestamp(now() - 120 * MINUTE)
-            ],
-        )
-        .unwrap();
-    assert_eq!(moved, 1);
-    five_hour(core, &pair.first, (100, reset), now() - 110 * MINUTE);
+    under_lock(core, || {
+        let moved = core
+            .db()
+            .execute(
+                "UPDATE generations
+                 SET launch = json_set(launch, '$.adapter.binding.state_since', ?3)
+                 WHERE terminal_id = ?1 AND n = ?2",
+                params![
+                    role.terminal["id"].as_str(),
+                    role.terminal["generation"].as_i64(),
+                    timestamp(now() - 120 * MINUTE)
+                ],
+            )
+            .unwrap();
+        assert_eq!(moved, 1);
+        pair.first
+            .reading_at(core, 100, reset, now() - 110 * MINUTE);
+    });
     two_looks(core).await;
     assert_eq!(awaited(core, role), Some((reset, false)));
     room(core, pair, MINUTE + 1000);
@@ -258,9 +261,8 @@ fn episodes(core: &Core, role: &Role) -> i64 {
 
 /// One value of the generation's stored binding.
 fn bind(core: &Core, role: &Role, path: &str, value: &str) {
-    let moved = core
-        .db()
-        .execute(
+    let moved = under_lock(core, || {
+        core.db().execute(
             "UPDATE generations SET launch = json_set(launch, ?2, ?3) WHERE terminal_id = ?1",
             params![
                 role.terminal["id"].as_str(),
@@ -268,8 +270,8 @@ fn bind(core: &Core, role: &Role, path: &str, value: &str) {
                 value
             ],
         )
-        .unwrap();
-    assert_eq!(moved, 1);
+    });
+    assert_eq!(moved.unwrap(), 1);
 }
 
 fn account(core: &Core, account: &Account, column: &str, value: Option<&str>) {
@@ -798,10 +800,12 @@ async fn a_reading_that_an_attempt_took_itself_wakes_no_other_attempt() {
     vendor.says(100, reset);
     let asked = vendor.asked();
     five_hour(&core, &pair.first, (2, reset), now() - 10 * MINUTE);
-    let moved = core.db().execute(
-        "UPDATE recovery_episodes SET due_at = 0 WHERE role_id = ?1 AND state = 'waiting'",
-        [role.id.as_str()],
-    );
+    let moved = under_lock(&core, || {
+        core.db().execute(
+            "UPDATE recovery_episodes SET due_at = 0 WHERE role_id = ?1 AND state = 'waiting'",
+            [role.id.as_str()],
+        )
+    });
     assert_eq!(moved.unwrap(), 1);
     let due = wait("the wait for the limit", || {
         next_look(&core, &role, "limit")
