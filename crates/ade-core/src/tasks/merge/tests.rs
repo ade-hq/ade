@@ -6,6 +6,8 @@ use std::{
 use super::*;
 use crate::wire::{common::Principal, tasks::TaskHolder};
 
+mod no_checks_tests;
+
 const ORIGIN: &str = "https://github.com/ade-hq/ade.git";
 
 struct Repo {

@@ -717,7 +717,7 @@ With `ci`:
 
 - `newer_than` names a CI receipt. The condition then holds only for a later run or attempt of that receipt's check, once the required checks are final again.
 - `attempt` names a run and an attempt number, and the condition holds when that attempt's checks are final. An attempt that does not exist yet is waited for.
-- While the wait is open the core reads that commit's checks by 5.3. With policy `none` the condition is refused (`conflict`, `details.reason: "ci_not_required"`), since it would never hold.
+- While the wait is open the core reads that commit's checks by 5.3. With policy `none` the condition is refused (`conflict`, `details.reason: "ci_not_required"`), since it would never hold. So it is when a reading finds that the repository has no checks (5.3), with `details.reason: "no_checks"` and the message "This repository has no checks".
 
 Event: the checks fail because a package server was down, the lead reruns them, and a plain wait answers with the old failure before the new attempt is listed.
 
@@ -851,7 +851,7 @@ The receipt is `accepted` when the deciding run is complete and all of this hold
 
 A condition the requirement does not name is not checked, except the first and `malformed`, which always are.
 
-`TaskSummary.ci`: `none` when the policy requires no CI; `missing` when a required check has no run on the head; `running`; `passed` when all are accepted; `failed` when one is final and not accepted; `unavailable`.
+`TaskSummary.ci`: `none` when the policy requires no CI, and when the mode is `all` and the repository has no checks (below), which `ci_reason: "no_checks"` then says on an open task and the merge receipt (5.5) of a closed one; `missing` when a required check has no run on the head; `running`; `passed` when all are accepted; `failed` when one is final and not accepted; `unavailable`.
 
 CI that stands still. `TaskSummary.ci_standing` stands beside `ci`, which keeps its value, and is absent when nothing stands still. It blocks nothing and never counts as a failure, also not in 5.4. It is worked out for the commit of an open task while `ci` is `running` or `missing`, for each attempt of a workflow run and for each check of another app.
 
@@ -869,6 +869,16 @@ This takes one more answer, `GET /repos/{owner}/{repo}/actions/runs?head_sha={sh
 Policy modes: `required` names the checks. `all` asks for every check run on the commit: each name's newest one is complete with `success`, `neutral` or `skipped`, and at least one is a `success`. `none` asks for nothing. A project whose `origin` is not on GitHub can use only `none` in this version (O-4).
 In `all`, the workflow runs of those checks must also be completed before CI passes.
 
+**A repository without checks.** `all` waits for no check that will never come. When GitHub lists no check run on a commit, now or in an earlier reading, the core looks for a sign that one will. The first sign found keeps the commit `missing`, and so does an answer that cannot be read:
+
+1. A `.yml` or `.yaml` file in `.github/workflows` of the commit, or of the tip of its target branch as last fetched. GitHub runs "workflow files that are present in the associated commit SHA or Git ref of the event" ([workflows](https://docs.github.com/en/actions/concepts/workflows-and-actions/workflows)), and for a pull request that is its merge with the target ([events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). Git answers here without a request. Any file counts, also one that never runs on such a commit.
+2. On the tip of the target branch, checks of an app other than `github-actions`, or a commit status. What reports there will report on the commit too, only later. GitHub's own jobs on a default branch, as Dependabot's, say nothing about the commit. The answer holds for that tip as long as something is there. That nothing is there holds for ten minutes, and only in the background: a merge check and a hand-in ask anew. Event: a merge moves the target, its CI reports a minute later, and the next task is checked before its own commit has a report.
+3. On the commit itself, a check suite with checks, one of `github-actions`, or one younger than ten minutes; and a commit status. Every app that may write checks gets a suite with each push and most never use it, so an old empty one says nothing.
+
+Without a sign `ci` is `none` with `ci_reason: "no_checks"`, and `ci_passed` is `not_required` with the reason `no_checks`. Where a merge lists its conditions, on the task and in the answer to an agent this reads "This repository has no checks", never as passed. It holds for `all` wherever it comes from, since a project on GitHub starts with it, and for a hand-in that needs `all`. `required` names its checks and always waits for them. adehq does not read commit statuses as results: a repository whose CI reports only them keeps the lock.
+
+Points 2 and 3 are `GET /repos/{owner}/{repo}/commits/{sha}/check-suites` ([check suites](https://docs.github.com/en/rest/checks/suites)) and `GET .../commits/{sha}/status` ([commit statuses](https://docs.github.com/en/rest/commits/statuses)), whose `total_count` alone is read, since its `state` is `pending` without a status too. So such a commit costs three requests in place of one, and two more for each new tip of its target. Then it is not asked about again in the background, where a `missing` one is asked about every minute. A merge check and a hand-in ask for all five anew.
+
 ADE starts no CI run. A project that needs a push or a script to start its full gate, as this repository does with `scripts/ci/full-gate.mjs`, lets the lead run it, and the receipt reader finds the result by the commit.
 
 ### 5.4 The merge check
@@ -880,7 +890,7 @@ The `integration_head` is the last member's head: the commit the target will be 
 | Item | For | Passes when | Evidence | `reason` of `fail` or `pending` |
 | --- | --- | --- | --- | --- |
 | `base_contained` | all | the target branch's tip is the first member's base and an ancestor of its head; each further member's base is the head before it | Git; for a remote target `git ls-remote <remote> refs/heads/<branch>` | `behind`, `stack_order`, `nothing_to_merge`, `target_unknown` |
-| `ci_passed` | all | 5.3, on `integration_head`, read just now; `not_required` with mode `none` | `TaskCiReceipt`, with run, attempt and check id | `missing`, `running` (pending), `unavailable` (pending), or the value of `refused` |
+| `ci_passed` | all | 5.3, on `integration_head`, read just now; `not_required` with mode `none`, and with the reason `no_checks` when the repository has none | `TaskCiReceipt`, with run, attempt and check id | `missing`, `running` (pending), `unavailable` (pending), or the value of `refused` |
 | `head_is_tip` | each | its head is the tip of the task's branch | Git | `moved`, `no_branch` |
 | `worktree_clean` | each | the task's worktree is clean as in 2.2, untracked files included; `not_required` when it is gone, since nothing unsaved is left in it | Git | `dirty` |
 | `review_approved` | each | the newest receipt covers the subject (5.2), and is an independent `approve` or the lead's verification | `covered_by` | `none`, `stale`, `changes`, `other_content` (5.5) |
@@ -1365,7 +1375,7 @@ Queue creation and blocking reason changes record `dispatch_queued` in the task 
 | `round_limit` | `round`, `max_rounds` | 5.2 |
 | `merge_refused` | `items`: each that fails or is pending, as `{name, task_id, reason}`, `task_id` null for the two about the whole update | 2.6, 5.5 |
 
-From the general vocabulary: `not_found` with `details.kind` `project`, `task`, `role`, `assignment`, `message`, `report`, `finding` or `branch`; `already_exists` for a key; `permission_denied` with the reasons of control 6.3, also for a target that does not exist when the caller is not the owner; `unavailable` with `details.dependency` `git` or, new, `github`; and `conflict` with the `details.reason` values named above: `single_agent_project`, `no_mailbox`, `ci_not_required`, `author_running`, `other_worktree`, `other_report`, `has_commit`, `not_pushed`, `handin_checks`, `commit_not_local`, `not_on_target`, `not_this_head`, `reopen_limit`, `changed`, `already_archived`, `other_target` with `targets`.
+From the general vocabulary: `not_found` with `details.kind` `project`, `task`, `role`, `assignment`, `message`, `report`, `finding` or `branch`; `already_exists` for a key; `permission_denied` with the reasons of control 6.3, also for a target that does not exist when the caller is not the owner; `unavailable` with `details.dependency` `git` or, new, `github`; and `conflict` with the `details.reason` values named above: `single_agent_project`, `no_mailbox`, `ci_not_required`, `no_checks`, `author_running`, `other_worktree`, `other_report`, `has_commit`, `not_pushed`, `handin_checks`, `commit_not_local`, `not_on_target`, `not_this_head`, `reopen_limit`, `changed`, `already_archived`, `other_target` with `targets`.
 
 ### 7.6 Schemas: `common.schema.json` additions
 
@@ -1460,6 +1470,7 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
     "stacked_on": { "description": "The unmerged task this one builds on.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
     "review": { "oneOf": [{ "type": "object", "required": ["rounds_used", "max_rounds", "verdict", "accepted_by", "covers"], "properties": { "rounds_used": { "description": "Independent reviews since the task was last opened.", "type": "integer", "minimum": 0 }, "max_rounds": { "type": "integer", "minimum": 1, "maximum": 10 }, "verdict": { "enum": ["approve", "changes", null] }, "accepted_by": { "enum": ["review", "lead", null] }, "covers": { "description": "Whether the newest receipt covers what the task offers now (tasks.md 5.2).", "type": "boolean" } } }, { "type": "null" }] },
     "ci": { "description": "The required checks of head (tasks.md 5.3).", "enum": ["none", "missing", "running", "passed", "failed", "unavailable"] },
+    "ci_reason": { "description": "Why ci is none although the checks are asked for: the repository has none (tasks.md 5.3). Absent otherwise.", "enum": ["no_checks"] },
     "ci_standing": { "description": "Absent when nothing stands still.", "$ref": "#/$defs/TaskCiStanding" },
     "ci_told": { "description": "While CI is failed or stalled: the roles its notice goes to beside the lead or plan holder, that is the author and the PM (tasks.md 5.3). Empty when neither exists, absent otherwise.", "type": "array", "maxItems": 2, "items": { "$ref": "#/$defs/Uuid7" } },
     "not_done": { "description": "What the ready returns left out (strictness.md 6). Absent while nothing was handed in, and for a hand-in from before this field.", "$ref": "#/$defs/TaskNotDone" },
@@ -1552,7 +1563,7 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
   "TaskMergeCheckItem": { "type": "object", "required": ["name", "state", "reason", "evidence"], "properties": {
     "name": { "enum": ["head_is_tip", "base_contained", "worktree_clean", "review_approved", "review_independent", "findings_settled", "files_named", "ci_passed", "no_attribution"] },
     "state": { "enum": ["pass", "fail", "pending", "not_required"] },
-    "reason": { "description": "A short code for fail and pending (tasks.md 5.4).", "type": ["string", "null"], "maxLength": 64 },
+    "reason": { "description": "A short code for fail and pending, and no_checks for a ci_passed that is not_required because the repository has no checks (tasks.md 5.4).", "type": ["string", "null"], "maxLength": 64 },
     "evidence": { "description": "Ids of the receipts and the commits the check read.", "type": "object", "properties": { "receipt_ids": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/Uuid7" } }, "commits": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/CommitId" } }, "detail": { "type": "string", "maxLength": 2000 } } } } },
   "TaskMergeMember": { "description": "One task of a merge, in order.", "type": "object", "required": ["task_id", "subject", "items", "covered_by", "commits"], "properties": {
     "task_id": { "$ref": "#/$defs/Uuid7" }, "subject": { "$ref": "#/$defs/TaskSubject" }, "items": { "description": "head_is_tip, worktree_clean, review_approved, review_independent, findings_settled, files_named, no_attribution.", "type": "array", "minItems": 7, "maxItems": 7, "items": { "$ref": "#/$defs/TaskMergeCheckItem" } },

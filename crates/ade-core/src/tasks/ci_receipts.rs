@@ -34,6 +34,7 @@ use crate::{
 
 use super::TaskFault;
 
+mod silent;
 pub(crate) mod standing;
 
 const OPEN_PERIOD: Duration = Duration::from_secs(60);
@@ -197,6 +198,8 @@ fn refusal(
 
 pub(crate) struct CiResult {
     pub state: State,
+    /// Why the state is `none` although checks are asked for: the repository has none.
+    pub no_checks: bool,
     pub receipts: Vec<TaskCiReceipt>,
     failing_check: Option<u64>,
 }
@@ -205,6 +208,7 @@ impl CiResult {
     fn without_receipts(state: State) -> Self {
         Self {
             state,
+            no_checks: false,
             receipts: Vec::new(),
             failing_check: None,
         }
@@ -313,6 +317,7 @@ fn assess_checks(
     };
     CiResult {
         state,
+        no_checks: false,
         receipts,
         failing_check,
     }
@@ -373,6 +378,7 @@ pub(crate) struct Reader {
     reads: Mutex<()>,
     observed: Mutex<HashMap<Target, Observation>>,
     standing: Mutex<HashMap<Target, standing::Seen>>,
+    silent: Mutex<silent::Memory>,
     waits: Mutex<Waits>,
     stopping: AtomicBool,
     updated: tokio::sync::Notify,
@@ -485,6 +491,12 @@ impl Reader {
         }
         self.show_ci(store, task)
     }
+
+    /// By the last reading of the commit.
+    fn has_no_checks(&self, target: &Target) -> bool {
+        let silent = self.silent.lock().expect("CI memory poisoned");
+        silent.has(target)
+    }
 }
 
 /// The shared hand-in and merge check. A failed fresh read always yields
@@ -514,6 +526,13 @@ pub(crate) fn read_for_merge(
 
 fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiResult, ()> {
     refresh_checks(service, target, background, None)
+}
+
+/// What the core reads on its own.
+#[cfg(test)]
+pub(crate) fn read_in_background(service: &Service, project_id: &str, head: &str) -> CiResult {
+    let target = Target::new(project_id, head, TaskWaitForChecks::Merge);
+    refresh(service, &target, true).unwrap()
 }
 
 /// `asked`: what the caller already holds and compares again itself. Else the target's own.
@@ -570,6 +589,7 @@ fn refresh_checks(
     });
     let at = now();
     let publish = background && target.scope == TaskWaitForChecks::Merge;
+    let mut no_checks = false;
     let reading = binding.and_then(|binding| {
         let operation = Operation::ReadCommitChecks;
         if by_step && !service.hosts.supports(binding.as_ref(), operation) {
@@ -586,6 +606,16 @@ fn refresh_checks(
                 cached: if background { &old } else { &[] },
             },
         )?;
+        if checks == TaskCiChecks::All
+            && reading.receipts.is_empty()
+            && old.is_empty()
+            && let Some(binding) = &binding
+            && silent::expected(service, &store, &project, binding, target, at, background)
+                == Ok(false)
+        {
+            no_checks = true;
+            return Ok(None);
+        }
         let standing = binding.filter(|_| publish).map(|binding| {
             standing::read(service, &store, &binding, target, &checks, &reading, at)
         });
@@ -609,6 +639,11 @@ fn refresh_checks(
         || wanted(&store)? != checks
     {
         return Err(());
+    }
+    if reading.is_ok() {
+        let silent = &service.ci_receipts.silent;
+        let mut silent = silent.lock().expect("CI memory poisoned");
+        silent.note(target, no_checks);
     }
     let result = match reading {
         Ok(Some((mut receipts, standing))) => {
@@ -655,7 +690,8 @@ fn refresh_checks(
             result
         }
         unread => {
-            // Where the origin has no checks to read, a step adds no lock (strictness.md 2).
+            // Nothing to wait for: the repository has no checks, or a step asks for those of an
+            // origin where adehq reads none (strictness.md 2).
             let nothing = unread.is_ok().then(|| (State::None, HashSet::new()));
             let state = if nothing.is_some() {
                 State::None
@@ -675,7 +711,10 @@ fn refresh_checks(
                     }
                 }
             }
-            CiResult::without_receipts(state)
+            CiResult {
+                no_checks,
+                ..CiResult::without_receipts(state)
+            }
         }
     };
     service.ci_receipts.updated.notify_waiters();
@@ -736,6 +775,12 @@ fn poll(service: &Service) {
         .lock()
         .expect("CI standings poisoned")
         .retain(|target, _| observed.contains_key(target));
+    service
+        .ci_receipts
+        .silent
+        .lock()
+        .expect("CI memory poisoned")
+        .retain(|target| observed.contains_key(target));
     // Read the oldest eligible target first so a busy project cannot starve another.
     let at = now();
     let due = targets
@@ -892,6 +937,7 @@ impl Condition {
         {
             match observed.summary() {
                 State::Passed | State::Failed => {}
+                State::None if reader.has_no_checks(&self.target) => return Err(no_checks()),
                 State::None => return Err(ci_not_required()),
                 _ => return Ok(None),
             }
@@ -933,6 +979,15 @@ fn ci_not_required() -> TaskFault {
         "This project does not require CI for the selected check",
         false,
         json!({"reason": "ci_not_required"}),
+    )
+}
+
+fn no_checks() -> TaskFault {
+    error(
+        ErrorCode::Conflict,
+        "This repository has no checks",
+        false,
+        json!({"reason": "no_checks"}),
     )
 }
 

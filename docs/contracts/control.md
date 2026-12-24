@@ -437,7 +437,7 @@ Event for the terms: a lead starts a worker without naming an account, the card 
 | `denied` | kept for 10 minutes; the same request in that time gets `approval_invalid`, `reason: "denied"`, and no new card |
 | `used`, `expired` | final |
 
-The approval of a proposed step goes from `pending` to `used` with the owner's yes: the core sets the step itself, so the request does not come again ([strictness.md](strictness.md) 4).
+The approval of a proposed step goes from `pending` to `used` with the owner's yes: the core sets the step itself, so the request does not come again ([strictness.md](strictness.md) 4). While it is pending, the same request gets a new card if the step of the branch or the project changed, and the older one expires.
 
 Approvals live in the core's memory. A restart ends the role tabs that asked, and a caller from outside asks again.
 

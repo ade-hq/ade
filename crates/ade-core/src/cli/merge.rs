@@ -150,29 +150,38 @@ fn print(result: &Value, json_output: bool) {
         println!("{result}");
         return;
     }
+    for line in lines(result) {
+        println!("{line}");
+    }
+}
+
+fn lines(result: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
     let check = &result["check"];
     let receipt = &result["receipt"];
     let details = if check.is_object() {
-        println!(
-            "{}",
-            if check["ready"] == true {
-                "ready"
-            } else {
-                "refused"
-            }
-        );
+        let ready = check["ready"] == true;
+        lines.push(String::from(if ready { "ready" } else { "refused" }));
         check
     } else {
-        println!("{} {}", field(receipt, "state"), field(receipt, "id"));
+        lines.push(format!(
+            "{} {}",
+            field(receipt, "state"),
+            field(receipt, "id")
+        ));
         receipt
     };
+    if items(details, "items").any(|item| item["reason"] == "no_checks") {
+        lines.push("This repository has no checks".into());
+    }
     for member in items(details, "members") {
         let id = field(member, "task_id");
         let key = items(result, "tasks")
             .find(|task| task["id"] == id)
             .map_or(id, |task| field(task, "key"));
-        println!("{key} {}", field(&member["subject"], "head"));
+        lines.push(format!("{key} {}", field(&member["subject"], "head")));
     }
+    lines
 }
 
 #[cfg(test)]
@@ -192,5 +201,19 @@ mod tests {
         assert!(!same_tasks(&receipt, &[&first, &third]));
         assert!(!same_tasks(&receipt, &[&first]));
         assert!(!same_tasks(&receipt, &[&first, &second, &third]));
+    }
+
+    /// Event: an agent asks whether it may merge in a repository without checks.
+    #[test]
+    fn a_merge_that_waited_for_no_checks_says_why() {
+        let answer = |reason: Value| {
+            json!({"check":{"ready":true,"items":[
+                {"name":"base_contained","state":"pass","reason":null},
+                {"name":"ci_passed","state":"not_required","reason":reason}
+            ],"members":[]}})
+        };
+        let said = ["ready", "This repository has no checks"];
+        assert_eq!(lines(&answer(json!("no_checks"))), said);
+        assert_eq!(lines(&answer(Value::Null)), ["ready"]);
     }
 }

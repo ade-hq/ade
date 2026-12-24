@@ -12,8 +12,9 @@ use crate::{
     strictness::merge_checks,
     supervisor::{Service, timestamp},
     wire::tasks::{
-        TaskCiChecks, TaskCiRequirement, TaskCiStanding, TaskCiStandingState as Standstill,
-        TaskNoticeRun, TaskState, TaskSummary, TaskWaitForChecks,
+        TaskCiChecks, TaskCiReason, TaskCiRequirement, TaskCiStanding,
+        TaskCiStandingState as Standstill, TaskNoticeRun, TaskState, TaskSummary,
+        TaskWaitForChecks,
     },
 };
 
@@ -457,9 +458,11 @@ impl Reader {
         before.as_ref() != shown(found)
     }
 
-    /// Put on the task what stands still on its commit, and who was told of
-    /// failed or stalled CI. Nobody is looked up for any other task.
+    /// Put on the task what stands still on its commit, who was told of failed
+    /// or stalled CI, and why nothing is waited for although checks are asked
+    /// for. Nobody is looked up for any other task.
     pub(crate) fn show_ci(&self, store: &Store, task: &mut TaskSummary) -> Result<(), StoreError> {
+        task.ci_reason = None;
         task.ci_standing = None;
         task.ci_told = None;
         if task.state == TaskState::Open
@@ -468,6 +471,10 @@ impl Reader {
         {
             let target = Target::new(&task.project_id, head, TaskWaitForChecks::Merge);
             let checks = merge_checks(&policy, task);
+            if task.ci == State::None && checks == TaskCiChecks::All && self.has_no_checks(&target)
+            {
+                task.ci_reason = Some(TaskCiReason::NoChecks);
+            }
             task.ci_standing = self.with_seen(&target, &checks, |seen| shown(&seen.found).cloned());
             let stalled = task
                 .ci_standing

@@ -3321,6 +3321,7 @@ export const en = {
             : `GitHub holds ${check} until a person approves it, since ${at}.`,
         open: "Open on GitHub",
       },
+      noChecks: "This repository has no checks",
       mergeItems: "Merge conditions",
       mergeWhole: "Conditions for the whole merge",
       memberItems: (key: string) => `Conditions of task ${key}`,

@@ -5872,6 +5872,7 @@ export type Common_TaskSummary = {
     covers: boolean;
   } | null;
   ci: "none" | "missing" | "running" | "passed" | "failed" | "unavailable";
+  ci_reason?: "no_checks";
   ci_standing?: Common_TaskCiStanding;
   ci_told?: Common_Uuid7[];
   outcome: Common_TaskOutcome | null;

@@ -476,6 +476,8 @@ wire_enum!(TaskCiState {
     Unavailable
 });
 
+wire_enum!(TaskCiReason { NoChecks });
+
 wire_enum!(TaskCiStandingState {
     NotStarted,
     NoChange,
@@ -524,6 +526,9 @@ pub struct TaskSummary {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub review: Option<TaskReviewSummary>,
     pub ci: TaskCiState,
+    /// Why `ci` is `none` although checks are asked for. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci_reason: Option<TaskCiReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ci_standing: Option<TaskCiStanding>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-use super::{CommitChecks, Gh, GitHub, HostAdapter, HostError, ProjectBinding};
+use super::{CommitChecks, Gh, GitHub, HostAdapter, HostError, Place, ProjectBinding};
 
 #[derive(Deserialize)]
 struct Page {
@@ -45,6 +45,24 @@ struct CheckSuite {
 #[derive(Deserialize)]
 struct App {
     slug: String,
+}
+
+#[derive(Deserialize)]
+struct SuitePage {
+    check_suites: Vec<AppSuite>,
+}
+
+/// What one app has on a commit, also before its first check.
+#[derive(Deserialize)]
+struct AppSuite {
+    app: Option<App>,
+    latest_check_runs_count: Option<u64>,
+    created_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Statuses {
+    total_count: u64,
 }
 
 #[derive(Deserialize)]
@@ -273,6 +291,50 @@ fn suites(listed: &[Check]) -> Vec<Suite> {
         suite.longest_ms = suite.longest_ms.max(took(started, completed));
     }
     suites
+}
+
+/// Every app that may write checks gets a suite with each push, and most never use it. So an empty
+/// one counts only on the commit itself while it is young, or when a workflow run has opened it. On
+/// the target GitHub runs jobs of its own without a workflow file, which say nothing about the
+/// commit.
+pub(super) fn reports(
+    gh: &Gh<'_>,
+    binding: &ProjectBinding,
+    sha: &str,
+    place: Place,
+) -> Result<bool, HostError> {
+    let commit = format!("repos/{}/commits/{sha}", binding.repository_id);
+    let pages: Vec<SuitePage> = gh.api(
+        &format!("{commit}/check-suites?per_page=100"),
+        &["--paginate", "--slurp"],
+    )?;
+    if pages.is_empty() {
+        return Err(HostError::ProviderUnavailable);
+    }
+    let speaks = pages
+        .iter()
+        .flat_map(|page| &page.check_suites)
+        .any(|suite| {
+            let actions = suite
+                .app
+                .as_ref()
+                .is_some_and(|app| app.slug == "github-actions");
+            let checks = suite.latest_check_runs_count.is_none_or(|count| count > 0);
+            match place {
+                Place::Commit { young_since } => {
+                    checks
+                        || actions
+                        || millis(suite.created_at.as_deref()).is_none_or(|at| at >= young_since)
+                }
+                Place::Target => checks && !actions,
+            }
+        });
+    if speaks {
+        return Ok(true);
+    }
+    // `state` is "pending" for a commit without any status too, so only the number says it.
+    let statuses: Statuses = gh.api(&format!("{commit}/status?per_page=1"), &[])?;
+    Ok(statuses.total_count > 0)
 }
 
 /// The commit's workflow runs that are not finished or that wait for a person.

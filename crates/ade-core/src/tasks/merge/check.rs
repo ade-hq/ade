@@ -502,6 +502,9 @@ impl Member {
 
 fn ci_item(result: ci_receipts::CiResult) -> CheckItem {
     let item = match result.state {
+        TaskCiState::None if result.no_checks => {
+            CheckItem::new(CiPassed, NotRequired, Some("no_checks"))
+        }
         TaskCiState::None => CheckItem::skip(CiPassed),
         TaskCiState::Passed => CheckItem::pass(CiPassed),
         TaskCiState::Missing => CheckItem::fail(CiPassed, "missing"),

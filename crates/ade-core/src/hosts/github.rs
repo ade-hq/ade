@@ -20,7 +20,7 @@ use crate::{
 
 use super::{
     Capability, CommitChecks, HostAdapter, HostError, HostKind, HostRun, HostSession, Operation,
-    ProjectBinding,
+    Place, ProjectBinding,
 };
 
 mod checks;
@@ -140,6 +140,15 @@ impl HostSession for Gh<'_> {
         waiting: &[u64],
     ) -> Result<Vec<RunReading>, HostError> {
         checks::read_runs(self, binding, head, waiting)
+    }
+
+    fn reports(
+        &self,
+        binding: &ProjectBinding,
+        sha: &str,
+        place: Place,
+    ) -> Result<bool, HostError> {
+        checks::reports(self, binding, sha, place)
     }
 }
 
