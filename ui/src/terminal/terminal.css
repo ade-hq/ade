@@ -246,13 +246,27 @@
   block-size: 100%;
 }
 
-/* xterm's scrollbar (ADE-280): a rounded slider inset in its 10 px track; the
-   slider's colours are the theme's, which xterm sets. */
+/* xterm's scrollbar (ADE-280): a rounded slider as wide as its 10 px track.
+   xterm brings the slider's colours in a <style> element it makes at run
+   time, which the desktop window's content policy refuses: there the bar had
+   no colour at all. So they stand here, from the same tokens (ADE-681). */
 .terminal-mount .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider {
-  box-sizing: border-box;
-  border: 2px solid transparent;
   border-radius: 999px;
-  background-clip: padding-box;
+  background: var(--terminal-scrollbar);
+}
+
+.terminal-mount
+  .xterm-scrollable-element
+  > .xterm-scrollbar
+  > .xterm-slider:hover {
+  background: var(--terminal-scrollbar-hover);
+}
+
+.terminal-mount
+  .xterm-scrollable-element
+  > .xterm-scrollbar
+  > .xterm-slider.xterm-active {
+  background: var(--terminal-scrollbar-active);
 }
 
 /* The DOM renderer (ADE-280) writes each run of same-styled cells as one text

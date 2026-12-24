@@ -2733,6 +2733,41 @@
       await shellOutput("beta-idle");
     });
 
+    // ADE-681: the window's content policy refuses the <style> element in
+    // which xterm brings its scrollbar's colours; a browser page has no such
+    // policy, so only here is it seen that the app's own styles give them.
+    await check("the terminal's scrollbar has its colour", async () => {
+      command(await shellInput(), "seq 300; printf 'ADE681-%s\\n' end");
+      await shellOutput("ADE681-end");
+      const terminal = terminalPanel().querySelector(".terminal-screen");
+      const screen = terminal.querySelector(".xterm-screen");
+      const { left, top } = screen.getBoundingClientRect();
+      const pointer = {
+        bubbles: true,
+        cancelable: true,
+        clientX: left + 20,
+        clientY: top + 10,
+      };
+      // A pointer over the rows keeps the bar on the screen.
+      screen.dispatchEvent(new MouseEvent("mouseover", pointer));
+      screen.dispatchEvent(
+        new WheelEvent("wheel", { ...pointer, deltaY: -300 }),
+      );
+      const slider = await until("the scrollbar after scrolling back", () =>
+        terminal.querySelector(
+          ".xterm-scrollbar.xterm-visible > .xterm-slider",
+        ),
+      );
+      const sample = document.createElement("i");
+      sample.style.backgroundColor = "var(--terminal-scrollbar)";
+      terminal.append(sample);
+      const wanted = getComputedStyle(sample).backgroundColor;
+      sample.remove();
+      const colour = getComputedStyle(slider).backgroundColor;
+      if (colour !== wanted || colour === "rgba(0, 0, 0, 0)")
+        throw new Error(`the slider is ${colour}, the theme says ${wanted}`);
+    });
+
     await openProject("alpha");
     await overviewTelemetry(1440);
     await openWorktreeTab();
