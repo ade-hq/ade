@@ -353,6 +353,17 @@ export function ProjectRunButton(props: {
       setEscaped(false);
     },
   );
+  // A request to the agent that failed opens the hint again, as a refusal of
+  // the start does: the mouse may have left it before the answer came.
+  createEffect(
+    () =>
+      props.run.bindAction.error() || props.run.bindFeedback() === "no_agent",
+    (failed) => {
+      if (!failed) return;
+      setHint(true);
+      setEscaped(false);
+    },
+  );
 
   // WebKit can match :focus-visible after a click or dialog focus restoration.
   onSettled(() => {
