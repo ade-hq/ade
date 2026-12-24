@@ -31,6 +31,9 @@ if (($# > 1)) || [[ $suite != all && $suite != scenarios && $suite != display ]]
 fi
 
 repo=$PWD
+# Probe only, never merged: the scenarios run without the repair of ADE-681, to see its check red;
+# the display suite looks at a terminal without WebGL (ADE-686).
+[[ $suite != scenarios ]] || export ADE_E2E_BREAK="$repo/ui/e2e/desktop/break-681.patch"
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
 # The LAN run's browser uses the runner's own Podman store and session, which the scratch HOME and
 # XDG directories set below would hide from it.
@@ -406,10 +409,6 @@ start_weston() {
 if [[ $suite == display || ( $suite == all && ${GITHUB_ACTIONS:-} == true ) ]]; then
   source "$repo/ui/e2e/desktop/display-pass.sh"
 fi
-if [[ $suite == display ]]; then
-  display_pass || status=1
-  exit "$status"
-fi
 
 # ADE-114: each creation waits after its registration until `$pause/after_register.go` exists
 # (ADE_TEST_CREATE_FAULT of the test-loopback build). The file is there except while the
@@ -431,6 +430,12 @@ for ((i = 0; i < 300; i++)); do
   sleep 0.1
 done
 [[ -s $root/port.json ]] || { echo "The test core did not serve within 30 s" >&2; exit 1; }
+
+if [[ $suite == display ]]; then
+  source "$repo/ui/e2e/desktop/probe-686.sh"
+  probe_686
+  exit "$status"
+fi
 
 # The LAN run: the window's part is real-core.js with ADE_E2E_LAN, the browser's ui/e2e-lan. They
 # meet through notes in $out/lan, and each bounds its own waits.

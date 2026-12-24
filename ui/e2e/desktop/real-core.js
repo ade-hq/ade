@@ -927,6 +927,225 @@
   }
 
   /**
+   * Probe only, never merged. ADE-681: the scrollbar before and after, dark and
+   * light. ADE-686: the terminal in the real window once WebGL is lost and when
+   * it never was there, and what the refused styles would give.
+   */
+  async function probeWithoutWebgl() {
+    const { sample } = globalThis.ADE_E2E_PROBE686;
+    const refused = new Map();
+    document.addEventListener("securitypolicyviolation", (event) => {
+      const kind = `${event.violatedDirective} ${event.blockedURI} <${event.target?.nodeName ?? "?"}>`;
+      refused.set(kind, (refused.get(kind) ?? 0) + 1);
+    });
+    const say = (line) => log(`probe686 ${line}`);
+    async function sayRefused(when) {
+      await sleep(100);
+      await say(
+        `${when} refused: ${[...refused].map(([kind, count]) => `${count} x ${kind}`).join("; ") || "nothing"}`,
+      );
+      refused.clear();
+    }
+    const box = () => terminalPanel().querySelector(".terminal-screen");
+    const slider = () => box().querySelector(".xterm-slider");
+    async function frame(name) {
+      const taken = await call("e2e_shot", { name: `probe-${name}` }).catch(
+        (error) => String(error),
+      );
+      await say(`frame ${name}: ${taken}`);
+    }
+    async function newTerminal(line, marker) {
+      const panel = await until("the terminal controls", terminalPanel);
+      const previous = activeTerminal();
+      await press("Новый терминал", panel);
+      await until("the new terminal", () => activeTerminal() !== previous);
+      command(await shellInput(), line);
+      await shellOutput(marker);
+      await until("the renderer", () => box().dataset.renderer);
+      box().scrollIntoView({ block: "center" });
+      await sleep(500);
+    }
+    async function theme(name) {
+      await openSettings("general");
+      const field = await until("the theme field", () =>
+        all('[role="combobox"]').find(
+          (item) => shown(item) && item.getAttribute("aria-label") === "Тема",
+        ),
+      );
+      field.click();
+      chooseOption(field.closest(".dropdown"), (label) => label === name);
+      await sleep(300);
+      await open("projects");
+      await openProject("alpha");
+      await shellInput();
+      await until("a slider", () => slider()?.offsetHeight > 0);
+      box().scrollIntoView({ block: "center" });
+      await sleep(1_000);
+    }
+
+    await enableTerminalScreenReader();
+    await openProject("alpha");
+    await newTerminal(
+      "seq -f 'line %g of the history' 300; printf 'ADE681-%s\\n' end",
+      "ADE681-end",
+    );
+    await sayRefused("webgl terminal");
+    for (const [name, label] of [
+      ["Тёмная", "dark"],
+      ["Светлая", "light"],
+    ]) {
+      await theme(name);
+      const rows = box().querySelector(".xterm-screen");
+      const { left, top } = rows.getBoundingClientRect();
+      const pointer = {
+        bubbles: true,
+        cancelable: true,
+        clientX: left + 20,
+        clientY: top + 10,
+      };
+      rows.dispatchEvent(new MouseEvent("mouseover", pointer));
+      for (let turn = 0; turn < 5; turn += 1)
+        rows.dispatchEvent(
+          new WheelEvent("wheel", { ...pointer, deltaY: -100 }),
+        );
+      await sleep(600);
+      await say(
+        `bar ${label}: theme=${document.documentElement.dataset.theme} ${slider().parentElement.className} colour=${getComputedStyle(slider()).backgroundColor} width=${slider().offsetWidth} place=${JSON.stringify(slider().getBoundingClientRect())}`,
+      );
+      await frame(`681-after-${label}`);
+      slider().style.background = "transparent";
+      await sleep(200);
+      await frame(`681-before-${label}`);
+      slider().style.background = "";
+    }
+    await theme("Тёмная");
+
+    /** What the DOM renderer's rows are made of, and where their cells stand. */
+    async function describe(when) {
+      const grid = box();
+      const screen = grid.querySelector(".xterm-screen");
+      const rows = grid.querySelector(".xterm-rows");
+      const cols = Number(grid.dataset.cols);
+      const cell = screen.getBoundingClientRect().width / cols;
+      const look = (element) => {
+        const style = getComputedStyle(element);
+        return `font=${style.fontFamily.slice(0, 40)}/${style.fontSize}/${style.fontWeight}/${style.fontStyle} colour=${style.color} on=${style.backgroundColor} space=${style.whiteSpace} display=${style.display} events=${style.pointerEvents}`;
+      };
+      await say(
+        `${when}: renderer=${grid.dataset.renderer} cols=${cols} rows=${grid.dataset.rows} cell=${cell.toFixed(3)}x${(screen.getBoundingClientRect().height / Number(grid.dataset.rows)).toFixed(3)} styles=${screen.querySelectorAll("style").length}`,
+      );
+      if (!rows) return;
+      await say(`${when} rows: ${look(rows)}`);
+      for (const row of rows.children) {
+        const words = row.textContent;
+        const end = words.lastIndexOf("|");
+        if (end < 0) continue;
+        // Where the closing bar stands, in cells from the row's left edge.
+        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+        let seen = 0;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (end < seen + node.length) {
+            const range = document.createRange();
+            range.setStart(node, end - seen);
+            range.setEnd(node, end - seen + 1);
+            await say(
+              `${when} bar of "${words.slice(0, 24)}" stands at cell ${((range.getBoundingClientRect().left - screen.getBoundingClientRect().left) / cell).toFixed(2)}`,
+            );
+            break;
+          }
+          seen += node.length;
+        }
+      }
+      const kinds = new Set();
+      for (const span of rows.querySelectorAll("span")) {
+        const kind = `${span.className}|${span.getAttribute("style") ?? ""}`;
+        if (kinds.has(kind) || kinds.size > 45) continue;
+        kinds.add(kind);
+        await say(
+          `${when} span "${span.textContent.trim().slice(0, 12)}" class="${span.className}" style="${span.getAttribute("style") ?? ""}" ${look(span)}`,
+        );
+      }
+      const cursor = rows.querySelector(".xterm-cursor");
+      if (cursor)
+        await say(
+          `${when} cursor class="${cursor.className}" on=${getComputedStyle(cursor).backgroundColor} outline=${getComputedStyle(cursor).outline}`,
+        );
+    }
+    async function select(when) {
+      const screen = box().querySelector(".xterm-screen");
+      const { left, top } = screen.getBoundingClientRect();
+      const press = {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        detail: 3,
+        clientX: left + 30,
+        clientY: top + 8,
+      };
+      screen.dispatchEvent(new MouseEvent("mousedown", press));
+      screen.dispatchEvent(new MouseEvent("mouseup", press));
+      await sleep(400);
+      for (const part of box().querySelectorAll(".xterm-selection > div"))
+        await say(
+          `${when} selection position=${getComputedStyle(part).position} on=${getComputedStyle(part).backgroundColor} place=${JSON.stringify(part.getBoundingClientRect())}`,
+        );
+    }
+
+    const run = `clear; bash '${sample}'`;
+    await newTerminal(run, "ADE686-end");
+    await describe("webgl");
+    await frame("686-1-webgl");
+    refused.clear();
+    const lost = performance.now();
+    const gl = all("canvas", box())
+      .map((canvas) => canvas.getContext("webgl2"))
+      .find(Boolean);
+    const loser = gl?.getExtension("WEBGL_lose_context");
+    await say(
+      `context to lose: ${Boolean(gl)}, by extension: ${Boolean(loser)}`,
+    );
+    loser?.loseContext();
+    await sleep(500);
+    await frame("686-2-just-lost");
+    await until("the DOM renderer", () => box().dataset.renderer === "dom");
+    await say(`DOM renderer after ${Math.round(performance.now() - lost)} ms`);
+    await sleep(500);
+    await describe("lost");
+    await sayRefused("lost");
+    await frame("686-3-lost");
+    await select("lost");
+    await frame("686-4-lost-selected");
+
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+      return type === "webgl2" ? null : getContext.call(this, type, ...rest);
+    };
+    await newTerminal(run, "ADE686-end");
+    await describe("missing");
+    await sayRefused("missing");
+    await frame("686-5-missing");
+
+    // What the refused styles would give: constructed sheets and the style
+    // object are not under the policy.
+    const sheets = [...box().querySelectorAll("style")].map((element) => {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(element.textContent);
+      return sheet;
+    });
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, ...sheets];
+    await sleep(300);
+    await describe("adopted-sheets");
+    await sayRefused("adopted-sheets");
+    await frame("686-6-adopted-sheets");
+    for (const span of box().querySelectorAll(".xterm-rows [style]"))
+      span.style.cssText = span.getAttribute("style");
+    await sleep(300);
+    await sayRefused("adopted-all");
+    await frame("686-7-adopted-all");
+    HTMLCanvasElement.prototype.getContext = getContext;
+  }
+
+  /**
    * ADE-459: keys pressed on the X display (scripts/desktop-e2e.sh), in the
    * Latin and the Russian layout, in a role's tab, beside an agent started by
    * hand and in the shell after it ended. The program in the tab records the
@@ -4051,6 +4270,7 @@
       await newProjectFails(globalThis.ADE_E2E_NEW_PROJECT_FAILS);
     else if (globalThis.ADE_E2E_NEW_PROJECT)
       await newProject(window.innerWidth);
+    else if (globalThis.ADE_E2E_PROBE686) await probeWithoutWebgl();
     else if (globalThis.ADE_E2E_KEYS) await terminalKeys();
     else if (globalThis.ADE_E2E_SINGLE) {
       await singleAgent(window.innerWidth);
