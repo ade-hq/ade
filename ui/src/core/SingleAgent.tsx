@@ -60,7 +60,7 @@ import {
   reasonClient,
   usePlanRead,
 } from "../accounts/AccountPlanStatus";
-import { CoreError, type CoreClient } from "../ipc/client";
+import { CoreError, mark, type CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
 import { createPress } from "../shell/press";
@@ -862,6 +862,7 @@ export function createSingleStartSelection(
   let previousActions: AccountActions | null = null;
   let previousClient: Common_AccountClient | undefined;
   let previousPick: Common_AccountClient | undefined;
+  let inputs: Record<string, unknown> = {};
   createEffect(
     () => ({
       actions: open() ? accounts() : null,
@@ -873,7 +874,13 @@ export function createSingleStartSelection(
       refusal: controls.operationError(),
       asked: asked(),
     }),
-    ({ actions, client, chosen }) => {
+    ({ actions, client, chosen, ...rest }) => {
+      const now: Record<string, unknown> = { actions, client, chosen, ...rest };
+      const changed = Object.keys(now).filter(
+        (key) => now[key] !== inputs[key],
+      );
+      inputs = now;
+      mark(`selection by ${changed.join("+") || "no value"}`);
       // Account and plan events refresh the selection without clearing the
       // rings, and so does the next connection to the same core (ADE-658).
       if (

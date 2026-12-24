@@ -13,7 +13,7 @@ const fixture = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
   projectName: string;
 };
 
-const returns = 20;
+const returns = 3;
 
 /** What the page showed and since when, in ms after its return. */
 type Moment = {
@@ -41,7 +41,7 @@ const median = (values: readonly number[]) => {
     : (sorted[middle - 1]! + sorted[middle]!) / 2;
 };
 
-for (const roundTrip of [0, 100, 300])
+for (const roundTrip of [100])
   test(`returns with ${String(roundTrip)} ms added`, async ({
     page,
     request,
@@ -247,6 +247,13 @@ for (const roundTrip of [0, 100, 300])
           Number.POSITIVE_INFINITY,
       ),
     );
+    for (const [at, one] of trips.entries())
+      console.log(
+        `ADE-661 return ${String(at)} | ${one
+          .filter(({ what }) => !what.startsWith("socket"))
+          .map((mark) => `${mark.at.toFixed(0)} ${mark.what}`)
+          .join(" ; ")}`,
+      );
     // Each kind of mark: the first of its kind in every return, in their order.
     const kinds = [
       ...new Set(trips.flatMap((one) => one.map(({ what }) => what))),

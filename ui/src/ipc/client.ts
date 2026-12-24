@@ -62,7 +62,7 @@ export class RequestLost extends Error {
 const WELCOME_BOUND_MS = 15_000;
 
 /** ADE-661, a probe, never merged: when a frame went out and was answered. */
-function mark(what: string) {
+export function mark(what: string) {
   const page = globalThis as { adeMarks?: { at: number; what: string }[] };
   (page.adeMarks ??= []).push({ at: performance.now(), what });
 }
@@ -382,6 +382,7 @@ export class CoreClient {
         for (const listener of this.responses) listener(frame.ev);
         request.settle(frame);
       } else if (frame.t === "evt") {
+        mark(`event ${frame.name}`);
         for (const listener of this.events) listener(frame);
       } else {
         throw new Error("Unexpected second core welcome");

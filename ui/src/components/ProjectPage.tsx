@@ -7,6 +7,7 @@ import {
   useContext,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { mark } from "../ipc/client";
 import { arriving, arrivalTicket, expectArrival } from "../actions/arrival";
 import {
   focusWhen,
@@ -153,6 +154,19 @@ export function ProjectPage(props: {
   const canStartFromTerminals = () =>
     singleTerminal()?.state !== "running" &&
     singleTerminal()?.state !== "starting";
+  // ADE-661, a probe: which input of the selection's gate is told anew.
+  createEffect(
+    () => props.project,
+    () => mark("input project"),
+  );
+  createEffect(single, () => mark("input single"));
+  createEffect(singleTerminal, () => mark("input terminal"));
+  createEffect(chosenSingleClient, () => mark("input pick"));
+  createEffect(overviewOpen, () => mark("input overview"));
+  createEffect(
+    () => tabs.selected(),
+    () => mark("input tab"),
+  );
   const singleStart =
     terminals &&
     createSingleStartSelection(

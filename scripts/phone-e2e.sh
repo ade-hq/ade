@@ -30,7 +30,7 @@ if [[ ${GITHUB_ACTIONS:-} == true && ! -S /run/user/$(id -u)/bus ]]; then
   bash scripts/ci/hosted-setup.sh user-bus
 fi
 
-projects=(chromium webkit)
+projects=(chromium)
 if [[ $# -gt 0 ]]; then
   projects=("$1")
 fi
