@@ -23,6 +23,11 @@ const labels = {
     running: "1 терминал работает",
     branch: "ветка main",
     line: "main · Нет связи",
+    noPm: "ПМ не назначен",
+    nothing: "Ничего не ждёт",
+    unknown: "нет данных Нет связи с ядром adehq.",
+    singleNothing: "Ждёт вас: ничего",
+    singleUnknown: "Ждёт вас: нет данных",
   },
   en: {
     active: "Active",
@@ -33,6 +38,11 @@ const labels = {
     running: "1 terminal running",
     branch: "main",
     line: "main · No connection",
+    noPm: "No PM assigned",
+    nothing: "Nothing waiting",
+    unknown: "no data No connection to the adehq core.",
+    singleNothing: "Waiting for you: nothing",
+    singleUnknown: "Waiting for you: no data",
   },
 } as const;
 
@@ -146,5 +156,42 @@ for (const [language, width] of [
       await expect(badge).toHaveText(text.active);
       await expect(badge).toHaveAttribute("data-tone", "ok");
       await expect(kind).toContainText(text.running);
+    });
+
+    for (const [area, card, empty] of [
+      ["the PM", ".ov-pm", text.noPm],
+      ["what waits", ".ov-waiting", text.nothing],
+    ] as const)
+      test(`the card of ${area} does not say that there is nothing`, async ({
+        page,
+      }) => {
+        await open(page, `/?project=${teamId}`);
+        const said = page.locator(card).locator(".ov-empty");
+        await expect(said).toContainText(empty);
+        await line(page, false);
+        await expect(said).toHaveText(text.unknown);
+        // The window tries again by itself, at most ten seconds apart.
+        await line(page, true);
+        await expect(said).toContainText(empty);
+      });
+
+    test("the quiet line of a project with one agent says so too", async ({
+      page,
+    }, info) => {
+      await open(page, `/?project=${singleId}`);
+      const said = page.locator(".single-agent-waiting-none");
+      await expect(said).toHaveText(text.singleNothing);
+      await line(page, false);
+      await expect(said).toHaveText(text.singleUnknown);
+      await said.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await frame(
+        page,
+        info.outputPath(`ade-549-away-single-${language}-${String(width)}.png`),
+      );
+      // The window tries again by itself, at most ten seconds apart.
+      await line(page, true);
+      await expect(said).toHaveText(text.singleNothing);
     });
   });

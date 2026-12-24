@@ -1802,6 +1802,7 @@ export const ru: typeof en = {
         `Запустить ${client} отдельно от агента проекта`,
       terminalsEmpty: "Терминалов пока нет.",
       waitingNone: "Ждёт вас: ничего",
+      waitingUnknown: "Ждёт вас: нет данных",
       mode: "Режим: один агент",
       team: "Собрать команду",
       teamQuestion: "Перейти в командный режим?",
