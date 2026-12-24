@@ -22,6 +22,12 @@
 //             menu, chosen while the window is closed in the Dock, opens the
 //             window with the palette in it (platform.md 8); menu-window.png
 //             and menu-dock.png show each result;
+//   first click  with Finder in front, one click of the mouse on the search
+//             field in the bar opens the palette in the window behind it, and
+//             so does one click right after ⌘Tab brought the window to the
+//             front (platform.md 8); click-finder.png and click-switch.png
+//             show each result, and the same names with «before» the window
+//             just before the click;
 //   keep      the red button closes the window while the app, the core and the
 //             terminal go on, a click on the Dock icon opens the window again,
 //             and ⌘Q ends the app but neither the core nor the terminal;
@@ -133,6 +139,8 @@ const CLOSE_BOUND = 15_000;
 const PAGE_READY = 5_000;
 /** The menu of the Dock icon opens; a slow machine takes more than a moment. */
 const MENU_BOUND = 5_000;
+/** ⌘Tab brings the app to the front. */
+const SWITCH_BOUND = 5_000;
 /** The core's ordered stop takes at most 35 s (platform.md 3.2). */
 const STOP_BOUND = 40_000;
 /**
@@ -780,6 +788,90 @@ async function clickText(pid, text) {
     "true";`);
 }
 
+/** Puts Finder in front of the app, whose window stays where it is. */
+async function finderInFront() {
+  await until("Finder did not come to the front", CLOSE_BOUND, async () => {
+    await systemEvents('set frontmost of process "Finder" to true');
+    const front = await automation(
+      `JSON.stringify(Application("System Events").applicationProcesses
+        .whose({ frontmost: true })[0].bundleIdentifier());`,
+    );
+    return front === "com.apple.finder";
+  });
+}
+
+/**
+ * Clicks a place in the app's window once, with the mouse, while Finder is in
+ * front; with `switching`, as soon as ⌘Tab has brought the app to the front.
+ * One script sees what is in front and clicks, so nothing comes in between.
+ * Answers for the log how long after the keys the click came.
+ */
+async function clickOnce(pid, { x, y }, switching) {
+  const script = `
+    ObjC.import("CoreGraphics");
+    const front = () => Application("System Events")
+      .applicationProcesses.whose({ frontmost: true })[0];
+    const post = (event, flags) => {
+      $.CGEventSetFlags(event, flags);
+      $.CGEventPost($.kCGHIDEventTap, event);
+    };
+    const mouse = (type) => post($.CGEventCreateMouseEvent(
+      $(), type, { x: ${x}, y: ${y} }, $.kCGMouseButtonLeft), 0);
+    const key = (code, down, flags) =>
+      post($.CGEventCreateKeyboardEvent($(), code, down), flags);
+    mouse($.kCGEventMouseMoved);
+    delay(0.1);
+
+    // The windows on the screen come from the front to the back.
+    const top = ObjC.deepUnwrap(ObjC.castRefToObject(
+      $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)))
+      .filter((each) => each.kCGWindowLayer === 0)
+      .find(({ kCGWindowBounds: { X, Y, Width, Height } }) =>
+        ${x} >= X && ${x} < X + Width && ${y} >= Y && ${y} < Y + Height);
+    if (!top || top.kCGWindowOwnerPID !== ${pid})
+      throw new Error("the app's window is not on top at the place of the click");
+    const before = front().bundleIdentifier();
+    if (before !== "com.apple.finder")
+      throw new Error("not Finder but " + before + " is in front");
+
+    let released = null;
+    if (${switching}) {
+      // kCGEventFlagMaskCommand, and the codes of the keys ⌘ and Tab.
+      const [command, commandKey, tabKey] = [0x100000, 55, 48];
+      key(commandKey, true, command);
+      delay(0.1);
+      key(tabKey, true, command);
+      delay(0.1);
+      key(tabKey, false, command);
+      delay(0.1);
+      key(commandKey, false, 0);
+      released = Date.now();
+      const arrived = () => {
+        try {
+          return front().unixId() === ${pid};
+        } catch {
+          return false; // Nothing is in front for a moment.
+        }
+      };
+      while (!arrived())
+        if (Date.now() - released > ${SWITCH_BOUND})
+          throw new Error("⌘Tab did not bring the app to the front");
+    }
+    const waited = released === null ? null : Date.now() - released;
+    mouse($.kCGEventLeftMouseDown);
+    delay(0.1);
+    mouse($.kCGEventLeftMouseUp);
+    delay(0.1);
+    JSON.stringify({ before, waited });`;
+  try {
+    return await automation(script);
+  } catch (error) {
+    // The message of a failed tool repeats the whole script before the cause.
+    const cause = error.message.trim().split("\n").at(-1);
+    throw new Error(cause, { cause: error });
+  }
+}
+
 /** An operation id: a UUIDv7 (core-ipc 2.8). */
 function operationId() {
   const bytes = randomBytes(16);
@@ -1265,6 +1357,52 @@ try {
       say(`text in the window: ${JSON.stringify(read)}`);
     }
     await type(pid, "key code 53");
+    await stillRuns(core, terminal);
+  });
+
+  // The page's bar is the header of the window, and the first press on the
+  // window while another app is in front acts as any other (platform.md 8).
+  await step("first click", async () => {
+    // The palette's own title: the bar always has the words of the field.
+    const title = "Command palette";
+    const unopened = [];
+    for (const way of ["finder", "switch"]) {
+      const switching = way === "switch";
+      await finderInFront();
+      const field = await until(
+        "the window does not show the search field with the palette closed",
+        READING_BOUND,
+        async () => {
+          const before = await keepPicture(pid, `click-${way}-before.png`);
+          const shown = await textIn(before);
+          if (shown.some((line) => line.includes(title))) return undefined;
+          return findText(pid, "Search and commands");
+        },
+      );
+      const { before, waited } = await clickOnce(pid, field, switching);
+      say(
+        `one click at ${Math.round(field.x)}, ${Math.round(field.y)} with ${before} in front` +
+          (switching ? ` before ⌘Tab, ${waited} ms after its keys` : ""),
+      );
+      let read = [];
+      try {
+        await until(
+          `one click ${switching ? "right after ⌘Tab" : "with Finder in front"} opened no command palette`,
+          READING_BOUND,
+          async () => {
+            read = await textIn(await keepPicture(pid, `click-${way}.png`));
+            return read.some((line) => line.includes(title));
+          },
+        );
+      } catch (error) {
+        // The other way is clicked too, so one run tells of both.
+        unopened.push(error.message);
+      } finally {
+        say(`text in the window: ${JSON.stringify(read)}`);
+      }
+      await type(pid, "key code 53");
+    }
+    if (unopened.length) throw new Error(unopened.join("; "));
     await stillRuns(core, terminal);
   });
 
