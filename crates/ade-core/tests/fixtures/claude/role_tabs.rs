@@ -160,6 +160,7 @@ impl Fixture {
         }
         let bin = root.path().canonicalize().unwrap().join("bin");
         let status_home = account_home.clone();
+        let (_, numbers) = crate::claude_answers::PROBE.get();
         machine.register_program(
             bin.join("claude"),
             Arc::new(move |process, args| {
@@ -173,7 +174,11 @@ impl Fixture {
                     return;
                 }
                 if crate::claude_answers::asked(&args) {
-                    crate::claude_answers::answer(&process);
+                    if numbers {
+                        crate::claude_answers::numbers(&process);
+                    } else {
+                        crate::claude_answers::answer(&process);
+                    }
                     return;
                 }
                 if stop_record.is_some() {

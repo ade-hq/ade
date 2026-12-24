@@ -207,7 +207,6 @@ impl Fixture {
             let executable = bin.join(name);
             fs::write(&executable, b"").unwrap();
             let send = send.clone();
-            let registrations = claude_answers::Registrations::default();
             machine.register_program(
                 executable,
                 Arc::new(move |ctx, args| {
@@ -219,7 +218,6 @@ impl Fixture {
                         };
                         ctx.write_out(version.as_bytes()).unwrap();
                     } else if args == ["auth", "status"] {
-                        registrations.status(&ctx);
                         let home = ctx
                             .environment()
                             .get(OsStr::new("CLAUDE_CONFIG_DIR"))
@@ -227,7 +225,7 @@ impl Fixture {
                         let status = json!({"authMethod": "claude.ai", "configDirectory": home});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                     } else if claude_answers::asked(&args) {
-                        registrations.answer(&ctx);
+                        claude_answers::answer(&ctx);
                     } else if args == ["app-server"] {
                         codex_account(&ctx);
                     } else {

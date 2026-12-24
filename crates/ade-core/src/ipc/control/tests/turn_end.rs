@@ -40,7 +40,6 @@ impl Agent {
                 }),
             );
         }
-        let registrations = claude_answers::Registrations::default();
         let claude = core.root.path().canonicalize().unwrap().join("bin/claude");
         core.machine.register_program(
             claude,
@@ -50,7 +49,6 @@ impl Agent {
                     return;
                 }
                 if args == ["auth", "status"] {
-                    registrations.status(&ctx);
                     let home = ctx
                         .environment()
                         .get(OsStr::new("CLAUDE_CONFIG_DIR"))
@@ -60,7 +58,7 @@ impl Agent {
                     return;
                 }
                 if claude_answers::asked(&args) {
-                    registrations.answer(&ctx);
+                    claude_answers::answer(&ctx);
                     return;
                 }
                 loop {
