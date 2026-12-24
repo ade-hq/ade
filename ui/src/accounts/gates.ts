@@ -62,6 +62,14 @@ function passed(resetsAt: string | null | undefined, now: number): boolean {
   return resetsAt != null && Date.parse(resetsAt) <= now;
 }
 
+/** Whether the header shows the stop that the core recorded: until its window resets. */
+export function stopShown(
+  stop: Common_AccountGateStop | undefined,
+  now: number,
+): boolean {
+  return !!stop && !passed(stop.resets_at, now);
+}
+
 /** A reached gate whose window has not reset by `now`. */
 function holds(gate: RoleGate, now: number): boolean {
   return gate.gate?.state === "at" && !passed(gate.gate.resets_at, now);
@@ -78,7 +86,7 @@ export function roleGateLine(
   gates: RoleGate[],
   now: number,
 ): string | null {
-  if (stop && !passed(stop.resets_at, now)) {
+  if (stop && stopShown(stop, now)) {
     if (stop.gate === "overflow_maximum")
       return text.overflowExceeded(stop.limit_percent, stop.resets_at);
     if (stop.gate === "vendor_limit")

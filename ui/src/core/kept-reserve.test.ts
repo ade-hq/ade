@@ -49,7 +49,13 @@ const waiting = (gate: string | null, ...skips: Skip[]) =>
   }) as unknown as Common_Terminal;
 
 const label = (account: string) => `Account ${account}`;
-const notice = (tab: Common_Terminal) => moveNoticeText(tab, label);
+const notice = (tab: Common_Terminal) => moveNoticeText(tab, label, Date.now());
+
+/** The bound has reset, so its own line has left the tab. */
+function withoutItsLine(tab: Common_Terminal) {
+  tab.agent!.gate_stop!.resets_at = local(24, 0, 30);
+  return tab;
+}
 const bounds: [gate: string, reason: string][] = [
   ["ceiling", stop.ceiling],
   ["project_share", stop.share],
@@ -61,7 +67,7 @@ describe("an agent that waits for the end of a reserve", () => {
   test("after a limit its tab names the limit, the account and the time", () => {
     const tab = waiting("vendor_limit", ["b", "slowed", early]);
     expect(notice(tab)).toBe(
-      `${role.moveStopped()} ${role.moveKeepsReserve("Account b", early)}`,
+      `${role.sentence()} ${role.moveKeepsReserve("Account b", early)}`,
     );
     expect(blockedByReserve(tab)).toBe(early);
     expect(standingSkips(tab)).toHaveLength(1);
@@ -75,9 +81,24 @@ describe("an agent that waits for the end of a reserve", () => {
       );
   });
 
+  test("after a bound of the plan its tab has the reason where that line has gone", () => {
+    for (const [gate, reason] of bounds) {
+      const tab = (...skip: Skip) => withoutItsLine(waiting(gate, skip));
+      expect(notice(tab("b", "slowed", early))).toBe(
+        `${role.sentence(reason)} ${role.moveKeepsReserve("Account b", early)}`,
+      );
+      expect(notice(tab("b", "reading_unknown", late))).toBe(
+        role.moveTriesAgain("Worker", late, reason),
+      );
+      expect(notice(tab("b", "slowed"))).toBe(
+        role.moveBlocked("Worker", reason),
+      );
+    }
+  });
+
   test("after its account left the plan its tab says that first", () => {
     expect(notice(waiting(null, ["b", "slowed", early]))).toBe(
-      `${role.moveStopped(stop.accountRemoved)} ${role.moveKeepsReserve("Account b", early)}`,
+      `${role.sentence(stop.accountRemoved)} ${role.moveKeepsReserve("Account b", early)}`,
     );
   });
 
@@ -142,9 +163,11 @@ describe("an agent that waits for the end of a reserve", () => {
     expect(notice(limit)).toBe(role.moveTriesAgain("Worker", late));
     const bound = waiting("ceiling", ["b", "reading_unknown", late]);
     expect(notice(bound)).toBe(
+      role.sentence(stop.noAccountGoesOn(strings.team.at(late))),
+    );
+    expect(moveBlockedText(bound)).toBe(
       role.moveTriesAgain("Worker", late, stop.ceiling),
     );
-    expect(moveBlockedText(bound)).toBe(notice(bound));
     expect(blockedByReserve(bound)).toBe(late);
     expect(moveSkipText("reading_unknown", late)).toBe(
       role.moveSkipped.reading_unknown,
@@ -158,17 +181,20 @@ describe("an agent that waits for the end of a reserve", () => {
     expect(blockedByReserve(limit)).toBeUndefined();
     expect(standingSkips(limit)).toHaveLength(1);
     const bound = waiting("ceiling", ["b", "slowed"]);
-    expect(notice(bound)).toBe(role.moveBlocked("Worker", stop.ceiling));
+    expect(notice(bound)).toBe(role.moveNowhere);
+    expect(moveBlockedText(bound)).toBe(
+      role.moveBlocked("Worker", stop.ceiling),
+    );
   });
 });
 
 // The words were agreed one by one, so each stands here whole.
 test("the lines are the contract's own", () => {
   const [inRu, inEn] = [ru.terminal.role, en.terminal.role];
-  expect(`${inRu.moveStopped()} ${inRu.moveKeepsReserve("B", early)}`).toBe(
+  expect(`${inRu.sentence()} ${inRu.moveKeepsReserve("B", early)}`).toBe(
     "Лимит исчерпан. Аккаунт «B» бережёт запас, adehq попробует перенести на него агента после 04:30.",
   );
-  expect(`${inEn.moveStopped()} ${inEn.moveKeepsReserve("B", early)}`).toBe(
+  expect(`${inEn.sentence()} ${inEn.moveKeepsReserve("B", early)}`).toBe(
     "Limit reached. Account “B” is keeping its reserve; adehq will try to move the agent there after 04:30.",
   );
   expect(inRu.moveTriesAgain("R", early)).toBe(
@@ -183,12 +209,20 @@ test("the lines are the contract's own", () => {
   expect(inEn.moveTriesAgain("R", early, en.team.stop.ceiling)).toBe(
     "R: subscription ceiling reached, adehq will try again after 04:30",
   );
-  expect(inRu.moveStopped(ru.team.stop.accountRemoved)).toBe(
+  expect(inRu.sentence(ru.team.stop.accountRemoved)).toBe(
     "Аккаунт убран из плана проекта.",
   );
-  expect(inEn.moveStopped(en.team.stop.accountRemoved)).toBe(
+  expect(inEn.sentence(en.team.stop.accountRemoved)).toBe(
     "Its account was taken out of the project's plan.",
   );
+  expect(inRu.sentence(ru.team.stop.noAccountGoesOn("04:30"))).toBe(
+    "Нет свободного аккаунта, adehq попробует снова после 04:30.",
+  );
+  expect(inEn.sentence(en.team.stop.noAccountGoesOn("04:30"))).toBe(
+    "No free account, adehq will try again after 04:30.",
+  );
+  for (const words of [inRu, inEn])
+    expect(words.moveBlocked("R", "S")).toBe(`R: S. ${words.moveNowhere}`);
   expect(ru.shell.card.waits.plan_stop).toBe("остановлен планом");
   expect(en.shell.card.waits.plan_stop).toBe("stopped by the plan");
 });

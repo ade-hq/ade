@@ -2482,7 +2482,7 @@ export function RoleTabHeader(props: {
       <Show when={props.terminal.account_move_blocked}>
         <div class="role-tab-notice">
           <p>
-            {moveNoticeText(props.terminal, accountLabel)}
+            {moveNoticeText(props.terminal, accountLabel, clock())}
             <Show when={blockedByHold(props.terminal)}>
               {" "}
               <LiftHoldLink />

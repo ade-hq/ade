@@ -1,5 +1,6 @@
 // The account moves a role tab shows (accounts.md 5): one record per role, the
 // newest the core has told, and the line for a refused request.
+import { stopShown } from "../accounts/gates";
 import type {
   Common_Account,
   Common_AccountMove,
@@ -203,8 +204,15 @@ export const standingSkips = (terminal: Common_Terminal) =>
       until || (reason !== "account_held" && reason !== "model_overloaded"),
   ) ?? [];
 
-/** Why the agent waits with a blocked move: a hold, its model, a reserve, or no room anywhere. */
-export function moveBlockedText(terminal: Common_Terminal): string {
+/**
+ * Why the agent waits with a blocked move: a hold, its model, a reserve, or no
+ * room anywhere. `tries` and `nowhere` have the words of the last two.
+ */
+function blockedText(
+  terminal: Common_Terminal,
+  tries: (until: string) => string,
+  nowhere: () => string,
+): string {
   const { title } = terminal;
   if (holdEnded(terminal)) return text.moveHoldEnded(title);
   const first = blockedBy(terminal);
@@ -212,26 +220,45 @@ export function moveBlockedText(terminal: Common_Terminal): string {
     return text.moveHeld(title, first.until);
   if (first?.reason === "model_overloaded")
     return text.moveOverloaded(title, first.until);
+  if (first) return tries(first.until);
+  return overloadEnded(terminal) ? text.moveStartAgain(title) : nowhere();
+}
+
+/** The same with what stopped the agent, for a place that has no other line on it. */
+export function moveBlockedText(terminal: Common_Terminal): string {
+  const { title } = terminal;
   const stop = stoppedByPlan(terminal);
-  if (first) return text.moveTriesAgain(title, first.until, stop);
-  return overloadEnded(terminal)
-    ? text.moveStartAgain(title)
-    : text.moveBlocked(title, stop);
+  return blockedText(
+    terminal,
+    (until) => text.moveTriesAgain(title, until, stop),
+    () => text.moveBlocked(title, stop),
+  );
 }
 
 /**
- * The same in the agent's own tab, which has the room to name the account. The
- * tab shows a bound of the plan in a line of its own, so that stop is not said twice.
+ * The same in the agent's own tab, which has the room to name the account. While
+ * the tab shows a bound of the plan in a line of its own, that stop is not said
+ * twice; without that line, as after the reset of the bound, it stands here.
  */
 export function moveNoticeText(
   terminal: Common_Terminal,
   label: (account: string) => string,
+  now: number,
 ): string {
+  const stop = terminal.agent?.gate_stop;
+  const said = !!boundReached(stop?.gate) && stopShown(stop, now);
   const first = blockedBy(terminal);
-  if (first?.reason !== "slowed") return moveBlockedText(terminal);
-  const next = text.moveKeepsReserve(label(first.account), first.until);
-  if (boundReached(terminal.agent?.gate_stop?.gate)) return next;
-  return `${text.moveStopped(stoppedByPlan(terminal))} ${next}`;
+  if (first?.reason === "slowed") {
+    const next = text.moveKeepsReserve(label(first.account), first.until);
+    return said ? next : `${text.sentence(stoppedByPlan(terminal))} ${next}`;
+  }
+  if (!said) return moveBlockedText(terminal);
+  return blockedText(
+    terminal,
+    (until) =>
+      text.sentence(strings.team.stop.noAccountGoesOn(strings.team.at(until))),
+    () => text.moveNowhere,
+  );
 }
 
 // The subscription was shown as paying, and that ended before the move could go

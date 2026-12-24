@@ -102,6 +102,9 @@ const {
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
 
+/** Behind the reason of a blocked move, or alone where that stands above. */
+const noMoveTarget = "Нет подходящего аккаунта для автоматического переноса.";
+
 /** When a start is worth another try, where that is known. */
 const again = (until?: string) =>
   until ? ` Попробуйте снова ${at(until)}.` : "";
@@ -1606,12 +1609,14 @@ export const ru: typeof en = {
       confirmYes: (action: string) => `Да, ${action.toLocaleLowerCase("ru")}`,
       secondRole: "Добавить агента",
       moveAction: "Перенести на другой аккаунт",
-      /** `stop`: the board's reason, where it was no limit; so in the two below. */
+      /** `stop`: the board's reason, where it was no limit; so in the next ones. */
       moveBlocked: (role: string, stop = "лимит исчерпан") =>
-        `${role}: ${stop}. Нет подходящего аккаунта для автоматического переноса.`,
+        `${role}: ${stop}. ${noMoveTarget}`,
+      moveNowhere: noMoveTarget,
       moveTriesAgain: (role: string, until: string, stop = "лимит исчерпан") =>
         `${role}: ${stop}, ${appName} попробует снова после ${moment(until)}`,
-      moveStopped: (stop = "лимит исчерпан") => `${capitalized(stop)}.`,
+      /** A reason of the board as a sentence of its own; the limit without one. */
+      sentence: (stop = "лимит исчерпан") => `${capitalized(stop)}.`,
       moveKeepsReserve: (account: string, until: string) =>
         `Аккаунт «${account}» бережёт запас, ${appName} попробует перенести на него агента после ${moment(until)}.`,
       moveHeld: (role: string, until: string) =>

@@ -41,6 +41,7 @@ const labels = {
     unread:
       "Claude, ночной · Не удалось узнать, сколько лимита осталось у этого аккаунта.",
     again: `adehq попробует снова после ${time}`,
+    noneFree: `Нет свободного аккаунта, adehq попробует снова после ${time}.`,
     nowhere: "Нет подходящего аккаунта для автоматического переноса.",
     ceiling: /^Потолок 90% достигнут/,
     limit: {
@@ -61,6 +62,7 @@ const labels = {
     unread:
       "Claude, ночной · Could not tell how much limit this account has left.",
     again: `adehq will try again after ${time}`,
+    noneFree: `No free account, adehq will try again after ${time}.`,
     nowhere: "No eligible account for an automatic move.",
     ceiling: /90%/,
     limit: {
@@ -80,6 +82,9 @@ type Language = keyof typeof labels;
 
 const blockId = "01a254bc-f780-7011-8011-5eed00000609";
 const stopped = new Date(today.now.getTime() - 5 * 60_000).toISOString();
+
+/** A reset of the bound that has passed: its line leaves the tab then. */
+const reset = "2026-12-24T09:58:00.000Z";
 
 const gates: Record<"limit" | "bound", Common_AccountGateStop> = {
   limit: {
@@ -210,8 +215,10 @@ test.describe("an agent whose other account keeps its reserve", () => {
         page,
       }, info) => {
         const text = labels[language];
-        const tab = (skip: Omit<Common_AccountMoveSkip, "account_id">) =>
-          waitingTab(language, gates[stop], skip);
+        const tab = (
+          skip: Omit<Common_AccountMoveSkip, "account_id">,
+          gate = gates[stop],
+        ) => waitingTab(language, gate, skip);
         await page.setViewportSize({
           width,
           height: width === 390 ? 844 : 950,
@@ -248,19 +255,39 @@ test.describe("an agent whose other account keeps its reserve", () => {
 
         // The try found the account unread: the next one has its own time.
         const own = page.locator("div.role-tab-notice p");
-        await publishTerminal(
-          page,
-          tab({ reason: "reading_unknown", until: today.next }),
-        );
-        await expect(own).toHaveText(row);
+        const unread = {
+          reason: "reading_unknown",
+          until: today.next,
+        } as const;
+        const bound = stop === "bound";
+        await publishTerminal(page, tab(unread));
+        // The line of the bound above has the reason already.
+        await expect(own).toHaveText(bound ? text.noneFree : row);
         await expect(page.locator("div.role-tab-notice li")).toHaveText(
           text.unread,
         );
+        if (bound && at === "ru-390") {
+          await own.scrollIntoViewIfNeeded();
+          await expectShown(own, time);
+          await frame(page, info, "tab-unread");
+        }
         // Automatic moves are switched off: no time, and nothing is promised.
+        const nowhere = `${text.worker}: ${text[stop].row}. ${text.nowhere}`;
         await publishTerminal(page, tab({ reason: "slowed" }));
-        await expect(own).toHaveText(
-          `${text.worker}: ${text[stop].row}. ${text.nowhere}`,
-        );
+        await expect(own).toHaveText(bound ? text.nowhere : nowhere);
+        // The bound has reset and its line has gone, so the reason stands here.
+        if (bound) {
+          const over = { ...gates.bound, resets_at: reset };
+          const line = page
+            .locator(".role-tab-gate")
+            .filter({ hasText: text.ceiling });
+          await expect(line).toHaveCount(1);
+          await publishTerminal(page, tab({ reason: "slowed" }, over));
+          await expect(line).toHaveCount(0);
+          await expect(own).toHaveText(nowhere);
+          await publishTerminal(page, tab(unread, over));
+          await expect(own).toHaveText(row);
+        }
 
         // The project's card has the short word whole.
         await page.goto("/");
