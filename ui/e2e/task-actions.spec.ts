@@ -1105,10 +1105,23 @@ test("probe: a repository without checks at 390px in ru", async ({
 }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, "ru", { noChecks: true });
+  const checks = page.locator(".task-part.task-checks .task-part-summary");
+  await expect(checks).toHaveText("В этом репозитории нет проверок");
+  await expect(checks).toBeVisible();
+  await expect(
+    page.getByText("Загружаем задачу…", { exact: true }),
+  ).toHaveCount(0);
+  // The row is one line and would cut a longer sentence.
+  expect(
+    await checks.evaluate((line) => line.scrollWidth <= line.clientWidth),
+  ).toBe(true);
+  await checks.evaluate((line) =>
+    line.scrollIntoView({ block: "center", behavior: "instant" }),
+  );
+  await expect(checks).toBeInViewport({ ratio: 1 });
   await shot(page, {
     path: info.outputPath("no-checks-task-ru-390.png"),
     animations: "disabled",
-    fullPage: true,
   });
   const merge = await openMerge(page);
   const history = merge.getByRole("list", {
