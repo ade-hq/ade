@@ -622,7 +622,8 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture
         .db()
         .execute_batch(
-            "ALTER TABLE worktrees DROP COLUMN pinned_at;
+            "ALTER TABLE tasks DROP COLUMN not_done;
+             ALTER TABLE worktrees DROP COLUMN pinned_at;
              ALTER TABLE worktrees DROP COLUMN finished;
              ALTER TABLE projects DROP COLUMN cleanup_pass;
              ALTER TABLE role_accounts DROP COLUMN chosen_by;

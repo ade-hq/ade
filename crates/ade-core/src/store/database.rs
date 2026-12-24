@@ -1252,7 +1252,14 @@ mod tests {
             let store = Store::open(paths, &guard).unwrap();
             assert_sandbox_migration_defaults(&store, history);
             assert_eq!(migration_rows(&store.connection), v31_rows);
-            for (backup, version) in backups.iter().zip(28..) {
+            // The very first copy is always among those kept, and it can be read.
+            assert_migration_snapshot(&backups[0], 28, &v28_rows);
+            for (index, (backup, version)) in backups.iter().zip(28..).enumerate() {
+                // This open kept the first backup and the five newest (core-ipc.md 6.4).
+                if index > 0 && backups.len() - index > BACKUPS_TO_KEEP {
+                    assert!(!file_exists(backup).unwrap());
+                    continue;
+                }
                 assert_eq!(
                     verify_backup(backup, Some(version)).unwrap(),
                     Verdict::Valid
