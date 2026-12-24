@@ -48,6 +48,20 @@ use super::{
 pub(super) use pass::check_pass;
 pub(crate) use pass::{Watch, cleanup_pass};
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static OFF: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+/// Red proof only: whether this check is switched off on this thread.
+pub(super) fn off(_name: &str) -> bool {
+    #[cfg(test)]
+    let off = OFF.get() == _name;
+    #[cfg(not(test))]
+    let off = false;
+    off
+}
+
 const PAGE: usize = 20;
 const PAGE_TIME: Duration = Duration::from_secs(10);
 const PROGRAMS: usize = 5;
@@ -360,7 +374,7 @@ pub(super) struct CutOff {
 impl CutOff {
     /// Whether the folder still is what that removal had decided on.
     fn was_of(&self, branch: &Option<String>, head: &Option<String>) -> bool {
-        (&self.branch, &self.head) == (branch, head)
+        !off("CutOff") && (&self.branch, &self.head) == (branch, head)
     }
 
     /// Git may delete `.gitignore` first. What the last check had let go then shows as untracked,
@@ -682,7 +696,9 @@ pub(super) fn check_again(
     saved(read, cut_off)
         .and_then(|(index, status)| {
             // One read gives the files, the branch and the commit, so nothing fits between them.
-            if (&status.branch, &status.head) != (&listed.branch, &listed.head) {
+            if !off("LateBranch")
+                && (&status.branch, &status.head) != (&listed.branch, &listed.head)
+            {
                 return Err(changed_since_plan());
             }
             going_unasked(read, &index, &status, cut_off)
@@ -700,7 +716,9 @@ type Index = Vec<(bool, Vec<u8>)>;
 fn saved(read: &CheckoutRead<'_>, cut_off: Option<&CutOff>) -> Result<(Index, GitStatus), Kept> {
     let index = read.index().map_err(|_| unread(FolderReason::Submodules))?;
     if index.iter().any(|(submodule, _)| *submodule) {
-        return Err(keeps_all(FolderReason::Submodules, json!({})));
+        if !off("Submodules") {
+            return Err(keeps_all(FolderReason::Submodules, json!({})));
+        }
     }
     let mut status = read
         .status(&[
@@ -724,10 +742,12 @@ fn saved(read: &CheckoutRead<'_>, cut_off: Option<&CutOff>) -> Result<(Index, Gi
         }
     }
     if status.modified != 0 || !status.untracked.is_empty() {
-        return Err(keeps_all(
-            FolderReason::Uncommitted,
-            json!({"modified": status.modified, "untracked": status.untracked.len()}),
-        ));
+        if !off("Uncommitted") {
+            return Err(keeps_all(
+                FolderReason::Uncommitted,
+                json!({"modified": status.modified, "untracked": status.untracked.len()}),
+            ));
+        }
     }
     Ok((index, status))
 }
@@ -751,7 +771,7 @@ fn going_unasked(
 ) -> Result<Vec<String>, Kept> {
     let (files, going) = weigh_ignored(read, index, status, cut_off)
         .map_err(|_| unread(FolderReason::IgnoredFiles))?;
-    if files.count == 0 {
+    if files.count == 0 || off("IgnoredFiles") {
         return Ok(going);
     }
     Err(keeps_all(
@@ -893,6 +913,9 @@ pub(super) fn unlink_junctions(folder: &Path) -> Result<(), Error> {
 
 /// Row 23: the details, while the days since the close are not over.
 fn waiting(tasks: &FolderTasks, days: u32) -> Option<Value> {
+    if off("Waiting") {
+        return None;
+    }
     let until = tasks.record()?.at + i64::from(days) * DAY;
     let closed_at = tasks.last_closed.as_ref().and_then(|last| last.at);
     (now() < until)
@@ -962,16 +985,18 @@ impl<'a> Walk<'a> {
             .map_err(|_| unread(FolderReason::ChangedSinceClose))?;
         self.evidence.clone_from(&published.evidence);
         if published.evidence.is_none() {
-            return Err(match &published.recorded {
-                Some(recorded) => keeps_all(
-                    FolderReason::ChangedSinceClose,
-                    json!({"recorded": recorded}),
-                ),
-                None => keeps_all(
-                    FolderReason::NotInMain,
-                    json!({"merge_recorded": published.merge_recorded}),
-                ),
-            });
+            if !off("NotInMain") {
+                return Err(match &published.recorded {
+                    Some(recorded) => keeps_all(
+                        FolderReason::ChangedSinceClose,
+                        json!({"recorded": recorded}),
+                    ),
+                    None => keeps_all(
+                        FolderReason::NotInMain,
+                        json!({"merge_recorded": published.merge_recorded}),
+                    ),
+                });
+            }
         }
 
         if let Err(kept) = going_unasked(&read, &index, &status, self.cut_off) {
@@ -984,7 +1009,9 @@ impl<'a> Walk<'a> {
         }
 
         if programs_unknown {
-            return Err(unread_by_pass(FolderReason::OutsideProgram));
+            if !off("ProgramsUntold") {
+                return Err(unread_by_pass(FolderReason::OutsideProgram));
+            }
         }
         // The removal was already decided, for this very branch and commit.
         if self
@@ -994,26 +1021,36 @@ impl<'a> Walk<'a> {
             return Ok(());
         }
         if self.row.origin == Origin::Discovered {
-            return Err(keeps_from_pass(FolderReason::NotByAde, json!({})));
+            if !off("NotByAde") {
+                return Err(keeps_from_pass(FolderReason::NotByAde, json!({})));
+            }
         }
         if tasks.named.is_empty() {
-            return Err(keeps_from_pass(FolderReason::NoClosedTask, json!({})));
+            if !off("NoClosedTask") {
+                return Err(keeps_from_pass(FolderReason::NoClosedTask, json!({})));
+            }
         }
         let recorded = published.recorded.clone();
         if let Some(recorded) = recorded.or_else(|| self.changed_since_record(tasks)) {
-            return Err(keeps_from_pass(
-                FolderReason::ChangedSinceClose,
-                json!({"recorded": recorded}),
-            ));
+            if !off("ChangedSinceClose") {
+                return Err(keeps_from_pass(
+                    FolderReason::ChangedSinceClose,
+                    json!({"recorded": recorded}),
+                ));
+            }
         }
         if self.rules.needs_record && tasks.record().is_none() {
-            return Err(unread_by_pass(FolderReason::ChangedSinceClose));
+            if !off("ChangedSinceClose") {
+                return Err(unread_by_pass(FolderReason::ChangedSinceClose));
+            }
         }
         if !published.merged() {
-            return Err(keeps_from_pass(
-                FolderReason::PushedOnly,
-                json!({"merge_recorded": published.merge_recorded}),
-            ));
+            if !off("PushedOnly") {
+                return Err(keeps_from_pass(
+                    FolderReason::PushedOnly,
+                    json!({"merge_recorded": published.merge_recorded}),
+                ));
+            }
         }
         let failed = self
             .context
@@ -1025,10 +1062,12 @@ impl<'a> Walk<'a> {
             })
             .map_err(|_| unread_by_pass(FolderReason::RemovalFailed))?;
         if let Some(code) = failed {
-            return Err(keeps_from_pass(
-                FolderReason::RemovalFailed,
-                json!({"code": code}),
-            ));
+            if !off("RemovalFailed") {
+                return Err(keeps_from_pass(
+                    FolderReason::RemovalFailed,
+                    json!({"code": code}),
+                ));
+            }
         }
         match waiting(tasks, self.rules.days) {
             Some(details) => Err(keeps_from_pass(FolderReason::Waiting, details)),
@@ -1051,7 +1090,9 @@ impl<'a> Walk<'a> {
     fn registry_rows(&self) -> Result<(), Kept> {
         let row = self.row;
         if row.location == Location::Main {
-            return Err(keeps_all(FolderReason::MainFolder, json!({})));
+            if !off("MainFolder") {
+                return Err(keeps_all(FolderReason::MainFolder, json!({})));
+            }
         }
         let pinned = self
             .context
@@ -1059,19 +1100,27 @@ impl<'a> Walk<'a> {
             .and_then(|store| store.worktree_pin(&row.id).map_err(store_error))
             .map_err(|_| unread(FolderReason::Pinned))?;
         if pinned.is_some() {
-            return Err(keeps_all(FolderReason::Pinned, json!({})));
+            if !off("Pinned") {
+                return Err(keeps_all(FolderReason::Pinned, json!({})));
+            }
         }
         if row.location == Location::External {
-            return Err(keeps_all(FolderReason::External, json!({})));
+            if !off("External") {
+                return Err(keeps_all(FolderReason::External, json!({})));
+            }
         }
         if matches!(row.state, State::Creating | State::Removing) {
-            return Err(keeps_all(FolderReason::Busy, json!({})));
+            if !off("Busy") {
+                return Err(keeps_all(FolderReason::Busy, json!({})));
+            }
         }
         if row.state == State::Missing {
-            return Err(keeps_all(
-                FolderReason::Missing,
-                json!({"prunable": row.prunable_reason}),
-            ));
+            if !off("Missing") {
+                return Err(keeps_all(
+                    FolderReason::Missing,
+                    json!({"prunable": row.prunable_reason}),
+                ));
+            }
         }
         let holders = super::holders::collect_holders(self.context, std::slice::from_ref(row))
             .map_err(|_| unread(FolderReason::InUse))?
@@ -1085,13 +1134,17 @@ impl<'a> Walk<'a> {
             })
             .collect();
         if !terminals.is_empty() {
-            return Err(keeps_all(
-                FolderReason::InUse,
-                json!({"terminal_ids": terminals}),
-            ));
+            if !off("InUse") {
+                return Err(keeps_all(
+                    FolderReason::InUse,
+                    json!({"terminal_ids": terminals}),
+                ));
+            }
         }
         if !holders.is_empty() {
-            return Err(keeps_all(FolderReason::MayBeInUse, json!({})));
+            if !off("MayBeInUse") {
+                return Err(keeps_all(FolderReason::MayBeInUse, json!({})));
+            }
         }
         Ok(())
     }
@@ -1111,7 +1164,7 @@ impl<'a> Walk<'a> {
         let Some(found) = processes.processes_in(path) else {
             return Ok(true);
         };
-        if found.is_empty() {
+        if found.is_empty() || off("OutsideProgram") {
             return Ok(false);
         }
         let names: BTreeSet<_> = found.into_iter().map(|process| process.name).collect();
@@ -1135,14 +1188,18 @@ impl<'a> Walk<'a> {
             })
             .map_err(|_| unread(FolderReason::WillResume))?;
         if resumes {
-            return Err(keeps_all(FolderReason::WillResume, json!({})));
+            if !off("WillResume") {
+                return Err(keeps_all(FolderReason::WillResume, json!({})));
+            }
         }
         let tasks = self.tasks.ok_or_else(|| unread(FolderReason::TaskOpen))?;
         if !tasks.open.is_empty() {
-            return Err(keeps_all(
-                FolderReason::TaskOpen,
-                json!({"task_ids": tasks.open}),
-            ));
+            if !off("TaskOpen") {
+                return Err(keeps_all(
+                    FolderReason::TaskOpen,
+                    json!({"task_ids": tasks.open}),
+                ));
+            }
         }
         let binding = self
             .context
@@ -1150,7 +1207,9 @@ impl<'a> Walk<'a> {
             .and_then(|store| store.run_binding(&self.project.id).map_err(store_error))
             .map_err(|_| unread(FolderReason::RunFolder))?;
         if binding.is_some_and(|binding| binding.worktree() == Some(row.id.as_str())) {
-            return Err(keeps_all(FolderReason::RunFolder, json!({})));
+            if !off("RunFolder") {
+                return Err(keeps_all(FolderReason::RunFolder, json!({})));
+            }
         }
         Ok(tasks)
     }
@@ -1213,10 +1272,12 @@ impl<'a> Walk<'a> {
         self.branch.clone_from(&item.branch);
         self.head.clone_from(&item.head);
         if let Some(lock) = foreign_lock(row, item.locked.as_ref()) {
-            return Err(keeps_all(
-                FolderReason::Locked,
-                json!({"lock_reason": lock.reason}),
-            ));
+            if !off("Locked") {
+                return Err(keeps_all(
+                    FolderReason::Locked,
+                    json!({"lock_reason": lock.reason}),
+                ));
+            }
         }
         Ok((checkout, record))
     }

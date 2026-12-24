@@ -413,7 +413,7 @@ fn check_pin(
         .worktree_pin(&row.id)
         .map_err(store_error)?
         .is_some();
-    if person || !pinned {
+    if person || !pinned || cleanup::off("Pinned") || cleanup::off("LatePin") {
         return Ok(());
     }
     Err(cleanup::refusal(FolderReason::Pinned, JsonObject::new()))

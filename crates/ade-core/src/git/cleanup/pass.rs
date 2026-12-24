@@ -19,7 +19,7 @@ impl Watch<'_> {
     /// The waiting time, while the project's mode lets the pass remove anything at all.
     pub(super) fn days_while_automatic(&self) -> Result<u32, Error> {
         let settings = (self.settings)();
-        if settings.mode == CleanupMode::Automatic {
+        if settings.mode == CleanupMode::Automatic || off("Mode") {
             Ok(settings.days)
         } else {
             Err(refusal(FolderReason::ModeChanged, JsonObject::new()))
@@ -39,14 +39,18 @@ pub(in crate::git) fn check_pass(
         let kept = keeps_from_pass(reason, details);
         Err(refusal(kept.reason, kept.details))
     };
-    if (watch.stopping)() {
+    if (watch.stopping)() && !off("LateStop") {
         // The agents of this moment come back after the start, perhaps into this folder.
         return refused(
             FolderReason::NotChecked,
             json!({"what": FolderReason::WillResume}),
         );
     }
-    let days = watch.days_while_automatic()?;
+    let days = if off("LateMode") {
+        0
+    } else {
+        watch.days_while_automatic()?
+    };
     // Its waiting time was over when its first removal began.
     if cut_off.is_some_and(|cut_off| cut_off.was_of(&shown.branch, &shown.head)) {
         return Ok(());
@@ -55,15 +59,15 @@ pub(in crate::git) fn check_pass(
         .store()?
         .folder_tasks(&row.id)
         .map_err(store_error)?;
-    if tasks.record().is_none() {
+    if tasks.record().is_none() && !off("LateRecord") {
         return refused(
             FolderReason::NotChecked,
             json!({"what": FolderReason::ChangedSinceClose}),
         );
     }
     match waiting(&tasks, days) {
-        Some(details) => refused(FolderReason::Waiting, details),
-        None => Ok(()),
+        Some(details) if !off("LateDays") => refused(FolderReason::Waiting, details),
+        _ => Ok(()),
     }
 }
 
@@ -88,7 +92,10 @@ pub(crate) fn cleanup_pass(
     let mut project = project(context, project_id)?;
     let turn = context.queue.enter(&project.common_dir)?;
     // Without it the rows may be of a disk that is not there, and the pass removes nothing on them.
-    reconcile(context, &turn, &mut project, false)?;
+    let reconciled = reconcile(context, &turn, &mut project, false);
+    if !off("Reconcile") {
+        reconciled?;
+    }
     drop(turn);
     let rows = context
         .store()?
@@ -98,7 +105,7 @@ pub(crate) fn cleanup_pass(
     let (mut removed, mut removable, mut freed_bytes) = (0, 0, Some(0));
     let mut kept = BTreeMap::<String, u64>::new();
     for row in rows.iter().filter(|row| row.location != Location::Main) {
-        if (watch.stopping)() {
+        if (watch.stopping)() && !off("StopBetween") {
             return Ok(None);
         }
         // One folder that fails does not stop the others.
@@ -174,7 +181,7 @@ fn visit(
         .folder_tasks(worktree_id)
         .map_err(store_error)?;
     let recorded_now = tasks.open.is_empty() && write_close_record(context, project, &row)?;
-    if settings.mode == CleanupMode::Off {
+    if settings.mode == CleanupMode::Off && !off("ModeOff") {
         return Ok(Visit::Nothing);
     }
     let rules = Rules::of_the_pass(settings.days);
@@ -183,7 +190,7 @@ fn visit(
     if let Some(kept) = judged.kept {
         return Ok(Visit::Kept(kept.reason));
     }
-    if recorded_now {
+    if recorded_now && !off("RecordedNow") {
         // The record is of this moment, so it cannot tell yet whether somebody went on here after
         // the close. The next pass can, also where no day has to pass.
         return Ok(Visit::Kept(FolderReason::Waiting));

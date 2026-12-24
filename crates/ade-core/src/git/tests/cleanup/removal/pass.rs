@@ -698,3 +698,280 @@ fn where_the_system_cannot_tell_the_programs_the_pass_removes_nothing() {
     drop(program);
     case.goes(&folder);
 }
+
+/// Red proof only. Each of these wants its case to fail while one check is switched off.
+mod red {
+    fn proof(off: &'static str, case: fn()) {
+        use std::io::Write;
+        super::super::super::super::super::cleanup::OFF.set(off);
+        let red = std::panic::catch_unwind(case);
+        super::super::super::super::super::cleanup::OFF.set("");
+        let said = red.err().map(|said| {
+            said.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| said.downcast_ref::<&str>().map(|said| (*said).to_owned()))
+        });
+        let line = format!("RED-PROOF {off}: {said:?}\n");
+        std::io::stderr().write_all(line.as_bytes()).unwrap();
+        assert!(said.is_some(), "still green without {off}");
+    }
+
+    #[test]
+    fn pinned_1() {
+        proof("Pinned", super::every_reason_keeps_its_folder_from_the_pass);
+    }
+
+    #[test]
+    fn external_2() {
+        proof(
+            "External",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn busy_3() {
+        proof("Busy", super::every_reason_keeps_its_folder_from_the_pass);
+    }
+
+    #[test]
+    fn missing_4() {
+        proof(
+            "Missing",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn in_use_5() {
+        proof("InUse", super::every_reason_keeps_its_folder_from_the_pass);
+    }
+
+    #[test]
+    fn may_be_in_use_6() {
+        proof(
+            "MayBeInUse",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn outside_program_7() {
+        proof(
+            "OutsideProgram",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn will_resume_8() {
+        proof(
+            "WillResume",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn task_open_9() {
+        proof(
+            "TaskOpen",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn run_folder_10() {
+        proof(
+            "RunFolder",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn locked_11() {
+        proof("Locked", super::every_reason_keeps_its_folder_from_the_pass);
+    }
+
+    #[test]
+    fn submodules_12() {
+        proof(
+            "Submodules",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn uncommitted_13() {
+        proof(
+            "Uncommitted",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn changed_since_close_14() {
+        proof(
+            "ChangedSinceClose",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn not_in_main_15() {
+        proof(
+            "NotInMain",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn pushed_only_16() {
+        proof(
+            "PushedOnly",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn ignored_files_17() {
+        proof(
+            "IgnoredFiles",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn not_by_ade_18() {
+        proof(
+            "NotByAde",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn no_closed_task_19() {
+        proof(
+            "NoClosedTask",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn removal_failed_20() {
+        proof(
+            "RemovalFailed",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn waiting_21() {
+        proof(
+            "Waiting",
+            super::every_reason_keeps_its_folder_from_the_pass,
+        );
+    }
+
+    #[test]
+    fn mode_22() {
+        proof(
+            "Mode",
+            super::what_changes_during_the_pass_stops_the_next_removal,
+        );
+    }
+
+    #[test]
+    fn late_mode_23() {
+        proof(
+            "LateMode",
+            super::what_changes_during_the_pass_stops_the_next_removal,
+        );
+    }
+
+    #[test]
+    fn late_days_24() {
+        proof(
+            "LateDays",
+            super::what_changes_during_the_pass_stops_the_next_removal,
+        );
+    }
+
+    #[test]
+    fn late_pin_25() {
+        proof(
+            "LatePin",
+            super::what_changes_during_the_pass_stops_the_next_removal,
+        );
+    }
+
+    #[test]
+    fn late_stop_26() {
+        proof(
+            "LateStop",
+            super::what_changes_during_the_pass_stops_the_next_removal,
+        );
+    }
+
+    #[test]
+    fn late_record_27() {
+        proof(
+            "LateRecord",
+            super::what_changes_during_the_pass_stops_the_next_removal,
+        );
+    }
+
+    #[test]
+    fn late_branch_28() {
+        proof(
+            "LateBranch",
+            super::what_changes_during_the_pass_stops_the_next_removal,
+        );
+    }
+
+    #[test]
+    fn programs_untold_29() {
+        proof(
+            "ProgramsUntold",
+            super::where_the_system_cannot_tell_the_programs_the_pass_removes_nothing,
+        );
+    }
+
+    #[test]
+    fn recorded_now_30() {
+        proof(
+            "RecordedNow",
+            super::a_folder_without_a_record_is_only_recorded_by_the_pass_that_finds_it,
+        );
+    }
+
+    #[test]
+    fn mode_off_31() {
+        proof("ModeOff", super::the_mode_says_what_a_pass_does);
+    }
+
+    #[test]
+    fn cut_off_32() {
+        proof("CutOff", super::the_pass_ends_a_removal_that_was_cut_off);
+    }
+
+    #[test]
+    fn removal_failed_33() {
+        proof(
+            "RemovalFailed",
+            super::a_failed_removal_leaves_the_others_and_its_folder_a_day,
+        );
+    }
+
+    #[test]
+    fn reconcile_34() {
+        proof(
+            "Reconcile",
+            super::a_project_that_cannot_be_read_gets_no_pass,
+        );
+    }
+
+    #[test]
+    fn stop_between_35() {
+        proof("StopBetween", super::the_pass_ends_with_the_core);
+    }
+}
