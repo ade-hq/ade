@@ -810,6 +810,133 @@ for (const [language, width] of [
         await expect(typed.task).toHaveValue(task);
         await frame(page, info.outputPath("ade-670-role-ru-390.png"));
       });
+
+      // ADE-673.
+      test("«Заменить агента» comes back with what was entered", async ({
+        page,
+        browserName,
+      }, info) => {
+        test.skip(browserName !== "chromium", "one browser checks the forms");
+        await page.clock.install();
+        await open(
+          page,
+          `/?project=${singleId}`,
+          { terminals, handoverFiles: [] },
+          connectsAnew,
+        );
+        const header = page
+          .getByRole("region", { name: "Агент проекта" })
+          .getByRole("region", { name: "Агент", exact: true });
+        await header.getByRole("button", { name: "Ещё действия" }).click();
+        await header
+          .getByRole("button", { name: "Заменить агента…", exact: true })
+          .click();
+        const form = header.getByRole("form", { name: "Заменить агента" });
+        const account = form.getByRole("combobox", {
+          name: "Аккаунт",
+          exact: true,
+        });
+        const language = form
+          .locator(".answer-language-field")
+          .getByRole("combobox");
+        const fresh = form.getByRole("radio", {
+          name: "Новая сессия с передачей контекста",
+        });
+        const more = form.getByRole("textbox", {
+          name: "Что передать дополнительно",
+        });
+        const check = form.getByRole("checkbox", {
+          name: "Показать перед запуском, что получит новый агент",
+        });
+        const said = "Сначала проверить выгрузку за декабрь.";
+        await pick(page, account, night);
+        await pick(page, language, "Английский");
+        await fresh.check();
+        await check.check();
+        await more.fill(said);
+
+        await tenSecondsAway(page, () => expect(form).toHaveCount(0));
+        await expect(form).toBeVisible();
+        await expect(account).toContainText(night);
+        await expect(language).toHaveText("Английский");
+        await expect(fresh).toBeChecked();
+        await expect(check).toBeChecked();
+        await expect(more).toHaveValue(said);
+        await frame(page, info.outputPath("ade-673-replace-ru-390.png"));
+      });
+
+      test("an open start form is there when the page is loaded again", async ({
+        page,
+        browserName,
+      }, info) => {
+        test.skip(browserName !== "chromium", "one browser checks the forms");
+        await open(page, `/?project=${singleId}`, { terminals: [] });
+        const { toggle, form, account, dialogue, language } = parts(page);
+        const loadAgain = async () => {
+          await page.reload();
+          await expect(page.locator("[data-ui-ready]")).toBeVisible();
+          await expect(toggle).toBeVisible();
+        };
+        await toggle.click();
+        await pick(page, account, night);
+        await pick(page, language, "Английский");
+        await dialogue.click();
+        await expect(dialogue).toBeChecked();
+
+        await loadAgain();
+        await expect(form).toBeVisible();
+        await expect(account).toContainText(night);
+        await expect(language).toHaveText("Английский");
+        await expect(dialogue).toBeChecked();
+        await frame(page, info.outputPath("ade-673-start-ru-390.png"));
+
+        // Closed by the person, it stays closed.
+        await toggle.click();
+        await expect(form).toHaveCount(0);
+        await loadAgain();
+        await expect(form).toHaveCount(0);
+      });
+
+      test("an open «Добавить роль» is there when the page is loaded again, until the role starts", async ({
+        page,
+        browserName,
+      }, info) => {
+        test.skip(browserName !== "chromium", "one browser checks the forms");
+        await open(page, `/?project=${teamId}&tab=agents`, {
+          launches: ["started"],
+        });
+        const panel = page.getByRole("tabpanel", { name: "Агенты" });
+        const add = panel.getByRole("button", {
+          name: "Добавить роль",
+          exact: true,
+        });
+        const form = panel.getByRole("form", { name: "Добавить роль" });
+        const typed = {
+          name: form.getByRole("textbox", { name: "Название роли" }),
+          kind: form.getByRole("combobox", { name: "Вводная", exact: true }),
+          task: form.getByLabel("Первое задание", { exact: true }),
+        };
+        const name = "Проверка выгрузки";
+        const task = "Сверь выгрузку за декабрь с отчётом.";
+        await add.click();
+        await typed.name.fill(name);
+        await pick(page, typed.kind, "Ревьюер");
+        await typed.task.fill(task);
+
+        await page.reload();
+        await expect(typed.name).toHaveValue(name);
+        await expect(typed.kind).toHaveText("Ревьюер");
+        await expect(typed.task).toHaveValue(task);
+        await frame(page, info.outputPath("ade-673-role-ru-390.png"));
+
+        await form
+          .getByRole("button", { name: "Запустить", exact: true })
+          .click();
+        await expect(form).toHaveCount(0);
+        await page.reload();
+        await expect(add).toBeVisible();
+        await expect(form).toHaveCount(0);
+      });
     }
 
     test("a page that connects anew keeps the rows of the list", async ({

@@ -5,6 +5,7 @@ import type { Terminals_PastSession } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
   createHandDraft,
+  createReplaceDraft,
   createStartDraft,
   goneAccount,
   goneChoice,
@@ -185,4 +186,35 @@ test("a cleared draft is as a new one", () => {
   draft.clear();
   flush();
   expect(values()).toEqual(before);
+});
+
+test("«Заменить агента» is open again with its fields for the same agent only", () => {
+  const draft = createReplaceDraft();
+  const start = (account: string) => () => ({
+    client: "claude_code" as const,
+    account,
+    model: "",
+    effort: "",
+  });
+  draft.open("terminals:role:1");
+  draft.fields(start("a")).ownerNote[1]("Look at the export");
+  draft.profile.language[1]("en");
+  flush();
+  // The header came back, and the account of the role has changed meanwhile.
+  expect(draft.isOpen("terminals:role:1")).toBe(true);
+  expect(draft.isOpen("overview:role:1")).toBe(false);
+  expect(draft.isOpen("terminals:role:2")).toBe(false);
+  const again = draft.fields(start("b"));
+  expect(again.ownerNote[0]()).toBe("Look at the export");
+  expect(again.account[0]()).toBe("a");
+  expect(draft.profile.language[0]()).toBe("en");
+
+  draft.close("terminals:role:1");
+  expect(draft.isOpen("terminals:role:1")).toBe(false);
+  draft.open("terminals:role:1");
+  flush();
+  const anew = draft.fields(start("b"));
+  expect(anew.ownerNote[0]()).toBe("");
+  expect(anew.account[0]()).toBe("b");
+  expect(draft.profile.language[0]()).toBeUndefined();
 });

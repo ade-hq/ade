@@ -4,6 +4,7 @@ import {
   createSignal,
   createUniqueId,
   onSettled,
+  untrack,
 } from "solid-js";
 import {
   createModelOptions,
@@ -15,16 +16,13 @@ import { ClientMark } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { CoreError, newOpId } from "../ipc/client";
 import type { Args } from "../ipc/wire";
-import type {
-  Common_AccountClient,
-  Common_RolePermission,
-} from "../ipc/wire.generated";
+import type { Common_AccountClient } from "../ipc/wire.generated";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
 import { strings } from "../strings";
 import { FirstTaskField, IntroductionField } from "../team/FirstMessage";
-import { firstMessage, type AddedKind } from "../team/first-message";
+import { firstMessage } from "../team/first-message";
 import { RoleForm } from "../team/RoleForm";
 import type { RoleMember } from "../team/roles";
 import { clientNames } from "../terminal/agents";
@@ -34,7 +32,7 @@ import {
   WorktreeSandboxField,
   ClientStays,
 } from "./RoleControl";
-import { shownLanguage, type RoleLanguage } from "./answer-language";
+import { shownLanguage } from "./answer-language";
 import {
   profilePatch,
   shownPermission,
@@ -66,11 +64,13 @@ import { PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import {
   accountChoice,
+  createRoleDraft,
   folderChoice,
   goneAccount,
   goneChoice,
   goneOption,
   type Choice,
+  type RoleDraft,
 } from "./start-draft";
 
 // The clients «Писать в диалоге» is offered for, as the core's
@@ -112,8 +112,11 @@ export function CoreRoleForm(props: {
   single?: boolean;
   /** The surrounding roster shows the project's operation state. */
   hideOperation?: boolean;
+  /** Kept by the page around the form; without it the choices go with the form. */
+  draft?: RoleDraft;
   onClose: () => void;
 }) {
+  const draft = untrack(() => props.draft) ?? createRoleDraft();
   const text = strings.terminal.single;
   const live = strings.team.roster.live;
   const title = createUniqueId();
@@ -124,10 +127,12 @@ export function CoreRoleForm(props: {
   const confirmStopHintId = createUniqueId();
   const warningId = createUniqueId();
   /** ADE-620: the client the person picked. Without a pick a plan gives the client. */
-  const [picked, setPicked] = createClientPick(() =>
-    props.single && !props.defaults?.resume
-      ? props.controls.savedChoice("agent")
-      : undefined,
+  const [picked, setPicked] = createClientPick(
+    () =>
+      props.single && !props.defaults?.resume
+        ? props.controls.savedChoice("agent")
+        : undefined,
+    draft.client,
   );
   const ownClient = () => picked() ?? props.defaults?.client ?? "claude_code";
   const givenAccount: Choice | undefined = props.defaults?.account_id
@@ -136,16 +141,18 @@ export function CoreRoleForm(props: {
         name: accountName(props.controls.accounts(), props.defaults.account_id),
       }
     : undefined;
-  const [ownAccount, setAccount] = createSignal(givenAccount);
-  const [sandbox, setSandbox] = createSignal<"off" | "worktree">();
-  const [language, setLanguage] = createSignal<RoleLanguage>();
-  const [permission, setPermission] = createSignal<Common_RolePermission>();
+  const [ownAccount, setAccount] = givenAccount
+    ? createSignal<Choice | undefined>(givenAccount)
+    : draft.account;
+  const [sandbox, setSandbox] = draft.sandbox;
+  const [language, setLanguage] = draft.language;
+  const [permission, setPermission] = draft.permission;
   const saved = (): RoleProfileValues =>
     props.single
       ? props.controls.savedProfile("agent", startClient())
       : props.controls.newRoleProfile(startClient());
-  const [managed, setManaged] = createSignal(false);
-  const [ownFolder, setFolder] = createSignal<Choice>();
+  const [managed, setManaged] = draft.managed;
+  const [ownFolder, setFolder] = draft.folder;
   const folder = () => ownFolder()?.id ?? "";
   const folderId = createUniqueId();
   const goneAccountId = createUniqueId();
@@ -176,8 +183,8 @@ export function CoreRoleForm(props: {
   /** ADE-628: a new session of a team's role gets a first message; another one has had its own. */
   const introduces = () => !resume() && !props.single;
   const roleControl = () => props.controls.roleControl();
-  const [introduced, setIntroduced] = createSignal<AddedKind>("worker");
-  const [prompt, setPrompt] = createSignal<string | null>(null);
+  const [introduced, setIntroduced] = draft.kind;
+  const [prompt, setPrompt] = draft.task;
   const [confirmed, setConfirmed] = createSignal(false);
   const busy = () => props.controls.busy();
   // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
@@ -223,7 +230,11 @@ export function CoreRoleForm(props: {
   const gone = () => Boolean(unoffered() || goneFolder());
   /** The client of the form's own fields: an account picked by name brings its client. */
   const client = () => pickedAccount()?.client ?? ownClient();
-  const named = createNamedModel(client, props.defaults);
+  const named = createNamedModel(
+    client,
+    props.defaults,
+    props.defaults ? undefined : draft.named,
+  );
   const launch = createLaunchPreview({
     actions: props.controls.accounts,
     args: () =>
@@ -351,7 +362,7 @@ export function CoreRoleForm(props: {
   const accountLabel = () =>
     accounts().find((entry) => entry.id === props.defaults?.account_id)?.label;
   // Keep the key if a start reply is lost and the owner retries this form.
-  let key: string | undefined;
+  const [sentKey, setSentKey] = draft.key;
   let heading: HTMLHeadingElement | undefined;
   onSettled(() => heading?.focus());
   // The refusal stands below the form, past a phone's edge: the person who
@@ -386,8 +397,10 @@ export function CoreRoleForm(props: {
         submitLabel={submitLabel()}
         submitDisabled={sandboxBlocked() || gone() || naming()}
         onCancel={props.onClose}
+        identity={{ area: draft.area, name: draft.name }}
         onSubmit={({ area, name }) => {
-          key ??= `role-${area}-${newOpId()}`;
+          const key = sentKey() ?? `role-${area}-${newOpId()}`;
+          setSentKey(key);
           const source = resume();
           if (source && !confirmed()) return;
           // A pause that came during the press is drawn after it.
