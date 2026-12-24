@@ -77,6 +77,7 @@ import { rosterTitle } from "./RoleControl";
 import type { RoleTask } from "./CoreRoster";
 import type { RolePlaces } from "./RolePlace";
 import type { AttemptedLaunch } from "./launch-account";
+import { startInPlace, type GivesPlace } from "./sent-role";
 import { StartError } from "./StartError";
 import { endedUnreported } from "./ended-unreported";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
@@ -491,6 +492,8 @@ export function createProjectTerminals(
     onFailure?: () => void,
     /** A relaunch pressed in «Заменить агента». */
     replaces = false,
+    /** The role that this start takes the place of. */
+    instead?: GivesPlace,
   ) {
     const connected = client();
     if (!connected || busy()) return;
@@ -522,21 +525,21 @@ export function createProjectTerminals(
       .run(
         async (track) => {
           const operation = prepareOperation(op, args);
-          track(operation.opId);
-          const result = await operation
-            .attempt(connected)
-            .catch((error: unknown) => {
-              if ("go_on" in args && args.go_on && "role_id" in args)
-                setGoOnRefused({ roleId: args.role_id, error });
-              if (op === "agent.start" && "role" in args)
-                setStartRefused({ key: args.role.key, error });
-              if (
-                (op === "agent.relaunch" || op === "role.remove") &&
-                "role_id" in args
-              )
-                setRoleRefused({ op, roleId: args.role_id, error });
-              throw error;
-            });
+          const result = await startInPlace(connected, track, instead, () => {
+            track(operation.opId);
+            return operation.attempt(connected);
+          }).catch((error: unknown) => {
+            if ("go_on" in args && args.go_on && "role_id" in args)
+              setGoOnRefused({ roleId: args.role_id, error });
+            if (op === "agent.start" && "role" in args)
+              setStartRefused({ key: args.role.key, error });
+            if (
+              (op === "agent.relaunch" || op === "role.remove") &&
+              "role_id" in args
+            )
+              setRoleRefused({ op, roleId: args.role_id, error });
+            throw error;
+          });
           if ("terminal" in result) {
             const { id, generation } = result.terminal;
             if (op === "agent.start" || op === "agent.relaunch")

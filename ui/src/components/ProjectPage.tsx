@@ -32,7 +32,8 @@ import {
 } from "../core/CoreRoster";
 import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
 import { createClientPick } from "../core/launch-account";
-import { createKeptForms, roleStarted } from "../core/kept-forms";
+import { createKeptForms } from "../core/kept-forms";
+import { closeWhenStarted } from "../core/sent-role";
 import { createHandDraft } from "../core/start-draft";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
@@ -207,21 +208,20 @@ export function ProjectPage(props: {
   };
   const [terminalDefaults, setTerminalDefaults] =
     createSignal<RoleLaunchDefaults>();
-  // The page was loaded again before the answer to a start came: once the role
-  // has started, its form has nothing left to do.
-  const sentBefore = untrack(roleDraft.key[0]);
-  createEffect(
-    () =>
-      sentBefore !== undefined &&
-      roleStarted(
-        sentBefore,
-        core?.liveRoles?.(projectId) ?? [],
-        terminals?.terminals() ?? [],
-      ),
-    (started) => {
-      if (started && untrack(roleDraft.key[0]) === sentBefore) addRole(false);
-    },
-  );
+  // The answer to a start was lost, or the page was loaded again before it came.
+  if (terminals && roster)
+    closeWhenStarted(roleDraft.key[0], {
+      waits: terminals.action.running,
+      roles: roster.roles,
+      terminals: terminals.terminals,
+      close(key) {
+        const sent = terminals.attemptedLaunch();
+        // What was said about the answer is settled with the form.
+        if (sent?.op === "agent.start" && sent.args.role.key === key)
+          terminals.action.clear();
+        addRole(false);
+      },
+    });
   const [openingFromTerminals, setOpeningFromTerminals] = createSignal<{
     defaults?: RoleLaunchDefaults;
   }>();

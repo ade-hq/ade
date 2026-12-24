@@ -44,6 +44,7 @@ import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { createAnswerView, ErrorMessage, PressNote } from "./parts";
 import { rosterModel } from "./roster-model";
+import { teamAround } from "./sent-role";
 import { StartError } from "./StartError";
 import { createWaitingLaunch, type WaitingLaunch } from "./waiting-launch";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -559,13 +560,11 @@ export function CoreRoster(props: {
     }),
   );
   const team = () =>
-    props.roster
-      .roles()
-      .flatMap((role) =>
-        role.removed_at === null
-          ? [{ name: role.title, state: "idle" as const }]
-          : [],
-      );
+    teamAround(
+      seed() ? undefined : props.draft.key[0](),
+      props.roster.roles(),
+      props.controls.terminals(),
+    );
   const [defaults, setDefaults] = createSignal<RoleLaunchDefaults>();
   // A line that comes under one row moves the rows below it, so it waits for a press to end.
   const press = createPress();
@@ -616,6 +615,7 @@ export function CoreRoster(props: {
           team={team()}
           defaults={seed()}
           draft={seed() ? undefined : props.draft}
+          roles={props.roster.roles()}
           hideOperation={rowRefused()}
           onClose={close}
         />
