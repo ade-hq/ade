@@ -541,6 +541,12 @@ button.primary .icon {
   font-weight: 550;
 }
 
+/* «Активные» without a connection: the same chip, its words muted. */
+.filter-tabs button:disabled {
+  background: var(--glass-sheen), var(--glass-chip);
+  background-clip: padding-box;
+}
+
 .filter-tabs button[aria-pressed="true"] {
   background: var(--accent-gradient);
   background-clip: padding-box;
@@ -1066,7 +1072,7 @@ article.project-page > .back {
 
   /* A chip that is not selected takes a lighter step; the selected one
      keeps its gradient. */
-  .filter-tabs button:not([aria-pressed="true"]):hover {
+  .filter-tabs button:not([aria-pressed="true"]):not(:disabled):hover {
     background: color-mix(in srgb, var(--text) 10%, var(--surface-raised));
     background-clip: padding-box;
   }
