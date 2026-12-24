@@ -220,7 +220,6 @@ impl VllmServing {
         if self.store.inventory(RUNTIME)?.previous.is_none() {
             return Err(Failure::PackageMissing.into());
         }
-        self.check_total_memory(settings).await?;
         self.stop()?;
         self.settle().await?;
         self.launch_or_restore(settings, StartPackage::Previous)

@@ -187,7 +187,7 @@ pub fn required_free(needed: u64, card: &CardMemory, smallest_total: u64) -> u64
     let shared = u64::try_from(part)
         .unwrap_or(u64::MAX)
         .saturating_add(BEFORE_SNAPSHOT_BYTES + kept(card));
-    own.max(shared)
+    own.max(shared.min(own))
 }
 
 /// The total memory of the smallest of `cards`; 0 without a reading.
