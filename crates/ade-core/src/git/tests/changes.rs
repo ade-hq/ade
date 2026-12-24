@@ -9,6 +9,8 @@ use crate::store::WorktreeRecord;
 use crate::wire::tasks::{TaskDiffFile, TaskDiffKind, TaskDiffStatus};
 use crate::wire::worktrees::{ChangesArgs, ChangesResult, Omitted, PathIssue, WorktreeChange};
 
+mod commits;
+
 const SECRET: &str = "correct-horse-battery-staple";
 
 struct Case {

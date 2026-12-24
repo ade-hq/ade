@@ -148,13 +148,22 @@ impl Comparison {
         runner: &GitRunner,
         project: &ProjectRecord,
     ) -> Result<(Vec<TaskDiffFile>, bool), Error> {
-        let args = patch_command(
-            &["diff-tree", "--no-commit-id", "-r"],
-            &[&self.base, &self.head, "--"],
-        );
-        let bytes = reads.patch(runner, project.common_dir.as_path(), &args)?;
-        parse(&bytes)
+        parse(&compare_trees(
+            reads, runner, project, &self.base, &self.head,
+        )?)
     }
+}
+
+/// What Git prints for two trees of the project's object store, for `read_patch`.
+pub(super) fn compare_trees(
+    reads: &ComparisonReads,
+    runner: &GitRunner,
+    project: &ProjectRecord,
+    base: &str,
+    head: &str,
+) -> Result<Vec<u8>, Error> {
+    let args = patch_command(&["diff-tree", "--no-commit-id", "-r"], &[base, head, "--"]);
+    reads.patch(runner, project.common_dir.as_path(), &args)
 }
 
 /// What one answer can still carry.

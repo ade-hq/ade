@@ -206,6 +206,17 @@ fn prefix(key: &str) -> String {
     }
 }
 
+/// Where the project's tasks go as long as nobody chose otherwise.
+pub(crate) fn default_target(project: &ProjectRecord, has_origin: bool) -> TaskTarget {
+    TaskTarget {
+        branch: project
+            .default_branch
+            .clone()
+            .unwrap_or_else(|| "main".into()),
+        remote: has_origin.then(|| "origin".into()),
+    }
+}
+
 fn defaults(
     project: &ProjectRecord,
     origin: Origin,
@@ -222,13 +233,7 @@ fn defaults(
         .collect();
     TaskPolicy {
         prefix: prefix(&project.key),
-        target: TaskTarget {
-            branch: project
-                .default_branch
-                .clone()
-                .unwrap_or_else(|| "main".into()),
-            remote: origin.present.then(|| "origin".into()),
-        },
+        target: default_target(project, origin.present),
         independence: if makers.len() >= 2 {
             TaskIndependence::Vendor
         } else {

@@ -24,6 +24,7 @@ use super::{
     platform_error, timestamp,
 };
 use crate::store::{ProjectRecord, WorktreeRecord};
+use crate::wire::common::Timestamp;
 use crate::wire::tasks::{TaskDiffFile, TaskDiffKind, TaskDiffStatus};
 use crate::wire::worktrees::{ChangesArgs, ChangesResult, Omitted, State, WorktreeChange};
 
@@ -31,8 +32,8 @@ use crate::wire::worktrees::{ChangesArgs, ChangesResult, Omitted, State, Worktre
 const QUEUE_BOUND: Duration = Duration::from_secs(5);
 /// An agent's start waits behind this read.
 const READ_BOUND: Duration = Duration::from_secs(10);
-const FILE_LINES: usize = 2048;
-const FILE_BYTES: usize = 96 * 1024;
+pub(super) const FILE_LINES: usize = 2048;
+pub(super) const FILE_BYTES: usize = 96 * 1024;
 const FOLDER_FILES: usize = 64;
 /// Where Git looks for a NUL to call a file binary.
 const BINARY_BYTES: usize = 8000;
@@ -52,18 +53,68 @@ pub(crate) fn worktree_changes(
     context: &GitContext<'_>,
     args: &ChangesArgs,
 ) -> Result<ChangesResult, Error> {
+    read_folder(context, &args.worktree_id, read)
+}
+
+/// A registered folder while it is read.
+pub(super) struct Reading<'a> {
+    pub(super) runner: &'a GitRunner,
+    pub(super) reads: &'a ComparisonReads,
+    pub(super) project: &'a ProjectRecord,
+    pub(super) tree: &'a WorktreeRecord,
+    pub(super) path: &'a Path,
+    pub(super) tip: &'a Tip,
+    pub(super) read_at: Timestamp,
+}
+
+/// Read a folder in the turn of its repository, within the time that a person waits. What was read
+/// holds only when the commit and the branch are the same afterwards.
+pub(super) fn read_folder<T>(
+    context: &GitContext<'_>,
+    id: &str,
+    content: impl FnOnce(&Reading<'_>) -> Result<T, Error>,
+) -> Result<T, Error> {
     // Before the wait: a creation holds the queue while its folder is `creating`.
-    let first = readable(context, &args.worktree_id)?;
+    let first = readable(context, id)?;
     let common = project(context, &first.project_id)?.common_dir;
     let turn = context.queue.enter_with_timeout(&common, QUEUE_BOUND)?;
-    let tree = readable(context, &args.worktree_id)?;
+    let tree = readable(context, id)?;
     let project = project(context, &tree.project_id)?;
     if !turn.matches(context.queue, &project.common_dir) {
         return Err(internal());
     }
+    let runner = context.runner;
     let reads = ComparisonReads::within(READ_BOUND);
-    read(context.runner, &reads, &project, &tree)
-        .map_err(|failure| told(failure, Path::new(&tree.path)))
+    let path = Path::new(&tree.path);
+    let read = || {
+        let read_at = timestamp(now());
+        if !is_recorded_folder(runner, &project, &tree)? {
+            return Err(not_the_checkout());
+        }
+        let tip = Tip::read(runner, path)?;
+        let found = content(&Reading {
+            runner,
+            reads: &reads,
+            project: &project,
+            tree: &tree,
+            path,
+            tip: &tip,
+            read_at,
+        })?;
+        if tip != Tip::read(runner, path)? {
+            return Err(error(
+                "conflict",
+                "The commit or branch in the folder changed during the read",
+                json!({"reason": "changed"}),
+            ));
+        }
+        Ok(found)
+    };
+    read().map_err(|failure| told(failure, path))
+}
+
+fn not_the_checkout() -> Error {
+    git_failure("The folder is not the registered checkout")
 }
 
 /// What a read that was cut off left behind.
@@ -108,9 +159,9 @@ fn told(mut failure: Error, path: &Path) -> Error {
 }
 
 #[derive(PartialEq, Eq)]
-struct Tip {
-    branch: Option<String>,
-    head: Option<String>,
+pub(super) struct Tip {
+    pub(super) branch: Option<String>,
+    pub(super) head: Option<String>,
 }
 
 impl Tip {
@@ -129,22 +180,18 @@ impl Tip {
     }
 }
 
-fn read(
-    runner: &GitRunner,
-    reads: &ComparisonReads,
-    project: &ProjectRecord,
-    tree: &WorktreeRecord,
-) -> Result<ChangesResult, Error> {
-    let read_at = timestamp(now());
-    let path = Path::new(&tree.path);
-    let (true, Some(root), Some(git_dir)) = (
-        is_recorded_folder(runner, project, tree)?,
-        &tree.canonical_path,
-        &tree.admin_dir,
-    ) else {
-        return Err(git_failure("The folder is not the registered checkout"));
+fn read(reading: &Reading<'_>) -> Result<ChangesResult, Error> {
+    let &Reading {
+        runner,
+        reads,
+        tree,
+        path,
+        tip,
+        ..
+    } = reading;
+    let (Some(root), Some(git_dir)) = (&tree.canonical_path, &tree.admin_dir) else {
+        return Err(not_the_checkout());
     };
-    let tip = Tip::read(runner, path)?;
     let commit = match &tip.head {
         Some(head) => head,
         None => empty_tree(runner, path)?,
@@ -159,28 +206,20 @@ fn read(
     let mut budget = Budget::for_each_file(FILE_LINES, FILE_BYTES);
     let mut found = folder.tracked(commit, &mut budget)?;
     folder.add_new(&mut found, &mut budget)?;
-    let merging = git_dir.as_path().join("MERGE_HEAD").exists();
-    if tip != Tip::read(runner, path)? {
-        return Err(error(
-            "conflict",
-            "The commit or branch in the folder changed during the read",
-            json!({"reason": "changed"}),
-        ));
-    }
     Ok(ChangesResult {
         worktree_id: tree.id.clone(),
-        project_id: project.id.clone(),
-        branch: tip.branch,
-        head: tip.head,
-        merging,
-        read_at,
+        project_id: reading.project.id.clone(),
+        branch: tip.branch.clone(),
+        head: tip.head.clone(),
+        merging: git_dir.as_path().join("MERGE_HEAD").exists(),
+        read_at: reading.read_at.clone(),
         truncated: found.truncated || found.rows.iter().any(|row| row.file.truncated),
         files: found.rows,
         total: found.total,
     })
 }
 
-fn empty_tree(runner: &GitRunner, path: &Path) -> Result<&'static str, Error> {
+pub(super) fn empty_tree(runner: &GitRunner, path: &Path) -> Result<&'static str, Error> {
     let format = git(runner, path, &["rev-parse", "--show-object-format"])?.checked()?;
     EMPTY_TREE
         .iter()
@@ -297,11 +336,7 @@ impl Folder<'_> {
         }
         let patch = read_patch(&output.checked()?, budget, has_key_name)?;
         let mut found = Found {
-            rows: patch
-                .files
-                .into_iter()
-                .map(|(file, hidden)| row(file, hidden.then_some(Omitted::KeyName)))
-                .collect(),
+            rows: rows(patch.files),
             total: patch.total.map(|total| total + closed.len() as u64),
             truncated: patch.truncated,
         };
@@ -513,7 +548,7 @@ fn names(printed: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|name| !name.is_empty())
 }
 
-fn has_key_name(path: &[u8]) -> bool {
+pub(super) fn has_key_name(path: &[u8]) -> bool {
     path.split(|byte| *byte == b'/').any(is_key_name)
 }
 
@@ -527,6 +562,13 @@ fn added(name: &[u8], budget: &mut Budget) -> TaskDiffFile {
         binary: false,
         lines: Vec::new(),
     }
+}
+
+/// The files of a comparison that was read with `has_key_name`.
+pub(super) fn rows(files: Vec<(TaskDiffFile, bool)>) -> Vec<WorktreeChange> {
+    let hidden =
+        |(file, hidden): (TaskDiffFile, bool)| row(file, hidden.then_some(Omitted::KeyName));
+    files.into_iter().map(hidden).collect()
 }
 
 fn row(file: TaskDiffFile, omitted: Option<Omitted>) -> WorktreeChange {

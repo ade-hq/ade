@@ -2,6 +2,7 @@
 
 mod changes;
 mod cleanup;
+mod commits;
 mod create;
 mod holders;
 mod merge;
@@ -33,6 +34,7 @@ use crate::wire::worktrees::Lock;
 pub(crate) use changes::worktree_changes;
 pub(crate) use cleanup::{Watch, cleanup_pass, cleanup_plan_with, record_close};
 pub use cleanup::{cleanup_log, cleanup_plan, pin_worktree};
+pub(crate) use commits::worktree_commits;
 pub use create::create_worktree;
 pub(crate) use create::create_worktree_with_approval;
 pub use holders::project_holders;

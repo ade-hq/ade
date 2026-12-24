@@ -23,6 +23,10 @@ pub(crate) const CLEANUP_OPS: [&str; 3] = [
 pub(crate) const CHANGES_FEATURE: &str = "worktree_changes";
 pub(crate) const CHANGES_OP: &str = "worktree.changes";
 
+/// What the commits in a folder changed that are not handed in yet (core-ipc 4.4.11).
+pub(crate) const COMMITS_FEATURE: &str = "worktree_commits";
+pub(crate) const COMMITS_OP: &str = "worktree.commits";
+
 /// A connection without the feature sees no pin on a worktree of a result.
 pub(crate) fn strip_pins(result: &mut JsonObject) {
     let listed = result
@@ -493,6 +497,41 @@ pub struct ChangesResult {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitsArgs {
+    pub worktree_id: Uuid7,
+}
+
+// What the commit is that the comparison starts from.
+wire_enum!(CommitsSince {
+    Branch,
+    HandedIn,
+    LastCommit
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitsResult {
+    pub worktree_id: Uuid7,
+    pub project_id: Uuid7,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub branch: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub head: Option<String>,
+    pub target: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub base: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub since: Option<CommitsSince>,
+    pub includes_handed_in: bool,
+    pub commits: u64,
+    pub read_at: Timestamp,
+    pub files: Vec<WorktreeChange>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub total: Option<u64>,
+    pub truncated: bool,
+}
+
 pub type ListResponse = Success<ListResult>;
 pub type CreateResponse = Success<CreateResult>;
 pub type RemoveResponse = Success<RemoveResult>;
@@ -500,6 +539,7 @@ pub type PinResponse = Success<PinResult>;
 pub type CleanupPlanResponse = Success<CleanupPlanResult>;
 pub type CleanupLogResponse = Success<CleanupLogResult>;
 pub type ChangesResponse = Success<ChangesResult>;
+pub type CommitsResponse = Success<CommitsResult>;
 
 #[cfg(test)]
 mod tests {
