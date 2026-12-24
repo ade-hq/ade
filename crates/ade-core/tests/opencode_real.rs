@@ -1177,9 +1177,10 @@ fn hidden(text: &str) -> String {
 
 /// The last lines of what a failed case leaves.
 fn print_end(name: &str, lines: &[&str]) {
-    eprintln!("{name}:");
+    tell(&format!("{name}:"));
     for line in &lines[lines.len().saturating_sub(80)..] {
-        eprintln!("  {}", hidden(line).chars().take(400).collect::<String>());
+        let line: String = hidden(line).chars().take(400).collect();
+        tell(&format!("  {line}"));
     }
 }
 
@@ -1230,10 +1231,10 @@ fn left_behind(root: &Path, account_home: &Path, provider_url: &str) {
             .chars()
             .take(300)
             .collect();
-        eprintln!(
+        tell(&format!(
             "provider: {} {} {} {newest}",
             entry["method"], entry["path"], body["model"]
-        );
+        ));
     }
     let logs = fs::read_dir(account_home.join("data/opencode/log"));
     for file in logs.into_iter().flatten().flatten() {
