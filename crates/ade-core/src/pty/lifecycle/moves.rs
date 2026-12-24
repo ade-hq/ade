@@ -2087,21 +2087,15 @@ impl Run {
         let read = |account: &str| {
             codex_rights::read_on_account(&self.service, &role, account, &location, &project)
         };
-        let target = read(&self.record.to_account_id)?;
-        // The plan does not start the source again.
-        if self.unattended_pick() {
-            return Ok(CodexRights {
-                target,
-                source: None,
-            });
-        }
-        let source = match read(&self.record.from_account_id) {
-            Err(failure) if codex_rights::unanswered(&failure) => return Err(failure),
-            // The source could not go on with the session anyway: its settings mark the folder
-            // untrusted, for example. That must not keep the agent from the target.
-            answer => answer.unwrap_or_default(),
-        };
-        Ok(CodexRights { target, source })
+        Ok(CodexRights {
+            target: read(&self.record.to_account_id)?,
+            // The plan does not start the source again.
+            source: if self.unattended_pick() {
+                None
+            } else {
+                read(&self.record.from_account_id)?
+            },
+        })
     }
 
     /// Whether the generation ended with no process of it left that could
