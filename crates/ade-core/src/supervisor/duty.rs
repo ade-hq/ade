@@ -30,7 +30,6 @@ use crate::{
     },
     wire::{
         JsonObject,
-        accounts::parse_limit_timestamp,
         agents::{
             AccountClient, AdapterVerification, RecoveryAuthority, RecoveryCause,
             RecoveryHistoryArgs, RecoveryHistoryKind, RecoveryHistoryResult, RelaunchArgs,
@@ -204,8 +203,8 @@ pub(crate) fn tick(service: &Arc<Service>) {
 }
 
 /// A wait on the account wakes before its due time when the account has a
-/// newer reading or the owner changed it since the wait last looked, and a
-/// wait on a hold when it is lifted (recovery.md, account eligibility).
+/// reading or an edit later than the ones its last attempt judged, and a wait
+/// on a hold when it is lifted (recovery.md, account eligibility).
 fn newer_evidence(store: &Store, episode: &Episode) -> bool {
     // No overload lasts longer than its block: a clock that was ahead has been set back since.
     let latest = now().saturating_add(CAPACITY_BLOCK_MS);
@@ -226,15 +225,7 @@ fn newer_evidence(store: &Store, episode: &Episode) -> bool {
     ) {
         return false;
     }
-    let Ok(Some(record)) = store.account(account) else {
-        return false;
-    };
-    let read = record
-        .account
-        .limits
-        .as_ref()
-        .and_then(|reading| parse_limit_timestamp(&reading.read_at));
-    record.updated_at > checked || read.is_some_and(|read| read > checked)
+    matches!(store.account(account), Ok(Some(record)) if record.changed_at() > checked)
 }
 
 fn step(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
@@ -614,8 +605,8 @@ fn advance(
     episode: Episode,
     by: &By<'_>,
 ) -> Result<Attempt> {
-    let at = now();
-    if at >= episode.deadline_at {
+    let began = now();
+    if began >= episode.deadline_at {
         fail(service, store, &episode.id, "deadline")?;
         return Ok(Attempt::GiveUp("deadline".into()));
     }
@@ -627,7 +618,7 @@ fn advance(
         By::Core => (Uuid::now_v7().to_string(), None),
         By::Duty { role, receipt } => (receipt.request.op_id.to_string(), Some((*role, *receipt))),
     };
-    let result = service
+    let (result, seen) = service
         .pty
         .recover_role(service, store, &episode, &op_id, duty);
     let mut guard = store.lock().expect("store poisoned");
@@ -671,6 +662,7 @@ fn advance(
                 &mut guard,
                 current,
                 (*reason, *until, *evidence, account.clone()),
+                (began, seen),
                 at,
             )?;
             drop(guard);
@@ -849,10 +841,12 @@ fn schedule_wait(
     store: &mut Store,
     mut episode: Episode,
     (reason, until, evidence, account): (&'static str, Option<i64>, bool, Option<String>),
+    (began, seen): (i64, Option<i64>),
     at: i64,
 ) -> Result<()> {
     let changed = episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != until;
-    let until = until.filter(|until| *until > at);
+    // One that has come since the attempt began is due now.
+    let until = until.filter(|until| *until > began);
     let due = if evidence && let Some(until) = until {
         // A known future reset: wait for it, looking again now and then.
         episode.wait_started_at = None;
@@ -879,7 +873,8 @@ fn schedule_wait(
     };
     episode.wait_reason = Some(reason.into());
     episode.wait_due_at = until;
-    episode.checked_at = Some(at);
+    // What the attempt saw, not when it ended: a reading can come in between.
+    episode.checked_at = Some(seen.unwrap_or(began));
     if account.is_some() {
         episode.account_id = account;
     }
