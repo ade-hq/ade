@@ -559,24 +559,26 @@ fn a_failed_recovery_without_records_names_adehq_and_a_role() {
     );
 }
 
+/// What the sandbox of one tab left in a generation.
+fn sandbox(service: &Service, generation: u64) -> PathBuf {
+    let states = service.platform.paths.dirs().state.join("worktree-sandbox");
+    let state = states.join("tab").join(generation.to_string());
+    fs::create_dir_all(state.join("home")).unwrap();
+    state
+}
+
 #[test]
 fn settings_a_sandbox_left_apart_are_told_by_the_desktop_while_its_switch_is_on() {
     let core = Core::start(|_| {});
     let service = &core.service;
-    let paths = service.platform.paths.as_ref();
-    let state = |generation: u64| {
-        let states = paths.dirs().state.join("worktree-sandbox").join("tab");
-        states.join(generation.to_string())
-    };
+    let home = service.platform.paths.home();
     let changed = |value: &str| json!({"projects": {"/main": {"key": value}}}).to_string();
-    fs::create_dir_all(paths.home()).unwrap();
-    fs::write(paths.home().join(".claude.json"), changed("outside")).unwrap();
-    // The generations of one tab: 1 left a file that cannot be read, the others a conflict each.
-    fs::create_dir_all(state(1)).unwrap();
-    fs::write(state(1).join("projects.json"), "{").unwrap();
+    fs::create_dir_all(home).unwrap();
+    fs::write(home.join(".claude.json"), changed("outside")).unwrap();
+    // Generation 1 left a file that cannot be read, the others a conflict each.
+    fs::write(sandbox(service, 1).join("projects.json"), "{").unwrap();
     for generation in 2..=4 {
-        let state = state(generation);
-        fs::create_dir_all(state.join("home")).unwrap();
+        let state = sandbox(service, generation);
         fs::write(state.join("projects.json"), r#"["/main","/work"]"#).unwrap();
         fs::write(state.join("base"), changed("before")).unwrap();
         fs::write(state.join("home/.claude.json"), changed("inside")).unwrap();
@@ -610,7 +612,34 @@ fn settings_a_sandbox_left_apart_are_told_by_the_desktop_while_its_switch_is_on(
     assert!(told("en", 1).is_empty());
     assert!(told("en", 4).is_empty());
     // The conflict itself is kept as before.
-    assert!(state(4).join("conflicts.json").is_file());
+    assert!(sandbox(service, 4).join("conflicts.json").is_file());
+}
+
+#[tokio::test]
+async fn settings_a_sandbox_left_apart_stay_off_a_connected_chat() {
+    let core = Core::start(|service| {
+        let inner = service.notifications.inner.get_mut().unwrap();
+        inner.settings.binding = Some(Binding {
+            chat: 42,
+            bot: 501,
+            label: None,
+        });
+    });
+    let service = &core.service;
+    core.switch(true, true);
+    fs::write(sandbox(service, 1).join("projects.json"), "{").unwrap();
+    // A delivery to the chat takes its place before it starts.
+    let deliveries = &service.notifications.telegram_deliveries;
+    let free = deliveries.available_permits();
+    finish_sandbox(service, "tab", 1);
+    assert_eq!(core.shown().len(), 1);
+    assert_eq!(deliveries.available_permits(), free);
+    // Any other notice goes to both.
+    service
+        .notifications
+        .dispatch(service, Reason::Input, waits());
+    assert_eq!(core.shown().len(), 1);
+    assert_eq!(deliveries.available_permits(), free - 1);
 }
 
 #[tokio::test]
