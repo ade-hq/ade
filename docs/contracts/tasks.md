@@ -813,7 +813,7 @@ Sometimes no other maker is to be had: the only other subscription is at its lim
 
 The record `TaskSameMaker` keeps who allowed it, why, the makers on both sides, and each account with the reason that ruled it out and until when, if that is known. The reviewer must still be another role than any author. Dispatch, submission and merge check all read this stored record, so a subscription that resets an hour later does not undo a review that was rightly given. It holds for the review it was recorded for; the next dispatch looks again. The policy stays as it is.
 
-Where a step asks for another maker ([strictness.md](strictness.md) 2, not built yet), a role's exception asks the owner first, and the accounts are searched by the makers of the models they give, not of their client.
+Where a step asks for another maker ([strictness.md](strictness.md) 2, not built yet), a role's exception asks the owner first and is recorded only after the yes, and the accounts are searched by the makers of the models they give, not of their client.
 
 ### 5.3 The CI receipt
 
@@ -1320,7 +1320,7 @@ In single-agent projects, the mailbox operations reach project-run failure messa
 - `task.reopen`: for a closed task, H is the last chain.
 - S for `task.reassign` means that `from` is the caller.
 - The policy is the owner's: `task.policy.set` gives every role and session `permission_denied` with `owner_only`. So is the step: a PM can only ask for a branch's, in the person's words (strictness.md 4).
-- Operations that start a generation, including `agent.start` with `task` and `task.dispatch` on the return and resume path, keep every approval and consent of control 5. Other task operations ask no approval. Merging is the lead's decision once the receipts are there.
+- Operations that start a generation, including `agent.start` with `task` and `task.dispatch` on the return and resume path, keep every approval and consent of control 5. Other task operations ask no approval, with two exceptions that come with the steps ([strictness.md](strictness.md) 4, not built yet): a PM's `strictness.set` for a branch, and a role's request for the same maker, `same_maker` or `review.allow_same_maker`, where the step asks for another. Neither has an effect before the owner's yes. Without a step the same-maker request asks nobody. Merging is the lead's decision once the receipts are there.
 - The owner's window and phone may call everything except `mail.inbox` and the waits for `mail` and `task`, which need a mailbox.
 
 ### 7.4 Events

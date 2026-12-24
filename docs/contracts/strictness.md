@@ -70,9 +70,9 @@ That choice is the rows of `projects.<id>.kinds.review` in the pick policy, whic
 
 The count is stored nowhere, and an account counts whatever its limits or sign-in are now. After the choice the step is never lowered by itself:
 
-- **The other maker's limit is used up.** The review waits for the reset. A role's exception for the same maker (tasks 5.2) asks the person first, by an approval of control 5 with the new reason `strictness`, and only after the core found no usable account.
-- **The other maker's account is removed, or the project no longer allows it.** The lock stays, so a review by the same maker is refused. `strictness.get` marks the step `one_maker`; the project's page and Overview say so and offer `usual` or another account.
-- **`usual` with one maker** is always open: another session of the same model reviews money, and the step's description says so.
+- **The other maker's limit is used up.** The review waits for the reset. A role's exception for the same maker (tasks 5.2) asks the person first, by an approval of control 5 with the new reason `strictness`, and only after the core found no usable account. Before the yes nothing is recorded and no review starts.
+- **The other maker's account is removed, or the project no longer allows it.** Where the step asks for another maker by itself (`vendor`, `several`), the lock stays, so a review by the same maker is refused. `strictness.get` marks the step `one_maker`; the project's page and Overview say so and offer `usual` or another account.
+- **`usual` with one maker** is always open: another session of the same model reviews money, and the step's description says so. For `usual` the makers are counted at each check, so this also holds when the second account goes while such a task is under way.
 
 ## 3. Which step counts
 
@@ -83,11 +83,11 @@ The first that exists: the task's own; its nearest parent task's; that of the br
 - A task gets its own target: `target` of `task.create` and `task.update` (`--target <branch>`), null for the parent task's, else the policy's. Event: the lead splits a task for `try` and names no target. The remote is the policy's when the branch exists there, else none.
 - A role without a task works by the step of the branch checked out in its folder when that branch has one, else by that of the policy's target. For a standing role that is `main`, also when it sets up a test server. So the PM makes such work a task with the server's branch as its target, by the PM's line in section 5. A server without a branch of its own has no step until a task can have one.
 - Members of one merge need the same target (`conflict`, `other_target`). Each has the review items of its own step; `ci_passed` follows the strictest. The same holds for a commit that several tasks offer.
-- The step of a branch goes with it: when the core reads the step and finds neither a local nor a remote-tracking ref, it removes the step. Event: `try` at `draft` is deleted after the experiment, and a later `try` holds real orders.
+- The step of a branch goes with it: when the core reads the step and finds neither a local nor a remote-tracking ref, it removes the step. When the core itself deletes a branch and no remote-tracking ref of that name is left, the step goes at once. Event: `try` at `draft` is deleted after the experiment, and a later `try` holds real orders. A branch that the person deletes and makes again in a terminal between two reads keeps the step they gave to that name.
 
 **The policy is never rewritten.** One function, `strictness::in_force(store, task, makers)`, gives the step, where it came from and the policy with the step laid over it. Everything that judges a task reads this in place of `Store::task_policy`. Without the step the policy set by hand holds again.
 
-- `task.policy.get` answers with the project's step laid over, so an older window shows what holds. `task.policy.set` stores only the fields that differ from that answer. Another independence, another number of rounds, or `ci` turned on or off makes the project's step `own`.
+- `task.policy.get` answers with the project's step laid over, so an older window shows what holds. `task.policy.set` stores only the fields that differ from that answer. The page saves all its choices at once, so an open part «Слияние» reads the policy anew on `strictness.updated`; else a new target would carry the old independence with it. Another independence, another number of rounds, or `ci` turned on or off makes the project's step `own`.
 - A project that exists at the update has no step, and the page says «не выбрано» until the person chooses. A project created or added afterwards, over a connection with the feature, starts with `usual`.
 - A change counts at the next check, as in tasks 5.6. Receipts stay, and a merge receipt keeps the step each member was measured by.
 
