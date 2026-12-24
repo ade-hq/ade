@@ -939,16 +939,49 @@ mod tests {
         // An answer without a line end and the prompt right behind it. Neither
         // the page nor the core wraps this line again: what is on the screen
         // is cut in both, and what has left it is not.
+        // The rows that come back down from there are whole as well.
         let answer: String = ('a'..='z').cycle().take(400).collect();
-        let mut screen = printed(Size { cols: 40, rows: 4 }, &format!("{answer}$ "));
-        for (cols, rows) in [(10, 4), (40, 4), (100, 4), (40, 8)] {
+        for sizes in [
+            [(10, 4), (40, 4), (100, 4), (40, 8)],
+            [(10, 8), (10, 4), (10, 20), (10, 5)],
+            [(10, 4), (10, 8), (10, 4), (10, 20)],
+        ] {
+            let mut screen = printed(Size { cols: 40, rows: 4 }, &format!("{answer}$ "));
+            for (cols, rows) in sizes {
+                let size = Size { cols, rows };
+                screen.resize(size);
+                let returned = lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), size)).concat();
+                assert!(
+                    returned.starts_with(&answer[..280]),
+                    "{cols} by {rows} in {sizes:?}: {returned}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_of_size_cuts_no_line_above_the_cursor() {
+        // To a phone, narrower and taller at once. Its keyboard opens and
+        // closes, it is turned, and the terminal is wide again.
+        let line = |row: usize| {
+            let text = if row.is_multiple_of(3) {
+                ADDRESS
+            } else {
+                "a line of the build log"
+            };
+            format!("{row} {text}")
+        };
+        let mut expected: Vec<String> = (0..20).map(line).collect();
+        let mut screen = printed(
+            Size { cols: 40, rows: 4 },
+            &format!("{}\r\n$", expected.join("\r\n")),
+        );
+        expected.push("$".into());
+        for (cols, rows) in [(12, 10), (12, 5), (12, 14), (30, 5), (12, 30), (40, 4)] {
             let size = Size { cols, rows };
             screen.resize(size);
-            let returned = lines(view(&screen.snapshot(MAX_HISTORY, LIMIT), size)).concat();
-            assert!(
-                returned.starts_with(&answer[..280]),
-                "{cols} by {rows}: {returned}"
-            );
+            let returned = view(&screen.snapshot(MAX_HISTORY, LIMIT), size);
+            assert_eq!(lines(returned), expected, "{cols} by {rows}");
         }
     }
 
