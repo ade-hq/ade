@@ -922,10 +922,32 @@ test.describe("the keys under a question on a phone", () => {
       await expect(button("Показать целиком")).toBeVisible();
       await expect(keys).toBeInViewport({ ratio: 1 });
       await frame("long-command");
-      await press("Разрешить один раз");
-      await expect(strip.getByRole("alert")).toHaveText(
+      // A double tap on one place, whatever stands there by the second.
+      await page.waitForTimeout(600);
+      const allow = (await button("Разрешить один раз").boundingBox())!;
+      for (const _ of [1, 2])
+        await page.touchscreen.tap(
+          allow.x + allow.width / 2,
+          allow.y + allow.height / 2,
+        );
+      const hint = strip.getByRole("alert");
+      await expect(hint).toHaveText(
         "Чтобы разрешить запрос, сначала откройте его целиком.",
       );
+      for (const part of [
+        hint,
+        button("Отклонить"),
+        button("Разрешить один раз"),
+      ])
+        await expect(part).toBeInViewport({ ratio: 1 });
+      const said = (await hint.boundingBox())!;
+      expect(
+        (await keys.boundingBox())!.y,
+        "the row of keys does not cover the sentence",
+      ).toBeGreaterThanOrEqual(said.y + said.height);
+      await frame("open-first");
+      await expect(button("Показать целиком")).toBeVisible();
+      await expect(strip.locator("pre")).toHaveAttribute("data-folded", "");
       expect(await answers()).toHaveLength(1);
       await press("Показать целиком");
       await expect(button("Показать целиком")).toHaveCount(0);
