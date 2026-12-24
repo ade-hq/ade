@@ -9,12 +9,15 @@
 //! (ADE-204).
 
 use ade_platform::{
-    EDITOR_SUPPORTED, OWN_WINDOW_FRAME, SystemScheme, interface_locale, system_scheme,
+    EDITOR_SUPPORTED, OWN_WINDOW_FRAME, SchemeUnread, SystemScheme, interface_locale, system_scheme,
 };
 use serde::{Deserialize, Serialize};
 use std::error::Error;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, Theme, WebviewWindowBuilder, webview::PageLoadEvent};
+use tauri::{
+    AppHandle, Manager, Theme, WebviewWindow, WebviewWindowBuilder, webview::PageLoadEvent,
+};
 
 /// How long a busy WebView2 gets before the one more try. Its team advises to wait and try again,
 /// without a time (WebView2Feedback #2065); the person sees no window meanwhile, so it is short.
@@ -23,6 +26,16 @@ const BUSY_WAIT: Duration = Duration::from_secs(3);
 /// WebView2's data folder is still closing. Only Windows has it. Tauri passes the error on whole,
 /// in `Runtime(CreateWebview(..))`, but a crate that depends on `tauri` alone cannot name its type.
 const BUSY: &str = "0x800700AA";
+/// The waits before another try of a read of the system's scheme that got no answer. At login
+/// adehq can open before the desktop's portal has started; half a minute covers that start. A
+/// system that still says nothing is asked again when its scheme changes.
+const SCHEME_WAITS: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+];
 
 /// What the interface reads as `window.__ADE_DESKTOP__` (ui/src/desktop.ts).
 #[derive(Serialize)]
@@ -31,8 +44,8 @@ struct DesktopWindow {
     locale: Option<String>,
     own_frame: bool,
     editor_supported: bool,
-    /// Absent where only the window's theme tells it, which exists once the window does; the
-    /// page's media query is right there until then.
+    /// Absent where only the window's theme tells it, which exists once the window does, and where
+    /// the system has not answered yet; the page's media query stands in until then.
     color_scheme: Option<SystemScheme>,
 }
 
@@ -68,7 +81,9 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
         locale: interface_locale(),
         own_frame: OWN_WINDOW_FRAME,
         editor_supported: EDITOR_SUPPORTED,
-        color_scheme: tauri::async_runtime::block_on(system_scheme()),
+        color_scheme: tauri::async_runtime::block_on(system_scheme())
+            .ok()
+            .flatten(),
     };
     let script = format!(
         "Object.defineProperty(window, \"__ADE_DESKTOP__\", {{ value: Object.freeze({}) }});",
@@ -92,29 +107,115 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Tells the interface the system's colour scheme: what the platform reads, else the window's
-/// theme, which follows the system's setting. `ui/src/shell/themes.ts` listens.
+/// The reads of the system's scheme, numbered as they begin: the answer of an older one never
+/// replaces the answer of a newer one.
+#[derive(Default)]
+pub struct SchemeReads(Mutex<Reads>);
+
+#[derive(Default)]
+struct Reads {
+    begun: u64,
+    told: u64,
+}
+
+impl SchemeReads {
+    fn reads(&self) -> MutexGuard<'_, Reads> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn begin(&self) -> u64 {
+        let mut reads = self.reads();
+        reads.begun += 1;
+        reads.begun
+    }
+
+    /// Another try of `read`; none once a later read has begun, which makes tries of its own.
+    fn again(&self, read: u64) -> Option<u64> {
+        let mut reads = self.reads();
+        if reads.begun != read {
+            return None;
+        }
+        reads.begun += 1;
+        Some(reads.begun)
+    }
+
+    /// Tells the answer of `read` unless a later one's is told. The lock is held meanwhile, so two
+    /// answers reach the page in their order.
+    fn tell(&self, read: u64, tell: impl FnOnce()) {
+        let mut reads = self.reads();
+        if read > reads.told {
+            reads.told = read;
+            tell();
+        }
+    }
+}
+
+/// Tells the interface the system's colour scheme once the system answers;
+/// `ui/src/shell/themes.ts` listens. Until then the page keeps what it has.
 pub fn tell_scheme(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
     tauri::async_runtime::spawn(async move {
-        let scheme = match system_scheme().await {
-            Some(scheme) => scheme,
-            None => match window.theme() {
-                Ok(Theme::Dark) => SystemScheme::Dark,
-                Ok(Theme::Light) => SystemScheme::Light,
-                _ => return,
-            },
-        };
-        let Ok(detail) = serde_json::to_string(&scheme) else {
+        read_scheme(
+            &window.state::<SchemeReads>(),
+            || scheme_now(&window),
+            tokio::time::sleep,
+            |scheme| show_scheme(&window, scheme),
+        )
+        .await;
+    });
+}
+
+/// Reads until the system answers, at most once more after each of `SCHEME_WAITS`, and tells that
+/// answer.
+async fn read_scheme<R, W>(
+    reads: &SchemeReads,
+    mut read: impl FnMut() -> R,
+    mut wait: impl FnMut(Duration) -> W,
+    tell: impl FnOnce(SystemScheme),
+) where
+    R: Future<Output = Result<SystemScheme, SchemeUnread>>,
+    W: Future<Output = ()>,
+{
+    let mut number = reads.begin();
+    let mut waits = SCHEME_WAITS.into_iter();
+    loop {
+        if let Ok(scheme) = read().await {
+            reads.tell(number, || tell(scheme));
+            return;
+        }
+        let Some(time) = waits.next() else {
             return;
         };
-        // A window that closed meanwhile has no page to tell.
-        let _ = window.eval(format!(
-            "window.dispatchEvent(new CustomEvent(\"ade-color-scheme\", {{ detail: {detail} }}));"
-        ));
-    });
+        wait(time).await;
+        let Some(next) = reads.again(number) else {
+            return;
+        };
+        number = next;
+    }
+}
+
+/// What the platform reads, else the window's theme, which follows the system's setting.
+async fn scheme_now(window: &WebviewWindow) -> Result<SystemScheme, SchemeUnread> {
+    if let Some(scheme) = system_scheme().await? {
+        return Ok(scheme);
+    }
+    match window.theme() {
+        Ok(Theme::Dark) => Ok(SystemScheme::Dark),
+        Ok(Theme::Light) => Ok(SystemScheme::Light),
+        _ => Err(SchemeUnread),
+    }
+}
+
+fn show_scheme(window: &WebviewWindow, scheme: SystemScheme) {
+    let Ok(detail) = serde_json::to_string(&scheme) else {
+        return;
+    };
+    // A window that closed meanwhile has no page to tell.
+    let _ = window.eval(format!(
+        "window.dispatchEvent(new CustomEvent(\"ade-color-scheme\", {{ detail: {detail} }}));"
+    ));
 }
 
 /// What the header asks of its window.
@@ -175,6 +276,9 @@ pub fn window_maximized(window: tauri::Window) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::future::ready;
+    use tokio::sync::oneshot;
 
     const BUSY_ERROR: &str = "runtime error: failed to create webview: WebView2 error: \
         WindowsError(Error { code: HRESULT(0x800700AA), message: \"in use\" })";
@@ -218,5 +322,115 @@ mod tests {
             run(&[Err(OTHER_ERROR), Ok(())]),
             (Err(OTHER_ERROR.to_owned()), 1, vec![])
         );
+    }
+
+    /// What one reading of the scheme did: the reads made, the waits and what the page was told.
+    #[derive(Default)]
+    struct Told {
+        reads: Cell<usize>,
+        waits: RefCell<Vec<Duration>>,
+        told: RefCell<Vec<SystemScheme>>,
+    }
+
+    impl Told {
+        /// Reads a system that gives `answers` in turn.
+        async fn read(&self, answers: &[Result<SystemScheme, SchemeUnread>]) {
+            read_scheme(
+                &SchemeReads::default(),
+                || {
+                    self.reads.set(self.reads.get() + 1);
+                    ready(answers[self.reads.get() - 1])
+                },
+                |time| {
+                    self.waits.borrow_mut().push(time);
+                    ready(())
+                },
+                |scheme| self.told.borrow_mut().push(scheme),
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_without_an_answer_is_made_again_and_only_the_answer_is_told() {
+        let system = Told::default();
+        system
+            .read(&[
+                Err(SchemeUnread),
+                Err(SchemeUnread),
+                Ok(SystemScheme::Light),
+            ])
+            .await;
+        assert_eq!(system.reads.get(), 3);
+        assert_eq!(*system.waits.borrow(), SCHEME_WAITS[..2]);
+        assert_eq!(*system.told.borrow(), [SystemScheme::Light]);
+    }
+
+    #[tokio::test]
+    async fn a_system_that_never_answers_is_asked_a_limited_number_of_times() {
+        let system = Told::default();
+        system.read(&[Err(SchemeUnread); 20]).await;
+        assert_eq!(system.reads.get(), SCHEME_WAITS.len() + 1);
+        assert_eq!(*system.waits.borrow(), SCHEME_WAITS);
+        assert!(system.told.borrow().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_older_answer_does_not_replace_a_newer_one() {
+        let reads = SchemeReads::default();
+        let told = RefCell::new(Vec::new());
+        let (answer, answered) = oneshot::channel();
+        let mut answered = Some(answered);
+        // Polled in order: the older read has begun and waits when the newer one begins.
+        tokio::join!(
+            biased;
+            read_scheme(
+                &reads,
+                || {
+                    let answered = answered.take().expect("one read");
+                    async move { answered.await.expect("an answer") }
+                },
+                |_| ready(()),
+                |scheme| told.borrow_mut().push(scheme),
+            ),
+            async {
+                read_scheme(
+                    &reads,
+                    || ready(Ok(SystemScheme::Light)),
+                    |_| ready(()),
+                    |scheme| told.borrow_mut().push(scheme),
+                )
+                .await;
+                answer.send(Ok(SystemScheme::Unstated)).unwrap();
+            }
+        );
+        assert_eq!(*told.borrow(), [SystemScheme::Light]);
+    }
+
+    #[tokio::test]
+    async fn a_read_that_waits_gives_way_to_a_later_one() {
+        let reads = SchemeReads::default();
+        let tries = Cell::new(0);
+        let told = RefCell::new(Vec::new());
+        read_scheme(
+            &reads,
+            || {
+                tries.set(tries.get() + 1);
+                ready(Err(SchemeUnread))
+            },
+            // A change of the system's scheme comes during the first wait.
+            |_| {
+                read_scheme(
+                    &reads,
+                    || ready(Ok(SystemScheme::Dark)),
+                    |_| ready(()),
+                    |scheme| told.borrow_mut().push(scheme),
+                )
+            },
+            |scheme| told.borrow_mut().push(scheme),
+        )
+        .await;
+        assert_eq!(tries.get(), 1);
+        assert_eq!(*told.borrow(), [SystemScheme::Dark]);
     }
 }

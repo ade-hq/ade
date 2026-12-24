@@ -172,6 +172,7 @@ fn main() {
         .manage(Bridge::new(platform_config()))
         .manage(qwen_console::Consoles::default())
         .manage(opens::Opens::default())
+        .manage(window_frame::SchemeReads::default())
         .invoke_handler(handlers())
         .setup(move |app| {
             if opens::serve(app.handle(), started_on) {
