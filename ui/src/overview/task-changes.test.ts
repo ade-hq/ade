@@ -6,12 +6,14 @@ import type {
   Common_TaskMergeCheck,
 } from "../ipc/wire.generated";
 import {
+  WentOnError,
   access,
   anchorFor,
   commentText,
   compare,
   complete,
   fitsMail,
+  issueOf,
   lineLimit,
   lineNumber,
   pagesOf,
@@ -251,6 +253,67 @@ describe("task comparison", () => {
     if (!tip) throw new Error("Missing tip check");
     tip.state = "fail";
     await expect(compare(api, project, task, current)).rejects.toThrow("stale");
+  });
+
+  it("tells an agent that goes on after its hand-in from every other moved tip", async () => {
+    const moved = async (
+      reason: string | null,
+      change: Partial<Common_TaskDetail> = {},
+    ) => {
+      const { api, core, state } = await setup();
+      const tip = state.check.members[0]?.items[0];
+      if (!tip) throw new Error("Missing tip check");
+      Object.assign(tip, { state: "fail", reason });
+      const error: unknown = await compare(
+        api,
+        project,
+        { ...task, ...change },
+        current,
+      ).catch((error: unknown) => error);
+      // Everywhere else it reads as before, and the core is asked no more.
+      expect(issueOf(error)).toBe("stale");
+      expect(core.requests.map((r) => r.op)).toEqual(["merge.check"]);
+      return error instanceof WentOnError;
+    };
+    expect(await moved("moved")).toBe(true);
+    expect(await moved("no_branch")).toBe(false);
+    expect(await moved(null)).toBe(false);
+    expect(await moved("moved", { state: "closed" })).toBe(false);
+    expect(await moved("moved", { holder: null })).toBe(false);
+    for (const purpose of ["plan", "lead", "review"] as const)
+      expect(
+        await moved("moved", {
+          holder: { assignment_id: "other", holder: role, purpose },
+        }),
+      ).toBe(false);
+  });
+
+  it("hears one event once, however many subscriptions bring it", async () => {
+    const core = new CoreHarness();
+    const client = await core.connect();
+    const heads: (string | null | undefined)[] = [];
+    const stop = watchChanges(
+      client,
+      project,
+      () => id,
+      (_, update) => {
+        heads.push(update?.task.head);
+      },
+    );
+    for (const [ev, now] of [
+      [1, head],
+      [2, base],
+    ] as const)
+      for (const sub of [1, 2])
+        core.frame({
+          t: "evt",
+          sub,
+          ev,
+          name: "task.updated",
+          data: { task: { ...task, head: now }, event: null },
+        });
+    expect(heads).toEqual([head, base]);
+    stop();
   });
 
   it("requires negotiation and project grants even for a phone", async () => {

@@ -50,7 +50,7 @@ export interface WindowView {
   percent: number | null;
   /** «исчерпан», «окно сброшено в 14:00, новых данных нет»… */
   note: string | null;
-  /** «сброс 14:00», «не позже 14:00». */
+  /** «сброс 14:00», «сброс не позже 14:00». */
   end: string | null;
 }
 
@@ -84,6 +84,10 @@ export function windowView(window: LimitWindow): WindowView {
   return { percent: null, note: limits.noPercent, end };
 }
 
+/** The models that share a window: «Gemini» of Antigravity's «Gemini Models.weekly». */
+export const windowGroup = (name: string): string | undefined =>
+  limits.groups[name.split(".")[0] ?? ""];
+
 /** «5 ч», «Неделя», «Квота», else the client's own name of the window. */
 export function windowName(
   window: LimitWindow,
@@ -92,7 +96,7 @@ export function windowName(
   if (window.class !== "other") {
     const name = limits.classes[window.class];
     if (window.model) return `${name} (${window.model})`;
-    const group = limits.groups[window.name.split(".")[0] ?? ""];
+    const group = windowGroup(window.name);
     if (group) return `${name} (${group})`;
     // Two weeks of one account, as a model's own: the client's name tells them.
     return among.filter((other) => other.class === window.class).length > 1

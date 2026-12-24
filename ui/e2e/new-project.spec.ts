@@ -124,6 +124,10 @@ interface Scenario {
   holdAt?: { step: "repository" | "register" | "start"; run: number };
   /** The core offers role control (control.md 3.3), so roles are introduced. */
   control?: boolean;
+  /** The first `project.register` finds the repository in the list already. */
+  registered?: boolean;
+  /** Every `project.register` of the wizard waits until the test releases it. */
+  slowRegister?: boolean;
 }
 
 type Setup = FixtureBuild & {
@@ -923,7 +927,25 @@ function coreBridge(setup: Setup) {
         return { ok: true, body: { creation: clone(creation) } };
       }
       case "project.register": {
-        const restored = { ...legacy, added_at: stamp() };
+        if (scenario.slowRegister)
+          await new Promise<void>((done) => (release = done));
+        if (scenario.registered) {
+          scenario.registered = false;
+          return refusal("already_exists", { kind: "project", id: legacy.id });
+        }
+        // A folder that was no project before takes the name and key it is given.
+        const named =
+          typeof args.key === "string"
+            ? {
+                id: "01a254bc-f780-7001-8001-5eed00000549",
+                key: args.key,
+                name: String(args.name),
+                path: String(args.path),
+                canonical_path: String(args.path),
+                common_dir: `${String(args.path)}/.git`,
+              }
+            : {};
+        const restored = { ...legacy, ...named, added_at: stamp() };
         projects.push(restored);
         emit("project.added", { project: restored });
         return {
@@ -1402,6 +1424,14 @@ async function capture(page: Page, info: TestInfo, name: string) {
 async function start(page: Page, language: "ru" | "en" = "ru") {
   await page.locator("[data-new-project]").click();
   await expect(wizard(page, language)).toBeVisible();
+}
+
+/** Moves inside the app, as its own links do, so the core's state stays. */
+async function go(page: Page, address: string) {
+  await page.evaluate((to) => {
+    history.pushState(null, "", to);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, address);
 }
 
 async function next(page: Page) {
@@ -3117,4 +3147,232 @@ test("a team chosen after the single agent leaves its introduction behind", asyn
   const roles = await createdRoles(page);
   expect(roles.map((role) => role.key)).toEqual(["pm", "lead"]);
   for (const role of roles) expect(role).not.toHaveProperty("introduction");
+});
+
+// ADE-549: a folder that exists can join the list while nobody starts in it.
+const joining = {
+  ru: {
+    name: "Название",
+    folder: "Имя папки латиницей",
+    next: "Далее",
+    existing: /^Уже есть репозиторий/,
+    fresh: /^Новый репозиторий/,
+    path: "Папка репозитория",
+    list: "Команда",
+    nobody: /^Пока никого не запускать/,
+    hint: "Проект появится в списке, агентов можно добавить потом.",
+    single: /^Один агент/,
+    add: "Добавить",
+    refused: "Этот проект уже в списке",
+    command: "Добавить существующий проект",
+    search: "Добавить существ",
+    palette: "Палитра команд",
+    overview: "Обзор",
+    line: "main · агент не запущен",
+    idle: "Агент не запущен",
+  },
+  en: {
+    name: "Project name",
+    folder: "Folder name in Latin characters",
+    next: "Next",
+    existing: /^Existing repository/,
+    fresh: /^New repository/,
+    path: "Repository folder",
+    list: "Team",
+    nobody: /^Start nobody for now/,
+    hint: "The project joins the list; you can add agents later.",
+    single: /^One agent/,
+    add: "Add",
+    refused: "This project is already in the list",
+    command: "Add an existing project",
+    search: "Add an exist",
+    palette: "Command palette",
+    overview: "Overview",
+    line: "main · no agent running",
+    idle: "Agent not started",
+  },
+} as const;
+
+for (const [language, width] of [
+  ["ru", 390],
+  ["ru", 1440],
+  ["en", 390],
+] as const)
+  test(`an existing folder joins the list and nobody starts, ${language}-${width}`, async ({
+    page,
+  }, info) => {
+    const text = joining[language];
+    const source = "/home/owner/project/warehouse";
+    await page.addInitScript(
+      (value) => localStorage.setItem("ade.ui.language.v1", value),
+      language,
+    );
+    await openCore(page, width, { registered: true });
+    // The palette finds it by its first letters.
+    await page.keyboard.press("Control+K");
+    await page
+      .getByRole("dialog", { name: text.palette, exact: true })
+      .getByRole("combobox")
+      .fill(text.search);
+    const command = page.getByRole("option", {
+      name: text.command,
+      exact: true,
+    });
+    await expect(command).toBeVisible();
+    await capture(page, info, `549-palette-${language}`);
+    await command.click();
+
+    const box = wizard(page, language);
+    const button = (name: string) =>
+      box.getByRole("button", { name, exact: true });
+    const choice = (name: RegExp) => box.getByRole("radio", { name });
+    await box.getByLabel(text.name, { exact: true }).fill("Warehouse 2");
+    await box.getByLabel(text.folder, { exact: true }).fill("warehouse");
+    await button(text.next).click();
+    // The choice that the command stands for is made already.
+    await expect(choice(text.existing)).toBeChecked();
+    const path = box.getByLabel(text.path, { exact: true });
+    await expect(path).toHaveValue("/home/owner/project/");
+    await path.fill(source);
+    await button(text.next).click();
+
+    const team = box.getByRole("list", { name: text.list, exact: true });
+    await expect(team).toBeVisible();
+    await expect(choice(text.nobody)).not.toBeChecked();
+    await choice(text.nobody).check();
+    await expect(box.getByText(text.hint, { exact: true })).toBeVisible();
+    await expect(team).toHaveCount(0);
+    await expect(button(text.next)).toHaveCount(0);
+    await capture(page, info, `549-nobody-${language}`);
+    // Another choice brings the agents back.
+    await choice(text.single).check();
+    await expect(team).toBeVisible();
+    await expect(button(text.next)).toBeVisible();
+    await choice(text.nobody).check();
+
+    // The answer of the core stays in the wizard, and the second try is a new one.
+    await button(text.add).click();
+    await expect(box.getByText(text.refused)).toBeVisible();
+    await capture(page, info, `549-refused-${language}`);
+    await button(text.add).click();
+    await expect(page.locator("#project-title")).toHaveText("Warehouse 2");
+    await expect(
+      page.getByRole("tab", { name: text.overview, selected: true }),
+    ).toBeVisible();
+    await expect(box).toHaveCount(0);
+    await capture(page, info, `549-added-${language}`);
+
+    const asked = await sent(page, "project.register");
+    expect(asked.map(({ args }) => args)).toEqual(
+      Array(2).fill({ path: source, name: "Warehouse 2", key: "warehouse" }),
+    );
+    expect(asked[0]?.op_id).not.toBe(asked[1]?.op_id);
+    for (const op of ["project.plan", "project.create", "agent.start"])
+      expect(await sent(page, op), op).toEqual([]);
+    expect(
+      await page.evaluate(() => sessionStorage.getItem("ade.newProject")),
+    ).toBeNull();
+
+    // It stands in the list, and no role was made for it.
+    await go(page, "/");
+    const card = page.locator(".project-list .project-item");
+    await expect(card).toHaveCount(1);
+    await expect(card).toHaveAccessibleName("Warehouse 2");
+    await expect(card.locator(".project-item-line")).toHaveText(text.line);
+    await go(page, "/?section=agents");
+    const without = page.locator(".global-roster-teamless [data-project]");
+    await expect(without).toHaveCount(1);
+    await expect(without).toContainText("Warehouse 2");
+    await expect(without).toContainText(text.idle);
+    await expect(page.locator(".global-roster .agent-row")).toHaveCount(0);
+  });
+
+test("while the project is being added its answers wait, and a refusal frees them", async ({
+  page,
+}) => {
+  const text = joining.ru;
+  await openCore(page, 1440, { registered: true, slowRegister: true });
+  await start(page);
+  const box = wizard(page);
+  const button = (name: string) =>
+    box.getByRole("button", { name, exact: true });
+  const choice = (name: RegExp) => box.getByRole("radio", { name });
+  await box.getByLabel(text.name, { exact: true }).fill("Warehouse 2");
+  await box.getByLabel(text.folder, { exact: true }).fill("warehouse");
+  await next(page);
+  await choice(text.existing).check();
+  await box
+    .getByLabel(text.path, { exact: true })
+    .fill("/home/owner/project/warehouse");
+  await next(page);
+  await choice(text.nobody).check();
+
+  const answers = [
+    choice(/^Команда/),
+    choice(text.single),
+    choice(text.nobody),
+    button("Назад"),
+    button(text.add),
+  ];
+  await button(text.add).click();
+  await held(page);
+  for (const answer of answers) await expect(answer).toBeDisabled();
+  await expect(choice(text.nobody)).toBeChecked();
+
+  await release(page);
+  await expect(box.getByText(text.refused)).toBeVisible();
+  for (const answer of answers) await expect(answer).toBeEnabled();
+  // Another answer counts again.
+  await choice(text.single).check();
+  await expect(button(text.next)).toBeVisible();
+  await choice(text.nobody).check();
+
+  await button(text.add).click();
+  await held(page);
+  for (const answer of answers) await expect(answer).toBeDisabled();
+  await release(page);
+  await expect(page.locator("#project-title")).toHaveText("Warehouse 2");
+  await expect(box).toHaveCount(0);
+});
+
+test("«Пока никого не запускать» stands only for a folder that exists", async ({
+  page,
+}) => {
+  const text = joining.ru;
+  await openCore(page, 1440);
+  await start(page);
+  const box = wizard(page);
+  const choice = (name: RegExp) => box.getByRole("radio", { name });
+  await box.getByLabel(text.name, { exact: true }).fill("Склад");
+  await next(page);
+  await expect(choice(text.fresh)).toBeChecked();
+  await next(page);
+  await expect(choice(text.single)).toBeVisible();
+  await expect(choice(text.nobody)).toHaveCount(0);
+
+  await page.goBack();
+  await choice(text.existing).check();
+  await box
+    .getByLabel(text.path, { exact: true })
+    .fill("/home/owner/project/warehouse");
+  await next(page);
+  await choice(text.nobody).check();
+  // A plan opened by its address has nothing to approve.
+  await page.evaluate(() => {
+    const url = new URL(location.href);
+    url.searchParams.set("new", "plan");
+    history.pushState(null, "", url);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await expect(choice(text.nobody)).toBeChecked();
+  expect(await sent(page, "project.plan")).toEqual([]);
+
+  // A new repository takes the team that was chosen before.
+  await box.getByRole("button", { name: "Назад", exact: true }).click();
+  await choice(text.fresh).check();
+  await next(page);
+  await expect(choice(/^Команда/)).toBeChecked();
+  await expect(
+    box.getByRole("button", { name: text.next, exact: true }),
+  ).toBeVisible();
 });

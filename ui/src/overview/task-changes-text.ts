@@ -19,6 +19,8 @@ const en = {
   unsupported: "This connection does not support task comparisons.",
   denied: "This connection does not allow that action.",
   stale: "The task or comparison changed. Refresh before continuing.",
+  wentOn:
+    "The agent is still working after the hand-in. New changes will appear here when it hands in the task again; until then they are in “New commits”.",
   tooLarge: "The comparison exceeds the size limit.",
   readError: "Could not read changes. Refresh to try again.",
   refused: "The core refused this comment. Your draft is here.",
@@ -69,6 +71,8 @@ const ru: typeof en = {
   unsupported: "В этом подключении сравнение недоступно.",
   denied: "В этом подключении нет прав на это действие.",
   stale: "Задача или сравнение изменились. Обновите данные.",
+  wentOn:
+    "Агент продолжает работу после сдачи. Новые правки появятся здесь, когда он сдаст задачу снова, а пока они в «Новых коммитах».",
   tooLarge: "Сравнение превышает лимит размера.",
   readError: "Не удалось прочитать изменения. Обновите данные.",
   refused: "Ядро отклонило комментарий. Черновик остался здесь.",

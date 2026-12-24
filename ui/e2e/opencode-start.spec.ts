@@ -291,6 +291,19 @@ for (const language of ["ru", "en"] as const) {
         await expect(option).toHaveCount(0);
       });
 
+      // ADE-549: the forms, the wizard and the accounts call it the same.
+      test("a role's form calls Google's client Antigravity", async ({
+        page,
+      }, info) => {
+        const form = await roleForm(page, found("installed"));
+        const { field, list } = await openList(form, text.client);
+        const option = list.getByRole("option", { name: /^Antigravity/ });
+        await expect(option).not.toContainText("CLI");
+        await option.click();
+        await expect(field).toHaveText("Antigravity");
+        await frame(page, info.outputPath(picture("549-antigravity")));
+      });
+
       test("OpenCode 2 that is not installed stands as every other client", async ({
         page,
       }) => {

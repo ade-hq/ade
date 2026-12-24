@@ -775,7 +775,7 @@ for (const width of widths) {
     expect(await seen(heading(leadSilent))).toEqual({ lines: 1, cut: false });
 
     await asked(bothSilent).getByRole("button").first().click();
-    const whole = asked(bothSilent).locator(".ov-question-text");
+    const whole = heading(bothSilent);
     await expect(whole).toHaveText(longQuestion);
     expect(await seen(whole)).toMatchObject({ cut: false });
   });
@@ -921,3 +921,100 @@ test("a task's key stays on one line in every row of the project's card, closed 
   }
   expect(await brokenKeys(page, card)).toEqual([]);
 });
+
+// ADE-549: an opened question is said once, in its heading, whole and in the
+// lines it was asked in. The project's own card does not name the project.
+const inLines = `${longQuestion}\n\n1. 14 дней, как в договоре.\n2. 30 дней, как в оферте.\n3. Месяц, как в письмах.`;
+
+for (const [width, language] of views)
+  test(`an opened question stands once and whole, ${language}-${String(width)}`, async ({
+    page,
+  }, info) => {
+    const setup = nobodyAnswers();
+    for (const mail of setup.waiting.questions)
+      mail.text = mail.id === bothSilent ? inLines : shortQuestion;
+    await open(page, { width, language, setup });
+    const projectName = setup.waiting.projects.find(
+      ({ id }) => id === teamId,
+    )!.name;
+
+    const check = async (place: string, card: Locator) => {
+      for (const [id, question, lines] of [
+        [bothSilent, inLines, 4],
+        [leadSilent, shortQuestion, 1],
+      ] as const) {
+        const asked = card.locator(`[data-waiting="${id}"]`);
+        await asked.getByRole("button").first().click();
+        await expect(asked.getByRole("textbox")).toBeVisible();
+        const heading = asked.locator(".waiting-title");
+        await expect(heading).toHaveText(question);
+        const drawn = await seen(heading);
+        expect(drawn.cut).toBe(false);
+        expect(drawn.lines).toBeGreaterThanOrEqual(lines);
+        // In a narrow row the question takes the width of the time, which goes
+        // below; the project's card is narrow in a wide window too.
+        const narrow = width === 390 || place === "project";
+        const beside = asked.locator(".ov-row-meta");
+        const below = asked.locator(".waiting-since");
+        await expect(below).toHaveText(/^\s*· \d/);
+        await expect(narrow ? below : beside).toBeVisible();
+        await expect(narrow ? beside : below).toBeHidden();
+        if (narrow) {
+          const [title, mark] = await Promise.all(
+            [heading, asked.locator(".chevron")].map((part) =>
+              part.boundingBox(),
+            ),
+          );
+          expect(mark!.x - title!.x - title!.width).toBeLessThan(12);
+        }
+        const said = (await asked.innerText()).split(question.slice(0, 20));
+        expect(said, "the question is said once").toHaveLength(2);
+      }
+      // Each answer has its own line.
+      const starts = await card
+        .locator(`[data-waiting="${bothSilent}"] .waiting-title`)
+        .evaluate((title) => {
+          const walker = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
+          const tops: number[] = [];
+          while (walker.nextNode()) {
+            const node = walker.currentNode;
+            for (const at of (node.textContent ?? "").matchAll(/\d\. /g)) {
+              const range = document.createRange();
+              range.setStart(node, at.index);
+              range.setEnd(node, at.index + 1);
+              tops.push(Math.round(range.getBoundingClientRect().top));
+            }
+          }
+          return new Set(tops).size;
+        });
+      expect(starts).toBe(3);
+      expect(await damaged(card)).toEqual([]);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await shot(page, {
+        path: info.outputPath(
+          `ade-549-question-${place}-${language}-${String(width)}.png`,
+        ),
+        animations: "disabled",
+        fullPage: true,
+      });
+    };
+
+    await check("overview", page.locator(".waiting-page"));
+    await page.goto(`/?project=${teamId}`);
+    const card = waitingCard(page);
+    await check("project", card);
+    // The role stands above, and the button names the task.
+    for (const id of [bothSilent, leadSilent]) {
+      const asked = card.locator(`[data-question="${id}"]`);
+      await expect(
+        asked.getByRole("button", {
+          name: `${words[language].task} PAY-12`,
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(asked).not.toContainText("PAY-12 · Разработчик 2");
+    }
+    await expect(card.locator(".ov-question").first()).not.toContainText(
+      projectName,
+    );
+  });

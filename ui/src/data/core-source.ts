@@ -1023,8 +1023,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         throw new Error("The core has not named the projects folder");
       return options.listRepositories(folder);
     },
-    async registerProject(path, track) {
-      const result = await perform("project.register", { path }, track);
+    async registerProject(path, track, as) {
+      const result = await perform("project.register", { path, ...as }, track);
       return toProject(result.project);
     },
     async removeProject(projectId, track) {

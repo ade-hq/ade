@@ -81,7 +81,7 @@ This covers every reader of accounts 4.1: Codex and Antigravity windows carry th
 `ends_at` and `ends_by`, the end the gates of accounts 4.4 use (`accounts/gate.rs` `windows`):
 
 - `reset`: the window has a `resets_at`; `ends_at` is that time.
-- `length`: no `resets_at`, but a length is known (`window_minutes`, or the length accounts 4.4 gives a Claude name); `ends_at` is `read_at` plus the length. The window has reset by then at the latest. That is an inference, so the text says «не позже».
+- `length`: no `resets_at`, but a length is known (`window_minutes`, or the length accounts 4.4 gives a Claude name); `ends_at` is `read_at` plus the length. The window has reset by then at the latest. That is an inference, so the text says «сброс не позже».
 - `none`: neither; `ends_at` is null and the window never ends by the clock (Qwen's quota, which a successful turn clears).
 
 `state`: `reset` when `ends_by` is `reset` and `ends_at ≤ as_of`; `ended` when `ends_by` is `length` and `ends_at ≤ as_of`; otherwise `current`. A `reset` or `ended` window's percent belongs to the window before. The row shows «окно сброшено в HH:MM, новых данных нет» or «окно закончилось не позже HH:MM, новых данных нет» in place of the bar. The gates count such a window as 0% (accounts 4.4); the view shows that as reset, never as 0% (2.5).
@@ -130,7 +130,7 @@ A gate's percent is not always an observed use. Each `ceiling` and `share` carri
 | `no_current_window` | The gate has a percent and no `window`: every window of the reading has reset or ended (2.3), and the gate counts that as 0%. | «окна сброшены, новых данных нет», never «0%» |
 | `unknown` | Anything else: the gate is `unknown`, or `none` without a percent. | «нет данных» |
 
-An `at` gate shows when it lifts only when its `resets_at` is not null: «до HH:MM» for a vendor's reset. `inferred_end` is true exactly when the gate is `at`, its `resets_at` is not null, and its named window has no `resets_at` but a known length (`ends_by: length`, 2.3); the gate's `resets_at` is then `read_at` plus that length (`gate.rs` `windows`), and the text says «не позже HH:MM». A window with neither, Qwen's quota, gives an `at` gate with `resets_at` null and `inferred_end` false, and the text names no time.
+An `at` gate shows when it lifts only when its `resets_at` is not null: «до HH:MM» for a vendor's reset. `inferred_end` is true exactly when the gate is `at`, its `resets_at` is not null, and its named window has no `resets_at` but a known length (`ends_by: length`, 2.3); the gate's `resets_at` is then `read_at` plus that length (`gate.rs` `windows`), and the text says «сброс не позже HH:MM». A window with neither, Qwen's quota, gives an `at` gate with `resets_at` null and `inferred_end` false, and the text names no time.
 
 Qwen Code's quota window (2.3) is its own case, since it has no reset, no length and so no start:
 
@@ -1107,7 +1107,7 @@ The demo source keeps working: the stand and the developer's demo data get match
 
 ### 6.2 «Лимиты»
 
-At 390 px, initial state: the title and «обновлено HH:MM» (`as_of`); then at most five account rows in the order of 2.4, without group headers; then «Ещё N аккаунтов» when more exist. A row is one line: the client's mark, the label (ellipsis, full label in `title`), the headline window as a bar with its percent or the text of 2.3, then «сброс HH:MM», «не позже HH:MM» or the reason of 2.2 in muted text, and a «устарело» chip for `stale`. With a `scope`: at most five of the project's accounts (`place` not `other`), «Ещё N аккаунтов проекта» when it has more, then one row «Другие аккаунты · N».
+At 390 px, initial state: the title and «обновлено HH:MM» (`as_of`); then at most five account rows in the order of 2.4, without group headers; then «Ещё N аккаунтов» when more exist. A row is one line: the client's mark, the label (ellipsis, full label in `title`), the headline window as a bar with its percent or the text of 2.3, then «сброс HH:MM», «сброс не позже HH:MM» or the reason of 2.2 in muted text, after the models that share the window where it is not all of them («Gemini · сброс HH:MM»), and a «устарело» chip for `stale`. With a `scope`: at most five of the project's accounts (`place` not `other`), «Ещё N аккаунтов проекта» when it has more, then one row «Другие аккаунты · N».
 
 Taps: a row opens in place, one at a time: every window with its class name, bar, percent and end; «Источник: …» and «Прочитано HH:MM»; «Прочитаны не все окна» for a reading marked `incomplete`; the ceiling and the related projects with their relations and shares (2.5), at most five and «Ещё N»; the pace near the limit with its switch (2.8); the limits note; «Обновить». «Ещё N аккаунтов» and «Другие аккаунты · N» open the rest of the list in place.
 
@@ -1183,7 +1183,7 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | `reached` | «Потолок adehq {N}%: окно исчерпано»; «Доля проекта {N}%: окно исчерпано, на проект пришлось {M}%» |
 | `no_current_window` | «окна сброшены, новых данных нет» |
 | `zero_limit` | «Потолок adehq 0%: роли на этом аккаунте не запускаются»; «Доля проекта 0%: роли проекта на этом аккаунте не запускаются» |
-| gate `at` with a reset | «до {время}»; with `inferred_end` «не позже {время}»; with `resets_at` null no time |
+| gate `at` with a reset | «до {время}»; with `inferred_end` «сброс не позже {время}»; with `resets_at` null no time |
 | Qwen Code quota | ceiling «Потолок adehq {N}%: квота исчерпана, время сброса неизвестно»; share «доля не считается: у квоты Qwen Code нет начала окна» |
 | gate `unknown` | «нет данных» |
 | relations | `allowed` «в списке проекта», `bound` «работает сейчас», `saved` «сохранён у роли», `used` «расход за 30 д» |

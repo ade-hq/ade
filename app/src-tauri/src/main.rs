@@ -111,6 +111,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         opens::window_watch_opens,
         opens::window_badge,
         app_menu::window_watch_menu,
+        app_menu::window_menu_words,
+        app_menu::window_menu_new_terminal,
     ]
 }
 
@@ -136,6 +138,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         opens::window_watch_opens,
         opens::window_badge,
         app_menu::window_watch_menu,
+        app_menu::window_menu_words,
+        app_menu::window_menu_new_terminal,
         e2e::e2e_log,
         e2e::e2e_finish,
         e2e::e2e_hidden_webview,

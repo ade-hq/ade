@@ -15,7 +15,7 @@ import {
   useContext,
 } from "solid-js";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
-import { watchDesktopMenu } from "./core/desktop-menu";
+import { tellDesktopMenu, watchDesktopMenu } from "./core/desktop-menu";
 import {
   clearPage,
   showDockBadge,
@@ -37,8 +37,9 @@ import { ProjectsSourceContext } from "./data/projects-source";
 import { isRendered } from "./format";
 import { terminalsHosts } from "./actions/hosts";
 import { createNavigation, type Navigation } from "./navigation";
-import { actionEntry } from "./actions/registry";
+import { newTerminalHere } from "./actions/registry";
 import { arriving, cancelArrival, focusQuietly } from "./actions/arrival";
+import { dialogKeepsKeys } from "./actions/dialog-keys";
 import { detectPlatform, shortcutOf } from "./actions/keys";
 import type { ShortcutId, Surface } from "./actions/types";
 import { desktopWindow } from "./desktop";
@@ -55,7 +56,7 @@ import { TopBar } from "./shell/TopBar";
 import "./shell/shell.css";
 import { language, strings } from "./strings";
 import type { Common_ProjectCreation } from "./ipc/wire.generated";
-import { startDraft } from "./wizard/draft";
+import { chooseExisting, draft, startDraft } from "./wizard/draft";
 import { NewProject } from "./wizard/NewProject";
 import { createWizardNav, type WizardNav } from "./wizard/wizard-nav";
 import { WaitingContext, createWaiting, tabOf } from "./waiting/waiting";
@@ -361,14 +362,18 @@ export function App(props: {
   /** «Новый проект»: the wizard, or the source's own way to add a folder. */
   const newProject = () => {
     if (terminalDemo) return null;
+    const foldersOnly = Boolean(core && !core.creation());
     return {
-      label:
-        core && !core.creation()
-          ? strings.core.newProject.title
-          : strings.shell.palette.actions.newProject,
+      label: foldersOnly
+        ? strings.core.newProject.title
+        : strings.shell.palette.actions.newProject,
+      foldersOnly,
       ready: wizard() !== null || core?.connection().state === "live",
-      run() {
+      run(code?: "existing") {
         if (wizard()) {
+          // A creation under way keeps its answers and shows its progress.
+          if (code && !draft().creation)
+            chooseExisting(core?.creation() && core.projectsRoot());
           startWizard();
           return;
         }
@@ -428,34 +433,23 @@ export function App(props: {
   // `false` when another dialog keeps its keys and nothing ran.
   const runShortcut = (shortcut: ShortcutId): boolean => {
     // Another dialog keeps its keys; the palette's own chord closes it.
-    const open = document.querySelector("dialog[open]");
-    if (open && !open.classList.contains("command-palette")) return false;
+    if (dialogKeepsKeys()) return false;
+    const open = document.querySelector<HTMLDialogElement>("dialog[open]");
     if (shortcut === "palette") {
-      if (open) (open as HTMLDialogElement).close();
+      if (open) open.close();
       else askPalette();
       return true;
     }
-    if (open) (open as HTMLDialogElement).close();
+    open?.close();
     if (shortcut === "settings") {
       sections.open("settings");
       return true;
     }
-    const projectId = palette.ctx.place.projectId;
-    const entry = actionEntry("terminal.new");
-    if (!projectId || !entry) return true;
-    const target = { kind: "project", projectId } as const;
-    if (
-      entry
-        .targets(palette.ctx)
-        .some(
-          (each) => each.kind === "project" && each.projectId === projectId,
-        ) &&
-      entry.state(palette.ctx, target).kind === "ready"
-    )
-      entry.run(palette.ctx, target);
+    newTerminalHere(palette.ctx)?.();
     return true;
   };
   watchDesktopMenu((shortcut) => void runShortcut(shortcut));
+  tellDesktopMenu(platform, () => newTerminalHere(palette.ctx) !== undefined);
   onSettled(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;

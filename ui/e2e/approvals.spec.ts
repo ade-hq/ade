@@ -52,9 +52,9 @@ for (const width of [390, 1024, 1200, 1440]) {
     const compaction = header.getByRole("button", { name, exact: true });
     await more.click();
     await expect(compaction).toHaveCount(0);
-    await header.getByRole("button", { name: "Изменить права роли" }).click();
+    await header.getByRole("button", { name: "Права в adehq" }).click();
     const permissions = header.getByRole("form", {
-      name: "Изменить права роли",
+      name: "Права в adehq",
     });
     await permissions.getByRole("radio", { name: /^Лид/ }).check();
     await permissions.getByRole("button", { name: "Сохранить" }).click();
@@ -1001,9 +1001,9 @@ for (const width of widths) {
 
     const more = header.getByRole("button", { name: "Ещё действия" });
     await more.click();
-    await header.getByRole("button", { name: "Изменить права роли" }).click();
-    const form = page.getByRole("form", { name: "Изменить права роли" });
-    const change = header.getByRole("button", { name: "Изменить права роли" });
+    await header.getByRole("button", { name: "Права в adehq" }).click();
+    const form = page.getByRole("form", { name: "Права в adehq" });
+    const change = header.getByRole("button", { name: "Права в adehq" });
     await expect(form.getByRole("radio", { checked: true })).toBeFocused();
     // Escape returns to the action and keeps the menu open.
     await page.keyboard.press("Escape");
@@ -1270,7 +1270,7 @@ for (const width of widths) {
       header.getByRole("group", { name: "Ещё действия" }),
     ).toBeVisible();
     await expect(
-      header.getByRole("button", { name: "Изменить права роли" }),
+      header.getByRole("button", { name: "Права в adehq" }),
     ).toHaveCount(0);
     await expect(header.locator(".role-control")).toHaveCount(0);
     await expect(header.locator("[data-launch]")).toHaveCount(0);
@@ -1293,9 +1293,9 @@ test("a single agent has no alternative role permissions", async ({ page }) => {
   await expect(
     menu.getByRole("button", { name: "Перечитывание после сжатия" }),
   ).toBeVisible();
-  await expect(
-    menu.getByRole("button", { name: "Изменить права роли" }),
-  ).toHaveCount(0);
+  await expect(menu.getByRole("button", { name: "Права в adehq" })).toHaveCount(
+    0,
+  );
 });
 
 type PermissionState = {
@@ -1588,7 +1588,7 @@ for (const language of ["ru", "en"] as const) {
       const more = header.getByRole("button", { name: menuName });
       const menu = header.getByRole("group", { name: menuName });
       const change = menu.getByRole("button", {
-        name: ru ? "Изменить права роли" : "Change role permissions",
+        name: ru ? "Права в adehq" : "Permissions in adehq",
       });
       for (const width of [390, 1024, 1200, 1440]) {
         failedIterationWidth = width;

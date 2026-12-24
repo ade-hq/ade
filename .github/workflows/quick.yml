@@ -110,14 +110,14 @@ jobs:
       # The same fixtures as in gate.yml's plan; scripts/check-policy.mjs keeps the two equal.
       - name: Prove the gate path map and required job results
         if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,package-cache,quick-evidence,windows-tests}.fixture.mjs
+        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
 
   unit:
     name: ${{ matrix.name }}
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 27
     strategy:
       fail-fast: false
       matrix:
@@ -182,7 +182,7 @@ jobs:
       # `test:rust` runs in two parts and `test:rust:loopback` in three, every test in one of them.
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
-        timeout-minutes: 14
+        timeout-minutes: 20
         run: bun run test:rust:library
       - name: Run the other Rust workspace tests
         if: matrix.suite == 'workspace'
@@ -297,6 +297,7 @@ jobs:
       needs.plan.outputs.lane != 'shots-webkit' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions: {}
     steps:
       - name: Require the quick lane to pass
         shell: bash

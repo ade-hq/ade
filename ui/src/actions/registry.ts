@@ -386,6 +386,23 @@ export const actionRegistry: readonly ActionEntry[] = [
     ops: ["project.create", "project.register"],
   } satisfies ActionEntry<"app">,
   {
+    id: "project.addExisting",
+    group: "app",
+    target: "app",
+    label: () => strings.shell.palette.actions.existingProject,
+    paletteLabel: () => strings.shell.palette.actions.existingProject,
+    keywords: () => text.keywords.projectExisting,
+    effect: "open",
+    // «Новый проект» of a core without the wizard is the same action.
+    targets: (ctx) =>
+      ctx.newProject && !ctx.newProject.foldersOnly ? [{ kind: "app" }] : [],
+    state: (ctx) =>
+      ctx.newProject?.ready ? ready() : unavailable(disconnected()),
+    run: (ctx) => ctx.do.newProject("existing"),
+    surfaces: everywhere,
+    ops: ["project.create", "project.register"],
+  } satisfies ActionEntry<"app">,
+  {
     id: "project.sandbox",
     group: "app",
     target: "app",
@@ -993,6 +1010,22 @@ export function applies(
     target.kind === entry.target &&
     entry.targets(ctx).some((each) => sameTarget(each, target))
   );
+}
+
+/**
+ * What ⌘T does on the page now: opens a terminal in the open project.
+ * Undefined where it does nothing: no project is open, or its state says
+ * why not. The keys and the macOS menu (platform.md 8) both ask here.
+ */
+export function newTerminalHere(ctx: ActionContext): (() => void) | undefined {
+  const projectId = ctx.place.projectId;
+  const entry = actionEntry("terminal.new");
+  if (!projectId || !entry) return undefined;
+  const target = { kind: "project", projectId } as const;
+  return applies(entry, ctx, target) &&
+    entry.state(ctx, target).kind === "ready"
+    ? () => entry.run(ctx, target)
+    : undefined;
 }
 
 /** The thing a target names, for the chip beside a row and the breadcrumb. */

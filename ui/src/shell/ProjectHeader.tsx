@@ -7,6 +7,7 @@ import {
   ProjectIcon,
   ProjectStateLine,
   projectStateText,
+  useAway,
   useRunning,
 } from "../components/ProjectsRail";
 import { OpenInIde } from "../core/Editor";
@@ -22,6 +23,7 @@ const text = strings.shell;
 function StateBadge(props: { project: Project }) {
   // ADE-266 (a): the same count as the agent's tab and the projects row.
   const running = useRunning();
+  const away = useAway();
   const active = () => isActiveProject(props.project, running(props.project));
   const tone = () =>
     props.project.state === "not_a_repository"
@@ -38,7 +40,11 @@ function StateBadge(props: { project: Project }) {
         when={props.project.state === "ok"}
         fallback={strings.projects.state[props.project.state]}
       >
-        {active() ? text.badge.active : text.badge.idle}
+        {away()
+          ? text.badge.away
+          : active()
+            ? text.badge.active
+            : text.badge.idle}
       </Show>
     </span>
   );

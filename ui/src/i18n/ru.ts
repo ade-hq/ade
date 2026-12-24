@@ -93,6 +93,7 @@ const {
   pluralRules,
   clock,
   moment,
+  wholeDay,
   ago,
   when,
   counted,
@@ -101,6 +102,9 @@ const {
 
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
+/** The same of a `moment` that is ready. */
+const atReady = (time: string) =>
+  /^\d{2}:\d{2}$/.test(time) ? `в ${time}` : time;
 
 /** Behind the reason of a blocked move, or alone where that stands above. */
 const noMoveTarget = "Нет подходящего аккаунта для автоматического переноса.";
@@ -259,7 +263,7 @@ export const ru: typeof en = {
     willBe: (language: string) => `Язык ответов: ${language}`,
   },
   rolePermission: {
-    label: "Права",
+    label: "Доступ к компьютеру",
     asClient: "Как у клиента",
     full: "Полный доступ",
     nextStart: "Применится при следующем запуске",
@@ -1533,7 +1537,7 @@ export const ru: typeof en = {
       /** ADE-620: beside the one above, opens the setting of the client. */
       changeClient: "Сменить клиента",
       limitLine: (account: string | null, reset: string | null) =>
-        `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс в ${moment(reset)}` : ""}.`,
+        `Лимит аккаунта${account ? ` «${account}»` : ""} исчерпан${reset ? `, сброс ${at(reset)}` : ""}.`,
       /** The role's state while its limit has reset and it stands (ADE-529). */
       limitWasReset: "Лимит сброшен",
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
@@ -2705,7 +2709,7 @@ export const ru: typeof en = {
     /** Local time of an event the concept adds, `HH:MM`. */
     now: () => clock.format(new Date()),
     /** A time the core recorded: «14:05» today, «12 дек., 14:05» before. */
-    at: (iso: string) => moment(iso),
+    at: (iso: string) => wholeDay(moment(iso)),
     ago,
     /** tasks.md 9.2: why the holder of a task stopped. */
     stop: {
@@ -2728,7 +2732,11 @@ export const ru: typeof en = {
       ceiling: "достигнут потолок подписки",
       share: "проект израсходовал свою долю аккаунта",
       overflow: "превышен порог резервного аккаунта",
-      resetsAt: (bound: string, time: string) => `${bound}, сброс в ${time}`,
+      resetsAt: (bound: string, time: string) =>
+        `${bound}, сброс ${atReady(time)}`,
+      /** Behind words that name another time, as of a reset. */
+      stoppedSince: (words: string, time: string) =>
+        `${words}, стоит с ${time}`,
       /** Behind a bound or behind the limit itself. */
       goesOnAfter: (bound: string, time: string | null) =>
         `${bound}, продолжит сам после ${time ?? "сброса"}`,
@@ -3078,7 +3086,7 @@ export const ru: typeof en = {
           other: "сообщения",
         })} · последнее от ${from}`,
       answer: {
-        label: (asker: string) => `Ваш ответ для ${asker}`,
+        label: (asker: string) => `Ваш ответ роли «${asker}»`,
         send: "Ответить",
         sent: (asker: string) => `Ответ для ${asker} отправлен.`,
         // While the text is still being written, and once it was sent
@@ -3570,7 +3578,7 @@ export const ru: typeof en = {
     noAccount: "нет аккаунта",
     stateDetail: (state: string, detail: string) => `${state} · ${detail}`,
     stuckFor: (minutes: number) => `нет вывода ${numbers.format(minutes)} мин`,
-    limitUntil: (time: string) => `сброс в ${time}`,
+    limitUntil: (time: string) => `сброс ${atReady(time)}`,
     agent: {
       role: "Роль",
       model: "Модель",
@@ -3582,7 +3590,7 @@ export const ru: typeof en = {
           `Нет вывода ${numbers.format(minutes)} мин. Обычно помогает перезапуск: сессия и вкладка останутся те же.`,
         limit: (account: string, reset: string | null) =>
           reset
-            ? `Лимит аккаунта ${account} исчерпан, сброс в ${reset}. Можно сменить аккаунт.`
+            ? `Лимит аккаунта ${account} исчерпан, сброс ${atReady(reset)}. Можно сменить аккаунт.`
             : `Лимит аккаунта ${account} исчерпан. Можно сменить аккаунт.`,
         no_account: "Агенту не выбран аккаунт, поэтому он не может работать.",
         stopped:
@@ -3653,7 +3661,7 @@ export const ru: typeof en = {
           `5 ч: ${numbers.format(fiveHour)}% · неделя: ${numbers.format(week)}%`,
         none: "У клиента этого агента нет аккаунтов.",
         exhausted: (reset: string | null) =>
-          reset ? `лимит исчерпан, сброс в ${reset}` : "лимит исчерпан",
+          reset ? `лимит исчерпан, сброс ${atReady(reset)}` : "лимит исчерпан",
         confirm: "Сменить аккаунт",
       },
     },
@@ -3749,7 +3757,7 @@ export const ru: typeof en = {
       left: (week: number) =>
         `осталось ${percentOf(Math.max(0, 100 - week))} недели`,
       spent: (reset: string | null) =>
-        reset ? `лимит исчерпан, сброс в ${reset}` : "лимит исчерпан",
+        reset ? `лимит исчерпан, сброс ${atReady(reset)}` : "лимит исчерпан",
       noAccounts: (client: string) =>
         `У клиента ${client} нет аккаунтов. Выберите другую модель.`,
       reason: "Почему роль постоянная",
@@ -3785,7 +3793,7 @@ export const ru: typeof en = {
         `${account}: неделя занята на ${percentOf(before)}, с ролью около ${percentOf(after)}`,
       weekUnknown: (account: string) =>
         `${account}: сколько недели займёт роль, пока не знаем`,
-      reset: (time: string) => `сброс в ${time}`,
+      reset: (time: string) => `сброс ${atReady(time)}`,
       money: (usd: number) =>
         `Около ${dollars.format(usd)} за 7 дней по ценам API: медиана постоянных ролей на этой модели.`,
       moneyUnknown:
@@ -3793,7 +3801,7 @@ export const ru: typeof en = {
       idle: "Постоянная сессия тратит токены и в простое.",
       noRoom: (account: string, reset: string | null) =>
         reset
-          ? `На ${account} нет места до сброса в ${reset}. Выберите другой аккаунт.`
+          ? `На ${account} нет места до сброса ${atReady(reset)}. Выберите другой аккаунт.`
           : `На ${account} не хватит места на неделю. Выберите другой аккаунт.`,
       tight: (account: string) =>
         `${account} почти занят: к концу недели места может не хватить.`,
@@ -3956,6 +3964,8 @@ export const ru: typeof en = {
       teamHint: "ПМ начнёт сразу, Разработка подождёт вашего запуска",
       single: "Один агент",
       singleHint: "Один агент без команды",
+      nobody: "Пока никого не запускать",
+      nobodyHint: "Проект появится в списке, агентов можно добавить потом.",
       agent: "Агент",
       agentHint: "работает в папке проекта",
       startsNow: "запустится сразу",
@@ -4205,6 +4215,7 @@ export const ru: typeof en = {
       close: "Закрыть",
       actions: {
         newProject: "Новый проект",
+        existingProject: "Добавить существующий проект",
         launchClaude: "Запустить Claude",
         launchCodex: "Запустить Codex",
       },
@@ -4266,6 +4277,7 @@ export const ru: typeof en = {
     badge: {
       active: "Активен",
       idle: "Не запущен",
+      away: "Нет связи",
     },
     header: {
       openIde: "Открыть в IDE",
@@ -5187,7 +5199,7 @@ export const ru: typeof en = {
       } as Partial<Record<string, string>>,
       names: { quota: "Квота", spend_limit: "Лимит расходов", month: "Месяц" },
       resets: (time: string) => `сброс ${moment(time)}`,
-      notLater: (time: string) => `не позже ${moment(time)}`,
+      notLater: (time: string) => `сброс не позже ${moment(time)}`,
       wasReset: (time: string) => `окно сброшено ${at(time)}, новых данных нет`,
       ended: (time: string) =>
         `окно закончилось не позже ${moment(time)}, новых данных нет`,
@@ -6176,7 +6188,7 @@ export const ru: typeof en = {
     gate: {
       ceilingReached: (limit: number, reset: string | null) =>
         reset
-          ? `Потолок ${limit}% достигнут, сброс в ${moment(reset)}`
+          ? `Потолок ${limit}% достигнут, сброс ${at(reset)}`
           : `Потолок ${limit}% достигнут`,
       ceilingUnknown: (limit: number) =>
         `Потолок ${limit}%: расход неизвестен, новые сессии не запускаются`,
@@ -6184,17 +6196,17 @@ export const ru: typeof en = {
         `Потолок ${limit}%, израсходовано ${used}%`,
       shareReached: (limit: number, reset: string | null) =>
         reset
-          ? `Доля проекта ${limit}% достигнута, сброс в ${moment(reset)}`
+          ? `Доля проекта ${limit}% достигнута, сброс ${at(reset)}`
           : `Доля проекта ${limit}% достигнута`,
       shareUnknown: (limit: number) =>
         `Доля проекта ${limit}%: расход неизвестен, новые сессии не запускаются`,
       overflowExceeded: (limit: number, reset: string | null) =>
         reset
-          ? `Порог ${limit}% для резервного списка превышен, сброс в ${moment(reset)}`
+          ? `Порог ${limit}% для резервного списка превышен, сброс ${at(reset)}`
           : `Порог ${limit}% для резервного списка превышен`,
       vendorLimitReached: (reset: string | null) =>
         reset
-          ? `Лимит подписки исчерпан, сброс в ${moment(reset)}`
+          ? `Лимит подписки исчерпан, сброс ${at(reset)}`
           : "Лимит подписки исчерпан",
       used: (percent: number, limit: number | null) =>
         limit == null
@@ -7055,7 +7067,7 @@ export const ru: typeof en = {
       },
       openTab: "Открыть вкладку",
       openTabLabel: (title: string) => `Открыть вкладку «${title}»`,
-      changeSet: "Изменить права роли",
+      changeSet: "Права в adehq",
       save: "Сохранить",
       cancel: "Отмена",
       close: "Закрыть",
@@ -7356,6 +7368,7 @@ export const ru: typeof en = {
     keywords: {
       project: ["проект", "открыть"],
       projectNew: ["создать", "добавить", "новый"],
+      projectExisting: ["репозиторий", "папка", "существующий"],
       sandbox: ["песочница", "демо", "попробовать"],
       remove: ["убрать", "удалить"],
       terminal: ["терминал", "шелл", "консоль", "вкладка"],

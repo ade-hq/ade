@@ -142,8 +142,11 @@ export interface PaletteData {
   roles: readonly RoleItem[];
   terminals: readonly TerminalItem[];
   place: Place;
-  /** «Новый проект»: its label, and whether it can start; null where it has no meaning. */
-  newProject: { label: string; ready: boolean } | null;
+  /**
+   * «Новый проект»: its label, and whether it can start; null where it has no
+   * meaning. `foldersOnly`: it adds nothing but a folder that exists.
+   */
+  newProject: { label: string; ready: boolean; foldersOnly?: boolean } | null;
   /** The sandbox (ADE-23b): null where the core offers none. */
   sandbox: { exists: boolean } | null;
   /** The restore's notices waiting to be read; null without a core. */
@@ -201,7 +204,7 @@ export interface PaletteEffects {
    * asks for an editor the first time (ADE-268).
    */
   openInEditor(projectId: string): void;
-  newProject(): void;
+  newProject(code?: "existing"): void;
   sandbox(): void;
   removeProject(projectId: string): void;
   newTerminal(projectId: string): void;

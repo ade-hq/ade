@@ -126,7 +126,7 @@ export interface Ring {
   resetsAt: string | null;
   /** The window's state in words: «исчерпан», «окно сброшено в 14:00»… */
   note: string | null;
-  /** The reset in words: «сброс 14:00», «не позже 14:00». */
+  /** The reset in words: «сброс 14:00», «сброс не позже 14:00». */
   end: string | null;
 }
 
