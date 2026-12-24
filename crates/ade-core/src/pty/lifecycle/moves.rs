@@ -210,6 +210,38 @@ pub(super) fn billing_environment(service: &Service, client: AccountClient) -> R
     Ok(env)
 }
 
+/// Whether a move by hand to `target` is known to be paid by its subscription: what the form
+/// shows before the press, and what the admission compares with it.
+fn billing_by_hand(
+    service: &Service,
+    adapter: &Generation,
+    target: &crate::store::AccountRecord,
+    cwd: &Path,
+) -> Result<bool> {
+    let client = adapter.binding.client;
+    let env = billing_environment(service, client)?;
+    let billing = BillingCheck {
+        env: &env,
+        codex_openai_thread: client == AccountClient::Codex
+            && codex_openai_thread(service, adapter),
+    };
+    Ok(service.move_billing_verified(target, cwd, billing))
+}
+
+/// The form showed the billing route as verified, and it no longer is (accounts.md 5.1).
+fn billing_changed(account: &str) -> Failure {
+    error(
+        ErrorCode::Conflict,
+        "The account's subscription billing is no longer verified, as it was when shown",
+        true,
+        json!({
+            "reason": "billing_changed",
+            "account_id": account,
+            "billing_route_verified": false,
+        }),
+    )
+}
+
 fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
     let reason = match error.code {
         ErrorCode::MeteredTarget => MoveSkipReason::Metered,
@@ -714,6 +746,7 @@ impl Manager {
                 relaunch: None,
                 automatic: None,
                 plan_pick: Some(pick),
+                billing_shown: false,
             };
             drop(db);
             drop(_fence);
@@ -878,19 +911,9 @@ impl Manager {
                 .ok_or_else(|| not_found("account", &args.to_account_id))?;
             (row, adapter, target)
         };
-        let client = adapter.binding.client;
-        let env = billing_environment(service, client)?;
-        let verified = service.move_billing_verified(
-            &target,
-            row.cwd_canonical.as_path(),
-            BillingCheck {
-                env: &env,
-                codex_openai_thread: client == AccountClient::Codex
-                    && codex_openai_thread(service, &adapter),
-            },
-        );
+        let cwd = row.cwd_canonical.as_path();
         Ok(object(MovePreviewResult {
-            billing_route_verified: verified,
+            billing_route_verified: billing_by_hand(service, &adapter, &target, cwd)?,
         }))
     }
 
@@ -1219,10 +1242,17 @@ impl Manager {
         if role.client == AccountClient::Codex && manual.is_some() && !restored {
             service.read_account_limits(&source.account_id)?;
         }
+        let billing_shown =
+            manual.is_some_and(|(_, args)| args.expect_billing_route_verified == Some(true));
         if manual.is_some()
             && let Some(target) = &target
         {
             check_history(target)?;
+            // Last: the reads above take seconds, and nothing is recorded or stopped yet.
+            let cwd = row.cwd_canonical.as_path();
+            if billing_shown && !billing_by_hand(service, &adapter, target, cwd)? {
+                return Err(billing_changed(&target.account.id));
+            }
         }
         if target.is_some()
             && role.client == AccountClient::ClaudeCode
@@ -1517,6 +1547,7 @@ impl Manager {
             relaunch: None,
             automatic,
             plan_pick,
+            billing_shown,
         };
         // The generation's watcher is a task of the core's runtime, so the
         // move's thread enters it to start one.
@@ -1637,6 +1668,8 @@ struct Run {
     relaunch: Option<relaunch::Launch>,
     automatic: Option<PromptKey>,
     plan_pick: Option<Arc<managed_plan::Pick>>,
+    /// The person was shown that the subscription pays, so the target starts only while it does.
+    billing_shown: bool,
 }
 
 /// What `verifying` checks the resumed generation against (accounts.md 5.4): the carried file of
@@ -2151,6 +2184,16 @@ impl Run {
                 account,
                 MoveSkipReason::BillingRouteUnknown,
             )));
+        }
+        if let Some(target) = target.as_ref().filter(|_| self.billing_shown) {
+            let spec = &launch.plan.spec;
+            let billing = BillingCheck {
+                env: &spec.env,
+                codex_openai_thread: self.codex_target_uses_openai(),
+            };
+            if !service.move_billing_verified(target, &spec.cwd, billing) {
+                return Err(Exit::Failed(billing_changed(account)));
+            }
         }
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Move;
         launch.saves_account = false;

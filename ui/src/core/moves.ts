@@ -7,6 +7,7 @@ import type {
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
+import { details as detailsOf } from "./launch-account";
 
 export type Moves = Readonly<Record<string, Common_AccountMove>>;
 
@@ -185,8 +186,38 @@ export function moveBlockedText(terminal: Common_Terminal): string {
     : text.moveBlocked(title);
 }
 
+// The subscription was shown as paying, and that ended before the move could go
+// on (accounts.md 5.1): refused at once, or taken back before the launch.
+const BILLING_CHANGED = "billing_changed";
+
+/** The account a move was refused for because its billing is no longer verified. */
+export function refusedForBilling(error: unknown): string | undefined {
+  const { reason, account_id } = detailsOf(error);
+  return reason === BILLING_CHANGED && typeof account_id === "string"
+    ? account_id
+    : undefined;
+}
+
+export const returnedForBilling = (move: Common_AccountMove): boolean =>
+  move.outcome === "rolled_back" &&
+  move.failure?.details.reason === BILLING_CHANGED;
+
+/**
+ * Whether the role's own move has the line, not the plan's word of the last
+ * switch: while it runs, and when only it says why it went back, until a later
+ * switch. The core makes both ids, UUIDv7, so their order is that of time.
+ */
+export const ownMoveSpeaks = (
+  move: Common_AccountMove,
+  planned: { id: string } | null | undefined,
+): boolean =>
+  !settled(move) ||
+  (returnedForBilling(move) && (!planned || planned.id <= move.move_id));
+
 /** The refusal of the owner's target says why that account was refused. */
 export const moveErrorText: ErrorTexts = (code, details) => {
+  if (code === "conflict" && details.reason === BILLING_CHANGED)
+    return text.moveBillingChanged;
   if (code === "move_not_supported" && details.reason === "codex_trust_pending")
     return strings.terminal.role.moveCodexTrustPending;
   // The core does not say which of the two accounts it is.

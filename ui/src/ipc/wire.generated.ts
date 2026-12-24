@@ -2730,6 +2730,7 @@ export type Common_account_move_args = {
   expect_generation: number;
   to_account_id: Common_Uuid7;
   confirm_spend?: boolean;
+  expect_billing_route_verified?: boolean;
 };
 
 export type Common_account_move_result = {

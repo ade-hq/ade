@@ -295,6 +295,7 @@ impl Manager {
             relaunch: Some(launch),
             automatic: None,
             plan_pick: to.pick,
+            billing_shown: false,
         }
         .drive_with_hold(hold);
         receipt
