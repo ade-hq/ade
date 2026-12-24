@@ -18,7 +18,9 @@ fn a_merge_asks_for_the_checks_of_its_strictest_task() {
         "max_review_rounds":2,"handin":{"pushed":false,"ci":{"mode":"none"}},
         "ci":{"mode":"none"},"refuse_attribution":false,"require_files_named":false
     });
-    execute(&format!("UPDATE projects SET task_policy = '{policy}'"));
+    execute(&format!(
+        "UPDATE projects SET agent_mode = 'team', task_policy = '{policy}'"
+    ));
     let offers = |id: &str, key: &str, letter: &str| {
         let head = letter.repeat(40);
         execute(&format!(
