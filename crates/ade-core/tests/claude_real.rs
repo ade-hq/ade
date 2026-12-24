@@ -17,6 +17,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
+    panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -56,6 +57,8 @@ struct StandIn {
     /// How often each account's sign-in was renewed. Only the last renewal can be renewed again:
     /// "A refresh token works once, because the exchange replaces it", says the vendor.
     renewals: Mutex<HashMap<String, u64>>,
+    /// The accounts whose first sign-in has run out.
+    ran_out: Mutex<Vec<String>>,
     /// Whether every connection is dropped, as without a network.
     gone: AtomicBool,
     reset: chrono::DateTime<Utc>,
@@ -86,6 +89,8 @@ fn renewal(word: &str, number: u64) -> String {
 struct Request {
     line: String,
     account: String,
+    /// The sign-in as it was shown, with the number of its renewal.
+    shown: String,
     body: Value,
 }
 
@@ -99,6 +104,7 @@ fn stand_in() -> &'static StandIn {
         seen: Mutex::default(),
         manners: Mutex::default(),
         renewals: Mutex::default(),
+        ran_out: Mutex::default(),
         gone: AtomicBool::new(false),
         reset: Utc::now() + TimeDelta::hours(3),
     });
@@ -178,6 +184,7 @@ fn read_request(stream: &mut impl BufRead) -> std::io::Result<Request> {
     Ok(Request {
         line: line.trim_end().to_owned(),
         account: word,
+        shown: account,
         body,
     })
 }
@@ -217,6 +224,23 @@ impl StandIn {
     fn manner(&self, account: &str) -> Manner {
         let manners = self.manners.lock().unwrap();
         manners.get(account).copied().unwrap_or(WELL)
+    }
+
+    /// How often the account's sign-in was renewed.
+    fn renewed(&self, account: &str) -> u64 {
+        let renewals = self.renewals.lock().unwrap();
+        renewals.get(account).copied().unwrap_or_default()
+    }
+
+    /// Whether the service takes this sign-in: the last renewed one, or the first one until it
+    /// runs out.
+    fn takes(&self, request: &Request) -> bool {
+        let number = self.renewed(&request.account);
+        if number > 0 {
+            return request.shown == renewal(&request.account, number);
+        }
+        let ran_out = self.ran_out.lock().unwrap();
+        !ran_out.contains(&request.account)
     }
 
     /// Gives a new sign-in for the last one, and for no older one.
@@ -302,6 +326,11 @@ impl StandIn {
         let path = request.line.split(' ').nth(1).unwrap_or_default();
         let path = path.split('?').next().unwrap_or_default();
         self.seen.lock().unwrap().push(path.to_owned());
+        let open = path == "/api/hello" || path.ends_with("/oauth/token");
+        if !open && !self.takes(request) {
+            let body = r#"{"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."}}"#;
+            return answer("401 Unauthorized", &[], "application/json", body);
+        }
         match path {
             path if path.ends_with("/oauth/token") => self.renews(request),
             "/api/oauth/usage" => {
@@ -461,6 +490,12 @@ fn sign_in(home: &Path, word: &str, lasts: TimeDelta) {
         "organizationType": "claude_max", "billingType": "stripe_subscription",
         "hasExtraUsageEnabled": false,
     }});
+    let mut ran_out = stand_in().ran_out.lock().unwrap();
+    ran_out.retain(|one| one != word);
+    if lasts < TimeDelta::zero() {
+        ran_out.push(word.to_owned());
+    }
+    drop(ran_out);
     fs::create_dir_all(home).unwrap();
     fs::write(home.join(".credentials.json"), sign_in.to_string()).unwrap();
     fs::write(home.join(".claude.json"), state.to_string()).unwrap();
@@ -471,11 +506,10 @@ const KEPT: &str = "cachedUsageUtilization";
 /// The switch that the core sets for its probe.
 const SWITCH: &str = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
 /// The vendor's switches for the parts of it that a probe has to keep off.
-const SINGLE: [&str; 4] = [
+const SINGLE: [&str; 3] = [
     "DISABLE_AUTOUPDATER",
     "DISABLE_TELEMETRY",
     "DISABLE_ERROR_REPORTING",
-    "CLAUDE_CODE_DISABLE_FEATURE_FLAGS",
 ];
 
 fn state(home: &Path) -> Value {
@@ -586,14 +620,23 @@ fn look(root: &Path, trial: &str, home: &Path, switches: &[&str], way: Way, cut:
     let events = said
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok());
-    let report = events.fold(Value::Null, |report, event| {
-        if event["type"] == "control_response" {
-            event["response"]["response"].clone()
-        } else if event["usage_report"].is_object() {
-            event["usage_report"].clone()
+    // The limits, and what the client answers besides them.
+    let (limits, besides) = events.fold((Value::Null, Value::Null), |last, mut event| {
+        let mut whole = if event["type"] == "control_response" {
+            event["response"].take()
         } else {
-            report
+            event["usage_report"].take()
+        };
+        if !whole.is_object() {
+            return last;
         }
+        let part = if whole["response"].is_object() {
+            &mut whole["response"]
+        } else {
+            &mut whole
+        };
+        let limits = part["rate_limits"].take();
+        (limits, whole)
     });
     let seen = service.seen();
     // In one piece, since two looks can run at once.
@@ -607,7 +650,10 @@ fn look(root: &Path, trial: &str, home: &Path, switches: &[&str], way: Way, cut:
         let said = said.split_whitespace().collect::<String>();
         told += &format!("  the client {said}\n");
     } else {
-        told += &format!("  the client {}\n", report["rate_limits"]);
+        told += &format!("  the client {limits}\n");
+        let besides = besides.to_string();
+        let besides = besides.chars().take(900).collect::<String>();
+        told += &format!("  besides    {besides}\n");
     }
     told += &format!(
         "  server     limits asked {}, renewed {}, a turn {}, all {seen:?}\n",
@@ -647,6 +693,15 @@ fn run_out(core: &mut Core) {
         ..WELL
     };
     let gone_by = TimeDelta::days(-1);
+    let soon = Duration::from_secs(20);
+
+    // Nobody is signed in: is that told apart from a sign-in that was lost?
+    let home = root.join("signed-out");
+    sign_in(&home, "signed-out", TimeDelta::days(1));
+    fs::remove_file(home.join(".credentials.json")).unwrap();
+    look(&root, "signed-out", &home, &SINGLE, Way::Control, soon);
+    look(&root, "signed-out-then", &home, &SINGLE, Way::Status, soon);
+
     for (trial, way, switches, manner, cut) in [
         ("expired", Way::Control, &SINGLE[..], WELL, 20),
         ("expired-switch", Way::Control, &[SWITCH][..], WELL, 20),
@@ -672,9 +727,15 @@ fn run_out(core: &mut Core) {
         println!("SIGN-IN {trial}: {}", service.holds(&home, trial));
         service.treat(trial, WELL);
         let next = format!("{trial}-next");
-        let cut = Duration::from_secs(20);
-        look(&root, &next, &home, &SINGLE, Way::Control, cut);
-        println!("SIGN-IN {next}: {}", service.holds(&home, trial));
+        look(&root, &next, &home, &SINGLE, Way::Control, soon);
+        let held = service.holds(&home, trial);
+        println!("SIGN-IN {next}: {held}");
+        let then = format!("{trial}-then");
+        look(&root, &then, &home, &SINGLE, Way::Status, soon);
+        if held.starts_with("LOST") {
+            let again = format!("{trial}-again");
+            look(&root, &again, &home, &SINGLE, Way::Control, soon);
+        }
     }
 
     // Two at once in one home.
@@ -712,6 +773,105 @@ fn run_out(core: &mut Core) {
         let account = core.read("account.check_sign_in", args)["account"].clone();
         println!("  after it   {}", account["sign_in"]);
         println!("SIGN-IN {word}-next: {}", service.holds(&home, word));
+    }
+}
+
+/// The processes whose `file` in `/proc` has these words in it.
+fn processes(file: &str, words: &str) -> Vec<u32> {
+    let found = fs::read_dir("/proc").unwrap().filter_map(|entry| {
+        let pid = entry.unwrap().file_name().to_str()?.parse::<u32>().ok()?;
+        let text = fs::read(format!("/proc/{pid}/{file}")).ok()?;
+        String::from_utf8_lossy(&text)
+            .contains(words)
+            .then_some(pid)
+    });
+    found.collect()
+}
+
+fn signal(name: &str, pid: u32) {
+    let mut kill = Command::new("kill");
+    let status = kill.arg(format!("-{name}")).arg(pid.to_string()).status();
+    println!("  {name} to {pid}: {status:?}");
+}
+
+/// Stops the core as its unit does (`KillMode=mixed`): the signal goes to the core alone, and what
+/// it leaves behind is killed when it has ended.
+fn stops_like_the_unit(core: u32, word: &str, home: &Path) {
+    let since = Instant::now();
+    while stand_in().renewed(word) == 0 {
+        assert!(since.elapsed() < Duration::from_secs(20), "nothing renews");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(500));
+    let since = Instant::now();
+    signal("TERM", core);
+    let lives = || {
+        let stat = fs::read_to_string(format!("/proc/{core}/stat")).unwrap_or_default();
+        let state = stat.rsplit(')').next().unwrap_or_default().trim_start();
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    while lives() {
+        let limit = Duration::from_secs(45);
+        assert!(since.elapsed() < limit, "past the unit's TimeoutStopSec");
+        thread::sleep(Duration::from_millis(20));
+    }
+    println!("CORE {word}: ended {:?} after the signal", since.elapsed());
+    for client in processes(
+        "environ",
+        &format!("CLAUDE_CONFIG_DIR={}\0", home.display()),
+    ) {
+        signal("KILL", client);
+    }
+}
+
+/// ADE-721: the core is stopped, as at each update, while a client renews the sign-in for it. The
+/// same renewal with a core that goes on shows what the stop alone does.
+fn stopped(vendor: &Path) {
+    let service = stand_in();
+    let slow = Manner {
+        renewal_waits: Duration::from_secs(7),
+        ..WELL
+    };
+    for (word, stops) in [("core-goes-on", false), ("core-stopped", true)] {
+        let mut core = Core::start("claude", vendor);
+        let root = core.root.clone();
+        let (id, home) = create(&mut core, word);
+        checked(&mut core, &id);
+        sign_in(&home, word, TimeDelta::days(-1));
+        service.treat(word, slow);
+        let started = format!("--service\0--test-loopback\0{}", root.display());
+        let found = processes("cmdline", &started);
+        let [pid] = found[..] else {
+            panic!("one core belongs to {}: {found:?}", root.display());
+        };
+        let since = Instant::now();
+        let read = thread::scope(|scope| {
+            let home = &home;
+            if stops {
+                scope.spawn(move || stops_like_the_unit(pid, word, home));
+            }
+            // A core that ends takes the connection with it.
+            let ask = || core.read("account.read_limits", json!({"account_id": id}));
+            panic::catch_unwind(AssertUnwindSafe(ask))
+        });
+        match read {
+            Ok(read) => println!(
+                "CORE {word}: {} after {:?}",
+                read["reading"],
+                since.elapsed()
+            ),
+            Err(_) => println!("CORE {word}: gone after {:?}", since.elapsed()),
+        }
+        // Until the renewed sign-in would have come.
+        thread::sleep(Duration::from_secs(9).saturating_sub(since.elapsed()));
+        println!("SIGN-IN {word}: {}", service.holds(&home, word));
+        service.treat(word, WELL);
+        let soon = Duration::from_secs(20);
+        for (after, way) in [("next", Way::Control), ("then", Way::Status)] {
+            let trial = format!("{word}-{after}");
+            look(&root, &trial, &home, &SINGLE, way, soon);
+            println!("SIGN-IN {trial}: {}", service.holds(&home, word));
+        }
     }
 }
 
@@ -867,6 +1027,7 @@ fn account(core: &mut Core, word: &str) -> Value {
 fn a_worker_at_its_limit_goes_on_with_the_second_account() {
     let vendor = std::env::var("ADE_CLAUDE").expect("ADE_CLAUDE is set by claude-real.yml");
     let service = stand_in();
+    stopped(Path::new(&vendor));
     let mut core = Core::start("claude", Path::new(&vendor));
     meanwhile(&mut core);
     run_out(&mut core);
