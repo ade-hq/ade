@@ -44,7 +44,7 @@ The core gives each account one `reading`, from what the store holds at `as_of`:
 | --- | --- | --- |
 | `fresh` | A stored reading with at least one window and `as_of − read_at ≤ limit_fresh_ms` (accounts 4.2, 300,000; the merged check counts a reading too old only when its age exceeds the limit, `AccountLimitReading::verdict_at`). A reading with source `qwen_quota_error` is always `fresh`: it holds until a successful turn clears it (accounts 4.1, 4.5). | the windows |
 | `stale` | Such a reading with `as_of − read_at > limit_fresh_ms`. | the windows, muted, with «устарело» and the read time |
-| `empty` | A stored reading with no window: a read was tried at `read_at` through `source` and kept no usable window. The readers store one when a Codex app-server read fails or returns a report outside the reader's bounds (more than 32 windows, a name over 64 characters, a window of 0 minutes, so even a reply of 33 valid windows), and when a Claude status line's `rate_limits` holds no window the reader can use (`accounts/limits.rs`, `claude_usage.rs`). The store keeps the source and the time. Codex also returns `why: codex_no_windows`. | «Проверка {время} через {источник}: пригодных окон нет», and in the detail that adehq does not keep why |
+| `empty` | A stored reading with no window: a read was tried at `read_at` through `source` and kept no usable window. The readers store one when a Codex app-server read fails or returns a report outside the reader's bounds (more than 32 windows, a name over 64 characters, a window of 0 minutes, so even a reply of 33 valid windows), and when a Claude status line's `rate_limits` holds no window the reader can use (`accounts/limits.rs`, `claude_usage.rs`). The store keeps the source and the time. Codex also returns `why: codex_no_windows`. | «Проверка {время} через {источник}: лимиты не получены», and in the detail that adehq does not keep why |
 | `none` | No stored reading. `why` says what the store shows of the reason. | the reason text of 6.5, no bar |
 
 A row whose folder no start and no reading can use carries `home` (`missing`, `not_a_directory` or `changed`, accounts 1.3) beside its reading. The page then names the folder instead of the sign-in and the numbers, reads nothing for the account on open (2.6), holds «Обновить» back with that reason, and links to the account's row on «Аккаунты».
@@ -86,7 +86,7 @@ This covers every reader of accounts 4.1: Codex and Antigravity windows carry th
 - `length`: no `resets_at`, but a length is known (`window_minutes`, or the length accounts 4.4 gives a Claude name); `ends_at` is `read_at` plus the length. The window has reset by then at the latest. That is an inference, so the text says «сброс не позже».
 - `none`: neither; `ends_at` is null and the window never ends by the clock (Qwen's quota, which a successful turn clears).
 
-`state`: `reset` when `ends_by` is `reset` and `ends_at ≤ as_of`; `ended` when `ends_by` is `length` and `ends_at ≤ as_of`; otherwise `current`. A `reset` or `ended` window's percent belongs to the window before. The row shows «окно сброшено в HH:MM, новых данных нет» or «окно закончилось не позже HH:MM, новых данных нет» in place of the bar. The gates count such a window as 0% (accounts 4.4); the view shows that as reset, never as 0% (2.5).
+`state`: `reset` when `ends_by` is `reset` and `ends_at ≤ as_of`; `ended` when `ends_by` is `length` and `ends_at ≤ as_of`; otherwise `current`. A `reset` or `ended` window's percent belongs to the window before. The row shows «лимит сброшен в HH:MM, новых данных нет» or «лимит сброшен не позже HH:MM, новых данных нет» in place of the bar. The gates count such a window as 0% (accounts 4.4); the view shows that as reset, never as 0% (2.5).
 
 What a `current` window draws:
 
@@ -127,9 +127,9 @@ A gate's percent is not always an observed use. Each `ceiling` and `share` carri
 | `basis` | When | Text |
 | --- | --- | --- |
 | `zero_limit` | The limit is 0: the gate is `at` with a null percent (`gate.rs` returns it before looking at the reading). | «Потолок adehq 0%: роли на этом аккаунте не запускаются», «Предел проекта 0%: роли проекта на этом аккаунте не запускаются» |
-| `reached` | The gate names a `window` that is `reached`. The gates count a reached window as 100% whatever its stored percent (`gate.rs` `percent`), so the 100 is theirs, not the reading's. | «Потолок adehq {N}%: окно исчерпано»; for a share the text of `observed`, since the project can be under its limit in a spent window |
+| `reached` | The gate names a `window` that is `reached`. The gates count a reached window as 100% whatever its stored percent (`gate.rs` `percent`), so the 100 is theirs, not the reading's. | «Потолок adehq {N}%: лимит исчерпан»; for a share the text of `observed`, since the project can be under its limit in a spent window |
 | `observed` | The gate names a `window` that is not reached: its percent comes from that current window's stored percent, for a share the project's part of it (accounts 4.4). | «Потолок adehq {N}%: сейчас {M}%», «Предел проекта {N}%: засчитано {M}%», and «Предел проекта {N}% исчерпан: засчитано {M}%» once the gate is `at` |
-| `no_current_window` | The gate has a percent and no `window`: every window of the reading has reset or ended (2.3), and the gate counts that as 0%. | «окна сброшены, новых данных нет», for a share «лимит сброшен, новых данных нет», never «0%» |
+| `no_current_window` | The gate has a percent and no `window`: every window of the reading has reset or ended (2.3), and the gate counts that as 0%. | «лимиты сброшены, новых данных нет», for a share «лимит сброшен, новых данных нет», never «0%» |
 | `unknown` | Anything else: the gate is `unknown`, or `none` without a percent. | «нет данных» |
 
 An `at` gate shows when it lifts only when its `resets_at` is not null: «до HH:MM» for a vendor's reset. `inferred_end` is true exactly when the gate is `at`, its `resets_at` is not null, and its named window has no `resets_at` but a known length (`ends_by: length`, 2.3); the gate's `resets_at` is then `read_at` plus that length (`gate.rs` `windows`), and the text says «сброс не позже HH:MM». A window with neither, Qwen's quota, gives an `at` gate with `resets_at` null and `inferred_end` false, and the text names no time.
@@ -137,10 +137,10 @@ An `at` gate shows when it lifts only when its `resets_at` is not null: «до H
 Qwen Code's quota window (2.3) is its own case, since it has no reset, no length and so no start:
 
 - ceiling: while the quota error stands, the gate is `at` with basis `reached`, `resets_at` null, `inferred_end` false: «Потолок adehq {N}%: квота исчерпана, время сброса неизвестно»;
-- share: the share needs a window's start (`gate.rs` `share`), so with a positive limit the gate is `unknown`, and with a null limit `none` without a percent; basis `unknown` in both, with the text «доля не считается: у квоты Qwen Code нет начала окна»;
+- share: the share needs a window's start (`gate.rs` `share`), so with a positive limit the gate is `unknown`, and with a null limit `none` without a percent; basis `unknown` in both, with the text «расход проекта не посчитать: у квоты Qwen Code неизвестно начало периода»;
 - without a stored quota error there is no reading, and both gates are as for any account without one: `unknown` (or `none` without a percent for a share without a limit), basis `unknown`, «нет данных».
 
-Under the windows the detail says that a vendor's limit counts everything the account spent, including use outside adehq (accounts 4.4). Under the projects, when at least one of them has a limit, one line says how the counted percent comes about: «Расход аккаунта делится между проектами по записям adehq. Если за этот срок записей нет, каждому проекту засчитан весь расход.»
+Under the windows the detail says that a vendor's limit counts everything the account spent, including use outside adehq (accounts 4.4). Under the projects, when at least one of them has a limit, one line says how the counted percent comes about: «Расход аккаунта делится между проектами по записям adehq. Если за этот период записей нет, каждому проекту засчитан весь расход.»
 
 ### 2.6 Reading on open
 
@@ -191,7 +191,7 @@ The row shows a chip while the account is slowed now or runs at `full`. The deta
 | switch | «Когда лимит на исходе» | “When the limit runs low” |
 | choices | «С замедлением», «Без замедления» | “Slow down”, “No slowdown” |
 | under `slowed` | «adehq бережёт остаток лимита: новые агенты выбирают другой аккаунт или ждут сброса. Начатая работа продолжается.» | “adehq keeps the rest of the limit: new agents choose another account or wait for the reset. Work already started goes on.” |
-| under `full` | «Новые агенты берут этот аккаунт первым и расходуют лимит до конца. Агент может остановиться на лимите посреди работы. После недельного сброса замедление вернётся само. Паузы, потолок, доли проектов и запрет доплат действуют как обычно.» | “New agents take this account first and use the limit to the end. An agent may stop at the limit in the middle of its work. After the weekly reset the slowdown comes back by itself. Holds, the ceiling, project shares and the ban on extra charges apply as usual.” |
+| under `full` | «Новые агенты берут этот аккаунт первым и расходуют лимит до конца. Агент может остановиться на лимите посреди работы. После недельного сброса замедление вернётся само. Паузы, потолок, пределы проектов и запрет доплат действуют как обычно.» | “New agents take this account first and use the limit to the end. An agent may stop at the limit in the middle of its work. After the weekly reset the slowdown comes back by itself. Holds, the ceiling, project limits and the ban on extra charges apply as usual.” |
 | chip | «Замедлен»; «Без замедления до {время}» | “Slowed down”; “No slowdown until {time}” |
 | room | «Новым агентам осталось {N}%»; without a start «Новым агентам места нет»; below 1, 0 included, «Новым агентам осталось < 1%» | “{N}% left for new agents”; without a start “No room for new agents”; below 1, 0 included, “< 1% left for new agents” |
 | `no_room` | «{окно}: занято {M}%. Новые агенты здесь не запускаются до {время}.» | “{window}: {M}% used. New agents do not start here until {time}.” |
@@ -1112,11 +1112,11 @@ The demo source keeps working: the stand and the developer's demo data get match
 
 At 390 px, initial state: the title and «обновлено HH:MM» (`as_of`); then at most five account rows in the order of 2.4, without group headers; then «Ещё N аккаунтов» when more exist. A row is one line: the client's mark, the label (ellipsis, full label in `title`), the headline window as a bar with its percent or the text of 2.3, then «сброс HH:MM», «сброс не позже HH:MM» or the reason of 2.2 in muted text, after the models that share the window where it is not all of them («Gemini · сброс HH:MM»), and a «устарело» chip for `stale`. With a `scope`: at most five of the project's accounts (`place` not `other`), «Ещё N аккаунтов проекта» when it has more, then one row «Другие аккаунты · N».
 
-Taps: a row opens in place, one at a time: every window with its class name, bar, percent and end; «Источник: …» and «Прочитано HH:MM»; «Прочитаны не все окна» for a reading marked `incomplete`; the ceiling and the related projects with their relations and shares (2.5), at most five and «Ещё N»; the pace near the limit with its switch (2.8); the limits note; «Обновить». «Ещё N аккаунтов» and «Другие аккаунты · N» open the rest of the list in place.
+Taps: a row opens in place, one at a time: every window with its class name, bar, percent and end; «Источник: …» and «Прочитано HH:MM»; «Прочитаны не все лимиты» for a reading marked `incomplete`; the ceiling and the related projects with their relations and shares (2.5), at most five and «Ещё N»; the pace near the limit with its switch (2.8); the limits note; «Обновить». «Ещё N аккаунтов» and «Другие аккаунты · N» open the rest of the list in place.
 
 A window's detail shows a forecast verdict in plain language. A risk verdict names the local exhaustion and reset times. The smaller line gives the pace and sample duration, with a separate wording for a flat rate. A variable pace note is visible, as is the boundary reason for `not_enough_data` when the core supplies one. Other uncertainty and boundary notes are in the tooltip and accessible text. A window without a reported percent shows one line explaining that. The overview retains the reset countdown except for `runs_out_before_reset`, which uses the line to say when the window runs out in local time. Its tooltip and accessible text give the full forecast and reset.
 
-At 1440 px: a table with Аккаунт (with the client's mark), 5 ч, Неделя, Другие окна (the most used `other` window), Прочитано, Проекты (names, at most three and «ещё N»), in the order of 2.4. The global view's order is by client already, so there the rows are grouped under each client's mark and name. With a scope they are not grouped: the project's allowed list may alternate clients, and its configured order stays as 2.4 gives it, the project's accounts first. All accounts are shown. The detail opens under its row across the table.
+At 1440 px: a table with Аккаунт (with the client's mark), 5 ч, Неделя, Другие лимиты (the most used `other` window), Прочитано, Проекты (names, at most three and «ещё N»), in the order of 2.4. The global view's order is by client already, so there the rows are grouped under each client's mark and name. With a scope they are not grouped: the project's allowed list may alternate clients, and its configured order stays as 2.4 gives it, the project's accounts first. All accounts are shown. The detail opens under its row across the table.
 
 The project overview's «Лимиты проекта» card (`LimitsCard`) reads `usage.limits` with the project. It previews up to three rows for the accounts whose `place` is not `other`, with «ещё N» and a control to expand the list. Each row shows the reported «5 ч» and «Неделя» windows with their percent and reset information when available. If neither class is reported, the row shows the headline window or the first reported window. A missing reading or unavailable percentage shows the text of 2.2 or 2.3. «Все лимиты» opens the rail section with the project's scope.
 
@@ -1152,7 +1152,7 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | Where | Text |
 | --- | --- |
 | reading `stale` | «устарело» |
-| reading `empty` | «Проверка {время} через {источник}: пригодных окон нет»; detail «adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было окон» |
+| reading `empty` | «Проверка {время} через {источник}: лимиты не получены»; detail «adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было лимитов» |
 | `none`, `signed_out` | «Аккаунт не вошёл: лимиты появятся после входа» |
 | `none`, `quota_only` | «Qwen Code сообщает лимит, только когда квота исчерпана» |
 | `none`, `probe_blocked` | «Проверка приостановлена. Запустите сессию или обновите Claude Code.» |
@@ -1167,15 +1167,15 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | `none`, `claude_model_call` | «Проверка остановлена после попытки вызова модели. Запустите сессию на этом аккаунте или обновите Claude Code.» |
 | `none`, `claude_capture_incomplete` | «Claude Code вернул неполный ответ. Запустите сессию на этом аккаунте или обновите Claude Code.» |
 | `empty`, `codex_no_windows` | «Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».» |
-| `none`, `agy_no_windows` | «Лимитов нет. Проверьте установку agy и вход. Нажмите «Обновить».»; detail «Проверка {время} через agy usage: окон нет» and «клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи» |
+| `none`, `agy_no_windows` | «Лимитов нет. Проверьте установку agy и вход. Нажмите «Обновить».»; detail «Проверка {время} через agy usage: лимиты не получены» and «клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи» |
 | `none`, `no_reading` | «Ожидается первое чтение лимитов» |
 | `none`, `qwen_console_closed` | «Окно Qwen закрыто» |
 | `none`, `qwen_console_loading` | «Загружается окно Qwen» |
 | `none`, `qwen_console_sign_in` | «Войдите в Qwen» |
 | `none`, `qwen_console_unavailable` | «Лимит Qwen не прочитан» |
-| completeness `incomplete` | «Прочитаны не все окна» |
-| window `reset` | «окно сброшено в {время}, новых данных нет» |
-| window `ended` | «окно закончилось не позже {время}, новых данных нет» |
+| completeness `incomplete` | «Прочитаны не все лимиты» |
+| window `reset` | «лимит сброшен в {время}, новых данных нет» |
+| window `ended` | «лимит сброшен не позже {время}, новых данных нет» |
 | window `reached` | «исчерпан» |
 | reached without a percent | «Квота исчерпана», and with no reset time «время сброса неизвестно» |
 | window without a percent | «процент не сообщается» |
@@ -1183,16 +1183,16 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | limits note | «Лимит считает всё, что потратил аккаунт, в том числе вне adehq.» |
 | ceiling, `observed` | «Потолок adehq {N}%: сейчас {M}%» |
 | share, `observed` or `reached` | «Предел проекта {N}%: засчитано {M}%», with the gate `at` «Предел проекта {N}% исчерпан: засчитано {M}%»; without a limit no text |
-| shares, one line when a project has a limit | «Расход аккаунта делится между проектами по записям adehq. Если за этот срок записей нет, каждому проекту засчитан весь расход.» |
-| ceiling, `reached` | «Потолок adehq {N}%: окно исчерпано» |
-| `no_current_window` | ceiling «окна сброшены, новых данных нет»; share «лимит сброшен, новых данных нет» |
+| shares, one line when a project has a limit | «Расход аккаунта делится между проектами по записям adehq. Если за этот период записей нет, каждому проекту засчитан весь расход.» |
+| ceiling, `reached` | «Потолок adehq {N}%: лимит исчерпан» |
+| `no_current_window` | ceiling «лимиты сброшены, новых данных нет»; share «лимит сброшен, новых данных нет» |
 | `zero_limit` | «Потолок adehq 0%: роли на этом аккаунте не запускаются»; «Предел проекта 0%: роли проекта на этом аккаунте не запускаются» |
 | gate `at` with a reset | «до {время}»; with `inferred_end` «сброс не позже {время}»; with `resets_at` null no time |
-| Qwen Code quota | ceiling «Потолок adehq {N}%: квота исчерпана, время сброса неизвестно»; share «доля не считается: у квоты Qwen Code нет начала окна» |
+| Qwen Code quota | ceiling «Потолок adehq {N}%: квота исчерпана, время сброса неизвестно»; share «расход проекта не посчитать: у квоты Qwen Code неизвестно начало периода» |
 | gate `unknown` | «нет данных» |
 | relations | `allowed` «в списке проекта», `bound` «работает сейчас», `saved` «сохранён у роли», `used` «расход за 30 д» |
 | folded accounts | «Ещё {N} аккаунтов», «Ещё {N} аккаунтов проекта», «Другие аккаунты · {N}» |
-| window classes | «5 ч», «Неделя»; `quota` «Квота», `spend_limit` «Лимит расходов», `month` «Месяц»; any other known length in words («30 дней»), OpenCode's names as the core writes them, else «Другое окно» |
+| window classes | «5 ч», «Неделя»; `quota` «Квота», `spend_limit` «Лимит расходов», `month` «Месяц»; any other known length in words («30 дней»), OpenCode's names as the core writes them, else «Другой лимит», numbered when an account has several: «Другой лимит 1» |
 | windows of one length | the model or the model group in brackets; else «(общий лимит)» for the client's main limit and «(отдельный лимит)» for another, numbered when there are several. The client's inner name of a window (`seven_day`) is never shown |
 | sources | «строка состояния Claude Code», «команда /usage Claude Code», «Codex», «agy usage», «ошибка квоты Qwen Code» |
 | counted tokens | «{N} токенов» and, in the detail, «Без чтения кэша: это повторное чтение уже отправленного контекста.» |

@@ -774,8 +774,8 @@
       "ru": "Аккаунты проекта"
     },
     "description": {
-      "en": "Choose the accounts the project can use, their order, and the project's share of subscription limits.",
-      "ru": "Задаёт доступные проекту аккаунты, их порядок и долю лимита подписки для проекта."
+      "en": "Choose the accounts the project can use, their order, and the project limit.",
+      "ru": "Задаёт доступные проекту аккаунты, их порядок и предел проекта."
     },
     "effect": {
       "en": "Changes the accounts and limits considered when this project's agents run.",

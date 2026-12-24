@@ -924,12 +924,12 @@ export const en = {
       ceiling_unknown:
         "The account's usage is unknown, so its ceiling cannot be checked: no new sessions start on it",
       share_reached:
-        "The project reached its share of this subscription: no new sessions start on it until the limit resets",
+        "The project reached its limit on this subscription: no new sessions start on it until the limit resets",
       share_unknown:
-        "The account's usage is unknown, so the project's share cannot be checked: no new sessions start on it",
+        "The account's usage is unknown, so the project's limit cannot be checked: no new sessions start on it",
       overflow_maximum_exceeded: "The account exceeded its overflow maximum.",
       overflow_maximum_unknown:
-        "Usage in the account's overflow window is unknown.",
+        "The account's usage in the chosen period is unknown.",
       vendor_limit_reached: "The account reached its vendor limit.",
       vendor_limit_unknown: "The account's current vendor limit is unknown.",
       account_held: "The account is on hold",
@@ -982,7 +982,7 @@ export const en = {
           `its subscription limit is used up until ${moment(until)}`,
         limit: "its subscription limit is used up",
         ceiling: "it reached the ceiling set for the subscription",
-        share: "the project used up its share of this subscription",
+        share: "the project used up its limit on this subscription",
         reserve: "it reached the limit set for the reserve list",
         unread: "its remaining limit could not be read",
         held: (until: string) => `it is on hold until ${moment(until)}`,
@@ -1311,11 +1311,11 @@ export const en = {
       home: "The chosen account's folder is unavailable.",
       signed_out: "The chosen account is signed out.",
       left_on_limit:
-        "The role already left this account at its limit, and the limit window has not reset yet.",
+        "The role already left this account at its limit, and the limit has not reset yet.",
       metered: "The chosen account may charge for usage over its limit.",
       reading_full: "The chosen account has no limit left.",
       ceiling_reached: "The chosen account reached its ceiling.",
-      share_reached: "The project used up its share of this account's limit.",
+      share_reached: "The project used up its limit on this account.",
       overflow_maximum_exceeded:
         "The chosen account exceeded its overflow maximum.",
       account_held: "The chosen account is on hold.",
@@ -1775,7 +1775,7 @@ export const en = {
         home: "This account's folder is not available.",
         signed_out: "This account is signed out.",
         left_on_limit:
-          "This role already left this account at its limit, and the limit window has not reset yet.",
+          "This role already left this account at its limit, and the limit has not reset yet.",
         reading_full: "This account has no limit left.",
         reading_unknown: "Could not tell how much limit this account has left.",
         metered: "This account may charge beyond its limit.",
@@ -2457,7 +2457,7 @@ export const en = {
         "it is not known whether background commands are left",
       limit_again: "the account's limit is used up again",
       no_reading: "there is no fresh limit reading",
-      gate: "the account's ceiling or the project's share is reached",
+      gate: "the account's ceiling or the project's limit is reached",
       paused: "the project is paused",
       refused: "a start is not allowed right now",
     } satisfies Record<Common_RestartObstacle, string>,
@@ -2854,7 +2854,7 @@ export const en = {
         `no free account, ${appName} will try again${time ? ` after ${time}` : ""}`,
       waitOver: "the wait is over, start the agent again",
       ceiling: "subscription ceiling reached",
-      share: "the project used up its share of the account",
+      share: "the project used up its limit on the account",
       overflow: "overflow account over its maximum",
       resetsAt: (bound: string, time: string) =>
         `${bound}, resets ${atReady(time)}`,
@@ -5189,7 +5189,7 @@ export const en = {
       listLabel: "Account limits",
       columns: {
         account: "Account",
-        other: "Other windows",
+        other: "Other limits",
         read: "Last read",
         projects: "Projects",
       },
@@ -5262,9 +5262,9 @@ export const en = {
       } satisfies Record<Common_AccountLimitSource, string>,
       readAt: (time: string) => `Read ${at(time)}`,
       empty: (time: string, source: string) =>
-        `Checked ${at(time)} through ${source}: no usable windows`,
+        `Checked ${at(time)} through ${source}: no limits received`,
       emptyDetail:
-        "adehq does not keep why: the read failed, the reply was out of bounds, or it had no windows",
+        "adehq does not keep why: the read failed, the reply was out of bounds, or it had no limits",
       why: {
         signed_out: "Not signed in: limits will appear after sign-in",
         quota_only: "Qwen Code reports a limit only once the quota is used up",
@@ -5309,10 +5309,10 @@ export const en = {
       >,
       openAccount: "Open in Accounts",
       agyChecked: (time: string) =>
-        `Checked ${at(time)} through agy usage: no windows`,
+        `Checked ${at(time)} through agy usage: no limits received`,
       agyDetail:
         "the client is missing or outdated, the account folder is not suitable, the run failed, or the report is incomplete; adehq does not tell these apart",
-      incomplete: "Not all windows were read",
+      incomplete: "Not all limits were read",
       classes: { five_hour: "5h", week: "Week" },
       /** The model groups Antigravity limits together, by its own names. */
       groups: {
@@ -5323,21 +5323,23 @@ export const en = {
         quota: "Quota",
         spend_limit: "Spend limit",
         month: "Month",
-        other: "Other window",
+        other: "Other limit",
       },
+      /** In place of `names.other`, where several have no known length. */
+      otherLimit: (place: number) => `Other limit ${place}`,
       /** Beside the length, where another window is as long. */
       mainLimit: "main limit",
       separateLimit: (place: number | null) =>
         place === null ? "separate limit" : `separate limit ${place}`,
       resets: (time: string) => `resets ${moment(time)}`,
       notLater: (time: string) => `resets by ${moment(time)}`,
-      wasReset: (time: string) => `window reset ${at(time)}, no new data`,
-      ended: (time: string) => `window ended by ${moment(time)}, no new data`,
+      wasReset: (time: string) => `limit reset ${at(time)}, no new data`,
+      ended: (time: string) => `limit reset by ${moment(time)}, no new data`,
       reached: "used up",
       quotaReached: "Quota used up",
       resetUnknown: "reset time unknown",
       noPercent: "percentage not reported",
-      noWindow: "no such window",
+      noWindow: "no such limit",
       note: "The limit counts everything the account spent, including outside adehq.",
       moreProjects: (count: number) => `${numbers.format(count)} more`,
       relations: {
@@ -5360,11 +5362,12 @@ export const en = {
         "The account's use is divided between projects by what adehq recorded. If nothing was recorded in this period, each project is counted all of it.",
       now: (value: string) => `now ${value}`,
       counted: (value: string) => `${value} counted`,
-      windowReached: "window used up",
+      windowReached: "limit used up",
       quotaReachedCeiling: "quota used up, reset time unknown",
-      noCurrentWindow: "windows have reset, no new data",
+      noCurrentWindow: "limits have reset, no new data",
       unknown: "no data",
-      qwenShare: "share not counted: the Qwen Code quota has no window start",
+      qwenShare:
+        "the project's use cannot be counted: the start of the Qwen Code quota period is not known",
       pace: {
         slowed: "Slowed down",
         room: (percent: string) => `${percent} left for new agents`,
@@ -5717,20 +5720,20 @@ export const en = {
       unset: "No template set",
       clear: "Clear template",
       legacy:
-        "The project uses its existing account settings until you save this plan. Review the weekly shares and add a separate 5-hour share where needed.",
+        "The project uses its existing account settings until you save this plan. Review the weekly project limits and add separate 5-hour limits where needed.",
       adopt: "Set up account plan",
       edit: "Edit plan",
       primary: "Primary accounts",
       overflow: "Overflow accounts",
       overflowHint: "Used when every primary account is spent or blocked.",
       empty: "No accounts in this list",
-      automatic: "Switch when the project share or account limit is reached",
+      automatic: "Switch when the project limit or account limit is reached",
       handover:
         "Switching clients starts a new session with the role’s context.",
-      weekly: "Weekly share",
-      short: "5-hour share",
+      weekly: "Weekly project limit",
+      short: "5-hour project limit",
       maximum: "Maximum total account use",
-      window: "Limit window",
+      window: "Limit period",
       weekWindow: "Week",
       shortWindow: "5 hours",
       unlimited: "Unlimited",
@@ -5764,8 +5767,8 @@ export const en = {
       signedOut: "Sign-in required",
       signIn: "Sign in",
       metered: "Subscription required",
-      spent: "Limit or share reached",
-      noWindow: "No usable reading for this window",
+      spent: "Project limit or account limit reached",
+      noWindow: "No usable reading for this period",
       noModel: "Required model or effort unavailable",
       clientUnavailable: "Client or platform path unavailable",
       clientNotChosen: (client: string) =>
@@ -5846,7 +5849,7 @@ export const en = {
       keepPlan: "The project keeps using its account plan",
       proposedPlan: "Proposed account plan",
       oldShare: (share: string) =>
-        `The old project share (${share}) also covered other windows. Check the separate 5-hour share.`,
+        `The old project limit (${share}) also covered other periods. Check the separate 5-hour limit.`,
       switchChange: (before: boolean, after: boolean): string =>
         before === after
           ? after
@@ -5890,7 +5893,7 @@ export const en = {
       applyOnce: "Save each account only once",
       applyPin: "Apply this order",
       applyReduced: "Apply this reduced list",
-      share: "Project subscription share (%)",
+      share: "Project limit (%)",
       project: "Project",
       session: "Pending session",
       take: "Take from the router",
@@ -6106,7 +6109,7 @@ export const en = {
         confirm_reduced_pin: "Approve the reduced list or skip this pin.",
         invalid_pick_policy:
           "Check the model selection rules or skip this list.",
-        invalid_share: "Use a whole-number share from 0 to 100.",
+        invalid_share: "Use a whole-number project limit from 0 to 100.",
         choose_role_project: "Choose the role’s project.",
         source_project_unavailable: `Register the role’s source project in ${appName}, then review again.`,
         choose_role_account: "Explicitly select the role’s account.",
@@ -6345,7 +6348,7 @@ export const en = {
       percent: "Subscription ceiling (%)",
       none: "No ceiling",
       hint: "Leave empty for no ceiling.",
-      note: `When the subscription's use in any limit window reaches the ceiling, ${appName} starts no new sessions on it and stops running ones at the end of their turn. Raise or clear the ceiling to lift it.`,
+      note: `When the subscription's use of any of its limits reaches the ceiling, ${appName} starts no new sessions on it and stops running ones at the end of their turn. Raise or clear the ceiling to lift it.`,
     },
     /** ADE-75: the gates' state (accounts.md 4.4). */
     gate: {
@@ -6359,10 +6362,10 @@ export const en = {
         `${limit}% ceiling, ${used}% used`,
       shareReached: (limit: number, reset: string | null) =>
         reset
-          ? `${limit}% project share reached, resets ${at(reset)}`
-          : `${limit}% project share reached`,
+          ? `Project limit ${limit}% used up, resets ${at(reset)}`
+          : `Project limit ${limit}% used up`,
       shareUnknown: (limit: number) =>
-        `${limit}% project share: use unknown, no new sessions start`,
+        `Project limit ${limit}%: use unknown, no new sessions start`,
       overflowExceeded: (limit: number, reset: string | null) =>
         reset
           ? `${limit}% overflow maximum exceeded, resets ${at(reset)}`
@@ -6382,16 +6385,16 @@ export const en = {
       order: `${appName} picks the first account listed for each client when you start from a project.`,
       autoMove: "Automatically move sessions",
       autoMoveNote: `At a verified limit, ${appName} moves the session to another subscription among the project's accounts at no extra cost.`,
-      share: "Project share",
-      shareChanged: (share: string) => `Project share: ${share}.`,
+      share: "Project limit",
+      shareChanged: (share: string) => `Project limit: ${share}.`,
       preferred: "Preferred accounts",
-      sharePercent: "Project share (%)",
-      shareHint: "Leave empty to use all limits.",
+      sharePercent: "Project limit (%)",
+      shareHint: "Leave empty for no limit.",
       accountingNote:
-        "At its share, the project starts no new sessions on the account and its running ones stop at the end of their turn. Other projects keep running.",
-      shares: "Current project share",
-      sharesNote: `A share includes use of the account outside ${appName}, divided between projects in proportion to their use in ${appName}.`,
-      allLimits: "All limits",
+        "When the project's use of an account reaches this limit, the project starts no new sessions on it and its running ones stop at the end of their turn. Other projects keep running.",
+      shares: "Current project use",
+      sharesNote: `A project's use includes use of the account outside ${appName}, divided between projects in proportion to their use in ${appName}.`,
+      allLimits: "No limit",
       empty: "No preferred accounts.",
       loading: "Loading project accounts…",
       updating: "Updating the settings; they cannot be changed yet.",
@@ -6404,7 +6407,7 @@ export const en = {
       upAccount: (name: string) => `Move ${name} up`,
       downAccount: (name: string) => `Move ${name} down`,
       removeAccount: (name: string) => `Remove ${name} from project`,
-      cap: "Spend cap",
+      cap: "Budget",
       amount: "Amount",
       amountProblem: {
         format: (example: string) =>
@@ -6421,8 +6424,8 @@ export const en = {
       period: "Period",
       periods: { day: "per day", week: "per week", month: "per month" },
       capSummary: (amount: string, currency: string, period: string) =>
-        `Spend cap · ${amount}\u00a0${currency} ${period}`,
-      capNote: `${appName} saves spend caps for later enforcement.`,
+        `Budget · ${amount}\u00a0${currency} ${period}`,
+      capNote: `${appName} only saves budgets for now. Spend control comes later.`,
       changed:
         "Project accounts changed elsewhere. Cancel and reopen editing to load the latest settings.",
       save: "Save project accounts",
@@ -6603,7 +6606,7 @@ export const en = {
         possible: "May spend past the plan",
       },
       overageNote:
-        "Check this in the account's settings with the vendor. adehq does not move sessions between accounts yet. When it does, it will take only accounts answered “Checked”, as long as the project has no spending cap.",
+        "Check this in the account's settings with the vendor. adehq moves sessions only to accounts answered “Checked”.",
       keyNote:
         "adehq keeps no keys. After adding, set the key up in the account's folder with the vendor's steps, shown on the account's card.",
       openCodeKeyNote:
@@ -7335,7 +7338,7 @@ export const en = {
       waiting: {
         limit: "for the limit to reset",
         reading: "for a fresh limit reading",
-        gate: "for the ceiling or the project's share",
+        gate: "for room below the ceiling or the project's limit",
         repository: "for the repository",
         busy: "for the role to be free",
         settling: "for the old process to end",
