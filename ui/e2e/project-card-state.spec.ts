@@ -178,21 +178,26 @@ async function open(
   return all.map(({ words }) => words);
 }
 
-/** Each card's state and branch, as they are drawn. */
+/**
+ * Each card's state and branch, as they are drawn. WebKit gives a word behind
+ * an ellipsis the box of what is left of it, which leaves nothing, so the words
+ * are measured without the ellipsis: it changes no size.
+ */
 function cards(page: Page) {
   return page.locator("#projects .project-item").evaluateAll((items) =>
     items.map((item) => {
       const line = item.querySelector<HTMLElement>(".project-item-line")!;
       const state = line.querySelector<HTMLElement>(".project-item-state")!;
       const branch = line.querySelector<HTMLElement>(".project-item-branch")!;
-      const clips: DOMRect[] = [];
+      const clipping: HTMLElement[] = [];
       for (
         let box: HTMLElement | null = state;
         box && item.contains(box);
         box = box.parentElement
       )
-        if (getComputedStyle(box).overflowX !== "visible")
-          clips.push(box.getBoundingClientRect());
+        if (getComputedStyle(box).overflowX !== "visible") clipping.push(box);
+      for (const box of clipping) box.style.textOverflow = "clip";
+      const clips = clipping.map((box) => box.getBoundingClientRect());
       let words = "";
       /** What leaves a box that clips it, and what is broken inside a word. */
       const cut: string[] = [];
@@ -226,6 +231,7 @@ function cards(page: Page) {
           }
         }
       }
+      for (const box of clipping) box.style.removeProperty("text-overflow");
       const lineBox = line.getBoundingClientRect();
       const branchBox = branch.getBoundingClientRect();
       const inLine = (box: DOMRect) =>
