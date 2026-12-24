@@ -9,6 +9,7 @@ import { applyTheme } from "../shell/themes";
 import { createCoreTeamSource } from "../team/core-team-source";
 import { TeamSourceContext } from "../team/team-source";
 import { UsageSourceContext } from "../usage/usage-source";
+import { pageStylesOff } from "./loader";
 import { keepBuild, keepWelcome, readWelcome, remoteSession } from "./pairing";
 import { createPhoneApp } from "./session";
 import "../styles.css";
@@ -19,26 +20,37 @@ export const { mountPhoneApp, openPhoneApp } = createPhoneApp({
   connect: (core, key, early) => remoteSession(irohCarrier(core, key), early),
   lastWelcome: readWelcome,
   keepWelcome,
-  render(root, source) {
+  render(root, source, path) {
     // ADE-204: this bundle loads apart from the phone's first page and holds its
     // own copy of the theme module. The open terminal and the client marks read
     // this copy, so it follows «Как в системе» itself; the first page's copy
     // recolours only the page's tokens.
     applyTheme();
-    return render(
-      () => (
-        <ProjectsSourceContext value={source}>
-          <OverviewSourceContext value={createCoreOverviewSource(source)}>
-            <UsageSourceContext value={createCoreUsageSource(source)}>
-              <TeamSourceContext value={createCoreTeamSource(source)}>
-                <App demo="core" surface="phone" />
-              </TeamSourceContext>
-            </UsageSourceContext>
-          </OverviewSourceContext>
-        </ProjectsSourceContext>
-      ),
-      root,
-    );
+    const pageStylesOn = pageStylesOff(path);
+    try {
+      const dispose = render(
+        () => (
+          <ProjectsSourceContext value={source}>
+            <OverviewSourceContext value={createCoreOverviewSource(source)}>
+              <UsageSourceContext value={createCoreUsageSource(source)}>
+                <TeamSourceContext value={createCoreTeamSource(source)}>
+                  <App demo="core" surface="phone" />
+                </TeamSourceContext>
+              </UsageSourceContext>
+            </OverviewSourceContext>
+          </ProjectsSourceContext>
+        ),
+        root,
+      );
+      return () => {
+        dispose();
+        pageStylesOn();
+      };
+    } catch (problem) {
+      // The page shows its own screen again.
+      pageStylesOn();
+      throw problem;
+    }
   },
   reopen(core, build) {
     keepBuild(core, build);
