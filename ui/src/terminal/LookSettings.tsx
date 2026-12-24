@@ -137,7 +137,7 @@ export function TerminalFontSetting() {
             <p id={hint} class="muted">
               {text.nameHint(usualFont)}
             </p>
-            <p id={refusal} role="alert">
+            <p id={refusal} class="core-error" role="alert">
               {refusedText()}
             </p>
             <div class="core-form-actions">

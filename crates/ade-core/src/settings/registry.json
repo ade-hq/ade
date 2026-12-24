@@ -80,7 +80,11 @@
     },
     "restart_required": false,
     "guard": "none",
-    "managed_in": "Settings > General > Terminal text size"
+    "managed_in": "Settings > General > Terminal text size",
+    "summary": {
+      "en": "terminal",
+      "ru": "терминал"
+    }
   },
   {
     "id": "terminal_font",
