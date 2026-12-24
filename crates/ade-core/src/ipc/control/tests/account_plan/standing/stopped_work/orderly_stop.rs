@@ -508,3 +508,19 @@ async fn a_window_that_the_person_closes_tells_the_lead_nothing() {
     team.restarts().await;
     told_nothing(&team.core, &work);
 }
+
+/// An agent that such a close leaves running ends with the core, and the core leaves no intent of
+/// its own for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_ended_with_the_core_without_its_intent_tells_the_lead_nothing() {
+    let mut team = Team::of("").await;
+    let (role, work) = team.works("worker").await;
+    team.restarts_after(|saved| {
+        // The lead's and the worker's.
+        let intents = saved.execute("DELETE FROM recovery_drains", []);
+        assert_eq!(intents.unwrap(), 2);
+    })
+    .await;
+    assert!(ended_at(&team.core, &role.terminal).is_some());
+    told_nothing(&team.core, &work);
+}
