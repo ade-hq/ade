@@ -2654,10 +2654,8 @@ impl Run {
             (row, role)
         };
         self.publish();
+        // Probe only: the recorded end tells no window about the tab.
         let store = self.store.lock().expect("store poisoned");
-        let _ = self
-            .manager()
-            .publish_updated(&self.service, &store, row.clone());
         publish_role(&self.service, &store, row.project_id.as_deref(), &role.id);
         Ok(())
     }
