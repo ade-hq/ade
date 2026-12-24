@@ -1435,7 +1435,13 @@ impl Manager {
             return Err(crate::agents::managed::conflict("managed_dialogue"));
         }
         // Only input the queue admits claims the size: capacity is reserved first.
-        let reserved = process.writer.reserve_input(data.len())?;
+        // Probe only: with the variable set, refused input claims the size too.
+        let early = std::env::var_os("ADE_PROBE").is_none();
+        let before = if early {
+            Some(process.writer.reserve_input(data.len())?)
+        } else {
+            None
+        };
         {
             // Typing claims the size, so the device in use wins; a failed resize
             // does not stop the input.
@@ -1452,6 +1458,10 @@ impl Manager {
                 service.trace("size_owner_resize_failed");
             }
         }
+        let reserved = match before {
+            Some(reserved) => reserved,
+            None => process.writer.reserve_input(data.len())?,
+        };
         let _pass = enter(fence, principal)?;
         let stood = process.writer.line_stands();
         let completion = reserved.submit(data)?;

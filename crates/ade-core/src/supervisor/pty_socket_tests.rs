@@ -1580,3 +1580,141 @@ fn native_restart_rechecks_the_recorded_tree_and_leaves_unrelated_processes_runn
     assert_eq!(recovered.tree.unwrap().root, tree.root);
     unrelated.signal(Signal::Kill).unwrap();
 }
+
+#[test]
+fn probe_a_fixed_wait() {
+    // The child reads nothing, so the writer queue fills and refuses input.
+    size_scenario_of(
+        "owner-busy",
+        json!(["-c", "stty raw -echo; exec sleep 30"]),
+        |core, probe, project, id| {
+            let mut desktop = Seat::open(core, id, "control");
+            desktop.resize(core, 120, 40, false);
+            let mut phone = Seat::open(core, id, "control");
+            phone.resize(core, 44, 30, false);
+
+            let block = STANDARD.encode(vec![b'x'; 65_536]);
+            // More than the kernel holds for a child that reads nothing plus the
+            // queue's limit; the core takes the requests on its own threads, so
+            // give them time to be admitted before the phone types.
+            for _ in 0..40 {
+                desktop.send(core, "terminal.input", json!({"data": block}));
+            }
+            thread::sleep(Duration::from_secs(2));
+            let refused = phone.call(
+                core,
+                "terminal.input",
+                json!({"data": STANDARD.encode("x")}),
+            );
+            assert_eq!(refused["error"]["code"], "input_busy", "{refused}");
+            // Nothing was admitted, so the size stays the owner's.
+            assert_eq!(published_size(core, probe, 3, project), size(120, 40));
+            assert!(!phone.owner);
+        },
+    );
+}
+
+#[test]
+fn probe_b_first_answer() {
+    // The child reads nothing, so the writer queue fills and refuses input.
+    size_scenario_of(
+        "owner-busy",
+        json!(["-c", "stty raw -echo; printf raw; exec sleep 30"]),
+        |core, probe, project, id| {
+            // Until the terminal is raw it drops what the child does not read.
+            let mut viewer = ready(core);
+            let (stream, snap, seq, bytes, _) =
+                attach_as(core, &mut *viewer, 3, id, CREDIT, "view");
+            let mut transcript = Transcript {
+                stream,
+                snap,
+                seq,
+                bytes,
+            };
+            transcript.until(core, &mut *viewer, "raw");
+
+            let mut desktop = Seat::open(core, id, "control");
+            desktop.resize(core, 120, 40, false);
+            let mut phone = Seat::open(core, id, "control");
+            phone.resize(core, 44, 30, false);
+
+            let block = STANDARD.encode(vec![b'x'; 65_536]);
+            // More than the kernel holds for a child that reads nothing plus the
+            // queue's limit. The kernel takes less than one block, so none is
+            // written, and the first answer is that the queue is full.
+            for _ in 0..40 {
+                desktop.send(core, "terminal.input", json!({"data": block}));
+            }
+            let full = loop {
+                match read(core, &mut *desktop.socket) {
+                    Frame::Text(frame) if frame["t"] == "res" => break frame,
+                    _ => {}
+                }
+            };
+            assert_eq!(full["error"]["code"], "input_busy", "{full}");
+            let refused = phone.call(
+                core,
+                "terminal.input",
+                json!({"data": STANDARD.encode("x")}),
+            );
+            assert_eq!(refused["error"]["code"], "input_busy", "{refused}");
+            // Nothing was admitted, so the size stays the owner's.
+            assert_eq!(published_size(core, probe, 3, project), size(120, 40));
+            assert!(!phone.owner);
+        },
+    );
+}
+
+#[test]
+fn probe_c_every_answer() {
+    // The child reads nothing, so the writer queue fills and refuses input.
+    size_scenario_of(
+        "owner-busy",
+        json!(["-c", "stty raw -echo; printf raw; exec sleep 30"]),
+        |core, probe, project, id| {
+            // Until the terminal is raw it drops what the child does not read.
+            let mut viewer = ready(core);
+            let (stream, snap, seq, bytes, _) =
+                attach_as(core, &mut *viewer, 3, id, CREDIT, "view");
+            let mut transcript = Transcript {
+                stream,
+                snap,
+                seq,
+                bytes,
+            };
+            transcript.until(core, &mut *viewer, "raw");
+
+            let mut desktop = Seat::open(core, id, "control");
+            desktop.resize(core, 120, 40, false);
+            let mut phone = Seat::open(core, id, "control");
+            phone.resize(core, 44, 30, false);
+
+            let block = STANDARD.encode(vec![b'x'; 65_536]);
+            // The queue holds 16 blocks. The kernel takes less than one for a child
+            // that reads nothing, so none is written and the other 24 are refused.
+            for _ in 0..40 {
+                desktop.send(core, "terminal.input", json!({"data": block}));
+            }
+            // All of them first: the core serves the two connections side by side, and
+            // a block still to be refused could take back a size the phone wrongly got.
+            for _ in 16..40 {
+                let full = loop {
+                    match read(core, &mut *desktop.socket) {
+                        Frame::Text(frame) if frame["t"] == "res" => break frame,
+                        _ => {}
+                    }
+                };
+                assert_eq!(full["error"]["code"], "input_busy", "{full}");
+            }
+            let refused = phone.call(
+                core,
+                "terminal.input",
+                json!({"data": STANDARD.encode("x")}),
+            );
+            assert_eq!(refused["error"]["code"], "input_busy", "{refused}");
+            // Nothing was admitted, so the size stays the owner's.
+            assert_eq!(published_size(core, probe, 3, project), size(120, 40));
+            assert!(!phone.owner);
+        },
+    );
+}
