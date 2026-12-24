@@ -354,15 +354,7 @@ pub(crate) fn after_exit(
                 adapter.profile.current() && crate::store::held_limit(&adapter).is_some()
             });
     if let Some(episode) = store.open_episode(&role)? {
-        let same = episode.target_generation == Some(generation.n)
-            && match episode.state {
-                EpisodeState::Starting | EpisodeState::Verifying => true,
-                EpisodeState::Watching => {
-                    ends_again(store, &episode, generation, drains, at_limit)?
-                }
-                _ => false,
-            };
-        return Ok(if same {
+        return Ok(if keeps(store, &episode, generation, drains, at_limit)? {
             AfterExit::SameStop
         } else {
             AfterExit::Stays
@@ -377,6 +369,54 @@ pub(crate) fn after_exit(
     Ok(match opens(store, &policy, generation, drains, at_limit)? {
         Some(cause) if !given_up(store, &role, cause, now())? => AfterExit::GoesOn,
         _ => AfterExit::Stays,
+    })
+}
+
+/// Whether the open episode made this ended generation and goes on after it.
+fn keeps(
+    store: &Store,
+    episode: &Episode,
+    generation: &GenerationRecord,
+    drains: &HashMap<(String, u64), bool>,
+    at_limit: bool,
+) -> Result<bool> {
+    if episode.target_generation != Some(generation.n) {
+        return Ok(false);
+    }
+    match episode.state {
+        EpisodeState::Starting | EpisodeState::Verifying => Ok(true),
+        EpisodeState::Watching => ends_again(store, episode, generation, drains, at_limit),
+        _ => Ok(false),
+    }
+}
+
+/// Whether the core itself goes on with an agent that it has stopped, by the episode that is open
+/// for this stop or that the next pass opens. An integrated duty decides for itself, so its
+/// episode promises nothing (tasks.md 2.4).
+pub(crate) fn brings_back(
+    store: &Store,
+    role: &str,
+    generation: &GenerationRecord,
+) -> Result<bool> {
+    let Some(policy) = store
+        .recovery_policy(role)?
+        .filter(|policy| policy.authority == RecoveryAuthority::Ade)
+    else {
+        return Ok(false);
+    };
+    let drains = HashMap::new();
+    if let Some(episode) = store.open_episode(role)? {
+        let begins = episode.current_generation == generation.n
+            && matches!(
+                episode.state,
+                EpisodeState::Waiting | EpisodeState::Starting
+            );
+        return Ok(episode.revision == policy.revision
+            && (begins || keeps(store, &episode, generation, &drains, false)?));
+    }
+    Ok(match opens(store, &policy, generation, &drains, false)? {
+        Some(cause) => !given_up(store, role, cause, now())?,
+        None => false,
     })
 }
 

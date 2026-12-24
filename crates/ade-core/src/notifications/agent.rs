@@ -12,7 +12,7 @@ use std::{
 use ade_platform::{HostOs, LaunchSpec, hook_entry, host_os};
 use serde_json::json;
 
-use super::{Episode, Message, Reason, Signal, Typed, turns::Turns};
+use super::{Episode, Language, Message, Reason, Signal, Stopped, Typed, turns::Turns};
 use crate::{
     agents::{
         client_began,
@@ -200,9 +200,10 @@ impl Agent {
         }
     }
 
-    /// Tell the owner that a ceiling or a project share stopped this agent
-    /// at the end of its turn (accounts.md 4.4).
-    pub(crate) fn gate_stopped(&self, service: &Arc<Service>, text: String) {
+    /// Tell the owner why the core stopped this agent, and whether it goes on by itself
+    /// (accounts.md 4.4).
+    pub(crate) fn gate_stopped(&self, service: &Arc<Service>, why: &Stopped<'_>, goes_on: bool) {
+        let text = why.text(goes_on, Language::chosen(service));
         service.platform.trace.emit(
             &self.terminal,
             None,

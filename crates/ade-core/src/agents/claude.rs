@@ -223,6 +223,10 @@ pub struct Generation {
     /// A managed limit stop's one pending failback under the departure plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failback_plan: Option<crate::store::account_plan::AccountPlanRevision>,
+    /// The core stopped this generation because its account had left the project's plan. Its other
+    /// stops at the end of a turn have a gate, in `binding.gate_stop`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) removed_from_plan: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) compaction_hooks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -350,6 +354,7 @@ impl Generation {
             binding,
             generation,
             failback_plan: None,
+            removed_from_plan: false,
             confirmation: None,
             compaction_hooks: false,
             compaction_observed_at: None,

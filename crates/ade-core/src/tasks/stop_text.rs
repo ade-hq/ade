@@ -6,9 +6,12 @@ use chrono::{DateTime, Local, TimeZone};
 
 use crate::{
     store::{Millis, tasks::millis},
-    wire::tasks::{
-        TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedEvidence,
-        TaskWorkerEndedReason,
+    wire::{
+        accounts::LimitGateKind,
+        tasks::{
+            TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedEvidence,
+            TaskWorkerEndedReason,
+        },
     },
 };
 
@@ -110,6 +113,28 @@ impl StopText<'_> {
             Reason::TurnFailed => format!("Its answer broke off with an error{code}."),
             Reason::Refused => {
                 format!("The model's provider refused the request because of its content{code}.")
+            }
+            Reason::GateStop => {
+                let bound = match self.ended.gate {
+                    Some(LimitGateKind::ProjectShare | LimitGateKind::FiveHourShare) => {
+                        "the project used up its share of the account"
+                    }
+                    Some(LimitGateKind::OverflowMaximum) => {
+                        "its overflow account is over the maximum set in the project's plan"
+                    }
+                    _ => "its account reached the ceiling that the person set",
+                };
+                let next = if goes_on {
+                    " It goes on by itself after the reset."
+                } else {
+                    ""
+                };
+                format!("adehq stopped it: {bound}.{next}")
+            }
+            Reason::AccountRemoved => {
+                "adehq stopped it: its account was taken out of the project's plan. \
+                 It does not go on by itself."
+                    .into()
             }
         }
     }

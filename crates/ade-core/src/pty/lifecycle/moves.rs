@@ -24,6 +24,7 @@ use crate::{
     agents::codex_binding,
     claude::{Confirmation, Generation, StartSource, Transcript, carry},
     homes::codex_process::Recorded,
+    notifications::Stopped,
     store::{CarriedFile, Departure, MoveRecord},
     wire::{
         accounts::{
@@ -830,6 +831,7 @@ impl Manager {
             {
                 service.trace("account.auto_move_failed");
             }
+            service.pty.stays_down(&service, &store, &id);
         }));
     }
 
@@ -886,6 +888,7 @@ impl Manager {
             if tried.is_err() {
                 service.trace("account.managed_successor_unavailable");
             }
+            service.pty.stays_down(&service, &store, &id);
         }));
     }
 
@@ -1453,16 +1456,8 @@ impl Manager {
                             generation,
                             None,
                         )?;
-                        if let Some(agent) =
-                            process.as_ref().and_then(|running| running.agent.as_ref())
-                        {
-                            agent.gate_stopped(
-                                service,
-                                "Stopped at the account limit: the project plan has no eligible successor".into(),
-                            );
-                        }
                         // The stop answered the block above.
-                        managed_plan::wait_for_hold(
+                        let waits = managed_plan::wait_for_hold(
                             service,
                             &mut shared_store.lock().expect("store poisoned"),
                             &role,
@@ -1470,7 +1465,14 @@ impl Manager {
                             &block.from_account_id,
                             Some(block.evidence),
                             block.skipped,
-                        )?;
+                        );
+                        let goes_on = self.stays_down(service, shared_store, &row.id);
+                        if let Some(agent) =
+                            process.as_ref().and_then(|running| running.agent.as_ref())
+                        {
+                            agent.gate_stopped(service, &Stopped::NoSuccessor, goes_on);
+                        }
+                        waits?;
                     }
                 }
                 return Ok(JsonObject::new());
@@ -1699,6 +1701,20 @@ impl Run {
     }
 
     fn drive(self) {
+        let own = self.automatic.is_some().then(|| {
+            (
+                self.service.clone(),
+                self.store.clone(),
+                self.record.terminal_id.clone(),
+            )
+        });
+        self.drive_and_retry();
+        if let Some((service, store, terminal)) = own {
+            service.pty.stays_down(&service, &store, &terminal);
+        }
+    }
+
+    fn drive_and_retry(self) {
         let retry = self
             .plan_pick
             .as_ref()

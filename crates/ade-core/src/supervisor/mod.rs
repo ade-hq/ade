@@ -622,6 +622,7 @@ impl Service {
                 if duty::reconcile(self, &store).is_err() {
                     self.trace("recovery.reconcile_failed");
                 }
+                crate::tasks::ended::untold(self, &mut store.lock().expect("store poisoned"));
                 if self.set_state(CoreState::Ready, Some(status), Some(installation_id)) {
                     self.trace("core.ready");
                     // A cancel of a new project that the last stop interrupted goes on (projects.md 7.4).

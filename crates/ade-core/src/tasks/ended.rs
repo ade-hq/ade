@@ -15,7 +15,7 @@ use crate::{
     },
     supervisor::{Service, timestamp},
     wire::{
-        accounts::{AccountMoveBlocked, MoveSkipReason},
+        accounts::{AccountMoveBlocked, LimitGateKind, MoveSkipReason},
         agents::{
             AccountClient, AdapterLimitKind, AdapterNote, AdapterRole, AdapterState, RecoveryCause,
         },
@@ -25,6 +25,9 @@ use crate::{
         terminals::{WaitReason, Waits},
     },
 };
+
+mod own;
+pub(crate) use own::{goes_on, own_stop, untold};
 
 /// A person at the tab may answer, sign in or write; then nobody else has to hear of it.
 const PERSON_BOUND: Millis = 60_000;
@@ -86,6 +89,7 @@ struct Stop {
     due: Millis,
     wait: Option<String>,
     until: Option<Timestamp>,
+    gate: Option<LimitGateKind>,
     goes_on: bool,
     error: Option<String>,
 }
@@ -104,6 +108,7 @@ impl Stop {
             due,
             wait: None,
             until: None,
+            gate: None,
             goes_on: false,
             error: None,
         }
@@ -117,6 +122,7 @@ impl Stop {
             since: (self.evidence == TaskWorkerEndedEvidence::Quiet).then(|| timestamp(self.since)),
             wait: self.wait.clone(),
             until: self.until.clone(),
+            gate: self.gate,
             goes_on: self.goes_on.then_some(true),
             error: self.error.clone(),
         }

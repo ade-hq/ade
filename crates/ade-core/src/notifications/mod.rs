@@ -4,6 +4,7 @@ mod agent;
 /// The writer of a Claude tab's hooks, for the reference test of its Linux and macOS output.
 #[cfg(test)]
 pub(crate) use agent::claude_hooks;
+mod stopped;
 mod telegram;
 #[cfg(test)]
 mod tests;
@@ -34,6 +35,7 @@ use crate::{
 };
 
 pub(crate) use agent::Agent;
+pub(crate) use stopped::Stopped;
 pub(crate) use turns::Typed;
 pub(crate) use waiting::{Asks, Language};
 

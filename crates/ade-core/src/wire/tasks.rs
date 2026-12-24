@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    accounts::AccountClient,
+    accounts::{AccountClient, LimitGateKind},
     common::{Timestamp, Topic, Uuid7},
     present_nullable,
 };
@@ -196,7 +196,9 @@ wire_enum!(TaskWorkerEndedReason {
     StartUnconfirmed,
     SignedOut,
     TurnFailed,
-    Refused
+    Refused,
+    GateStop,
+    AccountRemoved
 });
 
 wire_enum!(TaskWorkerEndedEvidence {
@@ -219,10 +221,13 @@ pub struct TaskWorkerEnded {
     /// The id of the tab's wait it stands on (waiting.md 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<String>,
-    /// The reset of the limit, or the end of the hold, when known.
+    /// The reset of the limit or of the bound, or the end of the hold, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
-    /// `at_limit` and `exited`: the agent goes on without anybody.
+    /// `gate_stop`: the bound that adehq stopped the agent at (accounts.md 4.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<LimitGateKind>,
+    /// `at_limit`, `gate_stop` and `exited`: the agent goes on without anybody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goes_on: Option<bool>,
     /// The client's own code of a failed turn, never its message.
