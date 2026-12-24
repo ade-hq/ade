@@ -359,6 +359,9 @@ pub struct CleanupFolder {
     pub holds: Option<FolderHold>,
     pub details: JsonObject,
     pub partly_removed: bool,
+    /// With `ignored_files`: the `ignored_digest` that `worktree.remove` takes for these files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignored_digest: Option<String>,
 }
 
 /// The stored result of a project's pass.

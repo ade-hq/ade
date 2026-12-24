@@ -195,6 +195,8 @@ export interface Worktree {
   /** Short branch name; null when detached. */
   branch: string | null;
   state: WorktreeState;
+  /** The person asked to keep it (core-ipc 4.4.9). */
+  pinned?: boolean;
 }
 
 export interface ProjectsSource {
@@ -305,6 +307,13 @@ export interface RemoveWorktree {
   confirmExternal: boolean;
   deleteBranch?: boolean;
   ignoredDigest?: string;
+}
+
+/** A removal by the cleanup list, with what the list showed (core-ipc 4.4.9). */
+export interface CleanWorktree {
+  worktreeId: string;
+  branch: string | null;
+  head: string | null;
 }
 
 export interface CreateWorktree {
@@ -435,6 +444,10 @@ export interface CoreActions {
   ): Promise<void>;
   removeWorktree(
     input: RemoveWorktree,
+    track?: (opId: string) => void,
+  ): Promise<void>;
+  cleanWorktree(
+    input: CleanWorktree,
     track?: (opId: string) => void,
   ): Promise<void>;
   /**

@@ -459,6 +459,20 @@ pub(super) fn grouped(paths: &[&[u8]]) -> crate::wire::control::ControlIgnored {
     }
 }
 
+/// What the person agrees to when ignored files go with a checkout: exactly these entries.
+pub(super) fn digest(ignored: &[&[u8]]) -> Result<String, Error> {
+    let mut hasher = Sha256::new();
+    for path in ignored {
+        hasher.update(path);
+        hasher.update([0]);
+    }
+    let mut digest = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        write!(&mut digest, "{byte:02x}").map_err(|_| internal())?;
+    }
+    Ok(digest)
+}
+
 fn check_ignored(
     status: &GitStatus,
     confirmed: Option<&str>,
@@ -467,15 +481,7 @@ fn check_ignored(
     if ignored.is_empty() {
         return Ok(None);
     }
-    let mut hasher = Sha256::new();
-    for path in &ignored {
-        hasher.update(path);
-        hasher.update([0]);
-    }
-    let mut digest = String::with_capacity(64);
-    for byte in hasher.finalize() {
-        write!(&mut digest, "{byte:02x}").map_err(|_| internal())?;
-    }
+    let digest = digest(&ignored)?;
     let ignored = grouped(&ignored);
     if confirmed == Some(digest.as_str()) {
         return Ok(Some(ignored));

@@ -1,0 +1,130 @@
+/* ADE-545: a folder's name with why it stays beside it, and under it where
+   the tab is narrow. */
+.wt-cleanup {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  padding-block-end: var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.wt-cleanup p,
+.wt-cleanup h4,
+.wt-cleanup h5 {
+  margin: 0;
+}
+
+.wt-cleanup p {
+  overflow-wrap: anywhere;
+}
+
+.wt-cleanup h5 {
+  padding-block: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.wt-cleanup-note {
+  padding-block-end: var(--space-2);
+  color: var(--text-muted);
+}
+
+.wt-cleanup ul + .wt-cleanup-note {
+  padding-block-start: var(--space-4);
+}
+
+.wt-cleanup ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wt-cleanup-outcome:focus {
+  outline: none;
+}
+
+.wt-cleanup-row {
+  display: grid;
+  grid-template-columns: minmax(0, 16rem) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  padding-block: var(--space-2);
+  border-block-start: 1px solid var(--border);
+}
+
+.wt-cleanup-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  font-family: var(--font-terminal);
+  overflow-wrap: anywhere;
+}
+
+.wt-cleanup-name > span {
+  min-inline-size: 0;
+}
+
+.wt-cleanup-name > input,
+.wt-pin input {
+  flex: none;
+}
+
+label.wt-cleanup-name,
+.wt-pin > label {
+  min-block-size: var(--touch-target);
+  cursor: pointer;
+}
+
+.wt-cleanup-why {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  color: var(--text-muted);
+}
+
+.wt-cleanup .wt-cleanup-asked {
+  flex: 1 1 100%;
+  min-inline-size: 0;
+  max-block-size: 12rem;
+  overflow: auto;
+  font-family: var(--font-terminal);
+  overflow-wrap: anywhere;
+}
+
+.wt-cleanup-remove {
+  justify-self: start;
+}
+
+.wt-cleanup-history > summary {
+  min-block-size: var(--touch-target);
+  align-content: center;
+  color: var(--accent-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wt-pin {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-3);
+}
+
+.wt-pin > label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+@container (max-width: 36rem) {
+  .wt-cleanup-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wt-cleanup-remove {
+    inline-size: 100%;
+  }
+}

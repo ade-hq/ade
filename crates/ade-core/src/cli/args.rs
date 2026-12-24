@@ -42,6 +42,9 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   worktree list
   worktree create TASK [--branch NAME | --existing-branch NAME] [--base REF]
   worktree remove WORKTREE [--delete-branch] [--accept-ignored DIGEST] [--external]
+  worktree cleanup [--remove WORKTREE...] | log [--limit N]
+    Cleanup lists the task folders that can go and why the others stay. It removes only the
+    folders that --remove names; --op-id takes exactly one of them. Log shows the last 30 days.
   task brief render --file FILE | task brief lint --file FILE
     Offline, without global options. Use - for stdin. Lint is silent on success.
     Supply one UTF-8 JSON object (up to 2 MiB). The rendered brief must fit in 64 KiB.
@@ -296,9 +299,14 @@ impl Args {
                 Command::Dialogue((*role).into(), count(limit.take(), "--limit", 200)?)
             }
             ["worktree", "list"] => Command::WorktreeList,
-            ["worktree", action @ ("create" | "remove"), rest @ ..] => {
-                Command::WorktreeWrite(worktrees::Write::parse(action, rest)?)
-            }
+            ["worktree", "log"] => Command::WorktreeWrite(worktrees::Write::Log {
+                limit: count(limit.take(), "--limit", 100)?,
+            }),
+            [
+                "worktree",
+                action @ ("create" | "remove" | "cleanup"),
+                rest @ ..,
+            ] => Command::WorktreeWrite(worktrees::Write::parse(action, rest)?),
             ["pick", rest @ ..] => {
                 Command::Pick(pick::Command::parse(rest, &mut after, &mut limit)?)
             }
@@ -352,7 +360,7 @@ impl Args {
         };
         if lines.is_some() || limit.is_some() {
             return Err(Failure::usage(
-                "--lines is for terminal read. --limit is for dialogue or sprint list.",
+                "--lines is for terminal read. --limit is for dialogue, sprint list or worktree log.",
             ));
         }
         if until.is_some() || after.is_some() || set.is_some() {
@@ -369,15 +377,15 @@ impl Args {
                 Command::Mail(command) => command.receipt(),
                 Command::Reviews(command) => command.receipt(),
                 Command::Merge(command) => command.receipt(),
+                Command::WorktreeWrite(command) => command.receipt(),
                 _ => matches!(
                     &command,
-                    Command::WorktreeWrite(_)
-                        | Command::RoleWrite(
-                            roles::Write::Start { .. }
-                                | roles::Write::Relaunch { .. }
-                                | roles::Write::Stop { .. }
-                                | roles::Write::Remove(_)
-                        )
+                    Command::RoleWrite(
+                        roles::Write::Start { .. }
+                            | roles::Write::Relaunch { .. }
+                            | roles::Write::Stop { .. }
+                            | roles::Write::Remove(_)
+                    )
                 ),
             }
         {

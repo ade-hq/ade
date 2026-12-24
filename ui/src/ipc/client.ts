@@ -168,6 +168,7 @@ export class CoreClient {
         "worktree_changes",
         "project_run",
         "owner_pages",
+        "worktree_cleanup",
       ],
       ...(auth ? { auth } : {}),
     };

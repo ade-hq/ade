@@ -2009,6 +2009,7 @@ export type Worktrees_CleanupFolder = {
   holds: "all" | "automatic" | null;
   details: Worktrees_FolderDetails;
   partly_removed: boolean;
+  ignored_digest?: string;
 } & unknown &
   unknown &
   unknown &
