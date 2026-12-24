@@ -1625,6 +1625,7 @@ export const en = {
         }),
       remove: "Remove role",
       more: "More actions",
+      viewChanges: "View changes",
       dialog: "Dialogue",
       cancel: "Cancel",
       account: "Account",

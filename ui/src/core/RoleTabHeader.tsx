@@ -126,6 +126,7 @@ import {
 import { sandboxReason } from "./errors";
 import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
+import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
 import { LiftHoldLink } from "./parts";
 import type { RoleTask } from "./CoreRoster";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -309,6 +310,8 @@ export function RoleTabHeader(props: {
   onScreen?: () => void;
   /** The task the role holds, for the line that says why it stopped. */
   task?: RoleTask | null;
+  /** The folder, branch and task the agent works on, for «⋯» (ADE-539). */
+  places?: RolePlaces;
   /**
    * The header sits in the same card as the project's terminal tabs.
    * The selected tab names the agent, and the line holds only its client,
@@ -1996,6 +1999,19 @@ export function RoleTabHeader(props: {
               <p id={menuLineId} class="role-menu-line">
                 {menuLine()}
               </p>
+            </Show>
+            <Show when={menuOpen() && props.places}>
+              {(places) => (
+                <Show when={places().of(props.terminal)}>
+                  {(place) => (
+                    <RolePlaceGroup
+                      place={place()}
+                      places={places()}
+                      close={closeMenu}
+                    />
+                  )}
+                </Show>
+              )}
             </Show>
             <Show when={menu()?.resume || menu()?.newSession}>
               <div class="role-menu-group">

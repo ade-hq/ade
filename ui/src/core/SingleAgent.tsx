@@ -109,6 +109,7 @@ import {
   useAway,
 } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
+import type { RolePlaces } from "./RolePlace";
 import { ManagedLaunchNotice, RoleTabHeader } from "./RoleTabHeader";
 import {
   adoptionReason,
@@ -135,6 +136,8 @@ export function SingleAgent(props: {
   onOpenTerminal: (id: string) => void;
   /** Opens «Терминалы», where the terminals are. */
   onTerminals: () => void;
+  /** Where the agent works, for its «⋯». */
+  places?: RolePlaces;
   /** The overview's blocks, under the agent's card. */
   children?: JSX.Element;
 }) {
@@ -253,6 +256,7 @@ export function SingleAgent(props: {
                     terminal={current()}
                     controls={props.controls}
                     single
+                    places={props.places}
                     onDialog={toDialog}
                     onScreen={toScreen}
                   />

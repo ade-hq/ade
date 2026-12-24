@@ -13,6 +13,7 @@
 import type { Worktree } from "../data/projects-source";
 import type { Common_Holder, Common_Terminal } from "../ipc/wire.generated";
 import { isClosed, type Task } from "../team/team-source";
+import type { RoleTask } from "./CoreRoster";
 
 export interface FolderNow {
   /** The project's terminals open in the folder, agents first. */
@@ -144,4 +145,43 @@ export function taskFolder(
 ): Worktree | "deleted" | "none" | null {
   if (!task.worktreeId) return task.branch ? "deleted" : "none";
   return worktrees?.find((item) => item.id === task.worktreeId) ?? null;
+}
+
+const inside = (path: string, folder: string) =>
+  path === folder || ["/", "\\"].some((sep) => path.startsWith(folder + sep));
+
+/**
+ * ADE-539: the folder an agent works in, "deleted" when it is gone, null while
+ * the project's folders are not known. An agent starts only in the project's
+ * own folder or in a listed one, and the core announces a folder before a
+ * terminal in it; so here, unlike with a task, a link to a folder that is not
+ * listed is a deleted one. The core clears that link later.
+ */
+export function agentFolder(
+  terminal: Pick<Common_Terminal, "worktree_id" | "cwd">,
+  worktrees: readonly Worktree[] | null,
+): Worktree | "deleted" | null {
+  const main = worktrees?.find((item) => item.location === "main");
+  if (!main) return null;
+  const { worktree_id, cwd } = terminal;
+  if (!worktree_id) return inside(cwd, main.path) ? main : "deleted";
+  return worktrees?.find((item) => item.id === worktree_id) ?? "deleted";
+}
+
+/**
+ * The task an agent's folder is for: the one the agent holds, else the
+ * folder's first. In a folder without a task it is what the agent holds, as a
+ * lead does in the project's own folder.
+ */
+export function agentTask(
+  tasks: readonly Task[],
+  folder: Worktree | "deleted",
+  held: RoleTask | null,
+): Pick<RoleTask, "key" | "title" | "more"> | null {
+  const found =
+    folder === "deleted" ? [] : (folderTasks(tasks).get(folder.id) ?? []);
+  const task = found.find((item) => item.id === held?.key) ?? found[0];
+  return task
+    ? { key: task.id, title: task.title, more: found.length - 1 }
+    : held;
 }
