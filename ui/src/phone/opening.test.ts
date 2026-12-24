@@ -6,6 +6,7 @@ import type { CarrierHandlers, HandoffCarrier } from "../ipc/carriers";
 import { CoreClient, CoreSilent, type EarlyReads } from "../ipc/client";
 import { fixtureWelcome } from "../ipc/fake/core";
 import type { ClientFrame, ServerFrame } from "../ipc/wire";
+import type { Wire } from "../ipc/wire.generated";
 import { PhoneBuildError, phoneVersion, type PhoneVersion } from "./loader";
 import { openPhone, type PhonePage } from "./opening";
 import { createPhoneApp, type MountedPhone } from "./session";
@@ -18,13 +19,25 @@ const key = new Uint8Array(32);
 function phoneCore(build: string) {
   const core = {
     build,
+    features: [] as string[],
     answer: "welcome" as "welcome" | "refusal" | "nothing",
+    /** Set while the core's frames are on their way. */
+    held: undefined as (() => void)[] | undefined,
     hellos: [] as string[],
     asked: [] as string[],
+    subscriptions: [] as unknown[],
+    arrive() {
+      const frames = core.held ?? [];
+      core.held = undefined;
+      for (const deliver of frames) deliver();
+    },
     async connect(by: string, early?: EarlyReads) {
       let handlers: CarrierHandlers | undefined;
-      const frame = (value: ServerFrame) =>
-        handlers?.frame(JSON.stringify(value));
+      const frame = (value: ServerFrame) => {
+        const deliver = () => handlers?.frame(JSON.stringify(value));
+        if (core.held) core.held.push(deliver);
+        else deliver();
+      };
       const running = { ...fixtureWelcome.core, build: core.build };
       const results: Record<string, object> = {
         "core.status": { core: running, projects_root: "/projects" },
@@ -49,7 +62,11 @@ function phoneCore(build: string) {
           if (sent.t === "hello") {
             core.hellos.push(by);
             if (core.answer === "welcome")
-              frame({ ...fixtureWelcome, core: running });
+              frame({
+                ...fixtureWelcome,
+                core: running,
+                features: core.features,
+              });
             else if (core.answer === "refusal")
               frame({
                 t: "bye",
@@ -59,6 +76,8 @@ function phoneCore(build: string) {
               });
           } else if (sent.t === "req") {
             core.asked.push(`${by} ${sent.op}`);
+            if (sent.op === "events.subscribe")
+              core.subscriptions.push(sent.args);
             const result = results[sent.op];
             if (result)
               frame({ t: "res", id: sent.id, ev: 0, ok: true, result });
@@ -86,6 +105,7 @@ function phone(core: Core, kept?: string) {
     revoked: 0,
     reopened: [] as (string | undefined)[],
     mounted: undefined as MountedPhone | undefined,
+    welcome: undefined as Wire["welcome"] | undefined,
   };
   function publish(
     build: string,
@@ -95,6 +115,10 @@ function phone(core: Core, kept?: string) {
     const { mountPhoneApp, openPhoneApp } = createPhoneApp({
       connect: async (_core, _key, early) =>
         (await core.connect(build, early)).client,
+      lastWelcome: () => state.welcome,
+      keepWelcome: (_core, welcome) => {
+        state.welcome = welcome;
+      },
       render: () => {
         const dispose = render();
         state.shown.push(build);
@@ -299,6 +323,72 @@ describe("the page and the app of the core's build", () => {
     expect(core.hellos).toEqual(["b1"]);
     expect(state.shown).toEqual([]);
     expect(state.kept).toBe("b1");
+  });
+
+  /** A phone that was live with `b1`, whose page is loaded again. */
+  async function loadedAgain(core: Core) {
+    const again = start(core, "b1");
+    again.publish("b1", "new");
+    await again.open();
+    await live(core, "b1");
+    again.state.mounted?.dispose();
+    again.state.shown.length = 0;
+    core.asked.length = 0;
+    core.subscriptions.length = 0;
+    return again;
+  }
+
+  it("a second load asks for status and a fresh snapshot behind its hello", async () => {
+    const core = phoneCore("b1");
+    const { state, open } = await loadedAgain(core);
+    core.held = [];
+    const opening = open();
+    await live(core, "b1");
+    expect(state.shown, "nothing is shown before the welcome").toEqual([]);
+    core.arrive();
+    await opening;
+    expect(state.shown).toEqual(["b1"]);
+    expect(core.asked).toEqual(["b1 core.status", "b1 events.subscribe"]);
+    expect(core.subscriptions).toEqual([
+      expect.objectContaining({ snapshot: true }),
+    ]);
+    expect(core.subscriptions[0]).not.toHaveProperty("cursor");
+  });
+
+  it("asks again when the core's features are others by then", async () => {
+    const core = phoneCore("b1");
+    const { state, open } = await loadedAgain(core);
+    core.features = ["accounts"];
+    core.held = [];
+    const opening = open();
+    await live(core, "b1");
+    core.arrive();
+    await opening;
+    await vi.waitFor(() => expect(core.subscriptions).toHaveLength(2));
+    const [early, right] = core.subscriptions as { topics: string[] }[];
+    expect(early?.topics).not.toContain("accounts");
+    expect(right?.topics).toContain("accounts");
+    expect(state.shown).toEqual(["b1"]);
+  });
+
+  it("after an update the kept app has only read, and the new one uses nothing of its welcome", async () => {
+    const core = phoneCore("b1");
+    const { state, publish, open } = await loadedAgain(core);
+    publish("b2", "new");
+    core.build = "b2";
+    core.held = [];
+    const opening = open();
+    await live(core, "b1");
+    expect(core.asked).toEqual(["b1 core.status", "b1 events.subscribe"]);
+    core.arrive();
+    await opening;
+    await live(core, "b2");
+    expect(state.shown).toEqual(["b2"]);
+    expect(core.asked.filter((ask) => ask.startsWith("b2"))).toEqual([
+      "b2 core.status",
+      "b2 events.subscribe",
+    ]);
+    expect(state.welcome?.core.build).toBe("b2");
   });
 
   it("an app back from the background after an update only reads, and hands the new build on", async () => {

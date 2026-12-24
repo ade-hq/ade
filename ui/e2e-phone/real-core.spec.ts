@@ -403,7 +403,15 @@ PhoneStream.prototype.receive_frame = async function (limit) {
   );
   await page.reload({ waitUntil: "commit" });
   await handover;
-  expect(await sent(), "the old version only said hello").toEqual([["hello"]]);
+  // A read of the old version that was answered in time is given back.
+  const reads = ["core.status", "events.subscribe", "events.unsubscribe"];
+  const [old, ...none] = await sent();
+  expect(none).toEqual([]);
+  expect(old?.[0]).toBe("hello");
+  expect(
+    old?.slice(1).filter((op) => !reads.includes(op)),
+    "the old version only said hello and read",
+  ).toEqual([]);
   await expect(page.locator(".phone-pairing [role='status']")).toBeVisible();
   await expect(title).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("update-waiting.png") });
@@ -415,6 +423,6 @@ PhoneStream.prototype.receive_frame = async function (limit) {
   await page.screenshot({ path: info.outputPath("update-done.png") });
   const frames = await sent();
   expect(frames).toHaveLength(2);
-  expect(frames[0]).toEqual(["hello"]);
+  expect(frames[0], "nothing more of the old version").toEqual(old);
   expect(sockets.length, "one connection of each version").toBe(3);
 });

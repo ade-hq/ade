@@ -67,12 +67,21 @@ export interface PhoneAppParts {
     key: Uint8Array,
     early?: EarlyReads,
   ): Promise<CoreClient>;
+  /** The welcome kept last of this core, whichever build's app kept it. */
+  lastWelcome(core: RemoteCore): Wire["welcome"] | undefined;
+  keepWelcome(core: RemoteCore, welcome: Wire["welcome"]): void;
   render(root: HTMLElement, source: CoreSource): () => void;
   /** Loads the page again for the app of the build the core has now. */
   reopen(core: RemoteCore, build: string | undefined): void;
 }
 
-export function createPhoneApp({ connect, render, reopen }: PhoneAppParts) {
+export function createPhoneApp({
+  connect,
+  lastWelcome,
+  keepWelcome,
+  render,
+  reopen,
+}: PhoneAppParts) {
   function prepare(expected: string, { core, key, revoked }: PhoneTarget) {
     let active: CoreClient | undefined;
     let disposed = false;
@@ -96,6 +105,7 @@ export function createPhoneApp({ connect, render, reopen }: PhoneAppParts) {
           client.close();
           throw new OtherBuild(build);
         }
+        keepWelcome(core, client.welcome);
         active = client;
         client.onClose((problem) => {
           if (refusesToken(problem))
@@ -115,8 +125,11 @@ export function createPhoneApp({ connect, render, reopen }: PhoneAppParts) {
       }
     }
 
+    // Another build's hello may have agreed on other features.
+    const last = lastWelcome(core);
     const source = createCoreSource({
       connect: open,
+      ...(isBuild(last?.core.build, expected) ? { known: last } : {}),
       listRepositories: () => Promise.resolve([]),
     });
     function stop() {

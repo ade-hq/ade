@@ -9,7 +9,7 @@ import { applyTheme } from "../shell/themes";
 import { createCoreTeamSource } from "../team/core-team-source";
 import { TeamSourceContext } from "../team/team-source";
 import { UsageSourceContext } from "../usage/usage-source";
-import { keepBuild, remoteSession } from "./pairing";
+import { keepBuild, keepWelcome, readWelcome, remoteSession } from "./pairing";
 import { createPhoneApp } from "./session";
 import "../styles.css";
 
@@ -17,6 +17,8 @@ export const phoneMountVersion = 1;
 
 export const { mountPhoneApp, openPhoneApp } = createPhoneApp({
   connect: (core, key, early) => remoteSession(irohCarrier(core, key), early),
+  lastWelcome: readWelcome,
+  keepWelcome,
   render(root, source) {
     // ADE-204: this bundle loads apart from the phone's first page and holds its
     // own copy of the theme module. The open terminal and the client marks read

@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { keepBuild, pairedWith, readCore, saveCore } from "./pairing";
+import { fixtureWelcome } from "../ipc/fake/core";
+import {
+  keepBuild,
+  keepWelcome,
+  pairedWith,
+  readCore,
+  readWelcome,
+  saveCore,
+} from "./pairing";
 
 const core = { endpoint: "a".repeat(64), relay: "https://relay.example" };
 const other = { endpoint: "b".repeat(64), relay: "https://relay.example" };
 
-describe("the build kept beside the paired core (ADE-677)", () => {
+describe("what is kept beside the paired core (ADE-677)", () => {
   beforeEach(() => {
     const kept = new Map<string, string>();
     vi.stubGlobal("localStorage", {
@@ -25,6 +33,13 @@ describe("the build kept beside the paired core (ADE-677)", () => {
     saveCore(core, false);
     expect(pairedWith(core)).toBeNull();
     expect(readCore()).toEqual({ core, paired: false });
+  });
+
+  it("gives a core's last welcome back for that core only", () => {
+    expect(readWelcome(core)).toBeUndefined();
+    keepWelcome(core, fixtureWelcome);
+    expect(readWelcome(core)).toEqual(fixtureWelcome);
+    expect(readWelcome(other)).toBeUndefined();
   });
 
   it("does not bring back a core that another tab has replaced", () => {
