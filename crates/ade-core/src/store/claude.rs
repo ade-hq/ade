@@ -99,7 +99,11 @@ impl PreparedLaunch {
                 &self.terminal,
                 self.state.generation,
                 path,
-                *length,
+                if self.state.generation == 5 {
+                    0
+                } else {
+                    *length
+                },
             )?;
         }
         if let Some((role, _)) = role_values(connection, &self.terminal, &self.state)? {
