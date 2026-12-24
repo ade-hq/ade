@@ -13,6 +13,7 @@ async function terminal(
   info: TestInfo,
   theme: "dark" | "light",
   name: string,
+  before?: () => Promise<void>,
 ) {
   await page.setViewportSize({ width: 1440, height: 1100 });
   await page.addInitScript(
@@ -31,6 +32,7 @@ async function terminal(
   await page.evaluate(() => document.fonts.ready);
   // The scrollbar goes half a second after the last line.
   await page.waitForTimeout(2000);
+  await before?.();
   await shot(page, {
     path: info.outputPath(`${name}.png`),
     animations: "disabled",
@@ -51,6 +53,14 @@ if (NEW) {
       route.fulfill({ body: medium, contentType: "font/woff2" }),
     );
     await terminal(page, info, "dark", "weight-500-dark-1440");
+  });
+
+  test("the note of the size", async ({ page }, info) => {
+    await terminal(page, info, "dark", "size-note-dark-1440", async () => {
+      await page.getByRole("textbox", { name: "Ввод в терминал" }).focus();
+      await page.keyboard.press("Control+Equal");
+      await expect(page.locator(".terminal-size-note")).toBeVisible();
+    });
   });
 
   for (const width of [390, 1440])
