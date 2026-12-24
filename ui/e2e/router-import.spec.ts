@@ -1116,3 +1116,29 @@ test("a list keeps its row over a mouse that lies still", async ({
   await page.keyboard.press("Enter");
   await expect(place).toHaveText("Studio project 13");
 });
+
+// ADE-549: a name is as wide as the lists above and below it.
+for (const width of [390, 1440])
+  test(`the role key is as wide as the lists beside it at ${width}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const { text, dialog, field } = await openImport(page, "ru");
+    const span = async (item: Locator) => {
+      const box = (await item.boundingBox())!;
+      return [Math.round(box.x), Math.round(box.width)];
+    };
+    const key = dialog.getByLabel(text.roleKey);
+    expect(await span(key)).toEqual(await span(field(text.roleAccount)));
+    expect(
+      await span(dialog.getByRole("textbox", { name: text.label })),
+    ).toEqual(await span(field(text.kind)));
+    expect(
+      await dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
+    ).toBe(0);
+    await key.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    await shot(page, {
+      path: info.outputPath(`ade-549-import-key-ru-${width}.png`),
+      animations: "disabled",
+    });
+  });

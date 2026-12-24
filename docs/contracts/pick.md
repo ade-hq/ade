@@ -446,9 +446,10 @@ kept reserve the title names the one that ends first.
 | skipped account of a role that waits | «Модель на этом аккаунте сейчас перегружена у поставщика. adehq попробует снова {время}.» | “The provider's model for this account is overloaded right now. adehq will try again {time}.” |
 | title of a blocked move | «{роль} не может продолжить: модель сейчас перегружена у поставщика. adehq попробует снова {время}.» | “{role} cannot continue: the provider's model is overloaded right now. adehq will try again {time}.” |
 | the same after that time, when automatic moves are off | «{роль}: запустите агента снова» | “{role}: start the agent again” |
-| the agent's tab, an account that keeps its reserve | «Лимит исчерпан. Аккаунт «{аккаунт}» бережёт запас, adehq попробует перенести на него агента после {время}.» | “Limit reached. Account “{account}” is keeping its reserve; adehq will try to move the agent there after {time}.” |
-| the same in the title of a blocked move, and in the tab while that account is unread and the tab has no line about a bound | «{роль}: лимит исчерпан, adehq попробует снова после {время}» | “{role}: limit reached, adehq will try again after {time}” |
-| the tab under its line about a bound of the plan, while that account is unread | «Нет свободного аккаунта, adehq попробует снова после {время}.» | “No free account, adehq will try again after {time}.” |
+| the agent's tab without a line about the stop, an account that keeps its reserve | «Лимит исчерпан. Аккаунт «{аккаунт}» бережёт запас, adehq попробует перенести на него агента после {время}.» | “Limit reached. Account “{account}” is keeping its reserve; adehq will try to move the agent there after {time}.” |
+| the same in the title of a blocked move, and in the tab while that account is unread and the tab has no line about the stop | «{роль}: лимит исчерпан, adehq попробует снова после {время}» | “{role}: limit reached, adehq will try again after {time}” |
+| the tab under its line about the stop, an account that keeps its reserve | «Аккаунт «{аккаунт}» бережёт запас, adehq попробует перенести на него агента после {время}.» | “Account “{account}” is keeping its reserve; adehq will try to move the agent there after {time}.” |
+| the tab under its line about the stop, while that account is unread | «Нет свободного аккаунта, adehq попробует снова после {время}.» | “No free account, adehq will try again after {time}.” |
 | the tab under that line, when no next try is known | «Нет подходящего аккаунта для автоматического переноса.» | “No eligible account for an automatic move.” |
 | start by the plan, every model overloaded, before the press | «По плану проекта: модель сейчас перегружена у поставщика» | “By the project plan: the provider's model is overloaded right now” |
 | recovery waits | «пока модель у поставщика освободится», then the existing «следующая проверка {время}» | “for the provider's model to have capacity”, then the existing “next check {time}” |
@@ -456,9 +457,10 @@ kept reserve the title names the one that ends first.
 
 A sentence about a kept reserve begins with the limit only where a limit stopped the agent. After a
 stop at a bound of the plan or for an account that left it (Accounts §4.4), it has the board's reason
-for that stop instead (tasks.md 9.2). While the tab shows its own line about the bound, the reason
-stands there alone: the sentence below begins with the account, or is one of the two that name no
-reason. That line leaves the tab at the reset of the bound, and the reason is in the sentence again.
+for that stop instead (tasks.md 9.2). While the tab shows its own line about the bound or the limit,
+the reason stands there alone: the sentence below begins with the account, or is one of the two that
+name no reason. That line leaves the tab at the reset, and the reason is in the sentence again. The
+list of skipped accounts in the tab leaves out the one that the sentence names with its time.
 
 Limits shows nothing of an overload, since the account's limit is not the cause. "Started on another model"
 is read from the decision of the agent's current generation: the first considered row before the

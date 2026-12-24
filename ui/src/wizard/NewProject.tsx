@@ -21,7 +21,7 @@ import {
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import { modelIdAttributes } from "../clients/model-name";
-import { useCore } from "../core/parts";
+import { ErrorMessage, Progress, createAction, useCore } from "../core/parts";
 import { teamClientIcon } from "../clients/marks";
 import type { Project } from "../data/projects-source";
 import { PlusIcon } from "../shell/icons";
@@ -44,7 +44,14 @@ import {
   type RoleOptions,
 } from "../team/team-source";
 import { CoreAgentsStep, CorePlanStep } from "./CoreCreate";
-import { changeDraft, clearDraft, draft, type Draft } from "./draft";
+import {
+  changeDraft,
+  chooseExisting,
+  clearDraft,
+  draft,
+  startsNobody,
+  type Draft,
+} from "./draft";
 import { folderFor, maxFolder } from "./folder";
 import { wizardSteps, type WizardNav, type WizardStep } from "./wizard-nav";
 import "../team/team.css";
@@ -111,6 +118,9 @@ export function NewProject(props: {
   const creation = () => core?.creation() ?? null;
   /** A creation on the real core that the wizard follows. */
   const following = () => !!core && !!draft().creation;
+  /** «Пока никого не запускать»: the project joins the list, without a plan. */
+  const joining = () => !!creation() && !following() && startsNobody();
+  const join = createAction(core ?? undefined);
   const [checked, setChecked] = createSignal(false);
   const [adding, setAdding] = createSignal(false);
   const ids = {
@@ -127,6 +137,8 @@ export function NewProject(props: {
   };
   let card: HTMLElement | undefined;
   const press = createPress();
+  // The core's refusal stands over the button.
+  const joinError = press.hold(join.error);
 
   const change = (patch: Partial<Draft>) => changeDraft(patch);
 
@@ -156,7 +168,7 @@ export function NewProject(props: {
         ? !titleError() && !folderError()
         : step === "code"
           ? !sourceError()
-          : true;
+          : step !== "agents" || !joining();
 
   // A new step puts focus on its question, however it came: «Далее»,
   // «Назад», «Изменить» or the browser's back.
@@ -213,6 +225,20 @@ export function NewProject(props: {
   const cancel = () => {
     clearDraft();
     props.nav.close();
+  };
+
+  const add = async () => {
+    const { source, title, folder } = draft();
+    let added: Project | undefined;
+    await join.run(async (track) => {
+      added = await core!.registerProject(source.trim(), track, {
+        name: title.trim(),
+        key: folder,
+      });
+    });
+    if (!added) return;
+    clearDraft();
+    props.onOpenProject(added.id, "overview");
   };
 
   const folderName = () => draft().folder || "…";
@@ -369,17 +395,11 @@ export function NewProject(props: {
                       name={ids.code}
                       value={kind}
                       checked={draft().code === kind}
-                      onChange={() => {
-                        const root = core?.projectsRoot();
-                        change(
-                          kind === "existing" &&
-                            creation() &&
-                            root &&
-                            !draft().source.trim()
-                            ? { code: kind, source: `${root}/` }
-                            : { code: kind },
-                        );
-                      }}
+                      onChange={() =>
+                        kind === "existing"
+                          ? chooseExisting(creation() && core?.projectsRoot())
+                          : change({ code: kind })
+                      }
                     />
                     <span class="choice-text">
                       <span class="choice-label">
@@ -475,6 +495,7 @@ export function NewProject(props: {
               <CoreAgentsStep
                 accounts={core?.accounts() ?? null}
                 control={creation()?.roleControl() ?? false}
+                busy={join.running()}
                 hold={press.hold}
               />
             </Show>
@@ -546,7 +567,7 @@ export function NewProject(props: {
             <h3 id={ids.question} tabindex="-1">
               {text.plan.question(draft().title.trim())}
             </h3>
-            <Show when={core && creation()}>
+            <Show when={core && !joining() && creation()}>
               {(actions) => (
                 <CorePlanStep
                   creation={actions()}
@@ -586,6 +607,12 @@ export function NewProject(props: {
           </Match>
         </Switch>
 
+        <Show when={props.step === "agents" && joining()}>
+          <Progress action={join} what={strings.core.newProject.adding} />
+          <Show when={joinError()}>
+            {(error) => <ErrorMessage error={error()} />}
+          </Show>
+        </Show>
         <Show
           when={
             !(props.step === "agents" && adding()) &&
@@ -594,16 +621,30 @@ export function NewProject(props: {
         >
           <div class="wizard-actions">
             <Show when={props.step !== "name"}>
-              <button type="button" onClick={back}>
+              <button type="button" disabled={join.running()} onClick={back}>
                 {text.back}
               </button>
             </Show>
             <Show
               when={props.step === "plan"}
               fallback={
-                <button type="button" class="team-confirm" onClick={next}>
-                  {text.next}
-                </button>
+                <Show
+                  when={props.step === "agents" && joining()}
+                  fallback={
+                    <button type="button" class="team-confirm" onClick={next}>
+                      {text.next}
+                    </button>
+                  }
+                >
+                  <button
+                    type="button"
+                    class="team-confirm"
+                    disabled={join.running()}
+                    onClick={() => void add()}
+                  >
+                    {strings.core.newProject.submit}
+                  </button>
+                </Show>
               }
             >
               <Show when={showPlaceholderControls}>

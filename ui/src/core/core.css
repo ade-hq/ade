@@ -1661,6 +1661,11 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   font-size: var(--text-sm);
 }
 
+.ov-agent-read {
+  margin: 0;
+  font-size: var(--text-xs);
+}
+
 /* A role's unread mail in words, a chip like the state's in its header. */
 .unread-mail-mark {
   flex: none;

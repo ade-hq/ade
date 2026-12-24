@@ -386,6 +386,23 @@ export const actionRegistry: readonly ActionEntry[] = [
     ops: ["project.create", "project.register"],
   } satisfies ActionEntry<"app">,
   {
+    id: "project.addExisting",
+    group: "app",
+    target: "app",
+    label: () => strings.shell.palette.actions.existingProject,
+    paletteLabel: () => strings.shell.palette.actions.existingProject,
+    keywords: () => text.keywords.projectExisting,
+    effect: "open",
+    // «Новый проект» of a core without the wizard is the same action.
+    targets: (ctx) =>
+      ctx.newProject && !ctx.newProject.foldersOnly ? [{ kind: "app" }] : [],
+    state: (ctx) =>
+      ctx.newProject?.ready ? ready() : unavailable(disconnected()),
+    run: (ctx) => ctx.do.newProject("existing"),
+    surfaces: everywhere,
+    ops: ["project.create", "project.register"],
+  } satisfies ActionEntry<"app">,
+  {
     id: "project.sandbox",
     group: "app",
     target: "app",
