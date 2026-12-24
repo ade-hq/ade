@@ -77,3 +77,45 @@ test("the frame around macOS's traffic lights follows «Тема»", async ({
   await choose(page, "Светлая");
   await expect.poll(() => frameThemes(page)).toEqual(["system", "light"]);
 });
+
+// ADE-633: in full screen macOS takes the traffic lights off the page. The
+// window says so when the page asks at its new size, and tells the page by
+// itself when the way out begins, before the size changes.
+test("in full screen the page keeps no room for macOS's traffic lights", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await openWindow(page, true, true);
+  await page.evaluate(() => {
+    const tauri = Reflect.get(window, "__TAURI_INTERNALS__") as {
+      invoke: (command: string, args: unknown) => Promise<unknown>;
+    };
+    const others = tauri.invoke;
+    tauri.invoke = async (command, args) =>
+      command === "window_full_screen"
+        ? Reflect.get(window, "adeFullScreen") === true
+        : others(command, args);
+  });
+  /** Where the product's name begins, and the side menu's first row. */
+  const starts = async () => ({
+    name: (await page.locator(".topbar .wordmark").boundingBox())?.x ?? 0,
+    menu: await page
+      .locator(".drawer-body")
+      .evaluate((body) => getComputedStyle(body).paddingBlockStart),
+  });
+  const before = await starts();
+  expect(before.menu).toBe("56px");
+
+  const macosSays = (full: boolean) =>
+    page.evaluate((full) => {
+      Object.assign(window, { adeFullScreen: full });
+      if (!full) dispatchEvent(new Event("ade-full-screen-ends"));
+    }, full);
+  await macosSays(true);
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await expect.poll(starts).toEqual({ name: before.name - 70, menu: "12px" });
+  await macosSays(false);
+  expect(await starts()).toEqual(before);
+  await page.setViewportSize({ width: 900, height: 700 });
+  await expect.poll(starts).toEqual(before);
+});

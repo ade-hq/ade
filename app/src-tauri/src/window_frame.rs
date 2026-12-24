@@ -17,6 +17,7 @@ use ade_platform::{
 };
 use serde::{Deserialize, Serialize};
 use std::error::Error;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tauri::{
@@ -268,6 +269,45 @@ fn show_scheme(window: &WebviewWindow, scheme: SystemScheme) {
     let _ = window.eval(format!(
         "window.dispatchEvent(new CustomEvent(\"ade-color-scheme\", {{ detail: {detail} }}));"
     ));
+}
+
+/// Whether the main window is in full screen by macOS's notices, where the page keeps no room for
+/// the traffic lights (ADE-633, `ui/src/shell/traffic-lights.ts`). False from the moment the way
+/// out begins: Tauri's `is_fullscreen` says yes until its animation ends, and by then the window
+/// with its lights has long been seen (545 ms after the page's new size on macOS 15).
+#[derive(Default)]
+pub struct FullScreen(AtomicBool);
+
+/// Follows macOS's notices. The page asks at its new size on the way in; on the way out it is told
+/// at once, before macOS shows the smaller window.
+pub fn watch_full_screen(app: &AppHandle) {
+    let app = app.clone();
+    ade_platform::on_full_screen(move |native, enters| {
+        let Some(window) = app.get_webview_window("main") else {
+            return;
+        };
+        let ours = ade_platform::is_native_window!(window, native);
+        if !ours {
+            return;
+        }
+        window
+            .state::<FullScreen>()
+            .0
+            .store(enters, Ordering::Relaxed);
+        if !enters {
+            // A window that closed meanwhile has no page to tell.
+            let _ = window.eval("window.dispatchEvent(new Event(\"ade-full-screen-ends\"));");
+        }
+    });
+}
+
+/// Whether the page is in full screen. A way in that macOS broke off leaves no notice, but Tauri
+/// then says no.
+#[tauri::command]
+pub fn window_full_screen(window: tauri::Window) -> Result<bool, String> {
+    let entered = window.state::<FullScreen>().0.load(Ordering::Relaxed);
+    let full = window.is_fullscreen().map_err(|error| error.to_string())?;
+    Ok(entered && full)
 }
 
 /// What the header asks of its window.

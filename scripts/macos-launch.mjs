@@ -31,8 +31,9 @@
 //   header    a drag of the bar's empty space moves the window and leaves its
 //             size, a double-click there zooms it and another one brings it
 //             back, minimizes it or does nothing where the person chose that
-//             in macOS, and after full screen the window, the traffic lights
-//             and the parts of the bar are where they were (platform.md 8);
+//             in macOS, in full screen the bar keeps no room for the traffic
+//             lights, and after it the window, the lights and the parts of
+//             the bar are where they were (platform.md 8);
 //             the pictures header-*.png show each result, those of the drag,
 //             the zoom and the way into the Dock the whole screen;
 //   keep      the red button closes the window while the app, the core and the
@@ -157,6 +158,11 @@ const SWITCH_BOUND = 5_000;
 const SWITCHER_TIME = 600;
 /** The window rests after a move, a zoom or the way in or out of full screen. */
 const MOVE_BOUND = 15_000;
+/**
+ * How much further the bar begins where it leaves the traffic lights room: 74 px
+ * for them and 12 after them, less the 16 px it has without (shell.css).
+ */
+const LIGHTS_ROOM = 70;
 /** The window covers the screen a moment before macOS gives a picture of it. */
 const FULL_PICTURE_BOUND = 5_000;
 /** A zoom or a way into the Dock begins well within this time. */
@@ -1749,11 +1755,16 @@ try {
         "in full screen the window does not cover the screen",
         covers,
       );
-      // The room for the traffic lights stays empty there; that is known.
       const full = await until(
-        "in full screen there was no picture of the window",
+        "in full screen the bar still leaves the traffic lights room",
         FULL_PICTURE_BOUND,
-        () => barIn(pid, "header-full.png"),
+        async () => {
+          const now = await barIn(pid, "header-full.png");
+          const moved = bar.parts[0].x - (now.parts[0]?.x ?? 0);
+          if (now.lights.some(Boolean) || Math.abs(moved - LIGHTS_ROOM) > 3)
+            throw new Error(JSON.stringify(now));
+          return now;
+        },
       );
       say(`in full screen the bar is ${JSON.stringify(full)}`);
     });

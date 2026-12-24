@@ -148,6 +148,33 @@ pub fn on_quit_request(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+pub use crate::macos::on_full_screen;
+
+/// Elsewhere no traffic lights stand over the page, so nobody needs to know.
+#[cfg(not(target_os = "macos"))]
+pub fn on_full_screen(_tell: impl Fn(*mut std::ffi::c_void, bool) + Clone + 'static) {}
+
+/// Whether a Tauri window is the native one that `on_full_screen` names. A macro for the reason of
+/// `remove_wkwebview_profile`. Runs on the main thread.
+#[macro_export]
+#[cfg(target_os = "macos")]
+macro_rules! is_native_window {
+    ($window:expr, $native:expr) => {
+        $window.ns_window().is_ok_and(|own| own == $native)
+    };
+}
+
+/// Elsewhere `on_full_screen` names none.
+#[macro_export]
+#[cfg(not(target_os = "macos"))]
+macro_rules! is_native_window {
+    ($window:expr, $native:expr) => {{
+        let _ = (&$window, $native);
+        false
+    }};
+}
+
 /// A click on the app's Dock icon, as `Some(whether a window of the app is visible)`. A macro keeps
 /// the event only macOS has out of other builds and Tauri out of the core's dependencies.
 #[macro_export]

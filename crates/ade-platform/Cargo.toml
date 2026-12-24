@@ -107,10 +107,13 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "NSBundle",
   "NSDictionary",
   "NSError",
+  "NSNotification",
+  "NSOperation",
   "NSString",
   "NSUUID",
   "NSUserDefaults",
   "NSValue",
+  "block2",
 ] }
 objc2-service-management = "0.3.2"
 # Mac-3: desktop notices and their presses (platform.md 17.1); already in the lock through Tauri.
