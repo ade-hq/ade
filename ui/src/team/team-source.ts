@@ -429,6 +429,12 @@ export interface Task {
   ciStanding?: Common_TaskCiStanding | null;
 }
 
+/**
+ * What became of the owner's answer (tasks.md 3.6): `sent` to the one who
+ * asked, or `noted` on the task, since the question was no longer open.
+ */
+export type AnswerKept = "sent" | "noted";
+
 /** A question an agent put to the owner that has no answer yet. */
 export interface OwnerQuestion {
   id: string;
@@ -668,7 +674,7 @@ export interface TeamLink {
   answer(
     question: Pick<OwnerQuestion, "id" | "from" | "taskId">,
     text: string,
-  ): Promise<void>;
+  ): Promise<AnswerKept>;
   /** A note from the owner to the task's holder. */
   write(taskId: string, text: string): Promise<void>;
   close(

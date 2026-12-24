@@ -3002,6 +3002,9 @@ export const ru: typeof en = {
         label: (asker: string) => `Ваш ответ для ${asker}`,
         send: "Ответить",
         sent: (asker: string) => `Ответ для ${asker} отправлен.`,
+        // Somebody else was first (tasks.md 3.6).
+        noted:
+          "На вопрос уже ответили. Ваш текст сохранён в задаче как заметка.",
       },
       write: {
         // A role's name cannot be declined after a verb, so it is addressed.

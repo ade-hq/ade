@@ -46,6 +46,8 @@ const words = {
     card: "Ждёт вас",
     questions: "Вопросы вам",
     answer: "Ответить",
+    sent: "Ответ для Разработчик 2 отправлен.",
+    noted: "На вопрос уже ответили. Ваш текст сохранён в задаче как заметка.",
     thread: "Переписка агентов",
     askedYou: "вопрос вам",
   },
@@ -61,6 +63,9 @@ const words = {
     night: "night-review does not read messages about its tasks: 1",
     terminal: "Open terminal",
     task: "Open task",
+    answer: "Answer",
+    noted:
+      "This question was already answered. Your text is kept in the task as a note.",
   },
 } as const;
 const ru = words.ru;
@@ -120,6 +125,8 @@ const opener = (page: Page, id: string) =>
   row(page, id).getByRole("button").first();
 const unreadRows = (page: Page) =>
   page.locator('.waiting-kind[data-kind="unread"] [data-waiting]');
+/** What the window says at its lower edge. */
+const said = (page: Page) => page.locator(".notice");
 const waitingCard = (page: Page) => page.locator(".ov-card.ov-waiting");
 const answers = async (page: Page) =>
   (await controlRequests(page))
@@ -248,6 +255,7 @@ for (const width of [390, 1440]) {
 
     await waitingCore(page, "recover");
     await send.click();
+    await expect(said(page)).toHaveText(ru.sent);
     await expect(row(page, leadSilent)).toHaveCount(0);
     await expect(opener(page, bothSilent)).toBeFocused();
     expect((await answers(page)).at(-1)).toMatchObject({
@@ -339,6 +347,39 @@ for (const [width, language] of views) {
     expect(await damaged(card)).toEqual([]);
     expect(await runOn(card)).toEqual([]);
     await frame(page, info, "long-project");
+  });
+}
+
+for (const language of ["ru", "en"] as const) {
+  test(`an answer after somebody else's is said to be kept as a note, ${language}-390`, async ({
+    page,
+  }, info) => {
+    const text = words[language];
+    const setup = nobodyAnswers();
+    setup.waiting.late = [leadSilent, bothSilent];
+    await open(page, { width: 390, language, setup });
+    const answer = async (question: Locator) => {
+      await question.getByRole("button").first().click();
+      await question.getByRole("textbox").fill("30 дней.");
+      await question
+        .getByRole("button", { name: text.answer, exact: true })
+        .click();
+      await expect(said(page)).toHaveText(text.noted);
+    };
+    await answer(row(page, leadSilent));
+    // At once: the words leave after four seconds.
+    expect(await damaged(page.locator(".notice-region"))).toEqual([]);
+    await shot(page, {
+      path: info.outputPath(`ade-523-noted-${language}-390.png`),
+      animations: "disabled",
+    });
+    await expect(row(page, leadSilent)).toHaveCount(0);
+
+    // The project's own card sends it another way.
+    await page.goto(`/?project=${teamId}`);
+    const asked = waitingCard(page).locator(`[data-question="${bothSilent}"]`);
+    await answer(asked);
+    await expect(asked).toHaveCount(0);
   });
 }
 

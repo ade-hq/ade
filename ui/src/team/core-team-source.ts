@@ -44,6 +44,7 @@ import { mergeChecksKey, type TaskJournalActions } from "./task-actions";
 import { stoppedOf, type HolderStop, type Stopped } from "./stop";
 import { createTaskJournalActions } from "./task-actions-core";
 import {
+  answerKept,
   detailTask,
   policyOf,
   questionOf,
@@ -1089,7 +1090,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         const taskId = question.taskId
           ? feed.byKey.get(question.taskId)
           : undefined;
-        await mutate(feed, "mail.send", {
+        const kept = await mutate(feed, "mail.send", {
           project_id: projectId,
           to: addressOf(question.from),
           kind: "answer",
@@ -1097,6 +1098,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
           reply_to: question.id,
           ...(taskId ? { task_id: taskId } : {}),
         });
+        return answerKept(kept);
       },
       async write(key, text) {
         const id = idOf(feed, key);

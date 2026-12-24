@@ -18,10 +18,12 @@ import type {
   Common_TaskPurpose,
   Common_TaskSubject,
   Common_TaskSummary,
+  Common_mail_result,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { raisedToOwner, waitsForOwnerSince } from "../waiting/raised";
 import type {
+  AnswerKept,
   CheckAttempt,
   CheckItem,
   CheckStatus,
@@ -64,6 +66,11 @@ export function partyOf(
     case "core":
       return "core";
   }
+}
+
+/** The core stores an answer that comes too late as a note (tasks.md 3.6). */
+export function answerKept({ message }: Common_mail_result): AnswerKept {
+  return message.kind === "note" && message.task_id ? "noted" : "sent";
 }
 
 export function shortCommit(commit: string): string {

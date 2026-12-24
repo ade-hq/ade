@@ -522,6 +522,11 @@ export type WaitingFixture = {
   questions: Common_TaskMail[];
   /** What roles have not read and went up to the owner (tasks.md 3.6). */
   unread?: Common_TaskMail[];
+  /**
+   * Questions that somebody answered before the window heard of it: the core
+   * keeps the owner's answer to them as a note. Without them every answer counts.
+   */
+  late?: readonly string[];
   /** The messages of tasks, newest first; without them a thread is empty. */
   thread?: Common_TaskMail[];
   tasks: Common_TaskDetail[];
@@ -961,7 +966,7 @@ function controlBridge(setup: BridgeSetup) {
       id: `${id.slice(0, -1)}f`,
       from: { kind: "owner" },
       to: question.from,
-      kind: "answer",
+      kind: waiting?.late?.includes(id) ? "note" : "answer",
       text: words,
       reply_to: id,
       sent_at: new Date().toISOString(),

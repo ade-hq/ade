@@ -2970,6 +2970,9 @@ export const en = {
         label: (asker: string) => `Your answer to ${asker}`,
         send: "Answer",
         sent: (asker: string) => `Answer to ${asker} sent.`,
+        // Somebody else was first (tasks.md 3.6).
+        noted:
+          "This question was already answered. Your text is kept in the task as a note.",
       },
       write: {
         label: (holder: string) => `Write to ${holder}`,

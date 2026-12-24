@@ -10,6 +10,7 @@ import { strings } from "../strings";
 import type { RoleChoice } from "./roles";
 import { createSprints, type ProjectSprints } from "./sprints";
 import type {
+  AnswerKept,
   Account,
   Agent,
   AgentState,
@@ -122,8 +123,11 @@ export interface TeamSession {
   findTask(taskId: string): Promise<boolean>;
   /** A report's text, to read on tap; null when it is not kept. */
   report(reportId: string): Promise<string | null>;
-  /** The owner's answer to a question an agent put to them. */
-  answer(questionId: string, text: string): Promise<void>;
+  /**
+   * The owner's answer to a question an agent put to them; null when the team
+   * no longer holds the question and nothing was sent.
+   */
+  answer(questionId: string, text: string): Promise<AnswerKept | null>;
   /** A note from the owner to the task's holder. */
   write(taskId: string, text: string): Promise<void>;
   closeTask(
@@ -351,15 +355,15 @@ export function createTeamSession(
     async answer(questionId, message) {
       const body = message.trim();
       const question = team.questions?.find((item) => item.id === questionId);
-      if (!body || !question) return;
+      if (!body || !question) return null;
       if (link) {
-        await link.answer(question, body);
+        const kept = await link.answer(question, body);
         setTeam((draft) => {
           draft.questions = (draft.questions ?? []).filter(
             (item) => item.id !== questionId,
           );
         });
-        return;
+        return kept;
       }
       setTeam((draft) => {
         draft.questions = (draft.questions ?? []).filter(
@@ -387,6 +391,7 @@ export function createTeamSession(
         if (task.status === "owner" && !open) task.status = "waiting";
         task.updatedMinutes = 0;
       });
+      return "sent";
     },
 
     async write(taskId, message) {

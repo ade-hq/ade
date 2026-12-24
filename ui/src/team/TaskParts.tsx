@@ -242,10 +242,16 @@ export function AnswerForm(props: {
     setBusy(true);
     setError(null);
     try {
-      await props.session.answer(props.questionId, body);
+      const kept = await props.session.answer(props.questionId, body);
+      // Nothing was sent, so the text stays in its field.
+      if (!kept) return;
       if (field) field.value = "";
       props.drafts?.delete(props.questionId);
-      notice.say(detail.answer.sent(props.asker));
+      notice.say(
+        kept === "noted"
+          ? detail.answer.noted
+          : detail.answer.sent(props.asker),
+      );
     } catch (cause) {
       setError({ cause });
     } finally {

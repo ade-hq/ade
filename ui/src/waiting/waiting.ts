@@ -35,6 +35,8 @@ import { createProjectNames } from "../core/CliSessions";
 import { strings } from "../strings";
 import type { Draft, VerdictOperation } from "../team/ProposalCard";
 import { offersTasks } from "../team/core-team-source";
+import { answerKept } from "../team/task-wire";
+import type { AnswerKept } from "../team/team-source";
 import {
   awaitsMerge,
   ciAwaitsOwner,
@@ -473,12 +475,12 @@ export function createWaiting(source: ProjectsSource) {
       return tabs.find(({ state }) => state === "running") ?? tabs[0];
     },
     /** The owner's answer, as the task's own thread sends it (tasks.md 4.2). */
-    async answer(mail: Common_TaskMail, text: string): Promise<void> {
+    async answer(mail: Common_TaskMail, text: string): Promise<AnswerKept> {
       const client = core?.terminalClient();
       const { from } = mail;
       if (!client || (from.kind !== "role" && from.kind !== "cli"))
         throw new CoreNotReady("disconnected");
-      await prepareOperation("mail.send", {
+      const kept = await prepareOperation("mail.send", {
         project_id: mail.project_id,
         to:
           from.kind === "role"
@@ -490,6 +492,7 @@ export function createWaiting(source: ProjectsSource) {
         ...(mail.task_id ? { task_id: mail.task_id } : {}),
       }).attempt(client);
       feeds().get(mail.project_id)?.questions?.refresh();
+      return answerKept(kept);
     },
     /** Whether the row's own panel is open; it stays so over a reconnect. */
     isOpen: (id: string) => opened().has(id),
