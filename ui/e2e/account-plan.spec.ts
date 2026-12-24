@@ -941,7 +941,7 @@ test("Phone row menu and named blocked role", async ({ page }) => {
   ).toBeVisible();
 });
 
-test("The role and dialogue show the same recorded switch", async ({
+test("The role's header shows a recorded switch once, beside the dialogue too", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -952,12 +952,13 @@ test("The role and dialogue show the same recorded switch", async ({
   );
   const line = en.accounts.plan.switchedShare("Codex 1", "Codex 2", "30");
   await expect(
-    page.locator(".role-tab-notice").filter({ hasText: line }).first(),
+    page.locator(".role-tab-header").getByText(line, { exact: true }),
   ).toBeVisible();
   const dialogue = page.locator(".role-view-dialogue");
   if (!(await dialogue.isVisible()))
     await page.locator(".role-tab-dialog").click();
-  await expect(dialogue.getByText(line, { exact: true })).toBeVisible();
+  await expect(dialogue).toBeVisible();
+  await expect(page.getByText(line, { exact: true })).toHaveCount(1);
 });
 
 test("Five-hour controls and the blocked account sign-in link", async ({

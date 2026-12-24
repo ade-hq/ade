@@ -2491,6 +2491,7 @@ export type Common_account_plan_preview_result = {
     account_id: Common_Uuid7;
     reason: string;
   }[];
+  slowed_from?: Common_AccountPlanSlowedFrom;
   choice?: Common_AccountPlanRoleChoice | null;
 };
 
@@ -4856,6 +4857,8 @@ export type Common_AccountPlanOutcome = {
 export type Common_AccountPlanBinding = {
   account_id: Common_Uuid7;
   client: Common_AccountClient;
+  chosen_by?: "person" | "plan";
+  slowed_from?: Common_AccountPlanSlowedFrom;
 };
 
 export type Common_AccountPlanChoice = {
@@ -4863,6 +4866,21 @@ export type Common_AccountPlanChoice = {
   client: Common_AccountClient;
   model: string;
   transition: "start" | "resume" | "handover";
+};
+
+export type Common_AccountPlanSlowedFrom = {
+  account_id: Common_Uuid7;
+  reason:
+    | "no_room"
+    | "reserve_reached"
+    | "new_worker_room"
+    | "high_risk_margin"
+    | "claude_week_spare"
+    | "weekly_pace"
+    | "claude_reserve";
+  window: string;
+  used_percent: number | null;
+  until: Common_Timestamp | null;
 };
 
 export type Common_AccountPlanRoleChoice = {

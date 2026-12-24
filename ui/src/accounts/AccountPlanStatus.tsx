@@ -215,6 +215,10 @@ export function AccountPlanStatus(props: {
                       <ClientName client={active().client}>
                         {props.name(active().account_id)}
                       </ClientName>
+                      <Show when={active().chosen_by === "person"}>
+                        {" · "}
+                        {text.youChose}
+                      </Show>
                     </p>
                     <Show when={props.showUsage}>
                       <For
@@ -350,7 +354,6 @@ export function PlanGate(props: { value: Gate }) {
   );
 }
 
-/** A role header and its dialogue share the same projected, durable outcome. */
 /**
  * How the project picks accounts. `loading`: the core has not said yet, so no start may take an
  * account for granted. `unknown`: it could not say, and it picks the account itself.
@@ -466,6 +469,7 @@ export function useRoleAccountPlan(input: {
         tab && blockedByOverload(tab),
         tab && blockedByReserve(tab),
         tab?.accounts?.[0]?.account_id,
+        tab?.agent && input.actions()?.lastMoveEnd(tab.agent.role_id),
       ] as const;
     },
   });

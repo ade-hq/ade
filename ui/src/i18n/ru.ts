@@ -5581,6 +5581,8 @@ export const ru: typeof en = {
       ranking:
         "Сначала adehq выбирает модель под задачу, потом берёт первый аккаунт из списка, где эта модель есть.",
       current: "Сейчас",
+      /** After the account in that row: the person picked it for this agent. */
+      youChose: "выбрали вы",
       next: "Следующий",
       account: "Аккаунт",
       choose: "Выберите аккаунт",

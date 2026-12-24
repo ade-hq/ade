@@ -649,6 +649,8 @@ export interface AccountActions {
     args: Args<"account.plan.preview">,
   ): Promise<Result<"account.plan.preview">>;
   projectRevision(projectId: string): number | undefined;
+  /** The role's move that ended last, as the core's events tell it, in whatever window it began. */
+  lastMoveEnd(roleId: string): string | undefined;
   /** The project's settings and its current shares (accounts.md 4.4). */
   getProject(projectId: string): Promise<Result<"account.project.get">>;
   setProject(

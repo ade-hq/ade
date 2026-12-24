@@ -678,12 +678,11 @@ recovery acts under its delegated authority and uses these checks. Existing Cont
 permissions, owner consents, account checks and review admission also apply. An owner
 approval of another launch setting does not turn a delegated caller into the local owner.
 
-Explicit launches preserve their existing authorized selection path and record a
-`hand` decision with a reason code in pick history, including refusals. When the request
-omits the code, use `explicit_request` for an explicit selection and `resume_binding` for
-an explicit relaunch or dispatch using its existing binding. Callers that supply a reason
-use one of the override reason codes below. Owner explicit launches are recorded as
-`hand` and may use the owner's existing manual launch authority.
+Explicit launches preserve their existing authorized selection path and leave no row in pick
+history, whoever asked: what a person needs of them is stored with the launch and the role
+([Who chose the account of a running agent](#who-chose-the-account-of-a-running-agent)). Owner
+explicit launches may use the owner's existing manual launch authority. `hand` stays for an
+`override`, which has a parent decision and a tuple.
 
 | Intent | Evaluation |
 | --- | --- |
@@ -760,11 +759,8 @@ When nobody waits for the answer, the same refusal can come at every look. It is
 only when its code, an account or a reason differs from the role's last decision. A changed time
 alone is not news, and an admitted decision in between ends the comparison.
 
-Only the plan's choices are recorded. Until ADE-557 a launch the plan did not choose has no
-record: an account the person named or had chosen earlier, a session that stays on its own
-account, and every launch in a project without a plan. A reader therefore compares the
-`generation` of a decision's last outcome with the agent's current one and shows nothing when
-they differ, so an older reason never stands for the current agent.
+Only the plan's choices are recorded. A launch that the plan did not choose has no row, and
+[the next section](#who-chose-the-account-of-a-running-agent) says what tells a person about it.
 
 | Record | Required fields |
 | --- | --- |
@@ -786,11 +782,87 @@ executables, filesystem paths, credentials, transcript and vendor session IDs st
 this history. Display names are joined through existing ADE permissions when rendering.
 
 `slowed_from` is the one source for what a person reads about slowing down at an agent. A role
-that started elsewhere shows it from the decision of its current generation. A refused start
-returns it in the details of `no_account` beside the candidates and `retry_at`, and a queued
-dispatch shows it with its task. A standing role that found no account carries the reason in its
-skipped accounts ([Accounts §5.3](accounts.md#53-the-admission-rule-and-choosing-the-target)).
-The words are in [Usage §2.8](usage.md#28-pace-near-the-limit).
+that runs elsewhere has it in `active` of `account.plan.preview`. A refused start returns it in the
+details of `no_account` beside the candidates and `retry_at`, and the preview of a start that the
+plan cannot place has it beside `next: null`. A role that found no account carries the reason in
+its skipped accounts ([Accounts §5.3](accounts.md#53-the-admission-rule-and-choosing-the-target)).
+No task waits for the end of a slowdown: a dispatch that finds no account is refused to its caller,
+and a queued one goes on with the session's own account. The words are in
+[Usage §2.8](usage.md#28-pace-near-the-limit).
+
+### Who chose the account of a running agent
+
+Event: an agent runs on an account that somebody named, or on the one a person once chose for its
+role. The person sees nothing and cannot tell whether they chose it or ADE did.
+
+The store answers this without a new record. Every generation keeps the account it started on, and
+the ID of the plan's decision when there was one. The role keeps the account the person chose for
+it, written with the launch or the finished move that used it. So `account.plan.preview` of a role
+returns the answer in `active`, the account of the generation that runs now:
+
+| Field | Value |
+| --- | --- |
+| `active.chosen_by` | `person`: the account is the person's choice for the role. `plan`: it is not, and the plan chose it for a launch of the current stay. Omitted when neither holds, and by an older core. |
+| `active.slowed_from` | With `plan` only: `slowed_from` of the newest decision of the current stay, in the form of the refusal's details, `until` as a timestamp. Omitted when that decision has none or its row has passed its retention. |
+
+**An old record never explains the agent that runs now.** The current stay is the unbroken run of
+the role's launches, up to the current one, on the account it runs on. A launch on another account,
+or on none that ADE knows, ends it. Only a decision of a launch in the stay counts, so a reason from
+before the agent left an account does not come back with it. A restored window, a recovery on the
+own account, "Restart and go on" and a queued task go on in the same stay: the agent is still there
+for the reason it came, and the reason outlives a restart of ADE. `outcome` of the same answer, the
+last switch, follows the rule too. A finished switch is returned while the role is in the stay that
+it began, and a failed one until the next launch after it.
+
+| How a launch got its account | Row in pick history | What tells the person |
+| --- | --- | --- |
+| The plan chose it: a start, a relaunch, a replacement, a move or a recovery | Its decision, as above | `plan`; after a switch also `outcome` |
+| The person named it: a start, a relaunch, a replacement or `account.move` | None. The launch or the finished move writes the choice to the role | `person` |
+| The person had chosen it earlier | None. The role has the choice | `person` |
+| Another role or a command line session named it | None. The store does not tell it from a session on its own account | Omitted. The tab's header says who started the role |
+| The same session goes on where it lives: a press while the account has room, "Restart and go on" (also by the core when a limit has reset), a queued task, a recovery on the own account, a restored window | None. Nobody chose anything | The answer of the stay it goes on with |
+| A past session that ADE takes up | None | `person` when they named the account, else omitted |
+| A move that goes back | None for the return. A decision behind the move settles unverified | `outcome`, until the next launch |
+| Any of these, refused | None. Nothing starts, and the refusal names the account and the reason | An agent that still runs keeps its answer |
+| Any launch in a project without a plan | None. The order of [Accounts §3.1](accounts.md#31-launch-account-order) gives the account | Nothing: the tab does not ask for this preview |
+| A preview | None. Nothing starts | |
+
+There is no store step and there are no new rows. The preview reads the launches of one terminal, one
+row of the role's accounts and one decision, all by key. The other form, a `hand` row for each such
+launch, was not taken. A selection needs a model and a pool, which these launches may not have. The
+entries of `pick.history` are a closed set that every reader would have to learn. The row would
+also say again what the launch and the role already keep, and outlive both with its task.
+
+#### What the agent's tab says
+
+The person's choice stands in the row of the current account and adds no line. The reason for
+another account takes the place of the line about the last switch, so there is one line or none.
+
+| Case | Russian | English |
+| --- | --- | --- |
+| `chosen_by: person`, in the row «Сейчас» (“Current”) after the account | «выбрали вы» | “you chose it” |
+| `slowed_from` | The two sentences of [Usage §2.8](usage.md#28-pace-near-the-limit), "started elsewhere" and `claude_reserve` | |
+| `outcome`, unchanged | «Переключил с {откуда} на {куда}» and the lines beside it | “Switched from {from} to {to}” |
+| `chosen_by: plan` without a reason, or omitted | Nothing | |
+
+The line shows the first of these that applies:
+
+1. The window's own move while it runs, and a switch that failed, as before.
+2. `slowed_from`, when it names another account than the current one, `until` has not passed, no
+   blocked move stands in the tab, and the last switch, if there is one, left that same account.
+3. A finished switch.
+
+So a switch away from the slowed account reads once, with its reason. When the agent left an
+account at its limit and only passed over a slowed one, the switch is what the person sees, and
+Limits shows the slowed account. While a move is blocked, its list already names each slowed
+account with its time.
+
+`active` is null for an agent that does not run, and the tab then says what the next start takes,
+with «этот аккаунт выбрали вы» (“the account you chose”) where it applies. The two never stand
+together. The line of a switch stands in the tab's header alone, which every view of the agent has
+above it, also beside an open dialogue and on a phone. A window asks again when the generation or
+the state of the session changes, as before, and when `account.move.updated` ends a move: that end
+writes the person's choice, and a move that goes back changes nothing else in the tab.
 
 ## Private tools and platform proof
 
@@ -832,3 +904,5 @@ Sizes are estimates in changed lines, including the acceptance cases in the name
 | R5a store, wire and history | New `crates/ade-core/src/{store,wire,cli}/pick.rs`, next schema migration, `crates/ade-core/src/ipc/dispatch/pick_calls.rs`, Control grants, and `contracts/core-ipc/pick.schema.json` with named conformance fixtures. Implement policy, hold, exception and history operations. Move the five planned hold, exception and history entries from Control §4.5 into the §4.3 matrix with the Rust grants, handlers and scoped request examples. | M, 500–800. R4 schema and task/role references. | Reject stale policy replacement, scope PM hold management and owner-word recording, check the 30-day and last-room boundaries, and prove history, restart and idempotency on native runners. |
 | R5b launch integration | `crates/ade-core/src/wire/agents.rs`, `ipc/dispatch.rs`, `cli/roles.rs`, `pty/lifecycle/roles.rs`, task dispatch and R3/R6 call sites. Add `crates/ade-core/src/pick/admission_tests.rs`. | M, 600–800. R4 and R5a, task/launch receipts, provisional ADE-272/R3/R6 interfaces, W1–W3 for Windows launch. | One receipt across resends/restart. Audit explicit starts and check all non-owner launch paths. Prove no process after a failed audit write or stale gate, an independent reviewer, shared successor ranking, fresh cross-client handover, same-session continue, and named no-room reasons. With Fable disabled, a dated exception admits Fable high in research for the named start despite the absent row and a lower effort ceiling. A different start still refuses it. |
 | R5c owner editor | New `ui/src/core/PickPolicySettings.tsx`, registered by `ui/src/core/settings-registry.ts`, with the policy and hold bindings and named hosted screenshot spec under `ui/e2e/`. | M, 350–650. R5a. | Edit, validate, repair and save with revision conflicts visible. Show active holds and last-room confirmation. Capture the rendered Settings screen in Russian and English at 390, 1024, 1200 and 1440 px with the rail open on desktop. Models history presentation has its own screen change. |
+| ADE-557 who chose the account | `pty/lifecycle/managed_plan.rs` (`preview`, `switch_outcome`), one read of the current stay in `store/pick.rs`; `ui/src/accounts/AccountPlanStatus.tsx`, `ui/src/ipc/store.ts`, `ui/src/data/{core,projects}-source.ts`, `ui/src/i18n/{ru,en}.ts`. `active.chosen_by`, the rule for `outcome`, the mark in the row of the current account, the question asked again when a move ends. | S, 450–650, most of it cases. No schema step. | New core cases: an account named at the start and one chosen earlier give `person`, also after a restart of the core; a start of the plan gives `plan`, and still does after a restart; a role that names another account gives nothing and leaves the person's choice; a move by hand gives `person` in a window that did not start it; a move that goes back is said until the next launch; an agent that left an account and came back shows neither the old decision nor the old switch. New unit and browser cases: the row in both languages at 390 and 1440 px, running and stopped. No old case is expected to change: `a_start_on_an_account_the_person_named_has_no_record` states the contract now. |
+| ADE-519 what slowing down did to an agent | The same files, then `managed_plan/route.rs` (`preview_launch`), `ui/src/core/{holds,launch-account}.ts`, `RoleTabHeader.tsx`. `active.slowed_from`, `slowed_from` of a preview without an account, the line at the agent and the words of a refusal. | S, 450–650. After ADE-557. The sentence about Limits comes with ADE-518. | New core cases: a start on the second account has `slowed_from` in `active`, also after a restart; an account of the person has none; the three previews have it when every account is slowed, and none when a limit is the reason. New unit cases: each row of the order of the line, `until` passed and unknown, the same account, `claude_reserve`, a blocked move. New browser cases in both languages at 390 and 1440 px: the line at the agent, a refused start and a refused restart, a form before the press. No old case is expected to change, since none gives a page `slowed_from`. |

@@ -203,16 +203,20 @@ The row shows a chip while the account is slowed now or runs at `full`. The deta
 | the same, `no_weekly_window` | «Замедление не снято: для этого аккаунта клиент не сообщает недельный лимит, поэтому неизвестно, когда вернуть замедление.» | “The slowdown is still on: the client reports no weekly limit for this account, so there is no known time to bring the slowdown back.” |
 | the same, `signed_out` | «Замедление не снято: сначала войдите в этот аккаунт.» | “The slowdown is still on: sign in to this account first.” |
 
-At an agent the same reason lines follow these, from `slowed_from` of its decision (pick.md, "Decision history"):
+At an agent the words come from `slowed_from`. Where each stands, and which line gives way to it, is in [pick.md](pick.md#what-the-agents-tab-says).
 
 | Place | Russian | English |
 | --- | --- | --- |
 | started elsewhere | «Агент работает на «{куда}»: аккаунт «{откуда}» замедлен до {время}.» | “The agent runs on “{to}”: account “{from}” is slowed down until {time}.” |
-| start refused, or a task waits | «Агент не запущен: лимит подходящего аккаунта на исходе. Запустить можно будет {время}. Замедление снимается в разделе «Лимиты».» | “The agent did not start: the suitable account is close to its limit. A start is possible {time}. You can turn the slowdown off in Limits.” |
+| start refused | «Агент не запущен: лимит подходящего аккаунта на исходе. Запустить можно будет после {время}. Замедление снимается в разделе «Лимиты».» | “The agent did not start: the suitable account is close to its limit. You can start it after {time}. You can turn the slowdown off in Limits.” |
+| the same, and the role's earlier agent works on | «Агент не перезапущен и работает как раньше: лимит подходящего аккаунта на исходе. Запустить можно будет после {время}. Замедление снимается в разделе «Лимиты».» | “The agent was not restarted and goes on as before: the suitable account is close to its limit. You can start it after {time}. You can turn the slowdown off in Limits.” |
+| before the press, when the plan names no account for that reason | «По плану проекта: лимит подходящего аккаунта на исходе. Запустить можно будет после {время}.» | “By the project plan: the suitable account is close to its limit. You can start it after {time}.” |
 | skipped account of a role that waits | «Лимит этого аккаунта на исходе, остаток сохранён до {время}.» | “This account is close to its limit, and the rest is kept until {time}.” |
 | `claude_reserve` | «На аккаунтах Claude осталось мало лимита, он оставлен для других задач. Агент работает на другой модели.» | “Little of the limit is left on the Claude accounts, and it is kept for other tasks. The agent runs on another model.” |
 
-The offer to turn the slowdown off appears only for an agent whose start `full` pace covers, and only to a person. Without a known time the sentence with {время} is left out.
+In the first line {время} is `slowed_from.until`. In a refusal and before a press it is `retry_at`, when a start is possible by everything the plan checks; without one that sentence is left out. The time is a bare hour or date, since the sentence has its own «после» (“after”). The words of a slowdown come before those of a hold, an overloaded model or a chosen client, since `slowed_from` names the account that would have started. The account list of a form keeps its short item.
+
+The offer to turn the slowdown off appears only once Limits has the switch, only for an agent whose start `full` pace covers, and only to a person.
 
 ## 3. «Расход»
 
