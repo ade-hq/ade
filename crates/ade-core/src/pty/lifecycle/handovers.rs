@@ -4,7 +4,8 @@ use std::io::Write;
 
 use crate::{
     handover::{self, NOTE_LIMIT, PackPaths, Snapshot},
-    store::{HandoverAccount, HandoverRecord, HandoverRequestRecord, PreparedLaunch},
+    store::{HandoverAccount, HandoverRecord, HandoverRequestRecord, HandoverSide, PreparedLaunch},
+    wire::accounts::ResolveArgs,
     wire::agents::{
         AdapterHandoverAction as Action, AdapterHandoverFailure, AdapterHandoverKind,
         AdapterHandoverNote as Note, AdapterHandoverNoteMode, AdapterHandoverNoteReason as Reason,
@@ -13,6 +14,7 @@ use crate::{
         AdapterVerification, HandoverConfirmArgs, HandoverConfirmResult, RelaunchArgs,
     },
     wire::common::is_code,
+    wire::projects::ProjectOrigin,
 };
 
 use super::{roles::*, *};
@@ -624,6 +626,11 @@ impl Manager {
                 refuse_held(&db, snapshot.to.account_id.as_deref())?;
                 (role, terminal, snapshot, location, sandbox)
             };
+            // A routed account has been weighed. One that the person named, or that the launch order
+            // gives without a plan, has not, and the start would refuse it after the agent ended.
+            if route.is_none() {
+                refuse_unusable(service, store, &project, &terminal, &snapshot.to, args)?;
+            }
             let session = self.session(&terminal)?;
             super::moves::refuse_moving(&session)?;
             let id = Uuid::now_v7();
@@ -1510,6 +1517,34 @@ fn relaunch_sandbox(
     )?;
     super::roles::sandbox_preflight(service, sandbox.mode, store, worktree)?;
     Ok(sandbox)
+}
+
+/// The launch's own refusals of the account that a replacement goes to, asked as its start asks
+/// them. A sandbox project's replay runs without an account.
+fn refuse_unusable(
+    service: &Service,
+    store: &SharedStore,
+    project: &str,
+    terminal: &TerminalRecord,
+    to: &HandoverSide,
+    args: &RelaunchArgs,
+) -> Result<()> {
+    let origin = {
+        let db = store.lock().expect("store poisoned");
+        role_project_record(&db, project)?.origin
+    };
+    if origin == ProjectOrigin::Sandbox {
+        return Ok(());
+    }
+    let resolve = ResolveArgs {
+        client: to.client,
+        account_id: args.account_id.clone(),
+        role_id: Some(args.role_id.clone()),
+        project_id: Some(project.into()),
+    };
+    service.refresh_role_account(&resolve);
+    let managed = crate::pty::managed::launch_mode(service, terminal, to.client, None)?;
+    crate::claude::LaunchAccount::check(service, &resolve, true, managed).map(|_| ())
 }
 
 fn refuse_held(store: &Store, account: Option<&str>) -> Result<()> {
