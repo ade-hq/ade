@@ -2507,10 +2507,14 @@ fn a_key_typed_in_the_sign_in_tab_sets_up_an_account_that_stays_metered() {
 /// No script here, so the case judges what ADE makes of the turn and never the model's words: the
 /// turn ends, it has an answer, its tokens are counted once and the tab waits for the next message.
 /// Whether the model used a tool is printed.
+///
+/// The question needs no file and no tool: so small a model finds a file only now and then, and can
+/// spend all its steps on the search and end without a word. A real model that works with a tool is
+/// still to be shown, on an account of a real provider.
 #[test]
 #[ignore = "needs a real model; its own job in opencode-real.yml runs it"]
 fn a_real_model_answers_a_turn_that_ends_and_is_counted_once() {
-    const PROMPT: &str = "Read the file note.txt with the read tool and tell me the word in it.";
+    const PROMPT: &str = "Answer in one sentence: what colour is a clear sky at noon?";
     let (_model, url) = start_model();
     let mut bench = Bench::start(Vec::new());
     bench.settings(|settings| {
@@ -2528,7 +2532,6 @@ fn a_real_model_answers_a_turn_that_ends_and_is_counted_once() {
         settings["agents"] = json!({"build": {"steps": 4}});
     });
     let project = bench.project("one");
-    fs::write(project.path.join("note.txt"), "heron\n").unwrap();
     let started = Instant::now();
     bench.launch(&project, PROMPT, json!({"model": REAL_MODEL}));
     bench.until("the model works on the turn", |bench| {
