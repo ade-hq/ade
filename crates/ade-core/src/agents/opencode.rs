@@ -1,4 +1,4 @@
-//! The pinned OpenCode 2 adapter. The registry keeps normal product admission disabled.
+//! The pinned OpenCode 2 adapter. The registry says on which systems it starts.
 
 pub(crate) mod choice;
 mod files;

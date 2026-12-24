@@ -262,7 +262,7 @@ async fn an_existing_role_changes_only_when_the_owner_applies_the_setting() {
     let free = json!({"permission":"full"});
     start(&mut owner, &pair, "free", free.clone()).await;
     last_launch(&core);
-    // OpenCode starts nothing here yet, so two roles come to it in the store.
+    // OpenCode has no account here, so two roles come to it in the store.
     for (key, profile) in [("carried", free), ("open", Value::Null)] {
         let started = start(&mut owner, &pair, key, profile).await;
         last_launch(&core);

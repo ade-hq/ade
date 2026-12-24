@@ -290,18 +290,22 @@ async fn a_refusal_that_no_account_changes_comes_before_the_plan() {
     let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
     let handover = json!({"note":"skip", "confirm":true});
     // The project folder is the main worktree, which has no worktree sandbox.
-    let presses = [
-        json!({"client":"open_code2"}),
-        json!({"client":"open_code2", "handover":handover}),
+    let mut presses = vec![
         json!({"sandbox":"worktree"}),
         json!({"session":"resume", "sandbox":"worktree"}),
         json!({"sandbox":"worktree", "handover":handover}),
     ];
+    // Where OpenCode starts, no client is refused for itself.
+    let sandboxes = presses.len();
+    if !AccountClient::OpenCode2.definition().launch_available {
+        presses.push(json!({"client":"open_code2"}));
+        presses.push(json!({"client":"open_code2", "handover":handover}));
+    }
     let mut with_room = Vec::new();
     for press in &presses {
         with_room.push(role.relaunch(&mut owner, 1, press.clone()).await["error"].clone());
     }
-    for refused in &with_room[..2] {
+    for refused in &with_room[sandboxes..] {
         assert_eq!(
             refused["details"]["reason"], "qualification_pending",
             "{refused}"

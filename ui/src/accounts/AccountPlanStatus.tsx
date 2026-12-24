@@ -68,6 +68,8 @@ export function planReason(reason: string) {
     case "platform_path_unavailable":
     case "qualification_pending":
       return text.clientUnavailable;
+    case "client_not_chosen":
+      return text.clientNotChosen;
     case "billing_unverified":
       return text.billing;
     case "account_held":

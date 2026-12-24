@@ -1,0 +1,478 @@
+// ADE-572: where a person picks the client of an agent, OpenCode 2 stands by what this computer
+// has: with an account it can be chosen, installed without one it is named with what is missing,
+// and on a system where adehq does not start it, it is not in the list.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type {
+  Common_Account,
+  Common_AccountClientInfo,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+import { shot } from "./support/core-build";
+import {
+  accounts,
+  addControlCore,
+  ago,
+  controlRequests,
+  detectClients,
+  mainAccount,
+  roles,
+  singleId,
+  teamId,
+  terminals,
+  workerRole,
+  workerTerminal,
+  type ControlSetup,
+} from "./support/control-core";
+
+/** The same words as in `ui/src/i18n`, so that a change there is seen here. */
+const labels = {
+  ru: {
+    locale: "ru-RU",
+    reason: "Сначала добавьте аккаунт OpenCode: «Настройки» → «Аккаунты».",
+    client: "Клиент",
+    wizardClient: "CLI агента",
+    team: /^Команда/,
+    account: "Аккаунт",
+    agents: "Агенты",
+    add: "Добавить роль",
+    name: "Название роли",
+    role: "Ревьюер",
+    start: "Запустить",
+    openStart: "Запустить агента",
+    more: "Ещё действия",
+    replace: "Заменить агента…",
+    replaceForm: "Заменить агента",
+    now: "сейчас",
+    noIntroduction:
+      "OpenCode эту вводную пока не получает. Важное напишите агенту первым сообщением.",
+  },
+  en: {
+    locale: "en-US",
+    reason: "Add an OpenCode account first: Settings → Accounts.",
+    client: "Client",
+    wizardClient: "Agent CLI",
+    team: /^Team/,
+    account: "Account",
+    agents: "Agents",
+    add: "Add role",
+    name: "Role name",
+    role: "Reviewer",
+    start: "Start",
+    openStart: "Start the agent",
+    more: "More actions",
+    replace: "Replace agent…",
+    replaceForm: "Replace agent",
+    now: "now",
+    noIntroduction:
+      "OpenCode does not get this introduction yet. Put anything important in your first message.",
+  },
+} as const;
+
+const openCode = "OpenCode 2";
+const claude = accounts.find((item) => item.id === mainAccount)!;
+const openCodeAccount: Common_Account = {
+  ...claude,
+  id: "01a254bc-f780-7006-8006-1c0000000572",
+  client: "open_code2",
+  label: openCode,
+  home: {
+    ...claude.home,
+    path: "/accounts/open_code2",
+    canonical_path: "/accounts/open_code2",
+  },
+};
+
+/** The core's word on OpenCode: where it starts, and on macOS and Windows. */
+function found(state: "installed" | "missing" | "off"): {
+  clients: Common_AccountClientInfo[];
+} {
+  return {
+    clients: [
+      {
+        client: "open_code2",
+        installed: state === "installed",
+        program: state === "installed" ? "/usr/local/bin/opencode2" : null,
+        version: null,
+        home_variable: null,
+        default_home: "/home/user/.config/opencode",
+        multi_account: true,
+        checked_at: ago(1),
+        ...(state === "off" && {
+          launch_available: false,
+          home_variables: [
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+          ],
+        }),
+      },
+    ],
+  };
+}
+
+/** The worker's stopped tab on `client`. */
+function worker(
+  client: "claude_code" | "open_code2",
+): Pick<ControlSetup, "roles" | "terminals"> {
+  const source = terminals.find((item) => item.id === workerTerminal);
+  if (!source?.agent) throw new Error("Missing the worker's tab");
+  const tab: Common_Terminal = {
+    ...source,
+    state: "exited",
+    exit: {
+      status: { kind: "unix_code", code: 0 },
+      reason: "closed",
+      forced: false,
+      at: ago(1),
+    },
+    agent: { ...source.agent, client, state: "ended", notes: [] },
+  };
+  return {
+    terminals: [tab],
+    roles: roles
+      .filter((item) => item.project_id === teamId)
+      .map((item) =>
+        item.id === workerRole
+          ? {
+              ...item,
+              client,
+              state: "ended",
+              control: { ...item.control!, launch: null },
+            }
+          : item,
+      ),
+  };
+}
+
+async function open(page: Page, path: string, setup: Partial<ControlSetup>) {
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [claude],
+    ...worker("claude_code"),
+    ...setup,
+  });
+  await page.goto(path);
+}
+
+/** How often the page has read what is installed. */
+const detections = (page: Page) =>
+  page.evaluate(() => Number(Reflect.get(window, "ADE_CONTROL_DETECTIONS")));
+
+/** The field's list, open, with every client that was always there. */
+async function openList(form: Locator, name: string) {
+  const field = form.getByRole("combobox", { name, exact: true });
+  await field.scrollIntoViewIfNeeded();
+  await field.click();
+  const list = form.getByRole("listbox", { name, exact: true });
+  for (const other of [/^Claude/, /^Codex/, /^Qwen Code/, /^Antigravity/])
+    await expect(list.getByRole("option", { name: other })).toHaveCount(1);
+  return {
+    field,
+    list,
+    option: list.getByRole("option", { name: /^OpenCode 2/ }),
+  };
+}
+
+/** The row names the client and what is missing, and a press on it chooses nothing. */
+async function expectNeedsAccount(
+  { field, list, option }: Awaited<ReturnType<typeof openList>>,
+  reason: string,
+) {
+  await expect(option).toHaveAttribute("aria-disabled", "true");
+  await expect(option.locator(".dropdown-option-hint")).toHaveText(reason);
+  const before = await field.innerText();
+  // Playwright waits for an enabled element; a person can press this one.
+  await option.click({ force: true });
+  await expect(list).toBeVisible();
+  await expect(field).toHaveText(before);
+}
+
+for (const language of ["ru", "en"] as const) {
+  const text = labels[language];
+  for (const width of language === "ru" ? [390, 1440] : [390]) {
+    test.describe(`OpenCode 2 in the forms, ${language} at ${String(width)}px`, () => {
+      test.use({
+        locale: text.locale,
+        viewport: { width, height: width === 390 ? 844 : 950 },
+      });
+      test.beforeEach(async ({ page }) => {
+        await page.addInitScript((value) => {
+          localStorage.setItem("ade.ui.language.v1", value);
+        }, language);
+      });
+
+      const frame = async (page: Page, path: string) => {
+        await page.evaluate(() => document.fonts.ready);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, { path, animations: "disabled" });
+      };
+      const picture = (name: string) =>
+        `opencode-start-${name}-${language}-${String(width)}.png`;
+
+      const roleForm = async (page: Page, setup: Partial<ControlSetup>) => {
+        await open(page, `/?project=${teamId}&tab=agents`, setup);
+        const panel = page.getByRole("tabpanel", { name: text.agents });
+        await panel
+          .getByRole("button", { name: text.add, exact: true })
+          .click();
+        return panel.getByRole("form", { name: text.add });
+      };
+
+      test("a role starts on OpenCode 2 once it has an account", async ({
+        page,
+      }, info) => {
+        const form = await roleForm(page, {
+          accounts: [claude, openCodeAccount],
+          ...found("installed"),
+          launches: ["started"],
+        });
+        await form.getByRole("textbox", { name: text.name }).fill(text.role);
+        const { field, option } = await openList(form, text.client);
+        await expect(option).not.toHaveAttribute("aria-disabled", "true");
+        await expect(option.locator(".dropdown-option-hint")).toHaveCount(0);
+        await frame(page, info.outputPath(picture("role-account")));
+        await option.click();
+        await expect(field).toHaveText(openCode);
+        // Only the one agent of a project has the introduction that OpenCode does not get.
+        await expect(form.getByText(text.noIntroduction)).toHaveCount(0);
+        await frame(page, info.outputPath(picture("role-chosen")));
+        const account = form.getByRole("combobox", {
+          name: text.account,
+          exact: true,
+        });
+        await account.click();
+        await expect(
+          form.getByRole("option", { name: /^OpenCode 2/ }),
+        ).toHaveCount(1);
+        await account.press("Escape");
+        // The account says it all: nothing else is asked.
+        expect(await detections(page)).toBeNaN();
+        await form
+          .getByRole("button", { name: text.start, exact: true })
+          .click();
+        await expect(form).toBeHidden();
+        expect(
+          (await controlRequests(page))
+            .filter((item) => item.op === "agent.start")
+            .map((item) => item.args),
+        ).toEqual([expect.objectContaining({ client: "open_code2" })]);
+      });
+
+      test("a role's form names what OpenCode 2 lacks", async ({
+        page,
+      }, info) => {
+        const form = await roleForm(page, found("installed"));
+        const opened = await openList(form, text.client);
+        await expectNeedsAccount(opened, text.reason);
+        await frame(page, info.outputPath(picture("role-needs-account")));
+        // The keys pass it by, too.
+        await opened.field.press("End");
+        await opened.field.press("Enter");
+        await expect(opened.field).toHaveText(/^Antigravity/);
+        expect(await detections(page)).toBe(1);
+      });
+
+      test("a role's form has no OpenCode 2 where adehq does not start it", async ({
+        page,
+      }) => {
+        const form = await roleForm(page, found("off"));
+        await expect.poll(() => detections(page)).toBe(1);
+        const { option } = await openList(form, text.client);
+        await expect(option).toHaveCount(0);
+      });
+
+      test("OpenCode 2 that is not installed stands as every other client", async ({
+        page,
+      }) => {
+        const form = await roleForm(page, found("missing"));
+        const { option } = await openList(form, text.client);
+        await expect(option).toHaveCount(1);
+        await expect(option).not.toHaveAttribute("aria-disabled", "true");
+        await expect(option.locator(".dropdown-option-hint")).toHaveCount(0);
+      });
+
+      test("the single agent's form names what OpenCode 2 lacks", async ({
+        page,
+      }, info) => {
+        await open(page, `/?project=${singleId}`, {
+          ...found("installed"),
+          launches: ["started"],
+        });
+        await page
+          .getByRole("button", { name: text.openStart, exact: true })
+          .click();
+        const form = page.locator(".single-agent-start:visible");
+        await expectNeedsAccount(
+          await openList(form, text.client),
+          text.reason,
+        );
+        await frame(page, info.outputPath(picture("single-needs-account")));
+        expect(await detections(page)).toBe(1);
+      });
+
+      test("opened again, a form reads anew what is installed", async ({
+        page,
+      }) => {
+        await open(page, `/?project=${singleId}`, found("missing"));
+        const toggle = page.getByRole("button", {
+          name: text.openStart,
+          exact: true,
+          expanded: false,
+        });
+        const form = page.locator(".single-agent-start:visible");
+        await toggle.click();
+        await expect.poll(() => detections(page)).toBe(1);
+        const { field, option } = await openList(form, text.client);
+        await expect(option).not.toHaveAttribute("aria-disabled", "true");
+        await field.press("Escape");
+
+        // The person closes the form, installs OpenCode and opens the form again.
+        await page
+          .getByRole("button", {
+            name: text.openStart,
+            exact: true,
+            expanded: true,
+          })
+          .click();
+        await expect(form).toHaveCount(0);
+        await detectClients(page, found("installed").clients);
+        await toggle.click();
+        await expect.poll(() => detections(page)).toBe(2);
+        await expectNeedsAccount(
+          await openList(form, text.client),
+          text.reason,
+        );
+        expect(await detections(page)).toBe(2);
+      });
+
+      /** The agents step of a new project, whose agents were all picked on `client`. */
+      const wizard = async (
+        page: Page,
+        mode: "team" | "single",
+        client: "claude_code" | "open_code2",
+        setup: Partial<ControlSetup>,
+      ) => {
+        await page.addInitScript(
+          (draft) => {
+            sessionStorage.setItem("ade.newProject", JSON.stringify(draft));
+          },
+          {
+            title: "Shop",
+            folder: "shop",
+            mode,
+            agents: Object.fromEntries(
+              ["pm", "lead", "agent"].map((agent) => [
+                agent,
+                { client, account: "", model: "", prompt: null },
+              ]),
+            ),
+          },
+        );
+        await open(page, "/?new=agents", { ...setup, createProject: true });
+        return async (agent: "pm" | "lead" | "agent") => {
+          const row = page.locator(`[data-agent="${agent}"]`);
+          await row.locator("button[aria-expanded]").first().click();
+          return row.locator(".wizard-agent-fields");
+        };
+      };
+
+      test("the new project's rows name what OpenCode 2 lacks, read once", async ({
+        page,
+      }, info) => {
+        const fields = await wizard(
+          page,
+          "team",
+          "claude_code",
+          found("installed"),
+        );
+        for (const agent of ["pm", "lead"] as const) {
+          const opened = await openList(await fields(agent), text.wizardClient);
+          await expectNeedsAccount(opened, text.reason);
+          if (agent === "pm")
+            await frame(page, info.outputPath(picture("wizard-needs-account")));
+          await opened.field.press("Escape");
+        }
+        expect(await detections(page)).toBe(1);
+      });
+
+      test("only a new project's one agent is said to miss its introduction", async ({
+        page,
+      }, info) => {
+        const setup = {
+          accounts: [claude, openCodeAccount],
+          ...found("installed"),
+        };
+        const fields = await wizard(page, "single", "open_code2", setup);
+        const own = await fields("agent");
+        await expect(own.getByText(text.noIntroduction)).toBeVisible();
+        await frame(page, info.outputPath(picture("wizard-single-chosen")));
+
+        // A team's agents get theirs as the first message.
+        await page.getByRole("radio", { name: text.team }).check();
+        for (const agent of ["pm", "lead"] as const) {
+          const field = await fields(agent);
+          await expect(
+            field.getByRole("combobox", {
+              name: text.wizardClient,
+              exact: true,
+            }),
+          ).toHaveText(openCode);
+          await expect(field.getByText(text.noIntroduction)).toHaveCount(0);
+        }
+      });
+
+      const replaceForm = async (page: Page, setup: Partial<ControlSetup>) => {
+        await open(
+          page,
+          `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+          { launches: ["started"], handoverFiles: [], ...setup },
+        );
+        const header = page.locator(".project-terminals .role-tab-header");
+        await header
+          .getByRole("button", { name: text.more, exact: true })
+          .click();
+        await header
+          .getByRole("button", { name: text.replace, exact: true })
+          .click();
+        return header.getByRole("form", { name: text.replaceForm });
+      };
+
+      test("the replace panel names what OpenCode 2 lacks", async ({
+        page,
+      }, info) => {
+        const form = await replaceForm(page, found("installed"));
+        await expectNeedsAccount(
+          await openList(form, text.client),
+          text.reason,
+        );
+        await frame(page, info.outputPath(picture("replace-needs-account")));
+        expect(await detections(page)).toBe(1);
+      });
+
+      // Its account may be gone, or the project may come from another system.
+      for (const state of ["installed", "off"] as const)
+        test(`a role on OpenCode 2 keeps its client in the replace panel, ${state}`, async ({
+          page,
+        }) => {
+          const form = await replaceForm(page, {
+            ...worker("open_code2"),
+            ...found(state),
+          });
+          await expect.poll(() => detections(page)).toBe(1);
+          const { field, option } = await openList(form, text.client);
+          await expect(field).toHaveText(openCode);
+          await expect(option).toHaveAttribute("aria-selected", "true");
+          await expect(option).not.toHaveAttribute("aria-disabled", "true");
+          await expect(option.locator(".dropdown-option-hint")).toHaveText(
+            text.now,
+          );
+        });
+    });
+  }
+}

@@ -35,6 +35,7 @@ import {
   createModelOptions,
   heldModelOptions,
 } from "../clients/ModelPicker";
+import { createClientChoice } from "../clients/ClientChoice";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { modelName } from "../clients/model-name";
 import { HooksQuestion } from "../clients/HooksQuestion";
@@ -104,20 +105,6 @@ import {
 import type { RoleAdoption } from "./RoleAdoption";
 
 const text = strings.terminal.single;
-
-/** Every agent CLI the account record knows. */
-const offered: readonly Common_AccountClient[] = [
-  "claude_code",
-  "codex",
-  "qwen_code",
-  "antigravity",
-];
-const supported: readonly Common_AccountClient[] = [
-  "claude_code",
-  "codex",
-  "qwen_code",
-  "antigravity",
-];
 
 export function SingleAgent(props: {
   controls: ProjectTerminalActions;
@@ -1071,10 +1058,14 @@ export function StartForm(props: {
     warning: createUniqueId(),
     reason: createUniqueId(),
   };
+  const choice = createClientChoice(
+    props.controls.accounts,
+    () => props.open && !props.collapsed,
+  );
   const starts = createStarts(
     props.controls.accounts,
     props.controls.projectId,
-    supported,
+    choice.open,
     () => props.open && !selection()?.managed,
   );
   const resolved = () =>
@@ -1117,7 +1108,7 @@ export function StartForm(props: {
   const accounts = () =>
     accountsOf(
       props.controls.accounts()?.list(),
-      planGivesClient() ? supported : [ownClient()],
+      planGivesClient() ? choice.open() : [ownClient()],
     );
   const [accountId, setAccountId] = createSignal("");
   /** The account picked by name, of those the field offers. */
@@ -1315,18 +1306,9 @@ export function StartForm(props: {
                   ...(planned()
                     ? [{ value: "" as const, label: text.clientByPlan }]
                     : []),
-                  ...offered.map((each) => ({
-                    value: each,
-                    label: strings.accounts.clients[each],
-                    disabled: !supported.includes(each),
-                    hint: supported.includes(each)
-                      ? undefined
-                      : text.noAdapter(strings.accounts.clients[each]),
-                    icon: () => <ClientMark client={each} />,
-                  })),
+                  ...choice.options(client()),
                 ]}
                 onChange={(value) => {
-                  if (value && !supported.includes(value)) return;
                   const pick = value || undefined;
                   setAccountId("");
                   if (props.onClient) props.onClient(pick);

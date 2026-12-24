@@ -8,6 +8,7 @@ import type { Page } from "@playwright/test";
 import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
+  Common_AccountClientInfo,
   Common_AdapterHandoverFile,
   Common_AdapterRole,
   Common_ControlApproval,
@@ -568,6 +569,7 @@ type WaitingAction =
   "answer" | "ask" | "next" | "recover" | "release" | "settle";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
 type TerminalProbe = (terminal: Common_Terminal) => void;
+type ClientsProbe = (clients: Common_AccountClientInfo[]) => void;
 
 export type ControlSetup = {
   waiting?: WaitingFixture;
@@ -628,6 +630,11 @@ export type ControlSetup = {
   createProject?: boolean;
   /** The accounts of this core, in place of the shared ones. */
   accounts?: Common_Account[];
+  /**
+   * What `account.detect` says of the clients; without it the bridge refuses
+   * the read. `window.ADE_CONTROL_DETECTIONS` counts the answers.
+   */
+  clients?: Common_AccountClientInfo[];
   /**
    * Where Codex will ask about ADE's hooks at the next start: accounts, and
    * the waiting roles that start on one, by id.
@@ -816,6 +823,7 @@ function controlBridge(setup: BridgeSetup) {
   // While true the window's reconnects fail.
   let offline = false;
   const requests: { op: string; args: unknown }[] = [];
+  let detections = 0;
   const approvals = setup.approvals.map((item) => ({ ...item }));
   let sessions = [...setup.sessions];
   let consents = [...setup.consents];
@@ -1240,6 +1248,10 @@ function controlBridge(setup: BridgeSetup) {
     publish("terminal.updated", { terminal });
   };
   Object.assign(window, { ADE_CONTROL_TERMINAL: publishTab });
+  const setClients: ClientsProbe = (clients) => {
+    setup.clients = clients;
+  };
+  Object.assign(window, { ADE_CONTROL_CLIENTS: setClients });
 
   function answer(id: number, op: string, args: Record<string, unknown>) {
     if (
@@ -1288,6 +1300,14 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { worktrees: [] });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "account.detect":
+        if (!setup.clients) break;
+        Object.assign(window, { ADE_CONTROL_DETECTIONS: ++detections });
+        return reply(id, {
+          clients: setup.clients,
+          candidates: [],
+          scan_partial: false,
+        });
       case "usage.limits": {
         const limits = setup.usageLimits;
         if (!limits) break;
@@ -1832,6 +1852,17 @@ export function publishTerminal(page: Page, terminal: Common_Terminal) {
         window as unknown as { ADE_CONTROL_TERMINAL: TerminalProbe }
       ).ADE_CONTROL_TERMINAL(terminal),
     terminal,
+  );
+}
+
+/** From now on `account.detect` finds these clients, as after an installation. */
+export function detectClients(page: Page, clients: Common_AccountClientInfo[]) {
+  return page.evaluate(
+    (clients) =>
+      (
+        window as unknown as { ADE_CONTROL_CLIENTS: ClientsProbe }
+      ).ADE_CONTROL_CLIENTS(clients),
+    clients,
   );
 }
 

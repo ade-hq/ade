@@ -12,6 +12,7 @@ mod new_roles;
 mod open_code;
 mod open_wait;
 mod overloaded;
+mod paid_by_use;
 mod past_sessions;
 mod paused;
 mod permission;

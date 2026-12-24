@@ -1,5 +1,5 @@
 //! A generation ends with its private server, whatever ends it (adapters.md 6). Only an OpenCode
-//! launch starts such a server and OpenCode is switched off, so a running role gets one here.
+//! launch starts such a server and no real OpenCode runs here, so a running role gets one.
 use ade_platform::{
     Containment, ExitStatus, LaunchSpec, Members, PipedStdio, PlatformError, ProcessIdentity,
     ProcessTree, RecordedTree, Signal, StopReport, UnitState,

@@ -16,6 +16,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { createStarts, type Start } from "../accounts/StartAccounts";
+import { createClientChoice } from "../clients/ClientChoice";
 import { ClientMark } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import {
@@ -69,12 +70,6 @@ import type { ProjectTerminalActions } from "./ProjectTerminals";
 import "./handover.css";
 
 const text = strings.handover;
-const clients: readonly Common_AccountClient[] = [
-  "claude_code",
-  "codex",
-  "qwen_code",
-  "antigravity",
-];
 
 /** What the panel asks the header to send, after its own question if any. */
 export type HandoverSubmit = {
@@ -240,10 +235,14 @@ export function HandoverPanel(props: {
   };
 
   // Which clients can take the role: installed, with an account to use.
+  const choice = createClientChoice(
+    props.controls.accounts,
+    () => !props.sandbox,
+  );
   const starts = createStarts(
     props.controls.accounts,
     props.controls.projectId,
-    clients,
+    choice.open,
     () => !props.sandbox,
   );
   const clientOptions = (): DropdownOption<Common_AccountClient>[] => {
@@ -256,20 +255,14 @@ export function HandoverPanel(props: {
           icon: () => <ClientMark client={current()} />,
         },
       ];
-    return clients.map((each) => {
-      const reason =
-        each === current()
-          ? undefined
-          : clientReason(
-              starts.starts()?.find((entry) => entry.client === each)?.start,
-            );
-      return {
-        value: each,
-        label: strings.accounts.clients[each],
-        hint: each === current() ? text.now : reason,
-        disabled: Boolean(reason),
-        icon: () => <ClientMark client={each} />,
-      };
+    return choice.options(current()).map((option) => {
+      if (option.value === current())
+        return { ...option, hint: text.now, disabled: false };
+      const start = starts
+        .starts()
+        ?.find((entry) => entry.client === option.value)?.start;
+      const reason = option.hint ?? clientReason(start);
+      return { ...option, hint: reason, disabled: Boolean(reason) };
     });
   };
 

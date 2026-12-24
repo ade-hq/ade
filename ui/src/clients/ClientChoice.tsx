@@ -1,0 +1,82 @@
+// The client field of every form that starts an agent: the same clients, in the order of the
+// accounts screen, and the same reason beside one that cannot be chosen yet (ADE-572).
+import { createEffect, createMemo, createSignal } from "solid-js";
+import { accountClients } from "../accounts/clients";
+import type { AccountActions } from "../data/projects-source";
+import type {
+  Common_Account,
+  Common_AccountClient,
+  Common_AccountClientInfo,
+} from "../ipc/wire.generated";
+import type { DropdownOption } from "../shell/Dropdown";
+import { strings } from "../strings";
+import { ClientMark } from "./ClientMark";
+import { clientOffer } from "./client-offer";
+
+export function createClientChoice(
+  actions: () => AccountActions | null,
+  /** The form is on the screen; until then nothing is asked. */
+  shown: () => boolean = () => true,
+) {
+  const [found, setFound] = createSignal<readonly Common_AccountClientInfo[]>();
+  const accounts = () => actions()?.list() ?? [];
+  const offer = (client: Common_AccountClient) =>
+    clientOffer(client, accounts(), found());
+
+  // What is installed matters only while OpenCode has no account. A read that failed, as on a lost
+  // connection, is made again when the accounts come anew.
+  const [failed, setFailed] = createSignal<readonly Common_Account[]>();
+  const asked = createMemo(() => {
+    const current = shown() ? actions() : null;
+    if (!current || found() || offer("open_code2") === "open") return null;
+    return failed() === accounts() ? null : current;
+  });
+  createEffect(asked, (current) => {
+    if (!current) return;
+    let live = true;
+    current.detect().then(
+      ({ clients }) => {
+        if (live) setFound(clients);
+      },
+      () => {
+        if (live) setFailed(accounts());
+      },
+    );
+    return () => {
+      live = false;
+    };
+  });
+
+  // Closed, the form forgets what was found: a person installs OpenCode and opens it again.
+  createEffect(shown, (open) => {
+    if (open) return;
+    setFound(undefined);
+    setFailed(undefined);
+  });
+
+  /** Those a start can go to now. */
+  const open = createMemo(
+    () => accountClients.filter((client) => offer(client) === "open"),
+    { equals: (before, after) => before.join() === after.join() },
+  );
+
+  /** `current` stays in the list whatever was found: the form or the agent stands on it. */
+  const options = (
+    current?: Common_AccountClient,
+  ): DropdownOption<Common_AccountClient>[] =>
+    accountClients
+      .filter((client) => client === current || offer(client) !== "none")
+      .map((client) => ({
+        value: client,
+        label: strings.accounts.clients[client],
+        icon: () => <ClientMark client={client} />,
+        ...(offer(client) === "needsAccount" && {
+          disabled: true,
+          hint: strings.accounts.openCodeNeedsAccount,
+        }),
+      }));
+
+  return { open, options };
+}
+
+export type ClientChoice = ReturnType<typeof createClientChoice>;

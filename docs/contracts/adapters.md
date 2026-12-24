@@ -404,7 +404,7 @@ A project's one agent can have an introduction (projects.md 1.2). It is no promp
 | Codex | `-c developer_instructions=<text as a TOML string>` | See below for the person's own value. |
 | Qwen Code | `--append-system-prompt=<text>`, one argument | Left out below 0.29.9 (4.4), where an option the version lacks would stop the client. |
 | Antigravity CLI | `<generation_dir>/agy-workspace/.agents/plugins/ade/rules/introduction.md`, a rule of ADE's workspace plugin with `trigger: always_on` | Documented by the vendor, not recorded by ADE. Left out below 1.5.28, which gets no plugin (4.5). |
-| OpenCode 2 | not passed | ADE starts no OpenCode 2 role today. |
+| OpenCode 2 | not passed | Not built yet. The launch goes on without the text, and the trace has `introduction.unsupported`. |
 
 Codex reads one `developer_instructions`, and the command line outranks every file of the person's. ADE reads `config.toml` of the launch's home (`CODEX_HOME`, else `~/.codex`) and passes that value, the sentence of the role's answer language when it has one (2.1.2) and the introduction together, with a blank line between them. When this file is there and cannot be read or parsed, ADE does not pass the introduction at that launch, so the person's own value is never lost to it. ADE reads no other place. A value in the project's `.codex/config.toml`, in the person's profile, in the enterprise configuration or in the system's `config.toml` is hidden for a launch that has an introduction. A value in a legacy `managed_config.toml` outranks the command line and hides the introduction. The same holds for the answer language.
 
@@ -745,7 +745,7 @@ No adapter names a client's own helpers yet: which ones a client starts after it
 
 ### 6.8 OpenCode 2: which model gets the person's text (ADE-537)
 
-The rule: a person's text never goes to a model that they did not choose and that their settings do not name. OpenCode 2.4.1 and 2.5.1 break it by themselves. A client that has not listed all models yet takes the first one on its list, and without a sign-in that is a free model of OpenCode's own. OpenCode 2 is still switched off in ADE (`launch_available`); this section says what a launch does once it is on.
+The rule: a person's text never goes to a model that they did not choose and that their settings do not name. OpenCode 2.4.1 and 2.5.1 break it by themselves. A client that has not listed all models yet takes the first one on its list, and without a sign-in that is a free model of OpenCode's own. ADE starts OpenCode 2 on Linux alone (`launch_available`, accounts.md 2.1); this section says what a launch does there.
 
 The model of a launch, a resume included, is the first of these:
 

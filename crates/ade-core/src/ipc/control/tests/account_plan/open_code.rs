@@ -3,7 +3,7 @@
 use super::{role_profile::start_args, *};
 
 /// The role's running agent and its accounts, as the store has them for OpenCode.
-fn on_opencode(core: &Core, started: &Value, pair: &Pair) {
+pub(super) fn on_opencode(core: &Core, started: &Value, pair: &Pair) {
     let mut db = core.db();
     let stored = db.transaction().unwrap();
     for account in [&pair.first, &pair.second] {
