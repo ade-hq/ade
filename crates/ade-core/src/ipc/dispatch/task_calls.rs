@@ -826,6 +826,12 @@ impl Service {
         if !matches!(request, Request::TaskReturn(_)) {
             tasks::require_planner(caller, op)?;
         }
+        let checks = match request {
+            Request::TaskDispatch(call) => {
+                strictness::checks_of_task(self, shared, &call.args.task_id)
+            }
+            _ => true,
+        };
         for _ in 0..3 {
             let mut store = shared.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -1081,6 +1087,7 @@ impl Service {
                                 launch: Some(terminal),
                                 subject,
                                 review_pool: review_pool.as_ref(),
+                                checks,
                                 at,
                             },
                         )?;
@@ -1118,6 +1125,7 @@ impl Service {
                             launch: None,
                             subject,
                             review_pool: review_pool.as_ref(),
+                            checks,
                             at,
                         },
                     )?;

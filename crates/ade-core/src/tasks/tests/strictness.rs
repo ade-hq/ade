@@ -6,6 +6,8 @@ use crate::{
     wire::{accounts::AccountSignIn, common::Principal},
 };
 
+mod briefs;
+
 struct Shop<'a> {
     core: &'a Core,
     principal: Principal,

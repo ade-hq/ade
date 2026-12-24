@@ -194,7 +194,8 @@ Read it first: ade task show <KEY>
 [The person's own words[, for the whole order this task is a part of]: "<words>"]
 [Where the task is narrower than these words, follow the words for your part and say so.]
 [<note>]
-<the lines for every agent, strictness.md 5>[<the lines of the step in force>, not built yet]
+<the lines for every agent, strictness.md 5>[
+<the lines of the step in force, strictness.md 5>]
 Work in this folder. When you are done, commit.
 [Push your branch.]
 [Wait for the quick checks: ade event wait --ci <commit> --handin]
