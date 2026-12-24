@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use super::{EDITORS, Editor, absolute_dirs, unix_custom, unix_executable};
+use super::{EDITORS, Editor, Lines, absolute_dirs, find, lines_of, unix_custom, unix_executable};
 use crate::is_runnable_file;
 
 pub(super) struct Discovery {
@@ -31,22 +31,7 @@ impl Discovery {
     }
 
     pub(super) fn editors(&self) -> Vec<(&'static str, Editor)> {
-        let bundles: Vec<_> = self
-            .applications
-            .iter()
-            .flat_map(|dir| [dir.clone(), dir.join("JetBrains Toolbox")])
-            .flat_map(|dir| {
-                let mut entries: Vec<_> = fs::read_dir(dir)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| is_bundle(path))
-                    .collect();
-                entries.sort();
-                entries
-            })
-            .collect();
+        let bundles = self.bundles();
         let opener_available = is_runnable_file(&self.opener);
         EDITORS
             .iter()
@@ -68,6 +53,57 @@ impl Discovery {
                 Some((id, editor))
             })
             .chain(opener_available.then(|| ("system", Editor::new("Finder", self.opener.clone()))))
+            .collect()
+    }
+
+    /// `open -a` gives a line to no editor, so a file goes to the editor's own command line tool.
+    pub(super) fn file_editor(&self, id: &str) -> Option<Editor> {
+        let &(_, label, aliases) = EDITORS.iter().find(|(known, _, _)| *known == id)?;
+        let shim = aliases
+            .iter()
+            .find_map(|name| unix_executable(&self.path, OsStr::new(name)));
+        let lines = lines_of(id);
+        if let Some(shim) = shim {
+            return Some(Editor::new(label, shim).taking(lines));
+        }
+        let bundle = find_bundle(label, &self.bundles(), None)?;
+        let tool = match id {
+            "code" => Some("Contents/Resources/app/bin/code"),
+            "codium" => Some("Contents/Resources/app/bin/codium"),
+            "zed" => Some("Contents/MacOS/cli"),
+            _ => None,
+        }
+        .map(|tool| bundle.join(tool))
+        .filter(|tool| is_runnable_file(tool));
+        if let Some(tool) = tool {
+            return Some(Editor::new(label, tool).taking(lines));
+        }
+        if lines != Lines::Options || id == "kate" {
+            return find(self.editors(), id);
+        }
+        // A second start of a JetBrains IDE hands its arguments to the one that runs.
+        let mut editor = Editor::new(label, self.opener.clone()).taking(lines);
+        editor.before_folder = [OsStr::new("-na"), bundle.as_os_str(), OsStr::new("--args")]
+            .map(Into::into)
+            .into();
+        Some(editor)
+    }
+
+    fn bundles(&self) -> Vec<PathBuf> {
+        self.applications
+            .iter()
+            .flat_map(|dir| [dir.clone(), dir.join("JetBrains Toolbox")])
+            .flat_map(|dir| {
+                let mut entries: Vec<_> = fs::read_dir(dir)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| is_bundle(path))
+                    .collect();
+                entries.sort();
+                entries
+            })
             .collect()
     }
 
@@ -112,8 +148,9 @@ fn is_bundle(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::Fixture;
+    use super::super::tests::{Fixture, file_arguments};
     use super::*;
+    use crate::desktop::FilePlace;
     use crate::fixture_fs::{link_file, write_script};
 
     #[tokio::test]
@@ -175,5 +212,80 @@ mod tests {
         let bundle = fs::canonicalize(bundle).unwrap();
         let expected = format!("-a\0{}\0{}\0", bundle.display(), folder.display());
         assert_eq!(fs::read(record).unwrap(), expected.as_bytes());
+    }
+
+    #[test]
+    fn a_file_goes_to_the_tool_of_the_editor_with_its_line() {
+        let fixture = Fixture::new("macos-line");
+        let apps = fixture.dir("Applications");
+        let bin = fixture.dir("bin");
+        for (app, tool) in [
+            ("VSCodium", Some("Contents/Resources/app/bin/codium")),
+            ("Zed", Some("Contents/MacOS/cli")),
+            ("PyCharm", None),
+            ("Kate", None),
+        ] {
+            let bundle = apps.join(format!("{app}.app"));
+            fs::create_dir_all(bundle.join("Contents")).unwrap();
+            fs::write(bundle.join("Contents/Info.plist"), "<plist><dict/></plist>").unwrap();
+            if let Some(tool) = tool.map(|tool| bundle.join(tool)) {
+                fs::create_dir_all(tool.parent().unwrap()).unwrap();
+                write_script(&tool, "#!/bin/sh\n", 0o755).unwrap();
+            }
+        }
+        for name in ["code", "open"] {
+            write_script(&bin.join(name), "#!/bin/sh\n", 0o755).unwrap();
+        }
+        let discovery = Discovery {
+            path: vec![bin.clone()],
+            applications: vec![apps.clone()],
+            opener: bin.join("open"),
+        };
+        let place = FilePlace {
+            line: 42,
+            column: Some(7),
+        };
+        let file = "/work/app.ts";
+        let bundle = |name: &str| apps.join(name).to_str().unwrap().to_owned();
+        let (codium, zed) = (bundle("VSCodium.app"), bundle("Zed.app"));
+        let (pycharm, kate) = (bundle("PyCharm.app"), bundle("Kate.app"));
+        let opener = bin.join("open");
+        for (id, program, arguments) in [
+            (
+                "code",
+                bin.join("code"),
+                vec!["--goto", "/work/app.ts:42:7"],
+            ),
+            (
+                "codium",
+                Path::new(&codium).join("Contents/Resources/app/bin/codium"),
+                vec!["--goto", "/work/app.ts:42:7"],
+            ),
+            (
+                "zed",
+                Path::new(&zed).join("Contents/MacOS/cli"),
+                vec!["/work/app.ts:42:7"],
+            ),
+            (
+                "pycharm",
+                opener.clone(),
+                vec![
+                    "-na",
+                    pycharm.as_str(),
+                    "--args",
+                    "--line",
+                    "42",
+                    "--column",
+                    "7",
+                    file,
+                ],
+            ),
+            ("kate", opener, vec!["-a", kate.as_str(), file]),
+        ] {
+            let editor = discovery.file_editor(id).unwrap();
+            assert_eq!(editor.program, program, "{id}");
+            let given = file_arguments(&editor, Path::new(file), place);
+            assert_eq!(given, arguments, "{id}");
+        }
     }
 }

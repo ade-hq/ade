@@ -390,6 +390,7 @@ struct Features {
     worktree_cleanup: bool,
     worktree_changes: bool,
     worktree_commits: bool,
+    terminal_files: bool,
 }
 
 impl Features {
@@ -417,6 +418,7 @@ impl Features {
             worktree_cleanup: has(crate::wire::worktrees::CLEANUP_FEATURE),
             worktree_changes: has(crate::wire::worktrees::CHANGES_FEATURE),
             worktree_commits: has(crate::wire::worktrees::COMMITS_FEATURE),
+            terminal_files: has(crate::wire::terminals::FILE_FEATURE),
         }
     }
 }
@@ -442,6 +444,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         worktree_cleanup,
         worktree_changes,
         worktree_commits,
+        terminal_files: _,
     } = features;
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
@@ -568,6 +571,8 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let worktree_cleanup = requested.worktree_cleanup && extension_caller;
     let worktree_changes = requested.worktree_changes && extension_caller;
     let worktree_commits = requested.worktree_commits && extension_caller;
+    // A file opens in an editor on this machine, so only the window here asks where it is.
+    let terminal_files = requested.terminal_files && principal.kind == PrincipalKind::Owner;
     let control = requested.control
         && agents
         && accounts
@@ -612,6 +617,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(worktree_cleanup.then(|| crate::wire::worktrees::CLEANUP_FEATURE.to_owned()))
             .chain(worktree_changes.then(|| crate::wire::worktrees::CHANGES_FEATURE.to_owned()))
             .chain(worktree_commits.then(|| crate::wire::worktrees::COMMITS_FEATURE.to_owned()))
+            .chain(terminal_files.then(|| crate::wire::terminals::FILE_FEATURE.to_owned()))
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
@@ -637,6 +643,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 worktree_cleanup,
                 worktree_changes,
                 worktree_commits,
+                terminal_files,
             },
         ),
         session: None,

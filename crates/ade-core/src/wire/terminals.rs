@@ -5,6 +5,10 @@ use super::{
     envelope::{NotificationTag, Success},
 };
 
+/// Where a file is that a program named in its terminal (core-ipc 4.5.14).
+pub(crate) const FILE_FEATURE: &str = "terminal_files";
+pub(crate) const FILE_OP: &str = "terminal.file";
+
 wire_enum!(State {
     Starting,
     Running,
@@ -391,6 +395,21 @@ pub struct RenameArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct FileArgs {
+    pub terminal_id: Uuid7,
+    /// As the program printed it, without the line and the column.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileResult {
+    /// None when the project's folders have no such file.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub file: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CloseArgs {
     pub terminal_id: Uuid7,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -446,6 +465,7 @@ pub type InputResponse = Success<InputResult>;
 pub type ResizeResponse = Success<ResizeResult>;
 pub type SignalResponse = Success<SignalResult>;
 pub type RenameResponse = Success<TerminalResult>;
+pub type FileResponse = Success<FileResult>;
 pub type CloseResponse = Success<CloseResult>;
 pub type RespawnResponse = Success<TerminalResult>;
 

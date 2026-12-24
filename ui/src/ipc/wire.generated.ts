@@ -472,6 +472,16 @@ export type Wire = {
       result: Terminals_TerminalResult;
       idempotent: false;
     };
+    "terminal.file": {
+      args: {
+        terminal_id: Common_Uuid7;
+        path: Common_DisplayPath;
+      };
+      result: {
+        file: Common_AbsPath | null;
+      };
+      idempotent: false;
+    };
     "terminal.close": {
       args: {
         terminal_id: Common_Uuid7;
