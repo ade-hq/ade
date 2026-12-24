@@ -37,11 +37,15 @@ class Model(http.server.BaseHTTPRequestHandler):
         declared = [one for tool in body.get("tools") or [] for one in tool.get("functionDeclarations") or [] if one["name"] == "run_command"]
         if declared and not told:
             schema = declared[0].get("parametersJsonSchema") or declared[0].get("parameters") or {}
+            told.append("  the tool says of itself: " + " ".join(str(declared[0].get("description")).split())[:900])
             told.append("  declared: required " + json.dumps(schema.get("required")) + ", Cwd " + json.dumps((schema.get("properties") or {}).get("Cwd")))
             texts = [part.get("text", "") for one in [body.get("systemInstruction") or {}, *(body.get("contents") or [])] for part in one.get("parts") or []]
-            for line in "\n".join(texts).splitlines():
-                if str(root) in line and "RUN " not in line:
-                    told.append("  told the model: " + line.strip().replace(str(root), "<case>")[:300])
+            before, short = "", lambda line: line.strip().replace(str(root), "<case>")[:300]
+            for line in filter(str.strip, "\n".join(texts).splitlines()):
+                # The line before a folder may say what the folder is.
+                if (str(root) in line or re.search("current (working )?directory|Cwd|active workspace", line, re.I)) and "RUN /" not in line:
+                    told.append("  told the model: " + (f"[{short(before)}] " if str(root) in line and str(root) not in before else "") + short(line))
+                before = line
         orders = re.findall(r"RUN (/\S+)", json.dumps(body.get("contents")))
         if "run_command" in json.dumps(body.get("tools") or []) and orders and orders[-1] not in asked:
             asked.add(orders[-1])
@@ -144,7 +148,7 @@ def launch(root, port, number, session):
     shutil.rmtree(generation)
     short = lambda value: str(value).replace(str(root), "<case>")
     tool = next(row["payload"] for row in all if row["event"] == "PostToolUse")
-    print("\n".join(told[:14]))
+    print("\n".join(told[:40]))
     ran = short(target.read_text().strip()) if target.exists() else "no command ran"
     print(f"  hook: cwd {short(tool['cwd'])}, workspacePaths {short(tool['workspacePaths'])}, result {short(tool.get('result'))[:160]!r}")
     print(f"RESULT {VERSION} | {NUMBER}. {NAME} | {'start' if number == 1 else 'resume'} | "
