@@ -1013,9 +1013,8 @@ impl Manager {
                     if let Some(at) = running.writer.last_write() {
                         adapter.input(at);
                     }
-                    terminal.unsent_line = terminal.state == State::Running
-                        && adapter.binding.client == AccountClient::ClaudeCode
-                        && running.writer.line_stands();
+                    terminal.unsent_line =
+                        terminal.state == State::Running && running.writer.line_stands();
                     terminal.deaf = terminal.state == State::Running && running.deaf(adapter);
                 } else if terminal.state == State::Running
                     && let Some(monitor) = &running.hand_session
