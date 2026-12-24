@@ -6,7 +6,7 @@ use super::{TaskFault, project, record, returns::git_unavailable};
 use crate::{
     git::MergeRead,
     ipc::{Caller, internal, not_found},
-    store::Store,
+    store::{ProjectRecord, Store},
     supervisor::Service,
     wire::{
         requests::Request,
@@ -64,16 +64,10 @@ fn resolve(
         // The defaults of a project that nobody asked about yet.
         None => Some("origin".into()),
     };
-    let places = MergeRead {
-        runner: &service.git,
-        path: registered.canonical_path.as_path(),
-    }
-    .branches(&[branch])
-    .map_err(|_| git_unavailable())?;
-    let there = |place: &Option<String>| places.iter().any(|(_, known)| known == place);
-    let remote = if remote.is_some() && there(&remote) {
+    let places = places(service, &registered, branch)?;
+    let remote = if remote.is_some() && places.contains(&remote) {
         remote
-    } else if there(&None) {
+    } else if places.contains(&None) {
         None
     } else {
         return Err(not_found("branch", branch));
@@ -82,4 +76,34 @@ fn resolve(
         branch: branch.into(),
         remote,
     })
+}
+
+/// Refuses a branch that is neither here nor on a remote, as last fetched.
+pub(crate) fn known(
+    service: &Service,
+    store: &Mutex<Store>,
+    caller: &Caller,
+    op: &str,
+    id: &str,
+    branch: &str,
+) -> Result<(), TaskFault> {
+    let registered = project(&store.lock().expect("store poisoned"), caller, op, id)?;
+    if places(service, &registered, branch)?.is_empty() {
+        return Err(not_found("branch", branch));
+    }
+    Ok(())
+}
+
+/// None: in this repository. Else the remote that has the branch.
+fn places(
+    service: &Service,
+    project: &ProjectRecord,
+    branch: &str,
+) -> Result<Vec<Option<String>>, TaskFault> {
+    let read = MergeRead {
+        runner: &service.git,
+        path: project.canonical_path.as_path(),
+    };
+    let places = read.branches(&[branch]).map_err(|_| git_unavailable())?;
+    Ok(places.into_iter().map(|(_, place)| place).collect())
 }

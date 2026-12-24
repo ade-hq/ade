@@ -110,6 +110,7 @@ fn the_person_sets_a_step_and_takes_it_away() {
         let db = Connection::open(core.database()).unwrap();
         let pm = running_role(&db, &shop.project, "planner", "pm");
         let branch = json!({"branch":"try"});
+        std::fs::write(core.root.path().join("refs"), "refs/heads/try\n").unwrap();
         shop.set(&owner, json!("draft"), branch.clone()).unwrap();
         let project = (Value::Null, "usual".to_owned(), false);
         let both = [project.clone(), (json!("try"), "draft".into(), false)];
@@ -124,6 +125,33 @@ fn the_person_sets_a_step_and_takes_it_away() {
         let gone = shop.set(&owner, Value::Null, branch).unwrap();
         assert_eq!(gone["strictness"], Value::Null);
         assert_eq!(shop.places(&owner), [project]);
+    });
+}
+
+#[test]
+fn a_branch_that_is_gone_holds_no_step() {
+    run(async {
+        let core = Core::start();
+        let mut shop = Shop::new(&core).await;
+        let owner = Caller::Owner;
+        let refs = core.root.path().join("refs");
+        let branch = json!({"branch":"try"});
+        std::fs::write(&refs, "refs/remotes/origin/try\n").unwrap();
+        shop.set(&owner, json!("draft"), branch.clone()).unwrap();
+        let kept = [(json!("try"), "draft".to_owned(), false)];
+        assert_eq!(shop.places(&owner), kept);
+        // Git does not answer.
+        std::fs::remove_file(&refs).unwrap();
+        assert_eq!(shop.places(&owner), kept);
+
+        let topics = json!({"topics":["tasks"],"project_id":shop.project});
+        result(&shop.owner.request("events.subscribe", topics, None).await);
+        std::fs::write(&refs, "refs/heads/tryout\n").unwrap();
+        assert!(shop.places(&owner).is_empty());
+        assert_eq!(shop.owner.read().await["name"], "strictness.updated");
+        let refused = shop.set(&owner, json!("draft"), branch).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::NotFound);
+        assert_eq!(refused.details["kind"], "branch");
     });
 }
 

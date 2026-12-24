@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::{Call, Caller, Fault, ReplyEffects, Service, internal, object, receipts};
 use crate::{
     events::Written,
+    git,
     store::tasks::{TaskMutation, TaskRecord},
     store::{Change, Completion, OperationProgress, OperationTarget, Store},
     strictness,
@@ -267,10 +268,18 @@ impl Service {
                 checks = policy::checks_of_step(self, &store, caller, op, id)?;
                 None
             }
+            Request::StrictnessGet(request) => {
+                let id = &request.args.project_id;
+                let project =
+                    tasks::project(&store.lock().expect("store poisoned"), caller, op, id)?;
+                // Without an answer from Git each branch keeps its step.
+                let _ =
+                    self.with_git_context(&store, |context| git::forget_gone(context, &project));
+                None
+            }
             Request::TaskList(_)
             | Request::TaskGet(_)
             | Request::TaskNotDoneSeen(_)
-            | Request::StrictnessGet(_)
             | Request::StrictnessSet(_)
             | Request::SprintList(_)
             | Request::SprintGet(_)
@@ -302,6 +311,12 @@ impl Service {
             .transpose()?
             .flatten();
         let target = target::named(self, &store, caller, op, request)?;
+        if let Request::StrictnessSet(call) = request
+            && let Some(branch) = &call.args.branch
+            && call.args.step.is_some()
+        {
+            target::known(self, &store, caller, op, &call.args.project_id, branch)?;
+        }
         let mut store = store.lock().expect("store poisoned");
         if let Some(receipt) = &receipt
             && let Some(result) = receipt.check(&*store)?

@@ -1335,7 +1335,7 @@ Topic `tasks` (`TaskTopic`), added to `Topic` and to the topics that `events.sub
 | --- | --- | --- |
 | `task.updated` | `task_updated_data`: the `TaskSummary` and the journal row, which is null when only a computed field changed (`status`, `ci`, the branch's tip). A merge of several tasks sends one per task. | after each commit that changes a task. Changes that come only from an agent's state are coalesced to at most one per second per task. |
 | `mail.updated` | `task_mail_updated_data`: the message as it is now | on sending and on each change of its delivery |
-| `strictness.updated` | `project_id` | after `strictness.set`. The step of every task of the project may be another one now, and no `task.updated` is sent for them: a view reads anew. |
+| `strictness.updated` | `project_id` | after `strictness.set`, after a `task.policy.set` that changed the project's step, and when a branch with a step is gone. The step of every task of the project may be another one now, and no `task.updated` is sent for them: a view reads anew. |
 
 The first two carry whole entities (core-ipc 7.1). The topic has no snapshot, as `roles` has none: a view subscribes, then calls `task.list`. `events.subscribe` with `tasks` on a connection without the feature fails as for `roles`.
 

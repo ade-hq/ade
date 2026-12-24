@@ -24,6 +24,7 @@ use crate::wire::worktrees::{
 
 use super::*;
 
+mod branch_steps;
 mod changes;
 mod cleanup;
 

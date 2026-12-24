@@ -1,5 +1,6 @@
 //! Supervised Git and the worktree registry (core-ipc.md §4.4).
 
+mod branch_steps;
 mod changes;
 mod cleanup;
 mod commits;
@@ -31,6 +32,7 @@ use crate::wire::common::{Error, Timestamp};
 use crate::wire::events::SubscriptionData;
 use crate::wire::worktrees::Lock;
 
+pub(crate) use branch_steps::forget_gone;
 pub(crate) use changes::worktree_changes;
 pub(crate) use cleanup::{Watch, cleanup_pass, cleanup_plan_with, record_close};
 pub use cleanup::{cleanup_log, cleanup_plan, pin_worktree};

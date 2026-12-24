@@ -870,6 +870,8 @@ fn delete_branch_step(
         plan.branch_deleted = true;
     }
     operation.set_phase(context, "deleting_branch")?;
+    // The branch is gone all the same when this fails, and the next listing looks again.
+    let _ = super::forget_gone(context, project);
     let section = format!("branch.{branch}");
     match branch_config_exists(context.runner, cwd, &section) {
         Ok(true) => {}
