@@ -1347,6 +1347,29 @@ mod tests {
         }
     }
 
+    /// Event: the successor of a hand-over never started, so its generation has no launch.
+    #[test]
+    fn a_chosen_client_stays_with_the_newest_launch() {
+        let mut fixture = fixture();
+        let codex = Some(AccountClient::Codex);
+        assert_eq!(fixture.store.chosen_client(TERMINAL).unwrap(), None);
+        let change = |client| crate::store::Change::SetChosenClient(TERMINAL, client);
+        fixture.store.apply(&[change(codex)]).unwrap();
+        fixture
+            .store
+            .connection
+            .execute_batch(&format!(
+                "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                   core_instance, started_at)
+                   VALUES ('{TERMINAL}', 2, 'running', 'boot', 'session', '/', 'core', 1);
+                 UPDATE terminals SET generation = 2 WHERE id = '{TERMINAL}';"
+            ))
+            .unwrap();
+        assert_eq!(fixture.store.chosen_client(TERMINAL).unwrap(), codex);
+        fixture.store.apply(&[change(None)]).unwrap();
+        assert_eq!(fixture.store.chosen_client(TERMINAL).unwrap(), None);
+    }
+
     #[test]
     fn opencode_history_replay_counts_each_response_once_per_account() {
         use crate::wire::agents::AdapterTokens;

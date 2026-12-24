@@ -10,14 +10,14 @@ use super::{
 const SONNET: &str = "claude-sonnet-5-5";
 
 /// A Codex account before two Claude ones, all with room.
-struct Mixed {
-    claude: Pair,
-    codex: Account,
-    launches: mpsc::Receiver<Launch>,
+pub(super) struct Mixed {
+    pub(super) claude: Pair,
+    pub(super) codex: Account,
+    pub(super) launches: mpsc::Receiver<Launch>,
 }
 
 impl Mixed {
-    async fn new(core: &Core, owner: &mut Client) -> Self {
+    pub(super) async fn new(core: &Core, owner: &mut Client) -> Self {
         let launches = fake_codex(core);
         let claude = Pair::claude(core, owner, false).await;
         let codex = Account::register(core, owner, "codex", AccountClient::Codex, false).await;
@@ -38,7 +38,7 @@ impl Mixed {
         plan(core, &self.claude.project, &accounts, &[], true);
     }
 
-    fn start(&self, extra: Value) -> Value {
+    pub(super) fn start(&self, extra: Value) -> Value {
         let mut args = json!({"project_id":self.claude.project,
             "role":{"key":"worker","title":"worker"}, "client":CLAUDE,
             "cwd":{"kind":"project"}, "control":{"set":"worker"}});

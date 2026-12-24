@@ -6,6 +6,7 @@ mod history;
 mod holds;
 mod introduction;
 mod keep_model;
+mod kept_client;
 mod named_model;
 mod new_roles;
 mod open_wait;

@@ -199,3 +199,43 @@ fn a_failback_has_no_third_model() {
     setup.hold(&[CLAUDE_2]);
     assert_eq!(go(&mut setup, agent).to, REFUSED);
 }
+
+/// Event: a person chose Claude Code for the agent, its accounts are used up at night, and Codex has
+/// room.
+#[test]
+fn an_agent_whose_client_a_person_chose_takes_no_other() {
+    let claude = |agent: Successor| Successor {
+        client: Some(AccountClient::ClaudeCode),
+        ..agent
+    };
+    let agent = || leaves(low_opus(), None, CLAUDE_1);
+    let mut setup = implementation();
+    let went = go(&mut setup, claude(agent()));
+    assert_eq!(went.to, "claude-opus-5-5 claude-2");
+    setup.hold(&[CLAUDE_2]);
+    let went = go(&mut setup, claude(agent()));
+    assert_eq!(went.to, REFUSED);
+    assert!(!went.decision.candidates.is_empty());
+    for item in &went.decision.candidates {
+        assert_eq!(item.tuple.client, AccountClient::ClaudeCode, "{item:?}");
+    }
+    assert_eq!(go(&mut setup, agent()).to, SOL_1);
+
+    // It works in Codex for a while, and only its own pair is one of Claude Code.
+    let away = leaves(sol(), Some(low_opus()), CODEX_1);
+    let went = go(&mut implementation(), claude(away));
+    assert_eq!(went.to, "claude-opus-5-5 claude-1");
+
+    // The plan has the client, and neither the agent nor the table has a model of it.
+    let qwen = AccountClient::QwenCode;
+    let mut setup = implementation();
+    setup
+        .snapshot
+        .accounts
+        .push(account(QWEN_1, qwen, Pool::Primary));
+    let agent = Successor {
+        client: Some(qwen),
+        ..agent()
+    };
+    assert_eq!(go(&mut setup, agent).to, "refused client_not_in_table");
+}
