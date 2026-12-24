@@ -87,9 +87,7 @@ impl Links {
     fn open(&mut self, address: &[u8]) -> Option<String> {
         let address = std::str::from_utf8(address).ok()?;
         // A mark in an address would leave the core with it.
-        if address.len() > LONGEST
-            || address.contains(|sign: char| is_mark(sign) || sign.is_control())
-        {
+        if address.len() > LONGEST || address.contains(char::is_control) {
             return None;
         }
         let number = match self.numbers.get(address) {
@@ -432,6 +430,13 @@ mod tests {
             assert_eq!(links(&snapshot(&screen)), [(NOTES, "old".to_owned())]);
             assert_eq!(screen.plain_lines(10).1, ["oldnew"]);
         }
+    }
+
+    #[test]
+    fn probe_only_the_row_ends_of_a_plain_snapshot() {
+        let screen = printed(&(label(REPORT, "one") + "\r\n" + &label(NOTES, "two")));
+        let plain = String::from_utf8(screen.snapshot(1_000, 40)).unwrap();
+        assert_eq!(plain, "one\r\ntwo");
     }
 
     #[test]

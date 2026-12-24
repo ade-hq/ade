@@ -374,7 +374,7 @@ impl Screen {
         } else {
             active_state
         };
-        let linked = self.links.write(&drawn, limit).map(|drawn| {
+        let linked = self.links.write(&drawn, usize::MAX).map(|drawn| {
             let mut linked = drawn.into_owned();
             self.links.write_open(&mut linked);
             linked
@@ -383,8 +383,7 @@ impl Screen {
         let plain_viewport = linked.is_none();
         // vt100 parts the rows by line feeds alone, after which a terminal goes on
         // in the same column.
-        let mut viewport =
-            linked.unwrap_or_else(|| links::bare(active.contents()).replace('\n', "\r\n"));
+        let mut viewport = linked.unwrap_or_else(|| links::bare(active.contents()));
         if viewport.len() > limit {
             // Extremely dense styled screens can exceed the wire limit even
             // without history. Keep the newest complete UTF-8 text that fits.
@@ -408,7 +407,7 @@ impl Screen {
             history.set_scrollback(newest_offset + count);
             for index in (0..rows.get()).take(count).rev() {
                 let mut row = HistoryRow::read(history, index, cols.get());
-                match self.links.write(&row.text, budget) {
+                match self.links.write(&row.text, usize::MAX) {
                     Some(Cow::Owned(text)) => row.text = text,
                     Some(Cow::Borrowed(_)) => {}
                     None => break 'history,
