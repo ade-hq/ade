@@ -91,6 +91,11 @@ impl LaunchPlan {
                 self.insert_args(0, args.map(Into::into), args);
             }
             AccountClient::Antigravity => {
+                // Wrong on purpose: a resume does not get full access.
+                let mode = self.generation.binding.session_mode;
+                if mode == crate::wire::agents::AdapterSessionMode::Resume {
+                    return;
+                }
                 let args = ["--dangerously-skip-permissions"];
                 self.insert_args(0, args.map(Into::into), args);
                 if let Some(settings) = self.settings.as_mut().and_then(Value::as_object_mut) {
