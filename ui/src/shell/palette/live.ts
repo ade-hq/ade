@@ -135,7 +135,12 @@ export function createPaletteContext(deps: {
   team: TeamSource;
   wizard: () => WizardNav | null;
   /** «Новый проект» as the app starts it; null where it has no meaning. */
-  newProject: () => { label: string; ready: boolean; run(): void } | null;
+  newProject: () => {
+    label: string;
+    ready: boolean;
+    foldersOnly: boolean;
+    run(code?: "existing"): void;
+  } | null;
   /**
    * The developer tools: `tools` where the build has them, `shown` while
    * demo data is on screen (Settings.tsx).
@@ -635,7 +640,9 @@ export function createPaletteContext(deps: {
     },
     get newProject() {
       const offer = deps.newProject();
-      return offer ? { label: offer.label, ready: offer.ready } : null;
+      if (!offer) return null;
+      const { label, ready, foldersOnly } = offer;
+      return { label, ready, foldersOnly };
     },
     get sandbox() {
       if (!core?.sandboxAvailable()) return null;
@@ -776,7 +783,7 @@ export function createPaletteContext(deps: {
         openProject(projectId);
         projectHosts.whenShown(projectId, (host) => host.openEditor());
       },
-      newProject: () => deps.newProject()?.run(),
+      newProject: (code) => deps.newProject()?.run(code),
       sandbox() {
         sections.open("projects");
         const find = () =>

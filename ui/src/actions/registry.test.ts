@@ -1466,3 +1466,33 @@ describe("tasks and mail from the core (card B)", () => {
     expect(actionEntry("task.open")?.targets(ctx)).toEqual([]);
   });
 });
+
+describe("«Добавить существующий проект» (ADE-549)", () => {
+  it("opens the wizard on a folder that exists, found by what the folder is", () => {
+    setLanguage("ru");
+    flush();
+    const { ctx, calls } = fixture({ core: true, connected: true });
+    for (const query of ["Добавить существ", "репозиторий"])
+      expect(
+        flatRows(search(ctx, query)).map((row) => row.id),
+        query,
+      ).toContain("project.addExisting");
+    actionEntry("project.addExisting")?.run(ctx, { kind: "app" });
+    expect(calls).toEqual(['newProject ["existing"]']);
+  });
+
+  it("stands once where «Новый проект» adds nothing but such a folder", () => {
+    const { ctx } = fixture({ core: true, connected: true });
+    const entry = actionEntry("project.addExisting");
+    expect(entry?.targets(ctx)).toEqual([{ kind: "app" }]);
+    ctx.newProject = {
+      label: strings.core.newProject.title,
+      ready: true,
+      foldersOnly: true,
+    };
+    expect(entry?.targets(ctx)).toEqual([]);
+    expect(actionEntry("project.new")?.targets(ctx)).toEqual([{ kind: "app" }]);
+    ctx.newProject = null;
+    expect(entry?.targets(ctx)).toEqual([]);
+  });
+});

@@ -436,9 +436,11 @@ export interface CoreActions {
   /** Leaves a failed restart and connects again. */
   dismissRestart(): void;
   listRepositories(): Promise<readonly Repository[]>;
+  /** `as`: the name and the key a person gave; else the core takes the folder's. */
   registerProject(
     path: string,
     track?: (opId: string) => void,
+    as?: { name: string; key: string },
   ): Promise<Project>;
   removeProject(
     projectId: string,

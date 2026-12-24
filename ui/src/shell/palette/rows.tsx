@@ -49,6 +49,7 @@ const icons: Record<ActionId, () => JSX.Element> = {
   "project.open": FolderIcon,
   "project.tab": GridIcon,
   "project.new": PlusIcon,
+  "project.addExisting": FolderIcon,
   "project.sandbox": PlusIcon,
   "project.remove": FolderIcon,
   "project.run": RunIcon,

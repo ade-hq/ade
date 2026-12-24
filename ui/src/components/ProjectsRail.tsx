@@ -4,6 +4,7 @@ import { FirstRun } from "../core/FirstRun";
 import { NewProjectButton } from "../core/NewProject";
 import { useCore } from "../core/parts";
 import {
+  connectionProblem,
   leadingAgent,
   longestWaiting,
   linkedWorktreeCount,
@@ -22,27 +23,36 @@ const text = strings.projects;
 const filterText = strings.shell.filter;
 const cardText = strings.shell.card;
 
+/** No core answers (ADE-549): what runs and who does what is unknown. */
+export function useAway(): () => boolean {
+  const core = useCore();
+  return () => Boolean(core && connectionProblem(core.connection()));
+}
+
 /**
  * ADE-266 (a): how many of the project's terminals run, as its terminal tabs
  * show them. A core page counts the live terminals it holds, so the header,
- * the row and the agent's own tab agree; the demo keeps its summary.
+ * the row and the agent's own tab agree; the demo keeps its summary. Without a
+ * connection the terminals it holds may be old, and the number is null.
  */
-export function useRunning(): (project: Project) => number {
+export function useRunning(): (project: Project) => number | null {
   const core = useCore();
-  return (project) =>
-    core
-      ? core
-          .terminals(project.id)
-          .filter((terminal) => terminal.state === "running").length
-      : project.summary.terminals.running;
+  const away = useAway();
+  return (project) => {
+    if (!core) return project.summary.terminals.running;
+    if (away()) return null;
+    return core
+      .terminals(project.id)
+      .filter((terminal) => terminal.state === "running").length;
+  };
 }
 
 /** A project with a live terminal: the «Активные» filter and the green dot. */
 export function isActiveProject(
   project: Project,
-  running = project.summary.terminals.running,
+  running: number | null,
 ): boolean {
-  return project.state === "ok" && running > 0;
+  return project.state === "ok" && running !== null && running > 0;
 }
 
 /**
@@ -51,7 +61,7 @@ export function isActiveProject(
  */
 function projectTone(
   project: Project,
-  running: number,
+  running: number | null,
   waits: boolean,
 ): "active" | "idle" | "warn" | "danger" {
   if (project.state === "not_a_repository") return "danger";
@@ -71,11 +81,11 @@ export function ProjectIcon(props: { name: string; large?: boolean }) {
 /** The state line's words: the worktrees and live terminals, or the problem. */
 export function projectStateText(
   project: Project,
-  running = project.summary.terminals.running,
+  running: number | null,
 ): string {
   if (project.state !== "ok") return text.state[project.state];
   const worktrees = text.worktreeCount(linkedWorktreeCount(project));
-  return running > 0
+  return running
     ? `${worktrees} · ${text.runningTerminals(running)}`
     : worktrees;
 }
@@ -99,12 +109,16 @@ export function ProjectStateLine(props: { project: Project }) {
 /**
  * The card's second line (ADE-73): the default branch and what the project's
  * agent is doing, «main · Claude Code работает». The path is in the tooltip.
- * A core project reads its live terminals; the demo carries its agent.
+ * A core project reads its live terminals; the demo carries its agent. Without
+ * a connection the line says so in the agent's place.
  */
 function ProjectLine(props: { project: Project }) {
   const core = useCore();
-  const agent = () =>
-    core ? leadingAgent(core.terminals(props.project.id)) : props.project.agent;
+  const away = useAway();
+  const agent = () => {
+    if (!core) return props.project.agent;
+    return away() ? null : leadingAgent(core.terminals(props.project.id));
+  };
   // The client shows as its mark, its name is read; the state is the words.
   return (
     <span class="project-item-line">
@@ -119,7 +133,11 @@ function ProjectLine(props: { project: Project }) {
         <span class="project-item-joint">{" · "}</span>
         <Show
           when={agent()}
-          fallback={<span class="project-item-state">{cardText.noAgent}</span>}
+          fallback={
+            <span class="project-item-state">
+              {away() ? strings.shell.badge.away : cardText.noAgent}
+            </span>
+          }
         >
           {(current) => {
             const label = () => {
@@ -181,26 +199,30 @@ function ProjectCounts(props: { project: Project; id: string }) {
     >
       <span id={props.id} class="project-item-counts">
         <span class="visually-hidden">
-          {cardText.counts(
-            text.worktreeCount(worktrees()),
-            running() > 0
-              ? text.runningTerminals(running())
-              : cardText.noTerminals,
-          )}
+          {running() === null
+            ? text.worktreeCount(worktrees())
+            : cardText.counts(
+                text.worktreeCount(worktrees()),
+                running()
+                  ? text.runningTerminals(running()!)
+                  : cardText.noTerminals,
+              )}
         </span>
         <span class="project-item-figures" aria-hidden="true">
           <span class="project-item-figure">
             <BranchIcon />
             {strings.number(worktrees())}
           </span>
-          <span class="project-item-sep">·</span>
-          <span
-            class="project-item-figure"
-            data-live={running() > 0 ? "" : undefined}
-          >
-            <TerminalIcon />
-            {strings.number(running())}
-          </span>
+          <Show when={running() !== null}>
+            <span class="project-item-sep">·</span>
+            <span
+              class="project-item-figure"
+              data-live={running() ? "" : undefined}
+            >
+              <TerminalIcon />
+              {strings.number(running() ?? 0)}
+            </span>
+          </Show>
         </span>
       </span>
     </Show>
@@ -214,6 +236,7 @@ function ProjectItem(props: {
   onOpen: (projectId: string) => void;
 }) {
   const core = useCore();
+  const away = useAway();
   const running = useRunning();
   const nameId = createUniqueId();
   const detailsId = createUniqueId();
@@ -280,7 +303,9 @@ function ProjectItem(props: {
         data-tone={projectTone(
           props.project,
           running(props.project),
-          Boolean(core && longestWaiting(core.terminals(props.project.id))),
+          Boolean(
+            core && !away() && longestWaiting(core.terminals(props.project.id)),
+          ),
         )}
         aria-hidden="true"
       />
@@ -312,12 +337,15 @@ export function ProjectsRail(props: {
   sandboxAction?: JSX.Element;
 }) {
   const core = useCore();
+  const away = useAway();
   const running = useRunning();
   const creationsId = createUniqueId();
   // Creations not done (projects.md 2.6), until the owner dismisses them.
   const creations = () =>
     (core?.creation()?.list() ?? []).filter((item) => item.state !== "done");
-  const [filter, setFilter] = createSignal<ProjectFilter>("all");
+  const [chosen, setFilter] = createSignal<ProjectFilter>("all");
+  /** Which projects are active is unknown without a connection: all are shown. */
+  const filter = () => (chosen() === "active" && away() ? "all" : chosen());
   const counts = createMemo((): Record<ProjectFilter, number> => ({
     all: props.projects.length,
     active: props.projects.filter((project) =>
@@ -419,14 +447,17 @@ export function ProjectsRail(props: {
               <button
                 type="button"
                 aria-pressed={filter() === name ? "true" : "false"}
+                disabled={name === "active" && away()}
                 onClick={() => setFilter(name)}
               >
                 {filterText[name]}{" "}
                 {/* As in the references, only «Активные» shows its figure;
                     every filter still says it to a screen reader. */}
-                <span class={name === "active" ? "count" : "visually-hidden"}>
-                  {strings.number(counts()[name])}
-                </span>
+                <Show when={name !== "active" || !away()}>
+                  <span class={name === "active" ? "count" : "visually-hidden"}>
+                    {strings.number(counts()[name])}
+                  </span>
+                </Show>
               </button>
             )}
           </For>

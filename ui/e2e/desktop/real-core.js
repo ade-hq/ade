@@ -160,7 +160,7 @@
           .filter(shown)
           .map(text);
         const expected = [
-          "PM",
+          "ПМ",
           "Лид",
           "Разработчик 1",
           "Разработчик 2",

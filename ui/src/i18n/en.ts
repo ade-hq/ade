@@ -3892,6 +3892,8 @@ export const en = {
       teamHint: "The PM starts at once, Development waits for you to start it",
       single: "One agent",
       singleHint: "One agent without a team",
+      nobody: "Start nobody for now",
+      nobodyHint: "The project joins the list; you can add agents later.",
       agent: "Agent",
       agentHint: "works in the project folder",
       startsNow: "starts at once",
@@ -4142,6 +4144,7 @@ export const en = {
       close: "Close",
       actions: {
         newProject: "New project",
+        existingProject: "Add an existing project",
         launchClaude: "Start Claude",
         launchCodex: "Start Codex",
       },
@@ -4202,6 +4205,7 @@ export const en = {
     badge: {
       active: "Active",
       idle: "Idle",
+      away: "No connection",
     },
     header: {
       openIde: "Open in IDE",
@@ -7285,6 +7289,7 @@ export const en = {
     keywords: {
       project: ["project", "open"],
       projectNew: ["create", "add", "new"],
+      projectExisting: ["repository", "folder", "existing"],
       sandbox: ["sandbox", "demo", "try"],
       remove: ["remove", "delete"],
       terminal: ["terminal", "shell", "console", "tab"],

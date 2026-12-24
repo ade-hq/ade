@@ -3934,6 +3934,8 @@ export const ru: typeof en = {
       teamHint: "ПМ начнёт сразу, Разработка подождёт вашего запуска",
       single: "Один агент",
       singleHint: "Один агент без команды",
+      nobody: "Пока никого не запускать",
+      nobodyHint: "Проект появится в списке, агентов можно добавить потом.",
       agent: "Агент",
       agentHint: "работает в папке проекта",
       startsNow: "запустится сразу",
@@ -4183,6 +4185,7 @@ export const ru: typeof en = {
       close: "Закрыть",
       actions: {
         newProject: "Новый проект",
+        existingProject: "Добавить существующий проект",
         launchClaude: "Запустить Claude",
         launchCodex: "Запустить Codex",
       },
@@ -4244,6 +4247,7 @@ export const ru: typeof en = {
     badge: {
       active: "Активен",
       idle: "Не запущен",
+      away: "Нет связи",
     },
     header: {
       openIde: "Открыть в IDE",
@@ -7327,6 +7331,7 @@ export const ru: typeof en = {
     keywords: {
       project: ["проект", "открыть"],
       projectNew: ["создать", "добавить", "новый"],
+      projectExisting: ["репозиторий", "папка", "существующий"],
       sandbox: ["песочница", "демо", "попробовать"],
       remove: ["убрать", "удалить"],
       terminal: ["терминал", "шелл", "консоль", "вкладка"],

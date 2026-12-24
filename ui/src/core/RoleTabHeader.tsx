@@ -51,6 +51,7 @@ import {
   RoleControlLine,
   RoleSetOptions,
   unverifiedLaunch,
+  rosterTitle,
   useRoleCompaction,
   useRoleControl,
   useRoleSets,
@@ -341,6 +342,7 @@ export function RoleTabHeader(props: {
       : undefined;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
+  const title = () => rosterTitle(props.terminal.title, control());
   const canSetSandbox = () =>
     !props.sandbox && props.controls.worktreeSandbox() !== undefined;
   const roleSets = useRoleSets(() => props.controls.projectId());
@@ -1531,7 +1533,7 @@ export function RoleTabHeader(props: {
         {(current) => (
           <LaunchNotice
             launch={current()}
-            title={props.terminal.title}
+            title={title()}
             onOpen={props.onScreen}
           />
         )}
@@ -1804,9 +1806,9 @@ export function RoleTabHeader(props: {
             <h5
               id={heading}
               class={folded() ? "visually-hidden" : undefined}
-              title={props.terminal.title}
+              title={title()}
             >
-              {props.terminal.title}
+              {title()}
             </h5>
             {/* The agent's own region says it has mail, folded or not. */}
             <UnreadMail
@@ -2075,7 +2077,7 @@ export function RoleTabHeader(props: {
                         <Show when={setForm()}>
                           <RoleSetOptions
                             roleId={agent().role_id}
-                            title={props.terminal.title}
+                            title={title()}
                             current={current().set}
                             choices={roleSets()}
                             onClose={() => {
@@ -2264,7 +2266,7 @@ export function RoleTabHeader(props: {
               <RecoveryForm
                 roleId={agent().role_id}
                 projectId={props.controls.projectId()}
-                title={props.terminal.title}
+                title={title()}
                 onClose={() => closeOptions()}
               />
             </Match>
@@ -2460,7 +2462,7 @@ export function RoleTabHeader(props: {
       <Show when={accountPlan.enabled()}>
         <AccountPlanStatus
           preview={accountPlan.preview}
-          role={roleTitle(props.terminal.title)}
+          role={roleTitle(title())}
           name={accountPlan.name}
           editHref={planHref()}
           showBlocked={

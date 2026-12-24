@@ -17,7 +17,6 @@ import { createModelOptions, heldModelOptions } from "../clients/ModelPicker";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import type {
   Common_AdapterRole,
-  Common_ControlRole,
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { createPress, type Hold } from "../shell/press";
@@ -36,6 +35,7 @@ import { CoreRoleForm, type RoleLaunchDefaults } from "./CoreRoleForm";
 import type { RoleAdoption } from "./RoleAdoption";
 import {
   RoleControlLine,
+  rosterTitle,
   unverifiedLaunch,
   useRoleControl,
 } from "./RoleControl";
@@ -74,12 +74,6 @@ function folder(path: string): string {
       .filter(Boolean)
       .at(-1) ?? path
   );
-}
-
-function rosterTitle(title: string, control: Common_ControlRole | undefined) {
-  if (control?.set === "pm" && (title === "PM" || title === "ПМ"))
-    return strings.control.sets.pm;
-  return title;
 }
 
 export function createRoleAccount(
@@ -229,7 +223,9 @@ function RosterLaunch(props: {
         </span>
         <button
           type="button"
-          aria-label={words.openTabLabel(props.terminal.title)}
+          aria-label={words.openTabLabel(
+            rosterTitle(props.terminal.title, control()),
+          )}
           onClick={() => props.onScreen(props.terminal.id)}
         >
           {words.openTab}
