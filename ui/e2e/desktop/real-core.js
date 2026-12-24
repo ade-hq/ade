@@ -933,6 +933,11 @@
    */
   async function probeScrollbar() {
     const { pointer, label } = globalThis.ADE_E2E_PROBE681;
+    document.addEventListener("securitypolicyviolation", (event) => {
+      void log(
+        `probe ${label} refused by the policy: ${event.violatedDirective} ${event.blockedURI} on <${event.target?.nodeName ?? "?"}> in ${event.target?.parentElement?.className ?? "?"}`,
+      );
+    });
     const screenBox = () => terminalPanel().querySelector(".terminal-screen");
     const bar = () =>
       screenBox().querySelector(
