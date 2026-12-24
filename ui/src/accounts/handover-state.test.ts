@@ -1,6 +1,6 @@
 // A folder that a person handed over (ADE-682): the page says what the core
 // names, right after the handover and in the account's row until it is settled.
-import { flush } from "solid-js";
+import { createRoot, createSignal, flush } from "solid-js";
 import { describe, expect, it, test, vi } from "vitest";
 import { fixtureWelcome } from "../ipc/fake/core";
 import { CoreHarness } from "../ipc/fake/harness";
@@ -10,7 +10,11 @@ import type {
   Common_AccountProjectionState,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { handoverSaved, handoverTrouble } from "./handover-state";
+import {
+  createHandoverLine,
+  handoverSaved,
+  handoverTrouble,
+} from "./handover-state";
 
 const text = strings.accounts.generator;
 const rules = "/fixture/.qwen/rules";
@@ -60,6 +64,44 @@ test("the answer to a handover claims only what the core says", () => {
   for (const name of ["never", "waiting", "paused", "failed"] as const)
     expect(handoverSaved(state(name))).toBe(text.saved.unwritten);
   expect(handoverSaved(undefined)).toBe(text.saved.unnamed);
+});
+
+test("what was written stays written in the answer, whatever comes after", () => {
+  const { unwritten, written } = text.saved;
+  const waiting = state("waiting", "client_running");
+  const failed = state("failed", "io");
+  const changed = state("paused", "foreign_write", [rules]);
+  /** The answer, then each state of the account after it, with the line. */
+  for (const steps of [
+    [
+      [state("ok"), written],
+      [changed, written],
+      [failed, written],
+    ],
+    [
+      [waiting, unwritten],
+      [failed, unwritten],
+      [state("ok"), written],
+      [changed, written],
+    ],
+  ] as const) {
+    const { saved, setNow, dispose } = createRoot((dispose) => {
+      // Left from before the handover: the answer counts, not this.
+      const [now, setNow] = createSignal<
+        Common_AccountProjectionState | undefined
+      >(state("ok"));
+      return { saved: createHandoverLine(now), setNow, dispose };
+    });
+    flush();
+    expect(saved.line()).toBeUndefined();
+    steps.forEach(([next, line], step) => {
+      if (step === 0) saved.answered(next);
+      else setNow(next);
+      flush();
+      expect(saved.line()).toBe(line);
+    });
+    dispose();
+  }
 });
 
 describe("the row of the account", () => {
