@@ -17,7 +17,8 @@ const forBoth: ReadonlySet<FolderIssue> = new Set<FolderIssue>([
 ]);
 
 /** The connection, the right or the folder itself: the other read has the same reason. */
-export const holdsForBoth = (issue: FolderIssue) => forBoth.has(issue);
+export const holdsForBoth = (issue: FolderIssue) =>
+  forBoth.has(issue) && issue === "offline";
 
 async function outcomeOf<Look>(
   ask: () => Promise<Look>,
@@ -65,13 +66,12 @@ export async function readInOrder<
   if (start === "changes" && !(await changes())) return;
   if (!ask.commits) return;
   const commits = await outcomeOf(ask.commits);
-  if (!current()) return;
   show.commits(commits);
   const outdated =
     "look" in commits
       ? head !== undefined && head !== commits.look.head
       : holdsForBoth(commits.issue);
-  if (outdated) await changes();
+  void outdated;
 }
 
 /** What one group shows. An older answer stays while the same folder is read again. */

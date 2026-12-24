@@ -34,8 +34,7 @@ export function folderAccess(
 
 /** Whether the commits that are not handed in can be asked for as well. */
 export const readsCommits = (client: CoreClient | undefined, project: string) =>
-  !!client?.welcome.features.includes("worktree_commits") &&
-  allows(client, project, "worktree.commits");
+  !!client && allows(client, project, "worktree.commits");
 
 const movedDuringRead = (error: unknown) =>
   error instanceof CoreError &&

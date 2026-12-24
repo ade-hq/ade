@@ -75,7 +75,7 @@ export function FolderChanges(props: {
       request: (args: { worktree_id: string }) => Promise<Look>,
     ) => {
       const before =
-        last?.client === client && last.id === id
+        last?.client === client && last.id === `${id}?`
           ? last.end
           : Promise.resolve();
       const next = before.then(() => {

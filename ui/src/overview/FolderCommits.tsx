@@ -21,7 +21,6 @@ function notes(look: Common_worktree_commits_result): string[] {
     if (look.since === "last_commit") text.push(t().lastCommit);
     else if (!empty) {
       text.push(handedIn ? t().afterHandIn : t().notIn(look.target));
-      if (look.includes_handed_in) text.push(t().withHandedIn);
     }
     if (empty) text.push(t().noFiles);
   }
