@@ -277,7 +277,7 @@ impl Notifications {
     }
 
     fn dispatch(&self, service: &Arc<Service>, reason: Reason, message: Message) {
-        let language = Language::chosen(service);
+        let language = Language::of(None, ade_platform::interface_locale().as_deref());
         let rendered = message.render(reason, language);
         self.deliver(service, language, rendered, message.link);
     }
@@ -296,8 +296,27 @@ impl Notifications {
 
     /// A sandboxed Claude Code left settings that were not all merged back. They concern this
     /// machine, so only its desktop tells it. The caller may have no runtime to send on.
-    pub(crate) fn settings_unmerged(&self, text: String) {
+    pub(crate) fn settings_unmerged(&self, service: &Service, text: String) {
         const TITLE: &str = "adehq";
+        let binding = {
+            let inner = self.inner.lock().expect("notifications poisoned");
+            let telegram = inner.settings.channels.telegram;
+            inner.settings.binding.clone().filter(|_| telegram)
+        };
+        if let Some(binding) = binding
+            && let Ok(permit) = self.telegram_deliveries.clone().try_acquire_owned()
+        {
+            let (platform, api) = (service.platform.clone(), self.telegram_api());
+            let text = text.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                if let (Ok(token), Ok(api)) = (token(&platform).await, api)
+                    && api.send(&token, binding.chat, &text).await.is_err()
+                {
+                    report_telegram_failure(&platform.trace);
+                }
+            });
+        }
         if !self.status().channels.desktop {
             return;
         }

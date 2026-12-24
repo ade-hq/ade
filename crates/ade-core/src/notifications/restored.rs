@@ -155,10 +155,9 @@ fn summary(counts: [usize; 5], language: Language) -> String {
 
 /// The form that a Russian word takes after `count`: 1 агент, 2 агента, 5 агентов.
 fn russian(count: usize, [one, few, many]: [&'static str; 3]) -> &'static str {
-    match (count % 10, count % 100) {
-        (_, 11..=14) => many,
-        (1, _) => one,
-        (2..=4, _) => few,
+    match count % 10 {
+        1 => one,
+        2..=4 => few,
         _ => many,
     }
 }

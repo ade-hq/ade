@@ -93,10 +93,6 @@ fn words(code: &str, language: Language) -> Option<&'static str> {
             "аккаунт здесь не разрешён",
         ),
         "account_removed" => ("the account was removed", "аккаунт удалён"),
-        "metered" => (
-            "the account can spend past its plan",
-            "аккаунт может тратить сверх плана",
-        ),
         "sign_in" => ("the account needs a sign-in", "аккаунту нужен вход"),
         "checkout" => ("the worktree is gone", "рабочей копии больше нет"),
         "identity_mismatch" => ("another session answered", "ответила другая сессия"),

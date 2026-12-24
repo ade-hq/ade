@@ -132,7 +132,7 @@ impl Stopped<'_> {
                 format!("на резервном аккаунте {label} превышен порог {limit}%")
             }
             Self::Gate(Gate::VendorLimit, _, label) => {
-                format!("лимит аккаунта {label} исчерпан")
+                format!("{label} reached its vendor limit")
             }
             Self::Removed(Some(label)) => format!("аккаунт {label} убран из плана проекта"),
             Self::Removed(None) => "аккаунт этой роли удалён из adehq".into(),

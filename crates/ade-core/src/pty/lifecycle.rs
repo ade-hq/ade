@@ -2041,7 +2041,7 @@ pub(crate) fn finish_sandbox(service: &Service, terminal: &str, generation: u64)
             text.into()
         }
     };
-    service.notifications.settings_unmerged(message);
+    service.notifications.settings_unmerged(service, message);
 }
 
 fn generation_directory(service: &Service, row: &TerminalRecord) -> PathBuf {
