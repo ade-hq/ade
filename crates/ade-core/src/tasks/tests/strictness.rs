@@ -190,3 +190,45 @@ fn values_of_a_named_step_are_that_step() {
         assert_eq!((&fast["step"], fast.get("own")), (&json!("fast"), None));
     });
 }
+
+#[test]
+fn the_policy_shows_the_step_and_keeps_what_was_set_by_hand() {
+    run(async {
+        let core = Core::start();
+        let mut shop = Shop::new(&core).await;
+        let get = json!({"project_id":shop.project});
+        // This connection does not know the steps, as an older window.
+        let read = shop.owner.request("task.policy.get", get.clone(), None);
+        let mut policy = result(&read.await)["policy"].clone();
+        policy["max_review_rounds"] = json!(5);
+        let save = |shop: &Shop<'_>, policy: &Value| {
+            let args = json!({"project_id":shop.project,"policy":policy});
+            let message = json!({"t":"req","id":1,"op":"task.policy.set","args":args});
+            shop.send(&Caller::Owner, message).unwrap()["policy"].clone()
+        };
+        assert_eq!(save(&shop, &policy), policy);
+        assert!(shop.places(&Caller::Owner).is_empty());
+
+        shop.set(&Caller::Owner, json!("usual"), json!({})).unwrap();
+        let read = shop.owner.request("task.policy.get", get.clone(), None);
+        let mut choice = result(&read.await)["policy"].clone();
+        assert_eq!(choice["max_review_rounds"], 2);
+        choice["prefix"] = json!("GO");
+        assert_eq!(save(&shop, &choice), choice);
+        let project = |step: &str| [(Value::Null, step.to_owned(), false)];
+        assert_eq!(shop.places(&Caller::Owner), project("usual"));
+
+        let topics = json!({"topics":["tasks"],"project_id":shop.project});
+        result(&shop.owner.request("events.subscribe", topics, None).await);
+        choice["max_review_rounds"] = json!(4);
+        assert_eq!(save(&shop, &choice), choice);
+        assert_eq!(shop.owner.read().await["name"], "strictness.updated");
+        assert_eq!(shop.places(&Caller::Owner), project("own"));
+
+        shop.set(&Caller::Owner, Value::Null, json!({})).unwrap();
+        assert_eq!(shop.owner.read().await["name"], "strictness.updated");
+        policy["prefix"] = json!("GO");
+        let read = shop.owner.request("task.policy.get", get, None);
+        assert_eq!(result(&read.await)["policy"], policy);
+    });
+}

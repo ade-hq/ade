@@ -227,12 +227,18 @@ impl Service {
             )?;
             return self.dispatch_journal(&store, caller, op, request, receipt, effects);
         }
+        let mut checks = true;
         let policy_project = match request {
             Request::TaskCreate(request) => {
                 tasks::require_planner(caller, op)?;
                 Some(request.args.project_id.as_str())
             }
-            Request::TaskPolicyGet(request) => Some(request.args.project_id.as_str()),
+            Request::TaskPolicyGet(request) => {
+                let id = request.args.project_id.as_str();
+                // While Git does not answer, the step is shown as it asks.
+                checks = policy::checks_of_step(self, &store, caller, op, id).unwrap_or(true);
+                Some(id)
+            }
             Request::TaskUpdate(request) if request.args.head.is_none() => {
                 tasks::require_planner(caller, op)?;
                 None
@@ -249,6 +255,8 @@ impl Service {
             }
             Request::TaskPolicySet(request) => {
                 policy::validate_ci_origin(self, &store, caller, &request.args)?;
+                let id = &request.args.project_id;
+                checks = policy::checks_of_step(self, &store, caller, op, id)?;
                 None
             }
             Request::TaskList(_)
@@ -406,6 +414,8 @@ impl Service {
                         .map_err(|_| Fault::CapabilityRevoked.into_error())?;
                     store.put_task_policy(id, &policy).map_err(|_| internal())?;
                 }
+                let policy =
+                    strictness::shown(&store, id, &policy, checks).map_err(|_| internal())?;
                 Ok(object(TaskPolicyResult { policy }))
             }
             Request::TaskPolicySet(request) => {
@@ -414,7 +424,21 @@ impl Service {
                     .fence
                     .pass(principal)
                     .map_err(|_| Fault::CapabilityRevoked.into_error())?;
-                policy::set(&mut store, caller, &request.args).map(object)
+                let args = &request.args;
+                let Some(saved) = strictness::save(&store, caller, args, checks, now())? else {
+                    return policy::set(&mut store, caller, args).map(object);
+                };
+                let mut changes = vec![Change::PutTaskPolicy(&args.project_id, &saved.policy)];
+                changes.extend(saved.step.as_ref().map(|step| Change::SetStrictness {
+                    project: &args.project_id,
+                    branch: None,
+                    strictness: Some(step),
+                }));
+                store.apply(&changes).map_err(|_| internal())?;
+                self.publish_steps(&changes);
+                Ok(object(TaskPolicyResult {
+                    policy: saved.shown,
+                }))
             }
             Request::StrictnessGet(request) => {
                 let project = tasks::project(&store, caller, op, &request.args.project_id)?;
@@ -681,6 +705,16 @@ impl Service {
         self.complete_journal(store, receipt, object(result), changes)
     }
 
+    fn publish_steps(&self, changes: &[Change<'_>]) {
+        for change in changes {
+            if let Change::SetStrictness { project, .. } = change {
+                let project_id = (*project).to_owned();
+                let updated = SubscriptionData::StrictnessUpdated { project_id };
+                self.hub.publish(updated, None);
+            }
+        }
+    }
+
     fn complete_journal(
         &self,
         store: &mut Store,
@@ -706,13 +740,7 @@ impl Service {
         }
         tasks::publish(self, store, since);
         tasks::sprints::publish_changes(self, changes);
-        for change in changes {
-            if let Change::SetStrictness { project, .. } = change {
-                let project_id = (*project).to_owned();
-                let updated = SubscriptionData::StrictnessUpdated { project_id };
-                self.hub.publish(updated, None);
-            }
-        }
+        self.publish_steps(changes);
         crate::projects::create::publish_operation(self, store, op_id);
         Ok(response)
     }

@@ -50,6 +50,10 @@ pub struct Journal {
     /// The start substeps whose generation ended in a core crash or a reboot: `started_lost`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub lost: BTreeSet<String>,
+    /// The project starts with the step `usual`: its creation was asked for over a connection that
+    /// knows the steps (strictness.md 3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usual: bool,
 }
 
 impl Journal {

@@ -1,9 +1,10 @@
-//! `strictness.get` and `strictness.set`: the steps the person chose (strictness.md 2 and 4).
+//! The steps the person chose: `strictness.get` and `strictness.set`, and what the calls for the
+//! policy show and save of them (strictness.md 2 to 4).
 
 use serde_json::json;
 
 use super::{
-    in_force::{held_values, named, values},
+    in_force::{held_values, lay, named, review_of, values},
     makers,
 };
 use crate::{
@@ -14,10 +15,10 @@ use crate::{
     wire::{
         common::ErrorCode,
         strictness::{
-            SET_OP, Strictness, StrictnessGetResult, StrictnessPlace, StrictnessReview,
-            StrictnessSetArgs, StrictnessStep, StrictnessValues,
+            SET_OP, Strictness, StrictnessCi, StrictnessGetResult, StrictnessPlace,
+            StrictnessReview, StrictnessSetArgs, StrictnessStep, StrictnessValues,
         },
-        tasks::TaskActor,
+        tasks::{TaskActor, TaskCiChecks, TaskPolicy, TaskPolicySetArgs},
     },
 };
 
@@ -98,3 +99,118 @@ fn chosen(
         at: timestamp(at),
     })
 }
+
+/// The step a project starts with.
+pub(crate) fn usual(at: Millis) -> Strictness {
+    Strictness {
+        step: StrictnessStep::Usual,
+        own: None,
+        by: TaskActor::Owner,
+        at: timestamp(at),
+    }
+}
+
+/// Whether the project's step asks for checks that the policy does not.
+pub(crate) fn asks_for_checks(store: &Store, project: &str) -> Result<bool, StoreError> {
+    let Some(held) = store.project_strictness(project)? else {
+        return Ok(false);
+    };
+    let policy = store.task_policy(project)?;
+    Ok(held_values(&held)?.ci == StrictnessCi::All
+        && policy.is_none_or(|policy| policy.ci == TaskCiChecks::None))
+}
+
+/// The answer to `task.policy.get`: the policy with the project's step laid over it. `checks`: those
+/// that only the step asks for can be read.
+pub(crate) fn shown(
+    store: &Store,
+    project: &str,
+    policy: &TaskPolicy,
+    checks: bool,
+) -> Result<TaskPolicy, StoreError> {
+    Ok(match store.project_strictness(project)? {
+        Some(held) => laid(policy, held_values(&held)?, checks),
+        None => policy.clone(),
+    })
+}
+
+fn laid(policy: &TaskPolicy, mut values: StrictnessValues, checks: bool) -> TaskPolicy {
+    if !checks {
+        values.ci = values.ci.min(StrictnessCi::Project);
+    }
+    let mut policy = policy.clone();
+    lay(&mut policy, &values);
+    policy
+}
+
+/// What a `task.policy.set` changes in a project that has a step.
+#[derive(Debug)]
+pub(crate) struct Saved {
+    pub(crate) policy: TaskPolicy,
+    /// None: the step stays as it is.
+    pub(crate) step: Option<Strictness>,
+    pub(crate) shown: TaskPolicy,
+}
+
+/// The page saves all its choices at once. What differs from the answer it began with goes to the
+/// step where a step holds it, else to the policy, so the next answer is what was saved, and the
+/// policy without the step keeps the rest. None: the project has no step.
+pub(crate) fn save(
+    store: &Store,
+    caller: &Caller,
+    args: &TaskPolicySetArgs,
+    checks: bool,
+    at: Millis,
+) -> Result<Option<Saved>, TaskFault> {
+    let (project, saved) = (&args.project_id, &args.policy);
+    tasks::project(store, caller, "task.policy.set", project)?;
+    let read = |_: StoreError| internal();
+    let Some(held) = store.project_strictness(project).map_err(read)? else {
+        return Ok(None);
+    };
+    let before = held_values(&held).map_err(read)?;
+    let policy = store.task_policy(project).map_err(read)?;
+    let mut policy = policy.unwrap_or_else(|| saved.clone());
+    let answer = laid(&policy, before, checks);
+
+    let mut values = before;
+    if saved.independence != answer.independence {
+        values.review = review_of(saved.independence);
+    }
+    if saved.max_review_rounds != answer.max_review_rounds {
+        values.rounds = saved.max_review_rounds;
+    }
+    if (&saved.ci, &saved.handin.ci) != (&answer.ci, &answer.handin.ci) {
+        values.ci = match (&saved.ci, &saved.handin.ci) {
+            (TaskCiChecks::None, TaskCiChecks::None) => StrictnessCi::Skip,
+            (TaskCiChecks::None, _) => StrictnessCi::Project,
+            _ => before.ci.max(StrictnessCi::Project),
+        };
+    }
+
+    let given = laid(&policy, values, checks);
+    policy.prefix.clone_from(&saved.prefix);
+    policy.target.clone_from(&saved.target);
+    policy.handin.pushed = saved.handin.pushed;
+    policy.refuse_attribution = saved.refuse_attribution;
+    if given.require_files_named != saved.require_files_named {
+        policy.require_files_named = saved.require_files_named;
+    }
+    if given.ci != saved.ci {
+        policy.ci.clone_from(&saved.ci);
+    }
+    if given.handin.ci != saved.handin.ci {
+        policy.handin.ci.clone_from(&saved.handin.ci);
+    }
+    let step = (values != before)
+        .then(|| chosen(store, project, values, record::actor(caller)?, at))
+        .transpose()?;
+    Ok(Some(Saved {
+        shown: laid(&policy, values, checks),
+        policy,
+        step,
+    }))
+}
+
+#[cfg(test)]
+mod tests;

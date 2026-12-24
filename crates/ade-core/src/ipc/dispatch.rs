@@ -2033,6 +2033,7 @@ fn dispatch_module(
             store,
             receipt.ok_or_else(internal)?,
             &call.args,
+            features.strictness,
         ),
         Request::ProjectCreateChooseAccount(call) => crate::projects::create::choose_account(
             service,
@@ -2051,8 +2052,13 @@ fn dispatch_module(
         }
         Request::ProjectRegister(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
+            let register = if features.strictness {
+                crate::projects::register_with_step
+            } else {
+                crate::projects::register
+            };
             service.with_git_context(store, |context| {
-                git_response(crate::projects::register(
+                git_response(register(
                     context,
                     service.platform.paths.as_ref(),
                     request,

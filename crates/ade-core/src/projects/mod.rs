@@ -90,7 +90,18 @@ pub fn register(
     request: &OperationRequest,
     args: RegisterArgs,
 ) -> Result<RegisterResult, Error> {
-    register_as(context, paths, request, args, None, None)
+    register_as(context, paths, request, args, None, None, false)
+}
+
+/// The same over a connection that knows the steps: a project that is new here starts with `usual`
+/// (strictness.md 3).
+pub(crate) fn register_with_step(
+    context: &GitContext<'_>,
+    paths: &dyn Paths,
+    request: &OperationRequest,
+    args: RegisterArgs,
+) -> Result<RegisterResult, Error> {
+    register_as(context, paths, request, args, None, None, true)
 }
 
 /// The registration step of a creation: the same checks and the same transaction as
@@ -103,7 +114,7 @@ pub(crate) fn register_for_creation(
     args: RegisterArgs,
     binding: &create::CreationBinding,
 ) -> Result<RegisterResult, Error> {
-    register_as(context, paths, request, args, None, Some(binding))
+    register_as(context, paths, request, args, None, Some(binding), false)
 }
 
 fn register_as(
@@ -113,6 +124,7 @@ fn register_as(
     args: RegisterArgs,
     sandbox_id: Option<&str>,
     creation: Option<&create::CreationBinding>,
+    step: bool,
 ) -> Result<RegisterResult, Error> {
     {
         let store = lock(context.store)?;
@@ -188,6 +200,7 @@ fn register_as(
         let registered = creation
             .map(|binding| binding.registered(&store, &project.id, project.updated_at))
             .transpose()?;
+        let usual = crate::strictness::usual(project.updated_at);
         let mut changes = vec![Change::PutProject(&project)];
         if let Some(binding) = creation {
             changes.push(Change::SetAgentMode {
@@ -200,6 +213,14 @@ fn register_as(
                 changes.push(Change::SnapshotAccountPlan(&project.id));
             }
             changes.push(Change::PutCreation(record));
+        }
+        let step = step || registered.as_ref().is_some_and(|record| record.steps.usual);
+        if step && outcome == RegisterOutcome::Registered {
+            changes.push(Change::SetStrictness {
+                project: &project.id,
+                branch: None,
+                strictness: Some(&usual),
+            });
         }
         commit(&mut store, request, &project.id, result, &changes)?
     };

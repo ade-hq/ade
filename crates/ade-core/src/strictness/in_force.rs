@@ -310,19 +310,23 @@ fn from_parent(mut step: StrictnessInForce) -> StrictnessInForce {
 fn without_step(policy: &TaskPolicy) -> StrictnessValues {
     StrictnessValues {
         tests: StrictnessTests::OwnChange,
-        review: match policy.independence {
-            TaskIndependence::None => StrictnessReview::None,
-            TaskIndependence::Role => StrictnessReview::Session,
-            TaskIndependence::Vendor => StrictnessReview::Vendor,
-        },
+        review: review_of(policy.independence),
         rounds: policy.max_review_rounds,
         care: StrictnessCare::Ask,
         ci: StrictnessCi::Project,
     }
 }
 
+pub(super) fn review_of(independence: TaskIndependence) -> StrictnessReview {
+    match independence {
+        TaskIndependence::None => StrictnessReview::None,
+        TaskIndependence::Role => StrictnessReview::Session,
+        TaskIndependence::Vendor => StrictnessReview::Vendor,
+    }
+}
+
 /// What the values do to the policy (strictness.md 2).
-fn lay(policy: &mut TaskPolicy, values: &StrictnessValues) {
+pub(super) fn lay(policy: &mut TaskPolicy, values: &StrictnessValues) {
     policy.independence = match values.review {
         StrictnessReview::None => TaskIndependence::None,
         StrictnessReview::Session => TaskIndependence::Role,
