@@ -534,6 +534,8 @@ export function CoreAgentsStep(props: {
   accounts: AccountActions | null;
   /** The core offers role control (control.md 3.3). */
   control: boolean;
+  /** The project is being added: its answer clears the draft, so none is given. */
+  busy: boolean;
   hold: Hold;
 }) {
   const ids = {
@@ -573,6 +575,7 @@ export function CoreAgentsStep(props: {
                 name={ids.mode}
                 value={choice}
                 checked={!startsNobody() && draft().mode === choice}
+                disabled={props.busy}
                 onChange={() => changeDraft({ mode: choice, nobody: false })}
               />
               <span class="choice-text">
@@ -593,6 +596,7 @@ export function CoreAgentsStep(props: {
               name={ids.mode}
               value="nobody"
               checked={startsNobody()}
+              disabled={props.busy}
               onChange={() => changeDraft({ nobody: true })}
             />
             <span class="choice-text">

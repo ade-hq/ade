@@ -140,5 +140,11 @@ for (const [language, width] of [
         page,
         info.outputPath(`ade-549-away-page-${language}-${String(width)}.png`),
       );
+
+      // The window tries again by itself, at most ten seconds apart.
+      await line(page, true);
+      await expect(badge).toHaveText(text.active);
+      await expect(badge).toHaveAttribute("data-tone", "ok");
+      await expect(kind).toContainText(text.running);
     });
   });

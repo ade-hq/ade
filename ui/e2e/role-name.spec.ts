@@ -104,6 +104,8 @@ for (const [language, width, stored, shown] of [
       await expect(
         page.locator(row).locator(".agent-row-name").filter({ visible: true }),
       ).toHaveText([shown, own]);
+      // The name that is stored stands nowhere beside the one that is shown.
+      await expect(page.locator(row).first()).not.toContainText(stored);
       await frame(name);
     }
 
@@ -114,9 +116,14 @@ for (const [language, width, stored, shown] of [
       await page.goto(`/?project=${teamId}&tab=terminals&terminal=${id}`);
       const panel = page.locator(".project-terminals");
       await expect(panel.locator(".role-tab-title h5")).toHaveText(name);
-      await expect(
-        panel.locator(`.terminal-tab[data-terminal="${id}"]`),
-      ).toContainText(name);
-      if (id === workerTerminal) await frame("tab");
+      const label = panel.locator(`.terminal-tab[data-terminal="${id}"]`);
+      await expect(label).toContainText(name);
+      if (id === workerTerminal) {
+        await expect(label).not.toContainText(stored);
+        await expect(panel.locator(".role-tab-title")).not.toContainText(
+          stored,
+        );
+        await frame("tab");
+      }
     }
   });
