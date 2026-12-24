@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ade_platform::fake::{Event, FakeConfig, ProcCtx, platform};
+use ade_platform::fake::{Event, FakeConfig, FakeHandle, ProcCtx, platform};
 use tempfile::TempDir;
 
 use super::*;
@@ -24,6 +24,7 @@ enum Codex {
 
 struct World {
     service: Service,
+    fake: FakeHandle,
     answer: Arc<Mutex<Codex>>,
     runs: Arc<AtomicUsize>,
     temp: TempDir,
@@ -73,6 +74,7 @@ impl World {
         *service.store.write().unwrap() = Some(Arc::new(Mutex::new(store)));
         Self {
             service,
+            fake,
             answer,
             runs,
             temp,
@@ -293,6 +295,14 @@ fn another_person_in_the_folder_is_named_until_the_press_or_a_new_folder() {
     let home = PathBuf::from(&row.account.home.path);
     fs::rename(&home, home.with_extension("former")).unwrap();
     fs::create_dir(&home).unwrap();
+    // On Windows the fake numbers a folder by its path, so this one would have the former number.
+    let new = (
+        row.canonical.as_path().to_owned(),
+        number("disk:new-folder"),
+    );
+    world
+        .fake
+        .set_faults(|faults| faults.paths.file_id_override = Some(new));
     *world.answer.lock().unwrap() = Codex::Fails;
     let shown = world.shown(&row);
     assert!(shown.home.changed);
