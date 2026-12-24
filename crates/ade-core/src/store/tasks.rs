@@ -771,6 +771,7 @@ fn summary(
         stacked_on: row.get("stacked_on")?,
         review: None,
         ci: TaskCiState::None,
+        ci_reason: None,
         ci_standing: None,
         ci_told: None,
         outcome,

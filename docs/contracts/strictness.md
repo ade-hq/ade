@@ -47,7 +47,7 @@ What a value does to the policy in force:
 | `rounds` | `max_review_rounds`; a limit the task has of its own stays above it |
 | `ci` `skip` | `ci` and `handin.ci` are `none` |
 | `ci` `project` | both as the policy has them |
-| `ci` `all` | the same, and `ci` is `all` where the policy says `none` and the origin's checks can be read. Elsewhere there is no lock, and the picker says so. |
+| `ci` `all` | the same, and `ci` is `all` where the policy says `none` and the origin's checks can be read. Elsewhere there is no lock, and the picker says so. A repository on GitHub that has no checks adds none either; how the core tells is in [tasks.md](tasks.md) 5.3, and the merge check then says "This repository has no checks". |
 
 The rest of the policy stays as the person set it. What GitHub asks of a branch, the client's own permission prompts (`profile.permission`) and the approvals of control 5 are no part of a step: a role whose client is set to ask still asks at `draft`. A step also gives the default `risk` for the choice of a model ([pick.md](pick.md)): `low` for `draft` and `fast`, `high` for `maximum` and for `critical`, else as today. Limits, accounts and spending do not change.
 

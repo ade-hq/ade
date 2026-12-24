@@ -209,6 +209,7 @@ pub(crate) fn create_for(
                 stacked_on: args.stacked_on.clone(),
                 review: None,
                 ci: TaskCiState::None,
+                ci_reason: None,
                 ci_standing: None,
                 ci_told: None,
                 outcome: None,

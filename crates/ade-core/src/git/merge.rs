@@ -10,6 +10,14 @@ pub(crate) struct MergeRead<'a> {
     pub(crate) path: &'a Path,
 }
 
+/// Where a target branch is here: with a remote as last fetched from it.
+pub(crate) fn fetched_ref(target: &TaskTarget) -> String {
+    match &target.remote {
+        Some(remote) => format!("refs/remotes/{remote}/{}", target.branch),
+        None => format!("refs/heads/{}", target.branch),
+    }
+}
+
 impl MergeRead<'_> {
     fn read(&self, args: &[&str]) -> Result<GitOutput, Error> {
         run_git_read(
@@ -132,10 +140,7 @@ impl MergeRead<'_> {
         target: &TaskTarget,
         commit: &str,
     ) -> Result<Option<String>, Error> {
-        let reference = match &target.remote {
-            Some(remote) => format!("refs/remotes/{remote}/{}", target.branch),
-            None => format!("refs/heads/{}", target.branch),
-        };
+        let reference = fetched_ref(target);
         let exists = self.read(&["reflog", "exists", &reference])?;
         if exists.exit_code() == Some(1) {
             return Ok(None);
@@ -151,6 +156,24 @@ impl MergeRead<'_> {
             .nth(1)
             .map(oid)
             .transpose()
+    }
+
+    /// Whether a commit has a workflow file where GitHub looks for them.
+    pub(crate) fn has_workflow(&self, commit: &str) -> Result<bool, Error> {
+        let listed = self
+            .read(&[
+                "ls-tree",
+                "--full-tree",
+                "--name-only",
+                "-z",
+                commit,
+                "--",
+                ".github/workflows/",
+            ])?
+            .checked()?;
+        Ok(listed
+            .split(|&byte| byte == 0)
+            .any(|path| path.ends_with(b".yml") || path.ends_with(b".yaml")))
     }
 
     pub(crate) fn tree(&self, commit: &str) -> Result<String, Error> {

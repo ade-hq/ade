@@ -5693,6 +5693,7 @@
       "stacked_on": { "description": "The unmerged task this one builds on.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
       "review": { "oneOf": [{ "type": "object", "required": ["rounds_used", "max_rounds", "verdict", "accepted_by", "covers"], "properties": { "rounds_used": { "description": "Independent reviews since the task was last opened.", "type": "integer", "minimum": 0 }, "max_rounds": { "type": "integer", "minimum": 1, "maximum": 10 }, "verdict": { "enum": ["approve", "changes", null] }, "accepted_by": { "enum": ["review", "lead", null] }, "covers": { "description": "Whether the newest receipt covers what the task offers now (tasks.md 5.2).", "type": "boolean" } } }, { "type": "null" }] },
       "ci": { "description": "The required checks of head (tasks.md 5.3).", "enum": ["none", "missing", "running", "passed", "failed", "unavailable"] },
+      "ci_reason": { "description": "Why ci is none although the checks are asked for: the repository has none (tasks.md 5.3). Absent otherwise.", "enum": ["no_checks"] },
       "ci_standing": { "description": "Absent when nothing stands still.", "$ref": "#/$defs/TaskCiStanding" },
       "ci_told": { "description": "While CI is failed or stalled: the roles its notice goes to beside the lead or plan holder, that is the author and the PM (tasks.md 5.3). Empty when neither exists, absent otherwise.", "type": "array", "maxItems": 2, "items": { "$ref": "#/$defs/Uuid7" } },
       "outcome": { "oneOf": [{ "$ref": "#/$defs/TaskOutcome" }, { "type": "null" }] },
@@ -5814,7 +5815,7 @@
     "TaskMergeCheckItem": { "type": "object", "required": ["name", "state", "reason", "evidence"], "properties": {
       "name": { "enum": ["head_is_tip", "base_contained", "worktree_clean", "review_approved", "review_independent", "findings_settled", "files_named", "ci_passed", "no_attribution"] },
       "state": { "enum": ["pass", "fail", "pending", "not_required"] },
-      "reason": { "description": "A short code for fail and pending (tasks.md 5.4).", "type": ["string", "null"], "maxLength": 64 },
+      "reason": { "description": "A short code for fail and pending, and no_checks for a ci_passed that is not_required because the repository has no checks (tasks.md 5.4).", "type": ["string", "null"], "maxLength": 64 },
       "evidence": { "description": "Ids of the receipts and the commits the check read.", "type": "object", "properties": { "receipt_ids": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/Uuid7" } }, "commits": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/CommitId" } }, "detail": { "type": "string", "maxLength": 2000 } } } } },
     "TaskMergeMember": { "description": "One task of a merge, in order.", "type": "object", "required": ["task_id", "subject", "items", "covered_by", "commits"], "properties": {
       "task_id": { "$ref": "#/$defs/Uuid7" }, "subject": { "$ref": "#/$defs/TaskSubject" }, "items": { "description": "head_is_tip, worktree_clean, review_approved, review_independent, findings_settled, files_named, no_attribution.", "type": "array", "minItems": 7, "maxItems": 7, "items": { "$ref": "#/$defs/TaskMergeCheckItem" } },

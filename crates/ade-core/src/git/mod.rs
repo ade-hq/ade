@@ -40,7 +40,7 @@ pub(crate) use commits::worktree_commits;
 pub use create::create_worktree;
 pub(crate) use create::create_worktree_with_approval;
 pub use holders::project_holders;
-pub(crate) use merge::MergeRead;
+pub(crate) use merge::{MergeRead, fetched_ref};
 pub(crate) use operation::CREATE_PROJECT_OPERATION;
 pub use porcelain::read_git_worktrees;
 pub use queue::{RepositoryQueue, RepositoryTurn};
