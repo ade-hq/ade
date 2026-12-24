@@ -21,7 +21,7 @@ use crate::{
         billing_route,
         moves::{BillingCheck, TargetRequest, skipped},
     },
-    agents::codex_binding,
+    agents::{codex::resume_rights::ResumeRights, codex_binding},
     claude::{Confirmation, Generation, StartSource, Transcript, carry},
     homes::codex_process::Recorded,
     notifications::Stopped,
@@ -746,6 +746,7 @@ impl Manager {
                 automatic: None,
                 plan_pick: Some(pick),
                 billing_shown: false,
+                codex_rights: None,
             };
             drop(db);
             drop(_fence);
@@ -1570,6 +1571,7 @@ impl Manager {
             automatic,
             plan_pick,
             billing_shown,
+            codex_rights: None,
         };
         // The generation's watcher is a task of the core's runtime, so the
         // move's thread enters it to start one.
@@ -1690,6 +1692,8 @@ struct Run {
     plan_pick: Option<Arc<managed_plan::Pick>>,
     /// The person was shown that the subscription pays, so the target starts only while it does.
     billing_shown: bool,
+    /// What the target's Codex said before the source was stopped.
+    codex_rights: Option<ResumeRights>,
 }
 
 /// What `verifying` checks the resumed generation against (accounts.md 5.4): the carried file of
@@ -1983,6 +1987,7 @@ impl Run {
         }
         // The start would refuse this too, but then the agent has already ended.
         crate::agents::own_program::forwarder(&self.service).map_err(Exit::Failed)?;
+        self.codex_rights = self.read_codex_rights().map_err(Exit::Failed)?;
         let operations = self.manager().project_role_operations(&self.project);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = self
@@ -2060,6 +2065,20 @@ impl Run {
             .map_err(|_| Exit::Failed(timeout("stop", started.elapsed())))?;
         self.ended(self.record.generation, started)
             .map_err(Exit::Failed)
+    }
+
+    /// What a Codex session goes on with on the target.
+    fn read_codex_rights(&self) -> Result<Option<ResumeRights>> {
+        let (role, project, location) = {
+            let store = self.store.lock().expect("store poisoned");
+            let role = live_role(&store, &self.record.role_key)?;
+            let row = role_terminal(&store, &role)?;
+            let project = role_project_record(&store, &self.project)?;
+            let location = role_location(&self.service, &store, &self.project, &role_cwd(&row))?;
+            (role, project, location)
+        };
+        let account = &self.record.to_account_id;
+        codex_rights::read_on_account(&self.service, &role, account, &location, &project)
     }
 
     /// Whether the generation ended with no process of it left that could
@@ -2212,6 +2231,7 @@ impl Run {
                     .and_then(|launch| launch.prompt.as_deref()),
                 resume: Some(&binding),
                 gated: !rollback || self.unattended_pick(),
+                codex_rights: self.codex_rights.as_ref().filter(|_| !rollback),
             },
         )
         .map_err(Exit::Failed)?;

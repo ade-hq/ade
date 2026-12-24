@@ -119,13 +119,14 @@ impl MoveFixture {
                 let source = home.is_some() && home == *homes.lock().unwrap();
                 if args == ["--version"] {
                     ctx.write_out(format!("{version}\n").as_bytes()).unwrap();
-                } else if args == ["app-server"] {
+                } else if args.last().is_some_and(|last| last == "app-server") {
                     let method = if source {
                         Some("chatgpt")
                     } else {
                         *method.lock().unwrap()
                     };
-                    serve(&ctx, if source { source_used } else { 25 }, method);
+                    let used = if source { source_used } else { 25 };
+                    serve(&ctx, used, method, home.as_deref());
                 } else {
                     #[cfg(feature = "test-loopback")]
                     if source || native_target {
@@ -360,7 +361,10 @@ fn approve_launch_hooks(account: &Value, labels: &[&str], enabled: Option<bool>)
     fs::write(home(account).join("config.toml"), config.to_string()).unwrap();
 }
 
-fn serve(ctx: &ProcCtx, used: u8, method: Option<&str>) {
+/// In the account's folder: this Codex ends before it says anything about its settings.
+const SAYS_NOTHING: &str = "codex-says-nothing";
+
+fn serve(ctx: &ProcCtx, used: u8, method: Option<&str>, home: Option<&Path>) {
     let mut buffer = Vec::new();
     if line(ctx, &mut buffer).is_none() {
         return;
@@ -379,6 +383,9 @@ fn serve(ctx: &ProcCtx, used: u8, method: Option<&str>) {
         Some("account/rateLimits/read") => json!({"rateLimits":{"limitId":"codex","primary":{
             "usedPercent":used,"windowDurationMins":300,"resetsAt":Utc::now().timestamp() + 3600,
         }}}),
+        Some("config/read") if home.is_some_and(|home| !home.join(SAYS_NOTHING).exists()) => {
+            json!({"config":{"approval_policy":null,"approvals_reviewer":null}})
+        }
         _ => return,
     };
     let _ = ctx.write_out(format!("{}\n", json!({"id":1,"result":result})).as_bytes());
@@ -557,6 +564,46 @@ fn a_codex_move_completes_before_the_first_turn_on_the_target() {
     assert_eq!(tab["agent"]["session"]["verification"], "pending");
     assert_eq!(tab["accounts"][0]["account_id"], setup.target["id"]);
     assert_eq!(tab["agent"]["session"]["id"], SESSION_ID);
+}
+
+/// Event: the target's Codex hangs or is being updated when the person moves the agent. The move is
+/// refused while the agent still works, and the next one goes on with the rights the role has now.
+#[test]
+#[cfg(feature = "test-loopback")]
+fn a_codex_move_leaves_the_agent_running_when_codex_says_nothing_about_its_settings() {
+    let mut setup = MoveFixture::new(100, false, false);
+    setup.at_limit();
+    setup.write_hook_approval(None);
+    poll("resumable Codex rollout", || {
+        let tab = &setup.fixture.listed()[0];
+        (tab["agent"]["session"]["resumable"] == true).then_some(())
+    });
+    setup.launches.recv_timeout(BOUND).unwrap();
+    let silent = home(&setup.target).join(SAYS_NOTHING);
+    fs::write(&silent, "").unwrap();
+    let started = ok(setup.request())["move"].clone();
+    let refused = setup.settled(&started);
+    assert_eq!(refused["state"], "failed", "{refused}");
+    assert_eq!(
+        refused["failure"]["details"],
+        json!({"what":"permission_resume_unread","client":"codex"}),
+        "{refused}"
+    );
+    let tab = &setup.fixture.listed()[0];
+    assert_eq!(tab["state"], "running", "{tab}");
+    assert_eq!(tab["generation"], 1, "{tab}");
+    assert!(setup.launches.try_recv().is_err());
+
+    fs::remove_file(silent).unwrap();
+    let started = ok(setup.request())["move"].clone();
+    let (_, args) = setup.launches.recv_timeout(BOUND).unwrap();
+    for setting in ["approval_policy=on-request", "sandbox_workspace_write={}"] {
+        assert!(
+            args.windows(2).any(|pair| pair == ["-c", setting]),
+            "{args:?}"
+        );
+    }
+    assert_eq!(setup.settled(&started)["outcome"], "moved");
 }
 
 /// The launch's own environment passes the check that the form's preview passed.

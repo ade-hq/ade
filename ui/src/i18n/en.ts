@@ -277,6 +277,8 @@ export const en = {
       "Claude Code settings on this computer forbid the no-prompt mode. Change them, or choose As the client.",
     launcher:
       "Full access does not work with this Codex installation: its codex.cmd file has no npm package beside it. Install Codex with npm, or choose As the client.",
+    resumeUnread:
+      "adehq could not read the permissions in Codex's settings, so the session was not resumed: it may still have the earlier ones. Try again or start a new session.",
     willBe: (permission: string) => `Permissions: ${permission}`,
     /** The header chip of a role that asks while new roles have full access. */
     chipAsClient: "Permissions as the client",

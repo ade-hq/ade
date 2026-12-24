@@ -1,0 +1,362 @@
+//! A resumed Codex session works with the rights the role has now (adapters.md 2.1.2). The fake
+//! Codex answers `config/read` from the settings in the account's folder, as the real one does.
+use super::{role_profile::relaunch, *};
+
+const FULL: [&str; 2] = [
+    "approval_policy=\"never\"",
+    "sandbox_mode=\"danger-full-access\"",
+];
+const NOTHING_SET: [&str; 2] = ["approval_policy=on-request", "sandbox_workspace_write={}"];
+const REFUSED: &str = "adehq could not read the permissions in Codex's settings, so the session \
+                       was not resumed: it may still have the earlier ones. Try again or start a \
+                       new session.";
+
+/// The rights a launch names, each before `resume`.
+fn rights(launch: &Launch) -> Vec<&str> {
+    let resume = launch.args.iter().position(|arg| arg == "resume");
+    let options = &launch.args[..resume.unwrap_or(launch.args.len())];
+    options
+        .windows(2)
+        .filter(|pair| pair[0] == "-c")
+        .map(|pair| pair[1].as_str())
+        .filter(|setting| setting.starts_with("approval") || setting.starts_with("sandbox"))
+        .collect()
+}
+
+/// How often Codex was asked for its settings.
+fn counted(core: &Core) -> (mpsc::Receiver<Launch>, Arc<AtomicUsize>) {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let launches = fake_codex_with_requests(core, {
+        let asked = asked.clone();
+        move |_, method| {
+            if method == "config/read" {
+                asked.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+    });
+    (launches, asked)
+}
+
+/// The settings of the person's own Codex, beside what the case needs to start it.
+fn own_settings(account: &Account, settings: &str) {
+    account.catalogue(&["gpt-6.2-sol"]);
+    let path = account.home.join("config.toml");
+    let kept = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{kept}{settings}\n")).unwrap();
+}
+
+async fn begins(owner: &mut Client, project: &str, account: &Account, profile: Value) -> Value {
+    ok(&owner
+        .mutation(
+            "agent.start",
+            json!({"project_id":project, "role":{"key":"worker","title":"Worker"},
+                "client":"codex", "account_id":account.id, "model":"gpt-6.2-sol", "effort":"high",
+                "cwd":{"kind":"project"}, "control":{"set":"worker"}, "profile":profile}),
+            Uuid::now_v7(),
+        )
+        .await)
+    .clone()
+}
+
+/// The session is proven, and Codex has its record.
+async fn proven(core: &Core, account: &Account, started: &Value, launch: &Launch, resume: bool) {
+    write_codex_rollout(account, launch);
+    prove_codex(core, &started["terminal"], launch, resume).await;
+    wait("a session that can be resumed", || {
+        (adapter(core, &started["terminal"])?["binding"]["session"]["resumable"] == true)
+            .then_some(())
+    })
+    .await;
+}
+
+/// Event: the person takes full access back from a role, or changes their own Codex settings, and
+/// starts the same session again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_codex_session_gets_the_rights_the_role_has_now() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (launches, asked) = counted(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let mut started = begins(&mut owner, &project, &account, json!({"permission":"full"})).await;
+    let mut launch = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(rights(&launch), FULL);
+    proven(&core, &account, &started, &launch, false).await;
+
+    let lowered = json!({"profile":{"permission":"default"}});
+    let raised = json!({"profile":{"permission":"full"}});
+    for (settings, more, expected, questions) in [
+        ("", lowered.clone(), &NOTHING_SET[..], 1),
+        (
+            "approval_policy = \"never\"\napprovals_reviewer = \"user\"",
+            json!({}),
+            &[
+                "approval_policy=never",
+                "approvals_reviewer=user",
+                "sandbox_workspace_write={}",
+            ],
+            1,
+        ),
+        // Full access is named by the launch itself, so nothing is asked.
+        ("", raised, &FULL, 0),
+        ("", lowered, &NOTHING_SET, 1),
+    ] {
+        own_settings(&account, settings);
+        let before = asked.load(Ordering::Acquire);
+        started = relaunch(&mut owner, &started, "resume", more).await;
+        let resumed = launches.recv_timeout(BOUND).unwrap();
+        assert_eq!(resumed.session, launch.session);
+        assert_eq!(rights(&resumed), expected, "{:?}", resumed.args);
+        assert_eq!(asked.load(Ordering::Acquire) - before, questions);
+        launch = resumed;
+        proven(&core, &account, &started, &launch, true).await;
+    }
+
+    // A new session takes everything from the person's settings by itself.
+    let before = asked.load(Ordering::Acquire);
+    relaunch(&mut owner, &started, "new", json!({})).await;
+    let fresh = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(rights(&fresh), [""; 0], "{:?}", fresh.args);
+    assert_eq!(asked.load(Ordering::Acquire), before);
+}
+
+/// Event: Codex hangs or is being updated, or the person marked the folder untrusted, when a
+/// working agent is started again. The refusal comes before its stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_that_does_not_say_its_rights_leaves_the_agent_running() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let started = begins(&mut owner, &project, &account, json!({})).await;
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    proven(&core, &account, &started, &launch, false).await;
+    let mut again = stop(&started);
+    again["session"] = json!("resume");
+
+    let silent = account.home.join(SAYS_NOTHING);
+    let folder = started["terminal"]["cwd"].as_str().unwrap();
+    let folder = toml::Value::String(folder.into());
+    for (settings, says_nothing) in [
+        (String::new(), true),
+        (
+            format!("[projects.{folder}]\ntrust_level = \"untrusted\""),
+            false,
+        ),
+    ] {
+        own_settings(&account, &settings);
+        if says_nothing {
+            fs::write(&silent, "").unwrap();
+        }
+        let refused = owner
+            .mutation("agent.relaunch", again.clone(), Uuid::now_v7())
+            .await;
+        let error = &refused["error"];
+        assert_eq!(error["code"], "unsupported", "{refused}");
+        assert_eq!(error["message"], REFUSED);
+        assert_eq!(
+            error["details"],
+            json!({"what":"permission_resume_unread","client":"codex"})
+        );
+        assert_eq!(error["retryable"], says_nothing, "{refused}");
+        assert!(terminal_generation(&core, &started["terminal"], 1).is_some());
+        assert!(core.machine.identity_of(launch.pid).is_some());
+        assert!(launches.try_recv().is_err());
+        let _ = fs::remove_file(&silent);
+    }
+
+    account.catalogue(&["gpt-6.2-sol"]);
+    let resumed = owner
+        .mutation("agent.relaunch", again, Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&resumed)["terminal"]["generation"], 2);
+    let resumed = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(resumed.session, launch.session);
+    assert_eq!(rights(&resumed), NOTHING_SET);
+}
+
+/// Event: the computer starts again, nobody is there, and Codex does not answer the first time. The
+/// agent waits as for anything else that passes, on its own account and on the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_tries_again_when_codex_says_nothing_about_its_settings() {
+    for own_has_room in [true, false] {
+        let mut core = Core::start_with_config(
+            FakeContainment::Cgroup,
+            "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        );
+        let processes = Arc::new(RebootCodexProcesses {
+            machine: core.machine.clone(),
+            program: core.root.path().canonicalize().unwrap().join("bin/codex"),
+            interactive: Mutex::default(),
+        });
+        core.service().set_test_codex_processes(processes.clone());
+        let launches = fake_codex_with_hooks(&core, |_| {}, {
+            let processes = Arc::downgrade(&processes);
+            move |pid, _| {
+                let processes = processes.upgrade().unwrap();
+                let stamp = processes.live_stamp(pid).unwrap();
+                let mut interactive = processes.interactive.lock().unwrap();
+                interactive.insert(pid, stamp.start);
+            }
+        });
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let own = Account::create_codex(&mut owner, "codex-own").await;
+        let next = Account::create_codex(&mut owner, "codex-next").await;
+        for account in [&own, &next] {
+            account.catalogue(&["gpt-6.2-sol"]);
+            account.reading(&core, 20, now() + 3_600_000);
+        }
+        plan(&core, &project, &[(&own, None), (&next, None)], &[], true);
+        let args = json!({"project_id":project, "role":{"key":"worker","title":"Worker"},
+            "client":"codex", "cwd":{"kind":"project"}});
+        let started = ok(&owner.mutation("agent.start", args, Uuid::now_v7()).await).clone();
+        assert_account(&started, &own);
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        write_codex_rollout(&own, &launch);
+        let terminal = &started["terminal"];
+        wait("the running Codex generation", || {
+            terminal_generation(&core, terminal, 1)
+        })
+        .await;
+        let host = processes.live_stamp(launch.pid).unwrap();
+        report_codex(&core, terminal, &launch, host, false).await;
+        wait("a session that can be resumed", || {
+            (adapter(&core, terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+        })
+        .await;
+        reboot_policy(&mut owner, &started).await;
+        let account = if own_has_room {
+            &own
+        } else {
+            own.reading(&core, 100, now() + 3_600_000);
+            &next
+        };
+        let silent = account.home.join(SAYS_NOTHING);
+        fs::write(&silent, "").unwrap();
+        tokio::time::timeout(BOUND, async {
+            owner.stream.shutdown().await?;
+            tokio::io::copy(&mut owner.stream, &mut tokio::io::sink()).await
+        })
+        .await
+        .expect("the old owner disconnects")
+        .unwrap();
+        drop(owner);
+        core.restart_with_codex_processes(Some(processes.clone()));
+
+        let attempts: i64 = wait("a recovery that waits", || {
+            core.db()
+                .query_row(
+                    "SELECT attempts FROM recovery_episodes
+                     WHERE state = 'waiting' AND wait_reason = 'busy'",
+                    [],
+                    |row| row.get(0),
+                )
+                .ok()
+        })
+        .await;
+        assert_eq!(attempts, 0, "own account: {own_has_room}");
+        assert!(launches.try_recv().is_err());
+
+        // The next look is a minute away.
+        fs::remove_file(silent).unwrap();
+        core.db()
+            .execute("UPDATE recovery_episodes SET due_at = 0", [])
+            .unwrap();
+        let resumed = launches.recv_timeout(BOUND).unwrap();
+        assert_eq!(resumed.session, launch.session);
+        assert_eq!(rights(&resumed), NOTHING_SET);
+        assert_eq!(
+            resumed.env.get(OsStr::new("CODEX_HOME")),
+            Some(account.home.as_os_str())
+        );
+    }
+}
+
+/// Event: a worker's next task waits until its turn ends, and Codex does not answer then. The task
+/// stays in the queue and starts later, or is given back when Codex never answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_task_waits_for_a_codex_that_says_nothing_about_its_settings() {
+    for answers_later in [true, false] {
+        let core = Core::start_fixture(
+            FakeContainment::Cgroup,
+            "recovery_retry_ms = 10\n",
+            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+        );
+        let (launches, asked) = counted(&core);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let account = Account::create_codex(&mut owner, "codex-one").await;
+        account.catalogue(&["gpt-6.2-sol"]);
+        let claude = core.account(&mut owner).await;
+        let (_, lead) = core
+            .launch(&mut owner, &project, &claude, "lead", "lead")
+            .await;
+        let (mut lead, _) = core.capability(&lead).await;
+        let started = begins(&mut owner, &project, &account, json!({})).await;
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        proven(&core, &account, &started, &launch, false).await;
+
+        let task = json!({"project_id":project, "kind":"research", "title":"Count the rows"});
+        let created = lead.mutation("task.create", task, Uuid::now_v7()).await;
+        let task = ok(&created)["task"]["id"].clone();
+        let gives = json!({"task_id":task, "purpose":"work",
+            "to":{"kind":"role","role_id":started["role"]["id"]}});
+        let given = lead
+            .mutation("task.dispatch", gives.clone(), Uuid::now_v7())
+            .await;
+        ok(&given);
+        let (mut worker, _) = core.capability(&launch).await;
+        let hand_in = json!({"task_id":task, "result":"ready", "summary":"Ready",
+            "report":"Two rows"});
+        ok(&worker
+            .mutation("task.return", hand_in, Uuid::now_v7())
+            .await);
+        let queued = lead.mutation("task.dispatch", gives, Uuid::now_v7()).await;
+        assert_eq!(ok(&queued)["queued_dispatch"]["state"], "queued");
+
+        let silent = account.home.join(SAYS_NOTHING);
+        fs::write(&silent, "").unwrap();
+        let before = asked.load(Ordering::Acquire);
+        let payload = json!({"type":"agent-turn-complete", "thread-id":launch.session,
+            "turn-id":Uuid::now_v7()});
+        owner
+            .send(&json!({"t":"ntf", "op":"adapter.report", "args":{
+                "terminal_id":started["terminal"]["id"], "generation":1,
+                "source":"codex_notify", "event":null, "payload":payload,
+                "truncated":false, "payload_bytes":payload.to_string().len(),
+            }}))
+            .await;
+        let entry = || -> (String, Option<String>) {
+            core.db()
+                .query_row("SELECT state, error FROM task_dispatch_queue", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .unwrap()
+        };
+        wait("a second question", || {
+            (asked.load(Ordering::Acquire) - before >= 2).then_some(())
+        })
+        .await;
+        if answers_later {
+            assert_eq!(entry(), ("queued".into(), None));
+            fs::remove_file(silent).unwrap();
+            let resumed = launches.recv_timeout(BOUND).unwrap();
+            assert_eq!(resumed.session, launch.session);
+            assert_eq!(rights(&resumed), NOTHING_SET);
+        } else {
+            let error = wait("the refusal", || {
+                let (state, error) = entry();
+                (state == "refused").then_some(error)
+            })
+            .await;
+            let error: Value = serde_json::from_str(&error.unwrap()).unwrap();
+            assert_eq!(error["details"]["what"], "permission_resume_unread");
+            assert_eq!(asked.load(Ordering::Acquire) - before, 10);
+            assert!(launches.try_recv().is_err());
+        }
+    }
+}
