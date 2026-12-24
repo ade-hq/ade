@@ -265,6 +265,85 @@
   }
 }
 
+/* ADE-723: the question and its buttons over that row, on the same screens.
+   Its margin keeps the row in view when the strip comes. */
+.terminal-answer {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding-block: var(--space-2);
+  scroll-margin-block-end: calc(
+    var(--touch-target) + env(safe-area-inset-bottom, 0px) + var(--space-4)
+  );
+}
+
+.terminal-answer > p,
+.terminal-answer-line {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.terminal-answer > .terminal-answer-heading {
+  font-size: inherit;
+  font-weight: 650;
+}
+
+.terminal-answer-text {
+  margin: 0;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.terminal-answer[data-kind="permission"] > .terminal-answer-text {
+  font-family: var(--font-terminal);
+  font-size: var(--text-sm);
+}
+
+.terminal-answer-text[data-folded] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+}
+
+.terminal-answer-open {
+  justify-self: start;
+}
+
+.terminal-answer-choices {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.terminal-answer-choices > button {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The agent's options are its own words, of any length. */
+.terminal-answer[data-kind="question"] > .terminal-answer-choices {
+  flex-direction: column;
+}
+
+.terminal-answer[data-kind="question"] > .terminal-answer-choices > button {
+  display: grid;
+  gap: var(--space-1);
+  text-align: start;
+}
+
+.terminal-answer-choices > button > .muted {
+  font-weight: 400;
+}
+
+/* Out of the flow while it says nothing, so it adds no gap and stays a live
+   region that is announced once it speaks. */
+.terminal-answer-line:empty {
+  position: absolute;
+}
+
 .terminal-error {
   color: var(--danger);
 }

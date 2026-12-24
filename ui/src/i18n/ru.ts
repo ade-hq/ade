@@ -2206,6 +2206,28 @@ export const ru: typeof en = {
     inputError: "Терминал не принял ввод или изменение размера.",
     /** ADE-722: a phone's keys under a question; all three for screen readers. */
     keys: { title: "Клавиши", up: "Стрелка вверх", down: "Стрелка вниз" },
+    /** ADE-723: the strip that answers an agent's question on a phone. */
+    answer: {
+      /** By what the client calls the action. */
+      asks: {
+        shell: "Выполнить команду?",
+        read: "Прочитать файл?",
+        edit: "Изменить файл?",
+        external_directory: "Дать агенту доступ к папке вне проекта?",
+        webfetch: "Дать агенту загрузить страницу?",
+      },
+      others: (count: number) => `Отказ закроет и другие запросы: ${count}`,
+      inTerminal: "Ответьте на этот вопрос в терминале.",
+      silent: "OpenCode не ответил. Попробуйте ещё раз.",
+      sent: "Ответ отправлен",
+      late: "На этот вопрос уже ответили",
+      /** The client can go on showing one of several closed requests. */
+      refused: {
+        one: "Отказ отправлен. Агент остановился, напишите ему, что делать дальше.",
+        several:
+          "Отказ отправлен, агент остановился. В терминале мог остаться закрытый вопрос: нажмите Enter ниже, потом пишите.",
+      },
+    },
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
       size: (percent: number) => `Текст ${percent}\u00a0%`,

@@ -2,7 +2,10 @@
 // takes the focus, and so does an agent a person starts, unless the person has
 // moved on. The core holds each start's reply, so a case acts in between.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { Common_Terminal } from "../src/ipc/wire.generated";
+import type {
+  Common_AgentQuestion,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   accounts,
@@ -51,6 +54,9 @@ type Fixture = {
   release?: () => void;
   /** The core adds or changes a terminal without a request of this window. */
   publish(terminal: Common_Terminal): void;
+  /** The question the core has open, and every answer it was sent. */
+  question: Common_AgentQuestion | null;
+  answers: { id: string; choice: string }[];
 };
 
 function bridge(
@@ -62,6 +68,8 @@ function bridge(
     accounts: typeof accounts;
     epoch: string;
     output: string;
+    /** The core takes answers to an agent's question (waiting.md 6). */
+    answers?: boolean;
   },
 ) {
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -115,6 +123,8 @@ function bridge(
   const fixture: Fixture = {
     input: {},
     attached: [],
+    question: null,
+    answers: [],
     publish(terminal) {
       const at = list.findIndex((item) => item.id === terminal.id);
       if (at < 0) list.push(terminal);
@@ -169,6 +179,8 @@ function bridge(
             role_id?: string;
             stream?: number;
             data?: string;
+            id?: string;
+            choice?: string;
           };
         };
         if (frame.t === "hello")
@@ -177,7 +189,11 @@ function bridge(
             protocol: 1,
             core,
             limits,
-            features: ["agents", "accounts"],
+            features: [
+              "agents",
+              "accounts",
+              ...(setup.answers ? ["agent_answer"] : []),
+            ],
             principal: { kind: "owner", via: "peer" },
             grants: [{ ops: ["*"], scope: { kind: "all" } }],
           });
@@ -285,6 +301,32 @@ function bridge(
           case "terminal.resize":
           case "terminal.detach":
             return reply({});
+          case "agent.question":
+            if (!setup.answers) break;
+            return reply({ question: fixture.question });
+          case "agent.answer": {
+            if (!setup.answers) break;
+            const { id, choice } = frame.args;
+            if (fixture.question?.id !== id) {
+              send({
+                t: "res",
+                id: frame.id,
+                ev,
+                ok: false,
+                error: {
+                  code: "conflict",
+                  message: "The question is answered",
+                  retryable: false,
+                  admitted: false,
+                  details: { reason: "question_answered" },
+                },
+              });
+              return null;
+            }
+            fixture.answers.push({ id: id!, choice: choice! });
+            fixture.question = null;
+            return reply({});
+          }
           case "dialogue.read":
             if (!target?.agent) break;
             return reply({
@@ -780,6 +822,171 @@ test.describe("the keys under a question on a phone", () => {
       await publish(page, works);
       await expect(keys).toHaveCount(0);
       expect(await sent(page, asks)).toBe("1");
+    },
+  );
+
+  // ADE-723: an answer names the question it was read with.
+  test(
+    "a button answers the question it stands under, and says what comes next",
+    { tag: "@webkit" },
+    async ({ page }, info) => {
+      const works: Common_Terminal = {
+        ...role,
+        size: { cols: 38, rows: 33 },
+        agent: { ...role.agent!, client: "open_code2", state: "running" },
+      };
+      const stands: Common_Terminal = {
+        ...works,
+        agent: { ...works.agent!, state: "waiting_input" },
+      };
+      const permission: Common_AgentQuestion = {
+        id: "permission:1:one",
+        kind: "permission",
+        tool: "read",
+        text: ".env",
+        cut: false,
+        others: 0,
+        choices: [{ id: "once" }, { id: "reject" }],
+      };
+      await addCoreBridge(page, bridge, {
+        project: teamProject,
+        terminals: [works],
+        created: claude,
+        roles,
+        accounts,
+        epoch,
+        output: "\x1b[?25l┃ △ Permission required",
+        answers: true,
+      });
+      await page.goto(`/?project=${teamProject.id}&tab=terminals`);
+      await shown(page, works);
+
+      const keys = page.getByRole("group", { name: "Клавиши", exact: true });
+      const strip = page.locator(".terminal-answer");
+      const line = page.locator(".terminal-answer-line");
+      const button = (name: string | RegExp) =>
+        strip.getByRole("button", { name });
+      const answers = () =>
+        page.evaluate(
+          () =>
+            (window as unknown as { ADE_FOCUS_FIXTURE: Fixture })
+              .ADE_FOCUS_FIXTURE.answers,
+        );
+      /** The agent asks; the tab waits with this question. */
+      const asks = async (question: Common_AgentQuestion) => {
+        await page.evaluate((question) => {
+          (
+            window as unknown as { ADE_FOCUS_FIXTURE: Fixture }
+          ).ADE_FOCUS_FIXTURE.question = question;
+        }, question);
+        await publish(page, {
+          ...works,
+          agent: { ...works.agent!, state: "waiting_approval" },
+          waits: { id: question.id, reason: question.kind, since: ago(1) },
+        });
+        await expect(strip).toBeVisible();
+      };
+      const frame = async (name: string) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(`ade-723-${name}-ru-390.png`),
+          animations: "disabled",
+        });
+      };
+      // The person reads the terminal's end as the question comes.
+      await screen(page).evaluate((field) =>
+        field.scrollIntoView({ block: "end" }),
+      );
+
+      await asks(permission);
+      await expect(strip).toHaveAccessibleName("Прочитать файл?");
+      await expect(strip).toBeInViewport({ ratio: 1 });
+      await expect(keys).toBeInViewport({ ratio: 1 });
+      await expect(button("Показать целиком")).toHaveCount(0);
+      await frame("one-request");
+      await button("Разрешить один раз").tap();
+      await expect(line).toHaveText("Ответ отправлен");
+      await publish(page, works);
+      await expect(keys).toHaveCount(0);
+
+      // Two requests more, and a command whose end the strip leaves out.
+      const command = `npm run build && ${"rsync -a dist/ files/ && ".repeat(9)}rm -rf dist`;
+      const long = { ...permission, id: "permission:1:two", others: 2 };
+      await asks({ ...long, tool: "shell", text: command });
+      await expect(strip).toContainText("Отказ закроет и другие запросы: 2");
+      await expect(button("Показать целиком")).toBeVisible();
+      await frame("long-command");
+      await button("Разрешить один раз").tap();
+      await expect(strip.getByRole("alert")).toHaveText(
+        "Чтобы разрешить запрос, сначала откройте его целиком.",
+      );
+      expect(await answers()).toHaveLength(1);
+      await button("Показать целиком").tap();
+      await expect(button("Показать целиком")).toHaveCount(0);
+      // Deny needs no opening. Half a second parts it from the tap before.
+      await page.waitForTimeout(600);
+      await button("Отклонить").tap();
+      await expect(line).toHaveText(
+        "Отказ отправлен, агент остановился. В терминале мог остаться закрытый вопрос: нажмите Enter ниже, потом пишите.",
+      );
+      await publish(page, stands);
+      await expect(strip).toHaveCount(0);
+      await expect(keys).toBeInViewport({ ratio: 1 });
+      await frame("refused-several");
+      await keys.getByRole("button", { name: "Enter", exact: true }).tap();
+      await expect(line).toHaveText("");
+      await expect(keys).toHaveCount(0);
+      expect(await sent(page, works)).toBe("\r");
+
+      const colour: Common_AgentQuestion = {
+        id: "permission:1:three",
+        kind: "question",
+        text: "Каким цветом выделить кнопку оплаты?",
+        cut: false,
+        others: 0,
+        choices: [
+          { id: "option_1", label: "Синий", detail: "Как остальные кнопки" },
+          { id: "option_2", label: "Зелёный", detail: "Заметнее на белом" },
+        ],
+      };
+      await asks(colour);
+      await expect(strip).toHaveAccessibleName("Агент задаёт вопрос");
+      await frame("question");
+      await button(/Зелёный/).tap();
+      await expect(line).toHaveText("Ответ отправлен");
+      await publish(page, works);
+
+      await asks({ ...permission, id: "permission:1:four" });
+      await page.waitForTimeout(600);
+      await button("Отклонить").tap();
+      const refused =
+        "Отказ отправлен. Агент остановился, напишите ему, что делать дальше.";
+      await expect(line).toHaveText(refused);
+      // The refused turn runs for a moment more, and only then stands.
+      await publish(page, works);
+      await publish(page, stands);
+      await expect(line).toHaveText(refused);
+      await frame("refused-one");
+      await publish(page, works);
+      await expect(line).toHaveText("");
+
+      // Somebody answers at the computer, and the update is still on its way.
+      await asks({ ...permission, id: "permission:1:five" });
+      await page.evaluate(() => {
+        (
+          window as unknown as { ADE_FOCUS_FIXTURE: Fixture }
+        ).ADE_FOCUS_FIXTURE.question = null;
+      });
+      await page.waitForTimeout(600);
+      await button("Разрешить один раз").tap();
+      await expect(line).toHaveText("На этот вопрос уже ответили");
+      await expect(strip).toHaveCount(0);
+      expect(await answers()).toEqual([
+        { id: "permission:1:one", choice: "once" },
+        { id: "permission:1:two", choice: "reject" },
+        { id: "permission:1:three", choice: "option_2" },
+        { id: "permission:1:four", choice: "reject" },
+      ]);
     },
   );
 });
