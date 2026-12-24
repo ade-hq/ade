@@ -4,9 +4,12 @@ import type {
   Common_AdapterRole,
   Common_Project,
   Common_Terminal,
+  Events_stream_resized,
+  Events_stream_snapshot,
   Projects_run_binding,
 } from "../src/ipc/wire.generated";
 import { expectColumns } from "./support/columns";
+import { terminals as agentTerminals } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 type Snapshot = Result<"project.run.show">;
@@ -19,6 +22,8 @@ type Setup = FixtureBuild & {
   roles: Common_AdapterRole[];
   terminalIds: [string, string];
   initiallyFinished?: boolean;
+  /** A running agent in place of the two ended terminals. */
+  agentTerminal?: Common_Terminal;
 };
 
 const projectId = "01a254bc-f780-7001-8001-82000000001a";
@@ -108,34 +113,33 @@ function bridge(setup: Setup) {
   const callbacks = new Map<number, (message: unknown) => void>();
   const subscriptions = new Set<number>();
   const snapshot: Snapshot = { binding: null, run: null };
-  const terminals: Common_Terminal[] = setup.terminalIds.map(
-    (id, position) => ({
-      id,
-      project_id: setup.project.id,
-      worktree_id: null,
-      cwd: setup.project.path,
-      shell: { program: "/bin/bash", args: [] },
-      title: setup.binding.label,
-      title_user: setup.binding.label,
-      title_program: null,
-      size: { cols: 80, rows: 24 },
-      state: "exited",
-      generation: 1,
-      process: null,
-      exit: {
-        reason: "exited",
-        status: { kind: "unix_code", code: position ? 0 : 1 },
-        forced: false,
-        at: setup.project.added_at,
-      },
-      survivors: "none",
-      output_epoch: epoch,
-      seq_head: 0,
-      attached: 0,
-      position,
-      created_at: setup.project.added_at,
-    }),
-  );
+  const ended: Common_Terminal[] = setup.terminalIds.map((id, position) => ({
+    id,
+    project_id: setup.project.id,
+    worktree_id: null,
+    cwd: setup.project.path,
+    shell: { program: "/bin/bash", args: [] },
+    title: setup.binding.label,
+    title_user: setup.binding.label,
+    title_program: null,
+    size: { cols: 80, rows: 24 },
+    state: "exited",
+    generation: 1,
+    process: null,
+    exit: {
+      reason: "exited",
+      status: { kind: "unix_code", code: position ? 0 : 1 },
+      forced: false,
+      at: setup.project.added_at,
+    },
+    survivors: "none",
+    output_epoch: epoch,
+    seq_head: 0,
+    attached: 0,
+    position,
+    created_at: setup.project.added_at,
+  }));
+  const terminals = setup.agentTerminal ? [setup.agentTerminal] : ended;
   let stream = 0;
   let nextCallback = 0;
   let channel: ((message: unknown) => void) | undefined;
@@ -198,6 +202,7 @@ function bridge(setup: Setup) {
   if (setup.initiallyFinished) window.adeRunFixture.display("success");
   Object.assign(window, {
     isTauri: true,
+    ...(setup.agentTerminal ? { ADE_RENDERER: "dom" } : {}),
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
         const id = ++nextCallback;
@@ -291,13 +296,43 @@ function bridge(setup: Setup) {
             window.adeRunFixture.attachments.push(terminal.id);
             reply({
               stream: ++stream,
-              mode: data.args.mode,
+              mode: data.args.mode ?? "control",
               mode_used: "snapshot",
               generation: terminal.generation,
               state: terminal.state,
               size: terminal.size,
               output_epoch: epoch,
               seq_head: 0,
+            });
+            if (terminal.state === "running")
+              send({
+                t: "evt",
+                stream,
+                name: "stream.snapshot",
+                data: {
+                  snap: 1,
+                  seq: 0,
+                  generation: terminal.generation,
+                  ...terminal.size,
+                  encoding: "vt-replay-1",
+                  bytes: 0,
+                } satisfies Events_stream_snapshot["data"],
+              });
+            break;
+          }
+          case "terminal.resize": {
+            // As the core does: the program's grid takes the window's size.
+            const { cols, rows } = data.args as Args<"terminal.resize">;
+            reply({ size: { cols, rows } });
+            send({
+              t: "evt",
+              stream: data.args.stream,
+              name: "stream.resized",
+              data: {
+                seq: 0,
+                cols,
+                rows,
+              } satisfies Events_stream_resized["data"],
             });
             break;
           }
@@ -717,6 +752,113 @@ for (const locale of ["ru", "en"] as const) {
           page.locator(`[role="tab"][data-terminal="${successTerminalId}"]`),
         ).toHaveAttribute("aria-selected", "true");
         await expect(page.locator(".run-summary")).toBeHidden();
+      },
+    );
+
+  // Neither the words nor the width decide where the hint stands.
+  if (ru)
+    test(
+      "the hint of an unbound Run moves nothing on the page (ADE-720)",
+      { tag: "@webkit" },
+      async ({ page }) => {
+        const [agent] = agentTerminals;
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await addCoreBridge<Setup>(page, bridge, {
+          project,
+          binding,
+          locale,
+          roles: roles.map((each) =>
+            each.id === leadId
+              ? {
+                  ...each,
+                  client: "claude_code",
+                  terminal_id: agent!.id,
+                  state: "waiting_input",
+                }
+              : each,
+          ),
+          terminalIds,
+          agentTerminal: {
+            ...agent!,
+            project_id: projectId,
+            accounts: undefined,
+            size: { cols: 40, rows: 12 },
+            agent: {
+              ...agent!.agent!,
+              role_id: leadId,
+              state: "waiting_input",
+            },
+          },
+        });
+        await page.goto(`/?project=${projectId}&tab=terminals`);
+        const unbound = page
+          .locator(".run-control")
+          .getByRole("button", { name: run });
+        const tooltip = page.locator(".project-head-main .run-tooltip");
+        const askAgent = tooltip.getByRole("button", { name: ask });
+        const screen = page.locator(".project-terminals .terminal-screen");
+        await expect(screen).toHaveAttribute("data-attachment", "attached");
+        // The agent's window has taken the size of the page's terminal.
+        await expect(screen).not.toHaveAttribute("data-cols", "40");
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const layout = () =>
+          page.evaluate(async () => {
+            // The terminal takes a new height a frame after its box.
+            for (let frame = 0; frame < 3; frame += 1)
+              await new Promise(requestAnimationFrame);
+            const box = (selector: string) => {
+              const { x, y, width, height } = document
+                .querySelector(selector)!
+                .getBoundingClientRect();
+              return { x, y, width, height };
+            };
+            const terminal = ".project-terminals .terminal-screen";
+            const { cols, rows } =
+              document.querySelector<HTMLElement>(terminal)!.dataset;
+            return {
+              tabs: box(".project-tabs"),
+              role: box(".project-terminals .role-tab-header"),
+              terminal: box(terminal),
+              cols,
+              rows,
+            };
+          });
+        const before = await layout();
+        await expect(tooltip).toBeHidden();
+
+        await unbound.hover();
+        await expect(tooltip).toBeVisible();
+        expect(await layout()).toEqual(before);
+        // It lies over the tabs and the terminal, not under them.
+        expect(
+          await tooltip.evaluate((hint) => {
+            const { left, right, bottom } = hint.getBoundingClientRect();
+            return [left + 16, right - 16].map((x) =>
+              hint.contains(document.elementFromPoint(x, bottom - 4)),
+            );
+          }),
+        ).toEqual([true, true]);
+
+        // A pixel at a time: the hint stays open between the two buttons.
+        const from = (await unbound.boundingBox())!;
+        const hint = (await tooltip.boundingBox())!;
+        const to = (await askAgent.boundingBox())!;
+        await page.mouse.move(from.x + from.width / 2, hint.y + 8, {
+          steps: 40,
+        });
+        await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, {
+          steps: 10,
+        });
+        await expect(tooltip).toBeVisible();
+        await askAgent.click();
+        await expect(tooltip.getByRole("status")).toHaveText(
+          "Запрос отправлен.",
+        );
+        expect(await layout()).toEqual(before);
+
+        await page.locator("#project-title").click();
+        await expect(tooltip).toBeHidden();
+        expect(await layout()).toEqual(before);
       },
     );
 
