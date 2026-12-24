@@ -2217,8 +2217,8 @@ export const en = {
     /** On a question that went up to the owner. */
     noAnswer: (role: string, minutes: number) =>
       minutes < 60
-        ? `No answer from ${role} for ${numbers.format(minutes)} min`
-        : `No answer from ${role} for ${numbers.format(Math.floor(minutes / 60))} h`,
+        ? `No answer from ${role} for ${numbers.format(minutes)}\u00a0min`
+        : `No answer from ${role} for ${numbers.format(Math.floor(minutes / 60))}\u00a0h`,
     noAnswerOfBoth: (role: string, pm: string) =>
       `No answer from ${role} or ${pm}`,
     doesNotRead: (role: string, count: number) =>

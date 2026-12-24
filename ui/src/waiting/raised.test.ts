@@ -69,16 +69,16 @@ test("a question names who left it: minutes, then hours, and both once the PM wa
   const ago = (minutes: number) =>
     new Date(Date.now() - minutes * 60_000).toISOString();
   expect(noAnswer("Lead", undefined, ago(35))).toBe(
-    "No answer from Lead for 35 min",
+    "No answer from Lead for 35\u00a0min",
   );
   expect(noAnswer("Lead", undefined, ago(59))).toBe(
-    "No answer from Lead for 59 min",
+    "No answer from Lead for 59\u00a0min",
   );
   expect(noAnswer("Lead", undefined, ago(60))).toBe(
-    "No answer from Lead for 1 h",
+    "No answer from Lead for 1\u00a0h",
   );
   expect(noAnswer("Lead", undefined, ago(9 * 60 + 40))).toBe(
-    "No answer from Lead for 9 h",
+    "No answer from Lead for 9\u00a0h",
   );
   expect(noAnswer("Lead", "PM", ago(35))).toBe("No answer from Lead or PM");
 });

@@ -2205,8 +2205,8 @@ export const ru: typeof en = {
     /** On a question that went up to the owner. A role's name is not declined. */
     noAnswer: (role: string, minutes: number) =>
       minutes < 60
-        ? `${role}: нет ответа уже ${numbers.format(minutes)} мин`
-        : `${role}: нет ответа уже ${numbers.format(Math.floor(minutes / 60))} ч`,
+        ? `${role}: нет ответа уже ${numbers.format(minutes)}\u00a0мин`
+        : `${role}: нет ответа уже ${numbers.format(Math.floor(minutes / 60))}\u00a0ч`,
     noAnswerOfBoth: (role: string, pm: string) => `${role} и ${pm}: нет ответа`,
     doesNotRead: (role: string, count: number) =>
       `${role} не читает сообщения о своих задачах: ${numbers.format(count)}`,
