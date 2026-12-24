@@ -927,6 +927,185 @@
   }
 
   /**
+   * Probe only, never merged (ADE-681): what the terminal's scrollbar does in
+   * the real window while the history is scrolled back, with the screen reader
+   * switch on and off. Every sample says its class, opacity and place.
+   */
+  async function probeScrollbar() {
+    const { pointer, label } = globalThis.ADE_E2E_PROBE681;
+    const screenBox = () => terminalPanel().querySelector(".terminal-screen");
+    const bar = () =>
+      screenBox().querySelector(
+        ".scrollbar.vertical, .xterm-scrollbar.xterm-vertical",
+      );
+    const slider = () => bar()?.querySelector(".slider, .xterm-slider");
+    const round = (box) =>
+      [box.left, box.top, box.width, box.height]
+        .map((value) => Math.round(value * 10) / 10)
+        .join(",");
+    let heard = [];
+    for (const type of ["mouseover", "mousemove", "wheel"])
+      window.addEventListener(
+        type,
+        (event) => {
+          heard.push({ type, event });
+        },
+        { capture: true, passive: true },
+      );
+    async function sample(name) {
+      const track = bar();
+      const thumb = slider();
+      const place = thumb.getBoundingClientRect();
+      const top = document.elementFromPoint(
+        place.left + place.width / 2,
+        place.top + place.height / 2,
+      );
+      const style = getComputedStyle(thumb);
+      await log(
+        `probe ${label} ${name}: class="${track.className}" opacity=${getComputedStyle(track).opacity} z=${getComputedStyle(track).zIndex} track=${round(track.getBoundingClientRect())} slider=${round(place)} colour=${style.backgroundColor} clip=${style.backgroundClip} display=${style.display} on-top=${top?.className ?? "none"}`,
+      );
+    }
+    async function frame(name) {
+      const taken = await call("e2e_shot", {
+        name: `probe-${label}-${name}`,
+      }).catch((error) => String(error));
+      await log(`probe frame ${label}-${name}: ${taken}`);
+    }
+    async function over(name, times, start = performance.now()) {
+      for (const time of times) {
+        await sleep(Math.max(0, time - (performance.now() - start)));
+        await sample(`${name} +${Math.round(performance.now() - start)}ms`);
+        await frame(`${name}-${time}`);
+      }
+    }
+    let asked = 0;
+    async function xdo(line) {
+      asked += 1;
+      await call("e2e_note", { name: `probe-${asked}`, text: line });
+      await call("e2e_wait", { name: `probed-${asked}`, timeoutMs: 10_000 });
+    }
+    let shift = { x: 0, y: 0 };
+    async function moveTo(x, y) {
+      heard = [];
+      await xdo(
+        `mousemove ${Math.round(x + shift.x)} ${Math.round(y + shift.y)}`,
+      );
+      await sleep(150);
+      const last = heard.findLast(({ type }) => type === "mousemove")?.event;
+      await log(
+        `probe ${label} pointer asked ${Math.round(x)},${Math.round(y)} heard ${last ? `${last.clientX},${last.clientY} trusted=${last.isTrusted}` : "nothing"}`,
+      );
+      return last;
+    }
+    async function setReader(on) {
+      await openSettings("general");
+      const mode = await until("the screen reader switch", () =>
+        document.querySelector(".terminal-screen-reader input:not(:disabled)"),
+      );
+      if (mode.checked !== on) mode.click();
+      await until("the switch", () => mode.checked === on);
+      await open("projects");
+      await openProject("alpha");
+      await shellInput();
+      await until("the renderer", () => screenBox().dataset.renderer);
+      await until("a slider", () => slider()?.offsetHeight > 0);
+      await sleep(1_500);
+    }
+
+    await enableTerminalScreenReader();
+    await openProject("alpha");
+    await press("Новый терминал", terminalPanel());
+    command(
+      await shellInput(),
+      "seq -f 'line %g of the history' 300; printf 'ADE681-%s\\n' end",
+    );
+    await shellOutput("ADE681-end");
+    await log(
+      `probe ${label} window ${innerWidth}x${innerHeight} dpr=${devicePixelRatio} theme=${document.documentElement.dataset.theme} agent=${navigator.userAgent}`,
+    );
+    for (const on of [true, false]) {
+      await setReader(on);
+      const mode = on ? "reader-on" : "reader-off";
+      const box = screenBox().getBoundingClientRect();
+      const middle = {
+        x: box.left + box.width / 2,
+        y: box.top + box.height / 2,
+      };
+      await log(
+        `probe ${label} ${mode}: renderer=${screenBox().dataset.renderer} grid=${screenBox().dataset.cols}x${screenBox().dataset.rows} tree=${Boolean(screenBox().querySelector(".xterm-accessibility-tree"))} screen=${round(box)}`,
+      );
+      await sample(`${mode} rest`);
+      await frame(`${mode}-rest`);
+      const wheel = () => {
+        for (let turn = 0; turn < 5; turn += 1)
+          screenBox()
+            .querySelector(".xterm-screen")
+            .dispatchEvent(
+              new WheelEvent("wheel", {
+                bubbles: true,
+                cancelable: true,
+                clientX: middle.x,
+                clientY: middle.y,
+                deltaY: -100,
+              }),
+            );
+      };
+      if (pointer) {
+        const first = await moveTo(middle.x, middle.y);
+        if (first)
+          shift = {
+            x: shift.x + Math.round(middle.x) - first.clientX,
+            y: shift.y + Math.round(middle.y) - first.clientY,
+          };
+        await moveTo(middle.x, middle.y - 5);
+        await sample(`${mode} pointer over the rows`);
+        heard = [];
+        await xdo("click --repeat 5 --delay 20 4");
+        // The harness answers up to 200 ms late, so the time runs from the
+        // wheel's last turn as the page heard it.
+        await over(
+          `${mode}-wheel`,
+          [0, 100, 400, 1500],
+          heard.findLast(({ type }) => type === "wheel")?.event.timeStamp,
+        );
+        await log(
+          `probe ${label} ${mode} wheel heard: ${heard
+            .filter(({ type }) => type === "wheel")
+            .map(({ event }) => `${event.deltaY}/${event.deltaMode}`)
+            .join(" ")}`,
+        );
+        const track = bar().getBoundingClientRect();
+        await moveTo(track.left + track.width / 2, middle.y);
+        await over(`${mode}-on-track`, [300]);
+        const thumb = slider().getBoundingClientRect();
+        await moveTo(
+          thumb.left + thumb.width / 2,
+          thumb.top + thumb.height / 2,
+        );
+        await over(`${mode}-on-slider`, [300]);
+        await moveTo(box.right - 4, middle.y);
+        await over(`${mode}-on-edge`, [100, 1500]);
+        await moveTo(box.left + 40, 8);
+        await over(`${mode}-away`, [1500]);
+      }
+      wheel();
+      await over(`${mode}-made-wheel`, [0, 100, 400, 1500]);
+      // A pointer over the rows keeps the bar, so a slow frame finds it too.
+      const rows = () => screenBox().querySelector(".xterm-scrollable-element");
+      rows().dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      await over(`${mode}-held`, [600]);
+      const red = document.createElement("style");
+      red.textContent =
+        ".slider, .xterm-slider { background-color: #ff0000 !important; }";
+      document.head.append(red);
+      wheel();
+      await over(`${mode}-red`, [600]);
+      red.remove();
+      rows().dispatchEvent(new MouseEvent("mouseleave"));
+    }
+  }
+
+  /**
    * ADE-459: keys pressed on the X display (scripts/desktop-e2e.sh), in the
    * Latin and the Russian layout, in a role's tab, beside an agent started by
    * hand and in the shell after it ended. The program in the tab records the
@@ -4016,6 +4195,7 @@
       await newProjectFails(globalThis.ADE_E2E_NEW_PROJECT_FAILS);
     else if (globalThis.ADE_E2E_NEW_PROJECT)
       await newProject(window.innerWidth);
+    else if (globalThis.ADE_E2E_PROBE681) await probeScrollbar();
     else if (globalThis.ADE_E2E_KEYS) await terminalKeys();
     else if (globalThis.ADE_E2E_SINGLE) {
       await singleAgent(window.innerWidth);
