@@ -310,17 +310,6 @@ export function ProjectRunButton(props: {
   const showAskAgent = () => unbound() && props.run.canAskAgent();
   const [confirmation, setConfirmation] = createSignal<Binding>();
   const [hint, setHint] = createSignal(false);
-  // A refusal opens the hint, which lies over the page: a press elsewhere or
-  // Escape puts it away, and pointing at the button shows it again.
-  const [putAway, setPutAway] = createSignal<unknown>(null);
-  const refusalOpen = () => {
-    const error = props.run.action.error();
-    return Boolean(error) && error !== putAway();
-  };
-  const closeHint = () => {
-    setHint(false);
-    setPutAway(() => props.run.action.error());
-  };
   const [pointerFocus, setPointerFocus] = createSignal(false);
   const titleId = createUniqueId();
   const hintId = createUniqueId();
@@ -337,7 +326,6 @@ export function ProjectRunButton(props: {
   onSettled(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Tab") setPointerFocus(false);
-      else if (event.key === "Escape") closeHint();
     };
     const onPointerDown = (event: PointerEvent) => {
       if (
@@ -345,7 +333,7 @@ export function ProjectRunButton(props: {
         !control?.contains(event.target) &&
         !hintPanel?.contains(event.target)
       )
-        closeHint();
+        setHint(false);
     };
     document.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -572,7 +560,9 @@ export function ProjectRunButton(props: {
       <div
         class="run-tooltip"
         data-unbound={unbound() ? "" : undefined}
-        data-open={(unbound() && hint()) || refusalOpen() ? "true" : "false"}
+        data-open={
+          (unbound() && hint()) || !!props.run.action.error() ? "true" : "false"
+        }
         ref={(element) => (hintPanel = element)}
       >
         <span id={hintId} role={showAskAgent() ? undefined : "tooltip"}>
