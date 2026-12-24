@@ -1488,3 +1488,99 @@ fn an_antigravity_too_old_to_resume_leaves_the_agent_running() {
     let launch = launches.recv_timeout(BOUND).unwrap();
     assert!(launch.contains(&"--add-dir".into()), "{launch:?}");
 }
+
+/// Event: the person's Claude Code is older than the versions that ADE can resume or its version
+/// could not be read, or they switched its hooks off, and they restart a working agent (ADE-654).
+#[test]
+fn a_claude_that_cannot_resume_says_why_and_leaves_the_agent_running() {
+    for (version, settings, reason, message) in [
+        (
+            "2.1.233",
+            "{}",
+            "client_too_old",
+            "The session was not resumed: the Claude Code version is too old or unknown. Update \
+             Claude Code and try again.",
+        ),
+        (
+            "2.1.341",
+            r#"{"disableAllHooks": true}"#,
+            "hooks_disabled",
+            "The session was not resumed: hooks are switched off in the Claude Code settings, and \
+             without them adehq cannot see what the agent does. Switch them on and try again.",
+        ),
+    ] {
+        let mut fixture = Fixture::new(FakeContainment::Cgroup);
+        fixture.account();
+        let first = fixture.start();
+        fixture.verify(&first, "startup");
+        answers_version(&fixture, "claude", version);
+        fs::write(fixture.account_home.join("settings.json"), settings).unwrap();
+        let refused = fixture.relaunch(&first, "resume", json!({}));
+        assert_eq!(refused["error"]["message"], message);
+        assert_eq!(
+            failed(refused, "not_resumable", false),
+            json!({"reason":reason,"client":"claude_code"})
+        );
+        let tab = fixture.listed().remove(0);
+        assert_eq!(
+            (&tab["state"], &tab["generation"]),
+            (&json!("running"), &json!(1))
+        );
+    }
+}
+
+/// From now on the client answers `--version` with this one.
+fn answers_version(fixture: &Fixture, client: &str, version: &'static str) {
+    fixture.machine.register_program(
+        fixture.bin.join(client),
+        Arc::new(move |process, args| {
+            if args == ["--version"] {
+                process
+                    .write_out(format!("{version}\n").as_bytes())
+                    .unwrap();
+            } else if args == ["usage", "--json"] {
+                process
+                    .write_out(include_bytes!("../antigravity/usage/recorded.json"))
+                    .unwrap();
+            } else {
+                let _ = process.sleep(Duration::from_secs(60));
+            }
+        }),
+    );
+}
+
+/// Event: the person has an older Antigravity and uses it with a key or with Google Cloud, and
+/// starts an agent on their subscription (ADE-654).
+#[test]
+fn an_old_antigravity_that_its_settings_lead_off_the_subscription_says_so() {
+    let provider = json!({"modelProvider":"gemini"});
+    let cloud = json!({"userSettings":{"enableAdc":true}});
+    for (settings, config, names) in [
+        (&provider, &json!({}), "a model provider"),
+        (&json!({}), &cloud, "Application Default Credentials"),
+    ] {
+        let mut fixture = Fixture::new(FakeContainment::Cgroup);
+        let gemini = fixture.account_home.parent().unwrap().join(".gemini");
+        let home = gemini.join("antigravity-cli");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(gemini.join("config")).unwrap();
+        fs::write(home.join("settings.json"), settings.to_string()).unwrap();
+        fs::write(gemini.join("config/config.json"), config.to_string()).unwrap();
+        fs::create_dir_all(&fixture.bin).unwrap();
+        fs::write(fixture.bin.join("agy"), "").unwrap();
+        answers_version(&fixture, "agy", "1.5.31");
+        let account = json!({"client":"antigravity","path":home,"kind":"subscription"});
+        let account = ok(fixture.write("account.register", account))["account"]["id"].clone();
+        let mut args = fixture.start_args();
+        args["client"] = json!("antigravity");
+        args["account_id"] = account;
+        let refused = fixture.write("agent.start", args);
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(message.contains(names), "{message}");
+        assert_eq!(
+            failed(refused, "unsupported", false),
+            json!({"what":"billing_route","reason":"billing_route","client":"antigravity"})
+        );
+        assert!(fixture.listed().is_empty(), "no tab is left behind");
+    }
+}

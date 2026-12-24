@@ -861,6 +861,9 @@ export const ru: typeof en = {
     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
     conversationOpen: (terminal: string) =>
       `Этот разговор открыт в терминале «${terminal}». Завершите его там, потом продолжите здесь.`,
+    /** An older Antigravity takes the person's own settings, which lead off the subscription. */
+    antigravityRoute:
+      "Агент не запущен: в этой версии Antigravity ваши настройки перевели бы его с подписки на оплату по ключу API или через Google Cloud. Обновите Antigravity или уберите их.",
     /** OpenCode does not start without a model the person chose or set. */
     openCodeModel: {
       notChosen:
@@ -1791,6 +1794,11 @@ export const ru: typeof en = {
         /** The refusal of a resume: the update alone does not help that session. */
         tooOldToResume: (client: string) =>
           `Сессия не продолжена: версия ${client} слишком старая или не определена. Обновите ${client} и начните новую сессию.`,
+        /** The same for a client whose session goes on after the update. */
+        tooOldUntilUpdated: (client: string) =>
+          `Сессия не продолжена: версия ${client} слишком старая или не определена. Обновите ${client} и повторите.`,
+        offToResume: (client: string) =>
+          `Сессия не продолжена: в настройках ${client} отключены хуки, а без них ${appName} не видит, что делает агент. Включите хуки и повторите.`,
         beforeStart: `При запуске Codex спросит о хуках ${appName}: подтвердите доверие, и ${appName} будет видеть, чем занят агент и когда он ждёт вас.`,
         asks: `Агент ждёт вашего ответа: Codex спрашивает, доверять ли хукам ${appName}. Ответьте во вкладке агента: через хуки ${appName} видит, чем занят агент.`,
         asksShort: `Ответить Codex о хуках ${appName}`,

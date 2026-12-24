@@ -1569,10 +1569,10 @@
                 "required": ["reason"],
                 "properties": {
                   "reason": {
-                    "enum": ["pending", "unverified", "missing", "lease_held", "client_too_old"]
+                    "enum": ["pending", "unverified", "missing", "lease_held", "client_too_old", "hooks_disabled"]
                   },
                   "client": {
-                    "description": "client_too_old: the client that is below the version that can resume the session (adapters.md 4.5).",
+                    "description": "client_too_old: the client that is below the version that can resume the session (adapters.md 4.1, 4.4, 4.5). hooks_disabled: the client whose settings switch its hooks off.",
                     "$ref": "#/$defs/AccountClient"
                   },
                   "terminal": {

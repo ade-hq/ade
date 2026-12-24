@@ -93,15 +93,21 @@ function clientName(client: unknown): string | undefined {
   return Object.entries(clientNames).find(([key]) => key === client)?.[1];
 }
 
-/** A session whose client is below the version that can resume it (adapters.md 4.5). */
-function tooOldToResumeText(
+/** What about the client keeps a session from its resume (adapters.md 4.1, 4.4, 4.5). */
+function clientRefusalText(
   details: Record<string, unknown>,
 ): string | undefined {
-  const name =
-    details.reason === "client_too_old" && clientName(details.client);
-  return name
-    ? strings.terminal.role.hookStatus.tooOldToResume(name)
-    : undefined;
+  const name = clientName(details.client);
+  if (!name) return undefined;
+  const words = strings.terminal.role.hookStatus;
+  switch (details.reason) {
+    case "client_too_old":
+      return details.client === "antigravity"
+        ? words.tooOldToResume(name)
+        : words.tooOldUntilUpdated(name);
+    case "hooks_disabled":
+      return words.offToResume(name);
+  }
 }
 
 /** What an error's reason code says in words, where the app has them. */
@@ -125,7 +131,10 @@ export function reasonText(
     unusableText(code, details) ??
     openCodeModelText(details) ??
     conversationOpenText(details) ??
-    tooOldToResumeText(details) ??
+    clientRefusalText(details) ??
+    (details.what === "billing_route" && details.client === "antigravity"
+      ? text.antigravityRoute
+      : undefined) ??
     (details.what === "permission_profile_blocked"
       ? strings.rolePermission.blocked
       : details.what === "permission_profile_launcher"

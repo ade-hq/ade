@@ -1114,3 +1114,56 @@ fn a_qwen_session_in_the_shared_runtime_is_taken_back_from_outside() {
     assert_eq!(back["role"]["recovery"]["authority"], "ade");
     assert_eq!(back["role"]["recovery"]["revision"], 2);
 }
+
+/// Event: as for Claude Code (ADE-654).
+#[test]
+fn a_qwen_that_cannot_resume_says_why_and_leaves_the_agent_running() {
+    let off = r#"{"disableAllHooks": true}"#;
+    for (version, settings, details) in [
+        (
+            "0.29.8",
+            "{}",
+            json!({"reason":"client_too_old","client":"qwen_code"}),
+        ),
+        (
+            "0.29.9",
+            off,
+            json!({"reason":"hooks_disabled","client":"qwen_code"}),
+        ),
+    ] {
+        let (mut fixture, _launches) = fixture();
+        let (account, home) = fixture.qw_created("qwen-source");
+        let mut args = fixture.start_args();
+        args["client"] = json!("qwen_code");
+        args["account_id"] = account;
+        let first = ok(fixture.write("agent.start", args));
+        let id = &first["terminal"]["agent"]["session"]["id"];
+        let tab = first["terminal"]["id"].clone();
+        let chats = fixture.qw_runtime().join(SLUG);
+        let record = chats.join(format!("{}.jsonl", id.as_str().unwrap()));
+        fs::create_dir_all(&chats).unwrap();
+        fs::write(&record, RECORD).unwrap();
+        fixture.qw_report(
+            &tab,
+            1,
+            "SessionStart",
+            json!({
+                "hook_event_name":"SessionStart","session_id":id,"source":"startup",
+                "transcript_path":record,
+            }),
+        );
+        poll("a verified session", || {
+            let listed = fixture.qw_tab(&tab);
+            (listed["agent"]["session"]["verification"] == "verified").then_some(())
+        });
+        answers_version(&fixture, "qwen", version);
+        fs::write(home.join("settings.json"), settings).unwrap();
+        let refused = fixture.relaunch(&first, "resume", json!({}));
+        assert_eq!(failed(refused, "not_resumable", false), details);
+        let listed = fixture.qw_tab(&tab);
+        assert_eq!(
+            (&listed["state"], &listed["generation"]),
+            (&json!("running"), &json!(1))
+        );
+    }
+}
