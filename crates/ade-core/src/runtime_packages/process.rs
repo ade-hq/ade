@@ -376,8 +376,11 @@ impl Running {
                 .tree
                 .stop(Signal::Terminate, STOP_GRACE)
                 .map_err(|_| Failure::Process)?;
+            // The macOS `SessionEmpty` is at least what `NoneFound` is: the stop ended the package
+            // as far as the platform can see (platform.md 1.5.1, "The scope of `SessionEmpty`").
             if !(report.unit.proves_empty()
-                || report.unit == UnitState::NoneFound && report.root != ExitStatus::Unknown)
+                || matches!(report.unit, UnitState::NoneFound | UnitState::SessionEmpty)
+                    && report.root != ExitStatus::Unknown)
             {
                 return Err(Failure::Process);
             }

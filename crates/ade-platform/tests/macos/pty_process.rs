@@ -8,8 +8,11 @@ use std::ffi::CStr;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 
-use ade_platform::{BootId, Containment, PipedStdio, RecordedTree, UserId};
-use suite::harness::{WAIT, bounded, marker_pid, native, wait_marker};
+use std::time::Duration;
+
+use ade_platform::{BootId, Containment, PipedStdio, RecordedTree, Signal, UnitState, UserId};
+use suite::harness::{WAIT, bounded, marker_pid, native, wait_marker, wait_until};
+use suite::process::{reported_or_unit_after, unit_past_none_found};
 
 crate::pty_tests!(crate::suite::harness::native);
 crate::contract_group!(process, crate::suite::harness::native, process:
@@ -103,6 +106,218 @@ fn survivors_session_mode() {
             .expect("own unit fence");
         assert!(found[0].related.is_empty(), "{found:?}");
     });
+}
+
+/// Mac-3: a member that left the session stays evidence after its parent, the root, has ended,
+/// because a check saw it (platform.md 1.5.1, step 2).
+#[test]
+fn unit_not_empty_while_a_seen_member_lives_outside_the_session() {
+    bounded(
+        "unit_not_empty_while_a_seen_member_lives_outside_the_session",
+        || {
+            let env = native("unit_not_empty_while_a_seen_member_lives_outside_the_session");
+            let marker = env.marker("escape");
+            let mut child = env.spawn_piped(
+                &[
+                    "--grandchild",
+                    "--setsid",
+                    "--marker",
+                    marker.to_str().unwrap(),
+                ],
+                PipedStdio {
+                    stdin: true,
+                    stdout: false,
+                    stderr: false,
+                },
+            );
+            let escapee = marker_pid(
+                &wait_marker(&marker, WAIT, |line| line.starts_with("grandchild "))
+                    .expect("escapee"),
+            );
+            let members = child.tree.members().expect("members while the root lives");
+            assert!(
+                members.processes.iter().any(|member| member.pid == escapee),
+                "{members:?}"
+            );
+            drop(child.stdin.take());
+            assert!(
+                child.tree.wait(WAIT).expect("wait").is_some(),
+                "the root exits"
+            );
+            let unit = child.tree.unit().expect("unit");
+            assert!(
+                !matches!(unit, UnitState::Empty | UnitState::SessionEmpty),
+                "the escapee lives: {unit:?}"
+            );
+            // SAFETY: the pid is the fixture's escapee, which ignores HUP and TERM and still lives.
+            assert_eq!(
+                unsafe { libc::kill(escapee as libc::pid_t, libc::SIGKILL) },
+                0
+            );
+            let mut last = unit;
+            assert!(
+                wait_until(WAIT, || {
+                    last = child.tree.unit().expect("unit after the kill");
+                    last == UnitState::SessionEmpty
+                }),
+                "the session clears once the escapee is reaped: {last:?}"
+            );
+        },
+    );
+}
+
+/// Mac-3: the close of a PTY whose root ended cleanly proves its session empty, never the unit
+/// (platform.md 1.5.1).
+#[test]
+fn pty_close_proves_the_session_empty_after_a_clean_exit() {
+    bounded(
+        "pty_close_proves_the_session_empty_after_a_clean_exit",
+        || {
+            let env = native("pty_close_proves_the_session_empty_after_a_clean_exit");
+            let (child, _sink) = env.spawn_pty(&["--exit", "0"]);
+            assert!(
+                child.tree.wait(WAIT).expect("wait").is_some(),
+                "the root exits"
+            );
+            let report = child.control.close(Duration::from_secs(1)).expect("close");
+            assert_eq!(
+                reported_or_unit_after(&report.unit, child.tree.as_ref()),
+                UnitState::SessionEmpty,
+                "{report:?}"
+            );
+            assert!(!report.unit.proves_empty(), "{report:?}");
+            assert!(!report.forced, "{report:?}");
+        },
+    );
+}
+
+/// Mac-3: a process no check saw, which left the session and whose parent ended, is outside the
+/// proof, so neither `unit()` nor the stop reports `Empty` while it lives (platform.md 1.5.1, "The
+/// scope of `SessionEmpty`").
+#[test]
+fn an_unseen_detached_process_keeps_a_macos_unit_from_empty() {
+    bounded(
+        "an_unseen_detached_process_keeps_a_macos_unit_from_empty",
+        || {
+            let env = native("an_unseen_detached_process_keeps_a_macos_unit_from_empty");
+            let marker = env.marker("detached");
+            // The child leaves the session, starts the grandchild and exits; the root exits once
+            // the grandchild is ready. No check of the tree runs before the root has exited.
+            let child = env.spawn_piped(
+                &[
+                    "--grandchild",
+                    "--setsid",
+                    "--double-fork",
+                    "--exit",
+                    "0",
+                    "--marker",
+                    marker.to_str().unwrap(),
+                ],
+                PipedStdio {
+                    stdin: true,
+                    stdout: false,
+                    stderr: false,
+                },
+            );
+            assert!(
+                child.tree.wait(WAIT).expect("wait").is_some(),
+                "the root exits"
+            );
+            let detached = marker_pid(
+                &wait_marker(&marker, WAIT, |line| line.starts_with("grandchild "))
+                    .expect("the detached grandchild"),
+            );
+            let not_empty =
+                |unit: &UnitState| matches!(unit, UnitState::SessionEmpty | UnitState::NoneFound);
+            let unit = child.tree.unit().expect("unit");
+            assert!(not_empty(&unit), "the grandchild lives: {unit:?}");
+            assert!(!unit.proves_empty(), "{unit:?}");
+            let report = child
+                .tree
+                .stop(Signal::Terminate, Duration::from_secs(1))
+                .expect("stop");
+            assert!(not_empty(&report.unit), "the grandchild lives: {report:?}");
+            assert!(!report.unit.proves_empty(), "{report:?}");
+            // SAFETY: the pid is the fixture's grandchild, which ignores HUP and TERM and still
+            // lives, since nothing above signalled it.
+            assert_eq!(
+                unsafe { libc::kill(detached as libc::pid_t, libc::SIGKILL) },
+                0
+            );
+        },
+    );
+}
+
+/// Mac-3: the same detached process, started with the terminal's variables by a program that is
+/// not an Apple one, is found by them, so the answer is `Found`, not `SessionEmpty` (platform.md
+/// 1.5.1, "A detached helper").
+#[test]
+fn a_detached_helper_with_the_terminals_variables_is_found() {
+    bounded(
+        "a_detached_helper_with_the_terminals_variables_is_found",
+        || {
+            let env = native("a_detached_helper_with_the_terminals_variables_is_found");
+            let marker = env.marker("helper");
+            let mut spec = env.spec(&[
+                "--grandchild",
+                "--setsid",
+                "--double-fork",
+                "--exit",
+                "0",
+                "--marker",
+                marker.to_str().unwrap(),
+            ]);
+            spec.env.set(
+                "ADE_TERMINAL_ID",
+                format!("term_variables_{}", std::process::id()),
+            );
+            spec.env.set("ADE_GENERATION", "1");
+            let child = env
+                .platform
+                .processes
+                .spawn_piped(
+                    &spec,
+                    PipedStdio {
+                        stdin: true,
+                        stdout: false,
+                        stderr: false,
+                    },
+                )
+                .expect("piped spawn");
+            assert!(
+                child.tree.wait(WAIT).expect("wait").is_some(),
+                "the root exits"
+            );
+            let helper = marker_pid(
+                &wait_marker(&marker, WAIT, |line| line.starts_with("grandchild "))
+                    .expect("the detached helper"),
+            );
+            let found = |unit: &UnitState| {
+                matches!(unit, UnitState::Found { members }
+                    if members.iter().any(|member| member.pid == helper))
+            };
+            let unit = unit_past_none_found(child.tree.as_ref());
+            assert!(found(&unit), "the helper carries the variables: {unit:?}");
+            let report = child
+                .tree
+                .stop(Signal::Terminate, Duration::from_secs(1))
+                .expect("stop");
+            assert!(
+                found(&reported_or_unit_after(&report.unit, child.tree.as_ref())),
+                "{report:?}"
+            );
+            assert!(
+                !report.forced,
+                "the helper is reported, not killed: {report:?}"
+            );
+            // SAFETY: the pid is the fixture's grandchild, which ignores HUP and TERM and still
+            // lives, since nothing above signalled it.
+            assert_eq!(
+                unsafe { libc::kill(helper as libc::pid_t, libc::SIGKILL) },
+                0
+            );
+        },
+    );
 }
 
 #[test]
