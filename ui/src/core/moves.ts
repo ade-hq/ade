@@ -169,7 +169,7 @@ export const ownMoveSpeaks = (
   planned: { id: string } | null | undefined,
 ): boolean =>
   !settled(move) ||
-  (returnedForBilling(move) && (!planned || planned.id <= move.move_id));
+  (returnedForBilling(move) && (!planned || planned.id === move.move_id));
 
 /** The refusal of the owner's target says why that account was refused. */
 export const moveErrorText: ErrorTexts = (code, details) => {
