@@ -24,7 +24,7 @@ pub(crate) struct FolderMerge {
 
 /// The folder as it was when a task in it closed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct CloseRecord {
+pub struct CloseRecord {
     pub task_id: String,
     pub branch: Option<String>,
     pub head: Option<String>,
