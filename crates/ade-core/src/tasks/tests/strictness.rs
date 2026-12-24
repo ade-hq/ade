@@ -285,3 +285,96 @@ fn a_task_goes_to_the_branch_it_names_or_to_its_parents() {
         assert_eq!(aim(Value::Null)["target"], whole["target"]);
     });
 }
+
+#[test]
+fn no_role_loosens_work_that_is_given_out() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        let db = Connection::open(core.database()).unwrap();
+        let first = "0198c000-0000-7000-8000-0000000000c1";
+        shop.account(first, "claude_code", 0);
+        let second = "0198c000-0000-7000-8000-0000000000c2";
+        shop.account(second, "codex", 1);
+        std::fs::write(core.root.path().join("refs"), "refs/heads/try\n").unwrap();
+        shop.set(&Caller::Owner, json!("usual"), json!({})).unwrap();
+        shop.set(&Caller::Owner, json!("draft"), json!({"branch":"try"}))
+            .unwrap();
+
+        let lead = running_role(&db, &shop.project, "developer", "lead");
+        let write = |caller: &Caller, op: &str, args: Value| {
+            let id = Uuid::now_v7();
+            shop.send(
+                caller,
+                json!({"t":"req","id":1,"op":op,"op_id":id,"args":args}),
+            )
+            .map(|written| written["task"].clone())
+        };
+        let create = |more: Value| {
+            let mut args = json!({"project_id":shop.project,"title":"Take the payment"});
+            for (name, value) in more.as_object().unwrap() {
+                args[name] = value.clone();
+            }
+            write(&lead, "task.create", args).unwrap()["id"].clone()
+        };
+        let change = |caller: &Caller, task: &Value, more: Value| {
+            let mut args = more;
+            args["task_id"] = task.clone();
+            write(caller, "task.update", args).map(|task| {
+                let step = &task["strictness"];
+                (step["step"].clone(), step["values"]["review"].clone())
+            })
+        };
+        let refused = |task: &Value, more: Value| {
+            let refused = change(&lead, task, more).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::PermissionDenied);
+            assert_eq!(refused.details["reason"], "owner_only");
+        };
+        let give = |task: &Value, worker: &str| {
+            let worker = running_role(&db, &shop.project, worker, "worker");
+            let to = crate::tasks::caller_holder(&worker);
+            write(
+                &lead,
+                "task.dispatch",
+                json!({"task_id":task,"to":to,"purpose":"work"}),
+            )
+            .unwrap();
+        };
+        let trial = create(json!({"kind":"routine","target":"try"}));
+        let whole = create(json!({"kind":"implementation"}));
+        let part = create(json!({"kind":"critical","parent_id":whole}));
+
+        // As long as nobody works on it, the lead only corrects what they wrote.
+        let shown = |review: &str| (json!("usual"), json!(review));
+        let routine = json!({"kind":"routine"});
+        let critical = json!({"kind":"critical"});
+        assert_eq!(change(&lead, &part, routine.clone()).unwrap().1, "session");
+        assert_eq!(change(&lead, &part, critical).unwrap().1, "vendor");
+        let moved = change(&lead, &whole, json!({"target":"try"})).unwrap();
+        assert_eq!(moved, (json!("draft"), json!("none")));
+        assert_eq!(
+            change(&lead, &whole, json!({"target":null})).unwrap(),
+            shown("session")
+        );
+
+        give(&part, "builder");
+        refused(&part, routine.clone());
+        refused(&part, json!({"parent_id":trial}));
+        // A part goes where the whole goes.
+        refused(&whole, json!({"target":"try"}));
+        // What loosens nothing stays open to the lead: a part on `try` keeps the step of the whole.
+        let moved = change(&lead, &part, json!({"target":"try"})).unwrap();
+        assert_eq!(moved.1, "vendor");
+        assert_eq!(
+            change(&lead, &whole, routine.clone()).unwrap(),
+            shown("session")
+        );
+        give(&trial, "tester");
+        assert_eq!(
+            change(&lead, &trial, json!({"target":null})).unwrap(),
+            shown("session")
+        );
+        refused(&trial, json!({"target":"try"}));
+        assert_eq!(change(&Caller::Owner, &part, routine).unwrap().1, "session");
+    });
+}

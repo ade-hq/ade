@@ -335,6 +335,15 @@ pub(crate) fn update_for(
     if !board::placement_only(args) {
         require_open(task)?;
     }
+    // What a role may not loosen: work that is under way, also in a part of this task.
+    let held = if !matches!(caller, Caller::Owner)
+        && (target.is_some() || args.kind.is_some() || args.parent_id.is_some())
+        && store.given_out(&task.summary.id).map_err(|_| internal())?
+    {
+        Some(strictness::in_force(store, task)?)
+    } else {
+        None
+    };
     let mut fields = Vec::new();
     let summary = &mut task.summary;
     let mut board_change = None;
@@ -470,6 +479,11 @@ pub(crate) fn update_for(
     }
     if fields.is_empty() {
         return Ok(None);
+    }
+    if let Some(held) = held
+        && strictness::in_force(store, task)?.looser_than(&held)
+    {
+        return Err(denied(caller, OP, "owner_only"));
     }
     task.summary.updated_at = timestamp(at);
     strictness::show(store, task).map_err(|_| internal())?;

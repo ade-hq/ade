@@ -33,6 +33,21 @@ impl InForce {
         summary.target = self.own_target.then_some(self.policy.target);
         summary.strictness = self.step;
     }
+
+    /// Whether any value asks for less than it did in `before`.
+    pub(crate) fn looser_than(&self, before: &Self) -> bool {
+        let (now, then) = (self.values(), before.values());
+        now.tests < then.tests
+            || now.review < then.review
+            || now.rounds < then.rounds
+            || now.care < then.care
+            || now.ci < then.ci
+    }
+
+    fn values(&self) -> StrictnessValues {
+        let step = self.step.as_ref();
+        step.map_or_else(|| without_step(&self.policy), |step| step.values)
+    }
 }
 
 /// What one task on the line from the topmost parent chose for itself.

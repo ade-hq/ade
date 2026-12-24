@@ -66,6 +66,19 @@ impl Store {
         )
     }
 
+    /// Whether a role ever got this task, or one below it, for `work`.
+    pub(crate) fn given_out(&self, task: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "WITH RECURSIVE below(id) AS (
+                 VALUES (?1)
+                 UNION SELECT t.id FROM tasks t JOIN below ON t.parent_id = below.id)
+             SELECT EXISTS(SELECT 1 FROM task_assignments
+                           WHERE purpose = 'work' AND task_id IN (SELECT id FROM below))",
+            [task],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The open tasks that offer a commit, or those that offer this one of a project.
     pub(crate) fn task_offers(
         &self,
