@@ -1,7 +1,10 @@
 //! A ceiling, a share and the return to the account that the agent left wait for a command that it
 //! left running, for an hour at most and only where one more turn costs no money
 //! (docs/contracts/accounts.md 4.4).
+use std::sync::atomic::AtomicU32;
+
 use super::*;
+use crate::pty::tests_hook;
 
 /// What Claude Code begins a turn with when a background command of the agent has ended.
 const COMMAND_ENDED: &str = "<task-notification>\n<status>completed</status>\n</task-notification>";
@@ -258,6 +261,7 @@ async fn the_return_to_the_first_account_waits_for_a_command_that_costs_nothing(
 #[derive(Default)]
 struct Building {
     asked: AtomicBool,
+    pid: AtomicU32,
     runs: AtomicBool,
     built: AtomicBool,
 }
@@ -271,6 +275,7 @@ impl Building {
         core.machine.register_program(
             "build",
             Arc::new(move |ctx: ProcCtx, _| {
+                build.pid.store(ctx.pid(), Ordering::Release);
                 build.runs.store(true, Ordering::Release);
                 while !build.built.load(Ordering::Acquire) {
                     if ctx.sleep(Duration::from_millis(20)).is_err() {
@@ -366,7 +371,15 @@ async fn a_ceiling_waits_for_the_process_that_a_codex_agent_left_running() {
     assert!((before + hour..=after + hour).contains(&until), "{until}");
 
     building.built.store(true, Ordering::Release);
-    two_looks(&core).await;
+    // A check reads the tab's processes itself, and nothing here asks for a second one: it comes
+    // once the core does not see the build there any more.
+    let tree = tests_hook::tree(&core.service().pty, id(terminal));
+    let build = building.pid.load(Ordering::Acquire);
+    wait("the end of the build in the tab", || {
+        let seen = tree.members().ok()?.processes;
+        (!seen.iter().any(|one| one.pid == build)).then_some(())
+    })
+    .await;
     check_gates(&core, &project);
     stopped(&core, terminal).await;
 }
