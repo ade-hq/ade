@@ -610,7 +610,9 @@ impl Engines {
             EngineCommand::Install | EngineCommand::Start { .. } | EngineCommand::Rollback => {}
         }
         // Step 2.
-        if let Some(refusal) = row.refusal {
+        if let Some(refusal) = row.refusal
+            && *command != EngineCommand::Install
+        {
             return Err(unsupported("local_engine", engine, backend, Some(refusal)));
         }
         let (model, given) = match command {
@@ -1127,6 +1129,9 @@ fn strata_model(settings: &ServingSettings) -> Option<String> {
 /// since its sentences can name local paths.
 fn strata_failure(error: StrataError) -> EngineFailure {
     EngineFailure::from(match error {
+        StrataError::Runtime {
+            failure: Failure::PackageMissing,
+        } => Failure::Process,
         StrataError::Runtime { failure } => failure,
         StrataError::Bridge {
             error: BridgeError::Timeout,
