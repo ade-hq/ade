@@ -4268,7 +4268,7 @@ export const ru: typeof en = {
       } as Record<string, string>,
       itemState: {
         pending: "ждёт",
-        done: "создан, не запущен",
+        done: "готово, ждёт запуска",
         kept: "осталась",
         started: "запущен",
         started_lost: "запуск прервался",
