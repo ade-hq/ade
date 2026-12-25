@@ -565,9 +565,14 @@ test("@chromium a role on a person's own server says nothing of a missing accoun
   await form.getByRole("button", { name: "Запустить", exact: true }).click();
   const missing = form.getByText("Для OpenCode 2 нет аккаунта");
   await expect(missing).toBeVisible();
+  const add = form.getByRole("button", {
+    name: "Добавить аккаунт",
+    exact: true,
+  });
+  await add.click();
+  await expect(form.locator(".wizard-setup")).toBeVisible();
   await form.getByRole("switch", { name: "Ваш сервер моделей" }).click();
+  await expect(form.locator(".wizard-setup")).toHaveCount(0);
   await expect(missing).toHaveCount(0);
-  await expect(
-    form.getByRole("button", { name: "Добавить аккаунт", exact: true }),
-  ).toHaveCount(0);
+  await expect(add).toHaveCount(0);
 });
