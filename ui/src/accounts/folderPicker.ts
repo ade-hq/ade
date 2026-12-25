@@ -3,6 +3,7 @@
 // plugin. The phone and a plain browser have none, and type the path.
 import { invoke } from "@tauri-apps/api/core";
 import { desktopWindow } from "../desktop";
+import { isMacOS } from "../terminal/word-keys";
 
 export function canPickFolder(): boolean {
   return desktopWindow() !== null;
@@ -12,6 +13,23 @@ export function canPickFolder(): boolean {
 export async function pickFolder(title: string): Promise<string | null> {
   const chosen: unknown = await invoke("plugin:dialog|open", {
     options: { directory: true, multiple: false, title },
+  });
+  return typeof chosen === "string" && chosen !== "" ? chosen : null;
+}
+
+export async function pickProgram(title: string): Promise<string | null> {
+  const extensions = isMacOS(navigator)
+    ? ["app"]
+    : /Windows/i.test(navigator.userAgent)
+      ? ["exe"]
+      : undefined;
+  const chosen: unknown = await invoke("plugin:dialog|open", {
+    options: {
+      directory: false,
+      multiple: false,
+      title,
+      filters: extensions && [{ name: title, extensions }],
+    },
   });
   return typeof chosen === "string" && chosen !== "" ? chosen : null;
 }

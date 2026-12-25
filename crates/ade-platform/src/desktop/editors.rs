@@ -170,15 +170,21 @@ pub(crate) fn custom_editor(
     executable: impl Fn(&OsStr) -> Option<PathBuf>,
     words: impl Fn(&str) -> Option<Vec<OsString>>,
 ) -> Option<Editor> {
-    let command = command.trim();
     let custom = |program: PathBuf| {
         let lines = lines_of_program(&program);
         Editor::new("", program).taking(lines)
     };
-    if let Some(program) = executable(OsStr::new(command)) {
+    let trimmed = command.trim();
+    if trimmed != command
+        && Path::new(command).is_absolute()
+        && let Some(program) = executable(OsStr::new(command))
+    {
         return Some(custom(program));
     }
-    let mut args = words(command)?.into_iter();
+    if let Some(program) = executable(OsStr::new(trimmed)) {
+        return Some(custom(program));
+    }
+    let mut args = words(trimmed)?.into_iter();
     let mut editor = custom(executable(&args.next()?)?);
     editor.before_folder = args.collect();
     Some(editor)

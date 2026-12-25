@@ -41,13 +41,7 @@ impl Discovery {
                     .find_map(|name| unix_executable(&self.path, OsStr::new(name)));
                 let bundle = find_bundle(label, &bundles, shim.as_deref());
                 let editor = match bundle {
-                    Some(bundle) if opener_available => {
-                        let mut editor = Editor::new(label, self.opener.clone());
-                        editor
-                            .before_folder
-                            .extend([OsStr::new("-a"), bundle.as_os_str()].map(Into::into));
-                        editor
-                    }
+                    Some(bundle) if opener_available => self.bundle_editor(label, &bundle),
                     _ => Editor::new(label, shim?),
                 };
                 Some((id, editor))
@@ -108,7 +102,19 @@ impl Discovery {
     }
 
     pub(super) fn custom(&self, command: &str) -> Option<Editor> {
+        let path = Path::new(command);
+        if path.is_absolute() && is_bundle(path) && is_runnable_file(&self.opener) {
+            return Some(self.bundle_editor("", path));
+        }
         unix_custom(command, |program| unix_executable(&self.path, program))
+    }
+
+    fn bundle_editor(&self, label: &str, bundle: &Path) -> Editor {
+        let mut editor = Editor::new(label, self.opener.clone());
+        editor
+            .before_folder
+            .extend([OsStr::new("-a"), bundle.as_os_str()].map(Into::into));
+        editor
     }
 }
 
@@ -152,6 +158,24 @@ mod tests {
     use super::*;
     use crate::desktop::FilePlace;
     use crate::fixture_fs::{link_file, write_script};
+
+    #[test]
+    fn a_picked_app_bundle_with_spaces_uses_open() {
+        let fixture = Fixture::new("picked-app");
+        let bundle = fixture.dir("Example Editor.app");
+        fs::create_dir_all(bundle.join("Contents")).unwrap();
+        fs::write(bundle.join("Contents/Info.plist"), "<plist><dict/></plist>").unwrap();
+        let opener = fixture.0.join("open");
+        write_script(&opener, "#!/bin/sh\n", 0o755).unwrap();
+        let discovery = Discovery {
+            path: vec![],
+            applications: vec![],
+            opener: opener.clone(),
+        };
+        let editor = discovery.custom(bundle.to_str().unwrap()).unwrap();
+        assert_eq!(editor.program, opener);
+        assert_eq!(editor.before_folder, [OsStr::new("-a"), bundle.as_os_str()]);
+    }
 
     #[tokio::test]
     async fn opens_a_bundle_with_one_literal_folder_argument() {

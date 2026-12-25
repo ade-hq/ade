@@ -1,6 +1,6 @@
 {
   "identifier": "folder-picker",
-  "description": "Let the desktop window choose folders and import files with the system open dialog.",
+  "description": "Let the desktop window choose folders, editor applications and import files with the system open dialog.",
   "windows": ["main"],
   "permissions": ["dialog:allow-open"]
 }

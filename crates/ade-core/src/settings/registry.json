@@ -121,8 +121,8 @@
       "ru": "Редактор"
     },
     "description": {
-      "en": "Choose the editor that opens project folders on this computer.",
-      "ru": "Выберите редактор, который открывает папки проектов на этом компьютере."
+      "en": "Choose the editor that opens project folders on this computer. Under Other, choose an application or type a command.",
+      "ru": "Выберите редактор, который открывает папки проектов на этом компьютере. В разделе «Другой» можно выбрать приложение или ввести команду."
     },
     "effect": {
       "en": "Applies the next time you use Open in IDE.",

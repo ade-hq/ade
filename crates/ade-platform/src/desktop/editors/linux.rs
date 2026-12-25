@@ -165,6 +165,10 @@ impl Discovery {
     }
 
     pub(super) fn custom(&self, command: &str) -> Option<Editor> {
+        let path = Path::new(command);
+        if path.is_absolute() && path.extension() == Some(OsStr::new("desktop")) && path.is_file() {
+            return self.read_launcher("", path);
+        }
         unix_custom(command, |program| unix_executable(&self.path, program))
     }
 }
@@ -287,6 +291,64 @@ mod tests {
             ]
         );
         assert!(discovery.custom("./Test Editor").is_none());
+    }
+
+    #[test]
+    fn opens_a_picked_desktop_entry_with_its_arguments_and_file_slot() {
+        let fixture = Fixture::new("picked-desktop-entry");
+        let bin = fixture.dir("bin");
+        let program = bin.join("Example Editor");
+        write_script(&program, "#!/bin/sh\n", 0o755).unwrap();
+        let entry = fixture.0.join("Example Editor.desktop");
+        fs::write(
+            &entry,
+            format!(
+                "[Desktop Entry]\nType=Application\nExec=\"{}\" --new %F --done\n",
+                program.display()
+            ),
+        )
+        .unwrap();
+        let discovery = Discovery {
+            path: vec![bin],
+            applications: vec![],
+        };
+        let editor = discovery.custom(entry.to_str().unwrap()).unwrap();
+        let folder = fixture.dir("project folder");
+        let launch = editor.command(&folder);
+        assert_eq!(launch.as_std().get_program(), program.as_os_str());
+        assert_eq!(
+            launch.as_std().get_args().collect::<Vec<_>>(),
+            [
+                OsStr::new("--new"),
+                folder.as_os_str(),
+                OsStr::new("--done")
+            ]
+        );
+        assert_eq!(
+            file_arguments(
+                &editor,
+                Path::new("/work tree/app.ts"),
+                FilePlace {
+                    line: 2,
+                    column: None
+                },
+            ),
+            ["--new", "/work tree/app.ts", "--done"]
+        );
+    }
+
+    #[test]
+    fn a_picked_executable_with_spaces_is_one_program() {
+        let fixture = Fixture::new("picked-executable");
+        let program = fixture.0.join("Example Editor");
+        write_script(&program, "#!/bin/sh\n", 0o755).unwrap();
+        let discovery = Discovery {
+            path: vec![],
+            applications: vec![],
+        };
+        let editor = discovery.custom(program.to_str().unwrap()).unwrap();
+        assert_eq!(editor.program, program);
+        assert!(editor.before_folder.is_empty());
     }
 
     #[test]

@@ -154,6 +154,7 @@ const notInMain = (mergeRecorded: boolean): string =>
 export const ru: typeof en = {
   desktopPickers: {
     chooseFolder: "Выбрать…",
+    chooseProgram: "Выбрать приложение…",
     projectsFolder: "Папка проектов",
     projectFolder: "Папка проекта",
   },

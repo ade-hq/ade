@@ -153,6 +153,7 @@ const notInMain = (mergeRecorded: boolean): string =>
 export const en = {
   desktopPickers: {
     chooseFolder: "Choose…",
+    chooseProgram: "Choose application…",
     projectsFolder: "Projects folder",
     projectFolder: "Project folder",
   },
