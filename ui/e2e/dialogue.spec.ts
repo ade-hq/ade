@@ -3024,3 +3024,67 @@ test("ADE-800 closes agent details before focusing the terminal from Dialogue at
   await expect(page.locator(".role-details .more-menu-list")).toBeHidden();
   await expect(page.locator(".terminal-mount textarea")).toBeFocused();
 });
+
+// Probe only, not for main: frames of ADE-856 for the PM.
+const pasted = [
+  "Отчёт о сборке:",
+  "  шаг 1 прошёл за 40 секунд",
+  "  шаг 2 упал: нет файла settings.json",
+  "<warning>проверьте путь</warning>",
+  "Повторите после исправления.",
+].join("\n");
+const pasteScenes = {
+  // Only a paste: the person typed nothing of their own.
+  alone: ["", pasted, ""],
+  // Words before, the paste, words after.
+  around: ["Вот что выдала сборка:", pasted, "Почему так вышло?"],
+} as const;
+
+for (const width of [390, 1440])
+  for (const scene of ["alone", "around"] as const)
+    test(`ADE-856 frame ${scene} ${width} @webkit`, async ({ page }, info) => {
+      const [before, paste, after] = pasteScenes[scene];
+      const text = [before, paste, after].filter(Boolean).join("\n");
+      const start = text.indexOf(paste);
+      const say = (
+        offset: number,
+        role: "user" | "assistant",
+        said: string,
+        pastes?: { start: number; end: number }[],
+      ): Line => ({
+        offset,
+        end: offset + 400,
+        items: [
+          {
+            kind: "message",
+            offset,
+            n: 0,
+            at,
+            role,
+            text: said,
+            truncated: false,
+            pastes,
+          },
+        ],
+      });
+      await open(page, {
+        width,
+        height: width < 700 ? 844 : 900,
+        lines: [
+          say(0, "user", text, [{ start, end: start + paste.length }]),
+          say(400, "assistant", "Файл настроек не создан, создаю."),
+        ],
+      });
+      if (width < 700)
+        await page
+          .getByRole("group", { name: "Что показать у роли" })
+          .getByRole("button", { name: "Диалог" })
+          .click();
+      const dialogue = page.getByRole("region", { name: "Диалог" });
+      await expect(dialogue.getByRole("listitem").last()).toBeVisible();
+      await shot(
+        width < 700 ? page.locator(".project-terminals") : page,
+        info,
+        `ade-856-${scene}-${width}`,
+      );
+    });

@@ -5,6 +5,7 @@
 import { createSignal, type Accessor } from "solid-js";
 import type {
   Common_DialogueItem,
+  Common_DialoguePaste,
   Common_DialogueSender,
 } from "../ipc/wire.generated";
 
@@ -30,6 +31,7 @@ export type MessageBlock = Base & {
   from?: Common_DialogueSender;
   text: string;
   truncated: boolean;
+  pastes?: Common_DialoguePaste[];
 };
 export type ToolBlock = Base & {
   kind: "tool";
@@ -142,6 +144,7 @@ export function createFeed() {
             from: item.from,
             text: item.text,
             truncated: item.truncated,
+            pastes: item.pastes,
           };
           const last = folded.at(-1);
           if (
@@ -291,3 +294,23 @@ export function createFeed() {
 }
 
 export type Feed = ReturnType<typeof createFeed>;
+
+/** A message in the order it was written: typed words and pastes, each on its own. */
+export function pasteParts(text: string, pastes: Common_DialoguePaste[]) {
+  const parts: { pasted: boolean; text: string }[] = [];
+  let done = 0;
+  const typed = (end: number) => {
+    // The newline that joins words to a paste is the break between the two blocks.
+    let words = text.slice(done, end);
+    if (done > 0) words = words.replace(/^\n/, "");
+    if (end < text.length) words = words.replace(/\n$/, "");
+    if (words) parts.push({ pasted: false, text: words });
+  };
+  for (const { start, end } of pastes) {
+    typed(start);
+    parts.push({ pasted: true, text: text.slice(start, end) });
+    done = end;
+  }
+  typed(text.length);
+  return parts;
+}
