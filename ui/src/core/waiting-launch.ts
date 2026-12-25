@@ -38,6 +38,8 @@ const [signIns, setSignIns] = createSignal<ReadonlyMap<string, string>>(
   new Map(),
 );
 const watched = new WeakMap<AccountActions, AccountActions>();
+/** Sign-in tabs the page's list has shown: one that is no longer there was closed. */
+const seenTabs = new Set<string>();
 
 /** The accounts as a card's panel gets them: the same, with its sign-in tabs remembered. */
 export function watchSignIns(accounts: AccountActions) {
@@ -67,13 +69,17 @@ export function watchSignIns(accounts: AccountActions) {
 }
 
 /**
- * The person went through a sign-in and its tab has ended. Whatever the client then says, or if it
- * says nothing, the account is like any other nobody has checked.
+ * The person went through a sign-in and its tab has ended or been closed. Whatever the client then
+ * says, or if it says nothing, the account is like any other nobody has checked. A tab not yet seen
+ * has not ended: `signIn` may answer before the list has it.
  */
 function wentThroughSignIn(core: CoreActions | undefined, account: string) {
   const tab = signIns().get(account);
-  const state = tab ? core?.terminal(tab)?.state : undefined;
-  return state === "exited" || state === "lost" || state === "closed";
+  if (!tab) return false;
+  const listed = core?.terminal(tab);
+  if (!listed) return seenTabs.has(tab);
+  seenTabs.add(tab);
+  return listed.state === "exited" || listed.state === "lost";
 }
 
 /** A client's accounts as they were when a card first opened its account panel. */
