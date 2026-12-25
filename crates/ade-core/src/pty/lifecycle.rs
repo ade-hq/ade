@@ -19,6 +19,7 @@ pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
 pub(crate) use roles::recovery::{Attempt as RecoveryAttempt, SESSION_OPEN};
 pub(crate) use roles::window_close;
 
+pub(super) use gates::Returns;
 pub(crate) use gates::{GateClock, GateScope};
 pub(crate) use handovers::{
     cleanup as cleanup_handover, recovered_failure as recovered_handover_failure,
@@ -1063,6 +1064,7 @@ impl Manager {
             )),
             mail_wake: Default::default(),
             gate_pending: false.into(),
+            returns: Mutex::default(),
             sign_in_account,
         });
         row.state = State::Running;

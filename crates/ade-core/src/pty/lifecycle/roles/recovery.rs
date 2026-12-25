@@ -206,7 +206,7 @@ impl Heard {
         match question {
             Question::Limits(account) => {
                 self.limits = true;
-                let _ = service.read_account_limits(&account);
+                let _ = service.read_limits_for_start(&account);
             }
             Question::Route(question) => {
                 self.routes += 1;

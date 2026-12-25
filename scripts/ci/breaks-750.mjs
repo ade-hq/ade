@@ -91,6 +91,13 @@ const breaks = [
     "if false && stopped && asked.is_some_and(|(_, before)| !before) {",
     moved,
   ],
+  [
+    "beside",
+    recovery,
+    "let _ = service.read_limits_for_start(&account);",
+    "let _ = service.read_account_limits(&account);",
+    "an_agent_that_crashed_beside_an_idle_one_goes_on_after_one_question",
+  ],
 ];
 
 const only = process.argv[2] === "check";

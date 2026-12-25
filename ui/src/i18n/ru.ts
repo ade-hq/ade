@@ -5126,9 +5126,8 @@ export const ru: typeof en = {
       diskShortage: (need: string, available: string) =>
         `Для установки нужно ${need} свободного места. На диске доступно ${available}.`,
     },
-    demo: "Откройте adehq в Linux, чтобы проверить Ollama на своём компьютере.",
+    demo: "Откройте adehq на компьютере, чтобы проверить, есть ли там Ollama.",
     offline: "Ждём подключения к ядру adehq.",
-    unsupported: "Подключение к Ollama пока доступно в Linux.",
     unchecked: "Проверяем Ollama…",
     unavailable: "Ollama не запущена",
     install:
