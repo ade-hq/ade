@@ -702,6 +702,7 @@ fn start(model: &str, devices: Option<Vec<&str>>) -> EngineCommand {
             tensor_parallel: (!devices.is_empty()).then_some(1),
             devices: devices.into_iter().map(str::to_owned).collect(),
         }),
+        retry_failed: false,
     }
 }
 
@@ -1733,6 +1734,7 @@ fn strata_refuses_a_chosen_card_before_touching_the_running_model() {
                 devices: vec![CARD.into()],
                 tensor_parallel: None,
             }),
+            retry_failed: false,
         },
     ));
     assert_eq!(code, ErrorCode::InvalidArgument);
@@ -2318,5 +2320,168 @@ fn after_two_readiness_failures_the_same_first_build_can_become_active() {
         assert_eq!(running.process, EngineProcess::Running);
         assert_eq!(running.version.as_deref(), Some("2.0.0"));
         assert_eq!(ready.launches(), 1);
+    }
+}
+
+/// A `start` that tries the marked build again (ADE-814).
+fn retry(model: &str) -> EngineCommand {
+    EngineCommand::Start {
+        model: model.into(),
+        placement: None,
+        retry_failed: true,
+    }
+}
+
+impl Fixture {
+    /// An active build beside an update that failed to start, both engines stopped again.
+    fn marked_update(engine: ServingEngine) -> (Self, Build, Build) {
+        let fixture = Fixture::new();
+        fixture.pending_gpu(engine);
+        let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+        let update = fixture.build(engine, "2.0.0", 2, Behaviour::Fails);
+        fixture.write_builds(engine, Some(&active), None, Some(&update));
+        fixture.gpu_command(engine, start(model(engine), None));
+        fixture.gpu_command(engine, EngineCommand::Stop);
+        (fixture, active, update)
+    }
+
+    fn refused_retry(&self, engine: ServingEngine) {
+        let backend = match engine {
+            ServingEngine::Vllm => EngineBackend::Rocm,
+            ServingEngine::Strata => EngineBackend::Hip,
+        };
+        let files = self.files();
+        let before = self.slot(engine);
+        let (code, _, details) =
+            refused(self.send(&linux(ALL_PRESENT), engine, backend, retry(model(engine))));
+        assert_eq!(code, ErrorCode::InvalidArgument);
+        assert_eq!(details, json!({"pointer": "/command/retry_failed"}));
+        let after = self.slot(engine);
+        assert_eq!(after.transition, None);
+        assert_eq!(after.process, before.process);
+        assert_eq!(after.failure, before.failure);
+        assert_eq!(self.files(), files);
+    }
+}
+
+#[test]
+fn a_marked_update_tried_again_starts_and_becomes_the_active_build() {
+    for engine in ENGINES {
+        let (fixture, active, update) = Fixture::marked_update(engine);
+        let stopped = fixture.slot(engine);
+        assert_eq!(stopped.failure, None);
+        assert_eq!(stopped.install, EngineInstall::Installed);
+        assert!(stopped.update_failed);
+        // What stopped it is gone: the same package starts now.
+        let ready = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+        assert_eq!(ready.package, update.package);
+        let running = fixture.gpu_command(engine, retry(model(engine)));
+        assert_eq!(running.failure, None);
+        assert_eq!(running.process, EngineProcess::Running);
+        assert_eq!(running.version.as_deref(), Some("2.0.0"));
+        assert_eq!(running.install, EngineInstall::Installed);
+        assert!(!running.update_failed);
+        assert_eq!((ready.launches(), active.launches()), (1, 1));
+        assert_eq!(
+            fixture.versions(engine),
+            (Some("2.0.0".into()), Some("1.0.0".into()))
+        );
+    }
+}
+
+#[test]
+fn a_marked_update_that_fails_again_brings_the_active_build_back_and_stays_marked() {
+    for engine in ENGINES {
+        let (fixture, active, update) = Fixture::marked_update(engine);
+        let inventory = fixture.inventory(engine);
+        let failed = fixture.gpu_command(engine, retry(model(engine)));
+        assert_eq!(failed.failure, Some(Failure::Readiness.into()));
+        assert_eq!(failed.install, EngineInstall::Staged);
+        assert_eq!(failed.version.as_deref(), Some("1.0.0"));
+        assert_eq!(failed.process, EngineProcess::Running);
+        assert!(failed.update_failed);
+        assert_eq!((update.launches(), active.launches()), (2, 2));
+        assert_eq!(fixture.inventory(engine), inventory);
+        fixture.gpu_command(engine, EngineCommand::Stop);
+        // Without the field the start still skips the marked build.
+        let ordinary = fixture.gpu_command(engine, start(model(engine), None));
+        assert_eq!(ordinary.failure, None);
+        assert_eq!(ordinary.version.as_deref(), Some("1.0.0"));
+        assert_eq!((update.launches(), active.launches()), (2, 3));
+        assert!(ordinary.update_failed);
+    }
+}
+
+#[test]
+fn a_retry_refused_for_card_memory_or_stopped_keeps_the_mark() {
+    let engine = ServingEngine::Vllm;
+    let (fixture, _, update) = Fixture::marked_update(engine);
+    fixture.engines.test_cards(vec![radeon(Some(GpuMemory {
+        total_bytes: 24 * GIB,
+        available_bytes: GIB,
+    }))]);
+    let refused = fixture.gpu_command(engine, retry(VLLM_MODEL));
+    assert!(matches!(
+        refused.failure,
+        Some(EngineFailure::GpuMemory(
+            GpuMemoryRefusal::GpuMemoryShortage { .. }
+        ))
+    ));
+    assert!(refused.update_failed);
+    assert_eq!(update.launches(), 1);
+
+    fixture.engines.test_cards(vec![radeon(Some(GpuMemory {
+        total_bytes: 24 * GIB,
+        available_bytes: 22 * GIB,
+    }))]);
+    let silent = fixture.build(engine, "2.0.0", 2, Behaviour::Silent);
+    fixture
+        .send(
+            &linux(ALL_PRESENT),
+            engine,
+            EngineBackend::Rocm,
+            retry(VLLM_MODEL),
+        )
+        .unwrap();
+    wait_until(|| silent.launches() == 1);
+    // While it starts, the row says so and nothing about the earlier failure.
+    let starting = fixture.slot(engine);
+    assert_eq!(starting.transition, Some(EngineTransition::Starting));
+    assert!(!starting.update_failed);
+    let stopped = fixture.gpu_command(engine, EngineCommand::Stop);
+    assert_eq!(stopped.failure, None);
+    assert_eq!(stopped.version.as_deref(), Some("1.0.0"));
+    assert!(stopped.update_failed);
+}
+
+#[test]
+fn a_retry_without_the_marked_build_staged_is_refused_and_starts_nothing() {
+    for engine in ENGINES {
+        // Nothing marked: an update that was never tried.
+        let fixture = Fixture::new();
+        fixture.pending_gpu(engine);
+        let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+        let update = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+        fixture.write_builds(engine, Some(&active), None, Some(&update));
+        fixture.refused_retry(engine);
+        assert_eq!((update.launches(), active.launches()), (0, 0));
+
+        // Another build staged since the mark.
+        let (fixture, active, _) = Fixture::marked_update(engine);
+        let replacement = fixture.build(engine, "3.0.0", 3, Behaviour::Ready);
+        fixture.write_builds(engine, Some(&active), None, Some(&replacement));
+        assert!(!fixture.slot(engine).update_failed);
+        fixture.refused_retry(engine);
+        assert_eq!((replacement.launches(), active.launches()), (0, 1));
+
+        // No active build: a first installation is tried again by the ordinary start.
+        let fixture = Fixture::new();
+        fixture.pending_gpu(engine);
+        let first = fixture.build(engine, "1.0.0", 1, Behaviour::Fails);
+        fixture.write_builds(engine, None, None, Some(&first));
+        let failed = fixture.gpu_command(engine, start(model(engine), None));
+        assert!(!failed.update_failed);
+        fixture.refused_retry(engine);
+        assert_eq!(first.launches(), 1);
     }
 }
