@@ -4207,7 +4207,9 @@ export const en = {
         register: "Add the project to the list",
         registerFolder: (path: string) =>
           `Add the folder ${path} to the list without changing it`,
-        role: (title: string, detail: string) => `Role “${title}”: ${detail}`,
+        role: (title: string, detail: string) => `${title}: ${detail}`,
+        modelDefault: "default model",
+        accountAtStart: "account chosen at the start",
         start: (title: string) => `Start “${title}”`,
       },
       done: "done",
@@ -4242,7 +4244,7 @@ export const en = {
       } as Record<string, string>,
       itemState: {
         pending: "waiting",
-        done: "written",
+        done: "created, not started",
         kept: "kept",
         started: "started",
         started_lost: "start interrupted",
