@@ -719,7 +719,7 @@ impl Manager {
         }) else {
             return Ok(());
         };
-        let waits = || now() < process.returns.lock().expect("returns poisoned").next;
+        let waits = || i64::MAX < process.returns.lock().expect("returns poisoned").next;
         if waits() {
             return Ok(());
         }
