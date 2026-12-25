@@ -84,16 +84,6 @@ function catalogueSnapshot(options: Options): string {
   ]);
 }
 
-function transientRefreshFailure(error: unknown): boolean {
-  return (
-    notConnected(error) ||
-    (error instanceof CoreError &&
-      (error.code === "too_many_requests" ||
-        error.code === "not_ready" ||
-        error.code === "timeout"))
-  );
-}
-
 function resolutionKey(actions: CatalogueActions, scope: Scope): string {
   const { client, account_id, project_id, role_id } = scope;
   const candidates = actions
@@ -311,7 +301,11 @@ export function createModelOptions(
         publish({ options: result, notice });
       } catch (error) {
         if (!current()) return;
-        const options = transientRefreshFailure(error) ? previous : undefined;
+        // A program that fails to answer changes nothing seen, so a refused
+        // refresh keeps the list. Revoked access does not.
+        const revoked =
+          error instanceof CoreError && error.code === "capability_revoked";
+        const options = revoked ? undefined : previous;
         publish({
           options,
           failed: !options,

@@ -452,6 +452,47 @@ test("a transient refresh refusal leaves a retryable snapshot but revocation dro
   }
 });
 
+test.each([
+  ["claude_code", "documented"],
+  ["claude_code", "vendor_client"],
+  ["codex", "vendor_cache"],
+] as const)(
+  "a refused refresh of a %s list from %s leaves it standing, unless access is revoked",
+  async (client, source) => {
+    const fake = fixture();
+    const { picker, dispose } = fake.mount({ ...scope, client });
+    try {
+      flush();
+      const known = result("a", "same-model");
+      known.catalog.account_kind = "subscription";
+      known.catalog.source = source;
+      known.catalog.status = "stale";
+      fake.reads[0]!.resolve(known);
+      await settle();
+
+      const codes = ["timeout", "too_many_requests", "internal"] as const;
+      for (const [at, code] of codes.entries()) {
+        picker.refresh();
+        fake.refreshes[at]!.reject(refusal(code, false));
+        await settle();
+        expect(picker.options(), code).toBe(known);
+        expect(picker.unavailable(), code).toBe(false);
+        expect(picker.refreshNotice(), code).toBe("refreshFailed");
+      }
+
+      picker.refresh();
+      fake.refreshes[codes.length]!.reject(
+        refusal("capability_revoked", false),
+      );
+      await settle();
+      expect(picker.options()).toBeUndefined();
+      expect(picker.unavailable()).toBe(true);
+    } finally {
+      dispose();
+    }
+  },
+);
+
 test("opening Model during refresh cannot retry it and an unchanged poll keeps the throttle notice", async () => {
   vi.useFakeTimers();
   const fake = fixture();
