@@ -45,8 +45,9 @@ fn given_an_hour_ago(core: &Core, work: &Work) {
     });
 }
 
-/// Waits for this record, apart from its time, with this many notices, and that it stays so.
-async fn says(team: &Team, work: &Work, record: &Value, told: usize, what: &str) {
+/// Waits for this record, apart from its time, with this many notices, and that it stays so. Gives
+/// the time, which the windows show beside the words.
+async fn says(team: &Team, work: &Work, record: &Value, told: usize, what: &str) -> Value {
     let shown = || {
         let mut shown = work.ended(&team.core);
         shown.as_object_mut()?.remove("at");
@@ -59,6 +60,7 @@ async fn says(team: &Team, work: &Work, record: &Value, told: usize, what: &str)
     let notices = work.told(&team.core);
     let last = &notices.last().unwrap().1;
     assert!(last.contains(what), "{last}");
+    work.ended(&team.core)["at"].clone()
 }
 
 async fn has_room_again(team: &Team) {
@@ -118,8 +120,8 @@ async fn a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_sa
     team.restarts().await;
     let mut role = resumed(&team.core, &mut team.owner, &team.pair, role, json!({})).await;
     two_looks(&team.core).await;
+    assert_eq!(work.told(&team.core).len(), 1, "one limit is told once");
     assert_eq!(work.ended(&team.core), record);
-    assert_eq!(work.told(&team.core).len(), 1);
 
     let (since, reset) = (now() - 120 * MINUTE, now() - 11 * MINUTE);
     under_lock(&team.core, || {
@@ -143,19 +145,20 @@ async fn a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_sa
     given_an_hour_ago(&team.core, &work);
     let due = json!({"reason": "at_limit", "evidence": "adapter_state",
         "until": timestamp(reset), "wait_over": true});
-    says(&team, &work, &due, 2, DUE).await;
+    let at = says(&team, &work, &due, 2, DUE).await;
 
+    // The same stop keeps its time through all that follows.
     team.restarts().await;
-    says(&team, &work, &due, 2, DUE).await;
+    assert_eq!(says(&team, &work, &due, 2, DUE).await, at);
     let proved = traced(&team.core, PROVED);
     role = resumed(&team.core, &mut team.owner, &team.pair, role, json!({})).await;
-    says(&team, &work, &due, 2, DUE).await;
+    assert_eq!(says(&team, &work, &due, 2, DUE).await, at);
     assert_eq!(role.state(&team.core), "at_limit");
     // The start needed a fresh reading, and that proves the reset. The lead has been told.
     is_proved(&team.core, proved).await;
     let shown = waits_for(&mut team.owner, &team.pair, &role, "limit_reset").await;
     let known = json!({"reason": "limit_reset", "evidence": "adapter_state", "wait": shown["id"]});
-    says(&team, &work, &known, 2, DUE).await;
+    assert_eq!(says(&team, &work, &known, 2, DUE).await, at);
 }
 
 /// Nobody has started the agent again. A person's own stop tells the lead nothing, so after the reset

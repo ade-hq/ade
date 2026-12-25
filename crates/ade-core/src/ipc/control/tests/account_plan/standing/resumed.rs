@@ -73,6 +73,31 @@ pub(super) async fn resumed(
     }
 }
 
+/// The same on the other account. That is a move, which answers only after the new session has
+/// reported, so the client reports while the request is open.
+async fn resumed_on_the_other_account(core: &Core, pair: &Pair, role: Role) -> Role {
+    let generation = role.terminal["generation"].as_u64().unwrap();
+    let args = json!({"role_id": role.id, "expect_generation": generation,
+        "session": "resume", "grace_ms": 0, "account_id": pair.second.id});
+    let mut person = core.owner().await;
+    let pressed = tokio::spawn(async move {
+        person
+            .mutation("agent.relaunch", args, Uuid::now_v7())
+            .await
+    });
+    let launch = last_launch(core);
+    assert_resume(&launch, &pair.second, &role.launch);
+    let terminal = json!({"id": role.terminal["id"], "generation": generation + 1});
+    let peer = verified_claude(core, &terminal, &launch, true).await;
+    ok(&pressed.await.unwrap());
+    Role {
+        terminal,
+        launch,
+        peer,
+        ..role
+    }
+}
+
 async fn stopped(owner: &mut Client, role: &Role) {
     let args = json!({"role_id": role.id, "expect_generation": role.terminal["generation"],
         "grace_ms": 0});
@@ -235,12 +260,14 @@ async fn a_session_with_a_message_on_another_account_or_past_its_limit_stands_at
         core.restart();
         owner = core.owner().await;
         long_ago(&core, &role);
-        let more = match case {
-            "message" => json!({"prompt": "Do something else"}),
-            "account" => json!({"account_id": pair.second.id}),
-            _ => json!({}),
+        let role = match case {
+            "account" => resumed_on_the_other_account(&core, &pair, role).await,
+            "message" => {
+                let told = json!({"prompt": "Do something else"});
+                resumed(&core, &mut owner, &pair, role, told).await
+            }
+            _ => resumed(&core, &mut owner, &pair, role, json!({})).await,
         };
-        let role = resumed(&core, &mut owner, &pair, role, more).await;
         let shown = if case == "message" {
             "running"
         } else {
