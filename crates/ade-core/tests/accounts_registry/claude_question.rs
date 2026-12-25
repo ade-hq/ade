@@ -1328,3 +1328,51 @@ fn a_successful_login_asks_for_new_numbers_without_a_manual_read() {
     assert_eq!(claude.count("status"), statuses + 1);
     assert_eq!(claude.count("question"), questions + 1);
 }
+
+#[test]
+fn a_login_rejects_a_cached_reading_on_both_the_automatic_and_the_next_read() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    let old = limits(&mut fx, &id);
+    assert_eq!(old["windows"][0]["used_percent"], 25);
+    let given = millis(&old["read_at"]);
+    home_moves::wait_until(|| chrono::Utc::now().timestamp_millis() > given);
+    let questions = claude.count("question");
+    // The client has only a saved copy from before the login, too old to hold the folder.
+    claude.change(|script| script.age_ms = OLD_MS);
+    let (mut events, _) = fx.watch(&["accounts"]);
+    ok(fx.write("account.sign_in", json!({"account_id":id})));
+    let login = statusline_event(&fx, &mut *events, &id);
+    assert_eq!(login["sign_in"]["state"], "signed_in");
+    let checked_at = millis(&login["sign_in"]["checked_at"]);
+    // A completed automatic read has published its failure or its numbers before we ask again.
+    if login["limits"].is_null() {
+        let automatic = statusline_event(&fx, &mut *events, &id);
+        assert!(
+            automatic["limits"].is_null(),
+            "the automatic read took the old copy"
+        );
+    }
+    home_moves::wait_until(|| chrono::Utc::now().timestamp_millis() > checked_at);
+    let ordinary = limits(&mut fx, &id);
+    assert!(
+        ordinary.is_null(),
+        "the next read took a copy from before the login"
+    );
+    assert!(login["limits"].is_null());
+    assert!(listed(&mut fx)["limits"].is_null());
+    assert_eq!(claude.count("question"), questions + 2);
+    assert!(claude.given() < given);
+    claude.change(|script| {
+        script.age_ms = 0;
+        script.used = Some(40);
+    });
+    let asked = chrono::Utc::now().timestamp_millis();
+    home_moves::wait_until(|| chrono::Utc::now().timestamp_millis() > asked);
+    let fresh = limits(&mut fx, &id);
+    assert_eq!(fresh["windows"][0]["used_percent"], 40);
+    assert_eq!(millis(&fresh["read_at"]), claude.given());
+    assert!(claude.given() > checked_at);
+    assert_eq!(listed(&mut fx)["limits"], fresh);
+}
