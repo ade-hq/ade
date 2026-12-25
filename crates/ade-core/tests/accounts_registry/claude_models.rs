@@ -278,8 +278,9 @@ fn until_a_list_is_proved_the_documented_names_stand() {
 
 #[test]
 fn a_sign_in_confirmed_later_trades_the_documented_names_for_the_list() {
+    // A good answer about the limits, no list, and an `auth status` that confirms nothing.
     let unconfirmed = Script {
-        service: Service::Away,
+        silent: true,
         elsewhere: true,
         ..answers()
     };
@@ -288,20 +289,24 @@ fn a_sign_in_confirmed_later_trades_the_documented_names_for_the_list() {
     };
     let named = options(&fx, &id);
     assert_eq!(ids(&named), ["opus", "sonnet", "haiku", "fable"], "{named}");
-    assert_eq!(named["catalog"]["refreshable"], false);
+    assert_eq!(named["catalog"]["refreshable"], false, "{named}");
     claude.change(|script| {
-        script.service = Service::Answers;
+        script.silent = false;
         script.elsewhere = false;
     });
     let checked = ok(fx.read("account.check_sign_in", json!({"account_id": id})));
     assert_eq!(checked["account"]["sign_in"]["state"], "signed_in");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    // No restart: the same core has asked the program and gives its list.
-    while ids(&options(&fx, &id)) != ["sonnet", "opus", "extra", "haiku"] {
-        assert!(Instant::now() < deadline, "{}", options(&fx, &id));
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(options(&fx, &id)["catalog"]["refreshable"], true);
+    // An open form sends this by itself for names that are stale and can be refreshed.
+    let askable = options(&fx, &id);
+    assert_eq!(askable["catalog"]["status"], "stale", "{askable}");
+    assert_eq!(askable["catalog"]["refreshable"], true);
+    let args = json!({"client": "claude_code", "account_id": id, "mode": "if_stale"});
+    let listed = request(&fx, "account.model_options_refresh", args);
+    assert_eq!(
+        ids(&listed),
+        ["sonnet", "opus", "extra", "haiku"],
+        "{listed}"
+    );
 }
 
 #[test]
@@ -475,4 +480,19 @@ fn the_default_row_reads_the_settings_of_the_account_and_of_the_project() {
     let broken = request(&fx, "account.model_options", args);
     assert_eq!(broken["default_model"], Value::Null, "{broken}");
     assert_eq!(options(&fx, &id)["default_model"], "haiku");
+}
+
+// Probe only: what an account with an unconfirmed sign-in shows when the program brought its list.
+#[test]
+fn probe_an_unconfirmed_account_whose_program_listed() {
+    let unconfirmed = Script {
+        elsewhere: true,
+        ..answers()
+    };
+    let Some((mut fx, _, id)) = account(unconfirmed) else {
+        return;
+    };
+    println!("OPTIONS {}", options(&fx, &id));
+    let account = ok(fx.read("account.list", json!({})));
+    println!("ACCOUNT {account}");
 }
