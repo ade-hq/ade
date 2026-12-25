@@ -691,7 +691,11 @@ async function probeFrames(
     await page.setViewportSize({ width, height });
     await show?.();
     await at?.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
-    await shot(page, { path: info.outputPath(`${name}-${width}.png`) });
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 1500)));
+    await shot(page, {
+      path: info.outputPath(`${name}-${width}.png`),
+      animations: "disabled",
+    });
     if (show) await page.keyboard.press("Escape");
   }
   if (before) await page.setViewportSize(before);
