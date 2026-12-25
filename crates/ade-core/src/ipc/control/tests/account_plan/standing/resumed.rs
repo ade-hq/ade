@@ -4,7 +4,7 @@
 use super::*;
 
 /// The client's status line shows its five-hour window as used up.
-async fn used_up(core: &Core, role: &mut Role, resets_at: i64) {
+pub(super) async fn used_up(core: &Core, role: &mut Role, resets_at: i64) {
     let shown = json!({"session_id": role.launch.session, "prompt_id": "fixture-limit",
         "rate_limits": {"five_hour": {"used_percentage": 100, "resets_at": resets_at / 1000}}});
     let status = json!({"t": "ntf", "op": "adapter.report", "args": {
@@ -47,7 +47,7 @@ fn long_ago(core: &Core, pair: &Pair, role: &Role) -> (i64, i64) {
 }
 
 /// The person starts the session again, with these arguments beside the usual ones.
-async fn resumed(core: &Core, owner: &mut Client, role: Role, more: Value) -> Role {
+pub(super) async fn resumed(core: &Core, owner: &mut Client, role: Role, more: Value) -> Role {
     let mut args = json!({"role_id": role.id, "expect_generation": role.terminal["generation"],
         "session": "resume", "grace_ms": 0});
     args.as_object_mut()

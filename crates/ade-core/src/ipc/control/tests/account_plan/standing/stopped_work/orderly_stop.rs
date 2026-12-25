@@ -6,6 +6,8 @@ use std::slice;
 use super::*;
 use crate::pty::tests_hook::Gate;
 
+mod after_reset;
+
 const ENDED: &str = "Its process ended and the task is not handed in.";
 /// The recovery looks twenty times a second and watches an agent for ten minutes.
 const WATCHES: &str = "recovery_confirm_ms = 5000\nrecovery_retry_ms = 10\nrecovery_tick_ms = 50\n";

@@ -1126,3 +1126,134 @@ for (const [language, width] of [
     expect(await brokenDays(note)).toEqual({ days: 2, broken: [] });
     await frame(page, info, `549-tab-${language}-${String(width)}`);
   });
+
+// ADE-742: a usage limit before its reset and after it. Nothing promises that
+// the agent goes on, and after the reset the line is red.
+const atLimits: Stop[] = [
+  {
+    reason: "at_limit",
+    record: { evidence: "adapter_state", until: ahead(150), goes_on: true },
+    state: "at_limit",
+    words: {
+      ru: "лимит исчерпан до {time}",
+      en: "limit used up until {time}",
+    },
+  },
+  {
+    reason: "at_limit",
+    record: { evidence: "adapter_state", until: ago(200), wait_over: true },
+    state: "at_limit",
+    words: {
+      ru: "ожидался сброс лимита ({time}), агент не продолжил",
+      en: "the limit was due to reset ({time}), the agent did not go on",
+    },
+  },
+  {
+    // Four days ago, so its time has a date and a comma. The agent is down.
+    reason: "at_limit",
+    record: {
+      evidence: "process_exit",
+      until: ago(4 * 24 * 60),
+      goes_on: true,
+      wait_over: true,
+    },
+    state: "ended",
+    words: {
+      ru: "ожидался сброс лимита ({time}), агент не продолжил",
+      en: "the limit was due to reset ({time}), the agent did not go on",
+    },
+  },
+  {
+    reason: "limit_reset",
+    record: { evidence: "process_exit" },
+    state: "ended",
+    words: {
+      ru: "лимит сброшен, но агент не продолжил",
+      en: "the limit has reset, but the agent did not go on",
+    },
+  },
+];
+
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 1440]) {
+    const at = `${language}-${String(width)}`;
+
+    test(
+      `a limit is amber until its reset and red after it, ${at}`,
+      {
+        tag: "@chromium",
+        annotation: [
+          {
+            type: "why-widths",
+            description: "the longest of these words, whole on a phone; frames",
+          },
+          {
+            type: "why-languages",
+            description:
+              "each has its own words with a date in brackets; frames",
+          },
+        ],
+      },
+      async ({ page }, info) => {
+        const height = width === 390 ? 1900 : 1200;
+        await open(page, language, width, height, "agents", atLimits);
+        for (const [n, stop] of atLimits.entries()) {
+          const line = rosterLine(page, n);
+          await expect(line).toHaveText(pattern(stop.words[language], true));
+          await expect(line).toBeInViewport({ ratio: 0.9 });
+          await expect
+            .poll(() => tonesSeen(line), stop.words.ru)
+            .toEqual([n === 0 ? "warn" : "danger"]);
+        }
+        const said = page.locator(".roster-item");
+        await expect(
+          said.filter({ hasText: /продолжит сам|goes on by itself/ }),
+        ).toHaveCount(0);
+        await expect(
+          page.locator(".roster-item", {
+            has: page.locator(`[data-opener="roster:${tabId(1)}"]`),
+          }),
+        ).not.toContainText(/Свободен|Лимит сброшен|Idle|Limit reset/);
+        await expectWholeWords(page.locator(".roster-task-ended"));
+        await frame(page, info, `742-roster-${at}`);
+
+        await page.goto(`/?project=${teamId}&tab=tasks`);
+        for (const [n, stop] of atLimits.entries()) {
+          const badge = boardBadge(page, n);
+          await expect(badge).toHaveText(pattern(stop.words[language]));
+          await expect
+            .poll(() => tonesSeen(badge), stop.words.ru)
+            .toEqual([n === 0 ? "warn" : "danger"]);
+        }
+        await expectWholeWords(page.locator(".board-chips .team-badge"));
+        await expectInsideCard(page.locator(".board-card .team-badge"));
+        await frame(page, info, `742-board-${at}`);
+
+        for (const n of [1, 2]) {
+          await page.goto(
+            `/?project=${teamId}&tab=terminals&terminal=${tabId(n)}`,
+          );
+          const header = page.locator(".project-terminals .role-tab-header");
+          const note = header
+            .locator(".role-tab-notice")
+            .filter({ hasText: key(n) });
+          await expect(note.locator(".stop-words")).toHaveText(
+            pattern(atLimits[n]!.words[language], true),
+          );
+          expect(await tonesSeen(note.locator(".stop-words"))).toEqual([
+            "danger",
+          ]);
+          await expectWholeWords(note);
+          // The tab of an agent that is down offers its start; a running one's does not.
+          await expect(
+            page.locator(".project-terminals").getByRole("button", {
+              name: language === "ru" ? "Запустить" : "Start",
+              exact: true,
+            }),
+          ).toHaveCount(n === 2 ? 1 : 0);
+          await note.scrollIntoViewIfNeeded();
+          await frame(page, info, `742-tab-${n === 2 ? "down" : "runs"}-${at}`);
+        }
+      },
+    );
+  }
