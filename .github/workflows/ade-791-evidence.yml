@@ -10,12 +10,12 @@ permissions:
 
 jobs:
   guards:
-    name: The new rules, each taken out once (WebKit)
+    name: The mend of the mounted form, taken out once (Chromium)
     if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      PLAYWRIGHT_PROJECT: webkit
+      PLAYWRIGHT_PROJECT: chromium
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"
@@ -27,7 +27,7 @@ jobs:
           sparse-checkout: evidence/ade-791
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: edbb6c01a80830c84c0df858e019eb22b0ee3fb3
+          ref: ecdf003270aac486ffd7155044a27fce23d3db5b
           path: product
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -44,7 +44,7 @@ jobs:
       - name: Pull pinned Playwright image
         working-directory: product
         run: bash scripts/browser-e2e.sh --pull-image
-      - name: Take each rule out once
+      - name: Take the mend out once
         working-directory: product
         shell: bash
         run: bash "$GITHUB_WORKSPACE/evidence/ade-791/guards.sh"
