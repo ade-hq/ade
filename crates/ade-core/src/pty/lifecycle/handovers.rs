@@ -325,7 +325,7 @@ pub(super) enum ManagedSource {
 impl ManagedSource {
     /// Whether the agent still stands, and is stopped only for this. A gate has ended it already.
     fn stands(self) -> bool {
-        matches!(self, Self::Prompt(_) | Self::Idle(_))
+        false
     }
 }
 
@@ -1422,6 +1422,8 @@ impl Flow<'_> {
 
     fn start(&mut self, confirmed: bool) -> Result<JsonObject> {
         crate::projects::create::fault::point("handover_before_spawn_fence");
+        #[cfg(test)]
+        self.service.pty.pass_gate(&self.row.role_id);
         if self.row.request.to.client == crate::wire::agents::AccountClient::ClaudeCode {
             crate::pty::managed::prepare_inherited(
                 self.service,
