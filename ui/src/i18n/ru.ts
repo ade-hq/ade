@@ -7710,6 +7710,8 @@ export const ru: typeof en = {
         `Ждёт${reason.startsWith("пока ") ? "," : ""} ${reason}`,
       /** `waiting.sign_in` with the name of the account. */
       waitingSignIn: (account: string) => `входа в аккаунт «${account}»`,
+      /** The one try by time failed: nothing is waited for. */
+      tryFailed: "попытка не удалась, запустите агента",
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
         starting: "adehq запускает агента снова",

@@ -199,6 +199,17 @@ impl HistoryRow {
     }
 }
 
+impl Episode {
+    /// Its wait ends only when a person has acted, and that comes before any start.
+    pub(crate) fn waits_for_a_person(&self) -> bool {
+        self.state == EpisodeState::Waiting
+            && matches!(
+                self.wait_reason.as_deref(),
+                Some("project_paused" | "invalid_pick_policy" | "session_open" | "sign_in")
+            )
+    }
+}
+
 /// That the one try by time failed and a person has to start the agent.
 #[derive(Debug, Clone, Copy)]
 pub struct TryFailed {
@@ -592,6 +603,24 @@ impl Store {
         Ok((entries, more))
     }
 
+    /// Why a recovery waits, as it is said (recovery.md, "What the interface shows"). Once the one
+    /// try by time has failed, adehq promises no start: the reason is the mark's, unless a person
+    /// has to act before any start, which says more. The episode keeps its own reason.
+    fn shown_wait(&self, episode: &Episode) -> Result<Option<String>, StoreError> {
+        let Some(reason) = episode
+            .wait_reason
+            .as_deref()
+            .filter(|_| episode.state == EpisodeState::Waiting)
+        else {
+            return Ok(None);
+        };
+        let failed = !episode.waits_for_a_person()
+            && self
+                .try_failed(&episode.role_id, episode.current_generation)?
+                .is_some();
+        Ok(Some(if failed { "try_failed" } else { reason }.into()))
+    }
+
     /// The owner-visible state of a role's recovery; `None` without a saved policy.
     pub(crate) fn role_recovery_view(
         &self,
@@ -609,6 +638,13 @@ impl Store {
                 at: timestamp(episode.closed_at?),
             })
         });
+        let waiting = open
+            .as_ref()
+            .map(|episode| self.shown_wait(episode))
+            .transpose()?
+            .flatten();
+        // The look that follows a failed try brings no start by itself, so no time is shown for it.
+        let timeless = waiting.as_deref() == Some("try_failed");
         Ok(Some(RoleRecovery {
             on_reboot: policy.on_reboot,
             on_reset: policy.on_reset,
@@ -626,14 +662,11 @@ impl Store {
             },
             cause: open.as_ref().map(|episode| episode.cause),
             attempts: open.as_ref().map_or(0, |episode| episode.attempts),
-            waiting: open
-                .as_ref()
-                .filter(|episode| episode.state == EpisodeState::Waiting)
-                .and_then(|episode| episode.wait_reason.clone()),
+            waiting,
             // A wait for a sign-in has no time: only the person ends it.
             next_check_at: open
                 .as_ref()
-                .filter(|episode| !for_sign_in(episode))
+                .filter(|episode| !for_sign_in(episode) && !timeless)
                 .and_then(|episode| episode.due_at)
                 .map(timestamp),
             deadline_at: open.as_ref().map(|episode| timestamp(episode.deadline_at)),

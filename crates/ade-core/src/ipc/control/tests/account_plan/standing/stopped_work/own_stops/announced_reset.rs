@@ -228,6 +228,36 @@ async fn a_person_starts_the_agent_whose_one_try_failed() {
     }
 }
 
+/// What the role's recovery says it waits for, as every place that names its state reads it.
+async fn said_wait(client: &mut Client, project: &str, role: &Value) -> Value {
+    let listed = client
+        .req("role.list", json!({"project_id": project}))
+        .await;
+    let roles = ok(&listed)["roles"].as_array().unwrap();
+    let role = roles.iter().find(|listed| listed["id"] == *role).unwrap();
+    role["recovery"]["waiting"].clone()
+}
+
+/// Event: after the failed try the recovery still waits, for a reading. What the role says it waits
+/// for is the try that failed, so that no place promises a start. The person's start drops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_recovery_of_a_role_whose_one_try_failed_promises_no_start() {
+    for &settings in ways() {
+        let (core, pair, worker, _starts) = the_one_try_failed(settings, Some(2)).await;
+        let role = &worker.started["role"]["id"];
+        let mut owner = core.owner().await;
+        let (_, generation) = tab_of(&mut owner, &pair.project, &worker.terminal).await;
+        assert_eq!(waiting(&core).1.as_deref(), Some("reading"));
+        let said = said_wait(&mut owner, &pair.project, role).await;
+        assert_eq!(said, "try_failed");
+        let relaunch = json!({"role_id": role, "expect_generation": generation,
+            "session": "resume"});
+        ok(&owner.req("agent.relaunch", relaunch).await);
+        let said = said_wait(&mut owner, &pair.project, role).await;
+        assert_eq!(said, Value::Null);
+    }
+}
+
 /// The window of this build, which has words for the wait of a tab whose one try failed.
 async fn window(core: &Core) -> Client {
     drop(core.owner().await);
@@ -318,6 +348,47 @@ impl Lone {
         args["role_id"] = self.started["role"]["id"].clone();
         args["expect_generation"] = generation;
         ok(&self.window.req(op, args).await);
+    }
+}
+
+/// Writes what a check of the sign-in would have found, and lets the recovery look.
+fn sign_state(core: &Core, account: &Account, state: &str) {
+    under_lock(core, || {
+        let sql = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1), updated_at = ?2
+                   WHERE id = ?3";
+        let changed = core.db().execute(sql, params![state, now(), account.id]);
+        assert_eq!(changed.unwrap(), 1);
+        looks_again(core);
+    });
+}
+
+/// Event: after the failed try the account is signed out. The person has to sign in before any
+/// start, so the role asks for that and the tab asks for no start; after the sign-in both ask for
+/// the start again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_that_comes_first_is_asked_before_the_start() {
+    for &settings in ways() {
+        let mut lone = Lone::new("worker", settings).await;
+        let role = lone.started["role"]["id"].clone();
+        let project = lone.pair.project.clone();
+        sign_state(&lone.core, &lone.pair.first, "signed_out");
+        wait("the wait for the sign-in", || {
+            (waiting(&lone.core).1.as_deref() == Some("sign_in")).then_some(())
+        })
+        .await;
+        two_looks(&lone.core).await;
+        let said = said_wait(&mut lone.window, &project, &role).await;
+        assert_eq!(said, "sign_in");
+        assert_eq!(lone.row().await, Value::Null);
+        sign_state(&lone.core, &lone.pair.first, "signed_in");
+        wait("the wait for a reading", || {
+            (waiting(&lone.core).1.as_deref() == Some("reading")).then_some(())
+        })
+        .await;
+        two_looks(&lone.core).await;
+        let said = said_wait(&mut lone.window, &project, &role).await;
+        assert_eq!(said, "try_failed");
+        assert_eq!(lone.row().await["reason"], "try_failed");
     }
 }
 

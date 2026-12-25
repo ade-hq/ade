@@ -405,6 +405,39 @@ pub(crate) fn one_try_failed(
     })
 }
 
+/// A person has to act before any start: the record of the stop asks for none meanwhile. The mark
+/// of the failed try stays, and says it again once the recovery waits for a reading.
+pub(crate) fn failed_try_waits(service: &Service, store: &mut Store, episode: &Episode) {
+    if takes_back(service, store, episode).is_err() {
+        service.trace("tasks.failed_try_record_failed");
+    }
+}
+
+fn takes_back(service: &Service, store: &mut Store, episode: &Episode) -> Result<(), TaskFault> {
+    let (terminal, n) = (&episode.terminal_id, episode.current_generation);
+    for id in store
+        .task_open_for_role(&episode.role_id)
+        .map_err(|_| internal())?
+    {
+        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
+        let assignments = chain::assignments(store, &task)?;
+        let told = assignments
+            .iter()
+            .filter(|one| held_by(one, &episode.role_id, terminal, n))
+            .find_map(|one| Some((one, one.worker_ended.as_ref()?)));
+        let Some((assignment, previous)) = told.filter(|(_, ended)| ended.try_failed == Some(true))
+        else {
+            continue;
+        };
+        let ended = TaskWorkerEnded {
+            try_failed: None,
+            ..previous.clone()
+        };
+        write(service, store, &task, assignment, Some(ended))?;
+    }
+    Ok(())
+}
+
 fn marks_failed(
     service: &Service,
     store: &mut Store,

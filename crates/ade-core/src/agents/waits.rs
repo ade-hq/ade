@@ -91,6 +91,9 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
         && let Some(said) = store.try_failed(&tab.binding.role_id, tab.generation)?
         && said.unheard
         && store.recovery_mark(tab.id, tab.generation)?.stop.is_none()
+        && !store
+            .open_episode(&tab.binding.role_id)?
+            .is_some_and(|episode| episode.waits_for_a_person())
     {
         return Ok(Some(Waits {
             id: format!("try_failed:{}", tab.generation),

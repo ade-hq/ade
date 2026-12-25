@@ -29,7 +29,7 @@ use crate::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
         HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
-    tasks::ended::{account_follows, failed_try, one_try_failed, reset_follows},
+    tasks::ended::{account_follows, failed_try, failed_try_waits, one_try_failed, reset_follows},
     wire::{
         JsonObject,
         accounts::{LimitVerdict, SignInState, parse_limit_timestamp},
@@ -1004,6 +1004,11 @@ fn schedule_wait(
     write(store, &episode, history)?;
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
+    let generation = episode.current_generation;
+    if episode.waits_for_a_person() && store.try_failed(&episode.role_id, generation)?.is_some() {
+        failed_try_waits(service, store, &episode);
+        publish_tab(service, store, &episode.terminal_id);
+    }
     if timed {
         publish_tab(service, store, &episode.terminal_id);
     }

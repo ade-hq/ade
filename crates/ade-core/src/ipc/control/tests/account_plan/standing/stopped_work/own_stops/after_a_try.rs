@@ -544,4 +544,24 @@ async fn a_recovery_that_waits_for_a_sign_in_after_a_failed_try_promises_nothing
     assert_eq!(record["reason"], "gate_stop", "{record}");
     assert!(record.get("until").is_none(), "{record}");
     assert_eq!(record["goes_on"], Value::Null, "{record}");
+    // The person has to sign in before any start, and the role says that.
+    let listed = owner
+        .req("role.list", json!({"project_id": pair.project}))
+        .await;
+    let roles = ok(&listed)["roles"].as_array().unwrap();
+    let id = &worker.started["role"]["id"];
+    let role = roles.iter().find(|role| role["id"] == *id).unwrap();
+    assert_eq!(role["recovery"]["waiting"], "sign_in", "{role}");
+    assert_eq!(record.get("try_failed"), None, "{record}");
+    under_lock(&core, || {
+        let back = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_in'),
+                    updated_at = ?1 WHERE id = ?2";
+        let back = core.db().execute(back, params![now(), pair.first.id]);
+        assert_eq!(back.unwrap(), 1);
+        looks_again(&core);
+    });
+    wait("the word that the try failed, again", || {
+        (worker.work.ended(&core)["try_failed"] == true).then_some(())
+    })
+    .await;
 }

@@ -7670,6 +7670,8 @@ export const en = {
       /** `waiting.sign_in` with the name of the account. */
       waitingSignIn: (account: string) =>
         `for a sign-in to the account “${account}”`,
+      /** The one try by time failed: nothing is waited for. */
+      tryFailed: "the try failed, start the agent",
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
         starting: "adehq is starting the agent again",
