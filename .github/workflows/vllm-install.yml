@@ -1,0 +1,98 @@
+name: real vLLM install
+
+# ADE-808: the pinned vLLM files installed once through core's own path, from their real origins, on
+# a runner without a card, and imported there. It downloads 8 GB, needs no account and costs nothing.
+# Not part of the merge gate. Only a push to real/<branch> that changes the installer, the pinned
+# list, the launcher or the case file starts it. A push to the branch itself starts nothing here. The
+# push that creates real/<branch> starts nothing either. So a fresh real/<branch> first gets the
+# commit of main that the reviewed head contains, and then, once and without force, that head.
+on:
+  push:
+    branches: ["real/**"]
+    paths:
+      - crates/ade-core/src/runtime_packages/vllm/install.rs
+      - crates/ade-core/src/runtime_packages/vllm/files.rs
+      - crates/ade-core/tests/vllm_install_real.rs
+      - scripts/ci/vllm/wheel-lock.json
+      - scripts/ci/vllm/launch.sh
+      - .github/workflows/vllm-install.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-real-vllm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  install:
+    name: vLLM installed by core
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      # The core embeds the built web interface, so it must exist before the core compiles.
+      - name: Build the web assets
+        run: bun run build
+
+      - name: Build the core and the case
+        run: |
+          cargo test --locked -p ade-core --test vllm_install_real --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          case=$(jq -r 'select(.target.name? == "vllm_install_real" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          [[ -x $case ]]
+          echo "CASE=$case" >> "$GITHUB_ENV"
+
+      # The whole list asks for 29 GB. Toolchains that this job never uses are removed if needed.
+      - name: Say how much disk is free before the download
+        run: |
+          free() { df --output=avail --block-size=1 "$RUNNER_TEMP" | tail -n 1; }
+          df -h "$RUNNER_TEMP"
+          if (( $(free) < 40000000000 )); then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+            df -h "$RUNNER_TEMP"
+          fi
+          echo "free before the download: $(free) bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install the pinned list and import it
+        run: |
+          used() { df --output=used --block-size=1 "$RUNNER_TEMP" | tail -n 1; }
+          before=$(used)
+          while true; do used; sleep 5; done > "$RUNNER_TEMP/used" &
+          sampler=$!
+          status=0
+          started=$SECONDS
+          ADE_VLLM_INSTALL_ROOT="$RUNNER_TEMP/vllm" "$CASE" --ignored --nocapture 2>&1 |
+            tee "$RUNNER_TEMP/case.log" || status=$?
+          took=$((SECONDS - started))
+          kill "$sampler"
+          peak=$(sort --numeric-sort "$RUNNER_TEMP/used" | tail -n 1)
+          {
+            echo '```'
+            grep -E '^chips |^(Extracting|Publishing|Installed|Failed) after |files in the build' "$RUNNER_TEMP/case.log" || true
+            echo "the case took $took s in all"
+            echo "peak disk use above the start: $((peak - before)) bytes"
+            echo "the slot afterwards: $(du --summarize --block-size=1 "$RUNNER_TEMP/vllm" | cut -f1) bytes"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
