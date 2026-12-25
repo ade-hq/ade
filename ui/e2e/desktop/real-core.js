@@ -606,18 +606,29 @@
         rowsOf("Overview team")
           .find((row) => nameOf(row) === "Дизайн")
           .click();
-        await until("Дизайн's «Запустить» in focus", () => {
+        // ADE-809: Qwen Code has no account here, so the row's card says so and takes the focus.
+        const card = await until("Дизайн's card in focus", () => {
           const active = document.activeElement;
-          return (
-            active?.tagName === "BUTTON" &&
-            active.closest('[data-role-key="design"]') &&
-            shown(active)
-          );
+          return active?.matches(
+            '[data-role-key="design"] .saved-role-start[data-waiting-start]',
+          ) && shown(active)
+            ? active
+            : null;
         });
+        await until(
+          "the way to an account in Дизайн's card",
+          () =>
+            text(card).includes("Для Qwen Code нет аккаунта") &&
+            button("Добавить аккаунт", card),
+        );
         // On the screen, not only in the page: a phone scrolls to it.
-        await until("Дизайн's «Запустить» on the screen", () => {
-          const box = document.activeElement.getBoundingClientRect();
-          return box.top >= 0 && box.bottom <= innerHeight ? true : null;
+        await until("Дизайн's card on the screen", () => {
+          const box = card.getBoundingClientRect();
+          return document.activeElement === card &&
+            box.top >= 0 &&
+            box.bottom <= innerHeight
+            ? true
+            : null;
         });
         const tab = all(".project-tab").find(
           (item) => shown(item) && text(item) === "Агенты",
