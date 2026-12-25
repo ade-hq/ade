@@ -212,7 +212,7 @@ export function CoreRoleForm(props: {
   const team = () =>
     availableTeam(sentKey(), roles() ?? [], props.controls.terminals());
   const teamChoice = createMemo(() =>
-    roles() ? roleChoice(team(), draft.area[0](), draft.kind[0]()) : undefined,
+    roleChoice(roles() ?? [], draft.area[0](), draft.kind[0]()),
   );
   const choose = (kind: Introduced) => {
     draft.kind[1](kind);
@@ -870,7 +870,7 @@ export function CoreRoleForm(props: {
               <TeamRoleField
                 kind={teamChoice()?.kind}
                 kinds={teamChoice()?.kinds ?? []}
-                disabled={busy() || !roles()}
+                disabled={busy()}
                 failed={props.controls.rolesFailed()}
                 onRetry={props.controls.retryRoles}
                 onKind={choose}
@@ -878,7 +878,7 @@ export function CoreRoleForm(props: {
             </Show>
             <FirstTaskField
               kind={teamChoice()?.kind ?? "worker"}
-              control={roleControl() && !!roles()}
+              control={roleControl()}
               prompt={prompt()}
               hint={live.firstTaskNow}
               emptyHint={roleControl() && !roles() ? "" : live.firstTaskNone}
