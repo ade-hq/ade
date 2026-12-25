@@ -997,6 +997,9 @@ impl<A: Adapter> Served<A> {
             // The model is what the adapter serves now, also after a failure that left a server
             // running (11.2, 11.3).
             adapter.read(&mut current);
+            if result.is_err() && current.transition == Some(EngineTransition::Starting) {
+                current.model = None;
+            }
             current.transition = None;
             current.stop = None;
             current.failure = result.err();
