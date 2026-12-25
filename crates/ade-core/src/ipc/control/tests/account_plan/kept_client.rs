@@ -227,6 +227,51 @@ async fn an_agent_at_its_limit_goes_on_at_once_when_the_plan_has_its_client_agai
     }
 }
 
+/// Event: the person lets the plan choose the client again while the recovery is looking at the
+/// waiting agent, and the look writes its next time after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_while_the_recovery_looks_is_not_written_over() {
+    // Codex has room, or is full too and has it again before Claude Code.
+    for codex_full in [false, true] {
+        let core = core();
+        let mut owner = core.owner().await;
+        let agent = Agent::start(&core, &mut owner, true).await;
+        let (mixed, started) = (&agent.mixed, &agent.started);
+        recovers_after_a_reset(&mut owner, started).await;
+        let sooner = now() + RESET / 2;
+        if codex_full {
+            mixed.codex.reading(&core, 100, sooner);
+        }
+        let until = now() + RESET;
+        agent.at_its_limit(&core, until);
+        mixed.waits(&core, &mut owner, started, until).await;
+
+        // A later reading of the full accounts brings a look, held once it has judged.
+        let role = started["role"]["id"].as_str().unwrap();
+        let gate = core.service().pty.park_attempt_of(role);
+        let looked = now();
+        wait("a later reading", || (now() > looked).then_some(())).await;
+        mixed.use_up(&core, until);
+        assert!(gate.parks_within(BOUND), "waiting for the recovery's look");
+        let args = json!({"role_id":role, "client_chosen":false});
+        ok(&owner.req("role.set_profile", args).await);
+        gate.open();
+
+        if codex_full {
+            // One more look, by the plan, and then it waits for the reset that look found.
+            let due = "SELECT due_at FROM recovery_episodes WHERE closed_at IS NULL";
+            wait("the look that the person asked for", || {
+                let due: Option<i64> = core.db().query_row(due, [], |row| row.get(0)).unwrap();
+                (due == Some(sooner)).then_some(())
+            })
+            .await;
+            mixed.assert_nothing_started(&core);
+        } else {
+            agent.goes_on_in_codex(&core).await;
+        }
+    }
+}
+
 /// Event: the computer restarts while the Claude accounts are used up. Later the person starts a new
 /// session and names nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -764,7 +764,7 @@ fn advance(
                 &mut guard,
                 current,
                 (*reason, *until, *evidence, account.clone()),
-                (began, seen),
+                (began, seen, episode.due_at),
                 at,
             )?;
             drop(guard);
@@ -946,7 +946,7 @@ fn schedule_wait(
     store: &mut Store,
     mut episode: Episode,
     (reason, until, evidence, account): (&'static str, Option<i64>, bool, Option<String>),
-    (began, seen): (i64, Option<i64>),
+    (began, seen, read): (i64, Option<i64>, Option<i64>),
     at: i64,
 ) -> Result<()> {
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
@@ -991,6 +991,12 @@ fn schedule_wait(
     if account.is_some() {
         episode.account_id = account;
     }
+    // A look asked for while this one was at work stands. A time that did not change is the one
+    // this pass came for.
+    let due = match episode.due_at {
+        Some(asked) if Some(asked) != read => due.min(asked),
+        _ => due,
+    };
     episode.due_at = Some(due.min(episode.deadline_at));
     let history = if changed {
         let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Waiting, at);
