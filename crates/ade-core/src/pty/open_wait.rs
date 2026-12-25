@@ -295,10 +295,6 @@ impl Manager {
                 .unfinished_handover(&adapter.binding.role_id)
                 .ok()?
                 .is_some()
-            || service
-                .mail
-                .waits
-                .takes_mail_now(&adapter.binding.role_id, &row.id, row.generation)
         {
             return None;
         }
