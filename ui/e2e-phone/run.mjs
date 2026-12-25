@@ -1,11 +1,13 @@
+import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
 import { stat, writeFile, rm } from "node:fs/promises";
-import { createServer } from "node:http";
+import { Agent, createServer, request } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { startRealCore } from "./core.mjs";
 import { startLink } from "./link.mjs";
 
@@ -234,6 +236,54 @@ const server = createServer(async (request, response) => {
 });
 // A helper request can reuse its connection after Node's default idle timeout.
 server.keepAliveTimeout = 0;
+
+async function sameHelperSocketAfterIdle(origin) {
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  // Leave expiry to the server, rather than applying its advisory header on the client.
+  agent.keepSocketAlive = (socket) => {
+    socket.setTimeout(0);
+    socket.unref();
+    return true;
+  };
+  const offer = () =>
+    new Promise((resolve, reject) => {
+      const call = request(`${origin}/_phone-e2e/offer`, {
+        method: "POST",
+        agent,
+      });
+      call.once("error", reject);
+      call.once("response", (reply) => {
+        reply.once("error", reject);
+        reply.once("end", () => {
+          if (reply.statusCode !== 200) {
+            reject(new Error(`Helper offer returned ${reply.statusCode}`));
+            return;
+          }
+          resolve(call.reusedSocket);
+        });
+        reply.resume();
+      });
+      call.setTimeout(5000, () =>
+        call.destroy(new Error("Helper offer timed out")),
+      );
+      call.end();
+    });
+  try {
+    assert.equal(await offer(), false);
+    const started = performance.now();
+    await delay(6100);
+    const reused = await offer();
+    const elapsed = Math.floor(performance.now() - started);
+    assert.ok(
+      reused,
+      `ADE-868: helper connection was replaced after ${elapsed} ms`,
+    );
+    console.log(`ADE-868 green: helper connection reused after ${elapsed} ms`);
+  } finally {
+    agent.destroy();
+  }
+}
+
 const fixture = spawn(fixtureBinary, coreBinary ? ["--relay-only"] : [], {
   stdio: ["ignore", "pipe", "inherit"],
   env: {
@@ -275,6 +325,20 @@ try {
     });
     if (core.build !== build)
       throw new Error("Browser build differs from the core's welcome");
+  }
+  if (suite === "accounts") {
+    const fixedTimeout = server.keepAliveTimeout;
+    server.keepAliveTimeout = createServer().keepAliveTimeout;
+    await assert.rejects(
+      () => sameHelperSocketAfterIdle(origin),
+      (error) => {
+        assert.match(error.message, /^ADE-868: helper connection was replaced/);
+        console.log(`ADE-868 red with defaults: ${error.message}`);
+        return true;
+      },
+    );
+    server.keepAliveTimeout = fixedTimeout;
+    await sameHelperSocketAfterIdle(origin);
   }
   const pairing = core
     ? {
