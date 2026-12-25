@@ -151,6 +151,14 @@ The switch decides only whether adehq acts by itself. The line in a dialogue and
 
 Today a live role on a Claude account blocks the probe of that account, so a standing role would hide its own reset. accounts.md 4.3 allows the probe here; when it cannot run or fails, the session's last reading stays. Claude Code on Windows has no probe and Qwen Code no reading that shows room, so nothing is proved there and the `limit` wait stays.
 
+### After a restart of the session
+
+A resumed client says nothing of the limit its session stood at: its first report is that of an idle session. So the launch carries the limit over (`carried_limit` in the generation's record, no migration), and the role stands at it as before: the same state, the same look, the same wait with the same id. The core takes it from what the ended generations recorded: the last one that saw a turn ended in `at_limit`, and its mark has the reset (`recovery_marks.resets_at`). The mark alone does not say so, since a generation that went on after an earlier limit has one too.
+
+It is carried only in Claude Code, by a launch that resumes the same session on the same account without a first message and without a recovery, which has a line of its own to answer for. A limit without a date is not carried. Any turn ends it, as at every limit. The 60 seconds of step 3 begin when the core sees the proof beside the resumed session. If the reading that showed the used-up windows is gone, any reading after the reset is the proof that shows no window used up and none whose reset has passed.
+
+An agent that a person stopped at its limit, or whose window they closed, and that was resumed without a message is shown the same way and has the same button, but adehq does no more: no line, no restart, no move to another account, and no episode when it ends with the core. That lasts until its next turn. The person's stop is `recovery_marks.stop_reason` or the end `closed`, as for a qualifying stop above.
+
 ### Dialogue: one line
 
 It is the line above, with the cause "a limit". The core writes a `continuation` row `sent` (no episode, the reset in `due_at`, a new turn id in `op_id`), saves the turn under that id as `submitting`, and then writes to Claude. The reasons and the second row are those above, but `at_limit` does not hold this line back.
@@ -191,7 +199,7 @@ The sentence in the header is «adehq не перезапустил его са�
 - **Messages.** Claude Code reports a message at its Enter and never says when it takes it, so one sent during a turn may be queued until the person begins a turn. Codex reports no message, so anything typed after its turn began counts as unsent, and also when that beginning is not in the part of the record that is read. Text after the last Enter counts too, whenever it was typed: a line begun under a queued message stays in the input when the queued one starts a turn. Text the person took back, a message queued with Tab and an approval given with a letter end in no Enter either, so they hold the restart back until the next Enter.
 - **Background commands.** The tab's processes decide, as in tasks.md 2.4, and not what the client says. Nothing left is none; anything left, or a list that is not complete, is an obstacle. On macOS the list is never complete, since a process there can leave its group and its parent unseen, so adehq never restarts a role by itself there. The role's own open `ade event wait` is no obstacle: a lead always has one, and the line tells the role to open it again. The core knows it by its own list of open waits and by the process behind the connection, not by the command's name, and leaves out that process and the shells above it. A wait that matches no process stays an obstacle. A subagent runs inside the client's process and is cut; it stands at the same limit.
 - **What passes.** Every obstacle but `typed` and `already_restarted` can pass, and the next look then restarts the role. A window that is used up again is read once more after its reset, and a missing reading is asked for with the probe delays above. Neither uses up the one restart. After a refused start the core tries again a minute later.
-- **Once for each reset.** The row `sent` is the memory, so a restart of the core changes nothing. The role was restarted after this reset when any `sent` row with the cause "a limit" is not older than the reset: of this rule, of the button or of an episode. No standing role outlives the core, so after its restart the recovery of a stopped role takes over.
+- **Once for each reset.** The row `sent` is the memory, so a restart of the core changes nothing. The role was restarted after this reset when any `sent` row with the cause "a limit" is not older than the reset: of this rule, of the button or of an episode. No standing role outlives the core, so after its restart the recovery of a stopped role takes over, or the resumed role stands at the limit it carries.
 
 The restart is the button's, asked for by the core itself: `agent.relaunch` with `go_on`, the same checks, the same session and account, and the same admission. Its principal has the kind `duty`, which no connection gets (control.md 3.1). It differs in three things:
 
@@ -215,7 +223,7 @@ The button calls `agent.relaunch` with `session: "resume"` and a new optional fi
 
 ### Otherwise the person waits
 
-`limit_reset` (waiting.md) stands in a terminal from step 3 on while an obstacle keeps the core from restarting it, and in a dialogue from there on when the switch does not allow the line, or when the line was held back for a reason that makes the person wait, or did not arrive. New on the wire are this wait with its `obstacle`, `go_on` and `restarted_at`. The store stays at schema 32: the core keeps the awaited reset and the obstacle in memory, since no standing role outlives it.
+`limit_reset` (waiting.md) stands in a terminal from step 3 on while an obstacle keeps the core from restarting it, and in a dialogue from there on when the switch does not allow the line, or when the line was held back for a reason that makes the person wait, or did not arrive. New on the wire are this wait with its `obstacle`, `go_on` and `restarted_at`. The store stays at schema 32: the core keeps the awaited reset and the obstacle in memory, since no standing role outlives it. After a restart it finds them again from the limit that the resumed generation carries.
 
 ## Account eligibility and wakeups
 

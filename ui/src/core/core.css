@@ -900,8 +900,9 @@
   --chip: var(--warn);
 }
 
-/* ADE-266 B2: the Dialogue's notice in short holds the role back. */
-.role-tab-state[data-blocked] {
+/* ADE-266 B2: the Dialogue's notice in short holds the role back. ADE-742: a
+   resumed session that did not go on waits for a message. */
+.role-tab-state:is([data-blocked], [data-resumed]) {
   --chip: var(--warn);
 }
 

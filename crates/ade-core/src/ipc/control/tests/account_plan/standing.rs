@@ -10,6 +10,7 @@ mod failback;
 mod limit_move;
 mod missing_package;
 mod restart;
+mod resumed;
 mod stopped_work;
 
 const PROVED: &str = "recovery.limit_reset_proved";

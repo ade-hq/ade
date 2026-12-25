@@ -157,9 +157,18 @@ pub(in crate::store) fn apply(
                         at
                     ],
                 )?;
+                // A session that is resumed at its limit has not begun anew: the same stop stands,
+                // with its time, and nobody hears of it again (tasks.md 2.4).
                 connection.execute(
-                    "UPDATE task_assignments SET worker_ended = NULL WHERE id = ?1",
-                    [id],
+                    "UPDATE task_assignments SET worker_ended = NULL
+                     WHERE id = ?1 AND NOT (
+                         ifnull(json_extract(worker_ended, '$.reason'), '')
+                             IN ('at_limit', 'limit_reset')
+                         AND EXISTS (
+                             SELECT 1 FROM generations WHERE terminal_id = ?2 AND n = ?3
+                                 AND json_type(launch, '$.adapter.carried_limit') = 'object'
+                         ))",
+                    params![id, generation.terminal_id, integer(generation.generation)?],
                 )?;
             }
             TaskWrite::Reassign(id, to, at) => {

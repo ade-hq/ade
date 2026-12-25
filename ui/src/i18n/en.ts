@@ -2880,6 +2880,8 @@ export const en = {
       needsApproval: "waits for your permission",
       limit: "limit used up",
       limitUntil: (time: string) => `limit used up until ${time}`,
+      limitDue: (time: string) =>
+        `the limit was due to reset (${time}), the agent did not go on`,
       limitReset: "the limit has reset, but the agent did not go on",
       noAccount: "limit used up, no other account",
       noAccountUntil: (time: string) => `no free account until ${time}`,

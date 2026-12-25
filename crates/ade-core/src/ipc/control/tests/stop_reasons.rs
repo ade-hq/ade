@@ -754,7 +754,8 @@ async fn is_shown(window: &mut Client, reads: &mut Client, work: &Work, stop: &V
     }
 }
 
-/// The reset of a limit, and whether the client goes on by itself, become known later.
+/// The reset of a limit becomes known later. Claude Code can go on by itself after it, and nothing
+/// that it reports says whether it will.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limit_is_told_at_once_and_what_is_learned_later_reaches_only_the_windows() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -772,8 +773,8 @@ async fn a_limit_is_told_at_once_and_what_is_learned_later_reaches_only_the_wind
     let shown = json!(worker.adapter(&core).binding.state_since);
     let at = millis(&work.ended(&core)["at"]);
     let record = json!({"reason": "at_limit", "evidence": "adapter_state", "at": timestamp(at),
-        "until": timestamp(first * 1000), "goes_on": true});
-    let what = "Its usage limit is used up. It goes on by itself after the reset.";
+        "until": timestamp(first * 1000)});
+    let what = "Its usage limit is used up.";
     let notice = work.notice("worker", what, millis(&shown), Some(first * 1000), at);
     work.told_once(&core, &record, &notice);
 
@@ -785,10 +786,14 @@ async fn a_limit_is_told_at_once_and_what_is_learned_later_reaches_only_the_wind
     known["until"] = json!(timestamp(second * 1000));
     worker.shows_limit(&core, second);
     is_shown(&mut window, &mut team.owner, &work, &known).await;
-    known.as_object_mut().unwrap().remove("goes_on");
     let idle = json!({"notification_type": "idle_prompt"});
     worker.reports(&core, "Notification", idle);
-    is_shown(&mut window, &mut team.owner, &work, &known).await;
+    until("the idle report", || {
+        worker.adapter(&core).binding.idle_confirmed_at.is_some()
+    })
+    .await;
+    worker.looks(&core, now());
+    assert_eq!(work.ended(&core), known);
     worker.looks(&core, now() + 10 * MINUTE);
     assert_eq!(work.ended(&core), known);
     assert_eq!(work.rows(&core), [record]);

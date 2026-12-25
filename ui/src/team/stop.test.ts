@@ -78,17 +78,28 @@ const cases = (time: string): Case[] => [
   [
     stop("at_limit", { until, goes_on: true }),
     {
-      ru: `лимит исчерпан, продолжит сам после ${time}`,
-      en: `limit used up, goes on by itself after ${time}`,
+      ru: `лимит исчерпан до ${time}`,
+      en: `limit used up until ${time}`,
+    },
+  ],
+  [
+    stop("at_limit", { until, wait_over: true }),
+    {
+      ru: `ожидался сброс лимита (${time}), агент не продолжил`,
+      en: `the limit was due to reset (${time}), the agent did not go on`,
+    },
+  ],
+  [
+    stop("at_limit", { until, goes_on: true, wait_over: true }),
+    {
+      ru: `ожидался сброс лимита (${time}), агент не продолжил`,
+      en: `the limit was due to reset (${time}), the agent did not go on`,
     },
   ],
   [stop("at_limit"), { ru: "лимит исчерпан", en: "limit used up" }],
   [
     stop("at_limit", { goes_on: true }),
-    {
-      ru: "лимит исчерпан, продолжит сам после сброса",
-      en: "limit used up, goes on by itself after the reset",
-    },
+    { ru: "лимит исчерпан", en: "limit used up" },
   ],
   [
     stop("limit_reset"),
@@ -223,9 +234,11 @@ test("only a stop that somebody must act on is red (ADE-615)", () => {
     "не подаёт признаков работы уже 12 мин",
     "не подаёт признаков работы уже 1 мин",
     "агент завершился, adehq запустит его снова",
-    "лимит исчерпан, продолжит сам после 12:00",
-    // It goes on by itself, the core only does not know when.
-    "лимит исчерпан, продолжит сам после сброса",
+    // Until the reset nobody has to act, whoever goes on after it.
+    "лимит исчерпан до 12:00",
+    "лимит исчерпан до 12:00",
+    // adehq goes on with it, the core only does not know when.
+    "лимит исчерпан",
   ]);
   // A hold's end alone starts nobody: red until the core says it goes on.
   expect(stopTone(stop("no_account", { until }))).toBe("danger");

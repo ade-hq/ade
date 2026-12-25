@@ -3,7 +3,7 @@
 //! the switch decides only whether adehq makes it go on by itself: with the line in a dialogue,
 //! with a restart in a terminal.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -20,9 +20,9 @@ use crate::{
         managed::{GoOn, conflict},
         standing::{Line, Outcome, Standing},
         turn_end::OwnWork,
-        waits::{Reset, limit_reset_id},
+        waits::Reset,
     },
-    claude::Generation,
+    claude::{CarriedLimit, Generation},
     ipc::{error, not_found, object, receipts::Receipt},
     notifications::Language,
     pick::Hold,
@@ -87,6 +87,18 @@ struct AtLimit {
     /// It writes in adehq's dialogue.
     dialogue: bool,
     submissions: u64,
+    /// It came to the limit before its session was resumed.
+    carried: Option<CarriedLimit>,
+    /// The id of its wait after the reset.
+    wait: String,
+}
+
+impl AtLimit {
+    /// A person stopped it at this limit. adehq then shows that it stands and does no more
+    /// (recovery.md, qualifying stops).
+    fn by_person(&self) -> bool {
+        self.carried.as_ref().is_some_and(|one| one.by_person)
+    }
 }
 
 fn put(store: &mut Store, row: HistoryRow) -> std::result::Result<(), StoreError> {
@@ -124,10 +136,17 @@ impl Manager {
                     busy,
                     dialogue: super::managed::writes_in_dialogue(&adapter),
                     submissions: process.writer.owner_input().submissions,
+                    carried: adapter.carried().cloned(),
+                    wait: adapter.limit_reset_id(since),
                 });
             }
         }
         Ok(found)
+    }
+
+    /// An agent has ended, or the record of an ended one has changed.
+    pub(crate) fn look_for_ended_limits(&self) {
+        self.standing.none_ended.store(false, Ordering::Release);
     }
 
     /// One pass over the standing roles: called every second, and a pass that still waits for a
@@ -143,6 +162,11 @@ impl Manager {
             return;
         };
         self.follow_lines(service, &store);
+        if !self.standing.none_ended.load(Ordering::Acquire) {
+            let mut store = store.lock().expect("store poisoned");
+            let none = !crate::tasks::ended::resets_due(service, &mut store);
+            self.standing.none_ended.store(none, Ordering::Release);
+        }
         let found = self.at_limit(&store.lock().expect("store poisoned"));
         let Ok(found) = found else {
             service.trace("recovery.limit_look_failed");
@@ -223,7 +247,10 @@ impl Manager {
         let mut roles = self.standing.roles.lock().expect("standing roles poisoned");
         act(roles
             .entry(role.terminal.clone())
-            .or_insert_with(|| Standing::new(role.generation, role.since)))
+            .or_insert_with(|| match &role.carried {
+                Some(carried) => Standing::carried(role.generation, carried),
+                None => Standing::new(role.generation, role.since),
+            }))
     }
 
     /// Restarts a terminal that stands after its reset, as the person's button does, or keeps why
@@ -244,6 +271,20 @@ impl Manager {
         let Some(reset) = stood.filter(|_| !role.busy) else {
             return Ok(false);
         };
+        if role.by_person() {
+            let begins = self.with_standing(role, |one| {
+                let begins = one.outcome.is_none();
+                if begins {
+                    one.outcome = Some(Outcome::Waits);
+                    one.submissions = role.submissions;
+                }
+                begins
+            });
+            if begins {
+                self.wait_changed(&role.terminal, role.generation);
+            }
+            return Ok(false);
+        }
         let target = (role.terminal.as_str(), role.generation);
         let mut retry_at = None;
         let obstacle = match refused {
@@ -336,7 +377,7 @@ impl Manager {
             grace_ms: None,
             handover: None,
             recovery_revision: None,
-            go_on: Some(limit_reset_id(role.generation, role.since)),
+            go_on: Some(role.wait.clone()),
         };
         let receipt = Receipt {
             request: OperationRequest {
@@ -532,10 +573,11 @@ impl Manager {
             .map_err(store_failure)?
             .and_then(|row| row.project_id)
             .ok_or_else(offline)?;
-        let allowed = guard
-            .recovery_policy(&binding.role_id)
-            .map_err(store_failure)?
-            .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset));
+        let allowed = !role.by_person()
+            && guard
+                .recovery_policy(&binding.role_id)
+                .map_err(store_failure)?
+                .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset));
         let told = guard.told_reset(&binding.role_id).map_err(store_failure)?;
         let kept = if !allowed {
             Some("policy")
@@ -731,6 +773,10 @@ fn message_left(writer: &Writer, adapter: &Generation) -> bool {
 /// Whether work of the agent's own would be cut. Its own open `event.wait` is none: the line tells
 /// it to open one again.
 fn own_work(service: &Service, process: &Running, adapter: &Generation, terminal: &str) -> OwnWork {
+    if !adapter.began_turn() && adapter.carried().is_some() {
+        // What the earlier process ran ended with it, and this one has had no turn.
+        return OwnWork::Nothing;
+    }
     let work = adapter.turn.own_work();
     if work == OwnWork::Nothing || !adapter.turn.asks_processes() {
         return work;
@@ -809,6 +855,15 @@ impl Manager {
             .obstacle
     }
 
+    /// The earlier generation that came to the limit this one stands at.
+    pub(super) fn limit_of(&self, terminal: &str, generation: u64) -> Option<u64> {
+        let roles = self.standing.roles.lock().expect("standing roles poisoned");
+        roles
+            .get(terminal)
+            .filter(|one| one.generation == generation)?
+            .limit_of
+    }
+
     /// The reset after which this generation was found standing at the limit it reached at `since`.
     fn stood(&self, terminal: &str, generation: u64, since: i64) -> Option<i64> {
         let roles = self.standing.roles.lock().expect("standing roles poisoned");
@@ -860,7 +915,7 @@ impl Manager {
         };
         let reset = reset
             .filter(|_| binding.state == AdapterState::AtLimit)
-            .filter(|_| wait == limit_reset_id(generation, since))
+            .filter(|_| wait == adapter.limit_reset_id(since))
             .ok_or_else(wait_over)?;
         if let Some(account) = account {
             gate::refuse_held(store, account)?;
