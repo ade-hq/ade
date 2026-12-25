@@ -679,6 +679,7 @@ impl Engines {
         } else {
             "/command"
         };
+        let explicit_device = given.as_ref().is_some_and(|p| !p.devices.is_empty());
         // Steps 3 and 4. A missing request is distinct from an explicit CPU placement.
         let saved = given.or_else(|| self.saved_placement(engine));
         let native_strata =
@@ -699,8 +700,7 @@ impl Engines {
                 devices: Vec::new(),
                 tensor_parallel: None,
             }),
-            // Only Linux exposes cards here. The native Strata backend picks its own device
-            // on Windows and macOS. An explicit request still goes through placement checks.
+            // Strata chooses its own device. Only Linux exposes cards for a presence check.
             None if native_strata => None,
             None => {
                 let card = devices
@@ -719,9 +719,9 @@ impl Engines {
                             },
                         )
                     })?;
-                Some(Placement {
+                (engine == ServingEngine::Vllm).then(|| Placement {
                     devices: vec![card.id.clone()],
-                    tensor_parallel: (engine == ServingEngine::Vllm).then_some(1),
+                    tensor_parallel: Some(1),
                 })
             }
         };
@@ -752,6 +752,15 @@ impl Engines {
             })
             .transpose()
             .map_err(|refusal| refused_placement(pointer, engine, backend, refusal))?;
+        // The bridge has no device override. Keep the more specific placement errors above.
+        if engine == ServingEngine::Strata && explicit_device {
+            return Err(refused_placement(
+                pointer,
+                engine,
+                backend,
+                PlacementRefusal::BackendUnsupported,
+            ));
+        }
         // Step 5.
         let mut activity = self.served_activity(engine);
         if activity.busy() {

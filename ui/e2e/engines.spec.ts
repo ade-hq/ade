@@ -1045,6 +1045,47 @@ test("the chosen model stays across a poll, and the run sends it", async ({
 });
 
 test(
+  "the replacement model is starting while the prior process still reports running",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const engines = linuxRows().map((item) =>
+      item.engine === "vllm" || item.engine === "strata"
+        ? {
+            ...item,
+            cpu_fallback: false,
+            install: "installed" as const,
+            version: "1.0.0",
+            process: "running" as const,
+            transition: "starting" as const,
+            model: "model-b",
+          }
+        : item,
+    );
+    await addCoreBridge(page, bridge, {
+      reviewedCatalogue,
+      scenarios: { ...scenarios, linux: { ...scenarios.linux, engines } },
+    });
+    await page.setViewportSize(sizes[0]);
+    const body = await visit(page, "linux");
+    const block = body.getByRole("region", {
+      name: words.ru.title,
+      exact: true,
+    });
+    for (const name of ["Strata", "vLLM"]) {
+      const target = engineRow(block, name);
+      await expect(
+        target.getByText("Модель model-b", { exact: true }),
+      ).toBeVisible();
+      await expect(target.getByText("Запуск…", { exact: true })).toBeVisible();
+      await expect(
+        target.getByText(words.ru.running, { exact: true }),
+      ).toHaveCount(0);
+      await expect(target.getByRole("button")).toHaveCount(0);
+    }
+  },
+);
+
+test(
   "a running Strata or vLLM row keeps the page polling, so its exit shows",
   { tag: "@nightly-webkit" },
   async ({ page }) => {

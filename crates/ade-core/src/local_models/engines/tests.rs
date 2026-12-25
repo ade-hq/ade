@@ -1714,6 +1714,48 @@ impl Fixture {
 }
 
 #[test]
+fn strata_refuses_a_chosen_card_before_touching_the_running_model() {
+    let fixture = Fixture::new();
+    let engine = ServingEngine::Strata;
+    fixture.pending_gpu(engine);
+    let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+    fixture.write_builds(engine, Some(&active), None, None);
+    let running = fixture.gpu_command(engine, start(STRATA_MODEL, None));
+    assert_eq!(running.process, EngineProcess::Running);
+    let inventory = fixture.inventory(engine);
+    let (code, _, details) = refused(fixture.send(
+        &linux(ALL_PRESENT),
+        engine,
+        EngineBackend::Hip,
+        EngineCommand::Start {
+            model: STRATA_MODEL.into(),
+            placement: Some(Placement {
+                devices: vec![CARD.into()],
+                tensor_parallel: None,
+            }),
+        },
+    ));
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert_eq!(
+        details,
+        json!({
+            "pointer": "/command/placement",
+            "what": "placement",
+            "engine": "strata",
+            "backend": "hip",
+            "refusal": "backend_unsupported",
+        })
+    );
+    let slot = fixture.slot(engine);
+    assert_eq!(slot.process, EngineProcess::Running);
+    assert_eq!(slot.model, running.model);
+    assert_eq!(slot.transition, None);
+    assert_eq!(slot.failure, None);
+    assert_eq!(active.launches(), 1);
+    assert_eq!(fixture.inventory(engine), inventory);
+}
+
+#[test]
 fn pending_vllm_chooses_the_largest_compatible_card_and_honours_explicit_and_saved_placements() {
     let fixture = Fixture::new();
     let engine = ServingEngine::Vllm;
