@@ -535,3 +535,44 @@ async fn a_person_starts_and_stops_agents_while_the_client_is_asked() {
     assert_eq!(state, "cancelled");
     client.leaves(&core);
 }
+
+/// Event: the person moves an agent to another account whose client is slow, and meanwhile starts
+/// one agent and stops the one that moves. The question holds up neither, and the stop wins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_starts_and_stops_agents_while_a_relaunch_asks() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+    let project = core.project("without-a-plan");
+    let on = (project.as_str(), &pair.first);
+    let role = idle_role(&core, &mut owner, on, "worker", &[]).await;
+    figures(&core.db(), &pair.second, reset, 10 * MINUTE);
+    client.silent.store(true, Ordering::SeqCst);
+    let args = json!({"role_id": role.id, "expect_generation": 1, "grace_ms": 0,
+                      "session": "resume", "account_id": pair.second.id});
+    let mut other = core.owner().await;
+    let press =
+        tokio::spawn(async move { other.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    wait("the question", || {
+        (client.asked.load(Ordering::SeqCst) == 1).then_some(())
+    })
+    .await;
+
+    let person = tokio::time::timeout(BOUND, async {
+        core.launch(&mut owner, &project, &pair.first.id, "new", "worker")
+            .await;
+        let stop = json!({"role_id": role.id, "expect_generation": 1, "grace_ms": 0});
+        ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
+    })
+    .await;
+    // Before anything can fail: the core cannot stop while its client is silent.
+    client.silent.store(false, Ordering::SeqCst);
+    let response = press.await.unwrap();
+    assert!(person.is_ok(), "the person waited for the client");
+    assert_eq!(response["error"]["code"], "interrupted", "{response}");
+    assert_no_launch(&core);
+    client.leaves(&core);
+}
