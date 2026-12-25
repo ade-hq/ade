@@ -58,6 +58,9 @@ impl OwnStop {
             return Ok(None);
         };
         let by_person = adapter.stopped_by_person;
+        if by_person && store.running_move(&role)?.is_some() {
+            return Ok(None);
+        }
         if !by_person
             && (store.running_move(&role)?.is_some()
                 || store.unfinished_handover(&role)?.is_some()

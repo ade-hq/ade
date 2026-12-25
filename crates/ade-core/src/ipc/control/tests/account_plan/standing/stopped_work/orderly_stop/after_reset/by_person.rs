@@ -262,6 +262,34 @@ async fn a_stop_and_a_start_by_a_lead_tell_nobody() {
     assert!(work.notices(&team.core, "worker_started").is_empty());
 }
 
+/// A lead's stop is told to nobody, and a person who presses Stop after it stops nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_stop_after_a_leads_own_is_no_news() {
+    let mut team = Team::of("").await;
+    let (mut boss, started, launch, work) = a_boss_with_a_worker(&mut team).await;
+    let terminal = started["terminal"].clone();
+    let mut peer = verified_claude(&team.core, &terminal, &launch, false).await;
+    idle(&team.core, &mut peer, &terminal, &launch).await;
+    let role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    stopped(&mut boss, &role).await;
+    two_looks(&team.core).await;
+    told_nothing(&team.core, &work);
+    let args = json!({"role_id": role.id, "expect_generation": role.terminal["generation"],
+        "grace_ms": 0});
+    let answer = team
+        .owner
+        .mutation("agent.stop", args, Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&answer)["outcome"], "already_exited", "{answer}");
+    two_looks(&team.core).await;
+    told_nothing(&team.core, &work);
+}
+
 /// Event: a lead stops its worker at the limit and adehq runs on. That stop is not told, so the lead
 /// hears after the reset that the worker is down. No other agent has ended, so nobody looks at ended
 /// ones until this stop, and nothing but its end begins those looks again.
