@@ -9,7 +9,8 @@ name: ui-speed
 #   measure;
 # - window: the built window started five times by
 #   `scripts/ci/windows/ui-speed-start.ps1`, the first start apart as the cold
-#   one, after one start that is not counted.
+#   one, after one start that is not counted; no series runs when that
+#   start fails.
 # With `base`, both jobs measure that ref as well, in the same job, since two
 # hosted machines differ: the before and the after of one change.
 
@@ -94,6 +95,18 @@ jobs:
             measure base || status=1
           fi
           exit "$status"
+      # A skipped case passes and writes nothing, so the job checks that each
+      # measured build left its numbers.
+      - name: Check the numbers
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          for name in head ${BASE:+base}; do
+            if ! compgen -G "out/browser-$name/*.json" > /dev/null; then
+              echo "::error::The browser case left no numbers for $name"
+              exit 1
+            fi
+          done
       - name: Keep the numbers
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -155,20 +168,23 @@ jobs:
       # One start that is not counted, before both series, so neither pays
       # for the machine's first start of WebView2 and both open a data folder
       # that exists. It is the base's build when there is one: an older build
-      # may not open a store that a newer one has opened.
+      # may not open a store that a newer one has opened. Both series run only
+      # after it succeeds: without it, the first counted start would be the
+      # machine's first start of WebView2, and its number would mislead.
       - name: Warm up
+        id: warm-up
         timeout-minutes: 5
         shell: pwsh
         env:
           PROGRAM: ${{ inputs.base != '' && 'base/target/release/ade-desktop.exe' || 'target/release/ade-desktop.exe' }}
         run: scripts/ci/windows/ui-speed-start.ps1 -Program $env:PROGRAM -Name warm-up -Warm
       - name: Measure the base
-        if: ${{ !cancelled() && inputs.base != '' }}
+        if: ${{ !cancelled() && steps.warm-up.outcome == 'success' && inputs.base != '' }}
         timeout-minutes: 10
         shell: pwsh
         run: scripts/ci/windows/ui-speed-start.ps1 -Program base/target/release/ade-desktop.exe -Name base
       - name: Measure
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.warm-up.outcome == 'success' }}
         timeout-minutes: 10
         shell: pwsh
         run: scripts/ci/windows/ui-speed-start.ps1 -Program target/release/ade-desktop.exe -Name head
