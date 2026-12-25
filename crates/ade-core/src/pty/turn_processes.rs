@@ -119,6 +119,10 @@ impl Running {
         self.left_by_turns(&waits)
     }
 
+    pub(super) fn probe_left(&self, service: &Service, terminal: &str) -> OwnWork {
+        self.left_beside_mail(service, terminal).own_work()
+    }
+
     /// Since when work of the agent's own goes on after its turn (control.md 7.1). Where the client
     /// names none this looks at the tab now, since the last look can be older than the turn's end.
     pub(super) fn work_since(

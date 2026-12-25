@@ -14,7 +14,7 @@ cd crates/ade-core
 
 red=0
 case=the_return_to_the_first_account_waits_for_a_command_that_costs_nothing
-if [[ $PART == beside-1 ]]; then
+if [[ $PART == alone ]]; then
   runs=40 filter=("own_stops::command::$case")
 else
   runs=10 filter=(standing::stopped_work::own_stops:: standing::stopped_work::orderly_stop::)
@@ -28,7 +28,7 @@ for run in $(seq "$runs"); do
     # Every case by name.
     grep -a "^test ipc.*\.\.\. " run.log | sed 's/^test .*::stopped_work::/  /' | grep -a FAILED
     grep -a -A3 "panicked at" run.log | head -60
-    grep -a "W816 [TR] " run.log | tail -250
+    grep -a "W816 [FHSTR] " run.log | cut -c1-1500 | tail -150
     red=1
   fi
 done

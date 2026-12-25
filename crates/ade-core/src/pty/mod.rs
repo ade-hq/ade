@@ -679,6 +679,10 @@ impl Manager {
             return Ok(ClaudeReport::DisplayOnly);
         }
         if state.binding.session.verification == AdapterVerification::Unverified {
+            eprintln!(
+                "W816 H gen={} event={:?} dropped: the session is not verified",
+                report.generation, report.event
+            );
             return Ok(ClaudeReport::Admitted);
         }
         let before = state.clone();
@@ -687,6 +691,18 @@ impl Manager {
         }
         let at = now();
         let accepted = state.report(report, at);
+        eprintln!(
+            "W816 H gen={} event={:?} type={:?} at={at} accepted={accepted} truncated={} last_write={:?} state={:?}->{:?} turn={} -> {}",
+            report.generation,
+            report.event,
+            report.payload.get("notification_type"),
+            report.truncated,
+            process.writer.last_write(),
+            before.binding.state,
+            state.binding.state,
+            serde_json::to_string(&before.turn).unwrap_or_default(),
+            serde_json::to_string(&state.turn).unwrap_or_default(),
+        );
         if !state.profile.current() {
             return Ok(ClaudeReport::DisplayOnly);
         }

@@ -587,11 +587,19 @@ impl Store {
     /// Persist the adapter state and the role row it drives. A state that is
     /// already stored writes nothing, and the role row is rewritten only when
     /// one of its own columns changes.
+    #[track_caller]
     pub(crate) fn save_claude(
         &mut self,
         terminal: &str,
         state: &Generation,
     ) -> Result<(), StoreError> {
+        eprintln!(
+            "W816 S gen={} from {}:{} turn={}",
+            state.generation,
+            std::panic::Location::caller().file(),
+            std::panic::Location::caller().line(),
+            serde_json::to_string(&state.turn).unwrap_or_default(),
+        );
         self.save_claude_with_cursors(terminal, state, false)
     }
 
