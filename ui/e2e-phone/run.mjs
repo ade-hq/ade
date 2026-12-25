@@ -232,6 +232,8 @@ const server = createServer(async (request, response) => {
     }
   }
 });
+// A helper request can reuse its connection after Node's default idle timeout.
+server.keepAliveTimeout = 0;
 const fixture = spawn(fixtureBinary, coreBinary ? ["--relay-only"] : [], {
   stdio: ["ignore", "pipe", "inherit"],
   env: {
@@ -307,6 +309,7 @@ try {
   ready.close();
   fixture.kill();
   server.close();
+  server.closeAllConnections();
   link?.close();
   await core?.close();
   await rm(input, { force: true });
