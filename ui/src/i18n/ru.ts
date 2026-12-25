@@ -5664,6 +5664,7 @@ export const ru: typeof en = {
         qwen_console_loading: "Загружается окно Qwen",
         qwen_console_sign_in: "Войдите в Qwen",
         qwen_console_unavailable: "Лимит Qwen не прочитан",
+        opencode_no_windows: "OpenCode не сообщает лимиты этого аккаунта.",
       } satisfies Record<Common_UsageNoneWhy, string>,
       home: {
         missing: "Папки аккаунта нет: лимиты не читаются",
@@ -5678,6 +5679,12 @@ export const ru: typeof en = {
         `Проверка ${moment(time)} через agy usage: лимиты не получены`,
       agyDetail:
         "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
+      openCode: {
+        waiting: "Лимиты появятся после запуска агента",
+        noWindowsDetail:
+          "Так бывает, если оплата идёт с баланса, модель бесплатная или вход выполнен у другого провайдера.",
+        unread: "Не удалось прочитать лимиты OpenCode",
+      },
       incomplete: "Прочитаны не все лимиты",
       classes: { five_hour: "5 ч", week: "Неделя" },
       /** The model groups Antigravity limits together, by its own names. */

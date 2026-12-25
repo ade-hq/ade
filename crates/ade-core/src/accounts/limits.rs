@@ -10,6 +10,7 @@ use serde_json::{Number, Value};
 
 use super::{Result, claude_usage, codex, get, sign_in::After, store_error};
 use crate::{
+    agents::opencode::quota,
     ipc::internal,
     pick::{Purpose, Room},
     store::{AccountRecord, Store, StoreError},
@@ -212,13 +213,13 @@ impl Service {
             self.pty.opencode_endpoint(&store, id)
         };
         self.require_account_home(initial)?;
-        let reading = endpoint.and_then(|endpoint| {
-            let runtime = tokio::runtime::Builder::new_current_thread()
+        // Without a running server nothing is asked, and the last answer stays.
+        let answer = endpoint.map(|endpoint| {
+            tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .ok()?;
-            let data = runtime.block_on(endpoint.quota()).ok()?;
-            crate::agents::opencode::quota::read(data, now())
+                .and_then(|runtime| runtime.block_on(endpoint.quota()))
+                .map_or(quota::Answer::Unread, |data| quota::answer(data, now()))
         });
         let at = now();
         let mut store = handle.lock().expect("store poisoned");
@@ -227,14 +228,45 @@ impl Service {
         self.require_account_home(&row)?;
         if row.account.updated_at == initial.account.updated_at
             && row.file_id == initial.file_id
-            && let Some(reading) = reading
-            && store
-                .save_account_limits(&mut row, Some(reading), at)
+            && let Some(answer) = answer
+            && self
+                .save_opencode_answer(&mut store, &mut row, answer, at)
                 .map_err(store_error)?
         {
             self.publish_account(row.clone(), false);
         }
         Ok(self.limit_result(id, row.account.limits, at))
+    }
+
+    /// Keeps what one question to OpenCode gave (usage.md 2.2); true when the account changed.
+    fn save_opencode_answer(
+        &self,
+        store: &mut Store,
+        row: &mut AccountRecord,
+        answer: quota::Answer,
+        at: i64,
+    ) -> std::result::Result<bool, StoreError> {
+        match answer {
+            quota::Answer::Windows(reading) => store.save_account_limits(row, Some(reading), at),
+            // The reason stands in place of a reading, so the account's `limits` stays null.
+            quota::Answer::NoWindows => {
+                let why = UsageNoneWhy::OpencodeNoWindows;
+                store.save_claude_limits(row, None, Some(why), at)
+            }
+            // A failure takes no answer's place: the last windows stay with their time, and so
+            // does «reports no limits».
+            quota::Answer::Unread => match row.account.limits.clone() {
+                Some(last) if !last.windows.is_empty() => {
+                    store.save_claude_limits(row, Some(last), Some(UsageNoneWhy::NoReading), at)
+                }
+                _ if row.limit_failure.is_some() => Ok(false),
+                _ => {
+                    let source = LimitSource::OpenCode2Console;
+                    let failed = self.accounts.limits.reading(source, Vec::new(), false, at);
+                    store.save_account_limits(row, Some(failed), at)
+                }
+            },
+        }
     }
 
     pub(crate) fn read_account_limits(&self, id: &str) -> Result<ReadLimitsResult> {
@@ -299,6 +331,10 @@ impl Service {
                 .limits
                 .as_ref()
                 .filter(|reading| reading.source == source)
+                // A failed read of OpenCode is stored without windows and is asked again at once.
+                .filter(|reading| {
+                    source != LimitSource::OpenCode2Console || !reading.windows.is_empty()
+                })
                 .and_then(|reading| reading.age_ms(at));
             if failure_age
                 .or(reading_age)

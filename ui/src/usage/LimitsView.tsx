@@ -175,11 +175,12 @@ function limitStatus(account: LimitsAccount) {
     showApiBudget(account) &&
     reading.state === "none" &&
     (reading.why === "probe_not_eligible" ||
-      reading.why === "no_reading" ||
+      // OpenCode says when its numbers come, whoever pays.
+      (reading.why === "no_reading" && account.client !== "open_code2") ||
       reading.why === "claude_platform_unsupported")
   )
     return null;
-  return readingText(reading);
+  return readingText(reading, account.client);
 }
 
 function AccountObservations(props: { account: LimitsAccount }) {
@@ -287,6 +288,8 @@ function canExpand(account: LimitsAccount): boolean {
   return (
     account.kind === "subscription" ||
     ("windows" in reading && reading.windows.length > 0) ||
+    // The second sentence of this reason is in the opened row on a phone.
+    (reading.state === "none" && reading.why === "opencode_no_windows") ||
     account.projects.length > 0
   );
 }
@@ -774,6 +777,13 @@ function AccountCells(
   const Control = dynamic(() => (expandable() ? "button" : "div"));
   const reading = () => props.account.reading;
   const status = () => limitStatus(props.account);
+  // A table's cell has room for both sentences of this reason.
+  const rest = () => {
+    const current = reading();
+    return current.state === "none" && current.why === "opencode_no_windows"
+      ? status()?.detail
+      : null;
+  };
   const budgetInWindowCells = () =>
     showApiBudget(props.account) && reading().state === "none" && !status();
   const windowColumns = () => (props.showOther ? 3 : 2);
@@ -879,6 +889,7 @@ function AccountCells(
           {(said) => (
             <td colspan={windowColumns()} class="muted">
               {said().text}
+              <Show when={rest()}>{(more) => <> {more()}</>}</Show>
               <Show when={needsQwenConsole(props.account)}>
                 <QwenConsoleAction account={props.account} hint />
               </Show>

@@ -1837,6 +1837,15 @@ fn a_turn_uses_the_chosen_model_and_the_owners_tools_and_is_counted_once() {
         .link
         .read("account.read_limits", limits_args(&bench.account));
     assert_eq!(limits["reading"], Value::Null, "{limits}");
+    // The server did answer, and with nothing to report: not a failed read.
+    let shown = bench.link.read("usage.limits", json!({}));
+    let mut rows = shown["accounts"].as_array().unwrap().iter();
+    let row = rows.find(|row| row["account_id"] == bench.account);
+    assert_eq!(
+        row.unwrap()["reading"],
+        json!({"state":"none", "why":"opencode_no_windows"}),
+        "{shown}"
+    );
 
     let port = bench.port(&project);
     bench.stop(&project);
