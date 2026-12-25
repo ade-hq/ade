@@ -1,0 +1,362 @@
+//! The models of a Claude Code subscription: asked with the limits, kept only of an answer that
+//! proves the sign-in, and never worth a wait for a start or a check (ADE-841, core-ipc.md 14.3).
+
+use std::thread;
+
+use super::*;
+use crate::claude_answers;
+
+/// What the core waits for a client here: more than the wait for the list.
+const WAIT: Duration = Duration::from_secs(15);
+/// Far under the 3 s after which the list is asked for.
+const AT_ONCE: Duration = Duration::from_millis(2_000);
+const OLD_MS: i64 = 10 * 60 * 1_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Service {
+    /// It gives numbers to this question, which proves the sign-in.
+    Answers,
+    /// No network: the client gives its own copy of old numbers, and answers about the models
+    /// with what it has.
+    Away,
+    /// Nobody is signed in any more.
+    Nobody,
+}
+
+struct Script {
+    service: Service,
+    models: Vec<&'static str>,
+    /// The client never answers the question about the models.
+    silent: bool,
+}
+
+struct Claude {
+    script: Mutex<Script>,
+    log: Mutex<Vec<&'static str>>,
+}
+
+fn listed(models: &[&str]) -> Vec<u8> {
+    let mut entries = vec![json!({"value": "default", "resolvedModel": "claude-opus-5-6"})];
+    entries.extend(
+        models
+            .iter()
+            .map(|value| json!({"value": value, "resolvedModel": format!("claude-{value}-5-6")})),
+    );
+    let response = json!({"subtype": "success", "request_id": "ade-models",
+                          "response": {"models": entries}});
+    format!(
+        "{}\n",
+        json!({"type": "control_response", "response": response})
+    )
+    .into_bytes()
+}
+
+impl Claude {
+    fn change(&self, change: impl FnOnce(&mut Script)) {
+        change(&mut self.script.lock().unwrap());
+    }
+
+    fn count(&self, what: &str) -> usize {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| **entry == what)
+            .count()
+    }
+
+    fn note(&self, what: &'static str) {
+        self.log.lock().unwrap().push(what);
+    }
+
+    fn run(&self, ctx: &ProcCtx, args: &[String]) {
+        let words: Vec<_> = args.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["--version"] => ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap(),
+            ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                let signed_in = self.script.lock().unwrap().service != Service::Nobody;
+                let config = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                let status = json!({
+                    "configDirectory": Path::new(config.unwrap()),
+                    "authMethod": if signed_in { "claude.ai" } else { "none" },
+                });
+                let _ = ctx.write_out(status.to_string().as_bytes());
+                ctx.exit(u32::from(!signed_in));
+            }
+            [.., "--input-format", "stream-json"] => self.question(ctx),
+            _ => panic!("unexpected Claude arguments: {words:?}"),
+        }
+    }
+
+    fn question(&self, ctx: &ProcCtx) {
+        let (service, models) = {
+            let script = self.script.lock().unwrap();
+            (script.service, script.models.clone())
+        };
+        if service == Service::Nobody {
+            claude_answers::nobody(ctx);
+        } else {
+            let age = if service == Service::Away { OLD_MS } else { 0 };
+            let given = chrono::Utc::now().timestamp_millis() - age;
+            claude_answers::answer_with(ctx, claude_answers::Limits::recorded(given));
+        }
+        self.note("answered");
+        // A client that would answer about its models whether or not it was asked: only the rule
+        // of the sign-in keeps such a list out.
+        if service == Service::Away {
+            let _ = ctx.write_out(&listed(&models));
+        }
+        let mut input = Vec::new();
+        loop {
+            match ctx.next_event(true, Duration::from_millis(10)) {
+                Ok(Event::Input(bytes)) => {
+                    input.extend(bytes);
+                    if input.ends_with(b"\n") && !std::mem::take(&mut input).is_empty() {
+                        self.note("asked for models");
+                        if !self.script.lock().unwrap().silent {
+                            let _ = ctx.write_out(&listed(&models));
+                        }
+                    }
+                }
+                Ok(Event::Eof) => return self.note("closed"),
+                Ok(_) => {}
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+/// A core with one Claude Code account. `None` on Windows, where the core never asks.
+fn account(script: Script) -> Option<(Fixture, Arc<Claude>, String)> {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return None;
+    }
+    let mut fx = Fixture::start("", true);
+    fs::write(
+        fx.core.client.paths.dirs().config.join("config.toml"),
+        format!(
+            "reading_min_interval_ms = 1\nvendor_command_timeout_ms = {}\n",
+            WAIT.as_millis()
+        ),
+    )
+    .unwrap();
+    fx.restart();
+    let claude = Arc::new(Claude {
+        script: Mutex::new(script),
+        log: Mutex::default(),
+    });
+    let double = claude.clone();
+    fx.machine.register_program(
+        fx._root.path().join("bin/claude"),
+        Arc::new(move |ctx, args| double.run(&ctx, &args)),
+    );
+    let home = fx.dir("listed");
+    let id = account_id(&fx.register("claude_code", &home)).to_owned();
+    Some((fx, claude, id))
+}
+
+/// Models in an order that no sorting gives.
+fn answers() -> Script {
+    Script {
+        service: Service::Answers,
+        models: vec!["sonnet", "opus", "extra", "haiku"],
+        silent: false,
+    }
+}
+
+fn request(fx: &Fixture, op: &str, args: Value) -> Value {
+    let mut connection = fx.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["accounts", "account_model_catalog"]);
+    fx.core.write(&mut *connection, &greeting);
+    assert_eq!(fx.core.read(&mut *connection)["t"], "welcome");
+    ok(fx.core.request(&mut *connection, 20, op, args))
+}
+
+fn options(fx: &Fixture, id: &str) -> Value {
+    let args = json!({"client": "claude_code", "account_id": id});
+    request(fx, "account.model_options", args)
+}
+
+fn refresh(fx: &Fixture, id: &str) -> Value {
+    let args = json!({"client": "claude_code", "account_id": id, "mode": "force"});
+    request(fx, "account.model_options_refresh", args)
+}
+
+fn ids(options: &Value) -> Vec<&str> {
+    let models = options["models"].as_array().unwrap();
+    models
+        .iter()
+        .map(|model| model["id"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn the_list_of_an_account_is_the_programs_own_in_its_order_and_outlives_the_core() {
+    let Some((mut fx, claude, id)) = account(answers()) else {
+        return;
+    };
+    assert_eq!(claude.count("asked for models"), 1);
+    let listed = options(&fx, &id);
+    assert_eq!(
+        ids(&listed),
+        ["sonnet", "opus", "extra", "haiku"],
+        "{listed}"
+    );
+    assert_eq!(listed["models"][1]["resolved_id"], "claude-opus-5-6");
+    assert_eq!(listed["default_model"], "claude-opus-5-6");
+    let catalog = &listed["catalog"];
+    assert_eq!(catalog["source"], "vendor_client", "{catalog}");
+    assert_eq!(catalog["status"], "ready");
+    assert_eq!(catalog["refreshable"], true);
+    fx.restart();
+    assert_eq!(options(&fx, &id), listed);
+}
+
+#[test]
+fn an_answer_without_a_proved_sign_in_leaves_the_kept_list_as_it_was() {
+    let Some((fx, claude, id)) = account(answers()) else {
+        return;
+    };
+    let kept = options(&fx, &id);
+    claude.change(|script| {
+        script.service = Service::Away;
+        script.models = vec!["sonnet"];
+    });
+    let after = refresh(&fx, &id);
+    assert_eq!(ids(&after), ids(&kept), "{after}");
+    assert_eq!(
+        after["catalog"]["fetched_at"],
+        kept["catalog"]["fetched_at"]
+    );
+    assert_eq!(after["catalog"]["status"], "stale", "{after}");
+    assert_eq!(after["catalog"]["error"], "source_failed");
+    assert_eq!(ids(&options(&fx, &id)), ids(&kept));
+}
+
+#[test]
+fn until_a_list_is_proved_the_documented_names_stand() {
+    let away = Script {
+        service: Service::Away,
+        ..answers()
+    };
+    let Some((fx, claude, id)) = account(away) else {
+        return;
+    };
+    let named = options(&fx, &id);
+    assert_eq!(ids(&named), ["opus", "sonnet", "haiku", "fable"], "{named}");
+    assert_eq!(named["catalog"]["source"], "documented");
+    assert_eq!(named["catalog"]["status"], "stale");
+    assert_eq!(named["catalog"]["fetched_at"], Value::Null);
+    assert_eq!(named["default_model"], Value::Null);
+    assert_eq!(claude.count("asked for models"), 0);
+    claude.change(|script| script.service = Service::Answers);
+    let listed = refresh(&fx, &id);
+    assert_eq!(
+        ids(&listed),
+        ["sonnet", "opus", "extra", "haiku"],
+        "{listed}"
+    );
+    assert_eq!(listed["catalog"]["status"], "ready");
+}
+
+#[test]
+fn a_sign_out_takes_the_list_with_it() {
+    let Some((mut fx, claude, id)) = account(answers()) else {
+        return;
+    };
+    claude.change(|script| script.service = Service::Nobody);
+    ok(fx.read("account.read_limits", json!({"account_id": id})));
+    let gone = options(&fx, &id);
+    assert_eq!(gone["models"], json!([]), "{gone}");
+    claude.change(|script| {
+        script.service = Service::Away;
+        script.models = vec!["sonnet"];
+    });
+    let checked = ok(fx.read("account.check_sign_in", json!({"account_id": id})));
+    assert_eq!(checked["account"]["sign_in"]["state"], "signed_in");
+    let named = options(&fx, &id);
+    assert_eq!(named["catalog"]["source"], "documented", "{named}");
+}
+
+#[test]
+fn a_check_does_not_wait_for_the_list_and_a_reading_leaves_it_to_come() {
+    let silent = Script {
+        silent: true,
+        ..answers()
+    };
+    let Some((mut fx, claude, id)) = account(silent) else {
+        return;
+    };
+    let limits = |fx: &mut Fixture| ok(fx.read("account.read_limits", json!({"account_id": id})));
+    let answered = claude.count("answered");
+    let asked = Instant::now();
+    limits(&mut fx);
+    assert!(asked.elapsed() < AT_ONCE, "{:?}", asked.elapsed());
+    assert_eq!(claude.count("answered"), answered + 1);
+    // A second reading takes what is stored and lets the client be asked.
+    let asked = Instant::now();
+    limits(&mut fx);
+    assert!(asked.elapsed() < AT_ONCE, "{:?}", asked.elapsed());
+    let models = claude.count("asked for models");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while claude.count("asked for models") == models {
+        assert!(Instant::now() < deadline, "the client was not asked");
+        thread::sleep(Duration::from_millis(20));
+    }
+    // A check needs the folder, and has it at once.
+    while claude.count("closed") < claude.count("answered") {
+        assert!(Instant::now() < deadline, "the client did not leave");
+        thread::sleep(Duration::from_millis(20));
+    }
+    limits(&mut fx);
+    let models = claude.count("asked for models");
+    claude.change(|script| {
+        script.service = Service::Away;
+        script.silent = false;
+    });
+    let asked = Instant::now();
+    let checked = ok(fx.read("account.check_sign_in", json!({"account_id": id})));
+    assert!(asked.elapsed() < AT_ONCE, "{:?}", asked.elapsed());
+    assert_eq!(checked["account"]["sign_in"]["state"], "signed_in");
+    assert_eq!(claude.count("asked for models"), models);
+}
+
+#[test]
+fn the_default_row_reads_the_settings_of_the_account_and_of_the_project() {
+    let Some((fx, _, id)) = account(answers()) else {
+        return;
+    };
+    let home = fx.home.join("listed");
+    fs::write(home.join("settings.json"), r#"{"model":"haiku"}"#).unwrap();
+    assert_eq!(options(&fx, &id)["default_model"], "haiku");
+
+    let folder = fx.dir("work");
+    let canonical = fx.core.client.paths.canonicalize(&folder).unwrap();
+    let file = fx.core.client.paths.file_id(&folder).unwrap();
+    let path = canonical.as_path().to_str().unwrap();
+    let project = Uuid::now_v7().to_string();
+    fx.db()
+        .execute(
+            "INSERT INTO projects (id, key, name, path, canonical_path, file_id, common_dir,
+              common_dir_file_id, state, added_at, updated_at)
+             VALUES (?1, 'work', 'Work', ?2, ?2, ?3, ?2, '1:2', 'ok', 1, 1)",
+            params![
+                project,
+                path,
+                serde_json::to_value(&file).unwrap().as_str().unwrap()
+            ],
+        )
+        .unwrap();
+    fs::create_dir_all(folder.join(".claude")).unwrap();
+    let local = folder.join(".claude/settings.local.json");
+    fs::write(&local, r#"{"model":"sonnet"}"#).unwrap();
+    let args = json!({"client": "claude_code", "account_id": id, "project_id": project});
+    let of_project = request(&fx, "account.model_options", args.clone());
+    assert_eq!(of_project["default_model"], "sonnet", "{of_project}");
+    // A file that cannot be read leaves the row without a name.
+    fs::write(&local, "not settings").unwrap();
+    let broken = request(&fx, "account.model_options", args);
+    assert_eq!(broken["default_model"], Value::Null, "{broken}");
+    assert_eq!(options(&fx, &id)["default_model"], "haiku");
+}

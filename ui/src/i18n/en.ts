@@ -1631,6 +1631,8 @@ export const en = {
     cached: "From client cache",
     provider: "From the model provider",
     client: "From the client",
+    documented:
+      "Names from Claude Code's documentation: each stands for the newest model",
     unavailable: "Model list unavailable",
     fallback: "Use Default or enter a model ID.",
     refresh: "Refresh",

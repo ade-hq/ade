@@ -16,8 +16,10 @@ use ade_platform::{FileId, Stage};
 use super::{
     Result,
     claude_usage::{self, Answer, Outcome, PROOF_MS, Said},
-    get, store_error,
-    whole_run::{self, HELD, Look, Run, Turn},
+    get,
+    model_catalog::claude_list,
+    store_error,
+    whole_run::{self, HELD, Input, Look, Run, Turn},
 };
 use crate::{
     ipc::internal,
@@ -41,6 +43,16 @@ pub(super) enum Ask {
     Beside,
     /// A check of the sign-in: `claude auth status` follows and says who is signed in.
     Check,
+}
+
+/// Whether the client is also asked for its models, after the limits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Models {
+    NotAsked,
+    /// The caller takes the limits at once, and the list is kept when it comes.
+    Later,
+    /// The caller takes both, so it waits for the list as well.
+    Waited,
 }
 
 pub(super) enum Asked {
@@ -216,12 +228,46 @@ impl Service {
         self.accounts.folders.holds(folder, bound)
     }
 
+    /// Whether the account has no list of models, or one that is old.
+    fn claude_models_wanted(&self, row: &AccountRecord) -> bool {
+        let lists = &self.accounts.model_catalogs.lists;
+        lists
+            .kept(self.platform.paths.as_ref(), row)
+            .is_none_or(|kept| now() - kept.read_at >= claude_list::FRESH_MS)
+    }
+
+    fn forget_claude_models(&self, id: &str) {
+        let lists = &self.accounts.model_catalogs.lists;
+        lists.remove(self.platform.paths.as_ref(), id);
+    }
+
     /// The reading of a Claude Code account from its client (accounts.md 4.1).
     pub(super) fn read_claude_limits(&self, id: &str, beside: bool) -> Result<ReadLimitsResult> {
+        Ok(self.claude_reading(id, beside, false)?.0)
+    }
+
+    /// The reading, and whether the client was asked. `for_models`: a person or a form waits for
+    /// the list of models, so it is asked for whatever its age, and waited for.
+    pub(super) fn claude_reading(
+        &self,
+        id: &str,
+        beside: bool,
+        for_models: bool,
+    ) -> Result<(ReadLimitsResult, bool)> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let before = get(&handle.lock().expect("store poisoned"), id)?;
         self.require_account_home(&before)?;
-        let turn = self.claude_turn(&before);
+        let folder = before.canonical.as_path();
+        let turn = if for_models {
+            let until = Instant::now() + self.accounts.vendor_timeout;
+            self.accounts.folders.enter_after(folder, until)
+        } else if self.accounts.folders.lingers(folder) {
+            // The client there has just brought the numbers, and is being asked for its models.
+            let kept = before.account.limits;
+            return Ok((self.limit_result(id, kept, now()), false));
+        } else {
+            self.claude_turn(&before)
+        };
         let (row, turn) = {
             let mut store = handle.lock().expect("store poisoned");
             // What came in while another client had the folder.
@@ -231,7 +277,7 @@ impl Service {
             if row.canonical != before.canonical
                 || !beside && store.has_live_claude_account(id).map_err(store_error)?
             {
-                return Ok(self.limit_result(id, row.account.limits, at));
+                return Ok((self.limit_result(id, row.account.limits, at), false));
             }
             let unavailable = claude_usage::unavailable(&row);
             // From our own question on, since the numbers can be older than it.
@@ -258,7 +304,7 @@ impl Service {
                     at.saturating_sub(asked) < self.accounts.limits.min_interval_ms
                 })
             {
-                return Ok(self.limit_result(id, row.account.limits, at));
+                return Ok((self.limit_result(id, row.account.limits, at), false));
             }
             if let Some(why) = unavailable {
                 // The reason itself is all that is known of a plan that is never asked again.
@@ -270,26 +316,42 @@ impl Service {
                 {
                     self.publish_account(row.clone(), false);
                 }
-                return Ok(self.limit_result(id, row.account.limits, at));
+                return Ok((self.limit_result(id, row.account.limits, at), false));
             }
             (row, turn)
         };
         let ask = if beside { Ask::Beside } else { Ask::Idle };
+        let mut asked = false;
         match turn {
             None => self.no_claude_answer(&row, ask)?,
             Some(turn) => {
-                if let Asked::Unable(why, _turn) = self.ask_claude(&row, turn, ask)? {
+                let models = if for_models {
+                    Models::Waited
+                } else if self.claude_models_wanted(&row) {
+                    Models::Later
+                } else {
+                    Models::NotAsked
+                };
+                if let Asked::Unable(why, _turn) = self.ask_claude(&row, turn, ask, models)? {
                     self.store_claude_answer(&row, Answer::none(why), None, ask)?;
+                } else {
+                    asked = true;
                 }
             }
         }
         let row = get(&handle.lock().expect("store poisoned"), id)?;
-        Ok(self.limit_result(id, row.account.limits, now()))
+        Ok((self.limit_result(id, row.account.limits, now()), asked))
     }
 
     /// Asks the client in the folder of `row` for the limits. What it says is stored, also when
     /// it comes after the caller has stopped waiting.
-    pub(super) fn ask_claude(&self, row: &AccountRecord, turn: Turn, ask: Ask) -> Result<Asked> {
+    pub(super) fn ask_claude(
+        &self,
+        row: &AccountRecord,
+        turn: Turn,
+        ask: Ask,
+        models: Models,
+    ) -> Result<Asked> {
         let timeout = self.accounts.vendor_timeout;
         let until = Instant::now() + timeout;
         if let Some(why) = claude_usage::unaskable(row) {
@@ -352,7 +414,12 @@ impl Service {
         let run = whole_run::run(
             &self.platform,
             &question.spec,
-            Some((claude_usage::CONTROL_REQUEST, look)),
+            Some(Input {
+                frame: claude_usage::CONTROL_REQUEST,
+                look,
+                follow: (models != Models::NotAsked)
+                    .then(|| claude_usage::list_follow_up(models == Models::Later)),
+            }),
             claude_usage::OUTPUT_BYTES,
             turn,
             until,
@@ -372,6 +439,9 @@ impl Service {
         };
         let said = answer.said;
         let gone = matches!(said, Some(Said::Nobody | Said::Refused));
+        if gone {
+            self.forget_claude_models(&row.account.id);
+        }
         if ask != Ask::Check || !gone {
             self.store_claude_answer(row, answer, Some(&question.version), ask)?;
         }
@@ -414,7 +484,7 @@ impl Service {
     fn store_claude_answer(
         &self,
         row: &AccountRecord,
-        answer: Answer,
+        mut answer: Answer,
         version: Option<&str>,
         ask: Ask,
     ) -> Result<()> {
@@ -446,6 +516,15 @@ impl Service {
         }
         self.require_account_home(row)?;
         self.require_account_home(&current)?;
+        // Only an answer that proves the sign-in has a list. It counts also where the account has
+        // no sign-in stored yet, as when it is added.
+        if let Some(list) = answer.list.take()
+            && current.account.kind == row.account.kind
+            && current.account.sign_in == row.account.sign_in
+        {
+            let lists = &self.accounts.model_catalogs.lists;
+            lists.keep(self.platform.paths.as_ref(), &current, list, now());
+        }
         // An answer from across a sign-in change belongs to neither sign-in.
         if current.account.kind != row.account.kind
             || current.account.sign_in != row.account.sign_in
@@ -455,6 +534,7 @@ impl Service {
         }
         let at = now();
         if let Some(said @ (Said::Nobody | Said::Refused)) = answer.said {
+            self.forget_claude_models(id);
             let sign_in = ended(&current.account.sign_in, said == Said::Refused, at);
             store
                 .save_account_sign_in(&mut current, sign_in, at)
@@ -549,7 +629,7 @@ impl Service {
         let asked = if current.file_id == row.file_id && self.claude_proved(&current) {
             Asked::Said(Some(Said::Fresh), Some(turn))
         } else {
-            self.ask_claude(row, turn, Ask::Beside)?
+            self.ask_claude(row, turn, Ask::Beside, Models::NotAsked)?
         };
         let turn = match asked {
             Asked::Said(Some(Said::Nobody | Said::Refused), _) => return Ok(Live::Nobody),
@@ -604,7 +684,12 @@ impl Service {
         let turn = if signed_in {
             turn
         } else {
-            match self.ask_claude(row, turn, Ask::Check)? {
+            let models = if self.claude_models_wanted(row) {
+                Models::Waited
+            } else {
+                Models::NotAsked
+            };
+            match self.ask_claude(row, turn, Ask::Check, models)? {
                 // A person has asked, and a folder that is never asked has no other answer.
                 Asked::Unable(_, turn)
                 | Asked::Said(Some(Said::Fresh | Said::Nobody), Some(turn)) => turn,

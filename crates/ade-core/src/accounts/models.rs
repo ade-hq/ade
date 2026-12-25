@@ -16,6 +16,7 @@ impl Service {
         options.refresh_throttled = None;
         for row in &mut options.models {
             row.display_name = None;
+            row.resolved_id = None;
         }
         options.codex_hooks_question = None;
         Ok(options)

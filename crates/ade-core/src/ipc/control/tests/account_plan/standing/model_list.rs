@@ -1,0 +1,33 @@
+//! A role starts while Claude Code is still to be asked for its models (ADE-841).
+use std::time::Instant;
+
+use super::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_starts_while_the_list_of_models_is_awaited() {
+    if !has_a_probe() {
+        return;
+    }
+    let (_core, vendor, mut owner, pair) =
+        with_pair(looks_often("reading_min_interval_ms = 1\n")).await;
+    vendor.says(10, now() + 3_600_000);
+    vendor.stays.store(true, Ordering::SeqCst);
+    // The account has no list yet, so this reading leaves its client to be asked for one.
+    ok(&owner
+        .req("account.read_limits", json!({"account_id": pair.first.id}))
+        .await);
+    assert_eq!(
+        (vendor.asked(), vendor.listed.load(Ordering::SeqCst)),
+        (1, 0)
+    );
+    let asked = Instant::now();
+    let started = start(&mut owner, &pair.project, "dev").await;
+    let took = asked.elapsed();
+    assert_account(&started, &pair.first);
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert_eq!(vendor.listed.load(Ordering::SeqCst), 0);
+    wait("the list to be asked", || {
+        (vendor.listed.load(Ordering::SeqCst) == 1).then_some(())
+    })
+    .await;
+}

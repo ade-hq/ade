@@ -1347,11 +1347,17 @@ impl Service {
                     role_id: None,
                     project_id: None,
                 };
-                object(self.model_catalog_with_profile_status(
+                let result = self.model_catalog_with_profile_status(
                     call.features.account_profile_status,
                     &selection,
                     || self.refresh_model_catalog(principal, args),
-                )?)
+                )?;
+                // A refresh of Claude Code's list reads the account's limits with it.
+                if args.client == AccountClient::ClaudeCode {
+                    let scope = crate::pty::GateScope::Account(args.account_id.clone());
+                    self.pty.check_gates(self, scope);
+                }
+                object(result)
             }
             Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
             Request::AccountCheckSignIn(call) => {

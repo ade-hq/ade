@@ -10,7 +10,8 @@ use serde_json::{Number, Value};
 use super::{
     detection, home_state,
     launch::apply_environment,
-    whole_run::{After, Output},
+    model_catalog::claude_list,
+    whole_run::{After, FollowUp, Output},
 };
 use crate::{
     agents::claude::version_at_least,
@@ -32,6 +33,11 @@ pub(super) const CONTROL_REQUEST: &[u8] = concat!(
     "\n"
 ).as_bytes();
 pub(super) const OUTPUT_BYTES: usize = 1024 * 1024;
+/// When the list of models is asked for, after the numbers. The client asks the service for models
+/// that it does not know in the background, and has them only if it still runs when they come.
+const LIST_AFTER: Duration = Duration::from_secs(3);
+/// The client answers from what it has, in well under this.
+const LIST_BOUND: Duration = Duration::from_secs(2);
 /// Claude Code keeps the state of every project in this file, so it can be long.
 const STATE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_WINDOWS: usize = 32;
@@ -74,6 +80,8 @@ pub(super) struct Answer {
     pub(super) said: Option<Said>,
     /// Numbers of which the client's own copy did not say when they were given.
     pub(super) undated: Option<Vec<AccountLimitWindow>>,
+    /// The models, when they were asked for. Kept only of an answer that proves the sign-in.
+    pub(super) list: Option<claude_list::List>,
 }
 
 impl Answer {
@@ -84,19 +92,55 @@ impl Answer {
             read_at: None,
             said: None,
             undated: None,
+            list: None,
         }
     }
 }
 
-/// Why Claude Code is never asked in this folder, whoever is signed in there.
-pub(super) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
+/// The list of models as one more line to the client of the limits question. `early`: the caller
+/// takes the limits at once.
+pub(super) fn list_follow_up(early: bool) -> FollowUp {
+    FollowUp {
+        frame: claude_list::REQUEST,
+        answered: claude_list::answered,
+        after: LIST_AFTER,
+        bound: LIST_BOUND,
+        early,
+    }
+}
+
+/// Whether settings that an organisation manages can be in force in this folder. On Windows where
+/// they are is not looked up, so there it cannot be said that none are.
+pub(super) fn managed(home: &Path) -> bool {
     let managed = Path::new(match host_os() {
         HostOs::Linux => "/etc/claude-code",
         HostOs::Macos => "/Library/Application Support/ClaudeCode",
-        // Not built: where Windows keeps the managed settings is not looked up, and the probe's
-        // short environment has no SystemRoot.
-        HostOs::Windows => return Some(UsageNoneWhy::ClaudePlatformUnsupported),
+        HostOs::Windows => return true,
     });
+    ![
+        managed.join("managed-settings.json"),
+        managed.join("managed-settings.d"),
+        managed.join("managed-mcp.json"),
+        home.join("remote-settings.json"),
+        home.join("remote-settings-consent.json"),
+    ]
+    .iter()
+    .all(|path| matches!(path.try_exists(), Ok(false)))
+        || host_os() == HostOs::Macos
+            && !matches!(
+                Path::new("/Library/Managed Preferences/com.anthropic.claudecode.plist")
+                    .try_exists(),
+                Ok(false)
+            )
+}
+
+/// Why Claude Code is never asked in this folder, whoever is signed in there.
+pub(super) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
+    // Not built: where Windows keeps the managed settings is not looked up, and the probe's short
+    // environment has no SystemRoot.
+    if host_os() == HostOs::Windows {
+        return Some(UsageNoneWhy::ClaudePlatformUnsupported);
+    }
     let home = row.canonical.as_path();
     if let Some((UsageNoneWhy::ClaudePlanUnsupported, _)) = row.limit_failure {
         return Some(UsageNoneWhy::ClaudePlanUnsupported);
@@ -104,21 +148,7 @@ pub(super) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     let askable = row.account.kind == AccountKind::Subscription
         && home_state(home) == HomeState::Ok
         // Safe mode and disableAllHooks can leave managed hooks active.
-        && [
-            managed.join("managed-settings.json"),
-            managed.join("managed-settings.d"),
-            managed.join("managed-mcp.json"),
-            home.join("remote-settings.json"),
-            home.join("remote-settings-consent.json"),
-        ]
-        .iter()
-        .all(|path| matches!(path.try_exists(), Ok(false)))
-        && (host_os() != HostOs::Macos
-            || matches!(
-                Path::new("/Library/Managed Preferences/com.anthropic.claudecode.plist")
-                    .try_exists(),
-                Ok(false)
-            ));
+        && !managed(home);
     (!askable).then_some(UsageNoneWhy::ProbeNotEligible)
 }
 
@@ -225,11 +255,11 @@ pub(super) fn after_answer(output: &[u8], state: &Path, asked: i64, last: bool) 
     if windows.is_some() && given.is_none() && !last {
         return None;
     }
-    let over = |given: i64| (asked..=now()).contains(&given) || asked - given > PROOF_MS;
-    Some(if nothing || given.is_some_and(over) {
-        After::Leaves
-    } else {
-        After::CanRenew(given)
+    Some(match given {
+        _ if nothing => After::Leaves,
+        Some(given) if (asked..=now()).contains(&given) => After::Proved(given),
+        Some(given) if asked - given > PROOF_MS => After::Leaves,
+        given => After::CanRenew(given),
     })
 }
 
@@ -279,7 +309,11 @@ pub(super) fn answer_given(
     if let Outcome::Reading(_, windows) = &answer.outcome {
         answer.read_at = given(windows).filter(|given| *given <= now());
         match answer.read_at {
-            Some(given) if given >= asked => answer.said = Some(Said::Fresh),
+            Some(given) if given >= asked => {
+                answer.said = Some(Said::Fresh);
+                let client = AccountClient::ClaudeCode.definition();
+                answer.list = claude_list::parse(&bytes, client.capabilities.effort_options);
+            }
             Some(_) => {}
             None => {
                 answer.undated = Some(windows.clone());

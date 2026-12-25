@@ -227,7 +227,13 @@ test("coalesces reads and refreshes within one subscription and request scope", 
   }
 });
 
-test.each(["configured", "vendor_api", "vendor_cache"] as const)(
+test.each([
+  "configured",
+  "vendor_api",
+  "vendor_cache",
+  "vendor_client",
+  "documented",
+] as const)(
   "only the visible Model menu polls %s and never refreshes from a tick",
   async (source) => {
     vi.useFakeTimers();

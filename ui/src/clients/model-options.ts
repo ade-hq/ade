@@ -225,7 +225,9 @@ export function createModelOptions(
         source === "vendor_cache" ||
         source === "vendor_api" ||
         source === "configured" ||
-        (codex && source === "vendor_client");
+        // A list can come a few seconds after the first answer.
+        source === "vendor_client" ||
+        source === "documented";
       const recoverable =
         source === null &&
         (refreshable ||

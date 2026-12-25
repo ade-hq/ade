@@ -102,10 +102,13 @@ function createRuleSuggestions(
           row.kind === catalog.account_kind,
       );
     if (!account) return;
+    // These names are of no account.
     const label =
-      catalog.status === "ready"
-        ? text.defaultSuggestions(account.label)
-        : text.lastKnownSuggestions(account.label);
+      catalog.source === "documented"
+        ? strings.modelPicker.documented
+        : catalog.status === "ready"
+          ? text.defaultSuggestions(account.label)
+          : text.lastKnownSuggestions(account.label);
     return { options, label };
   });
   let openMenus = 0;

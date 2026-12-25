@@ -10,6 +10,7 @@ mod failback;
 mod goes_on;
 mod limit_move;
 mod missing_package;
+mod model_list;
 mod restart;
 mod resumed;
 mod stopped_work;
@@ -30,6 +31,10 @@ struct Vendor {
     seven_day: Mutex<Option<(u64, i64)>>,
     /// The client keeps no time of its numbers.
     undated: AtomicBool,
+    /// The client stays after its answer until its input is closed, as the real one does.
+    stays: AtomicBool,
+    /// How often a client that stayed was given a second line.
+    listed: AtomicUsize,
 }
 
 impl Vendor {
@@ -100,6 +105,15 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         return;
                     }
                     claude_answers::answer_to(&ctx, &request, limits);
+                    while double.stays.load(Ordering::SeqCst) {
+                        match ctx.next_event(true, BOUND) {
+                            Ok(Event::Input(_)) => {
+                                double.listed.fetch_add(1, Ordering::SeqCst);
+                            }
+                            Ok(Event::Eof | Event::Signal(_)) | Err(_) => break,
+                            Ok(Event::Tick | Event::Resize(_)) => {}
+                        }
+                    }
                 }
                 _ => {
                     let session = args
