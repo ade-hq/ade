@@ -65,6 +65,9 @@ struct StandIn {
     used_up: Mutex<Vec<String>>,
     /// What the model was asked in the agents' turns, as the account and the whole conversation.
     turns: Mutex<Vec<(String, Vec<Value>)>>,
+    /// How many answers the model has given. Each has ids of its own, as at the real service: the
+    /// client takes answers with one id for one.
+    spoken: Mutex<u64>,
     reset: DateTime<Utc>,
 }
 
@@ -104,6 +107,7 @@ fn stand_in() -> &'static StandIn {
         ran_out: Mutex::default(),
         used_up: Mutex::default(),
         turns: Mutex::default(),
+        spoken: Mutex::default(),
         reset: Utc::now() + TimeDelta::hours(3),
     });
     STARTED.get_or_init(|| {
@@ -284,6 +288,10 @@ impl StandIn {
     fn speaks(&self, request: &Request) -> String {
         let (account, asked) = (&request.account, &request.body);
         let windows = self.windows(account);
+        let mut spoken = self.spoken.lock().unwrap();
+        *spoken += 1;
+        let number = *spoken;
+        drop(spoken);
         // The client's own small questions, a title for one, carry no tools.
         let mut opens_wait = false;
         if asked["tools"]
@@ -295,6 +303,7 @@ impl StandIn {
             opens_wait = self.manner(account).opens_wait
                 && news.contains(WAIT)
                 && !news.contains("tool_result");
+            println!("stand-in: a turn of {account:?} opens the wait: {opens_wait}");
             self.turns.lock().unwrap().push((account.clone(), messages));
         }
         if self.is_used_up(account) {
@@ -309,7 +318,7 @@ impl StandIn {
             let input = json!({"command": WAIT, "description": "Wait for messages",
                 "run_in_background": true});
             let block = |input: &Value| {
-                json!({"type": "tool_use", "id": "toolu_standin",
+                json!({"type": "tool_use", "id": format!("toolu_{number}"),
                 "name": "Bash", "input": input})
             };
             let delta = json!({"type": "input_json_delta", "partial_json": input.to_string()});
@@ -320,9 +329,9 @@ impl StandIn {
             (block("ok"), block(""), delta, "end_turn")
         };
         let usage = json!({"input_tokens": 1, "output_tokens": 1});
-        let mut message = json!({"id": "msg_standin", "type": "message", "role": "assistant",
-            "model": asked["model"], "stop_reason": null, "stop_sequence": null,
-            "content": [], "usage": usage});
+        let mut message = json!({"id": format!("msg_{number}"), "type": "message",
+            "role": "assistant", "model": asked["model"], "stop_reason": null,
+            "stop_sequence": null, "content": [], "usage": usage});
         if asked["stream"] != true {
             message["stop_reason"] = json!(end);
             message["content"] = json!([block]);
@@ -861,6 +870,10 @@ fn a_team_at_its_limit_goes_on_with_the_second_account() {
     let mut core = core();
     let (first, first_home) = account(&mut core, "team-first");
     let (second, second_home) = account(&mut core, "team-second");
+    // With a copy of the last minute the client would stay in the folder for 31 s, and the agents
+    // would wait for its end (accounts.md 1.5).
+    let then = given(&second_home) - TimeDelta::minutes(10).num_milliseconds();
+    change_kept(&second_home, |kept| kept[GIVEN] = json!(then));
     for word in ["team-first", "team-second"] {
         let opens = Manner {
             opens_wait: true,
