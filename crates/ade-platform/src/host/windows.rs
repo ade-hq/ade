@@ -78,8 +78,8 @@ fn vendor_backends(vendor: u16) -> Option<Vec<GpuBackend>> {
 fn address_id(bus: u32, address: u32) -> Option<String> {
     pci_id(
         u8::try_from(bus).ok()?,
-        u8::try_from(address >> 16).ok()?,
         u8::try_from(address & 0xffff).ok()?,
+        u8::try_from(address >> 16).ok()?,
     )
 }
 
@@ -89,14 +89,7 @@ fn address_id(bus: u32, address: u32) -> Option<String> {
 /// words Windows translates; either way only the three numbers count, in this order.
 fn location_id(location: &str) -> Option<String> {
     let location = location.trim();
-    let numbers = match location
-        .strip_suffix(')')
-        .and_then(|rest| rest.rsplit_once('('))
-    {
-        Some((_, numbers)) => numbers,
-        None if location.starts_with('@') => return None,
-        None => location,
-    };
+    let numbers = location;
     let mut numbers = numbers
         .split(|character: char| !character.is_ascii_digit())
         .filter(|part| !part.is_empty());
