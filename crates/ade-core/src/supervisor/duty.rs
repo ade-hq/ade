@@ -1010,8 +1010,8 @@ fn attempt_failed(
         let began = store
             .generation(&episode.terminal_id, episode.current_generation)?
             .map(|launched| launched.started_at);
-        let reset = left_bound_reset(store, &episode)?
-            .filter(|reset| began.is_some_and(|began| began < *reset));
+        let reset =
+            left_bound_reset(store, &episode)?.filter(|reset| began.is_some() && *reset > at);
         let Some(reset) = reset else {
             return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
         };
