@@ -219,6 +219,7 @@ async fn the_return_to_the_first_account_waits_for_a_command_that_costs_nothing(
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let reset = far_reset();
+        tokio::time::sleep(Duration::from_secs(6)).await; // PROBE: the step before the reset is late
         let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
         let current = json!({"id": first["terminal"]["id"], "generation": 2});
         let paid = "UPDATE accounts SET overage = ?1 WHERE id = ?2";

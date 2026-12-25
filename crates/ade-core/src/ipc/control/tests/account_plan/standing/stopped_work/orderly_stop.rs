@@ -435,6 +435,7 @@ async fn an_agent_whose_way_back_in_a_new_session_ends_with_the_core_is_told_onc
 async fn way_back_ends_with_the_core(in_a_new_session: bool) {
     let mut team = Team::of("").await;
     let reset = now() + 5_000;
+    tokio::time::sleep(Duration::from_secs(6)).await; // PROBE: the step before the reset is late
     let (started, away, mut peer) =
         move_at_gate(&team.core, &mut team.owner, &team.pair, reset).await;
     let work = team.lead.gives(&started).await;

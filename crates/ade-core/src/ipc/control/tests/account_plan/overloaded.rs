@@ -517,6 +517,7 @@ async fn a_return_waits_for_the_model_and_keeps_its_one_chance() {
     idle(&core, &mut peer, terminal, &launch).await;
     let reset = now() + 5_000;
     pair.first.reading(&core, 100, reset);
+    tokio::time::sleep(Duration::from_secs(6)).await; // PROBE: the step before the reset is late
     check_gates(&core, &pair.project);
     let away = last_launch(&core);
     assert_resume(&away, &pair.second, &launch);
