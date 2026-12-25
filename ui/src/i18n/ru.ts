@@ -338,6 +338,11 @@ export const ru: typeof en = {
   },
   core: {
     connecting: "Подключаемся к ядру adehq…",
+    /** One browser holds one connection: another window has it (ADE-748). */
+    elsewhere: {
+      line: "adehq открыт в другом окне. Здесь данные не обновляются.",
+      take: "Продолжить здесь",
+    },
     nextTry: (seconds: number) =>
       `Следующая попытка через ${numbers.format(seconds)} с.`,
     trying: "Пробуем ещё раз…",
@@ -880,6 +885,7 @@ export const ru: typeof en = {
     },
     system: {
       connecting: "Ядро: подключаемся",
+      elsewhere: "Ядро: подключено в другом окне",
       failed: "Ядро: недоступно",
       starting: "Ядро: запускается",
       ready: "Ядро: работает",

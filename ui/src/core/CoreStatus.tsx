@@ -5,6 +5,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { Match, Show, Switch } from "solid-js";
 import {
   connectionProblem,
+  takesOver,
   type BuildCheck,
   type CoreActions,
 } from "../data/projects-source";
@@ -51,6 +52,16 @@ export function CoreStatus() {
                     {text.build.reconnect}
                   </button>
                 </Show>
+              </div>
+            )}
+          </Match>
+          <Match when={takesOver(actions().connection())}>
+            {(takeOver) => (
+              <div class="core-status" data-core="elsewhere">
+                <p role="status">{text.elsewhere.line}</p>
+                <button type="button" onClick={() => takeOver()()}>
+                  {text.elsewhere.take}
+                </button>
               </div>
             )}
           </Match>
@@ -193,6 +204,8 @@ export function CoreSystemState(props: { core: CoreActions }) {
         tone: startup.core === "degraded" ? "warn" : "muted",
       };
     const connection = props.core.connection();
+    if (takesOver(connection))
+      return { text: text.system.elsewhere, tone: "muted" };
     if (connectionProblem(connection))
       return { text: text.system.failed, tone: "danger" };
     if (connection.state === "connecting")

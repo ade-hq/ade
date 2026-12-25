@@ -13,6 +13,7 @@ import type { JSX } from "@solidjs/web";
 import {
   ProjectsSourceContext,
   connectionProblem,
+  takesOver,
   type CoreActions,
 } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
@@ -54,7 +55,9 @@ export function useCut(): () => boolean {
  * too while a page that was connected connects anew without a cause, as a
  * phone's page does when it comes back from the background (ADE-651), once the
  * values read last no longer stand (ADE-658, `terminalClient`). Before the
- * first snapshot nothing is shown that could be old, and nobody is away.
+ * first snapshot nothing is shown that could be old, and nobody is away. A
+ * window whose connection another one has knows it no more, though its values
+ * stand (ADE-748).
  */
 export function useAway(): () => boolean {
   const core = useCore();
@@ -64,7 +67,7 @@ export function useAway(): () => boolean {
     Boolean(
       core?.connection().state === "connecting" &&
       core.cachedProjects() !== null &&
-      !core.terminalClient(),
+      (!core.terminalClient() || takesOver(core.connection())),
     );
 }
 
