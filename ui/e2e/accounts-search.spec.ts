@@ -257,7 +257,28 @@ async function openMixed(page: Page, width: number, height: number) {
   };
 }
 
+// How far what scrolls around an element has scrolled.
+const scrolled = (element: Locator) =>
+  element.evaluate((node) => {
+    let left = 0;
+    let top = 0;
+    for (let at = node.parentElement; at; at = at.parentElement) {
+      left += at.scrollLeft;
+      top += at.scrollTop;
+    }
+    return { left, top };
+  });
+
+// A place in the page's own content: the case scrolls between some measures, as
+// a trial press brings a button into view.
+const inPage = async (element: Locator) => {
+  const box = await place(element);
+  const { left, top } = await scrolled(element);
+  return { ...box, x: box.x + left, y: box.y + top };
+};
+
 for (const [width, height] of [
+  [360, 780],
   [390, 844],
   [800, 600],
   [1440, 900],
@@ -269,7 +290,7 @@ for (const [width, height] of [
       annotation: {
         type: "why-widths",
         description:
-          "the head of a client is one line or two by the width of the card, and at 1440 only Antigravity's could grow",
+          "the head of a client is laid out by the width of the card: two lines kept at 360, one at 390 and 800, beside the name at 1440, where only Antigravity's could grow",
       },
     },
     async ({ page }, info) => {
@@ -278,7 +299,7 @@ for (const [width, height] of [
       // Three of Claude Code, one of Codex, one of Antigravity.
       await expect(rows).toHaveCount(5);
       const places = async () =>
-        Promise.all((await rows.all()).map((row) => place(row)));
+        Promise.all((await rows.all()).map((row) => inPage(row)));
       const before = await places();
       const frame = (name: string) =>
         shot(page, {
@@ -286,6 +307,7 @@ for (const [width, height] of [
           fullPage: true,
         });
       await frame("before-answer");
+      const atRest = await scrolled(screen);
 
       await releaseAnswers(page);
       await expect(
@@ -295,6 +317,8 @@ for (const [width, height] of [
         1,
       );
       expect(await places()).toEqual(before);
+      // The answer does not move the scroll either.
+      expect(await scrolled(screen)).toEqual(atRest);
       await frame("after-answer");
 
       // The link and the button are there by name, at their full size, and
@@ -311,6 +335,15 @@ for (const [width, height] of [
           exact: true,
         });
         expect((await place(install)).height).toBeGreaterThanOrEqual(44);
+        // Its box ends before the card or the warning under the head. At 1440
+        // Antigravity's head has no «⋯» to give the button its room.
+        if (width !== 1440) {
+          const box = await place(install);
+          const below = section.locator(".accounts-warning, .account").first();
+          expect(box.y + box.height).toBeLessThanOrEqual(
+            (await place(below)).y,
+          );
+        }
         await install.click({ trial: true });
       }
 
@@ -323,6 +356,8 @@ for (const [width, height] of [
       await expect(version).toHaveAttribute("aria-expanded", "false");
       expect(await places()).toEqual(before);
       const closed = await place(version);
+      await version.scrollIntoViewIfNeeded();
+      const atPress = await scrolled(screen);
       await version.click();
       await expect(version).toHaveAttribute("aria-expanded", "true");
       expect((await place(version)).height).toBeGreaterThan(closed.height);
@@ -333,6 +368,7 @@ for (const [width, height] of [
       await version.press("Enter");
       await expect(version).toHaveAttribute("aria-expanded", "false");
       expect(await places()).toEqual(before);
+      expect(await scrolled(screen)).toEqual(atPress);
 
       // The install button by keyboard: the offer opens under its client.
       const claude = screen.locator(
