@@ -21,6 +21,8 @@ type Scenario =
   | "staged"
   | "choice"
   | "firstGpuStart"
+  | "vllmInstall"
+  | "vllmRefused"
   | "older";
 
 const reviewedCatalogue = JSON.parse(
@@ -113,6 +115,25 @@ function managedOllama(): NonNullable<View["managed"]> {
   };
 }
 
+/** Linux with an empty vLLM slot, as core reports it with the pinned list. */
+function vllmRows(vllm: Partial<Row>): Row[] {
+  return [
+    row({
+      engine: "vllm",
+      backend: "rocm",
+      gpu: "verification_pending",
+      ...vllm,
+    }),
+    row({ engine: "strata", backend: "hip", gpu: "verification_pending" }),
+    row({
+      engine: "llama_server",
+      backend: "vulkan",
+      cpu_fallback: true,
+      gpu: "verification_pending",
+    }),
+  ];
+}
+
 const scenarios: Record<
   Exclude<Scenario, "older">,
   Pick<View, "engines" | "devices" | "managed" | "using_managed">
@@ -126,6 +147,19 @@ const scenarios: Record<
         install: "staged",
       }),
     ],
+    devices: [radeonCard(radeon)],
+  },
+  vllmInstall: {
+    engines: vllmRows({
+      download: {
+        download_bytes: 8_350_962_158,
+        installed_bytes: 20_339_331_072,
+      },
+    }),
+    devices: [radeonCard(radeon)],
+  },
+  vllmRefused: {
+    engines: vllmRows({ refusal: { code: "unsupported_card" } }),
     devices: [radeonCard(radeon)],
   },
   // Ollama under adehq is installed and stopped, as its row says, so the page
@@ -328,6 +362,8 @@ function bridge(
     scenario === "verified" ||
     scenario === "staged" ||
     scenario === "firstGpuStart" ||
+    scenario === "vllmInstall" ||
+    scenario === "vllmRefused" ||
     scenario === "choice"
       ? setup.scenarios[scenario]
       : {};
@@ -367,9 +403,10 @@ function bridge(
         target.progress = {
           phase: "downloading",
           downloaded_bytes: 1_200_000_000,
-          total_bytes: 4_800_000_000,
+          total_bytes: target.download?.download_bytes ?? 4_800_000_000,
           failure: null,
         };
+        delete target.download;
         delete target.failure;
         break;
       case "start":
@@ -911,6 +948,45 @@ test(
     await expect(cuda.getByRole("alert")).toHaveText(
       "Движок не запустился на этой карте. Освободите её память и повторите или попробуйте другой движок.",
     );
+  },
+);
+
+test(
+  "vLLM tells the size before Install, shows one progress, and a card it cannot run is sent elsewhere (ADE-808)",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await page.setViewportSize(sizes[0]);
+    await prepare(page);
+    const body = await visit(page, "vllmInstall");
+    const block = body.getByRole("region", {
+      name: words.ru.title,
+      exact: true,
+    });
+    const vllm = engineRow(block, "vLLM");
+    const install = vllm.getByRole("button", {
+      name: "Установить, 8,4 ГБ",
+      exact: true,
+    });
+    const space =
+      "На диске займёт 20 ГБ, во время установки нужно 29 ГБ свободного места.";
+    await expect(install).toHaveAccessibleDescription(space);
+    await expect(vllm.locator(".engines-space")).toHaveText(space);
+    await wordsIntact(block);
+    await install.click();
+    await expect(vllm.getByRole("progressbar")).toHaveAttribute(
+      "max",
+      "8350962158",
+    );
+    await expect(vllm.getByRole("button")).toHaveText([words.ru.cancel]);
+    await expect(vllm.locator(".engines-space")).toHaveCount(0);
+    await wordsIntact(block);
+
+    const refused = await visit(page, "vllmRefused");
+    const other = engineRow(refused, "vLLM");
+    await expect(other.locator("[data-refusal]")).toHaveText(
+      "vLLM не поддерживает эту видеокарту. Попробуйте Strata или llama-server.",
+    );
+    await expect(other.getByRole("button")).toHaveCount(0);
   },
 );
 
