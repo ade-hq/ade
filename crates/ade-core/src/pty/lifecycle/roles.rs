@@ -2938,7 +2938,7 @@ impl Manager {
                 prompt_from,
             },
         );
-        if result.is_ok() {
+        if result.is_ok() || result.is_err() {
             let mut store = store.lock().expect("store poisoned");
             crate::tasks::ended::started_again(service, &mut store, &session.id, by_person);
         }

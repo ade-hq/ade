@@ -2653,7 +2653,6 @@ fn apply_end(
 fn publish_exit(service: &Service, terminal: &crate::wire::terminals::Terminal, final_seq: u64) {
     if let Some(exit) = terminal.exit.clone() {
         // Every end of a generation passes here once (logging.md 3).
-        service.pty.look_for_ended_limits();
         tracing::info!(
             terminal = %terminal.id,
             generation = terminal.generation,
