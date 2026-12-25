@@ -470,3 +470,25 @@ fn a_worker_and_a_reviewer_stop_by_themselves_after_their_hand_ins() {
 fn an_agent_whose_hand_in_command_the_person_allowed_stops_by_itself() {
     hands_in_twice(true);
 }
+
+#[test]
+#[ignore = "probe only"]
+fn probe_queued_turns() {
+    for mode in ["early", "late", "late-compact", "late", "late-compact"] {
+        let mut bench = Bench::start(vec![
+            names("ALPHA", "Probe title"),
+            calls("ALPHA", "shell", json!({"command": "sleep 2"}), FEW),
+            says("ALPHA", "done", FEW),
+            says("NEXT", "ok", FEW),
+        ]);
+        let project = bench.project("one");
+        fs::write(project.path.join("ade861.mode"), mode).unwrap();
+        bench.launch(&project, "ALPHA begin", json!({}));
+        std::thread::sleep(Duration::from_secs(30));
+        let log = fs::read_to_string(&bench.core.log).unwrap();
+        println!("TIMES mode {mode}");
+        for line in log.lines().filter(|line| line.contains("ADE861")) {
+            println!("TIMES {line}");
+        }
+    }
+}

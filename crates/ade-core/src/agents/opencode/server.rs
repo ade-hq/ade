@@ -830,6 +830,27 @@ impl Endpoint {
         .map(drop)
     }
 
+    /// Probe only.
+    pub(crate) fn probe_mode(&self) -> String {
+        std::fs::read_to_string(self.cwd.join("ade861.mode")).unwrap_or_default()
+    }
+
+    /// Probe only.
+    pub(crate) async fn probe_queue(&self, id: &str, route: &str, mut payload: Value) {
+        payload["delivery"] = json!("queue");
+        let answer = response_ok(
+            self.request(Method::POST, &format!("/api/session/{id}/{route}"))
+                .json(&payload)
+                .timeout(PROMPT_TIMEOUT),
+        )
+        .await;
+        eprintln!(
+            "ADE861 queued {route} now={} ok={}",
+            crate::supervisor::now(),
+            answer.is_ok()
+        );
+    }
+
     /// Whether the session only waits: it has no work, no open request and no staged undo. The
     /// server is asked right before the core acts on an idle agent, since the monitor's last look
     /// can be seconds old.

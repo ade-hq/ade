@@ -733,6 +733,90 @@ async fn send_answers(
     }
 }
 
+static PROBE_MONITORS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PROBE_QUEUED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Probe only: one line per connection and loss of an event stream, over every case.
+fn probe_stream(what: &str, monitor: usize) {
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/ade861-stream.log")
+    {
+        let line = format!("{what} {}:{monitor} {}\n", std::process::id(), now());
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+/// Probe only: queues input behind turns and says how the server's activity stands after an end.
+fn probe_event(endpoint: &Endpoint, id: &str, event: &Value, at: i64) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let kind = event["type"].as_str().unwrap_or_default().to_owned();
+    if !(kind.starts_with("session.execution.")
+        || kind.starts_with("session.compaction.")
+        || kind == "session.step.ended")
+        || kind == "session.compaction.delta"
+    {
+        return;
+    }
+    let mode = endpoint.probe_mode();
+    if mode.is_empty() {
+        return;
+    }
+    let finish = event["data"]["finish"].as_str().unwrap_or("-").to_owned();
+    eprintln!("ADE861 {kind} created={at} heard={} finish={finish}", now());
+    let (endpoint, id) = (endpoint.clone(), id.to_owned());
+    if mode == "early" && kind == "session.execution.started" && PROBE_QUEUED.load(SeqCst) == 0 {
+        PROBE_QUEUED.store(1, SeqCst);
+        let (endpoint, id) = (endpoint.clone(), id.clone());
+        tokio::spawn(async move {
+            let next = |n: u8| serde_json::json!({"text": format!("NEXT{n}")});
+            endpoint.probe_queue(&id, "prompt", next(1)).await;
+            endpoint
+                .probe_queue(&id, "compact", serde_json::json!({}))
+                .await;
+            endpoint.probe_queue(&id, "prompt", next(2)).await;
+            endpoint.probe_queue(&id, "prompt", next(3)).await;
+        });
+    }
+    if mode != "early" && kind == "session.step.ended" && finish != "tool-calls" {
+        let n = PROBE_QUEUED.fetch_add(1, SeqCst);
+        if n < 8 {
+            let (endpoint, id, mode) = (endpoint.clone(), id.clone(), mode.clone());
+            tokio::spawn(async move {
+                if mode == "late-compact" {
+                    endpoint
+                        .probe_queue(&id, "compact", serde_json::json!({}))
+                        .await;
+                }
+                let next = serde_json::json!({"text": format!("NEXT{n}")});
+                endpoint.probe_queue(&id, "prompt", next).await;
+            });
+        }
+    }
+    if kind == "session.execution.succeeded" || kind == "session.execution.failed" {
+        tokio::spawn(async move {
+            let mut samples: Vec<(i64, i64, bool)> = Vec::new();
+            loop {
+                let sent = now() - at;
+                if sent > 2000 {
+                    break;
+                }
+                let Ok(active) = endpoint.active().await else {
+                    break;
+                };
+                let active = active["data"].get(&id).is_some();
+                if samples.last().is_none_or(|last| last.2 != active) {
+                    samples.push((sent, now() - at, active));
+                }
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+            eprintln!("ADE861 after-end created={at} changes(sent,got,active)={samples:?}");
+        });
+    }
+}
+
 async fn follow(
     endpoint: Endpoint,
     id: String,
@@ -742,6 +826,7 @@ async fn follow(
     mut drain: tokio::sync::mpsc::UnboundedReceiver<mpsc::SyncSender<()>>,
 ) {
     let mut ready = Some(ready);
+    let probe = PROBE_MONITORS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     loop {
         if let Ok((mut stream, mut pending)) =
             tokio::time::timeout(CONNECT_BOUND, connect(&endpoint))
@@ -751,6 +836,7 @@ async fn follow(
             if let Some(ready) = ready.take() {
                 let _ = ready.send(());
             }
+            probe_stream("connected", probe);
             for_each_event(&mut pending, |event| {
                 receive_event(&endpoint, &id, &snapshot, boundary, &event);
             });
@@ -782,6 +868,7 @@ async fn follow(
                 }
             }
         }
+        probe_stream("lost-or-no-connect", probe);
         {
             let mut state = snapshot.lock().expect("OpenCode reports poisoned");
             state.state = Some(AdapterState::Unknown);
@@ -932,6 +1019,9 @@ fn receive_event(
         state.refused = None;
     }
     let shown = state.shown(launch) == id;
+    if shown {
+        probe_event(endpoint, id, event, at);
+    }
     if by_the_person(event) && state.going_to(launch) != id && valid_id(id) {
         state.opened.push(id.to_owned());
         if !shown {
