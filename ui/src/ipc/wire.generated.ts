@@ -741,6 +741,7 @@ export type Wire = {
       };
       result: {
         phone: boolean;
+        text?: string;
       };
       idempotent: false;
     };
@@ -3631,6 +3632,7 @@ export type Common_event_wait_result = {
     message?: Common_TaskMail;
   }[];
   messages: Common_TaskMail[];
+  note?: string;
   now: Common_Timestamp;
 };
 

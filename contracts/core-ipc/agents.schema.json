@@ -534,7 +534,15 @@
         "result": {
           "type": "object",
           "required": ["phone"],
-          "properties": { "phone": { "type": "boolean" } }
+          "properties": {
+            "phone": { "type": "boolean" },
+            "text": {
+              "description": "What the agent gets with the begin of its turn. Only for a role of Antigravity CLI without an open wait.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            }
+          }
         }
       }
     },

@@ -186,41 +186,61 @@ fn antigravity_stop() -> ReportNotification {
     stop
 }
 
+/// Event: a person has a check of their own at each `Stop`. After an answer of ours the client would
+/// run no other `Stop` hook.
 #[tokio::test]
-async fn antigravity_gets_the_words_in_its_own_form() {
+async fn antigravitys_stop_is_reported_and_asks_for_nothing() {
     let (hook, [mut core, _other]) = Hook::new();
     let report = antigravity_stop();
-    let text = open_wait::REQUEST;
-    let (output, ()) = tokio::join!(hook.output(&report), async {
-        asked(&mut core).await;
-        answer(&mut core, json!({"result": {"text": text}})).await;
-        assert_eq!(read(&mut core).await, None);
-    });
-    assert_eq!(
-        output,
-        Some(json!({"decision": "continue", "reason": text}))
-    );
+    let (output, ()) = tokio::join!(hook.output(&report), reported(&mut core));
+    assert_eq!(output, None);
 }
 
-/// Event: a version of the client drops the field. Asked at every `Stop`, the agent would go on
-/// without end, and each round is a paid turn.
+/// The first call of the model in a turn, by the recording (adapters.md 6.5).
+fn antigravity_begin() -> ReportNotification {
+    let mut begin = antigravity_stop();
+    begin.args.event = Some("PreInvocation".into());
+    let payload = &mut begin.args.payload;
+    payload.insert("hookEventName".into(), json!("PreInvocation"));
+    payload.insert("invocationNum".into(), json!(0));
+    begin
+}
+
+#[tokio::test]
+async fn the_words_for_antigravity_come_after_the_report_of_the_begin_and_in_its_own_form() {
+    let text = open_wait::BEGIN;
+    let words = json!({"injectSteps": [{"systemMessage": {"systemMessage": text}}]});
+    for (result, output) in [
+        (json!({"phone": false, "text": text}), Some(words)),
+        (json!({"phone": false}), None),
+    ] {
+        let (hook, [mut core, _other]) = Hook::new();
+        let report = antigravity_begin();
+        let (printed, ()) = tokio::join!(hook.output(&report), async {
+            let report = read(&mut core).await.unwrap();
+            assert_eq!(report["op"], "adapter.report");
+            let request = read(&mut core).await.unwrap();
+            assert_eq!(request["op"], PROMPT_CONTEXT_OP);
+            let answer = json!({"t": "res", "id": 1, "ok": true, "ev": 1, "result": result});
+            core.send(&answer.to_string()).await.unwrap();
+        });
+        assert_eq!(printed, output);
+    }
+}
+
+/// What a hook adds stays in the conversation, so more than one text in a turn would pile up.
 #[test]
-fn antigravity_is_not_asked_where_its_stop_does_not_say_that_no_hook_has_sent_it_on() {
-    let asked = |stop: &ReportNotification| stop_context_args(&stop.args).is_some();
-    assert!(asked(&antigravity_stop()));
-    let mut unsaid = antigravity_stop();
-    unsaid.args.payload.remove("continuationActive");
-    assert!(!asked(&unsaid));
+fn only_the_first_call_of_a_turn_of_the_sessions_own_agent_asks_for_words() {
+    let asks = |report: &ReportNotification| prompt_context_args(&report.args).is_some();
+    assert!(asks(&antigravity_begin()));
+    assert!(!asks(&antigravity_stop()));
     for (field, value) in [
-        ("continuationActive", json!(true)),
-        ("continuationActive", Value::Null),
-        // Its limit is reached: the report of that must not wait for another try.
-        ("terminationReason", json!("ERROR")),
-        // The end of a subagent is no end of the session's own turn.
+        ("invocationNum", json!(1)),
+        ("invocationNum", Value::Null),
         ("rootConversationId", json!("another")),
     ] {
-        let mut stop = antigravity_stop();
-        stop.args.payload.insert(field.into(), value.clone());
-        assert!(!asked(&stop), "{field}: {value}");
+        let mut later = antigravity_begin();
+        later.args.payload.insert(field.into(), value.clone());
+        assert!(!asks(&later), "{field}: {value}");
     }
 }

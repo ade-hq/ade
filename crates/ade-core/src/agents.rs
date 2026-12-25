@@ -286,58 +286,43 @@ async fn hook_output<S: AsyncRead + AsyncWrite + Send + Unpin>(
         });
         match asked.await.ok().flatten() {
             // The agent goes on in the same turn, so this `Stop` is no end to report.
-            Some((_, Some(text))) => return Some(stop_hook_output(report.args.source, &text)),
+            Some((_, Some(text))) => return Some(stop_hook_output(&text)),
             Some((open, None)) => wire = Some(open),
             None => {}
         }
     }
-    let phone = tokio::time::timeout(FORWARD_BOUND, async {
+    let said = tokio::time::timeout(FORWARD_BOUND, async {
         let wire = match wire {
             Some(wire) => wire,
             None => connect().await?,
         };
         forward(wire, report).await
     });
-    let phone = phone.await.ok().flatten().unwrap_or(false);
-    phone.then(phone_hook_output)
+    let said = said.await.ok().flatten()?;
+    if said.phone {
+        return Some(phone_hook_output());
+    }
+    said.text.as_deref().map(begin_hook_output)
 }
 
-fn prompt_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
-    matches!(
-        report.source,
-        AdapterReportSource::ClaudeHook | AdapterReportSource::CodexHook
-    )
-    .then(|| root_hook_args(report, "UserPromptSubmit"))?
+pub(crate) fn prompt_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
+    match report.source {
+        AdapterReportSource::ClaudeHook | AdapterReportSource::CodexHook => {
+            root_hook_args(report, "UserPromptSubmit")
+        }
+        AdapterReportSource::AntigravityHook => antigravity_begin_args(report),
+        _ => None,
+    }
 }
 
-/// A `Stop` that names the agent's open wait has nothing to ask the core for (tasks.md 3.3).
-pub(crate) fn stop_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
-    let wakes = open_wait::wakes(report.source.client())?;
-    if open_wait::named(&report.payload) {
-        return None;
-    }
-    if report.source == AdapterReportSource::AntigravityHook {
-        return antigravity_stop_args(report);
-    }
-    let mut args = root_hook_args(report, "Stop")?;
-    // An older core refuses the field, so it goes only where the core needs it.
-    if matches!(wakes.once, open_wait::Once::Id) {
-        let id = report.payload.get("prompt_id").and_then(Value::as_str);
-        args.prompt_id = id.filter(|id| !id.is_empty()).map(str::to_owned);
-    }
-    Some(args)
-}
-
-/// The same of Antigravity (docs/contracts/adapters.md 6.5). Each answer is one more call of the
-/// model, so a `Stop` that does not say `continuationActive: false` is not asked for: an agent that
-/// was sent on at every `Stop` would never end its turn. Neither is one that failed.
-fn antigravity_stop_args(report: &ReportArgs) -> Option<PromptContextArgs> {
+/// The first call of the model in a turn of the session's own agent (docs/contracts/adapters.md
+/// 6.5). What a hook adds stays in the conversation, so the later calls of the turn add nothing.
+fn antigravity_begin_args(report: &ReportArgs) -> Option<PromptContextArgs> {
     let said = |name: &str| report.payload.get(name);
     let session_id = said("conversationId")?.as_str()?;
     if report.truncated
-        || report.event.as_deref() != Some("Stop")
-        || said("continuationActive")?.as_bool()?
-        || said("terminationReason")?.as_str()? != "NO_TOOL_CALL"
+        || report.event.as_deref() != Some("PreInvocation")
+        || said("invocationNum")?.as_u64()? != 0
         || said("rootConversationId")?.as_str()? != session_id
     {
         return None;
@@ -349,6 +334,22 @@ fn antigravity_stop_args(report: &ReportArgs) -> Option<PromptContextArgs> {
         session_id: session_id.into(),
         prompt_id: None,
     })
+}
+
+/// A `Stop` that names the agent's open wait has nothing to ask the core for (tasks.md 3.3).
+/// Antigravity's never asks: after an answer the client runs no other `Stop` hook.
+pub(crate) fn stop_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
+    let wakes = open_wait::wakes(report.source.client())?;
+    if open_wait::named(&report.payload) {
+        return None;
+    }
+    let mut args = root_hook_args(report, "Stop")?;
+    // An older core refuses the field, so it goes only where the core needs it.
+    if !wakes.reports_begin {
+        let id = report.payload.get("prompt_id").and_then(Value::as_str);
+        args.prompt_id = id.filter(|id| !id.is_empty()).map(str::to_owned);
+    }
+    Some(args)
 }
 
 /// Only the session's own agent, not one that it started.
@@ -383,10 +384,12 @@ fn phone_hook_output() -> Value {
     })
 }
 
-fn stop_hook_output(source: AdapterReportSource, text: &str) -> Value {
-    if source == AdapterReportSource::AntigravityHook {
-        return json!({"decision": "continue", "reason": text});
-    }
+/// Antigravity's form of a text for the agent before the call of the model.
+fn begin_hook_output(text: &str) -> Value {
+    json!({"injectSteps": [{"systemMessage": {"systemMessage": text}}]})
+}
+
+fn stop_hook_output(text: &str) -> Value {
     json!({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": text}})
 }
 
@@ -408,7 +411,7 @@ async fn stop_context<S: AsyncRead + AsyncWrite + Send + Unpin>(
 async fn forward<S: AsyncRead + AsyncWrite + Send + Unpin>(
     mut wire: Local<S>,
     report: &ReportNotification,
-) -> Option<bool> {
+) -> Option<PromptContextResult> {
     let prompt = prompt_context_args(&report.args);
     // Claude's prompt report supplies lifecycle evidence. Codex's prompt hook
     // only asks for context and does not produce an adapter state report.
@@ -424,8 +427,7 @@ async fn forward<S: AsyncRead + AsyncWrite + Send + Unpin>(
         if answer["ok"] != true {
             return None;
         }
-        let result: PromptContextResult = serde_json::from_value(answer["result"].take()).ok()?;
-        return Some(result.phone);
+        return serde_json::from_value(answer["result"].take()).ok();
     }
     // The core handles a notification before it reads the connection's next frame, so the answer
     // to this request is the report's disposition: the forwarder, whose parent admits a Codex
@@ -435,7 +437,7 @@ async fn forward<S: AsyncRead + AsyncWrite + Send + Unpin>(
         json!({"t": "req", "id": 1, "op": "core.status", "args": {}}),
     )
     .await?;
-    Some(false)
+    None
 }
 
 #[cfg(test)]

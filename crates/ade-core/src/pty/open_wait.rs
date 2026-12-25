@@ -11,7 +11,7 @@ use super::{Manager, Running, Session, State};
 use crate::{
     agents::{
         antigravity,
-        open_wait::{self, Once},
+        open_wait::{self, Wakes},
     },
     claude::Generation,
     store::{Store, StoreError},
@@ -35,7 +35,19 @@ pub(super) struct OpenWait {
     /// The agent counts as at work only because its wait has ended: that begins a turn, and the
     /// client does not report it.
     woken: bool,
+    /// The message that begins the next turn says itself that the role needs a wait.
+    told: bool,
     deaf: bool,
+}
+
+impl OpenWait {
+    /// `told`: the launch has a first message. It ends with the lines about the wait.
+    pub(super) fn new(told: bool) -> Self {
+        Self {
+            told,
+            ..Self::default()
+        }
+    }
 }
 
 /// A stop, a restart or a move of the role that waits until its turn ends.
@@ -184,18 +196,7 @@ impl Manager {
         self.stop_request_of(service, args, now())
     }
 
-    /// Whether the client of this tab does not name its commands at a `Stop`.
-    pub(crate) fn stop_names_no_commands(&self, args: &PromptContextArgs) -> bool {
-        let process = self
-            .get(&args.terminal_id)
-            .and_then(|session| session.running());
-        process
-            .and_then(|process| process.agent.as_ref().map(|agent| agent.client()))
-            .and_then(open_wait::wakes)
-            .is_some_and(|wakes| !wakes.names_commands)
-    }
-
-    /// The same as `stop_request` for such a client.
+    /// The same for a client whose `Stop` does not name its commands.
     pub(crate) async fn stop_request_after_look(
         &self,
         service: &Service,
@@ -215,6 +216,62 @@ impl Manager {
         args: &PromptContextArgs,
         received: i64,
     ) -> Option<String> {
+        self.without_wait(service, args, |store, mut adapter, process, wakes| {
+            if adapter.last_stop.is_some_and(|stop| stop >= received) {
+                return None;
+            }
+            // Without the client's id nothing tells its turns apart, and then nobody is asked.
+            let turn = if wakes.reports_begin {
+                adapter.last_prompt_submit.unwrap_or_default().to_string()
+            } else {
+                args.prompt_id.clone()?
+            };
+            {
+                let mut wait = process.open_wait.lock().ok()?;
+                if wait.asked.as_ref() == Some(&turn) {
+                    return None;
+                }
+                wait.asked = Some(turn);
+            }
+            let before = adapter.binding.clone();
+            adapter.goes_on(now());
+            if adapter.binding != before {
+                store.save_claude(&args.terminal_id, &adapter).ok()?;
+                process.adapter_dirty.store(true, Ordering::Release);
+            }
+            process.last_task_report.store(now(), Ordering::Release);
+            let unread = crate::tasks::mail::role_unread(service, store, &adapter.binding.role_id);
+            Some(open_wait::request(unread.unwrap_or_default(), &wakes))
+        })
+    }
+
+    /// The words for a role without an open wait at the begin of its turn, for a client with
+    /// `in_texts`. `None` where the message that began the turn has said it.
+    pub(crate) fn begin_request(
+        &self,
+        service: &Service,
+        args: &PromptContextArgs,
+    ) -> Option<String> {
+        let process = self
+            .get(&args.terminal_id)?
+            .running()
+            .filter(|process| process.generation == args.generation)?;
+        if std::mem::take(&mut process.open_wait.lock().ok()?.told) {
+            return None;
+        }
+        self.without_wait(service, args, |_, _, _, wakes| {
+            wakes.in_texts.then(|| open_wait::BEGIN.into())
+        })
+    }
+
+    /// What `say` gives for the verified session of a role that keeps a wait open, while the core
+    /// knows none of it and is not about to end the agent or to move it.
+    fn without_wait<T>(
+        &self,
+        service: &Service,
+        args: &PromptContextArgs,
+        say: impl FnOnce(&mut Store, Generation, &Running, Wakes) -> Option<T>,
+    ) -> Option<T> {
         let session = self.get(&args.terminal_id)?;
         let _lifecycle = session.lifecycle.lock().ok()?;
         let process = session
@@ -229,11 +286,10 @@ impl Manager {
         if row.state != State::Running || row.generation != args.generation {
             return None;
         }
-        let mut adapter = store.claude_generation(&row.id, row.generation).ok()??;
+        let adapter = store.claude_generation(&row.id, row.generation).ok()??;
         if adapter.binding.session.verification != AdapterVerification::Verified
             || adapter.binding.session.id.as_deref() != Some(args.session_id.as_str())
             || !adapter.profile.current()
-            || adapter.last_stop.is_some_and(|stop| stop >= received)
             || !self.keeps_wait(&store, &adapter, &row.id)
             || store
                 .unfinished_handover(&adapter.binding.role_id)
@@ -248,28 +304,35 @@ impl Manager {
         }
         let role = store.role(&adapter.binding.role_id).ok()??;
         let wakes = open_wait::wakes(role.client)?;
-        // Without the client's id nothing tells its turns apart, and then nobody is asked.
-        let turn = match wakes.once {
-            Once::Begin => Some(adapter.last_prompt_submit.unwrap_or_default().to_string()),
-            Once::Id => Some(args.prompt_id.clone()?),
-            Once::Told => None,
-        };
-        if let Some(turn) = turn {
-            let mut wait = process.open_wait.lock().ok()?;
-            if wait.asked.as_ref() == Some(&turn) {
-                return None;
-            }
-            wait.asked = Some(turn);
+        say(&mut store, adapter, &process, wakes)
+    }
+
+    /// The last line of what the wait of this generation brings, for a client with `in_texts`.
+    pub(crate) fn wait_note(
+        &self,
+        service: &Service,
+        terminal: &str,
+        generation: u64,
+        letters: usize,
+    ) -> Option<String> {
+        let process = self
+            .get(terminal)?
+            .running()
+            .filter(|process| process.generation == generation)?;
+        let store = service.store_handle()?;
+        let adapter = store
+            .lock()
+            .ok()?
+            .claude_generation(terminal, generation)
+            .ok()??;
+        if !open_wait::wakes(adapter.binding.client)?.in_texts {
+            return None;
         }
-        let before = adapter.binding.clone();
-        adapter.goes_on(now());
-        if adapter.binding != before {
-            store.save_claude(&row.id, &adapter).ok()?;
-            process.adapter_dirty.store(true, Ordering::Release);
+        // Only the end of a wait beside an idle client begins a turn.
+        if adapter.binding.state == AdapterState::WaitingInput {
+            process.open_wait.lock().ok()?.told = true;
         }
-        process.last_task_report.store(now(), Ordering::Release);
-        let unread = crate::tasks::mail::role_unread(service, &store, &adapter.binding.role_id);
-        Some(open_wait::request(unread.unwrap_or_default(), &wakes))
+        Some(open_wait::again(letters))
     }
 
     /// The core ends a wait of this generation with an answer. The client then begins a turn, and

@@ -679,6 +679,7 @@ impl EventWait {
             state,
             met,
             messages,
+            note: None,
             now: timestamp(now()),
         };
         if self

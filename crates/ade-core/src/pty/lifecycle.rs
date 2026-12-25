@@ -1057,7 +1057,10 @@ impl Manager {
             launch: Mutex::new(launch),
             last_task_report: std::sync::atomic::AtomicI64::new(0),
             turn_processes: Default::default(),
-            open_wait: Mutex::default(),
+            open_wait: Mutex::new(super::open_wait::OpenWait::new(
+                role.as_ref()
+                    .is_some_and(|plan| plan.generation.prompt_passed()),
+            )),
             mail_wake: Default::default(),
             gate_pending: false.into(),
             sign_in_account,

@@ -1,10 +1,16 @@
 //! The same for a role on Antigravity. It reports the begin of each turn, but its `Stop` says only
 //! that something goes on, and its status line whether that is a subagent.
 use super::*;
-use crate::pty::GateScope;
+use crate::{
+    agents::{open_wait::BEGIN, prompt_context_args},
+    pty::GateScope,
+    wire::agents::PROMPT_CONTEXT_OP,
+};
 
 const PROMPT: &str = "--prompt-interactive=Read your rules.";
 const LINES: &str = "Keep one wait open: run \"ade event wait\" in the background, exactly this command.\nWhen it ends, read what it brought and confirm each letter with \"ade mail ack <id>\" or a reply.\nStart it again before you end your turn.";
+const LETTER: &str = "This letter ended your wait. Before you end this turn, start it again in the background: ade event wait";
+const LETTERS: &str = "These letters ended your wait. Before you end this turn, start it again in the background: ade event wait";
 const USAGE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/antigravity/usage/recorded.json"
@@ -138,24 +144,32 @@ impl Agy {
         let outcome = service.pty.adapter_report(&service, &report, None);
         let accepted = matches!(outcome, crate::agents::ReportOutcome::Accepted);
         assert!(accepted, "{event}");
-        None
+        let args = prompt_context_args(&report)?;
+        let reply = self.agent.hook.req(PROMPT_CONTEXT_OP, json!(args)).await;
+        ok(&reply)["text"].as_str().map(str::to_owned)
     }
 
+    /// A call of the model, by its number in the turn, and what the agent is told with it.
+    async fn calls(&mut self, core: &Core, number: u32) -> Option<String> {
+        let call = json!({"invocationNum": number});
+        self.reports(core, "PreInvocation", call).await
+    }
+
+    /// A turn at whose begin the agent is told nothing.
     async fn begins(&mut self, core: &Core) {
-        let none = self.reports(core, "PreInvocation", json!({})).await;
-        assert_eq!(none, None);
+        assert_eq!(self.calls(core, 0).await, None);
     }
 
-    /// The end of a turn. `sent_on`: after an answer of the hook in the same turn.
-    async fn stops(&mut self, core: &Core, sent_on: bool, idle: bool) -> Option<String> {
+    /// The end of a turn, which asks for nothing.
+    async fn stops(&mut self, core: &Core, idle: bool) {
         let end = json!({"terminationReason": "NO_TOOL_CALL", "error": "", "fullyIdle": idle,
-            "continuationActive": sent_on, "executionNum": u8::from(sent_on)});
-        self.reports(core, "Stop", end).await
+            "continuationActive": false, "executionNum": 0});
+        assert_eq!(self.reports(core, "Stop", end).await, None);
     }
 
-    /// The end of a turn beside a wait or anything else that goes on, which asks for nothing.
+    /// The end of a turn beside a wait or anything else that goes on.
     async fn leaves_something(&mut self, core: &Core) {
-        assert_eq!(self.stops(core, false, false).await, None);
+        self.stops(core, false).await;
     }
 
     /// The status line of the idle client, with a subagent in this status.
@@ -222,43 +236,29 @@ impl Agy {
     }
 }
 
-/// Event: an agent does not start its wait. Each more request would be a call of the model.
+/// Event: an agent does not start its wait, and a person writes to it. The launch has told it at the
+/// begin of its first turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn it_is_asked_once_in_each_turn_also_in_one_that_its_client_began() {
+async fn it_is_told_once_at_the_begin_of_each_turn_without_a_wait() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut lead = Agy::start(&core, "lead").await;
-    for (turn, words) in [(1, REQUEST), (2, REQUEST), (3, ONE_LETTER)] {
-        if turn == 3 {
-            lead.agent.mail(&core, &lead.project);
-        }
-        // A command of its own runs on beside the second turn's end.
-        let text = lead.stops(&core, false, turn != 2).await;
-        assert_eq!(text.as_deref(), Some(words), "turn {turn}");
-        assert_eq!(lead.agent.state(&core), AdapterState::Running);
-        // The client calls the model again in the same turn, and reports that like a begin.
-        lead.begins(&core).await;
-        assert_eq!(lead.stops(&core, true, true).await, None, "turn {turn}");
+    for turn in [2, 3] {
+        lead.stops(&core, true).await;
         assert_eq!(lead.agent.state(&core), AdapterState::WaitingInput);
-        lead.begins(&core).await;
+        let told = lead.calls(&core, 0).await;
+        assert_eq!(told.as_deref(), Some(BEGIN), "turn {turn}");
+        assert_eq!(lead.agent.state(&core), AdapterState::Running);
+        assert_eq!(lead.calls(&core, 1).await, None, "turn {turn}");
     }
-}
-
-/// Event: the agent starts its wait as the last thing of its turn, and the client reports the end
-/// before the wait has reached the core.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wait_that_is_on_its_way_at_the_stop_is_seen() {
-    let core = Core::start(FakeContainment::Cgroup);
-    let lead = Agy::start(&core, "lead").await;
-    let end = json!({"terminationReason": "NO_TOOL_CALL", "fullyIdle": false,
-        "continuationActive": false});
-    let args = json!(stop_context_args(&lead.report("Stop", end)).unwrap());
-    let peer = Some(json!({"scheme": "peer"}));
-    let (mut hook, _) = core.hello(lead.agent.launch.pid, peer, &["agents"]).await;
-    let (answer, _wait) = tokio::join!(hook.req(STOP_CONTEXT_OP, args), async {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        lead.agent.hears(&core).await
-    });
-    assert_eq!(ok(&answer), &json!({}));
+    // Letters that come while it works begin no turn, so the next one tells it again.
+    lead.agent.mail(&core, &lead.project);
+    lead.agent.mail(&core, &lead.project);
+    let mail = json!({"for": [{"kind": "mail"}], "wait_ms": 1_000});
+    let (mut wait, _) = core.capability(&lead.agent.launch).await;
+    let brought = wait.req("event.wait", mail).await;
+    assert_eq!(ok(&brought)["note"], LETTERS);
+    lead.stops(&core, true).await;
+    assert_eq!(lead.calls(&core, 0).await.as_deref(), Some(BEGIN));
 }
 
 /// Event: a colleague writes to a role that has ended its turn. The client reports the turn that
@@ -275,9 +275,13 @@ async fn a_letter_reaches_it_while_it_stands_and_the_client_reports_the_turn() {
     lead.agent.mail(&core, &lead.project);
     let brought = wait.read().await;
     assert_eq!(ok(&brought)["state"], "met", "{brought}");
+    assert_eq!(ok(&brought)["note"], LETTER);
     assert_eq!(lead.agent.state(&core), AdapterState::WaitingInput);
+    // The letter has just told it, so the begin of its turn does not.
     lead.begins(&core).await;
     assert_eq!(lead.agent.state(&core), AdapterState::Running);
+    lead.stops(&core, true).await;
+    assert_eq!(lead.calls(&core, 0).await.as_deref(), Some(BEGIN));
 }
 
 /// Event: a worker ends its turn beside its wait, once with a subagent and once with a build that
@@ -309,7 +313,7 @@ async fn its_wait_is_no_work_and_a_subagent_or_a_command_beside_the_wait_is() {
 
 /// The single agent of a project keeps no wait open, so one that it has started is its work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_a_role_that_others_write_to_gets_the_lines_the_request_and_a_wait_that_is_no_work() {
+async fn only_a_role_that_others_write_to_gets_the_texts_and_a_wait_that_is_no_work() {
     for (set, prompt) in [
         ("lead", format!("{PROMPT}\n{LINES}")),
         ("agent", PROMPT.into()),
@@ -320,13 +324,15 @@ async fn only_a_role_that_others_write_to_gets_the_lines_the_request_and_a_wait_
         if set == "lead" {
             continue;
         }
-        assert_eq!(role.stops(&core, false, true).await, None);
+        role.stops(&core, true).await;
         role.begins(&core).await;
-        let _wait = role.hears(&core).await;
+        let mut wait = role.hears(&core).await;
         role.begins(&core).await;
         role.leaves_something(&core).await;
         role.shows(&core, None).await;
         assert!(role.works(&core));
+        role.agent.mail(&core, &role.project);
+        assert_eq!(ok(&wait.read().await)["note"], Value::Null);
     }
 }
 

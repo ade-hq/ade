@@ -16,24 +16,14 @@ use crate::{
 /// What the core has to know of a client that begins a turn by itself when a background command of
 /// the agent ends.
 pub(crate) struct Wakes {
-    /// It reports the begin of that turn like any other.
+    /// It reports the begin of that turn like any other, so the begin tells the turns apart. One
+    /// that does not gives each turn an id.
     pub(crate) reports_begin: bool,
-    /// Its `Stop` names the commands that still run.
-    pub(crate) names_commands: bool,
-    pub(crate) once: Once,
+    /// An answer to its `Stop` would silence every `Stop` hook of the person's own in that turn. So
+    /// ADE answers none, and what begins a turn says that the role needs a wait.
+    pub(crate) in_texts: bool,
     /// The agent gets `<` and `>` in the words of a hook as they are.
     keeps_brackets: bool,
-}
-
-/// What keeps the core from asking twice in a turn.
-pub(crate) enum Once {
-    /// The begin of the turn, which the client always reports.
-    Begin,
-    /// The client's id of the turn.
-    Id,
-    /// The client's own `Stop` says whether a hook has sent the agent on in this turn, and the hook
-    /// asks the core only where it says no.
-    Told,
 }
 
 /// `None`: nothing is known that would wake an agent there, so its roles keep no wait open.
@@ -41,20 +31,17 @@ pub(crate) fn wakes(client: AccountClient) -> Option<Wakes> {
     match client {
         AccountClient::ClaudeCode => Some(Wakes {
             reports_begin: true,
-            names_commands: true,
-            once: Once::Begin,
+            in_texts: false,
             keeps_brackets: true,
         }),
         AccountClient::QwenCode => Some(Wakes {
             reports_begin: false,
-            names_commands: false,
-            once: Once::Id,
+            in_texts: false,
             keeps_brackets: false,
         }),
         AccountClient::Antigravity => Some(Wakes {
             reports_begin: true,
-            names_commands: false,
-            once: Once::Told,
+            in_texts: true,
             keeps_brackets: true,
         }),
         _ => None,
@@ -67,7 +54,21 @@ const LINES: &str = "Keep one wait open: run \"ade event wait\" in the backgroun
 /// What the hook answers at a `Stop` without an open wait and without mail.
 pub(crate) const REQUEST: &str = "You have no open wait, so you will not hear your messages. Start it now in the background: ade event wait";
 
-/// The same with this many unread messages.
+/// The last line of what the wait brings with this many letters, for a client with `in_texts`.
+pub(crate) fn again(letters: usize) -> String {
+    let letters = match letters {
+        1 => "This letter",
+        _ => "These letters",
+    };
+    format!(
+        "{letters} ended your wait. Before you end this turn, start it again in the background: ade event wait"
+    )
+}
+
+/// What such a client is told with the begin of a turn without an open wait.
+pub(crate) const BEGIN: &str = "You have no open wait, so you will not hear your messages. Before you end this turn, start it in the background: ade event wait";
+
+/// The request with this many unread messages.
 pub(crate) fn request(unread: u64, wakes: &Wakes) -> String {
     if unread == 0 {
         return REQUEST.into();
