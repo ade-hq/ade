@@ -107,8 +107,7 @@ impl Discovery {
                 let program = resolved_program(&editor);
                 if known_programs.iter().any(|(known_program, arguments)| {
                     program == *known_program
-                        && (arguments.is_empty()
-                            || arguments.as_slice() == editor.before_folder.as_slice())
+                        && (arguments.as_slice() == editor.before_folder.as_slice())
                 }) {
                     return None;
                 }
@@ -183,11 +182,9 @@ impl Discovery {
         let label = if let Some(label) = label {
             label
         } else {
-            if fields.get("NoDisplay") == Some(&"true")
-                || !fields.get("Categories").is_some_and(|list| {
-                    list.split(';')
-                        .any(|category| matches!(category, "IDE" | "TextEditor"))
-                })
+            if !fields
+                .get("Categories")
+                .is_some_and(|list| list.split(';').any(|category| category == "IDE"))
             {
                 return None;
             }
@@ -234,7 +231,7 @@ impl Discovery {
     pub(super) fn custom(&self, command: &str) -> Option<Editor> {
         let path = Path::new(command.trim());
         if path.is_absolute() && path.extension() == Some(OsStr::new("desktop")) && path.is_file() {
-            return self.read_launcher(Some(""), path);
+            return None;
         }
         unix_custom(command, |program| unix_executable(&self.path, program))
     }

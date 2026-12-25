@@ -102,7 +102,7 @@ function EditorForm(props: {
     try {
       const path = await pickProgram(strings.desktopPickers.chooseProgram);
       setPickFailed(false);
-      if (path !== null && id() === "other") setCommand(path);
+      if (path !== null && id() === "other") setCommand("");
     } catch {
       if (id() === "other") setPickFailed(true);
     } finally {

@@ -52,7 +52,7 @@ function NewProjectDialog(props: { core: CoreActions }) {
         setPickFailed(false);
         if (folder !== null) {
           action.clear();
-          setPath(folder);
+          setPath("");
         }
       }
     } catch {

@@ -175,7 +175,9 @@ pub(crate) fn custom_editor(
         let lines = lines_of_program(&program);
         Editor::new("", program).taking(lines)
     };
-    if let Some(program) = executable(OsStr::new(command)) {
+    if !command.contains(' ')
+        && let Some(program) = executable(OsStr::new(command))
+    {
         return Some(custom(program));
     }
     let mut args = words(command)?.into_iter();

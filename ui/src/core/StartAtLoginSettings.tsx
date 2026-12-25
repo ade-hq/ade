@@ -14,10 +14,7 @@ export function StartAtLoginSettings() {
   return (
     <Show when={core?.terminalClient()} keyed>
       {(client) => (
-        <StartAtLoginSwitch
-          client={client}
-          restartAvailable={core?.buildCheck()?.remedy === "restart"}
-        />
+        <StartAtLoginSwitch client={client} restartAvailable={false} />
       )}
     </Show>
   );

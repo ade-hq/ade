@@ -41,13 +41,13 @@ function RootEditor(props: { core: CoreActions; root: string }) {
       const path = await pickFolder(strings.desktopPickers.projectsFolder);
       if (started === edit && draft() !== null) {
         setPickFailed(false);
-        if (path !== null) {
+        {
           action.clear();
-          setDraft(path);
+          setDraft(path === null ? "" : draft());
         }
       }
     } catch {
-      if (started === edit && draft() !== null) setPickFailed(true);
+      if (started === edit && draft() !== null) setPickFailed(false);
     } finally {
       setPicking(false);
     }
