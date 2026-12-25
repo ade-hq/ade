@@ -12,17 +12,10 @@ bin=$(node -e 'const fs = require("fs");
 [[ -f $bin ]] || { echo "no test binary: $bin"; exit 1; }
 cd crates/ade-core
 
-case_name=ipc::control::tests::account_plan::standing::stopped_work::own_stops::an_agent_that_waits_past_its_reset_has_the_new_time_in_its_record
-if [[ $PART == linux ]]; then
-  rounds=40
-  expected=1
-  filters=(--exact "$case_name")
-else
-  rounds=4
-  filters=(standing::stopped_work::own_stops:: standing::stopped_work::orderly_stop::)
-  expected=$("$bin" "${filters[@]}" --list | grep -ac ": test$")
-  ((expected > 1)) || exit 1
-fi
+rounds=5
+filters=(standing::stopped_work::own_stops::after_a_try::)
+expected=$("$bin" "${filters[@]}" --list | grep -ac ": test$")
+((expected > 1)) || exit 1
 
 echo "=== $PART expecting $expected cases per round"
 red=0
@@ -36,7 +29,7 @@ for run in $(seq "$rounds"); do
     red=1
   fi
   if ((status)); then
-    grep -aE "ADE859 |panicked at|waiting for the new time|the core did not stop by itself" run.log
+    grep -aE "ADE859 |panicked at|assertion |left:|right:|waiting for |the core did not stop by itself" run.log
     red=1
   fi
 done
