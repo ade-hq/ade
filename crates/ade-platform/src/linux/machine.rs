@@ -569,19 +569,20 @@ fn card_name(device: &Path, maker: &str) -> String {
 }
 
 /// One line of `nvidia-smi --query-gpu=pci.bus_id,name,memory.total,memory.free` in MiB. The name
-/// may hold a comma, so the numbers are taken from the end.
+/// may hold a comma, so the numbers are taken from the end. Total and free read each for itself:
+/// a card whose free memory reads `[N/A]` keeps its total.
 fn nvidia_device(line: &str) -> Option<GpuDevice> {
     let (address, rest) = line.split_once(',')?;
     let (rest, free) = rest.rsplit_once(',')?;
     let (name, total) = rest.rsplit_once(',')?;
-    let memory = nvidia_card_memory(total, free);
+    let mib = |value: &str| value.trim().parse::<u64>().ok()?.checked_mul(1024 * 1024);
     let name = name.trim();
     Some(GpuDevice {
         id: pci_id(address)?,
         backends: vec![GpuBackend::Cuda13, GpuBackend::Vulkan],
         name: if name.is_empty() { "NVIDIA GPU" } else { name }.to_owned(),
-        total_bytes: memory.map(|memory| memory.total_bytes),
-        available_bytes: memory.map(|memory| memory.available_bytes),
+        total_bytes: mib(total).filter(|bytes| *bytes > 0),
+        available_bytes: mib(free),
         unified: false,
     })
 }
@@ -1154,7 +1155,8 @@ mod tests {
         assert_eq!(devices[2].name, "NVIDIA GPU 10de:2684");
         assert_eq!(devices[2].total_bytes, None);
         assert_eq!(devices[3].name, "NVIDIA RTX A4000");
-        assert_eq!(devices[3].total_bytes, None);
+        assert_eq!(devices[3].total_bytes, Some(16_376 * MIB));
+        assert_eq!(devices[3].available_bytes, None);
     }
 
     #[test]

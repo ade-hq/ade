@@ -26,16 +26,18 @@ struct AdapterValues {
     driver_description: Option<String>,
     /// `DeviceDesc` of the device key, such as `@oem12.inf,%amd744c.1%;AMD Radeon RX 7900 XTX`.
     device_description: Option<String>,
-    /// `HardwareInformation.qwMemorySize`, or else `HardwareInformation.MemorySize`, as stored.
+    /// `HardwareInformation.qwMemorySize` as stored.
     memory: Option<Vec<u8>>,
 }
 
 /// The device of an adapter, or `None` without a location or with a vendor no engine runs on.
 fn adapter_device(values: AdapterValues) -> Option<GpuDevice> {
-    let id = match values.bus_and_address {
-        Some((bus, address)) => address_id(bus, address),
-        None => location_id(values.location.as_deref()?),
-    }?;
+    // The stored location still names the card when Plug and Play gives no numbers or ones that
+    // are no PCI address.
+    let id = values
+        .bus_and_address
+        .and_then(|(bus, address)| address_id(bus, address))
+        .or_else(|| location_id(values.location.as_deref()?))?;
     let backends = vendor_backends(hardware_vendor(&values.hardware)?)?;
     let name = values
         .driver_description
@@ -134,14 +136,12 @@ fn description_name(description: &str) -> &str {
         .trim()
 }
 
-/// A memory size as the registry stores it: a QWORD, a DWORD, or four or eight little-endian
-/// bytes of a binary value.
+/// The memory size as the registry stores `HardwareInformation.qwMemorySize`, eight
+/// little-endian bytes. The older 32-bit `HardwareInformation.MemorySize` is never read: it is
+/// wrong for a card past 4 GiB, and nothing tells a wrong value from a right one.
 fn memory_bytes(stored: &[u8]) -> Option<u64> {
-    match *stored {
-        [a, b, c, d] => Some(u64::from(u32::from_le_bytes([a, b, c, d]))),
-        [a, b, c, d, e, f, g, h] => Some(u64::from_le_bytes([a, b, c, d, e, f, g, h])),
-        _ => None,
-    }
+    let bytes: [u8; 8] = stored.try_into().ok()?;
+    Some(u64::from_le_bytes(bytes))
 }
 
 // Sources read on 2026-12-25:
@@ -166,8 +166,8 @@ mod registry {
 
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_QWORD,
-        RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_QWORD, RRF_RT_REG_SZ, RegCloseKey,
+        RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
     };
 
     use super::AdapterValues;
@@ -182,8 +182,6 @@ mod registry {
     const TEXT_UNITS: usize = 1024;
     /// The memory size of the adapter as a QWORD, which reaches past 4 GiB.
     const QWORD_MEMORY: &str = "HardwareInformation.qwMemorySize";
-    /// The older memory size, a DWORD or four bytes, which stops at 4 GiB.
-    const DWORD_MEMORY: &str = "HardwareInformation.MemorySize";
 
     /// The present display adapters, in the order of their keys.
     pub(super) fn display_adapters() -> Vec<AdapterValues> {
@@ -317,15 +315,8 @@ mod registry {
 
     fn memory(driver: &str) -> Option<Vec<u8>> {
         let mut buffer = [0u8; 8];
-        let read = |name: &str, flags: u32, buffer: &mut [u8; 8]| {
-            let size = value(driver, name, flags, buffer)?;
-            buffer.get(..size).map(<[u8]>::to_vec)
-        };
-        if let Some(stored) = read(QWORD_MEMORY, RRF_RT_REG_QWORD, &mut buffer) {
-            return Some(stored);
-        }
-        let flags = RRF_RT_REG_DWORD | RRF_RT_REG_BINARY;
-        read(DWORD_MEMORY, flags, &mut buffer)
+        let size = value(driver, QWORD_MEMORY, RRF_RT_REG_QWORD, &mut buffer)?;
+        buffer.get(..size).map(<[u8]>::to_vec)
     }
 }
 
@@ -446,6 +437,10 @@ mod tests {
         values.location = None;
         values.bus_and_address = Some((3, 0x001f_0007));
         assert_eq!(adapter_device(values).unwrap().id, "pci:0000:03:1f.7");
+        // Numbers that are no PCI address leave the stored location to name the card.
+        let mut values = adapter(AMD, STORED_LOCATION, &GIB_24);
+        values.bus_and_address = Some((256, 0));
+        assert_eq!(adapter_device(values).unwrap().id, "pci:0000:03:00.0");
         assert_eq!(address_id(256, 0), None);
         assert_eq!(address_id(3, 0x0020_0000), None);
         assert_eq!(address_id(3, 0x0000_0008), None);
@@ -461,17 +456,17 @@ mod tests {
     }
 
     #[test]
-    fn the_driver_name_comes_first_and_the_memory_reads_in_both_stored_sizes() {
+    fn the_driver_name_comes_first_and_nvidia_and_intel_take_their_backends() {
         let mut values = adapter(
             "ven_10de&dev_2684&subsys_16f310de&rev_a1",
             "PCI bus 1, device 0, function 0",
-            &0x2000_0000_u32.to_le_bytes(),
+            &GIB_24,
         );
         values.driver_description = Some(" NVIDIA GeForce RTX 4090 ".to_owned());
         let device = adapter_device(values).unwrap();
         assert_eq!(device.name, "NVIDIA GeForce RTX 4090");
         assert_eq!(device.backends, [GpuBackend::Cuda13, GpuBackend::Vulkan]);
-        assert_eq!(device.total_bytes, Some(512 << 20));
+        assert_eq!(device.total_bytes, Some(24 << 30));
         let intel = "VEN_8086&DEV_A780&SUBSYS_7D981462&REV_04";
         let intel = adapter_device(adapter(intel, "PCI bus 0, device 2, function 0", &[])).unwrap();
         assert_eq!(intel.backends, [GpuBackend::Vulkan]);
@@ -480,7 +475,9 @@ mod tests {
 
     #[test]
     fn an_adapter_without_a_memory_reading_lists_with_none() {
-        for stored in [&[][..], &[0; 8], &[1, 2, 3]] {
+        // Four bytes are the 32-bit size, which is never read.
+        let four = 0x2000_0000_u32.to_le_bytes();
+        for stored in [&[][..], &[0; 8], &[1, 2, 3], &four] {
             let device = adapter_device(adapter(AMD, FIRST_SLOT, stored)).unwrap();
             assert_eq!(device.total_bytes, None);
         }
