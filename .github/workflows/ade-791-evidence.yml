@@ -130,6 +130,22 @@ jobs:
           [[ -x $cases ]]
           echo "CASES=$cases" >> "$GITHUB_ENV"
 
+      - name: The core case of the two-step wait on an unmended monitor
+        run: |
+          case=agents::opencode::monitor::tests::a_local_server_that_takes_no_connection_is_waited_for_and_then_given_up
+          file=src/agents/opencode/monitor.rs
+          line=$(grep -nF 'assert_eq!(after(&[(61, retry, &refused)]), waiting);' "crates/ade-core/$file" | cut -d: -f1)
+          set +e
+          out=$(cargo test --locked -p ade-core --features test-loopback --lib -- --exact "$case" 2>&1)
+          status=$?
+          set -e
+          echo "$out" | tail -40
+          [[ $status != 0 ]] && grep -q "$file:$line:" <<< "$out" || {
+            echo "::error title=Not the expected red::$case at line $line, exit $status"
+            exit 1
+          }
+          echo "EXPECTED RED $case $file:$line"
+
       # 2.5.1 can keep a request from --auto by an organization's policy, which it reads from here.
       - name: Install the policy of a made-up organization
         if: matrix.version == '2.5.1'

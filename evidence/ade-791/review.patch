@@ -35,7 +35,7 @@ index 86f59b8d6..353ac83b7 100644
      fn new() -> Self {
          let temp = tempfile::tempdir().unwrap();
 diff --git a/crates/ade-core/tests/opencode_real.rs b/crates/ade-core/tests/opencode_real.rs
-index 44b34913a..165a77fa4 100644
+index 44b34913a..c35a66926 100644
 --- a/crates/ade-core/tests/opencode_real.rs
 +++ b/crates/ade-core/tests/opencode_real.rs
 @@ -294,20 +294,7 @@ impl Project {
@@ -185,7 +185,7 @@ index 44b34913a..165a77fa4 100644
 +    let project = bench.project("preview");
 +    let (_server, url) = model_server(&bench, None);
 +    let args = on_own_server(&project, &url, "chosen");
-+    bench.link.write("agent.start", args);
++    bench.link.write("agent.start", args.clone());
 +    bench.finished(&project, "BLUE", 1);
 +    let role = bench.role(&project);
 +    let mut preview = |role: &Value, target: Value| {
@@ -236,3 +236,87 @@ index 44b34913a..165a77fa4 100644
  #[test]
  #[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
  fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
+--- a/crates/ade-core/src/agents/opencode/monitor.rs
++++ b/crates/ade-core/src/agents/opencode/monitor.rs
+@@ -1891,6 +1891,81 @@
+         );
+     }
+ 
++    /// `session.retry.scheduled` as OpenCode 2.4.1 and 2.5.1 send it, with made-up texts. The
++    /// ages of the events, in seconds, are the clock.
++    #[test]
++    fn a_local_server_that_takes_no_connection_is_waited_for_and_then_given_up() {
++        let root = tempfile::tempdir().unwrap();
++        let endpoint = Endpoint::fixture("http://127.0.0.1:1", root.path().canonicalize().unwrap());
++        let transport = |message: &str| json!({"type": "provider.transport", "message": message});
++        let refused = transport("ECONNREFUSED: Unable to connect");
++        let unknown =
++            transport("Can't reach nas. Check the network connection. (ENOTFOUND: getaddrinfo)");
++        let lost = transport("Connection lost while reading the response: ETIMEDOUT");
++        let busy = json!({"type": "provider.rate-limit", "message": "busy", "status": 429});
++        let loading = json!({"type": "provider.internal", "message": "loading", "status": 503});
++        let after = |events: &[(i64, &str, &Value)]| {
++            let snapshot = Mutex::new(Snapshot {
++                local: true,
++                ..Snapshot::default()
++            });
++            let mut generation = generation(root.path());
++            let clock = now();
++            for (age, kind, error) in events {
++                receive_event(
++                    &endpoint,
++                    "ses_fixture",
++                    &snapshot,
++                    0,
++                    &json!({
++                        "created": clock - age * 1000, "type": kind,
++                        "data": {"sessionID": "ses_fixture", "error": error}
++                    }),
++                );
++                snapshot
++                    .lock()
++                    .unwrap()
++                    .apply("ses_fixture", &mut generation, |_| Ok(()))
++                    .unwrap();
++            }
++            let stopped = snapshot.lock().unwrap().local_failure;
++            (generation.binding.last_error.clone(), stopped)
++        };
++        let retry = "session.retry.scheduled";
++        let waiting = (Some("local_server_retry".to_owned()), None);
++        let silent = (Some("local_server".to_owned()), Some("local_server"));
++        let nothing = (None, None);
++        assert_eq!(after(&[(30, retry, &refused)]), nothing);
++        assert_eq!(after(&[(61, retry, &refused)]), waiting);
++        let two_minutes = [(120, retry, &refused), (50, retry, &refused)];
++        assert_eq!(after(&two_minutes), waiting);
++        let back = [
++            two_minutes[0],
++            two_minutes[1],
++            (0, "session.text.delta", &Value::Null),
++        ];
++        assert_eq!(after(&back), nothing);
++        assert_eq!(
++            after(&[(599, retry, &refused), (1, retry, &refused)]),
++            waiting
++        );
++        assert_eq!(
++            after(&[(601, retry, &refused), (1, retry, &refused)]),
++            silent
++        );
++        assert_eq!(after(&[(601, retry, &unknown)]), silent);
++        assert_eq!(
++            after(&[(700, retry, &busy), (650, retry, &loading)]),
++            nothing
++        );
++        assert_eq!(after(&[(700, retry, &lost)]), nothing);
++        // A server that answers is there again, whatever it answers.
++        assert_eq!(
++            after(&[(120, retry, &refused), (60, retry, &busy)]),
++            nothing
++        );
++    }
++
+     #[test]
+     fn a_turn_starts_and_ends_by_events_that_name_no_location() {
+         let root = tempfile::tempdir().unwrap();
