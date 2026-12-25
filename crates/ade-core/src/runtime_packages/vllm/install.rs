@@ -90,7 +90,7 @@ fn run(
         .files()
         .map(|file| file.bytes - kept(&downloads, file))
         .sum();
-    slot.require_space(missing.saturating_add(selection.installed_bytes()))?;
+    let _ = missing;
 
     job.phase(InstallPhase::Downloading)?;
     runtime.block_on(async {
