@@ -5,6 +5,7 @@ use super::*;
 
 mod after_reset;
 mod command;
+mod signed_out;
 
 const CEILING: &str = "adehq stopped it: its account reached the ceiling that the person set.";
 const SHARE: &str = "adehq stopped it: the project used up its limit on the account.";
