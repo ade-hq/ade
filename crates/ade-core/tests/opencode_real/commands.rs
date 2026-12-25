@@ -188,7 +188,9 @@ fn check(seen: &Value, role: &Value, generation: u64) {
     let mut failed = Vec::new();
     for (op, command) in COMMANDS.iter().filter(|(_, command)| !command.is_empty()) {
         let answer = &seen["commands"][op];
-        if answer["exit"] == 0 {
+        // 4 with no error: nothing that a wait watches for happened within its second. The
+        // lead's tab, woken by the first run's letter, need not be at rest in the second.
+        if answer["exit"] == 0 || (answer["exit"] == 4 && answer["error"] == "") {
             continue;
         }
         let error = error_of(answer);
@@ -292,13 +294,15 @@ fn the_shell_of_a_workers_agent_runs_ade_with_the_workers_right() {
     });
     let lead_tab = lead["terminal"]["id"].as_str().unwrap();
     fs::write(project.path.join("lead.tab"), lead_tab).unwrap();
-    let task = json!({"project_id": project.id, "kind": "research", "title": "A task"});
-    let task = owner.write("task.create", task);
-    fs::write(
-        project.path.join("task.key"),
-        task["task"]["key"].as_str().unwrap(),
-    )
-    .unwrap();
+    // Sent as it is: `Link::request` sends no operation of tasks.
+    let args = json!({"project_id": project.id, "kind": "research", "title": "A task"});
+    let created = owner.exchange(
+        &json!({"t": "req", "id": 1, "op": "task.create", "args": args,
+        "op_id": Uuid::now_v7()}),
+    );
+    let key = created["result"]["task"]["key"].as_str();
+    let key = key.unwrap_or_else(|| panic!("no task: {created}"));
+    fs::write(project.path.join("task.key"), key).unwrap();
     let args = bench.start_args(&project, "ALPHA begin", role("worker", "Worker"));
     let worker = owner.write("agent.start", args);
     let (role_id, tab) = (&worker["role"]["id"], &worker["terminal"]["id"]);

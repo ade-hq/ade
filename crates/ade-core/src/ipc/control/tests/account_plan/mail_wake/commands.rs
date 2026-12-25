@@ -87,7 +87,7 @@ async fn the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in() {
     let messages = ok(&inbox)["messages"].as_array().unwrap().clone();
     assert_eq!(messages[0]["text"], LETTER, "{inbox}");
     let read = json!({"message_ids": [messages[0]["id"]]});
-    ok(&ade.mutation("mail.ack", read, Uuid::now_v7()).await);
+    ok(&ade.req("mail.ack", read).await);
 
     let (waited, ()) = tokio::join!(
         ade.req(
@@ -172,13 +172,21 @@ async fn between_the_end_of_the_tab_and_of_the_server_its_processes_stay_the_rol
         (!control_file(&shell).exists()).then_some(())
     })
     .await;
-    let (_, welcome) = lead.core.hello(shell.pid, None, FEATURES).await;
-    assert_eq!(welcome["principal"]["kind"], "role", "{welcome}");
-    let (_, bye) = lead
-        .core
-        .hello(shell.pid, capability(&proof), FEATURES)
-        .await;
-    assert_eq!(bye["details"]["reason"], "capability_unknown", "{bye}");
+    // The core's last read of the server is held, so the server is not ended yet.
+    lead.server.is_asked().await;
+    // Still the generation's, and its right has ended: refused, where the owner is welcomed.
+    let (_, bye) = lead.core.hello(shell.pid, None, FEATURES).await;
+    assert_eq!(bye["code"], "capability_revoked", "{bye}");
+    for (auth, expected) in [
+        (
+            Some(json!({"scheme": "cli-approval"})),
+            "capability_required",
+        ),
+        (capability(&proof), "capability_unknown"),
+    ] {
+        let (_, bye) = lead.core.hello(shell.pid, auth, FEATURES).await;
+        assert_eq!(bye["details"]["reason"], expected, "{bye}");
+    }
     assert_eq!(ade.read().await["code"], "capability_revoked");
     lead.server.holds(None);
     ok(&stopped.await.unwrap());
