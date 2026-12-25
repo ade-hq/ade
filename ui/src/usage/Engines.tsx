@@ -41,32 +41,6 @@ function cardName(id: string, devices: readonly Device[]) {
   return devices.find((device) => device.id === id)?.name ?? text.card(id);
 }
 
-/**
- * The alert of a row. While the previous version runs after a failed update, it
- * says so, or the cause reads as if the running engine had ended (11.6).
- */
-function alertText(
-  failure: Failure,
-  row: EngineRow,
-  size: (bytes: number) => string,
-  devices: readonly Device[],
-) {
-  const cause = failureText(failure, row, size, devices);
-  if (
-    row.install !== "staged" ||
-    row.version === null ||
-    row.process !== "running" ||
-    row.transition
-  )
-    return cause;
-  // These two name no cause of their own.
-  const first =
-    failure.code === "readiness" || failure.code === "process"
-      ? text.updateNotStarted
-      : cause;
-  return `${first} ${text.previousRunning(row.version)}`;
-}
-
 function failureText(
   failure: Failure,
   row: EngineRow,
@@ -482,7 +456,7 @@ function EngineItem(props: {
       <Show when={failure()}>
         {(shown) => (
           <p role="alert">
-            {alertText(shown(), props.row, props.size, props.devices)}
+            {failureText(shown(), props.row, props.size, props.devices)}
           </p>
         )}
       </Show>
