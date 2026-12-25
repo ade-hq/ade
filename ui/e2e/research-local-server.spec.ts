@@ -1,3 +1,4 @@
+import { shot } from "./support/core-build";
 import { expect, test, type Page } from "@playwright/test";
 import {
   addControlCore,
@@ -137,7 +138,7 @@ for (const [width, english] of [
         }
         await start.scrollIntoViewIfNeeded();
         await page.evaluate(() => document.fonts.ready);
-        await page.screenshot({
+        await shot(page, {
           path: info.outputPath(
             `local-${state}-${width}-${english ? "en" : "ru"}.png`,
           ),
