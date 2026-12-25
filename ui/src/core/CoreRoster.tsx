@@ -17,6 +17,7 @@ import { createModelOptions, heldModelOptions } from "../clients/ModelPicker";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import type {
   Common_AdapterRole,
+  Common_RoleRecovery,
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { createPress, type Hold } from "../shell/press";
@@ -39,7 +40,9 @@ import {
   rosterTitle,
   unverifiedLaunch,
   useRoleControl,
+  useRoleRecovery,
 } from "./RoleControl";
+import { comesBack } from "./comes-back";
 import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { createAnswerView, ErrorMessage, PressNote } from "./parts";
@@ -54,7 +57,13 @@ const role = strings.terminal.role;
 
 type Tone = "ok" | "warn" | "danger" | "muted";
 
-export function rosterTone(terminal: Common_Terminal): Tone {
+export function rosterTone(
+  terminal: Common_Terminal,
+  recovery?: Common_RoleRecovery,
+): Tone {
+  const back = comesBack(terminal, recovery);
+  if (back && back.kind !== "off")
+    return back.kind === "failed" ? "danger" : "warn";
   if (terminal.state === "lost") return "danger";
   if (terminal.waits) return "warn";
   switch (terminal.agent?.state) {
@@ -121,6 +130,8 @@ function RoleRow(props: {
     props.controls,
     () => props.terminal,
   );
+  const recovery = useRoleRecovery(() => agent().role_id);
+  const tone = () => rosterTone(props.terminal, recovery());
   return (
     <button
       type="button"
@@ -131,11 +142,7 @@ function RoleRow(props: {
       aria-describedby={`${controlId} ${detailsId}${agent().model ? ` ${modelId}` : ""}`}
       onClick={() => props.onOpen(props.terminal.id)}
     >
-      <span
-        class="agent-mark"
-        data-tone={rosterTone(props.terminal)}
-        aria-hidden="true"
-      >
+      <span class="agent-mark" data-tone={tone()} aria-hidden="true">
         {agentShort(title())}
       </span>
       <span class="agent-row-identity">
@@ -182,9 +189,9 @@ function RoleRow(props: {
           {account() ?? text.noAccount}
         </span>
         <span class="agent-row-state">
-          <span class="agent-state" data-tone={rosterTone(props.terminal)}>
+          <span class="agent-state" data-tone={tone()}>
             <span class="state-dot" aria-hidden="true" />
-            <span>{roleStateLabel(props.terminal)}</span>
+            <span>{roleStateLabel(props.terminal, recovery())}</span>
           </span>
         </span>
         <span class="agent-row-task" translate="no" title={props.terminal.cwd}>

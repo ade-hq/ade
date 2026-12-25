@@ -593,6 +593,7 @@ impl Manager {
                         role_id: Some(binding.role_id.clone()),
                         project_id: Some(project.clone()),
                     },
+                    false,
                 )
                 .map_err(store_failure)?
         {

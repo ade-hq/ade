@@ -31,7 +31,11 @@ import { CoreError } from "../ipc/client";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientNames } from "../terminal/agents";
 import type { Args } from "../ipc/wire";
-import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
+import type {
+  Common_Account,
+  Common_RoleRecovery,
+  Common_Terminal,
+} from "../ipc/wire.generated";
 import { createPageRead } from "../data/page-read";
 import { awaitsFirstMessage } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
@@ -59,6 +63,7 @@ import {
   rosterTitle,
   useRoleCompaction,
   useRoleControl,
+  useRoleRecovery,
   useRoleSets,
 } from "./RoleControl";
 import { RecoveryForm } from "./RoleRecovery";
@@ -133,6 +138,7 @@ import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
 import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
 import { createAnswerView, LiftHoldLink, type AnswerView } from "./parts";
+import { comesBack, comesBackLabel, comesBackNote } from "./comes-back";
 import type { RoleTask } from "./CoreRoster";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { focusQuietly } from "../actions/arrival";
@@ -159,12 +165,20 @@ const dropRepeatedEnter = (event: KeyboardEvent) => {
 type RoleTarget = { role_id: string; expect_generation: number };
 
 /**
- * What every place that names a role's state shows (adapters.md 6.1): a lost
- * tab, a limit that has reset while the agent stands and a resumed session that
- * did not go on (waiting.md), a confirmed idle session as «Свободен», otherwise the agent's display state.
+ * What every place that names a role's state shows (adapters.md 6.1): what
+ * adehq does about a stopped agent (recovery.md), a lost tab, a limit that has
+ * reset while the agent stands and a resumed session that did not go on
+ * (waiting.md), a confirmed idle session as «Свободен», otherwise the agent's
+ * display state.
  */
-export function roleStateLabel(terminal: Common_Terminal): string {
+export function roleStateLabel(
+  terminal: Common_Terminal,
+  recovery?: Common_RoleRecovery,
+): string {
   const agent = terminal.agent;
+  const back = comesBack(terminal, recovery);
+  const label = back && comesBackLabel(back);
+  if (label) return label;
   if (terminal.state === "lost") return text.lost;
   if (!agent) return text.state.unknown;
   if (terminal.waits?.reason === "limit_reset") return text.limitWasReset;
@@ -375,6 +389,13 @@ export function RoleTabHeader(props: {
       : undefined;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
+  const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
+  const back = () => comesBack(props.terminal, recovery());
+  /** Why the agent is still down and what the person has to do. */
+  const backNote = () => {
+    const current = back();
+    return current && comesBackNote(current);
+  };
   const title = () => rosterTitle(props.terminal.title, control());
   const canSetSandbox = () =>
     !props.sandbox && props.controls.worktreeSandbox() !== undefined;
@@ -957,7 +978,7 @@ export function RoleTabHeader(props: {
       : count;
   };
   const limitUnknown = () => limitUnread() && !reachedLimit();
-  const badge = () => blocked() ?? roleStateLabel(props.terminal);
+  const badge = () => blocked() ?? roleStateLabel(props.terminal, recovery());
   const limit = () => {
     // The badge of the state says it already.
     if (reachedLimit())
@@ -1641,6 +1662,13 @@ export function RoleTabHeader(props: {
           </p>
         )}
       </Show>
+      <Show when={backNote()}>
+        {(note) => (
+          <p class="role-tab-notice" data-comes-back-note role="status">
+            {note()}
+          </p>
+        )}
+      </Show>
       {/* At a limit a message only meets the limit again. */}
       <Show when={deaf() && agent().state !== "at_limit"}>
         <p class="role-tab-notice">{text.deafAdvice}</p>
@@ -2054,6 +2082,7 @@ export function RoleTabHeader(props: {
             <span
               class="role-tab-state"
               data-state={agent().state}
+              data-comes-back={back()?.kind}
               data-blocked={blocked() ? "" : undefined}
               data-resumed={
                 props.terminal.waits?.reason === "resumed_idle" ? "" : undefined

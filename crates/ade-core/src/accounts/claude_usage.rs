@@ -39,7 +39,7 @@ const MAX_WINDOWS: usize = 32;
 /// gave back, for one of 65 s it asked. Before it asks, it waits for a renewal of the sign-in.
 /// Numbers of at most this age also prove that the sign-in was good when they were given, so the
 /// core does not ask again while the answer could only be the copy.
-pub(super) const PROOF_MS: i64 = 65_000;
+pub(crate) const PROOF_MS: i64 = 65_000;
 
 #[cfg(test)]
 #[path = "claude_model_window_tests.rs"]
@@ -72,8 +72,8 @@ pub(super) struct Answer {
     /// When the service gave the numbers of `outcome`.
     pub(super) read_at: Option<i64>,
     pub(super) said: Option<Said>,
-    /// The client's own copy did not say when its numbers were given.
-    pub(super) undated: bool,
+    /// Numbers of which the client's own copy did not say when they were given.
+    pub(super) undated: Option<Vec<AccountLimitWindow>>,
 }
 
 impl Answer {
@@ -83,7 +83,7 @@ impl Answer {
             outcome: Outcome::Unavailable(why),
             read_at: None,
             said: None,
-            undated: false,
+            undated: None,
         }
     }
 }
@@ -282,8 +282,8 @@ pub(super) fn answer_given(
             Some(given) if given >= asked => answer.said = Some(Said::Fresh),
             Some(_) => {}
             None => {
+                answer.undated = Some(windows.clone());
                 answer.outcome = Outcome::Unavailable(UsageNoneWhy::ClaudeOutputUnrecognised);
-                answer.undated = true;
             }
         }
     }

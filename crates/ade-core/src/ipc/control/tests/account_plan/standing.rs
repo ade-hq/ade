@@ -7,6 +7,7 @@ use super::{
 
 mod beside;
 mod failback;
+mod goes_on;
 mod limit_move;
 mod missing_package;
 mod restart;
