@@ -1465,3 +1465,44 @@ test(
     expect(down).not.toContain("https://");
   },
 );
+
+// Probe, not for merging (ADE-761): when does the page move after the focus, at once or later?
+test(
+  "probe: the place of the reply at the focus of the log and after it",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const long = `https://destination.example/reports?steps=${"step-".repeat(80)}end`;
+    const dialogue = await openDialogue(page, "ru", 390, [
+      {
+        text: `Правка готова: [отчёт о проверке](${long}) лежит рядом с ней.\n\nПод ссылкой идут строки ответа, которые читают дальше.\n\nПоследний абзац этого ответа.`,
+      },
+      nextReply,
+    ]);
+    const link = dialogue.getByRole("link", {
+      name: "отчёт о проверке",
+      exact: true,
+    });
+    const opened = (await places(dialogue))[0]?.y;
+    await link.scrollIntoViewIfNeeded();
+    const revealed = (await places(dialogue))[0]?.y;
+    const seen = await dialogue
+      .getByRole("log")
+      .evaluate(async (log: HTMLElement) => {
+        const y = () =>
+          log.querySelector(".dialogue-message")!.getBoundingClientRect().y;
+        const before = y();
+        log.focus();
+        const atOnce = y();
+        await new Promise((done) => setTimeout(done, 0));
+        const nextTask = y();
+        await new Promise((done) => setTimeout(done, 500));
+        return { before, atOnce, nextTask, settled: y() };
+      });
+    await page.keyboard.press("Tab");
+    await expect(link).toBeFocused();
+    const tabbed = (await places(dialogue))[0]?.y;
+    const all = { opened, revealed, ...seen, tabbed };
+    console.log(`ADE-761 probe ${JSON.stringify(all)}`);
+    expect(all, "the values are the result").toEqual({});
+  },
+);
