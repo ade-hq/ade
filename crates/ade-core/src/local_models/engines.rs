@@ -939,7 +939,9 @@ impl Adapter for StrataServing {
     fn read(&mut self, activity: &mut Activity) {
         activity.process = Some(self.process());
         let running = self.settings();
-        activity.model = running.and_then(strata_model);
+        activity.model = running
+            .and_then(strata_model)
+            .filter(|_| activity.failure != Some(Failure::Readiness.into()));
         if let Some(running) = running {
             activity.strata = Some(running.clone());
         }
