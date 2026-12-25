@@ -23,6 +23,7 @@ use crate::{
         accounts::{
             Account, AccountClient, AccountKind, AccountLimitWindow, AccountOverage, AccountResult,
             AccountSignIn, LimitSource, ProbeHomeArgs, ProbeHomeResult, SignInSource, SignInState,
+            parse_limit_timestamp,
         },
         common::{ErrorCode, Principal},
         usage::UsageNoneWhy,
@@ -165,6 +166,7 @@ impl Service {
     }
 
     fn refresh_when(&self, id: &str, after: After, reads: impl Fn(AccountClient) -> bool) {
+        let at = now();
         let Some(store) = self.store_handle() else {
             return;
         };
@@ -175,10 +177,25 @@ impl Service {
         if !reads(row.account.client) {
             return;
         }
-        if let Err(cause) = self.probe_sign_in(row, None, after)
-            && cause.code != ErrorCode::NotFound
+        if row.account.client == AccountClient::ClaudeCode
+            && matches!(after, After::Tab | After::SignIn)
         {
-            self.trace("account.sign_in_check_failed");
+            self.accounts.proofs.login_ended(&row, at);
+        }
+        match self.probe_sign_in(row, None, after) {
+            Ok(result)
+                if after == After::SignIn
+                    && result.account.client == AccountClient::ClaudeCode
+                    && result.account.sign_in.state == SignInState::SignedIn =>
+            {
+                // The sign-in and the empty reading have been published. Use the ordinary
+                // reader once, with its own folder lock and eligibility checks.
+                let _ = self.read_account_limits(id);
+            }
+            Err(cause) if cause.code != ErrorCode::NotFound => {
+                self.trace("account.sign_in_check_failed")
+            }
+            _ => {}
         }
     }
 
@@ -286,6 +303,7 @@ impl Service {
         let rebinds =
             snapshot.canonical != registered.canonical || snapshot.file_id != registered.file_id;
         self.require_account_home(&snapshot)?;
+        let started = now();
         // Antigravity's one run gives the sign-in and the windows together (accounts.md 1.5).
         let (sign_in, agy_windows) = if snapshot.account.client == AccountClient::Antigravity {
             let (sign_in, windows) = agy_probe(self, &snapshot, now());
@@ -355,17 +373,23 @@ impl Service {
         } else {
             sign_in
         };
+        // Claude Code gives no identity. A successful login always starts a new reading.
+        // On other tab endings the check's own question can already have saved fresh numbers.
+        let fresh = after == After::Tab
+            && row.account.limits != snapshot.account.limits
+            && row.account.limits.as_ref().is_some_and(|reading| {
+                reading.source == LimitSource::ClaudeUsageControl
+                    && parse_limit_timestamp(&reading.read_at).is_some_and(|given| given >= started)
+            });
         // The home signed out, signed in or changed identity: the stored
         // reading may be another sign-in's, so the gates wait for a new one
         // (accounts.md 4.3, 4.4).
         let changed = row.account.sign_in.state != sign_in.state
             || row.account.sign_in.identity != sign_in.identity
             || row.account.sign_in.method != sign_in.method
-            // A login may have finished in the browser. Even a restored reading under an
-            // already unknown sign-in can belong to the former account.
             || row.account.client == AccountClient::ClaudeCode
                 && matches!(after, After::Tab | After::SignIn)
-                && sign_in.state == SignInState::Unknown
+                && !fresh
             // A plan that is never asked again gets its question after a new sign-in.
             || after == After::SignIn
                 && matches!(
