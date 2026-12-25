@@ -238,6 +238,7 @@ function coreBridge({
   codexSetup,
   readError,
   output,
+  sizeOwner = false,
   acceptInput,
   role,
   projectRun,
@@ -256,6 +257,7 @@ function coreBridge({
   codexSetup?: Common_CodexDialogueSetup;
   readError?: Common_Error;
   output?: string;
+  sizeOwner?: boolean;
   acceptInput?: boolean;
   role?: Common_AdapterRole;
   projectRun?: boolean;
@@ -305,8 +307,11 @@ function coreBridge({
   const codexChanges: unknown[] = [];
   const inputs: unknown[] = [];
   const opened: unknown[] = [];
+  const editors: unknown[] = [];
   let stream = 0;
   let sequence = 0;
+  let grid = { cols: 32, rows: 14 };
+  if (sizeOwner) terminal.size = grid;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   let phoneSend: ((message: string | ArrayBuffer) => void) | undefined;
@@ -341,8 +346,7 @@ function coreBridge({
         snap: 1,
         seq: sequence,
         generation: 1,
-        cols: 32,
-        rows: 14,
+        ...grid,
         encoding: "vt-replay-1",
         bytes: encoder.encode(text).length,
       },
@@ -352,6 +356,14 @@ function coreBridge({
 
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
+  const publishTerminal = () =>
+    send({
+      t: "evt",
+      sub: 1,
+      ev: ++ev,
+      name: "terminal.updated",
+      data: { terminal },
+    });
   const size = () => (lines.length ? (lines[lines.length - 1]?.end ?? 0) : 0);
   type Args = { before?: number; after?: number; limit?: number };
   function read(args: Args) {
@@ -432,6 +444,7 @@ function coreBridge({
         features: [
           "agents",
           "accounts",
+          ...(sizeOwner ? ["size-owner"] : []),
           ...(role ? ["control"] : []),
           ...(projectRun ? ["project_run"] : []),
           ...(task ? ["tasks"] : []),
@@ -529,11 +542,11 @@ function coreBridge({
           mode: "control",
           mode_used: "snapshot",
           output_epoch: epoch,
-          size: { cols: 32, rows: 14 },
+          size: grid,
           state: terminal.state,
           generation: 1,
           seq_head: sequence,
-          size_owner: false,
+          size_owner: sizeOwner,
         });
         snapshot(first ? output : "./fresh.md:8");
         break;
@@ -541,9 +554,28 @@ function coreBridge({
       case "terminal.detach":
         reply(frame.id, { stream });
         break;
-      case "terminal.resize":
-        reply(frame.id, { size: { cols: 32, rows: 14 } });
+      case "terminal.resize": {
+        const { cols, rows } = frame.args;
+        if (
+          sizeOwner &&
+          typeof cols === "number" &&
+          typeof rows === "number" &&
+          (cols !== grid.cols || rows !== grid.rows)
+        ) {
+          grid = { cols, rows };
+          terminal.size = grid;
+          // The PTY applies a changed size at the current output sequence.
+          send({
+            t: "evt",
+            stream,
+            name: "stream.resized",
+            data: { seq: sequence, ...grid },
+          });
+          publishTerminal();
+        }
+        reply(frame.id, { size: grid });
         break;
+      }
       case "terminal.input":
         inputs.push(frame.args);
         reply(frame.id, {
@@ -630,6 +662,7 @@ function coreBridge({
     Object.assign(window, {
       isTauri: true,
       ADE_DIALOGUE_REQUESTS: requests,
+      ADE_DIALOGUE_EDITORS: editors,
       ADE_DIALOGUE_CODEX_CHANGES: codexChanges,
       ADE_DIALOGUE_APPROVE_HOOKS() {
         if (codexSetup) {
@@ -640,6 +673,11 @@ function coreBridge({
           };
         }
       },
+      ADE_DIALOGUE_HOOKS_OFF(off: boolean) {
+        if (!terminal.agent) throw new Error("Missing agent");
+        terminal.agent.notes = off ? ["hooks_disabled"] : [];
+        publishTerminal();
+      },
       ADE_DIALOGUE_NEXT_GENERATION(next: Common_Terminal) {
         reason =
           next.agent?.session.verification === "pending"
@@ -649,13 +687,7 @@ function coreBridge({
           codexSetup = { ...codexSetup, launch_shape: false };
         }
         terminal = next;
-        send({
-          t: "evt",
-          sub: 1,
-          ev: ++ev,
-          name: "terminal.updated",
-          data: { terminal },
-        });
+        publishTerminal();
       },
       /** Writes more lines to the "file" and tells the core's subscribers. */
       ADE_DIALOGUE_APPEND(added: Line[]) {
@@ -693,6 +725,9 @@ function coreBridge({
             case "editor_options":
               if (!role) return null;
               return [{ id: "code", label: "Visual Studio Code" }];
+            case "open_editor":
+              editors.push(args);
+              return null;
             case "list_repositories":
               return [];
             case "core_send": {
@@ -719,6 +754,8 @@ async function open(
     codexSetup?: Common_CodexDialogueSetup;
     readError?: Common_Error;
     output?: string;
+    sizeOwner?: boolean;
+    shell?: boolean;
     acceptInput?: boolean;
     role?: Common_AdapterRole;
     projectRun?: boolean;
@@ -744,6 +781,12 @@ async function open(
   if (options.role) {
     terminal.title = options.role.title;
     terminal.title_user = options.role.title;
+  }
+  if (options.shell) {
+    terminal.agent = undefined;
+    terminal.accounts = undefined;
+    terminal.shell = { program: "/bin/bash", args: [] };
+    terminal.title = terminal.title_user = "Рабочий проект";
   }
   if (options.phone) {
     await page.route("**/*", async (route) => {
@@ -771,6 +814,7 @@ async function open(
     codexSetup: options.codexSetup,
     readError: options.readError,
     output: options.output,
+    sizeOwner: options.sizeOwner,
     acceptInput: options.acceptInput,
     phone: options.phone,
   });
@@ -2277,18 +2321,46 @@ test("ADE-800 opens the editor chooser from the palette with details folded @chr
 }) => {
   await openRunningRole(page, 800, 600, { editor: true });
   await expect(page.locator(".project-head-ide")).toBeHidden();
-  await page.keyboard.press("Control+K");
   const palette = page.locator(".command-palette");
-  await palette.getByRole("combobox").fill("IDE");
-  await palette
-    .getByRole("option", { name: "Открыть в IDE", exact: true })
-    .click();
-  await expect(palette).toBeHidden();
+  const panel = page.locator(".project-details .more-menu-list");
+  const invoke = async () => {
+    await page.keyboard.press("Control+K");
+    await palette.getByRole("combobox").fill("IDE");
+    await palette
+      .getByRole("option", { name: "Открыть в IDE", exact: true })
+      .first()
+      .click();
+    await expect(palette).toBeHidden();
+    await expect(panel).toBeHidden();
+  };
+  await invoke();
   const picker = page.getByRole("dialog", { name: "Выберите редактор" });
   await expect(picker).toBeVisible();
   await expect(
     picker.getByRole("combobox", { name: "Редактор" }),
   ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeHidden();
+  await expect(panel).toBeHidden();
+  await invoke();
+  await picker.getByRole("combobox", { name: "Редактор" }).click();
+  await picker.getByRole("option", { name: "Visual Studio Code" }).click();
+  await picker.getByRole("button", { name: "Открыть в IDE" }).click();
+  await expect(picker).toBeHidden();
+  await expect(panel).toBeHidden();
+  await invoke();
+  const opened = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { ADE_DIALOGUE_EDITORS: unknown[] })
+          .ADE_DIALOGUE_EDITORS,
+    );
+  await expect.poll(opened).toEqual([
+    { id: "code", folder: project.path },
+    { id: "code", folder: project.path },
+  ]);
+  await expect(picker).toBeHidden();
+  await expect(panel).toBeHidden();
 });
 
 for (const editor of [false, true]) {
@@ -2394,6 +2466,162 @@ for (const [warning, words, detail] of [
       await expect(panel.locator(".hook-status")).toBeVisible();
   });
 }
+
+test("ADE-800 keeps a recovering agent's status on one line at 800×600 @webkit", async ({
+  page,
+}) => {
+  const worker = roles.find((role) => role.id === workerRole);
+  if (!worker?.control) throw new Error("Missing role fixture");
+  await open(page, {
+    width: 800,
+    height: 600,
+    lines: conversation(2),
+    output: lowWindowOutput,
+    agent: { state: "starting" },
+    role: {
+      ...worker,
+      id: roleId,
+      project_id: projectId,
+      terminal_id: terminalId,
+      state: "running",
+      control: { ...worker.control, launch: null },
+      recovery: {
+        on_reboot: false,
+        on_reset: false,
+        on_crash: true,
+        pm_role_id: null,
+        authority: "ade",
+        revision: 1,
+        duty_role_id: null,
+        state: "starting",
+        cause: "crash",
+        attempts: 1,
+        waiting: null,
+        next_check_at: null,
+        deadline_at: null,
+        last: null,
+      },
+    },
+  });
+  const chip = page.locator(".role-summary > .role-tab-state");
+  await expect(chip).toHaveAttribute("data-comes-back", "starting");
+  await expect(chip).toHaveText("adehq запускает агента снова");
+  await expect(chip).toHaveCSS("white-space", "nowrap");
+  expect(
+    await chip.evaluate((element) => {
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      return text.getClientRects().length;
+    }),
+  ).toBe(1);
+});
+
+test("ADE-800 shows the model and limit notices in details order at 800×600 @webkit", async ({
+  page,
+}) => {
+  await open(page, {
+    width: 800,
+    height: 600,
+    lines: conversation(2),
+    output: lowWindowOutput,
+    agent: {
+      model_change: { model: "opus", before: "sonnet", picked: false },
+      notes: ["statusline_unavailable"],
+    },
+  });
+  const line = page.locator(".role-warning");
+  await expect(line).toContainText("Агент продолжил на модели");
+  await expect(line.locator("bdi")).toHaveText("+1");
+  await line.click();
+  const panel = page.locator(".role-details .more-menu-list");
+  await expect(panel).toContainText("Агент продолжил на модели");
+  await expect(panel).toContainText("Лимит неизвестен");
+});
+
+test("ADE-800 fits the owner's rows at a fixed font size as a warning comes and goes at 800×600 @webkit", async ({
+  page,
+}, info) => {
+  await open(page, {
+    width: 800,
+    height: 600,
+    lines: conversation(2),
+    output: lowWindowOutput,
+    sizeOwner: true,
+  });
+  const screen = page.locator(".terminal-screen");
+  const warning = page.locator(".terminal-head .role-warning");
+  await expect(screen).toHaveAttribute("data-attachment", "attached");
+  await expect(screen).toHaveAttribute("data-size-owner", "true");
+  await expect(screen).toHaveAttribute("data-renderer", "dom");
+  await expect(screen).not.toHaveAttribute("data-cols", "32");
+  await expect(warning).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready);
+  const measure = () =>
+    screen.evaluate((element) => ({
+      fontSize: parseFloat(
+        getComputedStyle(element.querySelector(".xterm-rows")!).fontSize,
+      ),
+      rows: Number(element.getAttribute("data-rows")),
+      pitch: element.querySelector(".xterm-rows > div")!.getBoundingClientRect()
+        .height,
+    }));
+  const hooksOff = (off: boolean) =>
+    page.evaluate((value) => {
+      const fixture = window as unknown as {
+        ADE_DIALOGUE_HOOKS_OFF: (off: boolean) => void;
+      };
+      fixture.ADE_DIALOGUE_HOOKS_OFF(value);
+    }, off);
+
+  const before = await measure();
+  expect(before.fontSize).toBe(13.5);
+  expect(before.pitch).toBe(18);
+  await expectFullGrid(page);
+  await hooksOff(true);
+  await expect(warning).toContainText("выключены хуки");
+  await expect
+    .poll(async () => (await measure()).rows)
+    .toBeLessThan(before.rows);
+  await expect(screen).toHaveAttribute("data-size-owner", "true");
+  const during = await measure();
+  console.log("ADE-800 size owner", { before, during });
+  expect(during.fontSize).toBe(before.fontSize);
+  expect(during.pitch).toBe(before.pitch);
+  expect(during.rows).toBeGreaterThanOrEqual(12);
+  await expectFullGrid(page);
+  await shot(page, info, "ade-800-ru-owner-hooks-800");
+
+  await hooksOff(false);
+  await expect(warning).toHaveCount(0);
+  await expect.poll(measure).toEqual(before);
+  await expect(screen).toHaveAttribute("data-size-owner", "true");
+  await expectFullGrid(page);
+});
+
+test("ADE-800 fits the plain shell owner's grid at 800×600 @webkit", async ({
+  page,
+}) => {
+  await open(page, {
+    width: 800,
+    height: 600,
+    lines: [],
+    output: lowWindowOutput,
+    sizeOwner: true,
+    shell: true,
+  });
+  const screen = page.locator(".terminal-screen");
+  await expect(screen).toHaveAttribute("data-size-owner", "true");
+  await expect(screen).not.toHaveAttribute("data-cols", "32");
+  await expect(screen.locator(".xterm-rows")).toHaveCSS("font-size", "13.5px");
+  await expect(screen.locator(".xterm-rows > div").first()).toHaveCSS(
+    "height",
+    "18px",
+  );
+  await expect(page.locator(".terminal-head .terminal-attach")).toBeInViewport({
+    ratio: 1,
+  });
+  await expectFullGrid(page);
+});
 
 test("ADE-800 closes agent details before focusing the terminal from Dialogue at 800×600 @webkit", async ({
   page,

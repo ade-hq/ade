@@ -144,3 +144,93 @@ test("ADE-800 reveals the selected terminal among wrapped tabs on a phone @webki
   ).toBeGreaterThan(844);
   await expect(selected).toBeInViewport({ ratio: 1 });
 });
+
+test("ADE-800 keeps the long selected name and both tab controls on one line at 800×600 @webkit", async ({
+  page,
+}) => {
+  const role = terminals.find((item) => item.id === workerTerminal);
+  if (!role?.agent) throw new Error("Missing role fixture");
+  const title = "AccessibilityRegressionVerificationRole 1";
+  const shells = Array.from({ length: 3 }, (_, position) => ({
+    ...role,
+    id: `01a254bc-f780-7002-8002-${String(position).padStart(12, "0")}`,
+    shell: { program: "/bin/bash", args: [] },
+    position,
+    title: "Локальный терминал",
+    title_user: "Локальный терминал",
+    accounts: undefined,
+    agent: undefined,
+  }));
+  await page.setViewportSize({ width: 800, height: 600 });
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    terminals: [
+      ...shells,
+      { ...role, title, title_user: title, position: shells.length },
+    ],
+  });
+  await page.goto(
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+  );
+  const row = page.locator(".terminal-head[data-compact] .terminal-tabs-row");
+  const selected = row.getByRole("tab", { selected: true });
+  const name = selected.locator(".terminal-tab-name");
+  await expect(name).toContainText(title);
+  await expect(name).toHaveAttribute("title", await name.innerText());
+  await expect(name).toHaveCSS("white-space", "nowrap");
+  await expect(selected).toBeInViewport({ ratio: 1 });
+  await expect(row.getByRole("button", { name: "Аккаунты" })).toBeInViewport({
+    ratio: 1,
+  });
+  await expect(
+    row.getByRole("button", { name: "Добавить роль" }),
+  ).toBeInViewport({
+    ratio: 1,
+  });
+  const bounds = await row.evaluate((element) => {
+    const card = element.closest(".terminal-head")!.getBoundingClientRect();
+    const strip = element.querySelector(".terminal-tabs")!;
+    const tab = element.querySelector('[aria-selected="true"]')!;
+    const label = tab.querySelector(".terminal-tab-name")!;
+    const active = tab.getBoundingClientRect();
+    const controls = [
+      ...element.querySelectorAll(
+        ".tab-accounts-menu > button, .terminal-role-entry > button",
+      ),
+    ];
+    return {
+      scrollable: strip.scrollWidth > strip.clientWidth,
+      wholeName: label.scrollWidth <= label.clientWidth,
+      oneRow: [...strip.children].every(
+        (item) => item.getBoundingClientRect().top === active.top,
+      ),
+      controls: controls.map((button) => {
+        const rect = button.getBoundingClientRect();
+        return (
+          rect.left >= active.right &&
+          rect.right <= card.right &&
+          rect.top >= card.top &&
+          rect.bottom <= card.bottom &&
+          rect.top < active.bottom &&
+          rect.bottom > active.top &&
+          button.scrollWidth <= button.clientWidth
+        );
+      }),
+    };
+  });
+  expect(bounds).toEqual({
+    scrollable: true,
+    wholeName: true,
+    oneRow: true,
+    controls: [true, true],
+  });
+  await selected.press("Home");
+  await expect(row.getByRole("tab").first()).toBeInViewport({ ratio: 1 });
+  await expect(row.getByRole("tab").first()).toBeFocused();
+  await row.getByRole("tab").first().press("End");
+  await expect(name).toHaveText((await name.getAttribute("title")) ?? "");
+  await expect(selected).toBeInViewport({ ratio: 1 });
+});

@@ -577,6 +577,11 @@
   text-align: start;
 }
 
+.terminal-role-entry > .ov-button > .icon,
+.tab-accounts-menu .more-menu-text > .icon {
+  display: none;
+}
+
 .terminal-role-entry > p {
   margin: 0;
   max-inline-size: 36ch;
@@ -747,6 +752,36 @@
   flex-wrap: nowrap;
 }
 
+.terminal-head[data-compact] .terminal-tabs-row > :not(.terminal-tabs) {
+  flex: none;
+}
+
+.terminal-head[data-compact]
+  .terminal-tabs-row
+  :is(.terminal-role-entry > .ov-button, .tab-accounts-menu .more-menu-text) {
+  justify-content: center;
+  padding-inline: var(--space-2);
+  min-block-size: var(--touch-target);
+}
+
+.terminal-head[data-compact]
+  .terminal-tabs-row
+  :is(.terminal-role-entry > .ov-button, .tab-accounts-menu .more-menu-text)
+  > .icon {
+  display: block;
+}
+
+.terminal-head[data-compact]
+  .terminal-tabs-row
+  :is(.terminal-role-entry > .ov-button > span, .tab-accounts-label) {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .terminal-head[data-compact] .terminal-tabs {
   flex-wrap: nowrap;
   overflow-x: auto;
@@ -754,6 +789,45 @@
   /* Leave the 2px focus outline and its 1px offset inside the scrollport. */
   padding: 3px;
   scroll-padding-inline: 3px;
+}
+
+/* The selected name takes one line. A longer tab can scroll with its strip. */
+.terminal-head[data-compact] .terminal-tab.is-active {
+  max-inline-size: none;
+}
+
+.terminal-head[data-compact] .terminal-tab.is-active .terminal-tab-name {
+  white-space: nowrap;
+}
+
+.terminal-tools-slot:empty {
+  display: none;
+}
+
+.terminal-head[data-compact] .terminal-toolbar {
+  flex-wrap: nowrap;
+}
+
+.terminal-head[data-compact] .terminal-toolbar > button {
+  padding: 0;
+  justify-content: center;
+}
+
+.terminal-head[data-compact] .terminal-output-toggle > span {
+  display: none;
+}
+
+/* The attached controls share the launchers' row on a short desktop. */
+.project-terminals .terminal-display[data-tools-in-header] {
+  --terminal-tools: 0px;
+  grid-template-rows: minmax(0, 1fr);
+  row-gap: 0;
+}
+
+@media (pointer: fine) {
+  .terminal-head[data-compact] .role-tab-header {
+    --touch-target: 2.25rem;
+  }
 }
 
 .terminal-head[data-compact] .role-tab-row {
@@ -773,8 +847,11 @@
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
   display: block;
+}
+
+.terminal-head[data-compact] .role-summary > .role-tab-state {
+  white-space: nowrap;
 }
 
 .role-summary > .role-tab-state::before {

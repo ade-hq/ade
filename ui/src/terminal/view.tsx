@@ -15,6 +15,7 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import { Portal } from "@solidjs/web";
 import { notConnected } from "../data/start-reason";
 import type { CoreClient } from "../ipc/client";
 import { utf8 } from "../ipc/wire";
@@ -91,6 +92,8 @@ export function TerminalView(props: {
   role?: boolean;
   /** An agent, not a shell or another program, reads the keys now. */
   agentRuns?: boolean;
+  /** In a short window the attached controls share the selected tab's row. */
+  toolbarHost?: HTMLElement;
   /** What the tab waits for the person with. */
   waits?: Common_Waits;
   agentState?: Common_AdapterState;
@@ -867,6 +870,75 @@ export function TerminalView(props: {
     )}`;
   };
 
+  const toolsInHeader = () =>
+    status() === "attached" && !ended() ? props.toolbarHost : undefined;
+  const toolbar = (
+    <div
+      class="terminal-toolbar"
+      data-state={ended() ? "ended" : status()}
+      title={keyboardText()}
+    >
+      <p
+        class="terminal-status"
+        data-state={ended() ? "ended" : status()}
+        role="status"
+        tabindex="-1"
+        ref={(element) => (statusText = element)}
+      >
+        {strings.terminal.state[ended() ? "ended" : status()]}
+      </p>
+      {/* An ended session has nothing to detach from (ADE-66 review N3). */}
+      <Show
+        when={status() !== "attaching" && !(ended() && status() === "attached")}
+      >
+        <button
+          ref={(element) => {
+            attachButton = element;
+          }}
+          class={
+            status() === "attached"
+              ? "quiet icon-button terminal-attach"
+              : "quiet terminal-attach"
+          }
+          type="button"
+          aria-label={
+            status() === "attached"
+              ? strings.terminal.detach
+              : strings.terminal.attach
+          }
+          title={
+            status() === "attached"
+              ? strings.terminal.detach
+              : strings.terminal.attach
+          }
+          onClick={toggle}
+        >
+          <Show
+            when={status() === "attached"}
+            fallback={strings.terminal.attach}
+          >
+            <UnplugIcon />
+          </Show>
+        </button>
+      </Show>
+      <Show when={agentOutput() && status() !== "attaching"}>
+        <button
+          ref={(element) => (actionsButton = element)}
+          class="quiet terminal-output-toggle"
+          type="button"
+          aria-label={strings.terminal.output.title}
+          title={strings.terminal.output.title}
+          aria-controls={actionsOpen() ? actionsId : undefined}
+          aria-expanded={actionsOpen() ? "true" : "false"}
+          onClick={() => (actionsOpen() ? closeActions() : showActions())}
+        >
+          <ListIcon />
+          <span aria-hidden="true">{strings.terminal.output.short}</span>
+        </button>
+      </Show>
+    </div>
+  );
+
   return (
     <>
       <p id={keyboardHelp} class="terminal-shortcuts visually-hidden">
@@ -874,78 +946,12 @@ export function TerminalView(props: {
       </p>
       <div
         class="terminal-display"
+        data-tools-in-header={toolsInHeader() ? "" : undefined}
         data-actions={actionsOpen() ? "open" : undefined}
       >
-        {/* ADE-266: the connection and the output actions are a short row
-            at the screen's end edge, so nothing covers the terminal's text.
-            The chip shows only when the view is not attached; the keys are
-            the bar's tooltip and the input's description. */}
-        <div
-          class="terminal-toolbar"
-          data-state={ended() ? "ended" : status()}
-          title={keyboardText()}
-        >
-          <p
-            class="terminal-status"
-            data-state={ended() ? "ended" : status()}
-            role="status"
-            tabindex="-1"
-            ref={(element) => (statusText = element)}
-          >
-            {strings.terminal.state[ended() ? "ended" : status()]}
-          </p>
-          {/* An ended session has nothing to detach from (ADE-66 review N3). */}
-          <Show
-            when={
-              status() !== "attaching" && !(ended() && status() === "attached")
-            }
-          >
-            <button
-              ref={(element) => {
-                attachButton = element;
-              }}
-              class={
-                status() === "attached"
-                  ? "quiet icon-button terminal-attach"
-                  : "quiet terminal-attach"
-              }
-              type="button"
-              aria-label={
-                status() === "attached"
-                  ? strings.terminal.detach
-                  : strings.terminal.attach
-              }
-              title={
-                status() === "attached"
-                  ? strings.terminal.detach
-                  : strings.terminal.attach
-              }
-              onClick={toggle}
-            >
-              <Show
-                when={status() === "attached"}
-                fallback={strings.terminal.attach}
-              >
-                <UnplugIcon />
-              </Show>
-            </button>
-          </Show>
-          <Show when={agentOutput() && status() !== "attaching"}>
-            <button
-              ref={(element) => (actionsButton = element)}
-              class="quiet terminal-output-toggle"
-              type="button"
-              aria-label={strings.terminal.output.title}
-              title={strings.terminal.output.title}
-              aria-controls={actionsOpen() ? actionsId : undefined}
-              aria-expanded={actionsOpen() ? "true" : "false"}
-              onClick={() => (actionsOpen() ? closeActions() : showActions())}
-            >
-              <ListIcon />
-              <span aria-hidden="true">{strings.terminal.output.short}</span>
-            </button>
-          </Show>
-        </div>
+        <Show when={toolsInHeader()} fallback={toolbar} keyed>
+          {(mount) => <Portal mount={mount}>{toolbar}</Portal>}
+        </Show>
         <div
           class="terminal-screen"
           data-renderer={renderer()}

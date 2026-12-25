@@ -68,6 +68,7 @@ import { SettingsTab } from "../overview/SettingsTab";
 import { TabSlot } from "../overview/TabSlot";
 import { WorktreeTab } from "../overview/WorktreeTab";
 import { ProjectHeader } from "../shell/ProjectHeader";
+import { UsersIcon } from "../shell/icons";
 import { strings } from "../strings";
 import type { TaskPlaces } from "../team/PartyLink";
 import { createProjectTeam, roleTask } from "../team/project-team";
@@ -457,26 +458,12 @@ export function ProjectPage(props: {
       const buttons = article?.querySelectorAll<HTMLButtonElement>(
         '[data-action="project.openInEditor"]',
       );
-      const visible = [...(buttons ?? [])].find(isRendered);
-      if (visible) {
-        visible.click();
-        return;
-      }
-      // The editor picker belongs to the header button. Reveal its panel
-      // before invoking it so the dialog has a visible parent.
-      const folded = article?.querySelector<HTMLButtonElement>(
-        ".project-head[data-compact] .project-details .project-head-ide",
-      );
-      if (!folded) return;
-      folded
-        .closest(".project-details")
-        ?.querySelector<HTMLButtonElement>(
-          '.more-menu-toggle[aria-expanded="false"]',
-        )
-        ?.click();
-      onSettled(() => {
-        if (isRendered(folded)) folded.click();
-      });
+      const button =
+        [...(buttons ?? [])].find(isRendered) ??
+        article?.querySelector<HTMLButtonElement>(
+          ".project-head[data-compact] .project-details .project-head-ide",
+        );
+      button?.click();
     },
     // The wizard's waiting primary roles show their saved launch in the project.
     startRole(roleId) {
@@ -796,12 +783,15 @@ export function ProjectPage(props: {
                       <button
                         type="button"
                         class="ov-button"
+                        title={strings.team.roster.add}
+                        aria-label={strings.team.roster.add}
                         disabled={
                           terminalControls().busy() || roleAdoption?.checking()
                         }
                         onClick={openAddRole}
                       >
-                        {strings.team.roster.add}
+                        <UsersIcon />
+                        <span>{strings.team.roster.add}</span>
                       </button>
                     </div>
                   </Show>

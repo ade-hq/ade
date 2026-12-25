@@ -1187,6 +1187,7 @@ export function ProjectTerminals(props: {
   const wide = createWide();
   const short = createMedia(SHORT_TERMINALS);
   const compact = () => !props.sandbox && short();
+  const [toolbarHost, setToolbarHost] = createSignal<HTMLDivElement>();
   // A selection from the address or palette can land on another row or
   // beyond the edge of the short window's single horizontal strip.
   createEffect(
@@ -1412,6 +1413,9 @@ export function ProjectTerminals(props: {
   // a project has any terminals.
   const newBar = (showRoleEntry = false) => (
     <div class="terminals-bar">
+      <Show when={compact() && !showRoleEntry}>
+        <div class="terminal-tools-slot" ref={setToolbarHost} />
+      </Show>
       <button
         type="button"
         class="quiet terminal-new"
@@ -2010,6 +2014,7 @@ export function ProjectTerminals(props: {
                       agent={current().agent}
                       role={isRole()}
                       agentRuns={agentRuns()}
+                      toolbarHost={compact() ? toolbarHost() : undefined}
                       waits={terminal()?.waits}
                       agentState={terminal()?.agent?.state}
                       label={text.screen}

@@ -1707,6 +1707,9 @@ export function RoleTabHeader(props: {
     if (hooks) lines.push({ words: hooks, tone: "warn" });
     const reread = rereadNote();
     if (reread) lines.push({ words: reread, tone: "notice" });
+    const change = agent().model_change;
+    if (change) lines.push({ words: modelChangeText(change), tone: "notice" });
+    if (limitUnknown()) lines.push({ words: text.limitUnread, tone: "notice" });
     return lines;
   });
   const firstWarning = () =>
