@@ -1,0 +1,89 @@
+name: probe ADE-818
+
+# A throwaway probe on its own branch, never merged: what the official clients say when asked for
+# their models. Every sign-in is a made-up word, the services are a stand-in on loopback, and the
+# clients run in a network namespace with loopback alone.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-818-lists"]
+
+permissions:
+  contents: read
+
+env:
+  STAND: /tmp/ade-probe/stand
+  WORK: /tmp/ade-probe/work
+
+jobs:
+  claude:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Stand-in and namespace
+        run: bash probe-ade-818/setup.sh
+      - name: Ask
+        run: python3 probe-ade-818/claude.py
+
+  antigravity:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the official builds and check their hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get install -y -q strace > /dev/null
+          got=()
+          for version in 1.5.22 1.5.32 1.6.1 1.6.4; do
+            digest=$(gh api "repos/google-antigravity/antigravity-cli/releases/tags/$version" \
+              --jq '.assets[] | select(.name=="agy_cli_linux_x64.tar.gz") | .digest') || continue
+            mkdir -p "$WORK/agy-bin/$version"
+            curl --fail --location --silent --show-error --retry 3 --proto '=https' \
+              "https://github.com/google-antigravity/antigravity-cli/releases/download/$version/agy_cli_linux_x64.tar.gz" \
+              -o "$RUNNER_TEMP/agy.tar.gz"
+            echo "${digest#sha256:}  $RUNNER_TEMP/agy.tar.gz" | sha256sum --check --strict
+            tar -xzf "$RUNNER_TEMP/agy.tar.gz" -C "$WORK/agy-bin/$version" antigravity
+            got+=("$version")
+          done
+          echo "AGY_VERSIONS=${got[*]}" >> "$GITHUB_ENV"
+      - name: Stand-in and namespace
+        run: bash probe-ade-818/setup.sh
+      - name: Ask
+        run: python3 probe-ade-818/agy.py
+
+  opencode:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the official builds and check their hashes
+        run: |
+          for pin in 2.4.1:9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47 \
+                     2.5.1:44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def; do
+            version=${pin%:*}
+            mkdir -p "$WORK/oc-bin/$version"
+            curl --fail --location --silent --show-error --retry 3 --proto '=https' \
+              "https://github.com/anomalyco/opencode/releases/download/v$version/opencode-linux-x64.tar.gz" \
+              -o "$RUNNER_TEMP/oc.tar.gz"
+            echo "${pin#*:}  $RUNNER_TEMP/oc.tar.gz" | sha256sum --check --strict
+            tar -xzf "$RUNNER_TEMP/oc.tar.gz" -C "$WORK/oc-bin/$version" opencode
+          done
+      - name: Stand-in and namespace
+        run: bash probe-ade-818/setup.sh
+      - name: Ask
+        run: python3 probe-ade-818/opencode.py
