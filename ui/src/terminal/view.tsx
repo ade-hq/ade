@@ -104,6 +104,8 @@ export function TerminalView(props: {
   mayFocus?: () => boolean;
   onFocusHandled?: () => void;
   ended?: boolean;
+  /** The sign-in panel reports its own outcome. */
+  hideEndedStatus?: boolean;
   initiallyDetached?: boolean;
   onDetachChange?: (detached: boolean) => void;
 }) {
@@ -956,10 +958,13 @@ export function TerminalView(props: {
             class="terminal-status"
             data-state={ended() ? "ended" : status()}
             role="status"
+            hidden={props.hideEndedStatus && ended()}
             tabindex="-1"
             ref={(element) => (statusText = element)}
           >
-            {strings.terminal.state[ended() ? "ended" : status()]}
+            {props.hideEndedStatus && ended()
+              ? ""
+              : strings.terminal.state[ended() ? "ended" : status()]}
           </p>
           {/* An ended session has nothing to detach from (ADE-66 review N3). */}
           <Show

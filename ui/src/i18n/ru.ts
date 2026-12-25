@@ -6873,6 +6873,13 @@ export const ru: typeof en = {
     checkingSignIn: "Проверяем вход",
     signInOnHost: "Вход выполняется на компьютере, где работает adehq.",
     signInTerminal: (label: string) => `Терминал входа: ${label}`,
+    signInResult: {
+      confirmed: "Вход выполнен, можно запускать агентов.",
+      incomplete: "Вход не завершён",
+      previous: "Вход не завершён. Прежний вход остался.",
+      active: "Вход не завершён. В аккаунте есть действующий вход.",
+      retry: "Войти ещё раз",
+    },
     finishSignIn: "Завершите вход в браузере.",
     found: {
       title: "Найденные папки",

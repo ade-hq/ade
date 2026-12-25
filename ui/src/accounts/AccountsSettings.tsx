@@ -56,6 +56,7 @@ import { refusedHome } from "./home-state";
 import { userHome } from "./homePath";
 import { InfoTip, MoreMenu } from "../shell/MoreMenu";
 import { ChevronRight, StatusGlyph } from "../shell/icons";
+import { onReturn } from "../wizard/plan-check";
 import "./accounts.css";
 
 const text = strings.accounts;
@@ -63,6 +64,9 @@ const TerminalView = lazy(async () => ({
   default: (await import("../terminal/view")).TerminalView,
 }));
 type Detected = Result<"account.detect">;
+// Claude can wait for the folder, ask, then fall back to status. Each has
+// the core's 15-second vendor budget.
+const signInWaitMs = 45_000;
 
 export function AccountsSettings() {
   const core = useCore();
@@ -219,8 +223,21 @@ export function ClientAccounts(props: {
   const facts = clientFacts[props.client];
   const single = props.client === "antigravity";
   const openCode = props.client === "open_code2";
+  const [rowDetection, setRowDetection] = createSignal<{
+    previous: Common_AccountClientInfo | null;
+    result: Common_AccountClientInfo;
+  }>();
+  const info = () => {
+    const detection = rowDetection();
+    return detection?.previous === props.info ? detection.result : props.info;
+  };
+  function detectedByRow(result: Common_AccountClientInfo) {
+    const checked = info()?.checked_at;
+    if (!checked || result.checked_at >= checked)
+      setRowDetection({ previous: props.info, result });
+  }
   // This build does not start the client yet, so it sets up no account.
-  const held = () => props.info?.launch_available === false;
+  const held = () => info()?.launch_available === false;
   const accounts = createMemo(() =>
     clientAccounts(props.actions.list(), props.client),
   );
@@ -251,7 +268,7 @@ export function ClientAccounts(props: {
     client: props.client,
     name: text.clients[props.client],
     get info() {
-      return props.info;
+      return info();
     },
     onChanged: () => props.onChanged(),
   });
@@ -272,12 +289,12 @@ export function ClientAccounts(props: {
             accounts. It has its place before the first answer, so that the
             answer moves no account; after a failed search it stands empty.
             ADE-815: every first answer is as tall as that one line. */}
-        <Show when={props.info === null && props.searching !== undefined}>
+        <Show when={info() === null && props.searching !== undefined}>
           <span class="muted accounts-install">
             {props.searching ? text.looking : "\u00a0"}
           </span>
         </Show>
-        <Show when={!held() && props.info}>
+        <Show when={!held() && info()}>
           {(info) => (
             <Show
               when={info().installed}
@@ -326,12 +343,13 @@ export function ClientAccounts(props: {
             {(account) => (
               <AccountItem
                 inPlace={props.inPlace}
-                installed={props.info?.installed === true}
+                installed={info()?.installed === true}
                 core={props.core}
                 actions={props.actions}
                 account={account}
                 candidates={props.candidates}
                 onAddHome={() => void add.addFolder()}
+                onClientDetected={detectedByRow}
                 onChanged={props.onChanged}
               />
             )}
@@ -423,7 +441,10 @@ function InstalledVersion(props: { version: string | null }) {
 /** What the chip says: a folder nobody can use comes before its last sign-in. */
 function chipText(account: Common_Account): string {
   const refused = refusedHome(account);
-  return refused ? text.homeChip[refused] : text.signIn[account.sign_in.state];
+  if (refused) return text.homeChip[refused];
+  if (account.client === "open_code2" && account.sign_in.state === "configured")
+    return text.signIn.signed_in;
+  return text.signIn[account.sign_in.state];
 }
 
 function signInText(account: Common_Account): string {
@@ -437,6 +458,10 @@ function knownText(account: Common_Account): string {
     .join(", ");
 }
 
+function activeSignIn(state: Common_Account["sign_in"]["state"]): boolean {
+  return state === "signed_in" || state === "configured";
+}
+
 function AccountItem(props: {
   inPlace?: boolean;
   installed: boolean;
@@ -446,6 +471,7 @@ function AccountItem(props: {
   candidates: readonly Common_AccountHomeCandidate[];
   /** Opens the client's «Добавить папку», for an account whose folder moved. */
   onAddHome: () => void;
+  onClientDetected: (info: Common_AccountClientInfo) => void;
   onChanged: () => void;
 }) {
   const account = props.account;
@@ -478,7 +504,14 @@ function AccountItem(props: {
     | "checkingSignIn"
     | "checkingFolder"
   >("settingDefault");
-  const [signInTab, setSignInTab] = createSignal<{ id: string }>();
+  const [signInTab, setSignInTab] = createSignal<{
+    id: string;
+    before: Common_Account["sign_in"];
+  }>();
+  const [checkEnded, setCheckEnded] = createSignal(false);
+  const [signInConfirmed, setSignInConfirmed] = createSignal<{
+    identity: string | null;
+  }>();
   const terminalHeading = createUniqueId();
   let heading: HTMLHeadingElement | undefined;
   let accountRow: HTMLLIElement | undefined;
@@ -516,6 +549,71 @@ function AccountItem(props: {
     return principal !== undefined && principal !== "owner";
   };
   const refused = () => refusedHome(account());
+  const signInResult = createMemo(() => {
+    const attempt = signInTab();
+    const tab = terminal();
+    if (!attempt || !tab || (tab.state !== "exited" && tab.state !== "lost"))
+      return;
+    if (refused() || tab.state === "lost") return "incomplete";
+
+    const { client, sign_in: after } = account();
+    const { before } = attempt;
+    const hadSignIn = activeSignIn(before.state);
+    const exit = tab.exit;
+    const status = exit?.status;
+    const exitedWell =
+      exit?.reason === "exited" &&
+      !exit.forced &&
+      (status?.kind === "unix_code" || status?.kind === "windows_code") &&
+      status.code === 0;
+    if (client === "open_code2" && exit)
+      return exitedWell ? "confirmed" : hadSignIn ? "previous" : "incomplete";
+
+    // The account can still carry the check from before this attempt.
+    if (
+      !exit ||
+      !after.checked_at ||
+      after.checked_at < exit.at ||
+      after.checked_at === before.checked_at
+    )
+      return checkEnded() ? "incomplete" : "checking";
+    if (!activeSignIn(after.state)) return "incomplete";
+    if (exitedWell || !hadSignIn) return "confirmed";
+    if (before.identity && after.identity)
+      return before.identity === after.identity ? "previous" : "confirmed";
+    return "active";
+  });
+  const signInFailure = () => {
+    switch (signInResult()) {
+      case "incomplete":
+        return text.signInResult.incomplete;
+      case "previous":
+        return text.signInResult.previous;
+      case "active":
+        return text.signInResult.active;
+    }
+  };
+  function closeSignIn() {
+    setSignInTab(undefined);
+    accountRow?.focus();
+  }
+  onReturn(() => {
+    if (signInResult() === "checking") setCheckEnded(true);
+  });
+  createEffect(signInResult, (result) => {
+    if (result === "confirmed") {
+      const identity = account().sign_in.identity;
+      setSignInConfirmed({
+        identity: signInTab()?.before.identity === identity ? null : identity,
+      });
+      closeSignIn();
+    } else if (result === "checking") {
+      const timer = setTimeout(() => setCheckEnded(true), signInWaitMs);
+      return () => clearTimeout(timer);
+    } else if (result) {
+      setCheckEnded(true);
+    }
+  });
   // Its only way on is the person's word about the folder (accounts.md 1.3).
   const replaced = () => refused() === "changed";
   // Another person than the account's own is signed in there, both by name.
@@ -545,6 +643,7 @@ function AccountItem(props: {
   const showInlineSignIn = () =>
     openedFromLink() &&
     details() &&
+    !view() &&
     !replaced() &&
     canSignIn() &&
     account().sign_in.state === "signed_out";
@@ -554,7 +653,7 @@ function AccountItem(props: {
   const signInLeft = () =>
     !replaced() &&
     canSignIn() &&
-    terminalState() !== "running" &&
+    !view() &&
     ((account().client === "open_code2" &&
       account().sign_in.state === "unknown") ||
       (props.inPlace === true &&
@@ -617,14 +716,23 @@ function AccountItem(props: {
 
   function signIn() {
     setActivity("openingSignIn");
+    const before = account().sign_in;
+    const show = (id: string) => {
+      const running = signInTab();
+      if (running?.id !== id) setCheckEnded(false);
+      setSignInTab({
+        id,
+        before: running?.id === id ? running.before : before,
+      });
+    };
     void action.run(async (track) => {
       try {
-        setSignInTab({ id: await props.actions.signIn(account().id, track) });
+        show(await props.actions.signIn(account().id, track));
       } catch (error) {
         if (error instanceof CoreError && error.code === "conflict") {
           const { state, terminal_id } = error.payload.details;
           if (state === "sign_in_running" && typeof terminal_id === "string") {
-            setSignInTab({ id: terminal_id });
+            show(terminal_id);
             return;
           }
         }
@@ -643,6 +751,7 @@ function AccountItem(props: {
       if (checked.sign_in.checked_at !== at) return;
       const detected = await props.actions.detect().catch(() => undefined);
       const info = detected?.clients.find((entry) => entry.client === client);
+      if (info) props.onClientDetected(info);
       setUnanswered({
         at,
         missing: info?.installed === false && info.program === null,
@@ -746,6 +855,14 @@ function AccountItem(props: {
       data-account-id={account().id}
       tabindex={-1}
       ref={(element) => (accountRow = element)}
+      onClick={(event) => {
+        if (
+          signInConfirmed() &&
+          event.target instanceof Element &&
+          event.target.closest("button, a, input, select, textarea, summary")
+        )
+          setSignInConfirmed(undefined);
+      }}
     >
       <div class="account-line">
         <button
@@ -839,6 +956,14 @@ function AccountItem(props: {
             {text.remove}
           </button>
         </MoreMenu>
+      </div>
+      <div class={signInConfirmed() ? "accounts-note" : "visually-hidden"}>
+        <p role="status">
+          {signInConfirmed() ? text.signInResult.confirmed : ""}
+        </p>
+        <Show when={signInConfirmed()?.identity}>
+          {(identity) => <p translate="no">{identity()}</p>}
+        </Show>
       </div>
       {refusal("menu")}
       <Show when={answer.at("menu") && noNewAnswer()}>
@@ -1070,6 +1195,38 @@ function AccountItem(props: {
                         : text.finishSignIn}
                   </p>
                 </Show>
+                <Show when={signInResult() === "checking"}>
+                  <p class="muted" role="status">
+                    {text.checkingSignIn}
+                  </p>
+                </Show>
+                <Show when={signInFailure()}>
+                  {(failure) => (
+                    <div class="accounts-note">
+                      <p role="status">
+                        <strong>{failure()}</strong>
+                      </p>
+                      <div class="core-form-actions">
+                        <button
+                          type="button"
+                          class="primary"
+                          disabled={action.running()}
+                          onClick={from("terminal", signIn)}
+                        >
+                          {text.signInResult.retry}
+                        </button>
+                        <button
+                          type="button"
+                          class="quiet"
+                          onClick={closeSignIn}
+                        >
+                          {text.installClient.close}
+                        </button>
+                      </div>
+                      {refusal("terminal")}
+                    </div>
+                  )}
+                </Show>
                 <TerminalView
                   client={connected}
                   terminalId={current().id}
@@ -1080,6 +1237,7 @@ function AccountItem(props: {
                   ended={
                     terminalState() === "exited" || terminalState() === "lost"
                   }
+                  hideEndedStatus
                 />
               </section>
             )}
