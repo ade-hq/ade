@@ -198,8 +198,6 @@ fn a_pm_starts_a_missing_or_waiting_lead_with_lead_rights() {
                 "role",
                 "start",
                 "lead",
-                "--as",
-                "lead",
                 "--main",
                 "--brief",
                 brief.to_str().unwrap(),

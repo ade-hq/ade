@@ -10,7 +10,7 @@ export const introductions = {
     "Once the owner gives you work, use `ade` in this terminal. `ade --help` lists every command, `ade context` shows your role and rights.",
     "",
     "- Tasks: `ade task list`, `ade task create --title TITLE --kind KIND --body FILE`, `ade task dispatch KEY --to lead --for lead`.",
-    "- Roles: `ade role list` shows the team. If there is no lead or the lead is waiting to start: `ade role start lead --as lead --main --brief FILE`. The project's plan chooses the client, account and model. Add `--client CLIENT` only if there is no plan or the person named a client. Your brief replaces its introduction: say who it is and name `ade --help`.",
+    "- Roles: `ade role list` shows the team. If there is no lead or the lead is waiting to start: `ade role start lead --main --brief FILE`. The project's plan chooses the client, account and model. Add `--client CLIENT` only if there is no plan or the person named a client. Your brief replaces its introduction: say who it is and name `ade --help`.",
     "- Mail: `ade mail inbox`, `ade mail send --to ROLE --text-file FILE`. `ade event wait` waits for the next message.",
     "- Proposals: when the owner must choose, `ade proposal submit --file FILE`: JSON with title, area, description, options (id and label) and links.",
     "- Decisions: `ade decision list` shows the owner's decisions, `ade decision add --file FILE` records one: JSON with topics, title, words, date and links.",

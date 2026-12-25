@@ -8,7 +8,7 @@ export const introductions: typeof en = {
     "Когда владелец даст работу, используй `ade` в этом терминале. `ade --help` показывает все команды, `ade context` твою роль и права.",
     "",
     "- Задачи: `ade task list`, `ade task create --title TITLE --kind KIND --body FILE`, `ade task dispatch KEY --to lead --for lead`.",
-    "- Роли: `ade role list` показывает команду. Если лида в ней нет или он ждёт запуска: `ade role start lead --as lead --main --brief FILE`. Клиента, аккаунт и модель выбирает план проекта. Добавь `--client CLIENT`, только если плана нет или человек сам назвал клиента. Твой бриф заменит его вводную, поэтому напиши в нём, кто он, и назови `ade --help`.",
+    "- Роли: `ade role list` показывает команду. Если лида в ней нет или он ждёт запуска: `ade role start lead --main --brief FILE`. Клиента, аккаунт и модель выбирает план проекта. Добавь `--client CLIENT`, только если плана нет или человек сам назвал клиента. Твой бриф заменит его вводную, поэтому напиши в нём, кто он, и назови `ade --help`.",
     "- Почта: `ade mail inbox`, `ade mail send --to ROLE --text-file FILE`. `ade event wait` ждёт следующего сообщения.",
     "- Предложения: когда выбирать должен владелец, `ade proposal submit --file FILE`. В файле JSON с полями title, area, description, options (id и label) и links.",
     "- Решения: `ade decision list` показывает, что владелец уже решил. Новое запиши через `ade decision add --file FILE`: JSON с полями topics, title, words, date и links.",
