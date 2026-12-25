@@ -1311,9 +1311,13 @@ for (const { name, program, variable, command } of signInClients) {
       data: { home, change: "complete-sign-in" },
     });
     expect(callback.ok()).toBe(true);
-    await expect(tab.locator(".terminal-status")).toHaveText(
-      "Сессия завершена",
-    );
+    await expect(tab).toHaveCount(0);
+    const result = item.getByText("Вход выполнен, можно запускать агентов.", {
+      exact: true,
+    });
+    await expect(result).toBeVisible();
+    await expect(result).toHaveAttribute("role", "status");
+    await expect(item).toBeFocused();
     await expect(
       item.getByText("Вход выполнен", { exact: true }),
     ).toBeVisible();

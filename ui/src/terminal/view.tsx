@@ -107,6 +107,8 @@ export function TerminalView(props: {
   mayFocus?: () => boolean;
   onFocusHandled?: () => void;
   ended?: boolean;
+  /** A sign-in panel supplies its own ended controls and keyboard focus. */
+  signInResultFocus?: () => HTMLElement | undefined;
   initiallyDetached?: boolean;
   onDetachChange?: (detached: boolean) => void;
 }) {
@@ -116,6 +118,7 @@ export function TerminalView(props: {
     props.initiallyDetached ? "detached" : "attaching",
   );
   const ended = () => props.ended || status() === "ended";
+  const signInEnded = () => ended() && props.signInResultFocus !== undefined;
   const agentOutput = () => Boolean(props.role || props.agent);
   const [hasOutput, setHasOutput] = createSignal(false);
   const [inputError, setInputError] = createSignal(false);
@@ -159,10 +162,12 @@ export function TerminalView(props: {
   let attachButton: HTMLButtonElement | undefined;
   let statusText!: HTMLParagraphElement;
   /** The toolbar's control for the keyboard: the button while it is offered. */
-  const toolbarFocus = () =>
-    attachButton?.isConnected && !attachButton.disabled
+  const toolbarFocus = () => {
+    if (signInEnded()) return props.signInResultFocus?.();
+    return attachButton?.isConnected && !attachButton.disabled
       ? attachButton
       : statusText;
+  };
   let attachment: TerminalAttachment | undefined;
   let handoff: Promise<void> | undefined;
   let attachWhileLoading: string | undefined;
@@ -330,7 +335,7 @@ export function TerminalView(props: {
 
       if (event.ctrlKey && event.key === "F6") {
         event.preventDefault();
-        toolbarFocus().focus();
+        toolbarFocus()?.focus();
         return false;
       }
       if (
@@ -921,7 +926,7 @@ export function TerminalView(props: {
       attachWhileLoading = props.terminalId;
       setStatus("attaching");
     }
-    toolbarFocus().focus();
+    toolbarFocus()?.focus();
   }
 
   // ADE-281: on a Mac the palette is ⌘K, so Ctrl+K reaches the terminal.
@@ -950,7 +955,7 @@ export function TerminalView(props: {
       if (!focused || previous?.mount === mount) return;
       onSettled(() => {
         const target = toolbarFocus();
-        if (target.isConnected && document.activeElement === document.body)
+        if (target?.isConnected && document.activeElement === document.body)
           target.focus({ preventScroll: true });
       });
     },
@@ -1032,8 +1037,10 @@ export function TerminalView(props: {
         data-tools-in-header={toolsInHeader() ? "" : undefined}
         data-actions={actionsOpen() ? "open" : undefined}
       >
-        <Show when={toolsInHeader()} fallback={toolbar} keyed>
-          {(mount) => <Portal mount={mount}>{toolbar}</Portal>}
+        <Show when={!signInEnded()}>
+          <Show when={toolsInHeader()} fallback={toolbar} keyed>
+            {(mount) => <Portal mount={mount}>{toolbar}</Portal>}
+          </Show>
         </Show>
         <div
           class="terminal-screen"

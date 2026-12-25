@@ -6910,6 +6910,13 @@ export const en = {
     checkingSignIn: "Checking sign-in",
     signInOnHost: "Sign-in runs on the computer where adehq is running.",
     signInTerminal: (label: string) => `Sign-in terminal: ${label}`,
+    signInResult: {
+      confirmed: "Signed in. You can start agents.",
+      incomplete: "Sign-in incomplete",
+      previous: "Sign-in incomplete. The previous sign-in is still active.",
+      active: "Sign-in incomplete. This account has an active sign-in.",
+      retry: "Sign in again",
+    },
     finishSignIn: "Finish signing in in your browser.",
     found: {
       title: "Folders found",
