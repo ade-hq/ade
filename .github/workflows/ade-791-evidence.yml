@@ -9,281 +9,41 @@ permissions:
   contents: read
 
 jobs:
-  red-client:
-    name: The mended dead-server case under load (OpenCode ${{ matrix.version }})
+  guards:
+    name: The merge guards, each taken out once (Chromium)
     if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 20
     env:
-      CARGO_INCREMENTAL: "1"
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-    defaults:
-      run:
-        working-directory: product
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - version: "2.4.1"
-            sha256: 9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47
-          - version: "2.5.1"
-            sha256: 44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
+      PLAYWRIGHT_PROJECT: chromium
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
     steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: evidence/ade-791
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 6be52490900c42e1c8650948f4ad32d94145c665
+          ref: 77736c63554096ccaf26234dde1172ec6b9d4d5c
           path: product
           persist-credentials: false
-
-      - &both-pins
-        name: Check that both of ADE's pins are run here
-        run: grep -F 'matches!(version.trim(), "2.4.1" | "2.5.1")' crates/ade-core/src/agents/opencode.rs
-
-      - &download
-        name: Download the official build and the stand-in
-        env:
-          VERSION: ${{ matrix.version }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/opencode" "$RUNNER_TEMP/aimock"
-          get() {
-            curl --fail --location --silent --show-error --retry 3 --proto '=https' "$1" -o "$2" || {
-              echo "::error title=Download failed::$1 could not be fetched. Nothing about ADE or OpenCode was checked."
-              exit 1
-            }
-          }
-          get "https://github.com/anomalyco/opencode/releases/download/v$VERSION/opencode-linux-x64.tar.gz" \
-            "$RUNNER_TEMP/opencode.tar.gz"
-          get https://registry.npmjs.org/@copilotkit/aimock/-/aimock-1.62.0.tgz "$RUNNER_TEMP/aimock.tgz"
-
-      - &hashes
-        name: Check the pinned hashes
-        env:
-          SHA256: ${{ matrix.sha256 }}
-          AIMOCK_SHA512: oggjCqQKl2u9/Ps5WNWLpj27txUHsEJBaMPdyBTdjd4wug7hWfgEPZJBR+mRJcmwEvqKcztyxDacIboHjCw7Jw==
-        run: |
-          echo "$SHA256  $RUNNER_TEMP/opencode.tar.gz" | sha256sum --check --strict
-          have=$(openssl dgst -sha512 -binary "$RUNNER_TEMP/aimock.tgz" | base64 --wrap=0)
-          [[ $have == "$AIMOCK_SHA512" ]] || { echo '::error title=Wrong hash::aimock is not the pinned package'; exit 1; }
-          tar -xzf "$RUNNER_TEMP/opencode.tar.gz" -C "$RUNNER_TEMP/opencode" opencode
-          tar -xzf "$RUNNER_TEMP/aimock.tgz" -C "$RUNNER_TEMP/aimock" --strip-components=1
-
-      - &setup-node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-
-      # Restored here and saved only by gate.yml on main (see there).
-      - &packages
-        name: Name the package cache entry
-        id: packages
+      - name: Install pinned Bun
+        working-directory: product
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh package-key build user-bus keyring
-
-      - &restore-packages
-        name: Restore the Ubuntu packages
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ade-packages
-          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
-          restore-keys: ${{ steps.packages.outputs.list }}-
-
-      - &install-tools
-        name: Install pinned Bun, the build libraries, a user bus and the keyring
-        shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build user-bus keyring
-
-      - &install
-        name: Install locked dependencies
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        working-directory: product
         run: bun install --frozen-lockfile
-
-      # The core embeds the built web interface, so it must exist before the core compiles.
-      - &build-web
-        name: Build the web assets
-        run: bun run build
-
-      # ADE offers OpenCode only after this check is green, so the check switches it on in its own
-      # checkout. It does nothing once the product has it on.
-      - &switch-on
-        name: Switch OpenCode on in this checkout
-        run: |
-          sed -i 's/launch_available: false/launch_available: true/' crates/ade-core/src/clients.rs
-          git diff --stat
-
-      - name: Add the prints
-        working-directory: ${{ github.workspace }}
-        run: |
-          git -C product apply "$PWD/evidence/ade-791/fix.patch"
-          python3 -I evidence/ade-791/diag.py product
-
-      - &build-cases
-        name: Build the core and the cases
-        run: |
-          cargo test --locked -p ade-core --features test-loopback --test opencode_real --no-run \
-            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
-          cases=$(jq -r 'select(.target.name? == "opencode_real" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
-          [[ -x $cases ]]
-          echo "CASES=$cases" >> "$GITHUB_ENV"
-
-      # 2.5.1 can keep a request from --auto by an organization's policy, which it reads from here.
-      - name: Install the policy of a made-up organization
-        if: matrix.version == '2.5.1'
-        run: |
-          sudo mkdir -p /etc/opencode
-          echo '{"policies":[{"action":"experimental.tool.auto","resource":"read:guarded.txt","effect":"deny"}]}' |
-            sudo tee /etc/opencode/opencode.json
-
-      - name: Run the cases without a network
-        env:
-          VERSION: ${{ matrix.version }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
-          cat > "$RUNNER_TEMP/cases.sh" <<'EOF'
-          set -euo pipefail
-          if curl --silent --max-time 5 https://github.com > /dev/null; then
-            echo '::error title=Wrong setup::the cases can reach the network'
-            exit 1
-          fi
-          have=$(HOME="$RUNNER_TEMP/first-home" "$ADE_OPENCODE" --version)
-          echo "the build says: $have"
-          [[ $have == "opencode v$ADE_OPENCODE_VERSION" ]] || { echo '::error title=Wrong answer::--version does not say what ADE reads'; exit 1; }
-          # Keep the systemd user bus for the process scope and use a separate, empty keyring.
-          export XDG_CONFIG_HOME="$RUNNER_TEMP/keyring-config"
-          export XDG_DATA_HOME="$RUNNER_TEMP/keyring-data"
-          mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
-          printf %s ade-throwaway-fixture | gnome-keyring-daemon --daemonize --unlock --components=secrets --control-directory="$RUNNER_TEMP/keyring" >/dev/null
-          gdbus wait --session --timeout=5 org.freedesktop.secrets
-          gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
-            --method org.freedesktop.Secret.Service.SetAlias default /org/freedesktop/secrets/collection/login >/dev/null
-          cd "$WORKSPACE"
-          bash evidence/ade-791/diag.sh
-          EOF
-          runtime="/run/user/$(id -u)"
-          sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
-            CI=true WORKSPACE="$GITHUB_WORKSPACE" HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
-            XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
-            CASES="$CASES" RUST_BACKTRACE=0 \
-            ADE_OPENCODE="$RUNNER_TEMP/opencode/opencode" ADE_OPENCODE_VERSION="$VERSION" \
-            ADE_AIMOCK="$RUNNER_TEMP/aimock/dist/cli.js" \
-            systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
-            bash "$RUNNER_TEMP/cases.sh"
-
-      - name: Upload assertion logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-791-events-${{ matrix.version }}
-          path: receipts/
-          if-no-files-found: ignore
-          retention-days: 7
-
-  restart-case:
-    name: The restart case in its whole part (${{ matrix.name }})
-    if: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-    defaults:
-      run:
+      - name: Pull pinned Playwright image
+        working-directory: product
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Take each guard out once
+        working-directory: product
         shell: bash
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: the card's head
-            ref: 6be52490900c42e1c8650948f4ad32d94145c665
-          - name: main
-            ref: 72f5b602689c5b880654f04e5b2495ba7687e0da
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ matrix.ref }}
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Install pinned Bun and the build libraries
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - name: Build the web assets
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-      - name: Keep the files of the Rust tests in memory
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The control part of the library, six times
-        run: |
-          failed=0
-          for i in 1 2 3 4 5 6; do
-            echo "== round $i"
-            RUST_BACKTRACE=1 bun run test:rust:library:control > round.log 2>&1 || {
-              failed=$((failed + 1))
-              sed -n '/^failures:$/,$p' round.log | grep -E '^---- |panicked|account_plan|goes_on|standing|test result' | head -40
-            }
-            grep -E 'a_restart_brings_back_no_agent_that_waited_at_a_bound|^test result' round.log | tail -4
-          done
-          echo "rounds with a failure: $failed of 6"
-
-  cut-off-step:
-    name: The case of a cut-off step, without the mend and with it
-    if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      CARGO_INCREMENTAL: "1"
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: evidence/ade-791
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 6be52490900c42e1c8650948f4ad32d94145c665
-          path: product
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Install pinned Bun and the build libraries
-        working-directory: product
-        run: bash scripts/ci/hosted-setup.sh bun build
-      - name: Build the web assets
-        working-directory: product
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-      - name: Red without the mend, green with it
-        working-directory: product
-        run: |
-          git apply --include='*/monitor.rs' ../evidence/ade-791/fix.patch
-          run() {
-            cargo test --locked -p ade-core --features sandbox --lib -- a_step_that_was_cut_off 2>&1 | tee "$1.log"
-          }
-          cp crates/ade-core/src/agents/opencode/monitor.rs mended.rs
-          grep -c 'if data\["error"\]\["type"\] != "aborted"' mended.rs
-          sed -i 's/if data\["error"\]\["type"\] != "aborted"/if true/' crates/ade-core/src/agents/opencode/monitor.rs
-          if cmp -s mended.rs crates/ade-core/src/agents/opencode/monitor.rs; then
-            echo '::error title=Not broken::the mend is still in the file'
-            exit 1
-          fi
-          if run without; then
-            echo '::error title=Not red::the case passes without the mend'
-            exit 1
-          fi
-          grep -F 'left: Some("local_server")' without.log
-          cp mended.rs crates/ade-core/src/agents/opencode/monitor.rs
-          run with
-          grep -F 'test result: ok. 1 passed' with.log
+        run: bash "$GITHUB_WORKSPACE/evidence/ade-791/guards.sh"
