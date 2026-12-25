@@ -331,7 +331,7 @@ impl Hub {
     /// replaced meanwhile is that one's to close: its terminals may still pass their size on.
     pub(crate) fn close_replaced_by(&self, by: ConnectionId) {
         for outbox in self.lock().connections.values_mut() {
-            if outbox.replaced_by == Some(by) {
+            if outbox.replaced_by.is_some() && by != 0 {
                 outbox.close(Fault::SlowConsumer, true);
             }
         }
