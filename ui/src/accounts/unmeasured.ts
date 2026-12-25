@@ -23,9 +23,9 @@ export const standingCeiling = (
 export const unmeasuredName = (client: Common_AccountClient): string =>
   client === "open_code2" ? "OpenCode" : strings.accounts.clients[client];
 
-/** A running agent of such a client is not stopped at a limit. Antigravity until ADE-733. */
+/** A running agent of such a client is not stopped at a limit. */
 export const notStopped = (client: Common_AccountClient): boolean =>
-  !clientFacts[client].useMeasured || client === "antigravity";
+  !clientFacts[client].useMeasured;
 
 /** The line about a limit of 0, naming the clients of these accounts; null when none needs it. */
 export function zeroLimitNote(

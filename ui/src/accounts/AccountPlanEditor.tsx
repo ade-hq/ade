@@ -515,16 +515,6 @@ export function AccountPlanEditor(props: {
                     {(why) => <p class="muted">{why()}</p>}
                   </Show>
                   <Show
-                    when={
-                      held()?.client === "antigravity" &&
-                      held()?.kind === "subscription"
-                    }
-                  >
-                    <p class="muted">
-                      {strings.accounts.antigravityStop.ceiling}
-                    </p>
-                  </Show>
-                  <Show
                     when={rowNote(held(), [
                       primary()?.limit_share_percent,
                       primary()?.five_hour_share_percent,

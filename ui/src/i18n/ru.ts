@@ -6438,6 +6438,7 @@ export const ru: typeof en = {
       standing: (percent: number) =>
         `Стоит потолок ${percentOf(percent)}. Проверить его нельзя, поэтому новые сессии не запускаются.`,
       remove: "Убрать потолок",
+      lifted: "Потолок убран. Запустите ещё раз.",
       refused: (percent: number, client: string) =>
         `На аккаунте стоит потолок ${percentOf(percent)}, а расход ${client} ${appName} измерить не может: новые сессии не запускаются.`,
       reason: (client: string) =>
@@ -6456,11 +6457,6 @@ export const ru: typeof en = {
         `Предел ${percentOf(0)} не остановит работающего агента ${[clients.slice(0, -1).join(", "), ...clients.slice(-1)].filter(Boolean).join(" или ")}. Остановите его сами.`,
       removed: (client: string) =>
         `Работающего агента ${client} ${appName} не остановит, когда вы уберёте его аккаунт из плана. Остановите его сами.`,
-    },
-    /** ADE-730, until ADE-733: a running Antigravity agent is not stopped at a limit. */
-    antigravityStop: {
-      ceiling: `Когда расход подписки доходит до потолка, ${appName} не запускает на ней новые сессии. Работающего агента Antigravity ${appName} пока не останавливает, и тот может тратить дальше. Остановите его сами.`,
-      limit: `Исключение: работающего агента Antigravity на этом пределе ${appName} пока не останавливает. Остановите его сами.`,
     },
     ceiling: {
       title: "Потолок подписки",

@@ -877,3 +877,49 @@ test(
     await expect(remove).toHaveCount(0);
   },
 );
+
+// ADE-730: a pause ticked and unticked takes no ceiling off; only its own button does.
+test(
+  "the end of a pause brings a ceiling from before back",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addCoreBridge(page, coreBridge, {
+      project,
+      accounts: accounts.map((account) =>
+        account.id === createdId
+          ? { ...account, limit_ceiling_percent: 50 }
+          : account,
+      ),
+      epoch,
+      at,
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    const qwen = page.locator(
+      'section.accounts-client[data-client="qwen_code"]',
+    );
+    await menu(qwen, "Qwen рабочий");
+    await qwen
+      .getByRole("button", { name: "Изменить: Qwen рабочий", exact: true })
+      .click();
+    const form = page.locator("form.accounts-form");
+    const standing = form.getByText(/^Стоит потолок 50/);
+    const pause = form.getByRole("checkbox", {
+      name: "Пауза: не запускать новые сессии.",
+    });
+    const save = form.getByRole("button", { name: "Сохранить", exact: true });
+
+    await pause.check();
+    await expect(save).toBeEnabled();
+    await pause.uncheck();
+    await expect(standing).toBeVisible();
+    // Nothing differs from what is stored.
+    await expect(save).toBeDisabled();
+
+    await form.getByRole("button", { name: "Убрать потолок" }).click();
+    await pause.check();
+    await pause.uncheck();
+    await expect(standing).toHaveCount(0);
+    await expect(save).toBeEnabled();
+  },
+);

@@ -199,6 +199,10 @@ export function AccountForm(props: {
   const [ceiling, setCeiling] = createSignal(
     String(existing?.limit_ceiling_percent ?? ""),
   );
+  /** The ceiling from before that the end of a pause brings back, until it is removed. */
+  const [kept, setKept] = createSignal(
+    String(existing?.limit_ceiling_percent || ""),
+  );
   const [overage, setOverage] = createSignal<Common_AccountOverage>(
     existing?.overage ?? first.overage,
   );
@@ -409,10 +413,7 @@ export function AccountForm(props: {
                   />
                 </label>
                 <p class="muted">
-                  {text.ceiling.hint}{" "}
-                  {props.client === "antigravity"
-                    ? text.antigravityStop.ceiling
-                    : text.ceiling.note}
+                  {text.ceiling.hint} {text.ceiling.note}
                 </p>
               </>
             }
@@ -422,8 +423,11 @@ export function AccountForm(props: {
               standing={Number(ceiling()) > 0 ? Number(ceiling()) : null}
               paused={ceiling() === "0"}
               disabled={action.running()}
-              pause={(on) => setCeiling(on ? "0" : "")}
-              remove={() => setCeiling("")}
+              pause={(on) => setCeiling(on ? "0" : kept())}
+              remove={() => {
+                setKept("");
+                setCeiling("");
+              }}
             />
           </Show>
         </Show>

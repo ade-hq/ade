@@ -6392,6 +6392,7 @@ export const en = {
       standing: (percent: number) =>
         `A ${percentOf(percent)} ceiling is set. It cannot be checked, so no new sessions start.`,
       remove: "Remove ceiling",
+      lifted: "Ceiling removed. Start again.",
       refused: (percent: number, client: string) =>
         `This account has a ${percentOf(percent)} ceiling and ${appName} cannot measure ${client} use, so no new sessions start on it.`,
       reason: (client: string) =>
@@ -6410,11 +6411,6 @@ export const en = {
         `A ${percentOf(0)} limit does not stop a running ${[clients.slice(0, -1).join(", "), ...clients.slice(-1)].filter(Boolean).join(" or ")} agent. Stop it yourself.`,
       removed: (client: string) =>
         `Removing the account from the plan does not stop a running ${client} agent. Stop it yourself.`,
-    },
-    /** ADE-730, until ADE-733: a running Antigravity agent is not stopped at a limit. */
-    antigravityStop: {
-      ceiling: `When the subscription's use reaches the ceiling, ${appName} starts no new sessions on it. It does not yet stop a running Antigravity agent, which can go on spending. Stop it yourself.`,
-      limit: `Exception: ${appName} does not yet stop a running Antigravity agent at this limit. Stop it yourself.`,
     },
     ceiling: {
       title: "Subscription ceiling",

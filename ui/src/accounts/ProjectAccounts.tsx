@@ -108,19 +108,11 @@ function LimitNotes(props: {
   /** The class of a box around the lines, where the page has no column for them. */
   box?: string;
 }) {
-  const lines = () => {
-    const antigravity = props.accounts.some(
-      (account) =>
-        account.client === "antigravity" && account.kind === "subscription",
-    );
-    return [
+  const lines = () =>
+    [
       leftOutNote(props.accounts, props.limit),
       props.limit === 0 ? zeroLimitNote(props.accounts) : null,
-      antigravity && props.limit
-        ? strings.accounts.antigravityStop.limit
-        : null,
     ].filter((line) => line !== null);
-  };
   const said = () => (
     <For each={lines()}>{(line) => <p class="muted">{line}</p>}</For>
   );

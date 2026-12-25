@@ -137,7 +137,7 @@ impl Agy {
 /// `Stop` asks for the check.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bound_stops_an_antigravity_agent_as_soon_as_its_turn_ends() {
-    for bound in ["ceiling", "nothing", "share", "plan"] {
+    for bound in ["ceiling", "nothing", "share", "zero", "plan"] {
         let core = looks_often("");
         let mut owner = core.owner().await;
         let agent = Agy::start(&core, &mut owner).await;
@@ -147,6 +147,10 @@ async fn a_bound_stops_an_antigravity_agent_as_soon_as_its_turn_ends() {
             "nothing" => ceiling(&core, &agent.account, 0),
             "share" => {
                 let kept = [(&agent.account, Some(50))];
+                plan(&core, &agent.project, &kept, &[], false);
+            }
+            "zero" => {
+                let kept = [(&agent.account, Some(0))];
                 plan(&core, &agent.project, &kept, &[], false);
             }
             _ => {
@@ -166,6 +170,7 @@ async fn a_bound_stops_an_antigravity_agent_as_soon_as_its_turn_ends() {
         let why = match bound {
             "ceiling" => "agy-one reached its 50% ceiling. ",
             "share" => "the project reached its 50% limit on agy-one. ",
+            "zero" => "the project reached its 0% limit on agy-one. ",
             _ => continue,
         };
         let why = format!("Stopped at the end of its turn: {why}");

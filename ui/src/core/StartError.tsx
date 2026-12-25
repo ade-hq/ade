@@ -3,7 +3,11 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, Show } from "solid-js";
 import { accountErrorText } from "../accounts/errors";
-import { refusedCeiling, standingCeiling } from "../accounts/unmeasured";
+import {
+  refusedCeiling,
+  standingCeiling,
+  unmeasured,
+} from "../accounts/unmeasured";
 import type { AccountActions } from "../data/projects-source";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
@@ -209,12 +213,24 @@ export function StartError(props: {
   const attempted = () =>
     props.byPlan ? props.attempted : props.controls.attemptedLaunch();
   const listed = () => props.controls.accounts()?.list() ?? [];
-  /** The account whose ceiling, which nothing can check, refused this start and still stands. */
-  const ceilingHeld = () => {
+  /** The account whose ceiling, which nothing can check, refused this start. */
+  const ceilingRefusal = () => {
     const { account_id, reason } = details(props.error);
     if (reason !== "ceiling_unknown") return undefined;
     const account = listed().find((each) => each.id === account_id);
+    return unmeasured(account) ? account : undefined;
+  };
+  /** That account while its ceiling still stands. */
+  const ceilingHeld = () => {
+    const account = ceilingRefusal();
     return standingCeiling(account) === null ? undefined : account?.id;
+  };
+  /** In place of the refusal's sentence once that account has no ceiling at all. */
+  const lifted = () => {
+    const account = ceilingRefusal();
+    return account && account.limit_ceiling_percent == null
+      ? strings.accounts.unmeasured.lifted
+      : undefined;
   };
   const remedy = () => (
     <Show when={ceilingHeld()}>
@@ -245,15 +261,18 @@ export function StartError(props: {
     const launch = attempted();
     return launch?.op === "agent.relaunch" && launch.replaces === true;
   };
-  const line = () =>
-    launchErrorText(
+  const line = () => {
+    const words = launchErrorText(
       props.error,
       (id) => accountName(props.controls.accounts(), id),
       running(),
       replacing(),
       (id) => listed().find((account) => account.id === id)?.client,
     );
+    return words && (lifted() ?? words);
+  };
   const texts: ErrorTexts = (code, details) =>
+    lifted() ??
     refusedCeiling(code, details, listed()) ??
     // A note says by itself that the earlier agent works on.
     (running() && !props.note

@@ -2885,9 +2885,16 @@ test.describe("starting a stopped role", () => {
           { role_id: roleId, expect_generation: 1, session: "resume" },
           { account_id: accountId, limit_ceiling_percent: null },
         ]);
-      // The ceiling is gone, so the refusal keeps its words and loses the button.
-      await expect(remove).toHaveCount(0);
-      await expect(refusal).toBeVisible();
+      // The ceiling is gone: the refusal says so and offers no button.
+      await expect(
+        page
+          .getByRole("alert")
+          .filter({ hasText: "Потолок убран. Запустите ещё раз." }),
+      ).toBeVisible();
+      await expect(refusal).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Убрать потолок", exact: true }),
+      ).toHaveCount(0);
     },
   );
 });

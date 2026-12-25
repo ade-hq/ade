@@ -105,12 +105,12 @@ describe("a limit that does not count an account", () => {
 
 describe("the words", () => {
   test("a limit of 0 names the agents that adehq does not stop", () => {
-    const three = ["Qwen Code", "OpenCode", "Antigravity"];
-    expect(en.accounts.unmeasured.zero(three)).toBe(
-      "A 0% limit does not stop a running Qwen Code, OpenCode or Antigravity agent. Stop it yourself.",
+    const both = ["Qwen Code", "OpenCode"];
+    expect(en.accounts.unmeasured.zero(both)).toBe(
+      "A 0% limit does not stop a running Qwen Code or OpenCode agent. Stop it yourself.",
     );
-    expect(ru.accounts.unmeasured.zero(three)).toBe(
-      "Предел 0\u00a0% не остановит работающего агента Qwen Code, OpenCode или Antigravity. Остановите его сами.",
+    expect(ru.accounts.unmeasured.zero(both)).toBe(
+      "Предел 0\u00a0% не остановит работающего агента Qwen Code или OpenCode. Остановите его сами.",
     );
     expect(en.accounts.unmeasured.zero(["Qwen Code"])).toContain(
       "running Qwen Code agent",
@@ -122,7 +122,7 @@ describe("the words", () => {
         account("antigravity"),
         account("open_code2"),
       ]),
-    ).toBe(words.zero(["OpenCode", "Antigravity"]));
+    ).toBe(words.zero(["OpenCode"]));
     expect(
       zeroLimitNote([account("claude_code"), account("codex")]),
     ).toBeNull();
