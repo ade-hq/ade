@@ -28,7 +28,7 @@ export function hasSet(role: TeamRole, set: Introduced) {
 
 export function onlyPm(roles: readonly TeamRole[], id: string) {
   const pms = roles.filter((role) => hasSet(role, "pm"));
-  return pms.length === 1 && pms[0]?.id === id;
+  return pms[0]?.id === id;
 }
 
 /** A failed first start frees its name, key and place in the team together. */
@@ -51,7 +51,7 @@ export function roleChoice(
   picked: Introduced | undefined,
 ) {
   const kinds: Introduced[] = ["lead", "worker", "reviewer"];
-  if (!team.some((role) => hasSet(role, "pm"))) kinds.unshift("pm");
+  if (!team.some((role) => role.key === "pm")) kinds.unshift("pm");
   const automatic =
     area === "development" && !team.some((role) => hasSet(role, "lead"))
       ? "lead"

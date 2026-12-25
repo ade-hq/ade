@@ -145,7 +145,7 @@ function Deploy(props: {
  * As v3-single (ADE-73), its agent's card and «Ждёт вас» stand above the
  * grid, «Лимиты агента» takes the limits' place, and there is no «Модели».
  */
-const teamBlocks: readonly BlockId[] = ["pm", "waiting", "limits", "models"];
+const teamBlocks: readonly BlockId[] = ["waiting", "limits", "models"];
 
 function Blocks(props: {
   project: Project;
