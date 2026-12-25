@@ -111,9 +111,9 @@ jobs:
           restore-keys: ${{ steps.packages.outputs.list }}-
 
       - &install-tools
-        name: Install pinned Bun, the build libraries and a user bus
+        name: Install pinned Bun, the build libraries, a user bus and the keyring
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build user-bus
+        run: bash scripts/ci/hosted-setup.sh bun build user-bus keyring
 
       - &install
         name: Install locked dependencies
