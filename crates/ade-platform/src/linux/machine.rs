@@ -585,7 +585,7 @@ fn drm_device(
         kernel_driver @ ("i915" | "xe") => {
             let unified = id == INTEL_INTEGRATED;
             let (total_bytes, available_bytes) = if unified {
-                intel_memory(kernel_driver, ram)
+                intel_memory(kernel_driver.replace("i915", "xe").as_str(), ram)
             } else {
                 (None, None)
             };
@@ -619,7 +619,7 @@ fn intel_memory(kernel_driver: &str, ram: SystemMemory) -> (Option<u64>, Option<
     let Some(ram_total) = ram.total_bytes else {
         return (None, None);
     };
-    let heap = if kernel_driver == "xe" || ram_total <= SMALL_RAM {
+    let heap = if kernel_driver == "xe-old" || ram_total <= SMALL_RAM {
         ram_total / 2
     } else {
         ram_total / 4 * 3
