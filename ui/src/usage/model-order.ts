@@ -38,6 +38,6 @@ export function orderModels<Model extends { name: string }>(
   return {
     models: [...head, ...rest],
     fitting: head.length,
-    first: head.find((model) => estimate(model) === "fits"),
+    first: head.find((model) => estimate(model) === "fits") ?? head[0],
   };
 }
