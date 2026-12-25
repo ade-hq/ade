@@ -4456,13 +4456,10 @@ async function chooseOpenCode(page: Page, row: Locator) {
 test("@chromium one agent on OpenCode 2 is created without an account, and its model is typed on the card", async ({
   page,
 }) => {
-  const { button, box, words } = await openSingleAgent(
-    page,
-    "ru",
-    1440,
-    false,
-    { noAccounts: true, openCode: true },
-  );
+  const { button, box, words } = await openSingleAgent(page, "ru", 390, false, {
+    noAccounts: true,
+    openCode: true,
+  });
   await chooseOpenCode(page, box.locator('[data-agent="agent"]'));
   await button(words.next).click();
   await deferCreation(box);
@@ -4477,6 +4474,19 @@ test("@chromium one agent on OpenCode 2 is created without an account, and its m
   const card = page.locator(".single-agent-card");
   await expect(card).toContainText("Ждёт запуска");
   await expect(card).toContainText("Для OpenCode 2 нет аккаунта");
+  // The narrow card keeps the client's name on one line.
+  const nameLines = await card
+    .locator(".single-agent-row-client > .client-name")
+    .evaluate((element) => {
+      const name = [...element.childNodes].find((node) =>
+        node.textContent?.startsWith("OpenCode 2"),
+      );
+      if (!name) return 0;
+      const range = document.createRange();
+      range.selectNodeContents(name);
+      return range.getClientRects().length;
+    });
+  expect(nameLines).toBe(1);
   await expect(
     card.getByRole("button", { name: "Добавить аккаунт", exact: true }),
   ).toBeVisible();
