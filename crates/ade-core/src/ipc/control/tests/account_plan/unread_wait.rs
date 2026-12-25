@@ -398,3 +398,29 @@ async fn a_reader_that_does_not_know_the_reason_gets_the_tab_without_the_wait() 
         assert!(tab.get("waits").is_none(), "{tab}");
     }
 }
+
+/// Event: the first letter is read without a turn just before its notice is due, and the next one
+/// has lain there for a moment. That one has its own five minutes, and the row stays meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_that_becomes_the_oldest_waits_its_own_five_minutes() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut worker = Worker::idle(&core).await;
+    worker.letter(&core);
+    assert_eq!(worker.reason_at(&core, now() + IDLE).await, "unread");
+    // The row stands for four minutes and three quarters.
+    let service = core.service();
+    service.pty.test_unread_later(worker.id(), IDLE + 285_000);
+    tokio::time::sleep(TWO_LOOKS).await;
+    worker.letter(&core);
+    let read = "UPDATE messages SET state = 'acked'
+                WHERE id = (SELECT min(id) FROM messages WHERE state = 'queued')";
+    assert_eq!(core.db().execute(read, []).unwrap(), 1);
+    tokio::time::sleep(TWO_LOOKS).await;
+    service.pty.test_unread_later(worker.id(), 30_000);
+    tokio::time::sleep(TWO_LOOKS).await;
+    assert_eq!(told(&core), 0, "the next letter has waited for seconds");
+    assert_eq!(worker.shown().await["waits"]["reason"], "unread");
+
+    service.pty.test_unread_later(worker.id(), 5 * MINUTE);
+    wait("its notice", || (told(&core) == 1).then_some(())).await;
+}
