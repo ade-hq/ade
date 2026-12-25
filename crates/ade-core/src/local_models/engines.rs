@@ -19,7 +19,8 @@ use super::{LlamaView, ManagedView, busy, managed::Transition, reviewed};
 use crate::{
     ipc,
     runtime_packages::{
-        Failure, InstallJob, InstallPhase, InstallProgress, Inventory, ProcessState, Store,
+        Failure, InstallJob, InstallPhase, InstallProgress, Inventory, ProcessState, StartPackage,
+        Store,
         serving::ServingError,
         strata::{
             self, StrataPackages,
@@ -397,13 +398,13 @@ struct Activity {
     stop: Option<watch::Sender<bool>>,
     install: Option<InstallJob>,
     failure: Option<EngineFailure>,
+    /// The model that a command starts while it runs, else the model that the adapter serves
+    /// when it was last free: the row names only what runs (11.1).
     model: Option<String>,
     /// The adapter's process state when it was last free; None before the first reading.
     process: Option<ProcessState>,
-    /// The placement of the saved vLLM profile when the adapter was last free.
-    requested: Option<Placement>,
-    /// The settings of the last Strata start, which its `rollback` starts again: Strata's
-    /// profile names no model.
+    /// The settings that the Strata server runs with, else those of the last Strata start,
+    /// which its `rollback` starts again: Strata's profile names no model.
     strata: Option<ServingSettings>,
 }
 
@@ -562,18 +563,21 @@ impl Engines {
             .slot(self.store.inventory(strata::RUNTIME))
     }
 
-    /// `placement.requested` is the saved profile of the vLLM slot; vLLM reports no devices, so
-    /// `effective` stays null (5.1, Telemetry). Never waits for the adapter (11.2).
+    /// `placement.requested` is the saved profile of the vLLM slot, read from its file; vLLM
+    /// reports no devices, so `effective` stays null (5.1, Telemetry). Never waits for the
+    /// adapter (11.2).
     pub(super) fn vllm(&self) -> Slot {
-        let activity = self.vllm.snapshot();
-        let placement = activity.requested.clone().map(|requested| EnginePlacement {
-            requested: Some(requested),
+        let placement = self.saved_profile().map(|profile| EnginePlacement {
+            requested: Some(profile.placement),
             effective: None,
             refusal: None,
         });
         Slot {
             placement,
-            ..activity.slot(self.store.inventory(vllm_serving::RUNTIME))
+            ..self
+                .vllm
+                .snapshot()
+                .slot(self.store.inventory(vllm_serving::RUNTIME))
         }
     }
 
@@ -783,11 +787,12 @@ impl Engines {
         }
     }
 
-    /// The saved placement: the vLLM profile's, as the snapshot last read it. Strata's profile
-    /// has none (11.1), and without a saved one the launch lists no devices.
+    /// The saved placement: the vLLM profile's, read from its file, so the first command after a
+    /// core restart sees it without a snapshot before it. Strata's profile has none (11.1), and
+    /// without a saved one the launch lists no devices.
     fn saved_placement(&self, engine: ServingEngine) -> Placement {
         let saved = match engine {
-            ServingEngine::Vllm => self.vllm.activity().requested.clone(),
+            ServingEngine::Vllm => self.saved_profile().map(|profile| profile.placement),
             ServingEngine::Strata => None,
         };
         saved.unwrap_or(Placement {
@@ -903,10 +908,9 @@ impl Engines {
                     });
             }
             Launch::VllmStart(settings) => {
+                let store = self.store.clone();
                 self.vllm.run(runtime, Some(stop.clone()), move |adapter| {
-                    until_stop(&handle, &stop, async {
-                        adapter.start(&settings).await.map_err(vllm_failure)
-                    })
+                    until_stop(&handle, &stop, vllm_start(adapter, &store, &settings))
                 });
             }
             Launch::VllmRollback(settings) => {
@@ -934,6 +938,11 @@ impl Adapter for StrataServing {
 
     fn read(&mut self, activity: &mut Activity) {
         activity.process = Some(self.process());
+        let running = self.settings();
+        activity.model = running.and_then(strata_model);
+        if let Some(running) = running {
+            activity.strata = Some(running.clone());
+        }
     }
 }
 
@@ -944,19 +953,18 @@ impl Adapter for VllmServing {
 
     fn read(&mut self, activity: &mut Activity) {
         activity.process = Some(self.process());
-        activity.requested = self
-            .saved_profile()
-            .ok()
-            .flatten()
-            .map(|profile| profile.placement);
+        activity.model = self.settings().map(|running| running.model.clone());
     }
 }
 
 impl<A: Adapter> Served<A> {
-    /// The snapshot's reading: the adapter's own when it is free, else the copy.
+    /// The snapshot's reading: the adapter's own when no command runs and it is free, else the
+    /// copy, which keeps the model of a command that has not taken the adapter yet.
     fn snapshot(&self) -> MutexGuard<'_, Activity> {
         let mut activity = self.activity();
-        if let Ok(mut adapter) = self.adapter.try_lock() {
+        if activity.transition.is_none()
+            && let Ok(mut adapter) = self.adapter.try_lock()
+        {
             adapter.read(&mut activity);
         }
         activity
@@ -975,7 +983,7 @@ impl<A: Adapter> Served<A> {
         runtime.spawn_blocking(move || {
             let mut adapter = adapter.lock().expect("engine adapter poisoned");
             let ended = command(&mut adapter);
-            let mut stopping = matches!(ended, Ended::Stopped);
+            let stopping = matches!(ended, Ended::Stopped);
             let mut result = match ended {
                 Ended::Done(result) => result,
                 Ended::Stopped => adapter.stop_now(),
@@ -984,22 +992,21 @@ impl<A: Adapter> Served<A> {
             if !stopping && stop.as_ref().is_some_and(|stop| *stop.borrow()) {
                 drop(current);
                 result = adapter.stop_now();
-                stopping = true;
                 current = activity.lock().expect("engine activity poisoned");
             }
+            // The model is what the adapter serves now, also after a failure that left a server
+            // running (11.2, 11.3).
             adapter.read(&mut current);
             current.transition = None;
             current.stop = None;
             current.failure = result.err();
-            if current.failure.is_some() || stopping {
-                current.model = None;
-            }
         });
     }
 }
 
 /// Waits for `launch` unless `stop` turns true first. Dropping the launch stops the child it
-/// started and publishes no build (`Supervisor::start`).
+/// started; the supervisor makes a staged or previous build active only once it is ready, so the
+/// inventory stays as it was before the command (`Supervisor::start`, local-models.md Inventory).
 fn until_stop(
     handle: &Handle,
     stop: &watch::Receiver<bool>,
@@ -1015,48 +1022,105 @@ fn until_stop(
     })
 }
 
-/// Starts the staged tuple when the slot has one, else the active one. When the staged tuple does
-/// not become ready, the active one starts again and the first failure is returned
+/// A start while a server runs leaves it when the same settings run and no build is staged, as
+/// `start_managed` does; otherwise it changes the server through `apply` (local-engines.md 4,
+/// 5.1).
+async fn vllm_start(
+    adapter: &mut VllmServing,
+    store: &Store,
+    settings: &VllmSettings,
+) -> Result<(), EngineFailure> {
+    let staged = store
+        .inventory(vllm_serving::RUNTIME)
+        .map_err(EngineFailure::from)?
+        .staged
+        .is_some();
+    let same = adapter
+        .settings()
+        .map(|running| running.model == settings.model && running.requested == settings.requested);
+    match same {
+        Some(true) if !staged => Ok(()),
+        Some(_) => adapter.apply(settings).await.map_err(vllm_failure),
+        None => adapter.start(settings).await.map_err(vllm_failure),
+    }
+}
+
+/// Starts the staged tuple when the slot has one, else the active one; a server that runs stops
+/// first, unless the same settings run and no tuple is staged. The supervisor makes the staged
+/// tuple active only once it is ready. When the launch fails, the active tuple starts again with
+/// the settings that ran, or after a staged tuple with these, and the first failure is returned
 /// (local-engines.md 4).
 async fn strata_start(
     adapter: &mut StrataServing,
     packages: &StrataPackages,
     settings: &ServingSettings,
 ) -> Result<(), EngineFailure> {
-    let staged = packages.inventory().map_err(EngineFailure::from)?.staged;
-    let Some(staged) = staged else {
-        return adapter.start(settings).await.map_err(strata_failure);
-    };
+    let staged = packages
+        .inventory()
+        .map_err(EngineFailure::from)?
+        .staged
+        .is_some();
+    let running = adapter.settings().cloned();
+    if !staged && running.as_ref() == Some(settings) {
+        return Ok(());
+    }
     adapter.stop().map_err(strata_failure)?;
-    packages
-        .select_staged(&staged)
-        .map_err(EngineFailure::from)?;
-    restore_on_failure(adapter, packages, settings).await
+    let which = if staged {
+        StartPackage::Staged
+    } else {
+        StartPackage::Active
+    };
+    let result = adapter
+        .start_build(settings, which)
+        .await
+        .map_err(strata_failure);
+    if result.is_err()
+        && let Some(again) = running.as_ref().or(staged.then_some(settings))
+    {
+        // The owner needs the reason of the first launch, not this second outcome.
+        let _ = adapter.start(again).await;
+    }
+    result
 }
 
-/// Starts the previous tuple with the last settings; when it does not become ready, the active
-/// one starts again and the first failure is returned (local-engines.md 4).
+/// Starts the previous tuple with the last settings; it becomes active only once it is ready.
+/// Without a previous tuple it refuses before the server is touched (11.3). When the previous
+/// tuple does not become ready, the active one starts again and the first failure is returned
+/// (local-engines.md 4).
 async fn strata_rollback(
     adapter: &mut StrataServing,
     packages: &StrataPackages,
     settings: &ServingSettings,
 ) -> Result<(), EngineFailure> {
+    if packages
+        .inventory()
+        .map_err(EngineFailure::from)?
+        .previous
+        .is_none()
+    {
+        return Err(Failure::PackageMissing.into());
+    }
+    let running = adapter.settings().cloned();
     adapter.stop().map_err(strata_failure)?;
-    packages.rollback().map_err(EngineFailure::from)?;
-    restore_on_failure(adapter, packages, settings).await
-}
-
-async fn restore_on_failure(
-    adapter: &mut StrataServing,
-    packages: &StrataPackages,
-    settings: &ServingSettings,
-) -> Result<(), EngineFailure> {
-    let result = adapter.start(settings).await.map_err(strata_failure);
-    if result.is_err() && adapter.stop().is_ok() && packages.rollback().is_ok() {
+    let result = adapter
+        .start_build(settings, StartPackage::Previous)
+        .await
+        .map_err(strata_failure);
+    if result.is_err() {
         // The owner needs the reason of the first launch, not this second outcome.
-        let _ = adapter.start(settings).await;
+        let _ = adapter.start(running.as_ref().unwrap_or(settings)).await;
     }
     result
+}
+
+/// The catalogue name of a Strata launch: the name of the model folder of its run configuration.
+fn strata_model(settings: &ServingSettings) -> Option<String> {
+    settings
+        .run_config
+        .parent()?
+        .file_name()?
+        .to_str()
+        .map(str::to_owned)
 }
 
 /// The Strata errors on the wire (local-engines.md 11.3). The bridge's own reason stays out,

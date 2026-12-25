@@ -185,6 +185,11 @@ impl VllmServing {
         Ok(read_state(&self.store.directory(RUNTIME)?.join(PROFILE))?)
     }
 
+    /// The settings of the launch, only while its server is alive and owned.
+    pub(crate) fn settings(&self) -> Option<&VllmSettings> {
+        self.live_launch().ok().map(|launch| &launch.settings)
+    }
+
     /// The context length the running server serves the model with, as it reported it; None while
     /// nothing serves. On a card it is what fitted into the share (local-engines.md 5.1).
     pub fn context_tokens(&self) -> Option<u64> {
