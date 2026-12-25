@@ -3,10 +3,12 @@ import {
   Show,
   Switch,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   onSettled,
 } from "solid-js";
+import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { CoreError } from "../ipc/client";
 import type { Common_AdapterRole } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
@@ -22,7 +24,12 @@ import { onReturn } from "../wizard/plan-check";
 import { accountName } from "./launch-account";
 import { ErrorMessage, useCore } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
-import { awaitsSignIn, watchPanel, type WaitingLaunch } from "./waiting-launch";
+import {
+  awaitsSignIn,
+  lacksModel,
+  watchPanel,
+  type WaitingLaunch,
+} from "./waiting-launch";
 
 /** The role already exists. Ask for an account on its saved client before its first start. */
 export function SavedRoleStart(props: {
@@ -168,6 +175,30 @@ export function SavedRoleStart(props: {
     const accounts = controls.accounts();
     return accounts && watchPanel(accounts);
   };
+  // ADE-817: a role without a model gets one here, once there is an account to start it on.
+  const [model, setModel] = createSignal("");
+  const whyId = createUniqueId();
+  /** The account found last: a new check keeps the field, with what is typed in it. */
+  const foundAccount = createMemo<string | undefined>((last) => {
+    const checked = result();
+    if (!checked) return last;
+    return "id" in checked ? checked.id : undefined;
+  });
+  const needsModel = () =>
+    lacksModel(props.role) && (!!accountChoice() || !launch.pair()?.model);
+  const modelAccount = () =>
+    props.open && needsModel() ? foundAccount() : undefined;
+  const catalogue = createModelOptions(controls.accounts, () => {
+    const account_id = modelAccount();
+    return account_id
+      ? {
+          client: props.role.client,
+          account_id,
+          project_id: controls.projectId(),
+        }
+      : undefined;
+  });
+  const unchosen = () => needsModel() && !model().trim();
   function openSetup() {
     setSetup(true);
     onSettled(() => document.getElementById(id)?.focus());
@@ -191,6 +222,15 @@ export function SavedRoleStart(props: {
           ]}
           disabled={controls.busy()}
           onChange={chooseAccount}
+        />
+      </Show>
+      <Show when={modelAccount()}>
+        {/* Without the list's footer: it advises the default, which starts nothing here. */}
+        <ModelPicker
+          options={catalogue.options()}
+          model={model()}
+          onModel={setModel}
+          disabled={controls.busy()}
         />
       </Show>
       <Switch
@@ -228,13 +268,26 @@ export function SavedRoleStart(props: {
                 type="button"
                 class="ov-button"
                 disabled={
-                  controls.busy() || (!accountChoice() && launch.naming())
+                  controls.busy() ||
+                  (!accountChoice() && launch.naming()) ||
+                  unchosen()
                 }
                 aria-label={strings.team.roster.live.start(props.role.title)}
-                onClick={() => launch.start(accountChoice())}
+                aria-describedby={unchosen() ? whyId : undefined}
+                onClick={() =>
+                  launch.start(
+                    accountChoice(),
+                    needsModel() ? model().trim() : undefined,
+                  )
+                }
               >
                 {strings.team.roster.live.startShort}
               </button>
+              <Show when={unchosen()}>
+                <p id={whyId} class="muted">
+                  {strings.core.pickPolicy.chooseModel}
+                </p>
+              </Show>
             </>
           )}
         </Match>
