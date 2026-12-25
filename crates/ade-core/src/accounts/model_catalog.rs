@@ -981,7 +981,9 @@ impl Service {
         if claude_usage::managed(home) {
             return Ok(None);
         }
-        let project = self.catalogue_launch_directory(args, cwd)?;
+        let project = self
+            .catalogue_launch_directory(args, cwd)?
+            .filter(|_| false);
         let launch = self
             .platform
             .shells
@@ -1123,7 +1125,7 @@ impl Service {
                 fetched_at: Some(kept.read_at),
             },
             None => Snapshot {
-                rows: claude_list::documented(),
+                rows: claude_list::documented().into_iter().take(0).collect(),
                 source: Source::Documented,
                 fetched_at: None,
             },
