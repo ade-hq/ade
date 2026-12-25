@@ -484,3 +484,64 @@ async fn a_try_after_the_account_left_the_plan_names_no_time_of_it() {
     written_off_once(&at.core).await;
     at.says(&at.without(&["until"]));
 }
+
+/// Event: the task is written to while a try waits for its session, more often than one page of its
+/// journal holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_try_says_its_stop_again_behind_a_page_of_newer_rows() {
+    let mut at = stopped_at(Bound::Share, 15_000, false).await;
+    let starts = ends_at_its_start(&at.core, Some(1));
+    at.reset_passes().await;
+    wait("the try", || {
+        (starts.lock().unwrap().len() == 1).then_some(())
+    })
+    .await;
+    for n in 0..100 {
+        let change = json!({"task_id": at.worker.work.task, "title": format!("Title {n}")});
+        ok(&at
+            .owner
+            .mutation("task.update", change, Uuid::now_v7())
+            .await);
+    }
+    assert_eq!(written_off(&at.core), 0, "the try still waits");
+    at.core.restart();
+    written_off_once(&at.core).await;
+    at.says(&at.without(&["until"]));
+}
+
+/// Event: a try on the other account fails, then the account that the move left signs out and the
+/// other one fills up. Read while the recovery waits for that sign-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_that_waits_for_a_sign_in_after_a_failed_try_promises_nothing() {
+    let core = one_try_at_a_time(5000);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
+    let reset = far_reset();
+    under_lock(&core, || pair.first.reading(&core, 60, reset));
+    let share = [(&pair.first, Some(50)), (&pair.second, None)];
+    let ends = (NoStart::ClientEnds, reset);
+    let check = fails_the_start(&core, &pair, &worker.terminal, &share, ends, || {
+        ends_at_its_start(&core, None);
+    });
+    check.join().unwrap();
+    written_off_once(&core).await;
+    under_lock(&core, || {
+        let out = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out'),
+                   updated_at = ?1 WHERE id = ?2";
+        let out = core.db().execute(out, params![now(), pair.first.id]);
+        assert_eq!(out.unwrap(), 1);
+        pair.second.reading(&core, 100, now() + 300 * MINUTE);
+        looks_again(&core);
+    });
+    wait("the wait for the sign-in", || {
+        (waiting(&core).1.as_deref() == Some("sign_in")).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let record = worker.work.ended(&core);
+    assert_eq!(record["reason"], "gate_stop", "{record}");
+    assert!(record.get("until").is_none(), "{record}");
+    assert_eq!(record["goes_on"], Value::Null, "{record}");
+}

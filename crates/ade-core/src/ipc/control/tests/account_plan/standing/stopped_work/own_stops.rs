@@ -5,6 +5,7 @@ use super::*;
 
 mod after_a_try;
 mod after_reset;
+mod announced_reset;
 mod command;
 mod signed_out;
 
