@@ -25,7 +25,7 @@ async fn an_agent_starts_while_the_list_of_models_is_awaited() {
     let asked = Instant::now();
     let started = start(&mut owner, &pair.project, "dev").await;
     let took = asked.elapsed();
-    assert_account(&started, &pair.first);
+    assert_account(ok(&started), &pair.first);
     assert!(took < Duration::from_secs(2), "{took:?}");
     assert_eq!(vendor.listed.load(Ordering::SeqCst), 0);
     wait("the list to be asked", || {

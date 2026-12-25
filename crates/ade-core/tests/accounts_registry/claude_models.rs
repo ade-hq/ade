@@ -209,6 +209,11 @@ fn the_list_of_an_account_is_the_programs_own_in_its_order_and_outlives_the_core
     assert_eq!(catalog["source"], "vendor_client", "{catalog}");
     assert_eq!(catalog["status"], "ready");
     assert_eq!(catalog["refreshable"], true);
+    // A client that did not negotiate the catalogue is given no list of the subscription.
+    let args = json!({"client": "claude_code", "account_id": id});
+    let old = ok(fx.read("account.model_options", args));
+    assert_eq!(old["models"], json!([]), "{old}");
+    assert_eq!(old["default_model"], "claude-opus-5-6");
     fx.restart();
     assert_eq!(options(&fx, &id), listed);
 }

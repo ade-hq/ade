@@ -1114,6 +1114,11 @@ impl Service {
 
     /// The list that Claude Code gave for the account, or the names of its documentation.
     fn claude_listed(&self, row: &AccountRecord) -> Catalogue {
+        // Nothing is asked of such an account, so it has no list, as before there was one: under a
+        // policy a list or the documented names could hold models that are not allowed.
+        if claude_usage::never_asked(row) {
+            return Catalogue::local(Err(Why::Unsupported), false);
+        }
         let paths = self.platform.paths.as_ref();
         let kept = self.accounts.model_catalogs.lists.kept(paths, row);
         let snapshot = match kept {

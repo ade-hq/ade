@@ -152,6 +152,13 @@ pub(super) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     (!askable).then_some(UsageNoneWhy::ProbeNotEligible)
 }
 
+/// Whether adehq does not ask Claude Code about the account at all: under a managed policy, on
+/// Windows, for a plan of an organisation or with a version that it refuses.
+pub(super) fn never_asked(row: &AccountRecord) -> bool {
+    let version = UsageNoneWhy::ClaudeVersionUnsupported;
+    unaskable(row).is_some() || row.limit_failure.is_some_and(|(why, _)| why == version)
+}
+
 /// Why the account gets no reading while no session runs on it.
 pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     unaskable(row).or_else(|| {
