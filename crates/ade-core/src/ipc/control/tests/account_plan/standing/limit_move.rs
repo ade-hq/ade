@@ -1158,3 +1158,126 @@ async fn an_agent_moved_at_a_ceiling_is_told_of_its_command_only_when_that_was_c
         assert_eq!(first_message(&next), told.as_deref(), "{runs}");
     }
 }
+
+/// Install the client after launch so only a live check can see the target's first reply.
+/// The next status reports the subscription and the client accepts the resumed session.
+fn target_status(
+    core: &mut Core,
+    target: &Account,
+    first: Option<&'static str>,
+) -> Arc<AtomicUsize> {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let target_home = target.home.clone();
+    let (send, launches) = mpsc::channel();
+    core.launches = launches;
+    core.machine.register_program(
+        core.root.path().canonicalize().unwrap().join("bin/claude"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            let words: Vec<_> = args.iter().map(String::as_str).collect();
+            match words.as_slice() {
+                ["--version"] => ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap(),
+                ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                    let home = ctx
+                        .environment()
+                        .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+                        .unwrap();
+                    let method = if home == target_home.as_os_str()
+                        && counted.fetch_add(1, Ordering::SeqCst) == 0
+                    {
+                        first
+                    } else {
+                        Some("claude.ai")
+                    };
+                    let Some(method) = method else {
+                        ctx.exit(1);
+                        return;
+                    };
+                    let status = json!({"authMethod":method, "configDirectory":Path::new(home)});
+                    ctx.write_out(status.to_string().as_bytes()).unwrap();
+                }
+                ["--safe-mode", ..] => claude_answers::numbers(&ctx),
+                _ => {
+                    let session =
+                        args.windows(2).find(|pair| pair[0] == "--resume").unwrap()[1].clone();
+                    send.send(Launch {
+                        pid: ctx.pid(),
+                        env: ctx.environment().clone(),
+                        session,
+                        args,
+                        input_bytes: Default::default(),
+                    })
+                    .unwrap();
+                    while let Ok(event) = ctx.next_event(true, BOUND) {
+                        if matches!(event, Event::Eof | Event::Signal(_)) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }),
+    );
+    calls
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unanswered_status_is_asked_again_before_an_automatic_move() {
+    // Windows uses the stored sign-in for an automatic move and never asks the target's status.
+    if !has_a_probe() {
+        return;
+    }
+    let mut core = looks_often("reading_min_interval_ms = 1\n");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    let calls = target_status(&mut core, &pair.second, None);
+    play(&mut role, "menu_open", in_an_hour()).await;
+
+    assert_eq!(
+        left_out(&core, &role).await,
+        (json!(pair.second.id), json!("reading_unknown"))
+    );
+    let next = last_launch(&core);
+    assert!(
+        calls.load(Ordering::SeqCst) >= 2,
+        "the target must be asked again"
+    );
+    assert_resume(&next, &pair.second, &role.launch);
+    let _peer = arrives(&core, &role, &next).await;
+    assert_no_launch(&core);
+}
+
+async fn move_by_hand_with_status(first: Option<&'static str>) -> Value {
+    let mut core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    let calls = target_status(&mut core, &pair.second, first);
+    play(&mut role, "menu_closed_row", in_an_hour()).await;
+    wait("the quiet at the limit", || {
+        let read = limit_stop(&core, &role)["read_at"].as_i64()?;
+        (now() - read >= LONG_ENOUGH.as_millis() as i64).then_some(())
+    })
+    .await;
+    let args = json!({"terminal_id":role.terminal["id"], "expect_generation":1, "to_account_id":pair.second.id});
+    let refused = owner.mutation("account.move", args, Uuid::now_v7()).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "{refused}");
+    stays_where_it_is(&core, &role);
+    assert_no_launch(&core);
+    refused["error"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_by_hand_reports_an_unanswered_status_as_reading_unknown() {
+    let error = move_by_hand_with_status(None).await;
+    assert_eq!(error["code"], "no_move_target", "{error}");
+    assert_eq!(error["details"]["skipped"]["reason"], "reading_unknown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_by_hand_still_refuses_a_reported_api_key_as_metered() {
+    let error = move_by_hand_with_status(Some("api_key")).await;
+    assert_eq!(error["code"], "metered_target", "{error}");
+}
