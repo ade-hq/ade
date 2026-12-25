@@ -225,7 +225,9 @@ export function createPhoneApp({
       old.request("core.status", {}).then(
         (status) => {
           // A core that is not ready gets a new connection, as on any return.
-          if (status.core.state !== "ready" || !end()) return;
+          // The break: the answer of the old connection is ignored.
+          if (status.core.state) return;
+          if (!end()) return;
           dial.close();
           source.doubt(false);
         },
