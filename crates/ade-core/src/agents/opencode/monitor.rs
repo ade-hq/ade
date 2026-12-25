@@ -171,9 +171,7 @@ impl Snapshot {
             .map(|request| request["id"].as_str().unwrap_or_default())
             .collect();
         for (id, gone) in &mut self.waiting_for {
-            if listed.contains(id.as_str()) {
-                *gone = None;
-            } else {
+            if !listed.contains(id.as_str()) {
                 gone.get_or_insert_with(now);
             }
         }

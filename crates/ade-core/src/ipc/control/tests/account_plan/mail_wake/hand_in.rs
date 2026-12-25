@@ -246,6 +246,11 @@ async fn a_request_after_the_hand_in_leaves_an_opencode_worker_running() {
     at.lead.server.0.lock().unwrap().permissions = vec![json!({"id": "per_one"})];
     at.lead.reaches(AdapterState::WaitingApproval).await;
     at.lead.runs_on().await;
+    // The question gives the stop up, so nothing is told after the bound: the line in
+    // `ade role list` says it.
+    at.lead.waited(at.lead.bound());
+    at.lead.runs_on().await;
+    assert_eq!(at.lead.told(), 0);
     at.lead.server.0.lock().unwrap().permissions.clear();
     at.lead.later(QUIET);
     at.lead.ends("succeeded").await;
@@ -274,16 +279,18 @@ async fn handed_in_past_a_request() -> (Lead, Client, i64) {
 }
 
 /// Event: with permissions set to ask, the person allows the hand-in command itself with a click in
-/// the client's window, and the core hears of that answer after the hand-in was accepted. It goes by
-/// the time of the answer.
+/// the client's window. After the hand-in was accepted the core finds the request gone, and only
+/// then hears of the answer. It goes by the time of the answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_early_yes_that_is_heard_late_does_not_keep_an_opencode_worker() {
     if !starts() {
         return;
     }
     let (lead, _ade, before) = handed_in_past_a_request().await;
-    lead.replies(before);
+    lead.server.0.lock().unwrap().permissions.clear();
     lead.reaches(AdapterState::Running).await;
+    lead.replies(before);
+    lead.runs_on().await;
     lead.later(QUIET);
     lead.server.turn(false, "succeeded");
     lead.stops().await;
@@ -319,6 +326,29 @@ async fn a_request_that_goes_without_its_answer_keeps_an_opencode_worker() {
     lead.ends("succeeded").await;
     lead.runs_on().await;
     assert!(lead.listed_as_running_on());
+}
+
+/// Event: a request went without its answer before the hand-in. It says nothing of this one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_that_went_before_the_hand_in_keeps_no_opencode_worker() {
+    if !starts() {
+        return;
+    }
+    let mut lead = Lead::of("worker").await;
+    let (mut ade, _) = lead.core.capability(&lead.server.process(0)).await;
+    lead.begins().await;
+    lead.server.0.lock().unwrap().permissions = vec![json!({"id": "per_one"})];
+    lead.reaches(AdapterState::WaitingApproval).await;
+    lead.server.0.lock().unwrap().permissions.clear();
+    lead.reaches(AdapterState::Running).await;
+    let _boss = hands_in(&mut lead, &mut ade).await;
+    wait("the kept stop", || {
+        lead.listed_as_running_on().then_some(())
+    })
+    .await;
+    lead.later(QUIET);
+    lead.server.turn(false, "succeeded");
+    lead.stops().await;
 }
 
 /// Event: a message the person sent before the hand-in starts its turn as the one before ends, and
@@ -466,6 +496,8 @@ async fn a_key_during_the_kept_stop_wins_whole() {
     at.lead.server.turn(false, "succeeded");
     reached.recv_timeout(BOUND).expect("the stop becomes due");
     at.lead.types(b"wait");
+    // The key is written before the core goes on: bytes still queued would hold the fence too.
+    tokio::time::sleep(LOOKS).await;
     go_on.send(()).unwrap();
     at.lead.runs_on().await;
     assert_eq!(at.lead.stored_stops(), 0);
