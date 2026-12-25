@@ -581,15 +581,19 @@ fn drm_device(
                 id,
             },
         },
-        // Intel's two kernel drivers; the kernel gives no memory reading for either. The
-        // processor's own graphics maps system memory as it needs, so it may use all of it.
-        "i915" | "xe" => {
+        // Intel's two kernel drivers; the kernel gives no memory reading for either.
+        kernel_driver @ ("i915" | "xe") => {
             let unified = id == INTEL_INTEGRATED;
+            let (total_bytes, available_bytes) = if unified {
+                intel_memory(kernel_driver, ram)
+            } else {
+                (None, None)
+            };
             GpuDevice {
                 backends: vec![GpuBackend::Vulkan],
                 name: card_name(device, "Intel"),
-                total_bytes: if unified { ram.total_bytes } else { None },
-                available_bytes: if unified { ram.available_bytes } else { None },
+                total_bytes,
+                available_bytes,
                 unified,
                 id,
             }
@@ -602,6 +606,27 @@ fn drm_device(
 /// Intel places the processor's own graphics at bus 0, device 2, function 0 [qemu-igd]; an Arc
 /// card sits behind a PCIe port on another bus.
 const INTEL_INTEGRATED: &str = "pci:0000:00:02.0";
+
+/// What the processor's own Intel graphics may use: the heap of system memory Mesa's Vulkan
+/// driver ANV offers it [mesa-anv], three quarters of the memory the kernel driver reports, or half
+/// when that is 4 GiB or less. `i915` reports all of RAM. `xe` reported half of it before the kernel
+/// raised its limit, and ANV takes that half as it is, so for `xe` the heap is half of RAM, the
+/// lower of the two. Free is what ANV's budget offers on top of what is in use: nine tenths of the
+/// free RAM, at most the heap. Unknown RAM is no reading.
+fn intel_memory(kernel_driver: &str, ram: SystemMemory) -> (Option<u64>, Option<u64>) {
+    /// ANV's limit for the half heap.
+    const SMALL_RAM: u64 = 4 << 30;
+    let Some(ram_total) = ram.total_bytes else {
+        return (None, None);
+    };
+    let heap = if kernel_driver == "xe" || ram_total <= SMALL_RAM {
+        ram_total / 2
+    } else {
+        ram_total / 4 * 3
+    };
+    let available = ram.available_bytes.map(|free| free.min(heap) / 10 * 9);
+    (Some(heap), available)
+}
 
 /// Whether an amdgpu card is the GPU of an APU, the processor's own graphics: the driver's
 /// `AMDGPU_IDS_FLAGS_FUSION` through the card's render node [amdgpu-info]. A card asleep at run
@@ -760,6 +785,9 @@ fn nvidia_device(line: &str) -> Option<GpuDevice> {
 // [amdgpu-memory] https://docs.kernel.org/gpu/amdgpu/driver-misc.html (`mem_info_vram_*`,
 // `mem_info_gtt_*`)
 // [qemu-igd] https://github.com/qemu/qemu/blob/master/docs/igd-assign.txt (IGD at 00:02.0)
+// [mesa-anv] https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/intel/vulkan/anv_physical_device.c
+// (`anv_restrict_sys_heap_size`, `anv_init_meminfo` and the heap budget of
+// `anv_GetPhysicalDeviceMemoryProperties2`)
 
 /// The prerequisites of the vLLM ROCm package as this process meets them now (local-engines.md
 /// 11.1): the C library, the amdgpu module, and read and write access to the compute and render
@@ -1542,10 +1570,10 @@ mod tests {
     }
 
     #[test]
-    fn intel_graphics_of_the_processor_is_unified_and_may_use_the_system_memory() {
+    fn intel_graphics_of_the_processor_is_unified_and_sized_by_the_heap_its_vulkan_driver_offers() {
         let fixture = DrmFixture::named("gpu-devices-intel-integrated");
         let intel = [("vendor", "0x8086\n"), ("device", "0x7d55\n")];
-        fixture.card_at(0, "0000:00:02.0", "xe", &intel);
+        fixture.card_at(0, "0000:00:02.0", "i915", &intel);
         fixture.card_at(1, "0000:03:00.0", "xe", &intel);
         fixture.card_at(2, "0000:00:02.1", "i915", &intel);
         let meminfo = "MemTotal:       32617472 kB\nMemFree:         1000000 kB\n\
@@ -1565,8 +1593,9 @@ mod tests {
                 id: "pci:0000:00:02.0".into(),
                 backends: vec![GpuBackend::Vulkan],
                 name: "Intel GPU 8086:7d55".into(),
-                total_bytes: Some(32_617_472 * 1024),
-                available_bytes: Some(20_971_520 * 1024),
+                // Three quarters of RAM, and nine tenths of the free RAM below that.
+                total_bytes: Some(32_617_472 * 1024 / 4 * 3),
+                available_bytes: Some(20_971_520 * 1024 / 10 * 9),
                 unified: true,
             }
         );
@@ -1580,6 +1609,33 @@ mod tests {
             devices_sharing(&fixture.drm, "", SystemMemory::default(), &|_: &Path| None).remove(0);
         assert!(unknown.unified);
         assert_eq!((unknown.total_bytes, unknown.available_bytes), (None, None));
+    }
+
+    #[test]
+    fn intel_graphics_takes_half_of_ram_under_xe_or_at_4_gib_and_its_free_memory_stays_in_the_heap()
+    {
+        const GIB: u64 = 1 << 30;
+        let ram = |total: u64, available: u64| SystemMemory {
+            total_bytes: Some(total),
+            available_bytes: Some(available),
+        };
+        assert_eq!(
+            intel_memory("xe", ram(32 * GIB, 20 * GIB)),
+            (Some(16 * GIB), Some(16 * GIB / 10 * 9))
+        );
+        assert_eq!(
+            intel_memory("i915", ram(4 * GIB, 3 * GIB)),
+            (Some(2 * GIB), Some(2 * GIB / 10 * 9))
+        );
+        assert_eq!(
+            intel_memory("i915", ram(8 * GIB, GIB)),
+            (Some(6 * GIB), Some(GIB / 10 * 9))
+        );
+        let unread = SystemMemory {
+            total_bytes: Some(8 * GIB),
+            available_bytes: None,
+        };
+        assert_eq!(intel_memory("i915", unread), (Some(6 * GIB), None));
     }
 
     #[test]
