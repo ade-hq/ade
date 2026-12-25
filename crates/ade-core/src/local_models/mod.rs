@@ -15,8 +15,8 @@ use std::{
 };
 
 use ade_platform::{
-    CardMemory, HostOs, InferenceMemory, MachineLoadSource, Platform, PlatformError, card_memory,
-    covering_mount, host_os, inference_memory,
+    CardMemory, InferenceMemory, MachineLoadSource, Platform, PlatformError, card_memory,
+    covering_mount, inference_memory,
 };
 use serde_json::json;
 use tokio::{runtime::Handle, sync::oneshot};
@@ -59,11 +59,8 @@ impl Default for Registry {
         Self {
             ollama: Ollama::new(ENDPOINT.into()),
             state: Arc::new(Mutex::new(State {
-                runtime: if host_os() == HostOs::Linux {
-                    RuntimeState::Unchecked
-                } else {
-                    RuntimeState::Unsupported
-                },
+                // Linux, macOS and Windows all have reviewed Ollama pins (local-models.md, ADE-23).
+                runtime: RuntimeState::Unchecked,
                 version: None,
                 models: Vec::new(),
                 memory: InferenceMemory::default(),

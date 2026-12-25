@@ -227,11 +227,6 @@ pub(super) struct Managed {
 
 impl Managed {
     pub(super) fn new(platform: &Platform) -> Option<Self> {
-        // Core reports Ollama as unsupported on macOS and Windows until it turns their pins on
-        // (ADE-23 part B), so the page offers no managed install there before that.
-        if host_os() != HostOs::Linux {
-            return None;
-        }
         reviewed_pin().map(|pin| Self::with_pin(platform, pin))
     }
 

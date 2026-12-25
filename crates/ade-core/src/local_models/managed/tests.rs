@@ -287,8 +287,8 @@ async fn package(version: &str, advertised: &str, pause: bool) -> PackagePin {
     }
 }
 
-/// Core reports Ollama as unsupported on macOS and Windows until ADE-23 part B, so the
-/// fixtures turn the managed runtime on themselves on every OS.
+/// The fixtures serve their own package in place of the reviewed pin, so they build the
+/// managed runtime themselves.
 fn supported(platform: &Platform, pin: PackagePin) -> Registry {
     let registry = Registry {
         managed: Some(Managed::with_pin(platform, pin)),
@@ -468,6 +468,24 @@ async fn real_pinned_install_and_serve() {
     let platform = platform(root.path());
     let registry = Registry::new(&platform);
     real_install_and_serve(&registry, &platform).await;
+}
+
+/// Builds the registry the way core does, with no fixture help, so the hosted macOS and
+/// Windows runners show that their reviewed pins reach the page (ADE-23).
+#[test]
+fn core_offers_the_managed_install_on_linux_macos_and_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let pin = reviewed_pin().expect("reviewed pin for the hosted runner");
+    let registry = Registry::new(&platform);
+    let view = registry.view();
+    assert!(view.state == RuntimeState::Unchecked);
+    let managed = view.managed.expect("managed Ollama on this system");
+    assert!(managed.can_install);
+    assert_eq!(managed.pin_version, VERSION);
+    assert_eq!(managed.download_bytes, pin.download_bytes);
+    assert!(managed.installed_version.is_none());
+    assert!(managed.install.is_none());
 }
 
 #[tokio::test]
