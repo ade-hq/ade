@@ -39,8 +39,8 @@ pub struct InstallProgress {
 
 #[derive(Clone)]
 pub struct InstallJob {
-    state: Arc<Mutex<InstallProgress>>,
-    cancel: Arc<Notify>,
+    pub(super) state: Arc<Mutex<InstallProgress>>,
+    pub(super) cancel: Arc<Notify>,
     done: Arc<Notify>,
     #[cfg(test)]
     extraction_elapsed: Arc<Mutex<Option<Duration>>>,
@@ -572,7 +572,7 @@ fn extract_archive(
     result.map_err(|error| invalid_archive(directory, error.0))
 }
 
-fn prune_packages(packages: &Path, inventory: &super::Inventory) -> Result<(), Failure> {
+pub(super) fn prune_packages(packages: &Path, inventory: &super::Inventory) -> Result<(), Failure> {
     let retained = [
         inventory.active.as_ref(),
         inventory.previous.as_ref(),
@@ -692,7 +692,7 @@ impl PackagePin {
     }
 }
 
-struct CancellableReader<'a>(File, &'a InstallJob);
+pub(super) struct CancellableReader<'a>(pub(super) File, pub(super) &'a InstallJob);
 
 /// A zip is read from its end, so the reader seeks; the cancel check is on every read.
 impl Seek for CancellableReader<'_> {
@@ -711,7 +711,7 @@ impl Read for CancellableReader<'_> {
     }
 }
 
-fn sync_tree(path: &Path, slot: &Slot, job: &InstallJob) -> Result<(), Failure> {
+pub(super) fn sync_tree(path: &Path, slot: &Slot, job: &InstallJob) -> Result<(), Failure> {
     for entry in fs::read_dir(path)? {
         job.phase(InstallPhase::Extracting)?;
         let entry = entry?;

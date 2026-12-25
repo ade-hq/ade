@@ -31,6 +31,8 @@ use crate::{
         },
         vllm::{
             HostPrerequisites, PrerequisiteFailure, RocmProfile,
+            files::FileList,
+            install as vllm_install,
             placement::{ModelShape, PlacementRow, check_placement},
             serving::{self as vllm_serving, SavedProfile, VllmServing, VllmSettings},
         },
@@ -580,6 +582,8 @@ pub(super) struct Engines {
     test_rows: Mutex<Vec<TestRow>>,
     #[cfg(test)]
     test_cards: Mutex<Option<Vec<CardMemory>>>,
+    #[cfg(test)]
+    test_files: Mutex<Option<FileList>>,
 }
 
 impl Engines {
@@ -594,6 +598,8 @@ impl Engines {
             test_rows: Mutex::default(),
             #[cfg(test)]
             test_cards: Mutex::default(),
+            #[cfg(test)]
+            test_files: Mutex::default(),
         }
     }
 
@@ -616,6 +622,18 @@ impl Engines {
             return cards;
         }
         runtime.block_on(card_memory())
+    }
+
+    /// The pinned files of the vLLM install.
+    #[cfg(not(test))]
+    fn vllm_files(&self) -> Option<FileList> {
+        FileList::pinned().ok()
+    }
+
+    /// A unit test has no files unless it gives its own, so that none downloads the real ones.
+    #[cfg(test)]
+    fn vllm_files(&self) -> Option<FileList> {
+        self.test_files.lock().expect("test files poisoned").clone()
     }
 
     /// Adds a synthetic route for testing the adapters (11.2).
@@ -1006,9 +1024,16 @@ impl Engines {
                 Ok(install) => activity.install = Some(install),
                 Err(failure) => activity.failure = Some(failure.into()),
             },
-            // Core pins no reviewed vLLM download yet: the ROCm package is qualified on its
-            // host (local-models.md, vLLM ROCm qualification package).
-            ServingEngine::Vllm => activity.failure = Some(Failure::Unqualified.into()),
+            // The chips of this computer come with the row's refusal; until then every card's
+            // files are taken.
+            ServingEngine::Vllm => match self
+                .vllm_files()
+                .ok_or(Failure::Unqualified)
+                .and_then(|files| vllm_install::install(&self.store, runtime, &files, &[]))
+            {
+                Ok(install) => activity.install = Some(install),
+                Err(failure) => activity.failure = Some(failure.into()),
+            },
         }
         Ok(())
     }
