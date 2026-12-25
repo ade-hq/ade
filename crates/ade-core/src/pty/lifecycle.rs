@@ -1059,7 +1059,7 @@ impl Manager {
             turn_processes: Default::default(),
             open_wait: Mutex::new(super::open_wait::OpenWait::new(
                 role.as_ref()
-                    .is_some_and(|plan| plan.generation.prompt_passed()),
+                    .is_some_and(|plan| plan.generation.prompt_passed() && false),
             )),
             mail_wake: Default::default(),
             gate_pending: false.into(),
