@@ -475,7 +475,7 @@ impl Service {
             && !self.accounts.folders.gives_way(row.canonical.as_path())
         {
             let lists = &self.accounts.model_catalogs.lists;
-            lists.miss(row, version, now());
+            lists.miss(row, version, now() - 90_000_000);
         }
     }
 
