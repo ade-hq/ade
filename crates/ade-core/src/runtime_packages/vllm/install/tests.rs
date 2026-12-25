@@ -11,7 +11,7 @@ use std::{
 };
 
 use ade_platform::{
-    BootId, DiskSpace, MachineCounters, MachineLoadSource, Platform, PlatformError, ProcessSample,
+    BootId, DiskSpace, MachineCounters, MachineLoadSource, PlatformError, ProcessSample,
     ProcessTicks, RecordedTree, is_runnable_file,
 };
 use serde_json::json;
@@ -424,14 +424,17 @@ impl MachineLoadSource for Disk {
     }
 }
 
-fn platform(root: &Path) -> Platform {
-    linux_platform(root).expect("these cases run on Linux")
+/// The engine is Linux's alone, so the cases that install it return early elsewhere.
+fn linux_store(root: &Path) -> Option<Store> {
+    linux_platform(root).map(|platform| Store::new(&platform))
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_files_of_one_chip_become_a_staged_build_with_the_launcher() {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::new(&platform(root.path()));
+    let Some(store) = linux_store(root.path()) else {
+        return;
+    };
     let files = published(0);
     let origin = Origin::serve(&files).await;
 
@@ -480,7 +483,9 @@ async fn the_files_of_one_chip_become_a_staged_build_with_the_launcher() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_chip_takes_the_whole_list_and_its_numbers() {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::new(&platform(root.path()));
+    let Some(store) = linux_store(root.path()) else {
+        return;
+    };
     let files = published(0);
     let origin = Origin::serve(&files).await;
     let every = size(&files, &[PYTHON, COMMON, ONE, TWO]);
@@ -502,7 +507,9 @@ async fn an_unknown_chip_takes_the_whole_list_and_its_numbers() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chip_that_the_list_does_not_cover_downloads_and_writes_nothing() {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::new(&platform(root.path()));
+    let Some(store) = linux_store(root.path()) else {
+        return;
+    };
     let files = published(0);
     let origin = Origin::serve(&files).await;
 
@@ -518,9 +525,30 @@ async fn a_chip_that_the_list_does_not_cover_downloads_and_writes_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn wheels_that_cannot_be_put_together_install_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let Some(store) = linux_store(root.path()) else {
+        return;
+    };
+    for other in [
+        entry("shared/__init__.py", b"ANOTHER = 1\n"),
+        entry("device_two-1.data/headers/two.h", b"\n"),
+    ] {
+        let mut files = published(0);
+        files[3].bytes = zip(&[other]);
+        let origin = Origin::serve(&files).await;
+        let progress = run_to_end(&store, &origin, &files, &[]).await;
+        assert_eq!(progress.failure, Some(Failure::InvalidArchive));
+        nothing_installed(&store);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_wrong_hash_installs_nothing_and_only_that_file_is_downloaded_again() {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::new(&platform(root.path()));
+    let Some(store) = linux_store(root.path()) else {
+        return;
+    };
     let files = published(0);
     let origin = Origin::serve(&files).await;
     origin.answer(ONE, Answer::Wrong);
@@ -530,17 +558,24 @@ async fn a_wrong_hash_installs_nothing_and_only_that_file_is_downloaded_again() 
     nothing_installed(&store);
     assert!(!slot_path(&store).join(DOWNLOADS).join(ONE).exists());
     origin.asked();
+    let older = slot_path(&store)
+        .join(DOWNLOADS)
+        .join("older-1-py3-none-any.whl.part");
+    fs::write(&older, b"a file of an older list").unwrap();
 
     origin.answer(ONE, Answer::Whole);
     let progress = run_to_end(&store, &origin, &files, &["gfx1100"]).await;
     assert_eq!(progress.phase, InstallPhase::Installed, "{progress:?}");
     assert_eq!(origin.asked(), [whole(ONE)]);
+    assert!(!older.exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_try_after_a_break_continues_the_cut_file_and_keeps_the_whole_ones() {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::new(&platform(root.path()));
+    let Some(store) = linux_store(root.path()) else {
+        return;
+    };
     let files = published(0);
     let origin = Origin::serve(&files).await;
     origin.answer(ONE, Answer::Cut);
@@ -561,7 +596,9 @@ async fn a_second_try_after_a_break_continues_the_cut_file_and_keeps_the_whole_o
 #[tokio::test(flavor = "multi_thread")]
 async fn an_origin_without_ranges_sends_the_cut_file_again_from_the_start() {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::new(&platform(root.path()));
+    let Some(store) = linux_store(root.path()) else {
+        return;
+    };
     let files = published(0);
     let origin = Origin::serve(&files).await;
     origin.answer(ONE, Answer::Cut);
@@ -576,7 +613,9 @@ async fn an_origin_without_ranges_sends_the_cut_file_again_from_the_start() {
 #[tokio::test(flavor = "multi_thread")]
 async fn too_little_free_space_is_said_before_the_first_request() {
     let root = tempfile::tempdir().unwrap();
-    let mut platform = platform(root.path());
+    let Some(mut platform) = linux_platform(root.path()) else {
+        return;
+    };
     let files = published(0);
     let origin = Origin::serve(&files).await;
     let selection = list(&origin.url, &files)
@@ -606,7 +645,9 @@ async fn too_little_free_space_is_said_before_the_first_request() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_space_check_does_not_ask_for_what_an_earlier_try_already_holds() {
     let root = tempfile::tempdir().unwrap();
-    let mut platform = platform(root.path());
+    let Some(mut platform) = linux_platform(root.path()) else {
+        return;
+    };
     let files = published(0);
     let origin = Origin::serve(&files).await;
     origin.answer(ONE, Answer::Wrong);
@@ -626,7 +667,9 @@ async fn the_space_check_does_not_ask_for_what_an_earlier_try_already_holds() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_in_the_download_keeps_what_came_for_the_next_try() {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::new(&platform(root.path()));
+    let Some(store) = linux_store(root.path()) else {
+        return;
+    };
     let files = published(0);
     let origin = Origin::serve(&files).await;
     origin.answer(ONE, Answer::Stall);
@@ -636,7 +679,9 @@ async fn a_cancel_in_the_download_keeps_what_came_for_the_next_try() {
     let before = size(&files, &[PYTHON, COMMON]);
     until(|| (job.progress().downloaded_bytes == before + half).then_some(())).await;
     assert!(job.cancel());
-    let progress = finished(&job).await;
+    let progress = tokio::time::timeout(Duration::from_secs(10), finished(&job))
+        .await
+        .expect("a cancel ends a silent download at once");
     assert_eq!(
         (progress.phase, progress.failure),
         (InstallPhase::Cancelled, None)
@@ -653,7 +698,9 @@ async fn a_cancel_in_the_download_keeps_what_came_for_the_next_try() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_while_unpacking_leaves_no_build() {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::new(&platform(root.path()));
+    let Some(store) = linux_store(root.path()) else {
+        return;
+    };
     let files = published(4000);
     let origin = Origin::serve(&files).await;
 
@@ -687,7 +734,9 @@ fn a_core_that_installs() {
         return;
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let store = Store::new(&platform(Path::new(&root)));
+    let Some(store) = linux_store(Path::new(&root)) else {
+        return;
+    };
     let files = published(4000);
     let job = install(
         &store,
@@ -702,7 +751,9 @@ fn a_core_that_installs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_core_that_ends_while_unpacking_leaves_no_build_and_keeps_the_downloads() {
     let root = tempfile::tempdir().unwrap();
-    let store = Store::new(&platform(root.path()));
+    let Some(store) = linux_store(root.path()) else {
+        return;
+    };
     let files = published(4000);
     let origin = Origin::serve(&files).await;
     let slot = slot_path(&store);
