@@ -18,6 +18,7 @@ jobs:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +37,7 @@ jobs:
       - name: Pull pinned Playwright image
         run: bash scripts/browser-e2e.sh --pull-image
       - name: Take the frames
-        run: bun run e2e:browser --project=chromium comes-back.spec.ts -g "sign-in|failed"
+        run: bun run e2e:browser --project=webkit comes-back.spec.ts -g "sign-in|failed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
