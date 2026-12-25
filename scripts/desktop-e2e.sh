@@ -394,8 +394,8 @@ finish_worktree_fixtures() {
 # Headless Weston with the kiosk shell: the window fills the output, so the output size is the
 # window size, and --debug lets weston-screenshooter capture it.
 start_weston() {
-  local width=$1 height=$2 socket=$3 shell
-  for shell in kiosk kiosk-shell.so; do
+  local width=$1 height=$2 socket=$3 mode=${4:-kiosk} shell
+  for shell in "$mode" "$mode-shell.so"; do
     weston --backend=headless --renderer=pixman --shell="$shell" --socket="$socket" \
       --width="$width" --height="$height" --no-config --idle-time=0 --debug \
       >"$out/weston-${socket#ade-e2e-}.log" 2>&1 &

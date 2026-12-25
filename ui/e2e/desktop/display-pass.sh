@@ -29,6 +29,33 @@ WRAPPER
   display_pid=$!
   if ADE_E2E_OUT="$shots" node "$capture/display-pass-fixture.mjs" \
     "$display_root" "$instance" "$bin/ade-core" >"$shots/fixture.log" 2>&1; then
+    local floating="$work/ade-768-floating.js" socket="ade-e2e-ade-768-floating"
+    {
+      cat <<'JS'
+globalThis.ADE_E2E_DISPLAY_PASS = async ({ call, until }) => {
+  const read = () => `${window.innerWidth}x${window.innerHeight}`;
+  const before = read();
+  await call("e2e_request_window_size", { width: 500, height: 400 });
+  await until("the floating window to resize", () => read() !== before);
+  await new Promise((done) => setTimeout(done, 500));
+  await call("e2e_log", {
+    line: `floating resize: ${before} -> ${read()}, asked for 500x400`,
+  });
+  await call("e2e_shot", { name: "ade-768-floating-minimum" });
+};
+JS
+      cat "$ADE_E2E_SCRIPT"
+    } >"$floating"
+    if start_weston 1440 900 "$socket" desktop; then
+      window "$shots/ade-768-floating.log" env -u DISPLAY "${russian[@]}" \
+        ADE_E2E_OUT="$shots" ADE_E2E_ROOT="$display_root" ADE_E2E_INSTANCE="$instance" \
+        ADE_E2E_SCRIPT="$floating" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
+        WAYLAND_DISPLAY="$socket" GDK_BACKEND=wayland "$desktop"
+      stop_weston
+    else
+      echo "Weston desktop shell did not start" >&2
+      status=1
+    fi
     for lang in en ru; do
       script="$work/display-pass-$lang.js"
       {
