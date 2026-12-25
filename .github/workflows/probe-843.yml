@@ -1,4 +1,4 @@
-name: ADE-843 retry button frames
+name: ADE-843 retry button at 800
 
 on:
   push:
@@ -48,12 +48,12 @@ jobs:
         shell: bash
         env:
           ADE_BROWSER_TIMINGS: "1"
-        run: bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" ui/e2e/team-role.spec.ts --grep 'ADE-843 role read frames at (390|1440)px'
+        run: bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" ui/e2e/team-role.spec.ts --grep 'ADE-843 role read frames at 800px'
       - name: Upload browser screenshots and timings
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-843-retry-button-frames
+          name: ade-843-retry-button-800
           path: artifacts/
           if-no-files-found: ignore
           retention-days: 7
