@@ -21,6 +21,7 @@ use super::{
     now,
 };
 use crate::{
+    accounts::gate,
     ipc::receipts::Receipt,
     pick::CAPACITY_BLOCK_MS,
     pty::{RecoveryAttempt as Attempt, SESSION_OPEN},
@@ -28,9 +29,10 @@ use crate::{
         AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord, HistoryRow,
         RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
-    tasks::ended::account_follows,
+    tasks::ended::{account_follows, reset_follows},
     wire::{
         JsonObject,
+        accounts::{LimitVerdict, parse_limit_timestamp},
         agents::{
             AccountClient, AdapterVerification, RecoveryAuthority, RecoveryCause,
             RecoveryHistoryArgs, RecoveryHistoryKind, RecoveryHistoryResult, RelaunchArgs,
@@ -268,6 +270,19 @@ fn scan(
         if generation.ended_at.is_none() || service.pty.restarts(terminal) {
             continue;
         }
+        // Nor while the core moves it after a stop of its own. The move starts it or fails, and
+        // what stands then is looked at by a later pass.
+        if service.pty.gate_moves(terminal)
+            || store
+                .running_move(&role.id)?
+                .is_some_and(|one| one.op_id.is_none())
+            || store
+                .unfinished_handover(&role.id)?
+                .is_some_and(|one| one.op_id == one.id)
+        {
+            service.recovery.ended();
+            continue;
+        }
         let Some(cause) = opens(store, &policy, &generation, drains, false)? else {
             continue;
         };
@@ -337,6 +352,17 @@ pub(crate) fn after_exit(
     let Some(role) = store.role_id(&generation.terminal_id)? else {
         return Ok(AfterExit::Stays);
     };
+    // The core's own move runs this generation after a stop at a bound, or after its account was
+    // taken from the plan, and is not over: what follows the move tells of that stop.
+    if generation.end_reason == Some(EndReason::Exited)
+        && let Some(left) =
+            store.left_by_a_move(&role, &generation.terminal_id, generation.n, true)?
+        && store
+            .claude_generation(&generation.terminal_id, left)?
+            .is_some_and(|adapter| adapter.binding.gate_stop.is_some() || adapter.removed_from_plan)
+    {
+        return Ok(AfterExit::MoveTells);
+    }
     // Start-up settles the generation before it reads what the adapter held.
     let at_limit = at_limit
         || store
@@ -449,11 +475,25 @@ fn classify(
     // that stop is still the person's.
     let persons = adapter.is_some_and(|adapter| adapter.stood_where_a_person_stopped());
     let drain = drains.get(&(generation.terminal_id.clone(), generation.n));
+    // The gate stopped the role and the core moved it, and the start that the move made ran
+    // nobody: the role stands at that bound still, whatever ended that start.
+    let moved_off_a_bound = match store.left_by_a_move(
+        &policy.role_id,
+        &generation.terminal_id,
+        generation.n,
+        false,
+    )? {
+        Some(left) => store
+            .claude_generation(&generation.terminal_id, left)?
+            .is_some_and(|adapter| adapter.binding.gate_stop.is_some()),
+        None => false,
+    };
     // A verified limit stop takes precedence: the gate's stop is an ADE stop,
     // and an owner's stop of a role sitting at its limit is still the owner's.
     // The limit is the one the generation held when it ended, recorded before
     // the adapter's end cleared it, or when an orderly drain began.
     let limit = gate_stop
+        || moved_off_a_bound
         || (reason != EndReason::Closed
             && !persons
             && (at_limit || mark.at_limit || drain == Some(&true)))
@@ -907,6 +947,8 @@ fn schedule_wait(
     at: i64,
 ) -> Result<()> {
     let changed = episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != until;
+    // The reset that a kept try waits behind stays while the reading after it is still to come.
+    let behind = until.filter(|until| reason == "reading" && *until <= began);
     // One that has come since the attempt began is due now.
     let until = until.filter(|until| *until > began);
     let due = if evidence && let Some(until) = until {
@@ -934,7 +976,7 @@ fn schedule_wait(
         at.saturating_add(PROBE_DELAYS_MS[step].max(service.accounts.limits.min_interval_ms))
     };
     episode.wait_reason = Some(reason.into());
-    episode.wait_due_at = until;
+    episode.wait_due_at = until.or(behind);
     // What the attempt saw, not when it ended: a reading can come in between.
     episode.checked_at = Some(seen.unwrap_or(began));
     if account.is_some() {
@@ -951,6 +993,7 @@ fn schedule_wait(
     };
     write(store, &episode, history)?;
     account_follows(service, store, &episode.terminal_id);
+    reset_follows(service, store, &episode.terminal_id);
     Ok(())
 }
 
@@ -966,8 +1009,44 @@ fn attempt_failed(
     let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Proof, at);
     row.reason = Some(reason.into());
     row.op_id = episode.op_id.clone();
+    // Admission notes here whether the reset of an account that a move left was proven as the try
+    // began. The field says nothing else while a try runs.
+    let proven = episode.wait_due_at.take().is_some();
     if episode.attempts >= MAX_ATTEMPTS {
-        return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
+        // By when the launch that failed began: it can be written off long after that.
+        let began = store
+            .generation(&episode.terminal_id, episode.current_generation)?
+            .map(|launched| launched.started_at);
+        let (Some(bound), Some(began)) = (left_bound(store, &episode)?, began) else {
+            return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
+        };
+        // The last try is used up only by one that began after that proof.
+        if proven {
+            return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
+        }
+        // A try from before the reset waits for that one, due at once if it is over. A later one
+        // waits for the next that the left account names.
+        let next = if began < bound.reset {
+            Some(bound.reset)
+        } else {
+            read_since(service, store, &episode, &bound.account, bound.reset)?
+                .and_then(|read| read.next)
+                .filter(|next| *next > began)
+        };
+        let retry = at.saturating_add(service.recovery.retry_delay(episode.attempts));
+        episode.attempts = MAX_ATTEMPTS - 1;
+        episode.state = EpisodeState::Waiting;
+        episode.op_id = None;
+        episode.target_generation = None;
+        episode.confirmed_at = None;
+        episode.due_at = Some(next.unwrap_or(retry).min(episode.deadline_at));
+        episode.wait_reason = Some("limit".into());
+        episode.wait_due_at = next;
+        episode.account_id = Some(bound.account);
+        episode.checked_at = Some(at);
+        write(store, &episode, vec![row])?;
+        account_follows(service, store, &episode.terminal_id);
+        return Ok(());
     }
     episode.state = EpisodeState::Waiting;
     episode.op_id = None;
@@ -977,6 +1056,157 @@ fn attempt_failed(
     write(store, &episode, vec![row])?;
     account_follows(service, store, &episode.terminal_id);
     Ok(())
+}
+
+/// The account that the core moved the agent off at a bound, with the reset of that bound, where
+/// the episode goes on from an account that the move or a later try chose.
+pub(crate) struct LeftBound {
+    pub(crate) account: String,
+    pub(crate) reset: i64,
+}
+
+pub(crate) fn left_bound(store: &Store, episode: &Episode) -> Result<Option<LeftBound>> {
+    let Some(bound) = moved_off(store, episode)? else {
+        return Ok(None);
+    };
+    // A start that was refused holds no account: the recovery goes by the one that was left.
+    let current = store.claude_account(&episode.terminal_id, episode.current_generation)?;
+    Ok(current
+        .filter(|current| current.account_id != bound.account)
+        .map(|_| bound))
+}
+
+/// The account that a move left, with its reset, wherever the episode goes on.
+fn moved_off(store: &Store, episode: &Episode) -> Result<Option<LeftBound>> {
+    let terminal = &episode.terminal_id;
+    if episode.cause != RecoveryCause::Reset {
+        return Ok(None);
+    }
+    let Some(left) = store.left_by_a_move(&episode.role_id, terminal, episode.generation, false)?
+    else {
+        return Ok(None);
+    };
+    let Some(stop) = store
+        .claude_generation(terminal, left)?
+        .and_then(|adapter| adapter.binding.gate_stop)
+    else {
+        return Ok(None);
+    };
+    let Some(account) = store.claude_account(terminal, left)? else {
+        return Ok(None);
+    };
+    Ok(stop
+        .resets_at
+        .and_then(|at| parse_limit_timestamp(&at))
+        .map(|reset| LeftBound {
+            account: account.account_id,
+            reset,
+        }))
+}
+
+/// Whether a reading has shown room on the account that was left since its reset.
+fn room_since(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+    bound: &LeftBound,
+) -> Result<bool> {
+    let read = read_since(service, store, episode, &bound.account, bound.reset)?;
+    Ok(read.is_some_and(|read| !read.full))
+}
+
+/// The reset of the account that a move left, if a reading has proven it by now.
+pub(crate) fn proven_reset(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+) -> Result<Option<i64>> {
+    let Some(bound) = moved_off(store, episode)? else {
+        return Ok(None);
+    };
+    Ok(room_since(service, store, episode, &bound)?.then_some(bound.reset))
+}
+
+/// What a reading says of an account that a move left.
+struct Since {
+    /// It takes no start: the vendor's limit, or a bound of the person's, is reached.
+    full: bool,
+    /// When it takes one again, if all that is reached says when.
+    next: Option<i64>,
+}
+
+/// The account's reading, if one that says something was taken since `since`.
+fn read_since(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+    account: &str,
+    since: i64,
+) -> Result<Option<Since>> {
+    let Some(row) = store.account(account)? else {
+        return Ok(None);
+    };
+    let Some(reading) = row.account.limits.as_ref() else {
+        return Ok(None);
+    };
+    let Some(at) = parse_limit_timestamp(&reading.read_at).filter(|at| *at >= since) else {
+        return Ok(None);
+    };
+    let limits = &service.accounts.limits;
+    let verdict = limits.start_verdict(Some(reading), at);
+    if verdict == LimitVerdict::Unknown {
+        return Ok(None);
+    }
+    let project = Some(episode.project_id.as_str());
+    let mut reached: Vec<Option<i64>> =
+        gate::start_blockers(store, &row, project, now(), limits.fresh_ms)?
+            .into_iter()
+            .filter(|(reason, _)| !reason.ends_with("_unknown"))
+            .map(|(_, reset)| reset)
+            .collect();
+    if verdict == LimitVerdict::Full {
+        reached.push(limits.closed_until(reading));
+    }
+    let full = !reached.is_empty();
+    let next = reached
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .and_then(|resets| resets.into_iter().max());
+    Ok(Some(Since { full, next }))
+}
+
+/// The try that is left goes to another account than the one that a move left only behind a reset
+/// of that one. A reading with room proves it. Else one try is made for each reset that was
+/// announced, and only on a reading of the account taken since.
+/// `None`: the try can be made. Else the reason and the time to wait for.
+pub(crate) fn kept_try_waits(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+    bound: &LeftBound,
+) -> Result<Option<(&'static str, Option<i64>)>> {
+    if room_since(service, store, episode, bound)? {
+        return Ok(None);
+    }
+    // The time of a wait for that account, not of one for the account where the agent is.
+    let behind = episode
+        .wait_due_at
+        .filter(|_| episode.account_id.as_deref() == Some(bound.account.as_str()))
+        .unwrap_or(bound.reset);
+    if behind > now() {
+        return Ok(Some(("limit", Some(behind))));
+    }
+    let Some(read) = read_since(service, store, episode, &bound.account, behind)? else {
+        return Ok(Some(("reading", Some(behind))));
+    };
+    let began = store
+        .generation(&episode.terminal_id, episode.current_generation)?
+        .map(|launched| launched.started_at);
+    // No try since that time: this is the one for it.
+    if began.is_none_or(|began| began < behind) {
+        return Ok(None);
+    }
+    Ok(Some(("limit", read.next.filter(|next| *next > now()))))
 }
 
 /// What the attempted generation proved about its session.
