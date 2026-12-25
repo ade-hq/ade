@@ -551,7 +551,7 @@
 }
 
 .managed-previous,
-.previous-messages p {
+.previous-notice {
   margin: 0;
   font-size: var(--text-sm);
 }

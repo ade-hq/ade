@@ -197,26 +197,31 @@ export function ManagedComposer(props: {
           action.kind === "submit" ? action.id : undefined,
         );
     } catch (cause) {
+      const changedTurn =
+        cause instanceof CoreError &&
+        cause.payload.details.reason === "turn_changed";
       if (action.kind === "submit") {
         setFailed(true);
         if (cause instanceof CoreError && cause.code === "invalid_argument") {
           keep({ text: draft().text, taking: draft().taking });
         }
       } else if (action.kind === "withdraw" || action.kind === "take_waiting") {
-        if (refused(cause)) {
-          if (
-            action.kind === "take_waiting" &&
-            generation !== props.terminal.generation
-          )
-            return;
+        // A move or a failed read can interrupt a retry after the core saved the claim.
+        if (
+          cause instanceof CoreError &&
+          (changedTurn ||
+            cause.code === "invalid_argument" ||
+            cause.code === "not_found")
+        ) {
           keep({ ...draft(), taking: undefined });
-          if (cause.payload.details.reason === "turn_changed") {
+          if (changedTurn) {
             if (action.kind === "withdraw") setAlreadySent(true);
             else setChanged(true);
           } else setApprovalError(true);
         }
       } else if (action.kind === "send_waiting") {
-        setFailed(true);
+        if (changedTurn) setChanged(true);
+        else setFailed(true);
       } else {
         setApprovalError(true);
       }
@@ -499,15 +504,6 @@ function readTaking(value: unknown): Taking | undefined {
           : {}),
       }
     : undefined;
-}
-
-/** The core said no; any other failure leaves open whether it took the message out. */
-function refused(cause: unknown): cause is CoreError {
-  return (
-    cause instanceof CoreError &&
-    cause.code !== "interrupted" &&
-    cause.code !== "timeout"
-  );
 }
 
 function newTurnId(): string {

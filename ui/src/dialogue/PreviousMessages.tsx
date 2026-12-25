@@ -5,7 +5,7 @@ import {
   createSignal,
   createUniqueId,
 } from "solid-js";
-import type { CoreClient } from "../ipc/client";
+import { CoreError, type CoreClient } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
 import { copyText } from "../terminal/clipboard";
@@ -25,29 +25,54 @@ export function PreviousMessages(props: {
   const [busy, setBusy] = createSignal(false);
   const prefix = createUniqueId();
 
+  function show(result: Result<"dialogue.turn">, message?: string) {
+    setMessages(result.waiting?.filter((item) => item.previous) ?? []);
+    setRemoving(undefined);
+    setNotice(message);
+  }
+
   async function read(remove?: string) {
     const client = props.client();
     if (!client) return;
     const generation = props.generation;
+    const current = () =>
+      props.generation === generation && client === props.client();
+    const tab = {
+      terminal_id: props.terminalId,
+      expect_generation: generation,
+    };
+    let changed = false;
     setBusy(true);
     try {
-      const result = await client.request("dialogue.turn", {
-        terminal_id: props.terminalId,
-        expect_generation: generation,
-        action: remove
-          ? { kind: "forget_waiting", id: remove }
-          : { kind: "status" },
-      });
-      if (props.generation === generation && client === props.client()) {
-        setMessages(result.waiting?.filter((item) => item.previous) ?? []);
-        setRemoving(undefined);
-        setNotice(undefined);
-      }
+      const result = await client
+        .request("dialogue.turn", {
+          ...tab,
+          action: remove
+            ? { kind: "forget_waiting", id: remove }
+            : { kind: "status" },
+        })
+        .catch((cause: unknown) => {
+          if (
+            !remove ||
+            !current() ||
+            !(cause instanceof CoreError) ||
+            cause.payload.details.reason !== "turn_changed"
+          )
+            throw cause;
+          changed = true;
+          setMessages((items) => items.filter((item) => item.id !== remove));
+          setRemoving(undefined);
+          setNotice(text.changed);
+          return client.request("dialogue.turn", {
+            ...tab,
+            action: { kind: "status" },
+          });
+        });
+      if (current()) show(result, changed ? text.changed : undefined);
     } catch {
-      if (remove && props.generation === generation)
-        setNotice(text.actionFailed);
+      if (remove && current() && !changed) setNotice(text.actionFailed);
     } finally {
-      if (props.generation === generation) setBusy(false);
+      if (current()) setBusy(false);
     }
   }
 
@@ -62,35 +87,48 @@ export function PreviousMessages(props: {
   );
 
   async function copy(message: Waiting[number]) {
+    const client = props.client();
+    const generation = props.generation;
+    const current = () =>
+      props.generation === generation && client === props.client();
     let body = message.full_text ?? message.text;
     if (message.cut && !message.full_text) {
-      const client = props.client();
       if (!client) return;
       try {
         const result = await client.request("dialogue.turn", {
           terminal_id: props.terminalId,
-          expect_generation: props.generation,
+          expect_generation: generation,
           action: { kind: "status", id: message.id },
         });
+        if (!current()) return;
         const full = result.waiting?.find(
           (item) => item.id === message.id,
         )?.full_text;
         if (!full) {
-          setNotice(text.changed);
+          show(result, text.changed);
           return;
         }
         body = full;
       } catch {
-        setNotice(text.actionFailed);
+        if (current()) setNotice(text.actionFailed);
         return;
       }
     }
     const copied = await copyText(body);
-    setNotice(copied ? strings.terminal.programCopy.copied : text.copyFailed);
+    if (current())
+      setNotice(copied ? strings.terminal.programCopy.copied : text.copyFailed);
   }
 
+  const status = () => (
+    <Show when={notice()}>
+      <p class="previous-notice" role="status">
+        {notice()}
+      </p>
+    </Show>
+  );
+
   return (
-    <Show when={messages().length}>
+    <Show when={messages().length} fallback={status()}>
       <details class="previous-messages">
         <summary>{text.previousCount(messages().length)}</summary>
         <ul class="managed-waiting">
@@ -176,9 +214,7 @@ export function PreviousMessages(props: {
             }}
           </For>
         </ul>
-        <Show when={notice()}>
-          <p role="status">{notice()}</p>
-        </Show>
+        {status()}
       </details>
     </Show>
   );
