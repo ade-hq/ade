@@ -786,7 +786,7 @@ for (const change of ["page returns", "home is refused"] as const) {
     "the post-exit check ends its wait when the " + change,
     { tag: "@webkit" },
     async ({ page }) => {
-      const { row, tab } = await openSignIn(page, "claude_code", {
+      const { tab } = await openSignIn(page, "claude_code", {
         state: "signed_out",
       });
       await endSignIn(page, { kind: "unix_code", code: 0 });
