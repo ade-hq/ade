@@ -2694,9 +2694,9 @@ fn a_key_typed_in_the_sign_in_tab_sets_up_an_account_that_stays_metered() {
     assert_eq!(limits["metered"], true, "{limits}");
 }
 
-// An authenticated model catalogue and a streaming pass-through to the existing scripted
+// A model catalogue and a streaming pass-through to the existing scripted
 // provider. A missing or wrong credential never reaches the provider's journal.
-fn keyed_server(bench: &Bench) -> (Provider, String) {
+fn model_server(bench: &Bench, key: Option<&str>) -> (Provider, String) {
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -2706,7 +2706,7 @@ fn keyed_server(bench: &Bench) -> (Provider, String) {
       const http = require("node:http");
       const upstream = new URL(process.env.UPSTREAM);
       http.createServer((req, res) => {
-        if (req.headers.authorization !== "Bearer " + process.env.CANARY) {
+        if (process.env.CANARY && req.headers.authorization !== "Bearer " + process.env.CANARY) {
           res.writeHead(401).end();
           return;
         }
@@ -2735,13 +2735,13 @@ fn keyed_server(bench: &Bench) -> (Provider, String) {
             .args(["-e", js])
             .env("PORT", port.to_string())
             .env("UPSTREAM", &bench.provider_url)
-            .env("CANARY", TYPED)
+            .env("CANARY", key.unwrap_or_default())
             .spawn()
             .unwrap(),
     );
     let start = Instant::now();
     while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(start.elapsed() < BOUND, "the keyed server does not listen");
+        assert!(start.elapsed() < BOUND, "the model server does not listen");
         thread::sleep(Duration::from_millis(50));
     }
     (server, format!("http://127.0.0.1:{port}"))
@@ -2759,7 +2759,7 @@ fn only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy() {
         None,
         "export HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=example.invalid no_proxy=example.invalid\n",
     );
-    let (_server, url) = keyed_server(&bench);
+    let (_server, url) = model_server(&bench, Some(TYPED));
     let project = bench.project("with-key");
     fs::write(
         project.path.join("opencode.json"),
@@ -2848,7 +2848,8 @@ fn an_accountless_role_gets_its_answer_from_the_chosen_server_and_model() {
         .to_string(),
     )
     .unwrap();
-    let args = on_own_server(&project, &bench.provider_url, "chosen");
+    let (_server, url) = model_server(&bench, None);
+    let args = on_own_server(&project, &url, "chosen");
     let mut mixed = args.clone();
     mixed["by_plan"] = json!(true);
     let refused = bench.link.ask("agent.start", mixed, Some(Uuid::now_v7()));
