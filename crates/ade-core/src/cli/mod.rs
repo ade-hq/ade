@@ -317,6 +317,11 @@ impl Failure {
                 (6, "Run the same command after the owner decides.")
             }
             "not_found" => (1, "Check the key or id and the selected project."),
+            // Whoever comes second, as a lead whose worker adehq has just started itself.
+            "role_running" => (
+                1,
+                "The agent already runs, and nothing else was started: ade role show KEY shows it.",
+            ),
             "not_ready" => (
                 1,
                 "adehq is still starting. Run the command again in a few seconds.",
@@ -504,6 +509,22 @@ mod tests {
         ] {
             assert!(parses(renamed, file).is_err(), "ade {renamed}");
         }
+    }
+
+    /// Event: a start of an agent that already runs, as after adehq started it first. The answer
+    /// says so, and not that something went wrong.
+    #[test]
+    fn a_second_start_of_a_running_agent_says_that_it_runs() {
+        let refused = serde_json::from_value(serde_json::json!({
+            "code": "role_running", "message": "The role is still running",
+            "retryable": false, "admitted": false, "details": {},
+        }));
+        let failure = super::Failure::wire(refused.expect("an error of the core"));
+        assert_eq!(failure.exit, 1);
+        assert_eq!(
+            failure.hint,
+            "The agent already runs, and nothing else was started: ade role show KEY shows it."
+        );
     }
 
     #[test]
