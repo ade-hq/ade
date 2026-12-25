@@ -1000,6 +1000,10 @@ fn schedule_wait(
         _ => due,
     };
     episode.due_at = Some(due.min(episode.deadline_at));
+    eprintln!(
+        "W864 a look wrote at {at}: began {began} reason {reason} until {until:?} read {read:?} due {:?}",
+        episode.due_at
+    );
     let history = if changed {
         let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Waiting, at);
         row.reason = Some(reason.into());

@@ -1165,6 +1165,14 @@ impl Manager {
                         .filter(|skip| skip.reason == MoveSkipReason::ModelOverloaded)
                         .filter_map(|skip| parse_limit_timestamp(skip.until.as_deref()?))
                         .min();
+                    eprintln!(
+                        "W864 the plan found nobody at {}: skipped {:?} overload {free:?}",
+                        now(),
+                        skipped
+                            .iter()
+                            .map(|skip| (&skip.account_id, &skip.reason, &skip.until))
+                            .collect::<Vec<_>>()
+                    );
                     self.recovery_waits_for_hold(service, store, episode, skipped)?;
                     // An account was left out only because its Codex said nothing this time.
                     if unanswered {

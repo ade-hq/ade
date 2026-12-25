@@ -255,6 +255,7 @@ async fn a_press_while_the_recovery_looks_is_not_written_over() {
         assert!(gate.parks_within(BOUND), "waiting for the recovery's look");
         let args = json!({"role_id":role, "client_chosen":false});
         ok(&owner.req("role.set_profile", args).await);
+        eprintln!("W864 codex_full {codex_full}: pressed at {}", now());
         gate.open();
 
         if codex_full {
