@@ -580,6 +580,7 @@
 }
 
 .agent-row-identity .role-control {
+  margin-inline-start: 12px;
   overflow-wrap: anywhere;
 }
 
