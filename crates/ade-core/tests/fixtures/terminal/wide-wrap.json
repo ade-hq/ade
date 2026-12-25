@@ -1,0 +1,407 @@
+[
+  {
+    "name": "a line narrower and wide again",
+    "size": {
+      "cols": 7,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "ab你好你好\r\n$ ",
+        "shows": {
+          "lines": ["ab你好你好", "$"],
+          "screen": ["ab你好", "你好", "$", ""],
+          "cursor": [2, 2]
+        }
+      },
+      {
+        "size": {
+          "cols": 5,
+          "rows": 4
+        },
+        "shows": {
+          "lines": ["ab你好你好", "$"],
+          "screen": ["ab你", "好你", "好", "$"],
+          "cursor": [3, 2]
+        }
+      },
+      {
+        "size": {
+          "cols": 7,
+          "rows": 4
+        },
+        "shows": {
+          "lines": ["ab你好你好", "$"],
+          "screen": ["ab你好", "你好", "$", ""],
+          "cursor": [2, 2]
+        }
+      },
+      {
+        "size": {
+          "cols": 12,
+          "rows": 4
+        },
+        "shows": {
+          "lines": ["ab你好你好", "$"],
+          "screen": ["ab你好你好", "$", "", ""],
+          "cursor": [1, 2]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a line over the top edge",
+    "size": {
+      "cols": 5,
+      "rows": 2
+    },
+    "steps": [
+      {
+        "output": "你😀你😀你\r\n$ ",
+        "shows": {
+          "lines": ["你😀你😀你", "$"],
+          "screen": ["你", "$"],
+          "cursor": [1, 2]
+        },
+        "snapshot": "你😀你😀一\b\b\u001b[2X\n\u001b[?25h\u001b[m\u001b[H你\r\n$ \u001b>\u001b[?1l\u001b[?2004l"
+      },
+      {
+        "size": {
+          "cols": 10,
+          "rows": 2
+        },
+        "shows": {
+          "lines": ["你😀你😀你", "$"],
+          "screen": ["你😀你😀你", "$"],
+          "cursor": [1, 2]
+        }
+      },
+      {
+        "size": {
+          "cols": 5,
+          "rows": 2
+        },
+        "shows": {
+          "lines": ["你😀你😀你", "$"],
+          "screen": ["你", "$"],
+          "cursor": [1, 2]
+        }
+      }
+    ]
+  },
+  {
+    "name": "the line with the cursor",
+    "size": {
+      "cols": 7,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "ab你好你好$",
+        "shows": {
+          "lines": ["ab你好你好$"],
+          "screen": ["ab你好", "你好$", "", ""],
+          "cursor": [1, 5]
+        }
+      },
+      {
+        "size": {
+          "cols": 5,
+          "rows": 4
+        },
+        "shows": {
+          "lines": ["ab你你好$"],
+          "screen": ["ab你", "你好$", "", ""],
+          "cursor": [1, 4]
+        }
+      },
+      {
+        "output": "\r\nx\r\n",
+        "shows": {
+          "lines": ["ab你你好$", "x"],
+          "screen": ["ab你", "你好$", "x", ""],
+          "cursor": [3, 0]
+        }
+      },
+      {
+        "size": {
+          "cols": 12,
+          "rows": 4
+        },
+        "shows": {
+          "lines": ["ab你你好$", "x"],
+          "screen": ["ab你你好$", "x", "", ""],
+          "cursor": [2, 0]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a program writes into the last column",
+    "size": {
+      "cols": 7,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "ab你好你好\r\n",
+        "shows": {
+          "lines": ["ab你好你好"],
+          "screen": ["ab你好", "你好", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "output": "\u001b[1;7Hx\u001b[3;1H",
+        "shows": {
+          "lines": ["ab你好x你好"],
+          "screen": ["ab你好x", "你好", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "size": {
+          "cols": 12,
+          "rows": 4
+        },
+        "shows": {
+          "lines": ["ab你好x你好"],
+          "screen": ["ab你好x你好", "", "", ""],
+          "cursor": [1, 0]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a wide character takes the place of the last column",
+    "size": {
+      "cols": 7,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "abcdefg\r\n",
+        "shows": {
+          "lines": ["abcdefg"],
+          "screen": ["abcdefg", "", "", ""],
+          "cursor": [1, 0]
+        }
+      },
+      {
+        "output": "\u001b[1;7H你\r\n",
+        "shows": {
+          "lines": ["abcdef你"],
+          "screen": ["abcdef", "你", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "size": {
+          "cols": 12,
+          "rows": 4
+        },
+        "shows": {
+          "lines": ["abcdef你"],
+          "screen": ["abcdef你", "", "", ""],
+          "cursor": [1, 0]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a program writes over the wide character",
+    "size": {
+      "cols": 7,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "ab你好你好\r\n",
+        "shows": {
+          "lines": ["ab你好你好"],
+          "screen": ["ab你好", "你好", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "output": "\u001b[2;1Hxy\u001b[3;1H",
+        "shows": {
+          "lines": ["ab你好 xy好"],
+          "screen": ["ab你好", "xy好", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "size": {
+          "cols": 12,
+          "rows": 4
+        },
+        "shows": {
+          "lines": ["ab你好 xy好"],
+          "screen": ["ab你好 xy好", "", "", ""],
+          "cursor": [1, 0]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a program erases the lower row, deletes and inserts in the upper one",
+    "size": {
+      "cols": 7,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "ab你好你好\r\n",
+        "shows": {
+          "lines": ["ab你好你好"],
+          "screen": ["ab你好", "你好", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "output": "\u001b[2;1H\u001b[2Knew\r\n",
+        "shows": {
+          "lines": ["ab你好", "new"],
+          "screen": ["ab你好", "new", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "output": "\u001b[1;1H\u001b[P\u001b[1;7H!\u001b[3;1H",
+        "shows": {
+          "lines": ["b你好 !", "new"],
+          "screen": ["b你好 !", "new", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "output": "\u001b[1;1H\u001b[@\u001b[3;1H",
+        "shows": {
+          "lines": [" b你好", "new"],
+          "screen": [" b你好", "new", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "size": {
+          "cols": 5,
+          "rows": 4
+        },
+        "shows": {
+          "lines": [" b你好", "new"],
+          "screen": [" b你", "好", "new", ""],
+          "cursor": [3, 0]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a line that ends before the last column",
+    "size": {
+      "cols": 7,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "ab你好你好\r\u001b[2Knew\r\n",
+        "shows": {
+          "lines": ["ab你好", "new"],
+          "screen": ["ab你好", "new", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "size": {
+          "cols": 6,
+          "rows": 4
+        },
+        "shows": {
+          "lines": ["ab你好", "new"],
+          "screen": ["ab你好", "new", "", ""],
+          "cursor": [2, 0]
+        }
+      }
+    ]
+  },
+  {
+    "name": "under a full-screen program",
+    "size": {
+      "cols": 7,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "ab你好你好\r\n",
+        "shows": {
+          "lines": ["ab你好你好"],
+          "screen": ["ab你好", "你好", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "output": "\u001b[?1049h\u001b[Hab你好你好",
+        "shows": {
+          "lines": ["ab你好你好"],
+          "screen": ["ab你好", "你好", "", ""],
+          "cursor": [1, 4]
+        }
+      },
+      {
+        "output": "\u001b[1;7Hx\u001b[3;1H",
+        "shows": {
+          "lines": ["ab你好x你好"],
+          "screen": ["ab你好x", "你好", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "output": "\u001b[?1049l",
+        "shows": {
+          "lines": ["ab你好你好"],
+          "screen": ["ab你好", "你好", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "size": {
+          "cols": 12,
+          "rows": 4
+        },
+        "shows": {
+          "lines": ["ab你好你好"],
+          "screen": ["ab你好你好", "", "", ""],
+          "cursor": [1, 0]
+        }
+      }
+    ]
+  },
+  {
+    "name": "the cursor moves to the last column between two wide characters",
+    "size": {
+      "cols": 12,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "你\u001b[1;12H好\r\n",
+        "shows": {
+          "lines": ["你         好"],
+          "screen": ["你", "好", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "size": {
+          "cols": 16,
+          "rows": 4
+        },
+        "shows": {
+          "lines": ["你         好"],
+          "screen": ["你         好", "", "", ""],
+          "cursor": [1, 0]
+        }
+      }
+    ]
+  }
+]

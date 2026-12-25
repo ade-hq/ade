@@ -9,7 +9,10 @@
 
 use std::{collections::VecDeque, fmt::Write as _, num::NonZeroU16};
 
-use super::screen::{CONTINUED, Style};
+use super::{
+    links::{GAP, is_gap},
+    screen::{CONTINUED, Style},
+};
 use crate::wire::common::Size;
 
 /// The most rows of the history one change of size goes through, and the most
@@ -176,6 +179,12 @@ struct Row {
     joined: bool,
 }
 
+impl Row {
+    fn starts_wide(&self) -> bool {
+        self.cells.first().is_some_and(vt100::Cell::is_wide)
+    }
+}
+
 /// What a screen shows and where its cursors are, as row and column.
 struct Shown {
     rows: Vec<Row>,
@@ -242,16 +251,27 @@ fn line_before(screen: &mut vt100::Screen, newer: usize, open: bool, reach: usiz
 }
 
 /// The cells of a line. vt100 marks a wrap only after text in the last column,
-/// so every row but the last is full.
+/// so every row but the last is full, or full but for a gap before a wide
+/// character, which is not part of the line.
 fn cells(line: &[Row]) -> Vec<vt100::Cell> {
-    line.iter().flat_map(|row| row.cells.clone()).collect()
+    let mut cells = Vec::new();
+    for (index, row) in line.iter().enumerate() {
+        let gap = row.cells.last().is_some_and(is_gap)
+            && line.get(index + 1).is_some_and(Row::starts_wide);
+        cells.extend_from_slice(&row.cells[..row.cells.len() - usize::from(gap)]);
+    }
+    cells
+}
+
+fn has_text(cell: &vt100::Cell) -> bool {
+    cell.has_contents() && !is_gap(cell)
 }
 
 /// Cells up to the last one with text. A background alone does not count.
 fn text_width(cells: &[vt100::Cell]) -> usize {
     cells
         .iter()
-        .rposition(|cell| cell.has_contents() || cell.is_wide_continuation())
+        .rposition(|cell| has_text(cell) || cell.is_wide_continuation())
         .map_or(0, |last| last + 1)
 }
 
@@ -320,7 +340,7 @@ fn draw(rows: &[Row], cols: usize, text: &mut String) {
         let first = cells.first();
         if !wraps && index > 0 {
             text.push_str("\r\n");
-        } else if wraps && !first.is_some_and(vt100::Cell::has_contents) {
+        } else if wraps && !first.is_some_and(has_text) {
             first
                 .map_or_else(Style::default, Style::of)
                 .follow(&mut style, text);
@@ -329,7 +349,7 @@ fn draw(rows: &[Row], cols: usize, text: &mut String) {
         let mut column = 0;
         while let Some(cell) = cells.get(column) {
             let look = Style::of(cell);
-            if cell.has_contents() {
+            if has_text(cell) {
                 look.follow(&mut style, text);
                 text.push_str(cell.contents());
                 column += 1 + usize::from(cell.is_wide());
@@ -337,7 +357,7 @@ fn draw(rows: &[Row], cols: usize, text: &mut String) {
             }
             let blank = cells[column..]
                 .iter()
-                .take_while(|cell| !cell.has_contents() && Style::of(cell) == look)
+                .take_while(|cell| !has_text(cell) && Style::of(cell) == look)
                 .count();
             if look != Style::default() {
                 look.follow(&mut style, text);
@@ -348,17 +368,18 @@ fn draw(rows: &[Row], cols: usize, text: &mut String) {
                 push(text, format_args!("\x1b[{blank}C"));
             }
         }
-        // A row whose next one starts with a wide character can end early. vt100
-        // has no mark for that, so the line comes apart there.
+        // A row whose next one starts with a wide character can end early.
         let next = rows.get(index + 1).filter(|next| next.joined);
-        let full = text_width(cells) == cols;
-        wraps =
-            next.is_some_and(|next| full || !next.cells.first().is_some_and(vt100::Cell::is_wide));
-        if wraps && !full {
+        wraps = next.is_some();
+        if wraps && text_width(cells) != cols {
             let last = cells.get(cols - 1);
             last.map_or_else(Style::default, Style::of)
                 .follow(&mut style, text);
-            push(text, format_args!("\x1b[{cols}G "));
+            let gap = next.is_some_and(Row::starts_wide) || last.is_some_and(is_gap);
+            push(
+                text,
+                format_args!("\x1b[{cols}G{}", if gap { GAP } else { " " }),
+            );
         }
     }
     Style::default().follow(&mut style, text);
