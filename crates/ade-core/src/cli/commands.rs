@@ -198,9 +198,8 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
                 .await?
         }
         Command::SessionOpen(name, set) => {
-            let project = project
-                .as_deref()
-                .ok_or_else(|| Failure::usage("Session open requires --project"))?;
+            let project =
+                project.ok_or_else(|| Failure::usage("Session open requires --project"))?;
             let opened = client
                 .call(
                     "control.session.open",
@@ -242,8 +241,8 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
         println!("{result}");
     } else {
         output::text(&args.command, &result, tab_label.as_deref());
-        if let (Command::RoleList, Some(project)) = (&args.command, project.as_deref()) {
-            roles::say_who_runs_on(client, project, &result).await;
+        if let Command::RoleList = args.command {
+            roles::say_who_still_runs(&result);
         }
     }
     Ok(ExitCode::SUCCESS)

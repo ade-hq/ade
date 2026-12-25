@@ -666,6 +666,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
             corrections_path: row.get("corrections_path")?,
             compaction: None,
             chosen_client: None,
+            runs_after_hand_in: false,
         }),
         recovery: None,
         unread_mail: false,

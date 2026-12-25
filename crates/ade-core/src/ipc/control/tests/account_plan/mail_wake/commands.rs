@@ -23,7 +23,7 @@ impl Server {
 
     /// The private server of the `n`th start, as a process of it calls the core: what `ade` in
     /// the agent's shell has to go by.
-    fn process(&self, n: usize) -> Launch {
+    pub(super) fn process(&self, n: usize) -> Launch {
         let (pid, env) = self.0.lock().unwrap().servers[n].clone();
         Launch {
             pid,
@@ -101,34 +101,13 @@ async fn the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in() {
     );
     assert_eq!(ok(&waited)["messages"][0]["text"], LETTER, "{waited}");
 
-    let (mut boss_ade, _) = hands_in(&mut lead, &mut ade).await;
+    let _boss = hands_in(&mut lead, &mut ade).await;
 
-    // OpenCode reports no end of a turn (tasks.md 2.2): the lead is told that the worker runs on,
-    // and an ordinary stop ends it at once.
-    let key = lead.started["role"]["key"].as_str().unwrap().to_owned();
-    hears_that_it_runs_on(&mut boss_ade, &key).await;
-    // What `ade role list` reads for its line: who runs on, and that it holds no task.
-    let roles = boss_ade
-        .req("role.list", json!({"project_id": lead.project}))
-        .await;
-    let named: Vec<_> = crate::cli::run_on(ok(&roles))
-        .map(|(role, _)| role["id"].clone())
-        .collect();
-    assert_eq!(named, [json!(lead.role)], "{roles}");
-    let holder = json!({"kind": "role", "role_id": lead.role});
-    let held = boss_ade
-        .req(
-            "task.list",
-            json!({"project_id": lead.project, "holder": holder, "limit": 1}),
-        )
-        .await;
-    assert_eq!(ok(&held)["tasks"], json!([]), "{held}");
-    let args = stop(&lead.started);
-    let stopped = lead
-        .owner
-        .mutation("agent.stop", args, Uuid::now_v7())
-        .await;
-    assert_ne!(ok(&stopped)["outcome"], "pending", "{stopped}");
+    // The server shows the end of the turn that handed in, and the worker stops by itself after
+    // the hand-in (tasks.md 2.2).
+    lead.begins().await;
+    lead.server.turn(false, "succeeded");
+    lead.stops().await;
     assert_eq!(ade.read().await["code"], "capability_revoked");
     assert!(!control_file(&shell).exists());
     let (_, bye) = lead
@@ -140,7 +119,7 @@ async fn the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in() {
 
 /// A lead gives the worker on OpenCode a task, and the worker hands it in. Gives the lead's
 /// connection and the task.
-async fn hands_in(lead: &mut Lead, ade: &mut Client) -> (Client, Value) {
+pub(super) async fn hands_in(lead: &mut Lead, ade: &mut Client) -> (Client, Value) {
     let account = lead.core.account(&mut lead.owner).await;
     let (boss, launch) = lead
         .core
@@ -198,25 +177,10 @@ async fn the_next_dispatch_reaches_a_worker_on_opencode_that_has_handed_in() {
     assert_eq!(given["holder"]["role_id"], lead.role, "{read}");
 }
 
-/// The notice of the hand-in, in the mail of whoever gave the task out.
-async fn hears_that_it_runs_on(dispatcher: &mut Client, key: &str) {
-    let inbox = dispatcher.req("mail.inbox", json!({})).await;
-    let line = format!(
-        "{key} keeps running: OpenCode 2 does not report the end of a turn. Give it the next task, \
-         or stop it with: ade role stop {key}"
-    );
-    let told = ok(&inbox)["messages"].as_array().unwrap();
-    assert!(
-        told.iter()
-            .any(|message| message["text"].as_str().unwrap().contains(&line)),
-        "{inbox}"
-    );
-}
-
 /// Event: a reviewer on OpenCode gives its verdict. It is the second way a stop after a hand-in is
 /// recorded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_opencode_reviewer_runs_on_after_its_verdict_and_stops_when_asked() {
+async fn an_opencode_reviewer_stops_by_itself_after_its_verdict() {
     if !starts() {
         return;
     }
@@ -273,14 +237,9 @@ async fn an_opencode_reviewer_runs_on_after_its_verdict_and_stops_when_asked() {
         "verdict": "approve", "findings": [], "report": "It is two"});
     ok(&ade.mutation("review.submit", verdict, Uuid::now_v7()).await);
 
-    let key = lead.started["role"]["key"].as_str().unwrap().to_owned();
-    hears_that_it_runs_on(&mut boss_ade, &key).await;
-    let args = stop(&lead.started);
-    let stopped = lead
-        .owner
-        .mutation("agent.stop", args, Uuid::now_v7())
-        .await;
-    assert_ne!(ok(&stopped)["outcome"], "pending", "{stopped}");
+    lead.begins().await;
+    lead.server.turn(false, "succeeded");
+    lead.stops().await;
     assert_eq!(ade.read().await["code"], "capability_revoked");
 }
 

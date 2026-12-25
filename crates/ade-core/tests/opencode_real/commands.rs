@@ -319,3 +319,101 @@ fn the_shell_of_a_workers_agent_runs_ade_with_the_workers_right() {
     check(&second, role_id, 2);
     refused_for(&second["old"], "capability_unknown");
 }
+
+/// The answer's result, to a request of tasks or a start with one, which `Link::request` does not
+/// send.
+fn asks(owner: &mut Link, op: &str, args: Value, mutation: bool) -> Value {
+    let mut frame = json!({"t": "req", "id": 1, "op": op, "args": args});
+    if mutation {
+        frame["op_id"] = json!(Uuid::now_v7());
+    }
+    let reply = owner.exchange(&frame);
+    assert_eq!(reply["ok"], true, "{op}: {reply}");
+    reply["result"].clone()
+}
+
+/// A worker or reviewer that the person starts with the task. Gives its tab.
+fn starts_with(
+    bench: &Bench,
+    owner: &mut Link,
+    project: &Project,
+    (key, purpose, prompt): (&str, &str, &str),
+    task: &Value,
+) -> Value {
+    let more = json!({"role": {"key": key, "title": key}, "control": {"set": key},
+        "task": {"task_id": task, "purpose": purpose}});
+    let args = bench.start_args(project, &format!("{prompt} begin"), more);
+    asks(owner, "agent.start", args, true)["terminal"]["id"].clone()
+}
+
+fn has_exited(bench: &mut Bench, tab: &Value) {
+    bench.until("the agent stops after its hand-in", |bench| {
+        let tabs = bench.link.read("terminal.list", json!({}));
+        let rows = tabs["terminals"].as_array().unwrap();
+        rows.iter()
+            .any(|row| row["id"] == *tab && row["state"] == "exited")
+    });
+}
+
+/// Event: a worker hands its task in and a reviewer gives its verdict, each in a turn that then
+/// ends. The client reports no end of a turn to ADE, which reads it from the tab's own server
+/// (tasks.md 2.2), and stops each of them.
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_worker_and_a_reviewer_stop_by_themselves_after_their_hand_ins() {
+    let runs =
+        |prompt: &str, command: &str| calls(prompt, "shell", json!({"command": command}), FEW);
+    let mut bench = Bench::start(vec![
+        runs(
+            "ALPHA",
+            "ade task return \"$(cat task.key)\" --ready --all-done --summary done --report note.txt",
+        ),
+        says("ALPHA", "handed in", FEW),
+        runs(
+            "BRAVO",
+            "ade review submit \"$(cat task.key)\" --approve --of-report \"$(cat report.id)\" \
+             --findings findings.json --report note.txt",
+        ),
+        says("BRAVO", "reviewed", FEW),
+    ]);
+    let project = bench.project("one");
+    bench.becomes_a_team(&project);
+    fs::write(project.path.join("note.txt"), "A note.\n").unwrap();
+    fs::write(project.path.join("findings.json"), "[]").unwrap();
+    let features = [&FEATURES[..], &["control", "tasks"]].concat();
+    let mut owner = Link::open_with(&bench.core.platform, &features).unwrap();
+    let args = json!({"project_id": project.id, "kind": "research", "title": "A task"});
+    let task = asks(&mut owner, "task.create", args, true)["task"].clone();
+    fs::write(project.path.join("task.key"), task["key"].as_str().unwrap()).unwrap();
+    let args = json!({"project_id": project.id});
+    let mut policy = asks(&mut owner, "task.policy.get", args, false)["policy"].clone();
+    policy["independence"] = json!("role");
+    let args = json!({"project_id": project.id, "policy": policy});
+    asks(&mut owner, "task.policy.set", args, false);
+
+    let who = ("worker", "work", "ALPHA");
+    let tab = starts_with(&bench, &mut owner, &project, who, &task["id"]);
+    has_exited(&mut bench, &tab);
+    // The hand-in stands, and the turn that made it was not cut off.
+    let args = json!({"task": {"task_id": task["id"]}});
+    let read = asks(&mut owner, "task.get", args, false);
+    let report = read["task"]["report_id"].as_str();
+    let report = report.unwrap_or_else(|| panic!("no hand-in: {read}"));
+    assert_eq!(bench.requests("ALPHA").len(), 2);
+    fs::write(project.path.join("report.id"), report).unwrap();
+
+    let who = ("reviewer", "review", "BRAVO");
+    let tab = starts_with(&bench, &mut owner, &project, who, &task["id"]);
+    has_exited(&mut bench, &tab);
+    let args = json!({"task": {"task_id": task["id"]}});
+    let read = asks(&mut owner, "task.get", args, false);
+    let assignments = read["task"]["assignments"].as_array().unwrap();
+    assert!(
+        assignments
+            .iter()
+            .all(|assignment| assignment["state"] != "open"
+                || assignment["holder"]["kind"] != "role"),
+        "{read}"
+    );
+    assert_eq!(bench.requests("BRAVO").len(), 2);
+}

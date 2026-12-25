@@ -91,7 +91,7 @@ pub(super) fn person_acted(process: &Running) -> i64 {
 
 /// Whether the person leaves the agent alone now. An unsent line in the tab does not count: the
 /// notice leaves it as it is.
-fn person_is_quiet(process: &Running, at: i64) -> bool {
+pub(super) fn person_is_quiet(process: &Running, at: i64) -> bool {
     at.saturating_sub(person_acted(process)) >= QUIET_MS
 }
 
@@ -129,6 +129,17 @@ fn stands(adapter: &Generation, state: &State) -> bool {
                 && adapter.binding.session_mode == AdapterSessionMode::Resume
         }
     }
+}
+
+/// When the last turn ended, if the agent stands after it, for the stop after its hand-in. That
+/// goes by what the wake goes by (`stands`), and takes a failed turn too: the wake leaves one out
+/// because it would start a turn, maybe at a limit, and a stop starts none.
+pub(super) fn stood_since(process: &Running, adapter: &Generation) -> Option<i64> {
+    let end = adapter.turn.end.as_ref()?;
+    let state = process.mail_wake.state.lock().expect("mail wake poisoned");
+    let failed =
+        adapter.binding.state == AdapterState::WaitingInput && end.outcome == TurnOutcome::Failed;
+    (failed || stands(adapter, &state)).then_some(end.at)
 }
 
 impl State {
@@ -180,6 +191,7 @@ pub(super) fn letters(
     // First, since an agent can leave a letter unread for hours.
     if queued.iter().all(|letter| told.contains(&letter.id))
         || service.pty.about_to_end(service, session, process)
+        || process.keeps_stop()
         || process.writer.handover_held()
         || !adapter.profile.current()
         || store.unfinished_handover(role)?.is_some()

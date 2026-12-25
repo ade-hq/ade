@@ -7246,6 +7246,7 @@ export type Common_ControlRole = {
   corrections_path?: string;
   compaction?: Common_CompactionEvidence;
   chosen_client?: Common_AccountClient;
+  runs_after_hand_in?: boolean;
 };
 
 export type Common_RoleStanding = {

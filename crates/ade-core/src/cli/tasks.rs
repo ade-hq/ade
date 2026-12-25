@@ -487,11 +487,7 @@ impl Command {
                 .await?;
             result["close"] = detail["task"]["close"].clone();
         }
-        let exit = print(self.op, &result, args.json);
-        if self.op == "task.return" && !args.json {
-            super::roles::say_after_hand_in(client, project).await;
-        }
-        Ok(exit)
+        Ok(print(self.op, &result, args.json))
     }
 }
 

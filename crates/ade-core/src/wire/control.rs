@@ -225,6 +225,10 @@ wire_struct!(ControlRole {
     /// The client that a person chose for the role. Omitted when the plan chooses it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chosen_client: Option<AccountClient>,
+    /// The running agent has handed its task in and the core, which keeps that stop itself, has
+    /// not stopped it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    runs_after_hand_in: bool,
 });
 
 wire_struct!(CompactionEvidence {
@@ -248,6 +252,7 @@ impl ControlRole {
             corrections_path: None,
             compaction: None,
             chosen_client: None,
+            runs_after_hand_in: false,
         }
     }
 }
