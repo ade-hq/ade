@@ -161,6 +161,7 @@ test("@chromium the checked address and its catalogue reach the start", async ({
   const { fields, start, check } = await form(page, {
     ...listed,
     address,
+    key_id: keyId,
     models: listed.models.slice(0, 3),
   });
   const input = fields.getByLabel("Адрес сервера");
@@ -168,6 +169,7 @@ test("@chromium the checked address and its catalogue reach the start", async ({
     fields.getByText("Например, http://192.168.1.20:11434/v1"),
   ).toBeVisible();
   await input.fill("nas:11434");
+  await fields.getByLabel("Ключ сервера").fill("fixture-credential");
   await check.click();
   await expect(input).toHaveValue(address);
   await expect(fields.getByText("Сервер ответил. Моделей: 3.")).toBeVisible();
