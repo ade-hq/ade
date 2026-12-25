@@ -43,7 +43,7 @@ fn tell_start(
             continue;
         };
         // The session is resumed at the limit that it was stopped at, and that has been told.
-        let ended = limit.as_ref().map(|limit| TaskWorkerEnded {
+        let ended = limit.as_ref().filter(|_| false).map(|limit| TaskWorkerEnded {
             at: stopped.at.clone(),
             ..Stop {
                 until: Some(timestamp(limit.resets_at)),
