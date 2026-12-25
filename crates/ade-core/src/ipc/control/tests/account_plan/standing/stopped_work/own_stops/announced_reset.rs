@@ -498,3 +498,65 @@ async fn a_reading_of_another_session_decides_before_the_time_does() {
         assert_no_launch(&core);
     }
 }
+
+/// How many notices have gone to the person.
+fn person_notices(core: &Core) -> usize {
+    let trace = core.trace.0.lock().unwrap();
+    trace
+        .iter()
+        .filter(|event| {
+            matches!(event.stage, ade_platform::Stage::Core(name) if name.starts_with("notifications."))
+        })
+        .count()
+}
+
+/// Event: the move found no account, and both are full when the first one's reset has passed, on
+/// accounts that cannot be asked: how every Windows computer stands. A try by the time goes before
+/// the numbers are there and shows nothing. The record has the new time, and nobody hears of the
+/// stop again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_waiting_past_its_reset_on_accounts_that_cannot_be_asked_has_the_new_time() {
+    for &settings in ways() {
+        let core = recovering();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let worker = Worker::idle(&core, &mut owner, &pair).await;
+        recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
+        of_an_organisation(&pair.first, settings);
+        of_an_organisation(&pair.second, settings);
+        let reset = far_reset();
+        under_lock(&core, || pair.first.reading(&core, 60, reset));
+        let share = [(&pair.first, Some(50)), (&pair.second, None)];
+        let full = NoStart::AccountFull;
+        moved_without_a_start(&core, &pair, &worker.terminal, &share, full, reset);
+        wait("the notice", || {
+            (!worker.work.told(&core).is_empty()).then_some(())
+        })
+        .await;
+        two_looks(&core).await;
+        let (mut record, _) = recorded(&core, &worker.work);
+        assert_eq!(record["goes_on"], true, "{record}");
+        let told = worker.work.told(&core);
+        let noticed = person_notices(&core);
+
+        let later = now() + 300 * MINUTE;
+        past_reset(&core, reset, || {
+            pair.first.reading(&core, 100, later);
+            pair.second.reading(&core, 100, later);
+        })
+        .await;
+        record["until"] = json!(timestamp(later));
+        wait("the end of the try by the time", || {
+            (written_off(&core) == 1).then_some(())
+        })
+        .await;
+        wait("the new time", || {
+            (worker.work.ended(&core) == record).then_some(())
+        })
+        .await;
+        two_looks(&core).await;
+        assert_eq!(worker.work.ended(&core), record);
+        assert_eq!(worker.work.told(&core), told);
+        assert_eq!(person_notices(&core), noticed);
+    }
+}
