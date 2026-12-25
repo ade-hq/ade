@@ -94,6 +94,33 @@ fn a_new_project_starts_with_usual_where_the_client_knows_the_steps() {
     assert_eq!(steps(&mut knows, &again["project"]["id"]), none);
 }
 
+/// Event: the person opens a new project, and its page says that they chose a step they never saw.
+#[test]
+fn the_first_step_is_the_cores_until_the_person_chooses() {
+    let Some(core) = Core::start() else {
+        return;
+    };
+    let mut knows = connect(&core, &["tasks", "strictness"]);
+    let held = |client: &mut Client, project: &Value| {
+        let held = client.call("strictness.get", json!({"project_id":project}), None);
+        let step = &held["result"]["places"][0]["strictness"];
+        json!([step["step"], step["by"]])
+    };
+    let first = json!(["usual", {"kind":"core"}]);
+
+    let created = create(&mut knows, &core, "created");
+    assert_eq!(held(&mut knows, &created), first);
+    let folder = repository(&core, "added");
+    let added = register(&mut knows, &folder)["project"]["id"].clone();
+    assert_eq!(held(&mut knows, &added), first);
+
+    // The same step, now chosen.
+    let args = json!({"project_id":added,"step":"usual"});
+    let chosen = knows.mutate("strictness.set", args);
+    assert_eq!(chosen["ok"], true, "{chosen}");
+    assert_eq!(held(&mut knows, &added), json!(["usual", {"kind":"owner"}]));
+}
+
 /// Event: the project is in adehq from before the steps, and its folder is added once more.
 #[test]
 fn a_live_project_that_is_added_again_keeps_what_it_had() {

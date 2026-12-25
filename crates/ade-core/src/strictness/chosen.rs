@@ -186,12 +186,12 @@ fn chosen(
     })
 }
 
-/// The step a project starts with.
+/// The step a project starts with. Nobody chose it.
 pub(crate) fn usual(at: Millis) -> Strictness {
     Strictness {
         step: StrictnessStep::Usual,
         own: None,
-        by: TaskActor::Owner,
+        by: TaskActor::Core,
         at: timestamp(at),
     }
 }
