@@ -652,7 +652,12 @@ function coreBridge({
                     ok: false,
                     error: {
                       code: "account_unusable",
-                      message: "The account reached its subscription ceiling",
+                      // The core's sentence for the reason (accounts/gate.rs).
+                      message:
+                        (relaunchRefusal as { reason?: string }).reason ===
+                        "ceiling_unknown"
+                          ? "The account's limits are unknown, so its ceiling cannot be checked"
+                          : "The account reached its subscription ceiling",
                       retryable: false,
                       admitted: false,
                       details: relaunchRefusal,
@@ -2891,6 +2896,10 @@ test.describe("starting a stopped role", () => {
           .getByRole("alert")
           .filter({ hasText: "Потолок убран. Запустите ещё раз." }),
       ).toBeVisible();
+      // The core's own words about the ceiling do not stay under it.
+      await expect(
+        page.getByRole("alert").getByText("its ceiling cannot be checked"),
+      ).toHaveCount(0);
       await expect(refusal).toHaveCount(0);
       await expect(
         page.getByRole("button", { name: "Убрать потолок", exact: true }),

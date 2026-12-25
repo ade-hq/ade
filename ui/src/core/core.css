@@ -65,6 +65,11 @@
   margin: 0;
 }
 
+/* A refusal whose cause is gone tells that, and is no error any more. */
+.core-error .core-error-settled {
+  color: var(--text);
+}
+
 .launch-refusal {
   justify-items: start;
   gap: var(--space-2);
