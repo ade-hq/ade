@@ -288,41 +288,46 @@ function AgentRow(props: {
         <HooksQuestion live={options} />
       </Show>
       <div id={ids.fields} class="wizard-agent-fields" hidden={!open()}>
-        <Show when={props.choice.local()}>
-          {(support) => (
-            <>
-              <SettingsSwitch
-                label={source}
-                checked={local()}
-                disabled={props.busy}
-                onChange={(enabled) => {
-                  const { client, account, model, effort, before } = props.pick;
-                  const none = {
-                    client: "open_code2" as const,
-                    account: "",
-                    model: "",
-                    effort: "",
-                  };
-                  props.onPick(
-                    enabled
-                      ? {
-                          local: { address: "", model: "" },
-                          before: {
-                            client,
-                            account,
-                            model,
-                            effort: effort ?? "",
-                          },
-                          ...none,
-                        }
-                      : {
-                          local: undefined,
-                          before: undefined,
-                          ...(before ?? none),
-                        },
-                  );
-                }}
-              />
+        <Show
+          when={local() || props.choice.local() || props.choice.localPending()}
+        >
+          <SettingsSwitch
+            class={
+              local() || props.choice.local() ? undefined : "local-pending"
+            }
+            label={source}
+            checked={local()}
+            disabled={props.busy}
+            onChange={(enabled) => {
+              const { client, account, model, effort, before } = props.pick;
+              const none = {
+                client: "open_code2" as const,
+                account: "",
+                model: "",
+                effort: "",
+              };
+              props.onPick(
+                enabled
+                  ? {
+                      local: { address: "", model: "" },
+                      before: {
+                        client,
+                        account,
+                        model,
+                        effort: effort ?? "",
+                      },
+                      ...none,
+                    }
+                  : {
+                      local: undefined,
+                      before: undefined,
+                      ...(before ?? none),
+                    },
+              );
+            }}
+          />
+          <Show when={props.choice.local()}>
+            {(support) => (
               <Show when={local() ? `after ${props.moved ?? 0}` : false} keyed>
                 <LocalServerField
                   support={support()}
@@ -336,8 +341,8 @@ function AgentRow(props: {
                   }
                 />
               </Show>
-            </>
-          )}
+            )}
+          </Show>
         </Show>
         <Show when={!local()}>
           <div class="single-agent-field">

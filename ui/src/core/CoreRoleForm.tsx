@@ -637,30 +637,29 @@ export function CoreRoleForm(props: {
           </div>
         </Show>
         <div class="single-agent-fields">
-          <Show when={!resume() && choice.local()}>
-            {(support) => (
-              <>
-                <SettingsSwitch
-                  label={text.local.source}
-                  checked={local()}
-                  onChange={(enabled) => {
-                    setDestination(undefined);
-                    setUseLocal(enabled);
-                    unnamed.forget();
-                    setSettingUp(undefined);
-                  }}
-                  disabled={busy()}
+          <Show when={!resume() && (choice.local() || choice.localPending())}>
+            <SettingsSwitch
+              class={choice.local() ? undefined : "local-pending"}
+              label={text.local.source}
+              checked={local()}
+              onChange={(enabled) => {
+                setDestination(undefined);
+                setUseLocal(enabled);
+                unnamed.forget();
+                setSettingUp(undefined);
+              }}
+              disabled={busy()}
+            />
+            <Show when={local() && choice.local()}>
+              {(support) => (
+                <LocalServerField
+                  support={support()}
+                  client={props.controls.client}
+                  busy={busy()}
+                  change={setDestination}
                 />
-                <Show when={local()}>
-                  <LocalServerField
-                    support={support()}
-                    client={props.controls.client}
-                    busy={busy()}
-                    change={setDestination}
-                  />
-                </Show>
-              </>
-            )}
+              )}
+            </Show>
           </Show>
           <Show when={!resume() && !local()}>
             <div class="single-agent-field">

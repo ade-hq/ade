@@ -8,6 +8,12 @@ import {
   teamId,
   type ControlSetup,
 } from "./support/control-core";
+import {
+  addLateAnswers,
+  answerIsLate,
+  refuseFromLoad,
+  releaseAnswers,
+} from "./support/late-answer";
 
 const address = "http://nas:11434/v1";
 const keyId = "01a254bc-f780-7009-8009-5eed00000009";
@@ -576,3 +582,222 @@ test("@chromium a role on a person's own server says nothing of a missing accoun
   await expect(missing).toHaveCount(0);
   await expect(add).toHaveCount(0);
 });
+
+const openCodeAccount = {
+  ...accounts[0]!,
+  id: "01a254bc-f780-7006-8006-1c0000000791",
+  client: "open_code2" as const,
+  label: "Свой OpenCode",
+  home: {
+    ...accounts[0]!.home,
+    path: "/accounts/open_code2",
+    canonical_path: "/accounts/open_code2",
+  },
+};
+
+const ownServerClients: ControlSetup["clients"] = [
+  {
+    client: "open_code2",
+    installed: true,
+    program: null,
+    version: null,
+    home_variable: null,
+    default_home: "/home/user/.config/opencode",
+    multi_account: true,
+    checked_at: ago(1),
+    local_server: {
+      platform: "linux",
+      qualified: true,
+      versions: "2.4.1 / 2.5.1",
+    },
+  },
+];
+
+/** A project on a core whose answer about the system is still out. */
+async function whileUnanswered(
+  page: Page,
+  path: string,
+  setup: Partial<ControlSetup> = {},
+) {
+  await addLateAnswers(page, "account.detect");
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [openCodeAccount],
+    clients: ownServerClients,
+    launches: ["started"],
+    ...setup,
+  });
+  await page.goto(path);
+}
+
+/** Every field and button of the page but a switch, with where it stands. */
+const places = (page: Page) =>
+  page.evaluate(() =>
+    [
+      ...document.querySelectorAll(
+        "input:not([role=switch]), textarea, button, [role=combobox]",
+      ),
+    ]
+      .filter((element) =>
+        element.checkVisibility({ visibilityProperty: true }),
+      )
+      .map((element) => {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        const name =
+          element.getAttribute("aria-label") ?? element.textContent?.trim();
+        return { name, x, y, width, height };
+      }),
+  );
+
+/** OpenCode, its account and a model, chosen in `form`. */
+async function chooses(page: Page, form: Locator, client = "Клиент") {
+  await form.getByRole("combobox", { name: client, exact: true }).click();
+  await page.getByRole("option", { name: /^OpenCode 2/ }).click();
+  await form.getByRole("combobox", { name: "Аккаунт", exact: true }).click();
+  await page.getByRole("option", { name: /^Свой OpenCode/ }).click();
+  await form
+    .getByRole("textbox", { name: "Идентификатор модели", exact: true })
+    .fill("anthropic/claude-sonnet-5-6");
+}
+
+/** The answer brings the switch into its place, and moves nothing else. */
+async function switchComesInPlace(page: Page, form: Locator) {
+  const toggle = form.getByRole("switch", { name: "Ваш сервер моделей" });
+  await answerIsLate(page);
+  await expect(toggle).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const before = await places(page);
+  await releaseAnswers(page);
+  await expect(toggle).toBeVisible();
+  expect(await places(page)).toEqual(before);
+}
+
+test("@webkit the role form keeps its place for the own server's switch", async ({
+  page,
+}) => {
+  await whileUnanswered(page, `/?project=${teamId}&tab=agents`);
+  await page
+    .getByRole("button", { name: "Добавить роль", exact: true })
+    .click();
+  const form = page.locator(".core-role-form");
+  await form.getByRole("textbox", { name: "Название роли" }).fill("Ревьюер");
+  await chooses(page, form);
+  await expect(
+    form.getByRole("button", { name: "Запустить", exact: true }),
+  ).toBeEnabled();
+  await switchComesInPlace(page, form);
+});
+
+test("@webkit the one agent keeps its place for the own server's switch", async ({
+  page,
+}) => {
+  await whileUnanswered(page, `/?project=${singleId}`, {
+    terminals: [],
+    roles: [],
+  });
+  await page
+    .getByRole("button", { name: "Запустить агента", exact: true })
+    .click();
+  const form = page.locator(".single-agent-start:visible");
+  await chooses(page, form);
+  await expect(form.locator('button[type="submit"]')).toBeEnabled();
+  await switchComesInPlace(page, form);
+});
+
+test("@webkit the replacement keeps its place for the own server's switch", async ({
+  page,
+}) => {
+  await whileUnanswered(page, `/?project=${singleId}`, {
+    handoverFiles: [],
+  });
+  const header = page
+    .getByRole("region", { name: "Агент проекта" })
+    .getByRole("region", { name: "Агент", exact: true });
+  await header.getByRole("button", { name: "Ещё действия" }).click();
+  await header.getByRole("button", { name: "Заменить агента…" }).click();
+  const form = header.getByRole("form", { name: "Заменить агента" });
+  await chooses(page, form);
+  await expect(form.locator('button[type="submit"]')).toBeEnabled();
+  await switchComesInPlace(page, form);
+});
+
+test("@webkit the wizard's rows keep their place for the own server's switch", async ({
+  page,
+}) => {
+  await page.addInitScript(
+    (draft) => {
+      sessionStorage.setItem("ade.newProject", JSON.stringify(draft));
+    },
+    {
+      title: "Shop",
+      folder: "shop",
+      mode: "team",
+      agents: Object.fromEntries(
+        ["pm", "lead"].map((agent) => [
+          agent,
+          { client: "claude_code", account: "", model: "", prompt: null },
+        ]),
+      ),
+    },
+  );
+  await whileUnanswered(page, "/?new=agents", {
+    accounts: [accounts[0]!, openCodeAccount],
+    createProject: true,
+  });
+  const row = page.locator('[data-agent="lead"]');
+  await settings(row).click();
+  await chooses(page, row, "CLI агента");
+  await switchComesInPlace(page, row);
+});
+
+// A start on an account does not wait for the answer, which may come late or not at all.
+for (const answer of ["late", "refused"] as const)
+  test(
+    `a start on an OpenCode account does not wait for a ${answer} answer about the own server @nightly-webkit`,
+    {
+      annotation: {
+        type: "why-engines",
+        description: "a person presses Start, so WebKit sees it at night",
+      },
+    },
+    async ({ page }) => {
+      await addLateAnswers(
+        page,
+        answer === "late" ? "account.detect" : undefined,
+      );
+      if (answer === "refused") await refuseFromLoad(page, ["account.detect"]);
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        accounts: [openCodeAccount],
+        clients: ownServerClients,
+        launches: ["started"],
+      });
+      await page.goto(`/?project=${teamId}&tab=agents`);
+      await page
+        .getByRole("button", { name: "Добавить роль", exact: true })
+        .click();
+      const form = page.locator(".core-role-form");
+      await form
+        .getByRole("textbox", { name: "Название роли" })
+        .fill("Ревьюер");
+      await chooses(page, form);
+      await form
+        .getByRole("button", { name: "Запустить", exact: true })
+        .click();
+      await expect(form).toBeHidden();
+      const [start] = (await controlRequests(page)).filter(
+        (item) => item.op === "agent.start",
+      );
+      expect(start!.args).toMatchObject({
+        client: "open_code2",
+        account_id: openCodeAccount.id,
+        model: "anthropic/claude-sonnet-5-6",
+      });
+    },
+  );

@@ -936,28 +936,29 @@ export function HandoverPanel(props: {
       </div>
       <div class="handover-columns" data-place-scroll="">
         <div class="handover-fields">
-          <Show when={!props.sandbox && choice.local()}>
-            {(support) => (
-              <>
-                <SettingsSwitch
-                  label={source.source}
-                  checked={local()}
-                  disabled={props.controls.busy()}
-                  onChange={(enabled) => {
-                    setLocal(enabled);
-                    setDestination(undefined);
-                  }}
+          <Show
+            when={!props.sandbox && (choice.local() || choice.localPending())}
+          >
+            <SettingsSwitch
+              class={choice.local() ? undefined : "local-pending"}
+              label={source.source}
+              checked={local()}
+              disabled={props.controls.busy()}
+              onChange={(enabled) => {
+                setLocal(enabled);
+                setDestination(undefined);
+              }}
+            />
+            <Show when={local() && choice.local()}>
+              {(support) => (
+                <LocalServerField
+                  support={support()}
+                  client={props.controls.client}
+                  busy={props.controls.busy()}
+                  change={setDestination}
                 />
-                <Show when={local()}>
-                  <LocalServerField
-                    support={support()}
-                    client={props.controls.client}
-                    busy={props.controls.busy()}
-                    change={setDestination}
-                  />
-                </Show>
-              </>
-            )}
+              )}
+            </Show>
           </Show>
           <Show when={!local()}>
             <div class="single-agent-field">

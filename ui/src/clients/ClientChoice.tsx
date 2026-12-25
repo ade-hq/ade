@@ -93,7 +93,14 @@ export function createClientChoice(
 
   const local = () =>
     found()?.find((entry) => entry.client === "open_code2")?.local_server;
-  return { open, options, local };
+  /** Asked for OpenCode's own server support, and not yet answered or refused. */
+  const localPending = () =>
+    includeLocal &&
+    shown() &&
+    Boolean(actions()) &&
+    !found() &&
+    failed() !== accounts();
+  return { open, options, local, localPending };
 }
 
 export type ClientChoice = ReturnType<typeof createClientChoice>;

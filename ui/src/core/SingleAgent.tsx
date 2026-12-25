@@ -1460,8 +1460,9 @@ export function StartForm(props: {
         </p>
         <div class="single-agent-fields">
           {/* The way out stands there before the system answers, too. */}
-          <Show when={local() || choice.local()}>
+          <Show when={local() || choice.local() || choice.localPending()}>
             <SettingsSwitch
+              class={local() || choice.local() ? undefined : "local-pending"}
               label={text.local.source}
               checked={local()}
               disabled={busy()}
