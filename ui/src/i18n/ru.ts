@@ -4929,7 +4929,7 @@ export const ru: typeof en = {
       version: (version: string) => `Версия ${version}`,
       model: (model: string) => `Модель ${model}`,
       cpuFallback: "Можно запустить на процессоре",
-      noCpuFallback: "Только на видеокарте",
+      noCpuFallback: "Нужна видеокарта",
       cpuOnly: "Только на процессоре",
       gpu: {
         none: "Без видеокарты",

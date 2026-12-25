@@ -48,7 +48,7 @@ function failureText(
   const vram = (bytes: number) => formatVramSize(bytes, language());
   switch (failure.code) {
     case "readiness":
-      return row.gpu === "verification_pending" && !row.cpu_fallback
+      return row.gpu === "verified" && !row.cpu_fallback
         ? text.pendingReadinessFailed
         : text.failures.readiness;
     case "disk_shortage":
@@ -133,7 +133,9 @@ function RowMetadata(props: { row: EngineRow; brief?: boolean }) {
         {(version) => <span data-version="">{text.version(version())}</span>}
       </Show>
       <Show
-        when={props.row.transition}
+        when={
+          props.row.process === "running" ? undefined : props.row.transition
+        }
         fallback={
           <Show
             when={props.row.process !== "stopped" || props.row.version !== null}
