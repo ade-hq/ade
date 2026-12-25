@@ -7,6 +7,7 @@ import {
   addControlCore,
   ago,
   publishTerminal,
+  roles,
   teamId,
   terminals,
   workerTerminal,
@@ -66,6 +67,12 @@ for (const language of ["ru", "en"] as const)
         sessions: [],
         consents: [],
         ...setup,
+        // It has ended a turn, so its launch is long confirmed.
+        roles: roles.map((role) =>
+          role.control
+            ? { ...role, control: { ...role.control, launch: null } }
+            : role,
+        ),
       });
       // The frames the PM reads; nothing is asserted by width.
       const frames = async (name: string) => {
