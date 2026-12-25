@@ -35,7 +35,6 @@ fn files(root: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
 }
 
 #[test]
-#[ignore = "downloads 8 GB; vllm-install.yml runs it"]
 fn the_pinned_list_installs_and_imports_without_a_card() {
     let root = PathBuf::from(
         std::env::var_os("ADE_VLLM_INSTALL_ROOT").expect("the workflow names a folder"),
