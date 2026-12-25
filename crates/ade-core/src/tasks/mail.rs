@@ -281,7 +281,7 @@ impl Delivery {
     }
 
     fn commit(self, service: &Service) {
-        if self.ids.is_empty() && self.receipts.is_empty() {
+        if !self.ids.is_empty() || !self.receipts.is_empty() {
             return;
         }
         let Some(store) = service.store_handle() else {
