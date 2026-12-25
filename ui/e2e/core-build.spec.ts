@@ -22,7 +22,7 @@ interface FakeDesktop {
   unreadableProjects?: boolean;
   folderPicked?: string | null;
   folderPickerFails?: boolean;
-  autostartUnavailable?: boolean;
+  autostart?: "on" | "unavailable";
   skipFolderTrust?: boolean;
   restoreSummary?: Session_RestoreEntry[];
   /** An unsent line keeps the role as the window closes, and nothing reached it. */
@@ -38,7 +38,7 @@ function fakeDesktop({
   unreadableProjects,
   folderPicked,
   folderPickerFails,
-  autostartUnavailable,
+  autostart,
   skipFolderTrust,
   restoreSummary,
   draft,
@@ -90,8 +90,8 @@ function fakeDesktop({
     state: "running",
   });
   const results: Record<string, () => object> = {
-    ...(autostartUnavailable && {
-      "core.autostart": () => ({ state: "unavailable" }),
+    ...(autostart && {
+      "core.autostart": () => ({ state: autostart }),
     }),
     "core.status": () => ({
       ...coreData,
@@ -705,7 +705,7 @@ test.describe("start at login with an older core", () => {
       old,
       running: 0,
       folders,
-      autostartUnavailable: true,
+      autostart: "unavailable" as const,
     });
     await page.goto("./?section=settings&settings=general");
     await expect(
@@ -716,6 +716,69 @@ test.describe("start at login with an older core", () => {
     await expect(setting.getByRole("status")).toHaveText(
       "Ядро от другой сборки. Нажмите «Перезапустить ядро» вверху окна.",
     );
+  });
+});
+
+test.describe("phone settings layout", () => {
+  test.use({ viewport: { width: 390, height: 844 }, locale: "ru-RU" });
+
+  test("start at login and the settings sections fit @webkit", async ({
+    page,
+  }, info) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 0,
+      folders,
+      autostart: "on" as const,
+    });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.developer.v1", "true"),
+    );
+    await page.goto("./?section=settings&settings=general");
+    const row = page.locator(".start-at-login-settings");
+    await expect(
+      row.getByRole("switch", {
+        name: /^Запускать при входе в систему/,
+      }),
+    ).toBeChecked();
+    expect(
+      await row.evaluate((element) => {
+        const { left, right } = element.getBoundingClientRect();
+        return (
+          left >= 0 &&
+          right <= window.innerWidth &&
+          element.scrollWidth <= element.clientWidth
+        );
+      }),
+      "start at login fits the phone",
+    ).toBe(true);
+    await capture(page, info, "ade-768-phone-settings-general");
+
+    for (const id of [
+      "accounts",
+      "notifications",
+      "access",
+      "cli",
+      "folder",
+      "developer",
+    ]) {
+      await page.locator(".settings-back").click();
+      await page.locator(`[data-settings-section="${id}"]`).click();
+      const section = page.locator(`[data-settings="${id}"]`);
+      await expect(section).toBeVisible();
+      expect(
+        await section.evaluate((element) => {
+          const { left, right } = element.getBoundingClientRect();
+          return (
+            left >= 0 &&
+            right <= window.innerWidth &&
+            element.scrollWidth <= element.clientWidth + 1
+          );
+        }),
+        `${id} fits its column`,
+      ).toBe(true);
+    }
   });
 });
 

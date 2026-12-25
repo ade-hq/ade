@@ -84,6 +84,14 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
         .windows
         .first()
         .ok_or("tauri.conf.json describes no window")?;
+    let mut config = config.clone();
+    // The compositor can choose the startup output before the window has a
+    // monitor. With no requested position, keep the window within every
+    // work area the runtime reports.
+    for monitor in app.available_monitors().unwrap_or_default() {
+        let area = monitor.work_area().size;
+        fit_to_work_area(&mut config, area.width, area.height, monitor.scale_factor());
+    }
     let facts = DesktopWindow {
         locale: interface_locale(),
         own_frame: OWN_WINDOW_FRAME,
@@ -100,7 +108,7 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     // The terminal pastes and copies from script here (ADE-459): WebKitGTK has no Ctrl+Shift+V
     // outside a Latin layout. This window shows only the bundled interface; the consoles with
     // vendor pages build their own windows and do not get this.
-    let builder = WebviewWindowBuilder::from_config(app, config)?
+    let builder = WebviewWindowBuilder::from_config(app, &config)?
         .initialization_script(script)
         .enable_clipboard_access()
         .on_page_load(|window, payload| {
@@ -110,6 +118,23 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
         });
     ade_platform::system_window_frame!(builder).build()?;
     Ok(())
+}
+
+fn fit_to_work_area(
+    config: &mut tauri::utils::config::WindowConfig,
+    width: u32,
+    height: u32,
+    scale: f64,
+) {
+    if width == 0 || height == 0 || !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    let width = (f64::from(width) / scale).floor().max(1.0);
+    let height = (f64::from(height) / scale).floor().max(1.0);
+    config.min_width = config.min_width.map(|limit| limit.min(width));
+    config.min_height = config.min_height.map(|limit| limit.min(height));
+    config.width = config.width.min(width);
+    config.height = config.height.min(height);
 }
 
 /// The reads of the system's scheme, numbered as they begin: the answer of an older one never
@@ -382,6 +407,44 @@ mod tests {
         WindowsError(Error { code: HRESULT(0x800700AA), message: \"in use\" })";
     const OTHER_ERROR: &str = "runtime error: failed to create webview: WebView2 error: \
         WindowsError(Error { code: HRESULT(0x80070005), message: \"denied\" })";
+
+    fn window_config() -> tauri::utils::config::WindowConfig {
+        tauri::utils::config::WindowConfig {
+            width: 1200.0,
+            height: 800.0,
+            min_width: Some(800.0),
+            min_height: Some(600.0),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_large_or_unknown_work_area_keeps_the_window_sizes() {
+        for (width, height, scale) in [(1920, 1080, 1.0), (0, 0, 1.0)] {
+            let mut config = window_config();
+            fit_to_work_area(&mut config, width, height, scale);
+            assert_eq!(
+                (config.min_width, config.min_height),
+                (Some(800.0), Some(600.0))
+            );
+            assert_eq!((config.width, config.height), (1200.0, 800.0));
+        }
+    }
+
+    #[test]
+    fn a_scaled_work_area_caps_each_dimension_in_logical_pixels() {
+        for (width, height, scale, expected) in [
+            (1920, 1080, 2.0, (960.0_f64, 540.0_f64)),
+            (1366, 768, 1.5, (910.0, 512.0)),
+            (760, 700, 1.0, (760.0, 700.0)),
+        ] {
+            let mut config = window_config();
+            fit_to_work_area(&mut config, width, height, scale);
+            assert_eq!((config.width, config.height), expected);
+            assert_eq!(config.min_width, Some(expected.0.min(800.0)));
+            assert_eq!(config.min_height, Some(expected.1.min(600.0)));
+        }
+    }
 
     /// Opens a window whose tries end with `results`; returns the end, the tries and the waits.
     fn run(results: &[Result<(), &str>]) -> (Result<(), String>, usize, Vec<Duration>) {
