@@ -509,6 +509,8 @@ Who may write to whom, beyond the sets (`permission_denied`, `details.reason: "o
 
 A session has the row of its set. Only the PM writes to the owner, because the PM is who the owner talks to. A question that nobody answered reaches the owner through the core (3.6). Event: five workers each put a question on the overview that their lead could have answered.
 
+A core that does not know the event of a stored notice, because a newer one wrote it, gives the letter with its kind and its text and with `notice` null, and the letters beside it as ever. Event: a new build turned out bad, and somebody installed the one before it.
+
 Messages stay inside a project. `origin.installation_id` is the installation the message was written on (core-ipc 7). Every message has it from the first version, so messages that another installation forwards later fit the same record.
 
 The core sets `sent_at`. Text typed by agents carries no time of its own (3.5).

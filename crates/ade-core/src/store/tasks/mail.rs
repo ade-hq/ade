@@ -143,6 +143,24 @@ fn acknowledge(connection: &Connection, id: &str, at: Millis) -> Result<(), Stor
     Ok(())
 }
 
+/// None also for an event that only a newer adehq writes. Such a letter is read by its text, and
+/// the letters beside it are read as well.
+fn notice(row: &Row<'_>) -> Result<Option<TaskNotice>, StoreError> {
+    #[derive(Deserialize)]
+    struct Stored {
+        event: String,
+    }
+    optional_json(row, "notice").or_else(|damaged| {
+        let Ok(Some(Stored { event })) = optional_json(row, "notice") else {
+            return Err(damaged);
+        };
+        match serde_json::from_value::<TaskNoticeEvent>(event.into()) {
+            Ok(_) => Err(damaged),
+            Err(_) => Ok(None),
+        }
+    })
+}
+
 /// The reach is the caller's to fill in: it depends on what runs now.
 pub(super) fn row(row: &Row<'_>) -> Result<TaskMail, StoreError> {
     let time = |column: &str| -> Result<Option<String>, StoreError> {
@@ -165,7 +183,7 @@ pub(super) fn row(row: &Row<'_>) -> Result<TaskMail, StoreError> {
             _ => TaskMailbox::Owner,
         },
         kind: from_text(row, "kind")?,
-        notice: optional_json(row, "notice")?,
+        notice: notice(row)?,
         text: row.get("text")?,
         reply_to: row.get("reply_to")?,
         sent_at: timestamp(row.get("sent_at")?),
@@ -710,4 +728,72 @@ pub(in crate::store) fn repeat_notices(
         params![role, within, crate::supervisor::now()],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ade_platform::fake::{self, FakeConfig};
+
+    use super::*;
+
+    /// Event: a new build turned out bad and somebody installed the one before it, while a letter
+    /// with an event of the new one lies in a mailbox.
+    #[test]
+    fn a_notice_of_an_unknown_event_hides_no_letter() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        store
+            .connection
+            .execute_batch(
+                "INSERT INTO projects (id,key,name,path,canonical_path,file_id,common_dir,
+                     common_dir_file_id,state,added_at,updated_at,agent_mode)
+                 VALUES ('p','shop','Shop','/shop','/shop','11:1','/shop/.git','11:2','ok',1,1,'team');
+                 INSERT INTO roles (id,project_id,key,title,client,state,created_at,updated_at)
+                 VALUES ('r','p','lead','Lead','codex','never_started',1,1);
+                 INSERT INTO messages (id,project_id,origin_installation_id,from_actor,to_role_id,
+                     kind,notice,text,sent_at,state)
+                 VALUES ('1','p','i','{\"kind\":\"owner\"}','r','note',NULL,'First',1,'queued'),
+                        ('2','p','i','{\"kind\":\"core\"}','r','notice',
+                         '{\"event\":\"from_a_newer_build\",\"n\":null,\"assignment_id\":null,\"receipt_id\":null}',
+                         'Second',2,'queued'),
+                        ('3','p','i','{\"kind\":\"owner\"}','r','note',NULL,'Third',3,'queued');
+                 UPDATE messages SET sent_at = sent_at + 1;",
+            )
+            .unwrap();
+        let three = [
+            ("First", TaskMailKind::Note),
+            ("Second", TaskMailKind::Notice),
+            ("Third", TaskMailKind::Note),
+        ];
+        let read = |letters: &[TaskMail]| {
+            assert!(letters.iter().all(|letter| letter.notice.is_none()));
+            let read = letters
+                .iter()
+                .map(|letter| (letter.text.clone(), letter.kind));
+            assert_eq!(
+                read.collect::<Vec<_>>(),
+                three.map(|(text, kind)| (text.to_owned(), kind))
+            );
+        };
+        let holder = TaskHolder::Role {
+            role_id: "r".into(),
+        };
+        let inbox = Inbox {
+            project_id: "p",
+            holder: &holder,
+            task_id: None,
+        };
+        read(&store.mail_open(inbox, false, 10, &[]).unwrap());
+        read(&store.take_mail_changes().unwrap());
+        assert!(store.take_mail_changes().unwrap().is_empty());
+
+        // Any other damage is an error as before.
+        for damaged in ["{}", "{\"event\":7}", "{\"event\":\"verdict\"}", "not JSON"] {
+            let write = "UPDATE messages SET notice = ?1 WHERE id = '2'";
+            store.connection.execute(write, [damaged]).unwrap();
+            assert!(store.mail("2").is_err(), "{damaged}");
+        }
+    }
 }
