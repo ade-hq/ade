@@ -3,6 +3,7 @@ import { shot } from "./support/core-build";
 import {
   addControlCore,
   ago,
+  publishTerminal,
   teamId,
   terminals,
   workerTerminal,
@@ -122,13 +123,14 @@ async function openLateTab(page: Page, width: number, height: number) {
     accounts: undefined,
     agent: undefined,
   }));
+  const terminal = { ...role, position: shells.length };
   await page.setViewportSize({ width, height });
   await addControlCore(page, {
     available: true,
     approvals: [],
     sessions: [],
     consents: [],
-    terminals: [...shells, { ...role, position: shells.length }],
+    terminals: [...shells, terminal],
   });
   await page.goto(
     `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
@@ -137,8 +139,45 @@ async function openLateTab(page: Page, width: number, height: number) {
   const selected = strip.getByRole("tab", { selected: true });
   await expect(selected).toHaveAttribute("data-terminal", workerTerminal);
   await expect(strip.getByRole("tab")).toHaveCount(shells.length + 1);
-  return { strip, selected };
+  async function rename() {
+    const title = "Разработчик 3";
+    await publishTerminal(page, { ...terminal, title, title_user: title });
+    await expect(selected.locator(".terminal-tab-name")).toContainText(title);
+    // Let the settled selection effect and the browser's scroll finish.
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => done())),
+        ),
+    );
+  }
+  return { strip, selected, rename };
 }
+
+test("ADE-800 keeps the phone page below the tabs after a title update @webkit", async ({
+  page,
+}) => {
+  const tab = await openLateTab(page, 390, 844);
+  await expect(tab.selected).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() =>
+    window.scrollTo(0, document.documentElement.scrollHeight),
+  );
+  await expect(tab.selected).not.toBeInViewport({ ratio: 1 });
+  const before = await page.evaluate(() => window.scrollY);
+  await tab.rename();
+  expect(await page.evaluate(() => window.scrollY)).toBe(before);
+});
+
+test("ADE-800 keeps the strip at its start after a title update at 800×600 @webkit", async ({
+  page,
+}) => {
+  const tab = await openLateTab(page, 800, 600);
+  await expect(tab.selected).toBeInViewport({ ratio: 1 });
+  await tab.strip.evaluate((row) => (row.scrollLeft = 0));
+  await expect(tab.selected).not.toBeInViewport();
+  await tab.rename();
+  expect(await tab.strip.evaluate((row) => row.scrollLeft)).toBe(0);
+});
 
 test("ADE-800 reveals the selected terminal among wrapped tabs on a phone @webkit", async ({
   page,
