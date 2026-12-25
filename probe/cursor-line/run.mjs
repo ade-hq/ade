@@ -21,36 +21,23 @@ const words = (count) =>
     { length: count },
     (_, index) => `w${String(index + 1).padStart(3, "0")}`,
   ).join(" ");
-const COMMAND = `echo ${words(50)}`;
+const command = (count) => `echo ${words(count)}`;
 const WIDE = [120, 30];
 const NARROW = [45, 30];
-const steps = [];
-for (let cols = 115; cols > 45; cols -= 5) steps.push([cols, 30]);
-/** `full`: the screen is full and has a history. */
+/** `fill`: lines above the prompt. 40 fill the screen and its history, 5 do not. */
 const CASES = {
-  typed: { typed: true },
-  "typed-full": { full: true, typed: true },
-  "typed-start-full": { full: true, typed: true, keys: "\x01" },
-  "typed-phone-height": {
-    full: true,
-    typed: true,
-    wide: [120, 40],
-    narrow: [45, 24],
-  },
-  "typed-drag": { full: true, typed: true, steps },
-  output: { output: true },
-  "output-full": { full: true, output: true },
-  "output-phone-height": {
-    full: true,
-    output: true,
-    wide: [120, 40],
-    narrow: [45, 24],
-  },
-  "output-drag": { full: true, output: true, steps },
-  "output-typed-full": { full: true, output: true, typed: true },
-  // No shell reads keys while its program runs, so one shell is enough.
-  "running-full": { full: true, output: true, running: true, only: "bash" },
+  "typed-full": { fill: 40, typed: 50 },
+  "typed-fresh": { fill: 5, typed: 50 },
+  "typed-medium-full": { fill: 40, typed: 15 },
+  "typed-medium-fresh": { fill: 5, typed: 15 },
+  "typed-short-full": { fill: 40, typed: 4 },
+  "output-fresh": { fill: 5, output: true },
+  // The program goes on behind its unfinished line after each change of size.
+  "running-more-full": { fill: 40, output: true, running: true, only: "bash" },
+  "running-more-fresh": { fill: 5, output: true, running: true, only: "bash" },
 };
+const RUNNING =
+  "cat long.txt; read -rsn1; printf ' m%03d' $(seq 1 30); read -rsn1; printf ' m%03d' $(seq 31 60); sleep 90\r";
 
 function read(terminal) {
   const buffer = terminal.buffer.active;
@@ -101,9 +88,10 @@ function count(state, spec) {
     return { lost, twice };
   };
   return {
-    typed: spec.typed ? seen(/\bw(\d{3})(?!\d)/g, 50) : undefined,
+    typed: spec.typed ? seen(/\bw(\d{3})(?!\d)/g, spec.typed) : undefined,
     output: spec.output ? seen(/o(\d{4})(?!\d)/g, 200) : undefined,
-    above: spec.full ? seen(/^line (\d+)$/gm, 40) : undefined,
+    above: seen(/^line (\d+)$/gm, spec.fill),
+    more: spec.running ? seen(/m(\d{3})(?!\d)/g, 60) : undefined,
     prompts: [...text.matchAll(/box/g)].length,
   };
 }
@@ -188,38 +176,33 @@ async function play(shell, name, spec, reflowCursorLine) {
       if (read(terminal).lines.some((line) => line.includes("box"))) break;
       if (tries === 20) throw new Error(`${shell} shows no prompt`);
     }
-    if (spec.full) {
-      type("seq -f 'line %g' 40\r");
-      await quiet(500, 300);
-    }
+    type(`seq -f 'line %g' ${spec.fill}\r`);
+    await quiet(500, 300);
     if (spec.output) {
-      type(spec.running ? "cat long.txt; sleep 90\r" : "cat long.txt\r");
+      type(spec.running ? RUNNING : "cat long.txt\r");
       await quiet(500, 300);
     }
     if (spec.typed) {
-      for (let at = 0; at < COMMAND.length; at += 10) {
-        type(COMMAND.slice(at, at + 10));
+      const text = command(spec.typed);
+      for (let at = 0; at < text.length; at += 10) {
+        type(text.slice(at, at + 10));
         await sleep(15);
       }
       await quiet(400, 300);
     }
-    if (spec.keys) {
-      type(spec.keys);
-      await quiet(400, 300);
-    }
     mark("before");
-    for (const size of spec.steps ?? []) await resize(size, 60, 40);
     await resize(narrow, 700, 400);
     mark("narrow");
-    for (const size of [...(spec.steps ?? [])].reverse())
-      await resize(size, 60, 40);
+    if (spec.running) {
+      type("k");
+      await quiet(400, 300);
+      mark("narrow-more");
+    }
     await resize(wide, 700, 400);
     mark("back");
-    if (!spec.running) {
-      type("Z");
-      await quiet(400, 300);
-      mark("key");
-    }
+    type("Z");
+    await quiet(400, 300);
+    mark("key");
   } finally {
     child.stdin.end();
     child.kill();
@@ -258,8 +241,8 @@ const order = (result) =>
 results.sort((a, b) => order(a) - order(b));
 const pair = (value) => (value ? `${value.lost}/${value.twice}` : "-");
 const table = [
-  "| Shell | Case | Setting | State | Typed lost/extra | Output lost/extra | Lines above lost/extra | Prompts | Cursor row,col | Text before the cursor | Text after it | Both rounds alike |",
-  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+  "| Shell | Case | Setting | State | Typed lost/extra | Output lost/extra | Lines above lost/extra | Later output lost/extra | Prompts | Cursor row,col | Text before the cursor | Text after it | Both rounds alike |",
+  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
 ];
 let text = "";
 for (const result of results) {
@@ -279,7 +262,7 @@ for (const result of results) {
       JSON.stringify(other.states[name].rows) === JSON.stringify(state.rows) &&
       String(other.states[name].cursor) === String(state.cursor);
     table.push(
-      `| ${result.shell} | ${result.name} | ${setting} | ${name} | ${pair(counts.typed)} | ${pair(counts.output)} | ${pair(counts.above)} | ${counts.prompts} | ${state.cursor.join(",")} | \`${state.before}\` | \`${state.after}\` | ${alike ? "yes" : "NO"} |`,
+      `| ${result.shell} | ${result.name} | ${setting} | ${name} | ${pair(counts.typed)} | ${pair(counts.output)} | ${pair(counts.above)} | ${pair(counts.more)} | ${counts.prompts} | ${state.cursor.join(",")} | \`${state.before}\` | \`${state.after}\` | ${alike ? "yes" : "NO"} |`,
     );
     text += `\n=== ${system} ${result.shell} | ${result.name} | reflowCursorLine ${setting} | ${name} ${state.size.join("x")} | cursor row ${state.cursor[0]} col ${state.cursor[1]} | history ${state.base}\n`;
     text += state.rows
@@ -374,10 +357,7 @@ async function picture(result, state) {
   await page.close();
 }
 for (const result of results)
-  if (
-    result.round === 1 &&
-    ["typed-full", "output-full", "running-full"].includes(result.name)
-  )
+  if (result.round === 1 && result.name !== "typed-short-full")
     for (const state of ["narrow", "back"]) await picture(result, state);
 await browser.close();
 console.log(
