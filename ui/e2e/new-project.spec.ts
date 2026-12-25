@@ -4489,6 +4489,7 @@ test("@chromium one agent on OpenCode 2 is created without an account, and its m
   await expect(card).toContainText("Для OpenCode 2 нет аккаунта");
   const head = card.locator(".single-agent-row-client");
   await expect(head).toHaveText("OpenCode 2");
+  await shot(page, { path: info.outputPath("card-head-390.png") });
   await expect(
     card.getByRole("button", { name: "Добавить аккаунт", exact: true }),
   ).toBeVisible();
@@ -4531,7 +4532,7 @@ test("@chromium one agent on OpenCode 2 is created without an account, and its m
 
 test("@chromium a waiting OpenCode 2 role with a model names it, and the client's name stays whole", async ({
   page,
-}) => {
+}, info) => {
   const card = await openWaitingAgent(page, 390, {
     openCode: true,
     openCodeWaiting: "openrouter/anthropic/claude-sonnet-5-6",
@@ -4549,6 +4550,7 @@ test("@chromium a waiting OpenCode 2 role with a model names it, and the client'
     return range.getClientRects().length;
   });
   expect(nameLines).toBe(1);
+  await shot(page, { path: info.outputPath("card-head-model-390.png") });
 });
 
 test("@chromium a model typed on the card stays when a later plan answer names one", async ({
@@ -4628,4 +4630,12 @@ test("@chromium a team's PM and an added role take OpenCode 2 without an account
     pm.getByRole("button", { name: "Добавить аккаунт", exact: true }),
   ).toBeVisible();
   expect(await sent(page, "agent.start")).toHaveLength(0);
+});
+
+test("@chromium probe: the Claude waiting card at 390", async ({
+  page,
+}, info) => {
+  const card = await openWaitingAgent(page, 390);
+  await expect(card).toContainText("Claude Code");
+  await shot(page, { path: info.outputPath("card-head-claude-390.png") });
 });

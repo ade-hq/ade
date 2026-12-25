@@ -536,7 +536,7 @@ for (const language of ["ru", "en"] as const) {
 
         test("@chromium a role without an account leads to one, and what is filled in stays", async ({
           page,
-        }) => {
+        }, info) => {
           await roleForm(page, {
             ...found("installed"),
             launches: ["no_account", "started"],
@@ -575,6 +575,10 @@ for (const language of ["ru", "en"] as const) {
           await expect(identifier).toHaveValue("");
           await expect(start).toBeDisabled();
           await expect(why).toBeVisible();
+          await start.scrollIntoViewIfNeeded();
+          await shot(page, {
+            path: info.outputPath("role-model-empty-390.png"),
+          });
           await identifier.fill("claude-sonnet-5-6");
           await expect(start).toBeDisabled();
           await identifier.fill("anthropic/claude-sonnet-5-6");
