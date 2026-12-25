@@ -710,7 +710,7 @@ fn a_client_with_nothing_left_to_renew_may_leave_at_once() {
 /// there. A new one shows that nothing is left to renew.
 #[test]
 fn new_numbers_get_the_time_that_the_client_saves_after_its_answer() {
-    for before_ms in [None, Some(OLD_MS)] {
+    for before_ms in [Some(OLD_MS), None] {
         let Some((mut fx, claude, id)) = account(Some("max")) else {
             return;
         };
@@ -722,6 +722,7 @@ fn new_numbers_get_the_time_that_the_client_saves_after_its_answer() {
             });
         });
         let reading = limits(&mut fx, &id);
+        assert!(!reading.is_null(), "{before_ms:?}: no numbers");
         assert_eq!(
             millis(&reading["read_at"]),
             claude.given(),
