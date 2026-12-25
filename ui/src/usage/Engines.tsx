@@ -474,7 +474,7 @@ function EngineItem(props: {
           </div>
         </Show>
       </div>
-      <Show when={props.act ? download() : undefined}>
+      <Show when={props.act && !download() ? download() : undefined}>
         {(shown) => (
           <p class="muted engines-space" id={spaceId()}>
             {installSpace(shown(), props.size)}
