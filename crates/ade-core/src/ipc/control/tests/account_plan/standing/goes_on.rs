@@ -1,22 +1,38 @@
-//! Agents that go on after a restart of adehq although the client does not say when its numbers
-//! were given (docs/contracts/accounts.md 4.4).
+//! Agents that go on under their own account after a restart of adehq: one answer of the client
+//! serves them all (docs/contracts/accounts.md 5.3), also when it does not say when its numbers
+//! were given (4.4).
 use super::*;
 use claude_answers::Limits;
 
-/// A client of that kind. It stays in its folder after the answer, as one that can be renewing the
-/// sign-in does, until it is let go.
-struct Undated {
-    five_hour: (u64, i64),
-    goes: AtomicBool,
-    asked: AtomicUsize,
+/// How old the numbers of an answer are.
+#[derive(Clone, Copy)]
+enum Told {
+    Ago(i64),
+    /// The client does not say it.
+    Undated,
+    /// Nobody is signed in with a plan.
+    Nobody,
 }
 
-impl Undated {
-    fn install(core: &mut Core, five_hour: (u64, i64)) -> Arc<Self> {
+/// A client that stays in its folder after the answer, as one that can be renewing the sign-in
+/// does, until its input is closed or it is let go.
+struct Stays {
+    five_hour: (u64, i64),
+    told: Told,
+    goes: AtomicBool,
+    asked: AtomicUsize,
+    /// How often it was asked for the status of its sign-in.
+    status: AtomicUsize,
+}
+
+impl Stays {
+    fn install(core: &mut Core, five_hour: (u64, i64), told: Told) -> Arc<Self> {
         let client = Arc::new(Self {
             five_hour,
+            told,
             goes: AtomicBool::new(false),
             asked: AtomicUsize::new(0),
+            status: AtomicUsize::new(0),
         });
         let (send, launches) = mpsc::channel();
         core.launches = launches;
@@ -28,6 +44,7 @@ impl Undated {
                 match words.as_slice() {
                     ["--version"] => ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap(),
                     ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                        double.status.fetch_add(1, Ordering::SeqCst);
                         let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                         let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
                                             "configDirectory": home.map(PathBuf::from)});
@@ -59,20 +76,32 @@ impl Undated {
     }
 
     fn answers(&self, ctx: &ProcCtx) {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let ago = match self.told {
+            Told::Ago(ago) => ago,
+            Told::Undated => 0,
+            Told::Nobody => return claude_answers::nobody(ctx),
+        };
         let Some(request) = claude_answers::request(ctx) else {
             return;
         };
-        self.asked.fetch_add(1, Ordering::SeqCst);
         let limits = Limits {
-            given: now(),
+            given: now() - ago,
             five_hour: self.five_hour,
             seven_day: None,
         };
         let (good, mut kept) = limits.told();
-        kept.as_object_mut().unwrap().remove("fetchedAtMs");
+        if matches!(self.told, Told::Undated) {
+            kept.as_object_mut().unwrap().remove("fetchedAtMs");
+        }
         claude_answers::keep(ctx, kept);
         claude_answers::reply(ctx, &request, good);
-        while !self.goes.load(Ordering::SeqCst) && ctx.sleep(Duration::from_millis(20)).is_ok() {}
+        while !self.goes.load(Ordering::SeqCst) {
+            let next = ctx.next_event(true, Duration::from_millis(20));
+            if matches!(next, Ok(Event::Eof | Event::Signal(_)) | Err(_)) {
+                return;
+            }
+        }
     }
 
     /// Its client leaves. An ordered stop of the core would wait for it.
@@ -144,7 +173,11 @@ async fn waits_with(core: &Core, role: &Role, reason: &str) {
 
 /// Numbers of ten minutes ago, which show no room by themselves.
 fn old_figures(db: &Connection, account: &Account, reset: i64) {
-    let read_at = now() - 10 * MINUTE;
+    figures(db, account, reset, 10 * MINUTE);
+}
+
+fn figures(db: &Connection, account: &Account, reset: i64, ago: i64) {
+    let read_at = now() - ago;
     let reading = json!({
         "source": "claude_usage_control", "read_at": timestamp(read_at), "verdict": "room",
         "windows": [{"name": "five_hour", "used_percent": 20, "resets_at": timestamp(reset),
@@ -179,7 +212,7 @@ async fn agents_go_on_after_a_restart_by_numbers_without_a_time() {
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
     let reset = now() + 60 * MINUTE;
-    let client = Undated::install(&mut core, (30, reset));
+    let client = Stays::install(&mut core, (30, reset), Told::Undated);
     let on = (pair.project.as_str(), &pair.first);
     let mut roles = Vec::new();
     for key in ["one", "two"] {
@@ -220,7 +253,7 @@ async fn a_restart_brings_back_no_agent_that_waited_at_a_bound() {
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
     let reset = now() + 60 * MINUTE;
-    let client = Undated::install(&mut core, (30, reset));
+    let client = Stays::install(&mut core, (30, reset), Told::Undated);
     let (first, second) = (
         (pair.project.as_str(), &pair.first),
         (pair.project.as_str(), &pair.second),
@@ -308,7 +341,7 @@ async fn a_full_window_without_a_time_makes_an_agent_wait_for_its_reset() {
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
     let reset = now() + 60 * MINUTE;
-    let client = Undated::install(&mut core, (100, reset));
+    let client = Stays::install(&mut core, (100, reset), Told::Undated);
     let on = (pair.project.as_str(), &pair.first);
     let role = idle_role(&core, &mut owner, on, "worker", &["reboot"]).await;
     let change = |db: &Connection| old_figures(db, &pair.first, reset);
@@ -331,7 +364,7 @@ async fn an_agent_in_the_dialogue_that_goes_on_this_way_gets_its_line() {
         return;
     };
     let reset = now() + 60 * MINUTE;
-    let client = Undated::install(&mut core, (30, reset));
+    let client = Stays::install(&mut core, (30, reset), Told::Undated);
     let args = json!({
         "project_id": pair.project, "client": "claude_code", "managed": true,
         "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
@@ -366,4 +399,82 @@ async fn an_agent_in_the_dialogue_that_goes_on_this_way_gets_its_line() {
     decided(&core, &role, &["delivered"]).await;
     assert_eq!(dialogue.told(), 1);
     client.leaves(&core);
+}
+
+/// Events: the service gives new numbers, or it gives none and the client repeats its copy. After a
+/// copy of a minute ago the client is held in the folder, after one of four minutes ago it leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_answer_brings_every_agent_of_an_account_back() {
+    if !has_a_probe() {
+        return;
+    }
+    let events = [
+        (10 * MINUTE, 0),
+        (3 * MINUTE, MINUTE),
+        (3 * MINUTE, 4 * MINUTE),
+    ];
+    for (stored_ago, told_ago) in events {
+        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let reset = now() + 60 * MINUTE;
+        let client = Stays::install(&mut core, (30, reset), Told::Ago(told_ago));
+        let on = (pair.project.as_str(), &pair.first);
+        let mut roles = Vec::new();
+        for key in ["one", "two", "three"] {
+            roles.push(idle_role(&core, &mut owner, on, key, &["reboot"]).await);
+        }
+        let change = |db: &Connection| figures(db, &pair.first, reset, stored_ago);
+        let _owner = restarts_after(&mut core, change).await;
+        let mut back = Vec::new();
+        for _ in &roles {
+            back.push(comes_back(&core, &roles).await.0);
+        }
+        back.sort_unstable();
+        assert_eq!(back, [0, 1, 2], "numbers of {told_ago} ms ago");
+        let asked = [&client.asked, &client.status].map(|count| count.load(Ordering::SeqCst));
+        assert_eq!(asked, [1, 0], "numbers of {told_ago} ms ago");
+        client.leaves(&core);
+    }
+}
+
+/// Events: while adehq was down, the person has given the account a key of its own, another
+/// provider, or a sign-in without a plan. The numbers of the plan still show room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_account_would_now_pay_does_not_come_back() {
+    if !has_a_probe() {
+        return;
+    }
+    let key = r#"{"apiKeyHelper": "fixture-helper"}"#;
+    let provider = r#"{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}"#;
+    let events = [
+        (Some(key), Told::Ago(0), "billing_route"),
+        (Some(provider), Told::Ago(0), "billing_route"),
+        (None, Told::Nobody, "sign_in"),
+    ];
+    for (settings, told, reason) in events {
+        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let reset = now() + 60 * MINUTE;
+        let client = Stays::install(&mut core, (30, reset), told);
+        let on = (pair.project.as_str(), &pair.first);
+        let role = idle_role(&core, &mut owner, on, "worker", &["reboot"]).await;
+        let _owner = restarts_after(&mut core, |db| {
+            figures(db, &pair.first, reset, 3 * MINUTE);
+            if let Some(settings) = settings {
+                fs::write(pair.first.home.join("settings.json"), settings).unwrap();
+            }
+        })
+        .await;
+        let ended = wait("the end of the recovery", || {
+            let ended =
+                "SELECT reason FROM recovery_episodes WHERE role_id = ?1 AND state = 'failed'";
+            let id = role.id.as_str();
+            (core
+                .db()
+                .query_row(ended, [id], |row| row.get::<_, String>(0)))
+            .ok()
+        })
+        .await;
+        assert_eq!(ended, reason);
+        assert_no_launch(&core);
+        client.leaves(&core);
+    }
 }

@@ -137,26 +137,27 @@ impl Proofs {
     }
 }
 
-/// An answer that named a plan with numbers of an unknown time.
+/// An answer that named a plan.
 struct Named {
     folder: FileId,
     sign_in: AccountSignIn,
     at: i64,
-    windows: Vec<AccountLimitWindow>,
+    /// Its numbers when their time is unknown.
+    undated: Option<Vec<AccountLimitWindow>>,
 }
 
-/// The last such answer of each account. It serves only a role that goes on after a restart
-/// (accounts.md 4.4), and nothing of it is stored.
+/// The last such answer of each account. It serves only roles that go on under their own account
+/// (accounts.md 4.4 and 5.3), and nothing of it is stored.
 #[derive(Default)]
 pub(crate) struct Answers(Mutex<HashMap<String, Named>>);
 
 impl Answers {
-    fn note(&self, row: &AccountRecord, windows: Vec<AccountLimitWindow>) {
+    fn note(&self, row: &AccountRecord, undated: Option<Vec<AccountLimitWindow>>) {
         let named = Named {
             folder: row.file_id.clone(),
             sign_in: row.account.sign_in.clone(),
             at: now(),
-            windows,
+            undated,
         };
         let mut answers = self.0.lock().expect("answers poisoned");
         answers.insert(row.account.id.clone(), named);
@@ -181,7 +182,7 @@ impl Service {
         &self,
         row: &AccountRecord,
     ) -> Option<(LimitVerdict, Option<i64>)> {
-        let windows = (self.accounts.answers).read(row, |named| named.windows.clone())?;
+        let windows = (self.accounts.answers).read(row, |named| named.undated.clone())??;
         let (limits, at) = (&self.accounts.limits, now());
         let reading = limits.reading(LimitSource::ClaudeUsageControl, windows, true, at);
         let verdict = limits.start_verdict(Some(&reading), at);
@@ -467,8 +468,8 @@ impl Service {
         if let (Outcome::Reading(..), Some(given)) = (&answer.outcome, answer.read_at) {
             self.accounts.proofs.note(&current, given);
         }
-        if let Some(windows) = answer.undated {
-            self.accounts.answers.note(&current, windows);
+        if matches!(answer.said, Some(Said::Named | Said::Fresh)) {
+            self.accounts.answers.note(&current, answer.undated);
         }
         if current.account.limits != row.account.limits
             || ask != Ask::Beside && store.has_live_claude_account(id).map_err(store_error)?
@@ -520,11 +521,14 @@ impl Service {
         if start != Start::ByHand && claude_usage::unaskable(row).is_some() {
             return Ok(stored());
         }
-        // Its client is held in the folder, and would say the same to the next role.
-        if start == Start::Again
-            && let Some(at) = self.accounts.answers.read(row, |named| named.at)
-        {
-            return Ok(Live::SignIn(by_answer(at)));
+        // One answer serves every role that goes on: its client can still be held in the folder, and
+        // the next one would say the same.
+        let told = |row: &AccountRecord| {
+            start == Start::Again
+                && (self.claude_proved(row) || self.accounts.answers.read(row, |_| ()).is_some())
+        };
+        if told(row) {
+            return Ok(Live::SignIn(by_answer(now())));
         }
         let next_turn = || {
             self.claude_turn(row).or_else(|| {
@@ -539,17 +543,20 @@ impl Service {
         // What another check has learned while this one waited for the folder counts here too.
         let handle = self.store_handle().ok_or_else(internal)?;
         let current = get(&handle.lock().expect("store poisoned"), &row.account.id)?;
+        if current.file_id == row.file_id && told(&current) {
+            return Ok(Live::SignIn(by_answer(now())));
+        }
         let asked = if current.file_id == row.file_id && self.claude_proved(&current) {
             Asked::Said(Some(Said::Fresh), Some(turn))
         } else {
             self.ask_claude(row, turn, Ask::Beside)?
         };
         let turn = match asked {
-            Asked::Said(Some(Said::Fresh), turn) => turn,
             Asked::Said(Some(Said::Nobody | Said::Refused), _) => return Ok(Live::Nobody),
-            Asked::Said(Some(Said::Named), _) if start == Start::Again => {
+            Asked::Said(Some(Said::Named | Said::Fresh), _) if start == Start::Again => {
                 return Ok(Live::SignIn(by_answer(now())));
             }
+            Asked::Said(Some(Said::Fresh), turn) => turn,
             // The client has ended without a word that adehq knows, and the next time can be no
             // better. The role goes on by the stored sign-in, as any start does.
             Asked::Said(None, _) if start == Start::Again => return Ok(stored()),
