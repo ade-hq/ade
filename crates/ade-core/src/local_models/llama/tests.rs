@@ -21,9 +21,53 @@ const MODEL: &str = "Fixture model";
 const FIRST: &str = "fixture-00001-of-00002.gguf";
 const SECOND: &str = "fixture-00002-of-00002.gguf";
 
+/// Probe: the fixture's panic with the sockets of that moment, left in its home.
+pub(in crate::local_models) fn leave_panics() {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    std::panic::set_hook(Box::new(move |info| {
+        let sockets = std::process::Command::new("ss")
+            .arg("-Htanp")
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+        let _ = std::fs::write(
+            home.join("fixture-panic"),
+            format!("{info}\n{}", sockets.unwrap_or_default()),
+        );
+    }));
+}
+
+/// Probe: what there is to see when a wait has run out.
+pub(in crate::local_models) fn show(home: &Path) {
+    crate::runtime_packages::probe("the wait ran out");
+    eprintln!(
+        "PROBE348 fixture panic: {}",
+        std::fs::read_to_string(home.join("fixture-panic"))
+            .unwrap_or_else(|error| error.to_string())
+    );
+    for (program, args) in [
+        ("ps", vec!["axo", "pid,ppid,stat,etimes,wchan:24,args"]),
+        ("ss", vec!["-Htanp"]),
+        ("ls", vec!["-la", home.to_str().unwrap()]),
+    ] {
+        let output = std::process::Command::new(program).args(args).output();
+        eprintln!(
+            "PROBE348 {program}:\n{}",
+            output.map_or_else(
+                |error| error.to_string(),
+                |output| String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .filter(|line| program != "ps" || line.contains("serve_fixture"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        );
+    }
+}
+
 #[test]
 #[ignore = "launched as the supervised llama-server fixture"]
 fn serve_fixture() {
+    leave_panics();
     let args = std::env::var("LLAMA_FIXTURE_ARGS").ok();
     let values = |flag: &str| {
         if let Some(args) = &args {
@@ -56,20 +100,11 @@ fn serve_fixture() {
 
     let build = std::env::var("LLAMA_FIXTURE_BUILD").unwrap();
     let auth = format!("Bearer {}", std::env::var("LLAMA_API_KEY").unwrap());
-    let port = values("--port").parse::<u16>().unwrap();
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap_or_else(|error| {
-        let sockets = std::process::Command::new("ss")
-            .args(["-Htanp", &format!("sport = :{port} or dport = :{port}")])
-            .output()
-            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
-        std::fs::write(
-            home.join("bind-error"),
-            format!("{port}: {error:?} {sockets:?}"),
-        )
-        .unwrap();
-        panic!("bind: {error}");
-    });
+    let listener = TcpListener::bind((
+        Ipv4Addr::LOCALHOST,
+        values("--port").parse::<u16>().unwrap(),
+    ))
+    .unwrap();
     listener.set_nonblocking(true).unwrap();
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     // A start that hangs: the port is taken and nobody answers. The process holds the lock of
@@ -392,10 +427,7 @@ fn wait_within(
         .await;
         let home = registry.llama.as_ref().unwrap().home.clone();
         reached.unwrap_or_else(|_| {
-            eprintln!(
-                "PROBE348 bind error: {:?}",
-                std::fs::read_to_string(home.join("bind-error"))
-            );
+            show(&home);
             panic!(
                 "llama-server fixture did not reach the state expected at {caller} within {bound:?}, last seen: {}",
                 serde_json::to_string(&last).unwrap()

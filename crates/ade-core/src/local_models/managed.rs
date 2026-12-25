@@ -416,6 +416,7 @@ impl Managed {
                     .transpose()
             });
             let first_failure = result.as_ref().err().copied();
+            crate::runtime_packages::probe(format!("operation ends {first_failure:?}"));
             let failed_update =
                 restore_active && stopped && matches!(result, Err(Failure::Readiness));
             if failed_update {
@@ -503,6 +504,7 @@ async fn start(
     let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
         .map_err(|_| Failure::Process)?;
+    crate::runtime_packages::probe(format!("port {address}"));
     let models = home.join("models");
     paths
         .ensure_private_dir(home)

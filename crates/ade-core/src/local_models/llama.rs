@@ -497,8 +497,11 @@ impl Llama {
         let supervisor = self.supervisor.clone();
         let home = self.home.clone();
         let handle = runtime.clone();
+        crate::runtime_packages::probe("command");
         runtime.spawn_blocking(move || {
+            crate::runtime_packages::probe("operation begins");
             let mut supervisor = supervisor.lock().expect("llama-server supervisor");
+            crate::runtime_packages::probe("operation has the supervisor");
             let mut loaded = fallback.clone();
             let mut rejected = None;
             let mut result = supervisor.stop().and_then(|()| {
@@ -548,6 +551,7 @@ impl Llama {
                 activity = state.lock().expect("llama-server activity");
             }
             drop(supervisor);
+            crate::runtime_packages::probe(format!("operation ends {result:?}"));
             let cancelled = result == Err(Failure::Cancelled);
             activity.loaded = loaded.filter(|_| !cancelled);
             if rejected.is_some() {
@@ -655,6 +659,7 @@ impl Loaded {
         let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .and_then(|listener| listener.local_addr())
             .map_err(|_| Failure::Process)?;
+        crate::runtime_packages::probe(format!("port {address}"));
         let model = self.weights.join(&self.profile.model);
         let mut secret = [0u8; 32];
         getrandom::fill(&mut secret).map_err(|_| Failure::Process)?;
@@ -769,7 +774,9 @@ struct DeviceMemory {
 }
 
 async fn reported_gpus(request: reqwest::RequestBuilder) -> Option<Vec<usize>> {
-    let mut response = request.send().await.ok()?.error_for_status().ok()?;
+    let sent = request.send().await;
+    crate::runtime_packages::probe(format!("report {sent:?}"));
+    let mut response = sent.ok()?.error_for_status().ok()?;
     let mut pending = Vec::new();
     let mut received = 0;
     while let Some(chunk) = response.chunk().await.ok()? {
@@ -822,4 +829,4 @@ async fn probe_props(request: reqwest::RequestBuilder) -> Option<Props> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

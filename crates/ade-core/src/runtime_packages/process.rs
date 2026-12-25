@@ -300,6 +300,7 @@ impl Supervisor {
         Check: FnOnce(Package) -> F,
         F: Future<Output = Result<(), Failure>>,
     {
+        super::probe(format!("launch {which:?}"));
         let slot = self.store.lock(&self.runtime)?;
         let processes = self.processes.clone();
         let slot = tokio::task::spawn_blocking(move || {
@@ -344,7 +345,7 @@ impl Supervisor {
         let tree = match child {
             Ok(child) => child.tree,
             Err(error) => {
-                eprintln!("PROBE348 spawn {which:?}: {error:?}");
+                super::probe(format!("spawn {which:?}: {error:?}"));
                 for process in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
                     let held = std::fs::read_dir(process.path().join("fd"))
                         .into_iter()
@@ -367,6 +368,7 @@ impl Supervisor {
                 return Err(Failure::Process);
             }
         };
+        super::probe("spawned");
         // Own the handle before recording or awaiting readiness. Dropping this future
         // stops the pending child and never publishes the staged package.
         let mut running = Running {
@@ -381,7 +383,7 @@ impl Supervisor {
             let exited = async {
                 loop {
                     if let Some(exit) = running.tree.try_wait().map_err(|_| Failure::Process)? {
-                        eprintln!("PROBE348 exit {which:?} before ready: {exit:?}");
+                        super::probe(format!("exit {which:?} before ready: {exit:?}"));
                         return Err(Failure::Readiness);
                     }
                     tokio::time::sleep(READY_EXIT_CHECK).await;
@@ -395,6 +397,7 @@ impl Supervisor {
         })
         .await
         .unwrap_or(Err(Failure::Readiness));
+        super::probe(format!("ready {ready:?}"));
         if let Err(failure) = ready {
             // Dropping the child would stop it too, but would hide a stop that fails.
             if failure == Failure::Cancelled {
@@ -439,10 +442,10 @@ struct Running {
 impl Running {
     fn stop(&mut self) -> Result<(), Failure> {
         if !self.stopped {
-            let report = self
-                .tree
-                .stop(Signal::Terminate, STOP_GRACE)
-                .map_err(|_| Failure::Process)?;
+            super::probe("stop begins");
+            let report = self.tree.stop(Signal::Terminate, STOP_GRACE);
+            super::probe(format!("stop ends {report:?}"));
+            let report = report.map_err(|_| Failure::Process)?;
             // The macOS `SessionEmpty` is at least what `NoneFound` is: the stop ended the package
             // as far as the platform can see (platform.md 1.5.1, "The scope of `SessionEmpty`").
             if !(report.unit.proves_empty()

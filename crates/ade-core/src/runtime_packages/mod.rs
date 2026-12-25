@@ -28,6 +28,14 @@ pub use process::{ProcessState, StartPackage, Supervisor};
 
 const INVENTORY: &str = "inventory.json";
 
+/// Probe: one line of the timeline, shown when the test that printed it is red.
+pub(crate) fn probe(text: impl std::fmt::Display) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    eprintln!("PROBE348 {:.3} {text}", now.as_secs_f64());
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Qualification {

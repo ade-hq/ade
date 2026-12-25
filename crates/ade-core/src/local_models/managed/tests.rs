@@ -15,6 +15,7 @@ use crate::wire::local_models::RuntimeState;
 #[test]
 #[ignore = "launched as the supervised Ollama fixture"]
 fn serve_fixture() {
+    crate::local_models::llama::tests::leave_panics();
     let version = std::env::var("ADE_OLLAMA_FIXTURE_VERSION").expect("fixture version");
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     assert_eq!(std::env::var("OLLAMA_NO_CLOUD").as_deref(), Ok("1"));
@@ -292,18 +293,34 @@ fn supported(platform: &Platform, pin: PackagePin) -> Registry {
     registry
 }
 
-async fn wait_for(registry: &Registry, observe: impl Fn(&ManagedView) -> bool) -> ManagedView {
-    tokio::time::timeout(Duration::from_secs(12), async {
-        loop {
-            let snapshot = registry.view().managed.unwrap();
-            if observe(&snapshot) {
-                return snapshot;
+/// A wait that runs out names the line that called it and the last view it saw.
+#[track_caller]
+fn wait_for(
+    registry: &Registry,
+    observe: impl Fn(&ManagedView) -> bool,
+) -> impl Future<Output = ManagedView> {
+    let caller = std::panic::Location::caller();
+    async move {
+        let mut last = None;
+        let reached = tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                let snapshot = registry.view().managed.unwrap();
+                if observe(&snapshot) {
+                    return snapshot;
+                }
+                last = Some(snapshot);
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("managed fixture reached expected state")
+        })
+        .await;
+        reached.unwrap_or_else(|_| {
+            crate::local_models::llama::tests::show(&registry.managed.as_ref().unwrap().home());
+            panic!(
+                "managed fixture did not reach the state expected at {caller} within 12s, last seen: {}",
+                serde_json::to_string(&last).unwrap()
+            )
+        })
+    }
 }
 
 fn command(registry: &Registry, platform: &Platform, action: Action) {
