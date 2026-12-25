@@ -979,7 +979,11 @@ fn receive_event(
                 | "session.execution.succeeded"
                 | "session.execution.interrupted",
             ) => state.unreached = None,
-            Some("session.execution.failed" | "session.step.failed" | "session.error") => {
+            // A step that a stop or the person cut off says nothing of the server. After a stop
+            // the next server closes it once the session is resumed.
+            Some("session.execution.failed" | "session.step.failed" | "session.error")
+                if data["error"]["type"] != "aborted" =>
+            {
                 let error = &data["error"];
                 let code = error["code"]
                     .as_str()
@@ -1956,6 +1960,38 @@ mod tests {
                 "model_load_failed"
             ),
             Some("local_turn")
+        );
+    }
+
+    /// What OpenCode 2.5.1 sends once a session is resumed whose step a stop cut off.
+    #[test]
+    fn a_step_that_was_cut_off_is_no_failure_of_a_local_server() {
+        let root = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::fixture("http://127.0.0.1:1", root.path().canonicalize().unwrap());
+        let snapshot = Mutex::new(Snapshot {
+            local: true,
+            ..Snapshot::default()
+        });
+        let hear = |error: Value| {
+            receive_event(
+                &endpoint,
+                "ses_fixture",
+                &snapshot,
+                1000,
+                &json!({
+                    "created": 1001, "type": "session.step.failed",
+                    "data": {"sessionID": "ses_fixture", "error": error}
+                }),
+            );
+            snapshot.lock().unwrap().local_failure
+        };
+        assert_eq!(
+            hear(json!({"type": "aborted", "message": "Step interrupted"})),
+            None
+        );
+        assert_eq!(
+            hear(json!({"type": "unknown", "message": "fixture failure"})),
+            Some("local_server")
         );
     }
 
