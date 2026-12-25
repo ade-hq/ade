@@ -387,6 +387,18 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # Playwright keeps a trace of a failed case only. One can show a pairing's
+      # secret, which is worth nothing outside the job: the relay is on loopback,
+      # and the core, its key and its devices live in a directory of the run.
+      - name: Upload the traces of failed phone cases
+        if: failure()
+        uses: *upload-browser-artifact
+        with:
+          name: ade-phone-traces-attempt-${{ github.run_attempt }}
+          path: artifacts/phone/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 7
+
   unit:
     name: ${{ matrix.name }}
     needs: plan
