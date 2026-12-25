@@ -1230,11 +1230,11 @@ for (const language of ["ru", "en"] as const)
         for (const n of atLimits.keys())
           await expect(agent(n)).not.toContainText(/Свободен|\bIdle\b/);
         await expect(agent(1)).not.toContainText(/Лимит сброшен|Limit reset/);
-        await expect(agent(4)).toContainText(
+        const resumed =
           language === "ru"
             ? "Сессия возобновлена, напишите агенту"
-            : "Session resumed, write to the agent",
-        );
+            : "Session resumed, write to the agent";
+        await expect(agent(4)).toContainText(resumed);
         await expectWholeWords(page.locator(".roster-task-ended"));
         await frame(page, info, `742-roster-${at}`);
 
@@ -1262,13 +1262,20 @@ for (const language of ["ru", "en"] as const)
           const note = header
             .locator(".role-tab-notice")
             .filter({ hasText: key(n) });
-          await expect(note.locator(".stop-words")).toHaveText(
-            pattern(atLimits[n]!.words[language], true),
-          );
-          expect(await tonesSeen(note.locator(".stop-words"))).toEqual([
-            "danger",
-          ]);
-          await expectWholeWords(note);
+          if (atLimits[n]!.waits) {
+            // The tab's own wait says it, so the line of the task is not there.
+            await expect(header.locator(".role-tab-state")).toHaveText(resumed);
+            await expect(header.locator(".stop-words")).toHaveCount(0);
+          } else {
+            await expect(note.locator(".stop-words")).toHaveText(
+              pattern(atLimits[n]!.words[language], true),
+            );
+            expect(await tonesSeen(note.locator(".stop-words"))).toEqual([
+              "danger",
+            ]);
+            await expectWholeWords(note);
+            await note.scrollIntoViewIfNeeded();
+          }
           // The tab of an agent that is down offers its start; a running one's does not.
           await expect(
             page.locator(".project-terminals").getByRole("button", {
@@ -1276,7 +1283,6 @@ for (const language of ["ru", "en"] as const)
               exact: true,
             }),
           ).toHaveCount(n === 2 ? 1 : 0);
-          await note.scrollIntoViewIfNeeded();
           await frame(page, info, `742-tab-${name}-${at}`);
         }
       },
