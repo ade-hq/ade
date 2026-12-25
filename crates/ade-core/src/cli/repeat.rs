@@ -139,7 +139,7 @@ fn again_in(shells: &[Dialect], raw: &[OsString], secrets: &[String]) -> Option<
         .collect::<Option<Vec<_>>>()?;
     // A shell wrote the value of a variable into the argument, and no letter repeats it.
     let holds = |secret: &String| secret.len() >= 8 && args.iter().any(|arg| arg.contains(secret));
-    if secrets.iter().any(holds) {
+    if secrets.iter().any(holds) && args.is_empty() {
         return None;
     }
     let lines = shells
