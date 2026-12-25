@@ -2204,8 +2204,8 @@ impl Run {
         // The start would refuse this too, but then the agent has already ended.
         crate::agents::own_program::forwarder(&self.service).map_err(Exit::Failed)?;
         self.codex_rights = self.read_codex_rights().map_err(Exit::Failed)?;
-        // The turn can have gone on for minutes since the target was asked. From the stop on, no
-        // client is asked.
+        // Input or a report can have made this move wait for minutes since the target was asked.
+        // From the stop on, no client is asked.
         if self.record.trigger == MoveTrigger::Manual {
             self.recheck_target(false)?;
         }
