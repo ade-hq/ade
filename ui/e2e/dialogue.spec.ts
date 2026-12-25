@@ -2416,6 +2416,8 @@ test("ADE-791 keeps twelve terminal rows under the words of a person's own serve
   await expect(line).toContainText("+1");
   await expect(page.locator(".role-tab-local:visible")).toHaveCount(0);
   await shot(page, info, "ade-791-ru-own-server-800");
+  // The letters are no smaller than without a warning.
+  await expect(page.locator(".xterm-rows")).toHaveCSS("font-size", "13.5px");
   await expectFullGrid(page);
   await line.click();
   await expect(page.locator(".role-details .role-tab-local")).toBeVisible();
