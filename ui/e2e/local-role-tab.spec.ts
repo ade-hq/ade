@@ -517,3 +517,66 @@ test("@chromium a local role's replacement is offered again once the server is s
   await toggle.click();
   await expect(submit).toBeEnabled();
 });
+
+/** A role on a person's own server that waits for its first start, as the core keeps it. */
+function waitingOnOwnServer() {
+  const lead = roles.find(
+    (item) => item.project_id === teamId && item.key === "lead",
+  )!;
+  return {
+    ...lead,
+    client: "open_code2" as const,
+    model: null,
+    effort: null,
+    local: { address: "http://nas:11434/v1", model: "work" },
+  };
+}
+
+test("@chromium a waiting role on a person's own server starts with no account at all", async ({
+  page,
+}) => {
+  const waiting = waitingOnOwnServer();
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [],
+    terminals: [],
+    roles: [waiting],
+    launches: ["started"],
+  });
+  await page.goto(`/?project=${teamId}&tab=agents`);
+  const row = page.locator(".project-body .roster-item");
+  await expect(row.locator(".agent-row-model")).toContainText("work");
+  await expect(row.locator(".saved-role-start")).toHaveCount(0);
+  await row.getByRole("button", { name: /^Запустить/ }).click();
+  const starts = async () =>
+    (await controlRequests(page)).filter((item) => item.op === "agent.start");
+  await expect.poll(async () => (await starts()).length).toBe(1);
+  const [start] = await starts();
+  expect(start!.args).toMatchObject({
+    client: "open_code2",
+    local: waiting.local,
+  });
+  expect(start!.args).not.toHaveProperty("account_id");
+  expect(start!.args).not.toHaveProperty("model");
+});
+
+test("@chromium the one agent waiting on a person's own server names its model", async ({
+  page,
+}) => {
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [],
+    terminals: [],
+    roles: [{ ...waitingOnOwnServer(), project_id: singleId, key: "agent" }],
+  });
+  await page.goto(`/?project=${singleId}`);
+  await expect(page.locator(".single-agent-row-client:visible")).toContainText(
+    "work",
+  );
+});

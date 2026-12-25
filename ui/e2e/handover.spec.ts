@@ -3421,19 +3421,22 @@ test("@chromium a failed move to the person's own server says why", async ({
 });
 
 // The check before a start names the server and the model, with no user name in the address.
-for (const [name, address, shown] of [
+for (const [engine, name, address, shown] of [
   [
+    // The line has to fit the width, which is the window's engine to say.
+    "@webkit",
     "a long address",
     "http://the-model-server-in-the-study-upstairs.example.com:11434/openai-compatible/v1",
     "http://the-model-server-in-the-study-upstairs.example.com:11434/openai-compatible/v1",
   ],
   [
+    "@chromium",
     "a user name in its address",
     "http://someone@nas:11434/v1",
     "http://nas:11434/v1",
   ],
 ] as const) {
-  test(`the check before a start on a server with ${name} says where it goes`, async ({
+  test(`${engine} the check before a start on a server with ${name} says where it goes`, async ({
     page,
   }) => {
     await start(page, 390, {
