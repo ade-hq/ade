@@ -330,6 +330,8 @@ async fn an_agents_relaunch_on_a_server_needs_approval_before_the_key_and_the_se
     ok(&owner
         .mutation("agent.stop", stop(&worker), Uuid::now_v7())
         .await);
+    // A start of the role would find its client here, and go on to the key and the server.
+    let _opencode = super::unknown_cost::fake_opencode(&core);
     let server = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     server.set_nonblocking(true).unwrap();
     let address = format!("http://{}/v1", server.local_addr().unwrap());
