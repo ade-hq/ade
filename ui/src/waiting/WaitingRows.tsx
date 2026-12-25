@@ -368,6 +368,7 @@ const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
   start_unconfirmed: TerminalIcon,
   resumed_idle: TerminalIcon,
   limit_reset: TerminalIcon,
+  unread: InboxIcon,
 };
 
 /**
@@ -387,6 +388,8 @@ export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
           id={props.terminal.id}
           icon={<Icon />}
           title={waitTitle(props.terminal, props.wait)}
+          // What to do is its last word.
+          whole={props.wait.reason === "unread"}
           where={[props.project, restartObstacle(props.wait)]}
           at={props.wait.since}
           action={

@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use super::{Manager, Running, Session, State};
+use super::{Manager, Running, Session, State, unread::Unwoken};
 use crate::{
     agents::{
         antigravity,
@@ -41,6 +41,8 @@ pub(super) struct OpenWait {
     /// The message that begins the next turn says itself that the role needs a wait.
     told: bool,
     deaf: bool,
+    /// Nothing wakes the agent for its mail.
+    pub(super) unwoken: Unwoken,
 }
 
 impl OpenWait {
@@ -80,7 +82,7 @@ fn stands(adapter: &Generation) -> bool {
 }
 
 /// The core wakes a dialogue itself.
-fn managed(adapter: &Generation) -> bool {
+pub(super) fn managed(adapter: &Generation) -> bool {
     let notes = &adapter.binding.notes;
     notes.contains(&AdapterNote::ManagedDialogue)
 }
@@ -401,7 +403,8 @@ impl Manager {
         })
     }
 
-    /// Looks whether the role stands without its wait, and says whether that has changed. The
+    /// Looks whether the role stands without its wait, and whether nothing wakes it for a letter,
+    /// and says whether one of them has changed. The
     /// mark stays until a wait opens or a turn begins: a later report of an idle client, such as
     /// its reminder, ends neither. An agent that only the end of its wait put to work stands again
     /// after the same silence. The caller holds the tab's lifecycle lock.
@@ -449,7 +452,9 @@ impl Manager {
             && !waits.takes_mail_now(role, terminal, adapter.generation)
             && (wait.deaf || quiet())
             && self.keeps_wait(store, adapter, terminal);
-        std::mem::replace(&mut wait.deaf, deaf) != deaf
+        let deafness = std::mem::replace(&mut wait.deaf, deaf) != deaf;
+        let tab = (&*session, &*process, adapter);
+        wait.unwoken.look(service, store, tab, deaf, at) || deafness
     }
 }
 

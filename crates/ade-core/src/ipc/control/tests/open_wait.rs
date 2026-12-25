@@ -16,6 +16,7 @@ use crate::{
 
 mod antigravity;
 mod qwen;
+mod unread;
 
 const ONE_LETTER: &str = "You have 1 unread message. Read it: ade mail inbox. Confirm it: ade mail ack <id>. Then start your wait in the background: ade event wait";
 const TWO_LETTERS: &str = "You have 2 unread messages. Read them: ade mail inbox. Confirm each: ade mail ack <id>. Then start your wait in the background: ade event wait";

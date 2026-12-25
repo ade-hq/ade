@@ -2480,6 +2480,8 @@ export const en = {
     resumedIdle: (role: string) =>
       `${role}: session resumed, write to the agent`,
     limitReset: (role: string) => `${role}: limit reset, write to the agent`,
+    idleUnread: (role: string, count: number) =>
+      `${role}: unread messages: ${numbers.format(count)}. Write to the agent so that it goes on`,
     /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
     restartObstacle: {
       off: "restart after a limit reset is off in the role's settings",
@@ -2905,6 +2907,8 @@ export const en = {
       goesOnAfter: (bound: string, time: string | null) =>
         `${bound}, goes on by itself after ${time ?? "the reset"}`,
       accountRemoved: "its account was taken out of the project's plan",
+      byPerson: "stopped by you",
+      byPersonAtLimit: "stopped by you, the limit was used up",
       resumedIdle: "session resumed, but the agent did not go on",
       startUnconfirmed: "start not confirmed",
       signedOut: "the account needs a new sign-in",
@@ -4434,6 +4438,7 @@ export const en = {
         start_unconfirmed: "start not confirmed",
         resumed_idle: "session resumed, needs a message",
         limit_reset: "limit reset, needs a message",
+        unread: "has unread messages",
       },
     },
     badge: {
