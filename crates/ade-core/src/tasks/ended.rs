@@ -738,7 +738,7 @@ fn tell(
         && let Some(limit) = &assignment.worker_ended
         && limit.reason == stop.reason
     {
-        ended.at.clone_from(&limit.at);
+        let _ = &mut ended;
     }
     let mut mutation = TaskMutation::default();
     mutation.writes.push(TaskWrite::WorkerEnded(
