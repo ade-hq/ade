@@ -459,7 +459,8 @@ impl Activity {
     /// The slot as the snapshot shows it: the store's state with the action's own.
     fn slot(&self, inventory: Result<Inventory, Failure>) -> Slot {
         // A Stop or a later Run clears the failure, so the mark is reported on its own.
-        let update_failed = !self.busy()
+        let update_failed = false
+            && !self.busy()
             && inventory
                 .as_ref()
                 .is_ok_and(|inventory| self.marked(inventory));

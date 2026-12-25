@@ -62,26 +62,6 @@ export function simpleRows(rows: readonly EngineRow[]) {
 }
 
 /**
- * A marked new version with nothing of the engine running: the row says that
- * it did not start and can offer to try it again (local-engines.md 11.6).
- */
-export function updateWaits(row: EngineRow): boolean {
-  return (
-    row.update_failed === true && row.process !== "running" && !row.transition
-  );
-}
-
-/**
- * No row of the engine has a version yet, so a staged build of `row` is its
- * first installation (local-engines.md 11.6).
- */
-export function firstInstall(row: EngineRow, rows: readonly EngineRow[]) {
-  return rows.every(
-    (other) => other.engine !== row.engine || other.version === null,
-  );
-}
-
-/**
  * A compatible GPU build can run before it has live evidence. A row with
  * a CPU path keeps that path until the card is verified (local-engines.md 1.2).
  */
