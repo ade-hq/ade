@@ -27,15 +27,16 @@ run() {
     grep -a "^test ipc.*\.\.\. " run.log | sed 's/^test .*::account_plan::/  /' | sort
   fi
   ((status)) && sed -n '/^failures:/,$p' run.log |
-    grep -aE "^---- |panicked at|assertion |left|right|waiting for |choice|generation|^    " |
+    grep -aE "^---- |panicked at|assertion |left|right|waiting for |choice|generation|^    |^\[" |
     head -150
   return 0
 }
 
 wakes=account_plan::room_wakes::
 build
-run head "$wakes"
-run head-old account_plan::
+for round in 1 2 3 4 5; do
+  run "head-$round" "$wakes"
+done
 
 perl -pi -e 's/if duty\.is_some\(\) \|\| current\.due_at == episode\.due_at \{/if true {/' \
   "$src/supervisor/duty.rs"
