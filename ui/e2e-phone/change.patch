@@ -1,0 +1,1128 @@
+diff --git a/crates/ade-phone/Cargo.toml b/crates/ade-phone/Cargo.toml
+index 475e5fd..ceff04f 100644
+--- a/crates/ade-phone/Cargo.toml
++++ b/crates/ade-phone/Cargo.toml
+@@ -13,7 +13,7 @@ relay-fixture = ["dep:iroh", "dep:iroh-relay", "dep:serde_json", "dep:tokio"]
+ 
+ [target.'cfg(target_arch = "wasm32")'.dependencies]
+ iroh = { version = "1.6.0", default-features = false, features = ["tls-ring"] }
+-tokio = { version = "1", features = ["sync"] }
++tokio = { version = "1", features = ["macros", "sync"] }
+ wasm-bindgen = "0.2.130"
+ wasm-bindgen-futures = "0.4.80"
+ 
+diff --git a/crates/ade-phone/src/browser.rs b/crates/ade-phone/src/browser.rs
+index 85004d5..2e44d60 100644
+--- a/crates/ade-phone/src/browser.rs
++++ b/crates/ade-phone/src/browser.rs
+@@ -1,8 +1,10 @@
++use std::cell::{Cell, RefCell};
++
+ use iroh::{
+-    Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey,
++    Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey, Watcher as _,
+     endpoint::{Connection, RecvStream, RelayMode, SendStream, presets::Minimal},
+ };
+-use tokio::sync::Mutex;
++use tokio::sync::{Mutex, Notify};
+ use wasm_bindgen::{JsError, prelude::wasm_bindgen};
+ use wasm_bindgen_futures::spawn_local;
+ 
+@@ -10,8 +12,13 @@ const ALPN: &[u8] = b"adehq/core/1";
+ 
+ #[wasm_bindgen]
+ pub struct PhoneEndpoint {
+-    endpoint: Endpoint,
++    /// None once the page has closed it.
++    endpoint: RefCell<Option<Endpoint>>,
+     relay: RelayUrl,
++    /// Ends the dial under way.
++    stop: Notify,
++    /// A connection to the core was up, so the core has to hear of its end.
++    connected: Cell<bool>,
+ }
+ 
+ #[wasm_bindgen]
+@@ -40,25 +47,43 @@ impl PhoneEndpoint {
+             .bind()
+             .await
+             .map_err(|_| JsError::new("Could not start phone endpoint"))?;
+-        Ok(Self { endpoint, relay })
++        Ok(Self {
++            endpoint: RefCell::new(Some(endpoint)),
++            relay,
++            stop: Notify::new(),
++            connected: Cell::new(false),
++        })
+     }
+ 
+     pub async fn connect(&self, endpoint_id: &str) -> Result<PhoneStream, JsError> {
+         let remote: EndpointId = endpoint_id
+             .parse()
+             .map_err(|_| JsError::new("Invalid core endpoint id"))?;
+-        let connection = self
++        let endpoint = self
+             .endpoint
+-            .connect(
+-                EndpointAddr::new(remote).with_relay_url(self.relay.clone()),
+-                ALPN,
+-            )
+-            .await
+-            .map_err(|_| JsError::new("Could not connect to ADE"))?;
+-        let (send, receive) = connection
+-            .open_bi()
+-            .await
+-            .map_err(|_| JsError::new("Could not open ADE stream"))?;
++            .borrow()
++            .clone()
++            .ok_or_else(|| JsError::new("Phone endpoint is closed"))?;
++        let dial = async {
++            let connection = endpoint
++                .connect(
++                    EndpointAddr::new(remote).with_relay_url(self.relay.clone()),
++                    ALPN,
++                )
++                .await
++                .map_err(|_| JsError::new("Could not connect to ADE"))?;
++            let (send, receive) = connection
++                .open_bi()
++                .await
++                .map_err(|_| JsError::new("Could not open ADE stream"))?;
++            Ok::<_, JsError>((connection, send, receive))
++        };
++        let (connection, send, receive) = tokio::select! {
++            biased;
++            () = self.stop.notified() => return Err(JsError::new("Phone endpoint is closed")),
++            dialled = dial => dialled?,
++        };
++        self.connected.set(true);
+         Ok(PhoneStream {
+             connection,
+             send: Mutex::new(send),
+@@ -66,9 +91,37 @@ impl PhoneEndpoint {
+         })
+     }
+ 
++    /// Resolves once iroh has lost its connection to the relay, which it then dials again by
++    /// itself, or once the endpoint is gone.
++    pub async fn relay_lost(&self) {
++        let status = self
++            .endpoint
++            .borrow()
++            .as_ref()
++            .map(Endpoint::home_relay_status);
++        let Some(mut status) = status else { return };
++        // The list is empty until iroh has chosen the relay, which says nothing of a loss.
++        while status.get().iter().all(|relay| relay.is_connected()) {
++            if status.updated().await.is_err() {
++                return;
++            }
++        }
++    }
++
++    /// A connection that was up is closed in good order. A dial is dropped at once: iroh's own
++    /// close waits up to 3 s for the unfinished handshake and goes on dialling the relay
++    /// meanwhile, and the relay delivers only to the newest socket of a key. The dropped dial
++    /// would silence the phone's other connection (ADE-676).
+     pub fn close(&self) {
+-        let endpoint = self.endpoint.clone();
+-        spawn_local(async move { endpoint.close().await });
++        let Some(endpoint) = self.endpoint.take() else {
++            return;
++        };
++        if self.connected.get() {
++            spawn_local(async move { endpoint.close().await });
++        } else {
++            // The dial holds the other handle; without both iroh stops all its tasks.
++            self.stop.notify_one();
++        }
+     }
+ }
+ 
+diff --git a/ui/src/core/action.test.ts b/ui/src/core/action.test.ts
+index b9f09bb..a3515cc 100644
+--- a/ui/src/core/action.test.ts
++++ b/ui/src/core/action.test.ts
+@@ -3,7 +3,7 @@
+ // been done, and its line stays, unless the page shows the outcome (ADE-671).
+ import { createRoot, createSignal, flush } from "solid-js";
+ import { expect, test, vi } from "vitest";
+-import type { CoreActions } from "../data/projects-source";
++import type { CoreActions, CoreConnection } from "../data/projects-source";
+ import { CoreError, deferred, type CoreClient } from "../ipc/client";
+ import { CoreHarness } from "../ipc/fake/harness";
+ import { strings } from "../strings";
+@@ -26,7 +26,11 @@ async function setup() {
+     next,
+     ...createRoot((dispose) => {
+       const [client, setClient] = createSignal<CoreClient | undefined>(first);
+-      const source = { terminalClient: client, phase: () => null };
++      const [connection, setConnection] = createSignal<CoreConnection>({
++        state: "connecting",
++        last: null,
++      });
++      const source = { terminalClient: client, phase: () => null, connection };
+       return {
+         dispose,
+         action: createAction(source as unknown as CoreActions),
+@@ -34,6 +38,10 @@ async function setup() {
+           setClient(() => shown);
+           flush();
+         },
++        live() {
++          setConnection({ state: "live" });
++          flush();
++        },
+       };
+     }),
+   };
+@@ -59,6 +67,21 @@ test.each(ends)(
+   },
+ );
+ 
++test("a press refused while the connection was in doubt says so until that connection proves to live (ADE-676)", async () => {
++  const { core, first, action, live, dispose } = await setup();
++  first.hold(true);
++  await action.run(() => first.request("settings.reset", { id: "language" }));
++  flush();
++  expect(describeError(action.error())?.text).toBe(
++    strings.core.errors.not_connected,
++  );
++  first.hold(false);
++  live();
++  expect(action.error()).toBeNull();
++  expect(core.requests, "nothing was sent").toHaveLength(0);
++  dispose();
++});
++
+ test("nor does it say so when it fails after the next connection has come", async () => {
+   const { first, next, action, show, dispose } = await setup();
+   const asks = deferred<void>();
+diff --git a/ui/src/core/action.ts b/ui/src/core/action.ts
+index 6ced7ef..a2df282 100644
+--- a/ui/src/core/action.ts
++++ b/ui/src/core/action.ts
+@@ -48,7 +48,9 @@ export function createAction(core: CoreActions | undefined): Action {
+       const failed = error();
+       if (!failed?.passes) return false;
+       const now = core?.terminalClient();
+-      return now !== undefined && now !== failed.began;
++      if (now === undefined) return false;
++      // The same connection may prove to live after a press was refused (ADE-676).
++      return now !== failed.began || core?.connection().state === "live";
+     },
+     (connected) => {
+       if (connected) setError(null);
+diff --git a/ui/src/data/core-source.ts b/ui/src/data/core-source.ts
+index bf707ad..0ca4881 100644
+--- a/ui/src/data/core-source.ts
++++ b/ui/src/data/core-source.ts
+@@ -165,6 +165,12 @@ export interface CoreSource extends ProjectsSource {
+   liveRoles?(projectId: string): readonly Common_AdapterRole[] | null;
+   projectCi(projectId: string): Promise<Result<"project.ci">>;
+   projectCiUpdates(): ReadonlyMap<string, Projects_ci_status>;
++  /**
++   * The page has come back and its connection has not answered yet (ADE-676):
++   * the pages show it as connecting and a press is refused. Nothing is closed,
++   * and `false` takes it back.
++   */
++  doubt(on: boolean): void;
+   /** Connects; the window calls it after it reported ready. */
+   start(): void;
+   stop(): void;
+@@ -266,6 +272,14 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+     state: "connecting",
+     last: null,
+   });
++  const [doubted, setDoubted] = createSignal(false);
++  /** What the pages see: a live connection in doubt is one that connects. */
++  const seen = (): CoreConnection => {
++    const now = connection();
++    return now.state === "live" && doubted()
++      ? { state: "connecting", last: null }
++      : now;
++  };
+   const [startupStore, setStartupStore] = createSignal<StoreStartup | null>(
+     null,
+   );
+@@ -585,6 +599,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+             ? ended
+             : problem;
+         connected?.close();
++        setDoubted(false);
+         dropAhead();
+         if (client === connected) client = undefined;
+         // The replacement did start, and then it failed: that is a window
+@@ -876,7 +891,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+         creation_id: creationId,
+       });
+     },
+-    live: () => connection().state === "live",
++    live: () => seen().state === "live",
+     roleControl,
+     async outcome(opId) {
+       return (await live().request("operation.get", { op_id: opId })).operation;
+@@ -1004,7 +1019,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+       return messages.find((message) => message.id === id) ?? null;
+     },
+     liveRoles,
+-    connection,
++    connection: seen,
+     coreState() {
+       const startup = startupStore();
+       if (startup) return startup.core;
+@@ -1296,6 +1311,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
+     listProjects: () => whenLive(() => projectList(store.projects())),
+     listWorktrees: (projectId) =>
+       whenLive(() => projectWorktrees(store.worktrees(), projectId)),
++    doubt(on) {
++      client?.hold(on);
++      setDoubted(on && client !== undefined);
++    },
+     start() {
+       if (started) return;
+       started = true;
+diff --git a/ui/src/ipc/client.ts b/ui/src/ipc/client.ts
+index 1576c59..effa51a 100644
+--- a/ui/src/ipc/client.ts
++++ b/ui/src/ipc/client.ts
+@@ -67,6 +67,88 @@ const EARLY: ReadonlySet<Operation> = new Set<Operation>([
+   "account.resolve",
+ ]);
+ 
++/**
++ * What still goes out while the page does not know whether the connection lives
++ * (`hold`): reads, what they hang on, and the size a terminal's view wants. All
++ * else waits for a press, and a press is refused then. A read that is refused
++ * would not be asked again if the connection turns out to live.
++ */
++const READS: ReadonlySet<Operation> = new Set<Operation>([
++  ...EARLY,
++  "account.client_icons",
++  "account.detect",
++  "account.generator.get",
++  "account.generator.layer",
++  "account.generator.preview",
++  "account.install.get",
++  "account.list",
++  "account.model_options",
++  "account.move.get",
++  "account.move.preview",
++  "account.own_skills.get",
++  "account.own_skills.preview",
++  "account.project.get",
++  "account.projection.get",
++  "agent.client_prompts",
++  "agent.handover_pack",
++  "agent.usage",
++  "control.approval.list",
++  "control.overage.list",
++  "control.session.list",
++  "core.autostart",
++  "device.list",
++  "dialogue.read",
++  "events.unsubscribe",
++  "lan.status",
++  "local_models.get",
++  "mail.inbox",
++  "mail.list",
++  "meeting.get",
++  "meeting.list",
++  "merge.check",
++  "notifications.status",
++  "operation.get",
++  "pick.history",
++  "pick.hold.list",
++  "pick.policy.get",
++  "project.ci",
++  "project.list",
++  "project.plan",
++  "project.run.show",
++  "proposal.get",
++  "proposal.list",
++  "proposal.media.read",
++  "remote.status",
++  "role.list",
++  "role.recovery.history",
++  "search.query",
++  "settings.get",
++  "settings.list",
++  "sprint.get",
++  "sprint.list",
++  "sprint.preview",
++  "strictness.get",
++  "task.diff",
++  "task.events",
++  "task.get",
++  "task.list",
++  "task.policy.get",
++  "terminal.attach",
++  "terminal.detach",
++  "terminal.file",
++  "terminal.list",
++  "terminal.read",
++  "terminal.resize",
++  "usage.limits",
++  "usage.models",
++  "usage.spend",
++  "worktree.changes",
++  "worktree.cleanup.log",
++  "worktree.cleanup.plan",
++  "worktree.commits",
++  "worktree.list",
++]);
++
+ /** A return to a core that is known: its first reads go out behind the hello. */
+ export interface EarlyReads {
+   /** The welcome before this one; it stands until the new one is here. */
+@@ -78,7 +160,7 @@ export interface EarlyReads {
+ }
+ 
+ /** How long the core may take from an open connection to its `welcome`. */
+-const WELCOME_BOUND_MS = 15_000;
++export const WELCOME_BOUND_MS = 15_000;
+ 
+ /** ADE-661, a probe, never merged: when a frame went out and was answered. */
+ function mark(what: string) {
+@@ -166,6 +248,7 @@ export class CoreClient {
+   private negotiated?: Wire["welcome"];
+   private early?: EarlyReads;
+   private failure?: Error;
++  private held = false;
+   private sends = Promise.resolve();
+   private nextId = 0;
+   private readonly pending = new Map<number, Pending>();
+@@ -282,6 +365,14 @@ export class CoreClient {
+     this.fail(new ClosedHere("Core connection closed by client"));
+   }
+ 
++  /**
++   * While held, a press is refused at once and has not gone out: nobody knows
++   * whether the connection lives. Reads and the core's events go on (ADE-676).
++   */
++  hold(held: boolean) {
++    this.held = held;
++  }
++
+   /** Apply attach/subscribe responses before the next frame can be delivered. */
+   request<K extends RequestOperation>(
+     op: K,
+@@ -311,6 +402,8 @@ export class CoreClient {
+     accept?: Listener<Result<K>>,
+   ): Promise<Result<K>> {
+     if (this.failure) return Promise.reject(unanswered(this.failure, false));
++    if (this.held && (opId !== undefined || !READS.has(op)))
++      return Promise.reject(new ClosedHere("The core does not answer"));
+     if (!this.negotiated && (opId !== undefined || !EARLY.has(op)))
+       return Promise.reject(
+         new Error(`${op} has to wait for the core's welcome`),
+diff --git a/ui/src/ipc/iroh.ts b/ui/src/ipc/iroh.ts
+index 9650c08..c133c5d 100644
+--- a/ui/src/ipc/iroh.ts
++++ b/ui/src/ipc/iroh.ts
+@@ -9,6 +9,8 @@ type PhoneStream = {
+ 
+ type PhoneEndpoint = {
+   connect(endpoint: string): Promise<PhoneStream>;
++  /** Not in a wasm published before ADE-676. */
++  relay_lost?(): Promise<void>;
+   close(): void;
+ };
+ 
+@@ -36,15 +38,55 @@ export function loadWasm(): Promise<PhoneWasm> {
+ 
+ export type RemoteCore = { endpoint: string; relay: string };
+ 
++export interface PhoneCarrier extends HandoffCarrier {
++  /** Connects ahead of `open`, which then uses this connection. */
++  dial(): Promise<void>;
++  /**
++   * Tells once that the connection has ended or that its socket to the relay is
++   * gone, before the receiver of `open` hears of it. Undefined where the wasm,
++   * which is published apart from the apps, is older than this: it cannot tell,
++   * and its dropped dial would silence the connection beside it (ADE-676).
++   */
++  onLost(listener: () => void): (() => void) | undefined;
++}
++
+ /** Local IPC framing (core-ipc 2.2) over one ordered QUIC stream. */
+-export function irohCarrier(core: RemoteCore, key: Uint8Array): HandoffCarrier {
++export function irohCarrier(core: RemoteCore, key: Uint8Array): PhoneCarrier {
+   const decoder = new TextDecoder("utf-8", { fatal: true });
+   let endpoint: PhoneEndpoint | undefined;
+   let stream: PhoneStream | undefined;
+   let handlers: CarrierHandlers | undefined;
++  let dialled: Promise<void> | undefined;
++  let relayLost: Promise<void> | undefined;
++  const losses = new Set<() => void>();
+   let closed = false;
+   let frameLimit = PREFACE_LIMIT + 1;
+ 
++  function lost() {
++    const listeners = [...losses];
++    losses.clear();
++    for (const listener of listeners) listener();
++  }
++
++  async function connect() {
++    const module = await loadWasm();
++    if (closed) return;
++    const bound = await module.PhoneEndpoint.bind(core.relay, key);
++    if (closed) {
++      bound.close();
++      return;
++    }
++    endpoint = bound;
++    const connection = await endpoint.connect(core.endpoint);
++    if (closed) {
++      connection.close();
++      return;
++    }
++    stream = connection;
++  }
++
++  const dial = () => (dialled ??= connect());
++
+   async function receive(connection: PhoneStream) {
+     try {
+       while (!closed) {
+@@ -56,6 +98,7 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): HandoffCarrier {
+         else throw new Error("Invalid ADE frame type");
+       }
+     } catch (error) {
++      lost();
+       handlers?.closed(
+         error instanceof Error ? error : new Error("ADE stream closed"),
+       );
+@@ -63,23 +106,24 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): HandoffCarrier {
+   }
+ 
+   return {
++    dial,
++    onLost(listener) {
++      if (!endpoint?.relay_lost) return undefined;
++      losses.add(listener);
++      // One question at a time, however often the page asks.
++      relayLost ??= endpoint.relay_lost().then(() => {
++        relayLost = undefined;
++        lost();
++      });
++      return () => {
++        losses.delete(listener);
++      };
++    },
+     async open(receiver) {
+-      const module = await loadWasm();
+-      if (closed) return;
+-      const bound = await module.PhoneEndpoint.bind(core.relay, key);
+-      if (closed) {
+-        bound.close();
+-        return;
+-      }
+-      endpoint = bound;
+-      const connection = await endpoint.connect(core.endpoint);
+-      if (closed) {
+-        connection.close();
+-        return;
+-      }
+-      stream = connection;
++      await dial();
++      if (closed || !stream) return;
+       handlers = receiver;
+-      void receive(connection);
++      void receive(stream);
+     },
+     handoff(receiver) {
+       if (!stream || closed) throw new Error("ADE stream is closed");
+@@ -101,6 +145,7 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): HandoffCarrier {
+       if (closed) return;
+       closed = true;
+       handlers = undefined;
++      losses.clear();
+       stream?.close();
+       endpoint?.close();
+       stream = undefined;
+diff --git a/ui/src/phone/app.tsx b/ui/src/phone/app.tsx
+index 8e97cb9..52b1375 100644
+--- a/ui/src/phone/app.tsx
++++ b/ui/src/phone/app.tsx
+@@ -17,7 +17,15 @@ import "../styles.css";
+ export const phoneMountVersion = 1;
+ 
+ export const { mountPhoneApp, openPhoneApp } = createPhoneApp({
+-  connect: (core, key, early) => remoteSession(irohCarrier(core, key), early),
++  link(core, key) {
++    const carrier = irohCarrier(core, key);
++    return {
++      dial: carrier.dial,
++      connect: (early) => remoteSession(carrier, early),
++      onLost: carrier.onLost,
++      close: carrier.close,
++    };
++  },
+   lastWelcome: readWelcome,
+   keepWelcome,
+   render(root, source, path) {
+diff --git a/ui/src/phone/opening.test.ts b/ui/src/phone/opening.test.ts
+index 4974f13..881160c 100644
+--- a/ui/src/phone/opening.test.ts
++++ b/ui/src/phone/opening.test.ts
+@@ -115,8 +115,12 @@ function phone(core: Core, kept?: string) {
+     render: () => () => void = () => () => undefined,
+   ) {
+     const { mountPhoneApp, openPhoneApp } = createPhoneApp({
+-      connect: async (_core, _key, early) =>
+-        (await core.connect(build, early)).client,
++      link: () => ({
++        dial: () => Promise.resolve(),
++        connect: async (early) => (await core.connect(build, early)).client,
++        onLost: () => undefined,
++        close: () => undefined,
++      }),
+       lastWelcome: () => state.welcome,
+       keepWelcome: (_core, welcome) => {
+         state.welcome = welcome;
+diff --git b/ui/src/phone/return.test.ts b/ui/src/phone/return.test.ts
+new file mode 100644
+index 0000000..8ecc6ca
+--- /dev/null
++++ b/ui/src/phone/return.test.ts
+@@ -0,0 +1,336 @@
++// ADE-676: a page that comes back asks the connection it has and dials another
++// in the same moment. What answers first stays.
++import { flush } from "solid-js";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import type { CoreSource } from "../data/core-source";
++import { cutShort, neverSent } from "../data/start-reason";
++import type { CarrierHandlers } from "../ipc/carriers";
++import { CoreClient, CoreSilent, deferred } from "../ipc/client";
++import { fixtureWelcome } from "../ipc/fake/core";
++import type { ClientFrame, ServerFrame } from "../ipc/wire";
++import { createPhoneApp, type MountedPhone, type PhoneLink } from "./session";
++
++const welcome = {
++  ...fixtureWelcome,
++  core: { ...fixtureWelcome.core, build: "b1" },
++};
++
++/** One connection of the phone, and the core at its other end. */
++function connection(tells: boolean) {
++  const up = deferred<void>();
++  up.promise.catch(() => undefined);
++  let dialled = false;
++  let handlers: CarrierHandlers | undefined;
++  let onLost: (() => void) | undefined;
++  const frame = (value: ServerFrame) => handlers?.frame(JSON.stringify(value));
++  const one = {
++    up,
++    closed: false,
++    /** Set while the core's answers do not come. */
++    held: undefined as (() => void)[] | undefined,
++    state: "ready" as "ready" | "stopping",
++    asked: [] as string[],
++    subscriptions: [] as object[],
++    /** The socket to the relay is gone. */
++    lose: () => onLost?.(),
++  };
++  const answer = (id: number, result: object) => {
++    const deliver = () => frame({ t: "res", id, ev: 0, ok: true, result });
++    if (one.held) one.held.push(deliver);
++    else deliver();
++  };
++  const close = () => {
++    one.closed = true;
++    handlers = undefined;
++  };
++  const link: PhoneLink = {
++    dial() {
++      dialled = true;
++      return up.promise;
++    },
++    connect: (early) =>
++      CoreClient.connect(
++        {
++          async open(opened) {
++            if (dialled) await up.promise;
++            handlers = opened;
++          },
++          close,
++          async send(text) {
++            const sent = JSON.parse(text) as ClientFrame;
++            if (sent.t === "hello") frame(welcome);
++            if (sent.t !== "req") return;
++            one.asked.push(sent.op);
++            if (sent.op === "core.status")
++              answer(sent.id, {
++                core: { ...welcome.core, state: one.state },
++                projects_root: "/projects",
++              });
++            else if (sent.op === "events.subscribe") {
++              one.subscriptions.push(sent.args as object);
++              answer(sent.id, {
++                sub: 1,
++                cursor: { epoch: welcome.core.instance_id, ev: 0 },
++                snapshot: { projects: [] },
++              });
++            }
++          },
++        },
++        undefined,
++        early,
++      ),
++    onLost: tells
++      ? (listener) => {
++          onLost = listener;
++          return () => {
++            onLost = undefined;
++          };
++        }
++      : () => undefined,
++    close,
++  };
++  return { one, link };
++}
++
++describe("a page that comes back", () => {
++  let mounted: MountedPhone | undefined;
++  beforeEach(() => {
++    vi.useFakeTimers();
++  });
++  afterEach(() => {
++    mounted?.dispose();
++    mounted = undefined;
++    vi.unstubAllGlobals();
++    vi.useRealTimers();
++  });
++
++  const pass = async (ms = 0) => {
++    await vi.advanceTimersByTimeAsync(ms);
++    flush();
++  };
++
++  /** A phone that is live on its first connection. */
++  async function phone(tells = true) {
++    const links: ReturnType<typeof connection>["one"][] = [];
++    let source: CoreSource | undefined;
++    const { mountPhoneApp } = createPhoneApp({
++      link() {
++        const { one, link } = connection(tells);
++        links.push(one);
++        return link;
++      },
++      lastWelcome: () => undefined,
++      keepWelcome: () => undefined,
++      render(_root, given) {
++        source = given;
++        return () => undefined;
++      },
++      reopen: () => undefined,
++    });
++    mounted = mountPhoneApp({} as HTMLElement, {
++      core: { endpoint: "core", relay: "https://relay.example" },
++      key: new Uint8Array(32),
++      revoked: () => undefined,
++      carrier: {
++        open: async () => undefined,
++        send: async () => undefined,
++        handoff: () => undefined,
++        close: () => undefined,
++      },
++      welcome,
++    });
++    await pass();
++    const own = source;
++    const [first] = links;
++    if (!own || !first) throw new Error("The app was not drawn");
++    const state = () => own.core.connection().state;
++    expect(state()).toBe("live");
++    first.asked.length = 0;
++    return { links, first, page: mounted, source: own, state };
++  }
++
++  it("keeps a connection that answers and drops the dial", async () => {
++    const { links, first, page, source, state } = await phone();
++    const client = source.currentClient();
++    page.resume();
++    await pass();
++    expect(links).toHaveLength(2);
++    expect(links[1]?.closed).toBe(true);
++    expect(first.closed).toBe(false);
++    expect(first.asked, "one question").toEqual(["core.status"]);
++    // The dropped dial's end, the line's time and the bound change nothing.
++    links[1]?.up.reject(new Error("dropped"));
++    await pass(20_000);
++    expect(links).toHaveLength(2);
++    expect(state()).toBe("live");
++    expect(source.currentClient()).toBe(client);
++  });
++
++  it("takes the dial when it is up first, and reads on from where it was", async () => {
++    const { links, first, page, state } = await phone();
++    first.held = [];
++    page.resume();
++    await pass();
++    expect(first.closed, "until then the old one may answer").toBe(false);
++    links[1]?.up.resolve();
++    await pass();
++    expect(first.closed).toBe(true);
++    expect(links).toHaveLength(2);
++    expect(state()).toBe("live");
++    expect(links[1]?.asked).toEqual(["core.status", "events.subscribe"]);
++    expect(links[1]?.subscriptions).toEqual([
++      expect.objectContaining({
++        cursor: { epoch: welcome.core.instance_id, ev: 0 },
++      }),
++    ]);
++  });
++
++  it("goes on with the dial under way when the old connection is lost", async () => {
++    const { links, first, page, state } = await phone();
++    first.held = [];
++    page.resume();
++    await pass();
++    first.lose();
++    await pass();
++    expect(first.closed).toBe(true);
++    expect(state()).toBe("connecting");
++    links[1]?.up.resolve();
++    await pass();
++    expect(links, "no third connection").toHaveLength(2);
++    expect(state()).toBe("live");
++  });
++
++  it("leaves one connection after a quick double return", async () => {
++    const { links, first, page, state } = await phone();
++    const held: (() => void)[] = (first.held = []);
++    page.resume();
++    await pass();
++    page.resume();
++    await pass();
++    expect(links.map(({ closed }) => closed)).toEqual([false, true, false]);
++    held[0]?.();
++    await pass();
++    expect(links[2]?.closed, "the first answer is from before").toBe(false);
++    held[1]?.();
++    await pass();
++    expect(links.map(({ closed }) => closed)).toEqual([false, true, true]);
++    expect(state()).toBe("live");
++  });
++
++  it("closes both when the page goes away meanwhile, and connects once after that", async () => {
++    const { links, first, page, state } = await phone();
++    first.held = [];
++    page.resume();
++    await pass();
++    page.suspend();
++    await pass();
++    expect(links.map(({ closed }) => closed)).toEqual([true, true]);
++    page.resume();
++    await pass();
++    expect(links).toHaveLength(3);
++    expect(state()).toBe("live");
++  });
++
++  it("gives a core that is not ready a new connection, as before", async () => {
++    const { links, first, page, state } = await phone();
++    first.state = "stopping";
++    page.resume();
++    await pass();
++    expect(links[1]?.closed).toBe(false);
++    links[1]?.up.resolve();
++    await pass();
++    expect(first.closed).toBe(true);
++    expect(state()).toBe("live");
++  });
++
++  it("says why when nothing answers within the bound of any connection", async () => {
++    const { links, first, page, source } = await phone();
++    first.held = [];
++    page.resume();
++    await pass(15_000);
++    expect(links.map(({ closed }) => closed)).toEqual([true, true]);
++    const now = source.core.connection();
++    expect(now.state === "failed" && now.error).toBeInstanceOf(CoreSilent);
++  });
++
++  it("closes the old connection at once where the wasm cannot tell its loss", async () => {
++    const { links, first, page, state } = await phone(false);
++    page.resume();
++    expect(first.closed).toBe(true);
++    expect(first.asked).toEqual([]);
++    await pass();
++    expect(links).toHaveLength(2);
++    expect(state()).toBe("live");
++  });
++
++  it("shows no line when the answer comes within 2 s", async () => {
++    const { first, page, state } = await phone();
++    const held: (() => void)[] = (first.held = []);
++    page.resume();
++    await pass(1_999);
++    expect(state()).toBe("live");
++    held[0]?.();
++    await pass(10_000);
++    expect(state()).toBe("live");
++  });
++
++  it("after 2 s of silence it connects for the page and refuses a press, until the old connection answers", async () => {
++    const { links, first, page, source, state } = await phone();
++    const client = source.currentClient();
++    const held: (() => void)[] = (first.held = []);
++    page.resume();
++    await pass(2_000);
++    expect(state()).toBe("connecting");
++    first.asked.length = 0;
++    const refused = await source.core
++      .registerProject("/x")
++      .catch((error: unknown) => error);
++    expect(neverSent(refused)).toBe(true);
++    expect(first.asked).toEqual([]);
++    void source.projectCi("p").catch(() => undefined);
++    await pass();
++    expect(first.asked, "a read still goes out").toEqual(["project.ci"]);
++    expect(
++      links.map(({ closed }) => closed),
++      "the line closes nothing",
++    ).toEqual([false, false]);
++    held[0]?.();
++    await pass();
++    expect(state()).toBe("live");
++    expect(source.currentClient()).toBe(client);
++    expect(links.map(({ closed }) => closed)).toEqual([false, true]);
++    void source.core.registerProject("/x").catch(() => undefined);
++    await pass();
++    expect(first.asked).toEqual(["project.ci", "project.register"]);
++  });
++
++  it("shows the line at once when the browser says there is no network", async () => {
++    const { first, page, state } = await phone();
++    first.held = [];
++    vi.stubGlobal("navigator", { onLine: false });
++    page.resume();
++    await pass();
++    expect(state()).toBe("connecting");
++    expect(first.closed).toBe(false);
++  });
++
++  it("ends a press on a dead link as not known, and never sends it again", async () => {
++    const { links, first, page, source, state } = await phone();
++    first.held = [];
++    page.resume();
++    await pass();
++    const outcome = source.core
++      .registerProject("/x")
++      .catch((error: unknown) => error);
++    await pass();
++    links[1]?.up.resolve();
++    expect(cutShort(await outcome)).toBe(true);
++    await pass(60_000);
++    expect(state()).toBe("live");
++    expect(
++      links
++        .flatMap(({ asked }) => asked)
++        .filter((op) => op === "project.register"),
++    ).toHaveLength(1);
++  });
++});
+diff --git a/ui/src/phone/session.ts b/ui/src/phone/session.ts
+index 5c9d1f2..bd4e0ac 100644
+--- a/ui/src/phone/session.ts
++++ b/ui/src/phone/session.ts
+@@ -8,6 +8,7 @@ import {
+   ClosedHere,
+   CoreSilent,
+   deferred,
++  WELCOME_BOUND_MS,
+   type CoreClient,
+   type EarlyReads,
+ } from "../ipc/client";
+@@ -60,13 +61,26 @@ function isBuild(build: string | undefined, expected: string) {
+   }
+ }
+ 
++/** A connection to the core, before and after its hello. */
++export interface PhoneLink {
++  /** Connects without a hello; `connect` then goes on from there. */
++  dial(): Promise<void>;
++  /** With this app's own hello. */
++  connect(early?: EarlyReads): Promise<CoreClient>;
++  /** As in `PhoneCarrier`; undefined where the loss cannot be told. */
++  onLost(listener: () => void): (() => void) | undefined;
++  close(): void;
++}
++
++/**
++ * How long after a return neither connection may have answered before the page
++ * says that it connects. It only shows that: it chooses no connection.
++ */
++const SILENT_MS = 2_000;
++
+ export interface PhoneAppParts {
+-  /** A new connection to the core, with this app's own hello. */
+-  connect(
+-    core: RemoteCore,
+-    key: Uint8Array,
+-    early?: EarlyReads,
+-  ): Promise<CoreClient>;
++  /** A new connection to the core. */
++  link(core: RemoteCore, key: Uint8Array): PhoneLink;
+   /** The welcome kept last of this core, whichever build's app kept it. */
+   lastWelcome(core: RemoteCore): Wire["welcome"] | undefined;
+   keepWelcome(core: RemoteCore, welcome: Wire["welcome"]): void;
+@@ -77,14 +91,19 @@ export interface PhoneAppParts {
+ }
+ 
+ export function createPhoneApp({
+-  connect,
++  link,
+   lastWelcome,
+   keepWelcome,
+   render,
+   reopen,
+ }: PhoneAppParts) {
+   function prepare(expected: string, { core, key, revoked }: PhoneTarget) {
+-    let active: CoreClient | undefined;
++    let active:
++      { client: CoreClient; link: PhoneLink; ended: boolean } | undefined;
++    /** What a return has dialled, for the source's next connection. */
++    let next: PhoneLink | undefined;
++    /** Drops the dial of a return whose question is still open. */
++    let drop: (() => void) | undefined;
+     let disposed = false;
+     // The page is going away: no reconnect may attach a terminal again.
+     let suspended = false;
+@@ -95,8 +114,10 @@ export function createPhoneApp({
+ 
+     async function open(early?: EarlyReads): Promise<CoreClient> {
+       if (suspended) throw new ClosedHere("ADE page is closing");
++      const mine = next ?? link(core, key);
++      next = undefined;
+       try {
+-        const client = await connect(core, key, early);
++        const client = await mine.connect(early);
+         if (disposed || suspended) {
+           client.close();
+           throw new ClosedHere("ADE connection replaced");
+@@ -107,11 +128,13 @@ export function createPhoneApp({
+           throw new OtherBuild(build);
+         }
+         keepWelcome(core, client.welcome);
+-        active = client;
++        const current = { client, link: mine, ended: false };
++        active = current;
+         client.onClose((problem) => {
++          current.ended = true;
+           if (refusesToken(problem))
+             queueMicrotask(() => {
+-              if (active === client && !disposed) revoked();
++              if (active === current && !disposed) revoked();
+             });
+         });
+         first.resolve();
+@@ -133,11 +156,87 @@ export function createPhoneApp({
+       ...(isBuild(last?.core.build, expected) ? { known: last } : {}),
+       listRepositories: () => Promise.resolve([]),
+     });
++    function dropDial() {
++      drop?.();
++      next?.close();
++      next = undefined;
++    }
+     function stop() {
+       disposed = true;
++      dropDial();
+       source.stop();
+     }
+ 
++    /** Closes the connection there was; the source goes on with `next`, or dials. */
++    function replace(old: CoreClient) {
++      old.close();
++      source.core.retry();
++    }
++
++    /**
++     * The page is seen again and its connection may still live (ADE-676). It is
++     * asked, and a new one is dialled in the same moment: what answers first
++     * stays. No time limit decides, and a cut connection costs no trip.
++     */
++    function ask({ client: old, link: before }: NonNullable<typeof active>) {
++      let over = false;
++      const ends: (() => void)[] = [];
++      const end = () => {
++        if (over) return false;
++        over = true;
++        drop = undefined;
++        for (const stopWaiting of ends) stopWaiting();
++        return true;
++      };
++      const take = (dialled: PhoneLink) => {
++        if (!end()) return;
++        next = dialled;
++        replace(old);
++      };
++      const stopWatching = before.onLost(() => take(dial));
++      if (!stopWatching) {
++        replace(old);
++        return;
++      }
++      const dial = link(core, key);
++      drop = () => {
++        if (end()) dial.close();
++      };
++      ends.push(
++        stopWatching,
++        old.onClose(() => take(dial)),
++      );
++      const silent = setTimeout(() => source.doubt(true), SILENT_MS);
++      // The same bound as for any connection, and the same word for its end.
++      const bound = setTimeout(() => {
++        dial.close();
++        take({
++          ...dial,
++          connect: () =>
++            Promise.reject(new CoreSilent("Core welcome timed out")),
++        });
++      }, WELCOME_BOUND_MS);
++      ends.push(
++        () => clearTimeout(silent),
++        () => clearTimeout(bound),
++      );
++      // Node, which runs the unit cases, does not know.
++      if (navigator.onLine === false) source.doubt(true);
++      old.request("core.status", {}).then(
++        (status) => {
++          // A core that is not ready gets a new connection, as on any return.
++          if (status.core.state !== "ready" || !end()) return;
++          dial.close();
++          source.doubt(false);
++        },
++        // Its end is told by `onClose`.
++        () => undefined,
++      );
++      // A dial that failed says why once the source connects with it.
++      const up = () => take(dial);
++      dial.dial().then(up, up);
++    }
++
+     return {
+       connected: first.promise,
+       start: () => source.start(),
+@@ -155,12 +254,15 @@ export function createPhoneApp({
+         return {
+           resume() {
+             suspended = false;
+-            active?.close();
+-            source.core.retry();
++            // The link may have been cut since the last question.
++            drop?.();
++            if (active && !active.ended) ask(active);
++            else source.core.retry();
+           },
+           suspend() {
+             suspended = true;
+-            active?.close();
++            dropDial();
++            active?.client.close();
+           },
+           dispose() {
+             stop();
