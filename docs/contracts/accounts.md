@@ -112,7 +112,7 @@ So the core keeps these rules for every folder:
 What stays open:
 
 - A copy of the last minute also comes from a client whose sign-in is good, and then the hold is for nothing. The two cannot be told apart without reading the sign-in: 2.1.358 answers 2 s later when a renewal is under way, 2.1.318 does not.
-- A move can follow a plan that was named without new numbers (5.3, check 4). When the service refused a renewal at once, the sign-in stayed whole and `claude auth status` right after it started no renewal (seen on the stand). But a sign-in that runs out just between the question and the status, with a renewal slower than 8.5 s, is lost.
+- A move can follow a plan that was named without new numbers (5.3, check 4). When the service refused a renewal at once, the sign-in stayed whole and `claude auth status` right after it started no renewal (seen on the stand). But a sign-in that runs out just between the question and the status or within the minute after it, with a renewal slower than 8.5 s, is lost.
 - A crash or a kill of the core ends the client on Linux and Windows, and a renewal in it is lost.
 - Some folders get no question: on Windows, with managed settings, a plan of an organisation, an API key, a version below 2.1.318 or one that is blocked (4.1). There the core by itself runs `claude auth status` only at a registration and after a sign-in tab, and otherwise when a person asks for a check. It is never stopped, but a renewal slower than its own 8.5 s is lost.
 - A role that starts during a renewal slower than some 20 s can stand with "Please run /login" after three refusals (seen in 2.1.357 with 25 s). The sign-in is whole, and the next message goes through.

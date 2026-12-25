@@ -176,6 +176,10 @@ pub(super) fn run(
     let Ok(spec) = crate::clients::start::expand(platform, spec) else {
         return Run::Ended(None, turn);
     };
+    // The turn can be older than a stop, which starts no client.
+    if turn.folders.stops() {
+        return Run::GoesOn;
+    }
     let spec = spec.into_owned();
     let processes = platform.processes.clone();
     let trace = platform.trace.clone();
@@ -335,6 +339,8 @@ fn read_whole(mut output: impl Read, max_bytes: usize) -> (Vec<u8>, bool) {
 
 #[cfg(test)]
 mod tests {
+    use ade_platform::{Environment, PlatformConfig};
+
     use super::*;
 
     fn soon() -> Instant {
@@ -373,7 +379,27 @@ mod tests {
             "a start after the stop"
         );
         assert!(!folders.wait_idle(Duration::from_millis(50)));
-        drop(turn);
+
+        // A turn from before the stop starts nothing either. A start of this program would fail,
+        // which is an end and not a client that goes on.
+        let root = tempfile::tempdir().unwrap();
+        let platform = ade_platform::native(PlatformConfig {
+            root_override: Some(root.path().to_owned()),
+            instance_suffix: Some("stopped".into()),
+            ..PlatformConfig::default()
+        })
+        .unwrap();
+        let spec = LaunchSpec {
+            program: root.path().join("claude"),
+            args: Vec::new(),
+            cwd: root.path().to_owned(),
+            env: Environment::new(),
+            tag: "account.test".into(),
+            sandbox: None,
+        };
+        let until = Instant::now() + Duration::from_secs(20);
+        let after = run(&platform, &spec, None, 0, turn, until, |_| {});
+        assert!(matches!(after, Run::GoesOn), "a client after the stop");
         assert!(folders.wait_idle(Duration::from_secs(20)));
     }
 
