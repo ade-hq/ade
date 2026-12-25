@@ -197,7 +197,14 @@ async fn a_persons_stop_of_an_agent_that_is_down_already_is_no_news() {
     let (role, work) = team.works("worker").await;
     team.restarts().await;
     told_as_ended(&team.core, &role.terminal, &work, "worker");
-    stopped(&mut team.owner, &role).await;
+    let args = json!({"role_id": role.id, "expect_generation": 1, "grace_ms": 0});
+    let answer = team
+        .owner
+        .mutation("agent.stop", args, Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&answer)["outcome"], "already_exited", "{answer}");
+    // It ran when the core stopped, so its tab came back as lost.
+    assert_eq!(answer["result"]["terminal"]["state"], "lost", "{answer}");
     for _ in 0..2 {
         two_looks(&team.core).await;
         told_as_ended(&team.core, &role.terminal, &work, "worker");
