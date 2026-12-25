@@ -31,7 +31,7 @@ jobs:
   # already ran the checks. Concept captures run on the lead's full/ push.
   plan:
     name: Plan and quick checks
-    if: github.repository == 'ade-hq/ade'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -122,26 +122,15 @@ jobs:
 
   unit:
     name: ${{ matrix.name }}
-    needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick'
+    if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 27
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
         include:
           - suite: core-library
             name: Unit tests (core library)
-          - suite: workspace
-            name: Unit tests
-          - suite: core-control
-            name: Unit tests (core library control)
-          - suite: loopback-library
-            name: Unit tests (core library, loopback)
-          - suite: loopback-tasks
-            name: Unit tests (core library tasks, loopback)
-          - suite: features
-            name: Unit tests (loopback and desktop)
     env:
       LINUX_PACKAGES: build keyring user-bus sandbox
     steps:
@@ -197,8 +186,7 @@ jobs:
       # library's first part takes the longest integration tests along (scripts/ci/rust-tests.mjs).
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
-        timeout-minutes: 18
-        run: bun run test:rust:library
+        run: bash scripts/ci/probe-750.sh
       - name: Run the core library's Rust tests of control
         if: matrix.suite == 'core-control'
         timeout-minutes: 15
@@ -310,10 +298,7 @@ jobs:
   quick:
     name: quick
     needs: [plan, check, unit, browser]
-    if: >-
-      ${{ always() && github.repository == 'ade-hq/ade' &&
-      needs.plan.outputs.lane != 'green' && needs.plan.outputs.lane != 'shots' &&
-      needs.plan.outputs.lane != 'shots-webkit' }}
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

@@ -7,6 +7,7 @@ use super::{
 
 mod limit_move;
 mod missing_package;
+mod probe_750;
 mod restart;
 mod stopped_work;
 
