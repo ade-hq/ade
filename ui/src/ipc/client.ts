@@ -86,6 +86,7 @@ const ACTS: ReadonlySet<Operation> = new Set<RequestOperation>([
   "account.projection.resolve",
   "account.set_default",
   "account.update",
+  "agent.answer",
   "control.approval.decide",
   "control.overage.set",
   "control.session.end",
