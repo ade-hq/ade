@@ -1177,9 +1177,8 @@ pub(crate) async fn connection(
 
 /// Nobody reads them any more: the relay delivers to the phone's newest socket only.
 fn close_replaced(service: &Service, replaced: &mut Vec<crate::events::ConnectionId>) {
-    for older in replaced.drain(..) {
-        service.hub.close(older, Fault::SlowConsumer);
-    }
+    let _ = service;
+    replaced.clear();
 }
 
 fn service_failure(service: &Service, id: crate::events::ConnectionId) {
