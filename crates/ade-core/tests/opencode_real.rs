@@ -659,6 +659,10 @@ impl Bench {
     }
 
     fn without_account(answers: Vec<Value>, content: Option<Value>) -> Self {
+        Self::with_profile(answers, content, "")
+    }
+
+    fn with_profile(answers: Vec<Value>, content: Option<Value>, extra: &str) -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
         let instance = scratch_home(&root);
@@ -672,6 +676,7 @@ impl Bench {
         if let Some(content) = &content {
             profile += &format!("export OPENCODE_CONFIG_CONTENT='{content}'\n");
         }
+        profile.push_str(extra);
         fs::write(home.join(".profile"), profile).unwrap();
 
         let (provider, provider_url) = start_provider(&root, answers);
@@ -2746,17 +2751,15 @@ fn keyed_server(bench: &Bench) -> (Provider, String) {
 #[ignore = "needs the official OpenCode build and a throwaway keyring; opencode-real.yml runs it"]
 fn only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy() {
     let command = "test -z \"$ADE_OPENCODE_LOCAL_KEY\" && test -n \"$HTTP_PROXY\" && touch tool-ok";
-    let mut bench = Bench::without_account(
+    let mut bench = Bench::with_profile(
         vec![
             calls("BLUE", "shell", json!({"command": command}), FEW),
             says("BLUE", "BLUE from my server", FEW),
         ],
         None,
+        "export HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=example.invalid no_proxy=example.invalid\n",
     );
     let (_server, url) = keyed_server(&bench);
-    let profile = bench.home.join(".profile");
-    let original = fs::read_to_string(&profile).unwrap();
-    fs::write(&profile, format!("{original}export HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=example.invalid no_proxy=example.invalid\n")).unwrap();
     let project = bench.project("with-key");
     fs::write(
         project.path.join("opencode.json"),
@@ -2810,7 +2813,9 @@ fn only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy() {
     assert!(!has_the_key(&bench.arguments(&project).join(" ")));
     assert!(!has_the_key(&bench.settings_file(&project)));
     assert!(!has_the_key(&bench.content(&project).to_string()));
-    assert!(!has_the_key(&bench.model_messages(&project).to_string()));
+    assert!(!has_the_key(
+        &json!(bench.model_messages(&project)).to_string()
+    ));
     let pid = bench.tab(&project)["process"]["pid"].as_u64().unwrap();
     let environment = fs::read_to_string(format!("/proc/{pid}/environ")).unwrap();
     assert!(!has_the_key(&environment));
