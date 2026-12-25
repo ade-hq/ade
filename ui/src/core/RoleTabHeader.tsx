@@ -376,11 +376,19 @@ export function RoleTabHeader(props: {
   accountPlan?: ReturnType<typeof useRoleAccountPlan>;
 }) {
   const heading = createUniqueId();
+  const local = () =>
+    props.controls.savedModel(props.terminal.agent!.role_id).local;
+  const server = strings.terminal.single.local;
+  const refusal = () => {
+    const reason = agent().last_error;
+    if (!local() || !reason) return;
+    if (reason === "local_server") return server.stopped;
+  };
   const accountPlan =
     props.accountPlan ??
     useRoleAccountPlan({
       actions: props.controls.accounts,
-      terminal: () => (props.sandbox ? undefined : props.terminal),
+      terminal: () => (props.sandbox || local() ? undefined : props.terminal),
       refusal: () => props.controls.operationError(),
     });
   const planHref = () =>
@@ -1094,7 +1102,9 @@ export function RoleTabHeader(props: {
     createLaunchPreview({
       actions: props.controls.accounts,
       args: () =>
-        accountPlan.enabled() && (session === "new" || !resumeReason())
+        !local() &&
+        accountPlan.enabled() &&
+        (session === "new" || !resumeReason())
           ? {
               project_id: props.controls.projectId(),
               role_id: agent().role_id,
@@ -1116,10 +1126,12 @@ export function RoleTabHeader(props: {
   const launchPreviews = { new: previewOf("new"), resume: previewOf("resume") };
   /** The core has not named the account yet: a press starts nothing until it has. */
   const naming = (session: LaunchSession) =>
-    accountPlan.mode() === "loading" || launchPreviews[session].loading()
+    !local() &&
+    (accountPlan.mode() === "loading" || launchPreviews[session].loading())
       ? strings.accounts.plan.checking
       : undefined;
   const launchAccount = (session: LaunchSession) => {
+    if (local()) return undefined;
     const shown = launchPreviews[session].preview();
     const line = launchLine(shown, session, currentAccount(), nameOf);
     // A chosen account that cannot start starts nothing.
@@ -1133,7 +1145,7 @@ export function RoleTabHeader(props: {
       : line;
   };
   const shownNow = (session: LaunchSession) =>
-    accountPlan.mode() !== "none"
+    !local() && accountPlan.mode() !== "none"
       ? shownArgs(launchPreviews[session].preview())
       : restoreLimit() && currentAccount()
         ? { account_id: currentAccount() }
@@ -2108,6 +2120,18 @@ export function RoleTabHeader(props: {
               {badge()}
             </span>
           </div>
+          <Show when={local()}>
+            {(choice) => (
+              <div class="role-tab-local">
+                <span translate="no">
+                  {server.source} · {choice().model}
+                </span>
+                <Show when={refusal()}>
+                  <p role="alert">{refusal()}</p>
+                </Show>
+              </div>
+            )}
+          </Show>
           <dl class="role-tab-facts">
             <Show when={!props.sandbox && currentAccountLabel()}>
               {(account) => (
@@ -2117,14 +2141,16 @@ export function RoleTabHeader(props: {
                 </div>
               )}
             </Show>
-            <div>
-              <dt>{text.model}</dt>
-              <dd {...modelIdAttributes(agent().model)}>
-                {modelName(agent().model ?? "") || text.default}
-              </dd>
-            </div>
+            <Show when={!local()}>
+              <div>
+                <dt>{text.model}</dt>
+                <dd {...modelIdAttributes(agent().model)}>
+                  {modelName(agent().model ?? "") || text.default}
+                </dd>
+              </div>
+            </Show>
             {/* ADE-23b N8: the stand-in has no effort to show. */}
-            <Show when={!props.sandbox}>
+            <Show when={!props.sandbox && !local()}>
               <div>
                 <dt>{text.effort}</dt>
                 <dd>{effortLabel(agent().effort ?? "")}</dd>

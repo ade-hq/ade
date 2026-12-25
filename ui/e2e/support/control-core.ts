@@ -649,6 +649,7 @@ export type ControlSetup = {
     | "spawn_failed"
     | "package_unavailable"
     | "wait_over"
+    | "local_server"
     | { held: string; account: string }
   )[];
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
@@ -1529,6 +1530,11 @@ function controlBridge(setup: BridgeSetup) {
             until: launch.held,
           });
         // recovery.md: the wait the restart answers has gone meanwhile.
+        if (launch === "local_server")
+          return refuse(id, "unavailable", {
+            what: "local_role",
+            reason: "local_server",
+          });
         if (launch === "wait_over")
           return refuse(id, "conflict", { reason: "wait_over" });
         if (launch !== "started" && launch !== "spawn_failed")
