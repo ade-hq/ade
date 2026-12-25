@@ -11,6 +11,8 @@ use tokio::{
 use super::{super::Registry, *};
 use crate::wire::local_models::RuntimeState;
 
+const PORT_REFUSED: &str = "port-refused";
+
 // The archive's launcher runs this Rust HTTP stand-in in the supervised child.
 #[test]
 #[ignore = "launched as the supervised Ollama fixture"]
@@ -35,7 +37,11 @@ fn serve_fixture() {
     let address: std::net::SocketAddrV4 = std::env::var("OLLAMA_HOST").unwrap().parse().unwrap();
     assert_eq!(*address.ip(), Ipv4Addr::LOCALHOST);
     assert_ne!(address.port(), 11434);
-    let listener = std::net::TcpListener::bind(address).unwrap();
+    let listener = std::net::TcpListener::bind(address).unwrap_or_else(|error| {
+        // Nobody reads this process's output, so the reason is left in its home.
+        std::fs::write(home.join(PORT_REFUSED), format!("{address}: {error}")).unwrap();
+        panic!("{address}: {error}");
+    });
     listener.set_nonblocking(true).unwrap();
     let hang = home.join(format!("hang-{version}"));
     if hang.exists() {
@@ -292,18 +298,37 @@ fn supported(platform: &Platform, pin: PackagePin) -> Registry {
     registry
 }
 
-async fn wait_for(registry: &Registry, observe: impl Fn(&ManagedView) -> bool) -> ManagedView {
-    tokio::time::timeout(Duration::from_secs(12), async {
-        loop {
-            let snapshot = registry.view().managed.unwrap();
-            if observe(&snapshot) {
-                return snapshot;
+/// A wait that runs out names the line that called it, the last view it saw, and why the server
+/// could not take its port, if that was so.
+#[track_caller]
+fn wait_for(
+    registry: &Registry,
+    observe: impl Fn(&ManagedView) -> bool,
+) -> impl Future<Output = ManagedView> {
+    let caller = std::panic::Location::caller();
+    async move {
+        let mut last = None;
+        let reached = tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                let snapshot = registry.view().managed.unwrap();
+                if observe(&snapshot) {
+                    return snapshot;
+                }
+                last = Some(snapshot);
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("managed fixture reached expected state")
+        })
+        .await;
+        reached.unwrap_or_else(|_| {
+            let home = registry.managed.as_ref().unwrap().home();
+            let port = std::fs::read_to_string(home.join(PORT_REFUSED));
+            panic!(
+                "managed fixture did not reach the state expected at {caller} within 12s, last seen: {}, port refused: {}",
+                serde_json::to_string(&last).unwrap(),
+                port.as_deref().unwrap_or("no")
+            )
+        })
+    }
 }
 
 fn command(registry: &Registry, platform: &Platform, action: Action) {
