@@ -1977,6 +1977,8 @@ export const en = {
         client: (version: string) =>
           `OpenCode ${version} is required. Install it and try again.`,
         selection: "Check the server address and choose a model.",
+        recheck: (check: string) =>
+          `The server has to be checked again: press ${check} beside its address.`,
         route: (model: string) =>
           `OpenCode did not accept ${model}. The agent did not start.`,
       },

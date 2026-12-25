@@ -177,8 +177,8 @@ function AgentRow(props: {
   onPick: (patch: Partial<AgentPick>) => void;
   /** An added role can leave the team again. */
   onRemove?: () => void;
-  /** How many added roles have left: each may have moved this row to another. */
-  removed?: number;
+  /** How often a role at or above this row has left: it then shows another one. */
+  moved?: number;
   accounts: readonly Common_Account[];
   choice: ClientChoice;
   actions: AccountActions | null;
@@ -315,10 +315,7 @@ function AgentRow(props: {
                   );
                 }}
               />
-              <Show
-                when={local() ? `after ${props.removed ?? 0}` : false}
-                keyed
-              >
+              <Show when={local() ? `after ${props.moved ?? 0}` : false} keyed>
                 <LocalServerField
                   support={support()}
                   initial={untrack(() => props.pick.local)}
@@ -617,7 +614,8 @@ export function CoreAgentsStep(props: {
     true,
   );
   const adding = createMemo(() => draft().adding !== null);
-  const [removed, setRemoved] = createSignal(0);
+  /** By the position of an added row, as the rows are keyed. */
+  const [moved, setMoved] = createSignal<number[]>([]);
   // The rows follow the mode alone: rebuilt on every change of the draft,
   // they would lose the field being typed in and their open settings.
   const mode = createMemo(() => draft().mode);
@@ -711,9 +709,13 @@ export function CoreAgentsStep(props: {
                   control={props.control}
                   pick={role().pick}
                   onPick={(patch) => changeAddedPick(index, patch)}
-                  removed={removed()}
+                  moved={moved()[index]}
                   onRemove={() => {
-                    setRemoved((count) => count + 1);
+                    setMoved((counts) =>
+                      draft().added.map(
+                        (_, at) => (counts[at] ?? 0) + (at >= index ? 1 : 0),
+                      ),
+                    );
                     changeDraft({
                       added: draft().added.filter((_, at) => at !== index),
                     });

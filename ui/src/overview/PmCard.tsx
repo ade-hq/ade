@@ -23,7 +23,7 @@ import {
 } from "../core/CoreRoster";
 import type { ProjectTerminalActions } from "../core/ProjectTerminals";
 import { useRoleRecovery } from "../core/RoleControl";
-import { rosterModel } from "../core/roster-model";
+import { roleModel, rosterModel } from "../core/roster-model";
 import { roleStateLabel } from "../core/RoleTabHeader";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
@@ -254,10 +254,14 @@ export function CorePmCard(props: {
   };
   const modelTooltip = () => {
     const label = modelLabel();
-    const id = model()?.model;
+    const id = roleModel(model());
     return id && !label.includes(id) ? `${label}\n${id}` : label;
   };
   const { account } = createRoleAccount(props.controls, terminal);
+  const local = () => {
+    const role = terminal()?.agent?.role_id;
+    return Boolean(role && props.controls.savedModel(role).local);
+  };
   const recovery = useRoleRecovery(() => terminal()?.agent?.role_id);
   return (
     <Card
@@ -303,7 +307,7 @@ export function CorePmCard(props: {
                 <ClientName client={terminal()?.agent?.client ?? role().client}>
                   <span
                     class="ov-picker-value"
-                    {...modelIdAttributes(model()?.model)}
+                    {...modelIdAttributes(roleModel(model()))}
                   >
                     <span class="ov-picker-label" title={modelTooltip()}>
                       {modelLabel()}
@@ -326,7 +330,9 @@ export function CorePmCard(props: {
                     <span>{roleStateLabel(current(), recovery())}</span>
                     <span class="ov-pm-account">
                       <span translate="no">
-                        {account() ?? strings.team.noAccount}
+                        {local()
+                          ? strings.terminal.single.local.source
+                          : (account() ?? strings.team.noAccount)}
                       </span>
                     </span>
                   </p>

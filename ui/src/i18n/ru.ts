@@ -1982,6 +1982,8 @@ export const ru: typeof en = {
         client: (version: string) =>
           `Нужен OpenCode ${version}. Установите его и попробуйте снова.`,
         selection: "Проверьте адрес сервера и выберите модель.",
+        recheck: (check: string) =>
+          `Сервер нужно проверить снова: нажмите «${check}» у его адреса.`,
         route: (model: string) =>
           `OpenCode не принял модель ${model}. Агент не запущен.`,
       },
