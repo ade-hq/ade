@@ -8,7 +8,7 @@ import {
   test,
   type APIRequestContext,
   type Page,
-  type WebSocket,
+  type WebSocket as OpenSocket,
 } from "@playwright/test";
 
 const fixture = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
@@ -24,47 +24,14 @@ async function link(request: APIRequestContext, change: string) {
   expect(answer.ok()).toBe(true);
 }
 
-/**
- * The sockets that the page has neither closed nor lost, by their number. The
- * other side of a cut link never answers a farewell, and a browser holds such a
- * socket on after the page has closed it: Chromium for 60 s, WebKit for 5 s.
- */
-const held = (page: Page) =>
-  page.evaluate(() => [
-    ...(Reflect.get(globalThis, "phoneSockets") as Set<number>),
-  ]);
-
-function countSockets(page: Page) {
-  return page.addInitScript(() => {
-    const sockets = new Set<number>();
-    Reflect.set(globalThis, "phoneSockets", sockets);
-    const Plain = globalThis.WebSocket;
-    let opened = 0;
-    globalThis.WebSocket = class extends Plain {
-      readonly #number = (opened += 1);
-      constructor(url: string | URL, protocols?: string | string[]) {
-        super(url, protocols);
-        sockets.add(this.#number);
-        this.addEventListener("close", () => sockets.delete(this.#number));
-      }
-      override close(code?: number, reason?: string) {
-        sockets.delete(this.#number);
-        if (code === undefined) super.close();
-        else super.close(code, reason);
-      }
-    };
-  });
-}
-
 /** Pairs a phone whose way to the relay is the link, and opens the project. */
 async function phone(page: Page, request: APIRequestContext, trip: number) {
   /** The sockets to the relay that are open, in the order they were opened. */
-  const open: WebSocket[] = [];
+  const open: OpenSocket[] = [];
   page.on("websocket", (socket) => {
     open.push(socket);
     socket.on("close", () => open.splice(open.indexOf(socket), 1));
   });
-  await countSockets(page);
   await link(request, `round-trip=${String(trip)}`);
   const offer = await request.post("/_phone-e2e/offer");
   expect(offer.ok()).toBe(true);
@@ -105,152 +72,144 @@ const show = (page: Page) =>
     document.dispatchEvent(new Event("visibilitychange"));
   });
 
-test("a connection that lives is kept after a return and after a double one", async ({
+type Mark = { at: number; what: string; socket?: number };
+
+// ADE-676, a probe, never merged: a return after the relay's side has closed the
+// socket. Which further sockets of the phone's key live beside the new
+// connection, and whether the terminal goes on being drawn meanwhile.
+const which = process.env.ADE_PROBE_PAGE ?? "?";
+
+test("the rounds of a return after the relay closed the socket", async ({
   page,
   request,
+  browserName,
 }) => {
-  const open = await phone(page, request, 100);
-  const [kept] = open;
-  await page.getByRole("tab", { name: "Terminals" }).click();
-  const terminals = page.locator(".project-terminals");
-  await terminals.getByRole("button", { name: "New terminal" }).click();
-  const screen = terminals.locator(".terminal-screen");
-  await expect(screen).toHaveAttribute("data-attachment", "attached");
-  // It is made 100 columns wide and then fitted to the phone.
-  await expect(screen).not.toHaveAttribute("data-cols", "100");
-  const size = await screen.getAttribute("data-cols");
-  // Whatever the page says of its connection from here on, however briefly.
-  await page.evaluate(() => {
-    const said: string[] = [];
-    Reflect.set(globalThis, "phoneSaid", said);
+  test.setTimeout(280_000);
+  await page.addInitScript(() => {
+    const shared = globalThis as { adeMarks?: Mark[] };
+    const marks = (shared.adeMarks ??= []);
+    const mark = (what: string, socket?: number) =>
+      marks.push({ at: performance.now(), what, socket });
+    const numbers = new WeakMap<WebSocket, number>();
+    let count = 0;
+    const Plain = globalThis.WebSocket;
+    const close = Plain.prototype.close;
+    Plain.prototype.close = function (code?: number, reason?: string) {
+      mark("close()", numbers.get(this));
+      if (code === undefined) close.call(this);
+      else close.call(this, code, reason);
+    };
+    globalThis.WebSocket = class extends Plain {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        count += 1;
+        const socket = count;
+        numbers.set(this, socket);
+        mark("opened", socket);
+        this.addEventListener("message", () => mark("message", socket));
+        this.addEventListener("close", () => mark("gone", socket));
+      }
+    };
+    let shown = false;
     new MutationObserver(() => {
-      const status = document.querySelector(".core-status[data-core]");
-      if (status) said.push(status.getAttribute("data-core") ?? "");
-      for (const view of document.querySelectorAll(".terminal-screen"))
-        if (view.getAttribute("data-attachment") === "detached")
-          said.push("terminal detached");
-    }).observe(document.body, {
-      attributes: true,
+      const now = !!document.querySelector(".core-status[data-core]");
+      if (now !== shown) mark(now ? "line" : "line gone");
+      shown = now;
+    }).observe(document, { childList: true, subtree: true });
+    new MutationObserver((changes) => {
+      if (
+        changes.some(({ target }) =>
+          (target instanceof Element ? target : target.parentElement)?.closest(
+            ".terminal-screen",
+          ),
+        )
+      )
+        mark("drawn");
+    }).observe(document, {
+      characterData: true,
       childList: true,
       subtree: true,
     });
   });
-
-  for (const returns of [1, 2]) {
-    for (let time = 0; time < returns; time += 1) {
-      await hide(page);
-      await show(page);
-    }
-    // Longer than the dial would need, and than the line waits.
-    await page.waitForTimeout(3_000);
-    expect(open, `after ${String(returns)} returns`).toEqual([kept]);
-  }
-
-  expect(await screen.getAttribute("data-cols")).toBe(size);
-  // The relay delivers to the newest socket of the phone's key: this change
-  // reaches the page only if that is the kept one again.
-  const notice = await request.post("/_phone-e2e/notification");
-  expect(notice.ok()).toBe(true);
-  await expect(
-    terminals
-      .getByRole("tablist", { name: "Active terminal" })
-      .getByRole("tab"),
-  ).toHaveCount(2);
-  expect(open).toEqual([kept]);
-  expect(
-    await page.evaluate(() => Reflect.get(globalThis, "phoneSaid") as string[]),
-  ).toEqual([]);
-});
-
-test("a connection cut without a sign is replaced; until then a press is not lost sight of and its text stays", async ({
-  page,
-  request,
-}, info) => {
-  // The dial takes about five trips, so the 2 s of the line pass before it is up.
-  await phone(page, request, 700);
-  const [old] = await held(page);
-  await page.getByRole("tab", { name: "Worktree", exact: true }).click();
-  const panel = page.getByRole("tabpanel", { name: "Worktree", exact: true });
-  await panel
-    .getByRole("button", { name: "New worktree", exact: true })
-    .click({ timeout: 20_000 });
-  const form = panel.locator("form.wt-create");
-  const task = form.getByLabel("Task folder", { exact: true });
-  const create = form.getByRole("button", { name: "Create", exact: true });
-
-  await test.step("a press on the dead link", async () => {
-    await task.fill("typed-before-the-cut");
-    await hide(page);
-    await link(request, "cut=silent");
-    await show(page);
-    await create.click();
-    await expect(line(page)).toHaveAttribute("data-core", "connecting", {
-      timeout: 10_000,
-    });
-    await page.screenshot({ path: info.outputPath("return-connecting.png") });
-    await expect(form).toContainText("It is not known whether adehq did this", {
-      timeout: 20_000,
-    });
-    await expect(line(page)).toHaveCount(0, { timeout: 20_000 });
-    await expect(task).toHaveValue("typed-before-the-cut");
-    await page.screenshot({ path: info.outputPath("return-unknown.png") });
-  });
-  // The old connection says farewell first, which nobody answers, and then its
-  // socket is closed.
-  await expect
-    .poll(async () => (await held(page)).length, { timeout: 20_000 })
-    .toBe(1);
-  expect(await held(page)).not.toContain(old);
-
-  await test.step("a press while the line shows", async () => {
-    await task.fill("typed-under-the-line");
-    await hide(page);
-    await link(request, "cut=silent");
-    await show(page);
-    await expect(line(page)).toHaveAttribute("data-core", "connecting", {
-      timeout: 10_000,
-    });
-    await create.click();
-    await expect(form).toContainText("No connection to the adehq core");
-    await expect(line(page)).toHaveCount(0, { timeout: 20_000 });
-    await expect(form).not.toContainText("No connection to the adehq core");
-    await expect(task).toHaveValue("typed-under-the-line");
-  });
-
-  // Neither press was sent again by the page.
-  await expect(
-    panel.locator('li.core-worktree[data-task^="typed-"]'),
-  ).toHaveCount(0);
-  await create.click();
-  await expect(
-    panel.locator('li.core-worktree[data-task="typed-under-the-line"]'),
-  ).toHaveCount(1, { timeout: 20_000 });
-  await expect(
-    panel.locator('li.core-worktree[data-task^="typed-"]'),
-  ).toHaveCount(1);
-});
-
-test("a socket closed while the page was hidden leaves one working connection", async ({
-  page,
-  request,
-}) => {
-  const open = await phone(page, request, 100);
-  const [old] = open;
+  await phone(page, request, 100);
   await page.getByRole("tab", { name: "Terminals" }).click();
   const terminals = page.locator(".project-terminals");
-  await hide(page);
-  await link(request, "cut=closed");
-  await show(page);
-  await expect
-    .poll(() => open.length === 1 && open[0] !== old, { timeout: 20_000 })
-    .toBe(true);
-  await expect(line(page)).toHaveCount(0, { timeout: 20_000 });
-  // A request and its events go through.
   await terminals.getByRole("button", { name: "New terminal" }).click();
   await expect(terminals.locator(".terminal-screen")).toHaveAttribute(
     "data-attachment",
     "attached",
-    { timeout: 20_000 },
   );
-  await expect.poll(() => open.length, { timeout: 20_000 }).toBe(1);
+  await terminals.locator("textarea.xterm-helper-textarea").focus();
+  await page.keyboard.type("while sleep 0.25; do date +%T.%N; done");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(3_000);
+
+  const trips = [100, 300, 100, 300, 100, 300, 100, 300, 100, 300];
+  const returned: number[] = [];
+  for (const trip of trips) {
+    await link(request, `round-trip=${String(trip)}`);
+    await hide(page);
+    await link(request, "cut=closed");
+    returned.push(await page.evaluate(() => performance.now()));
+    await show(page);
+    await page.waitForTimeout(7_000);
+  }
+  const marks = await page.evaluate(
+    () => (globalThis as { adeMarks?: Mark[] }).adeMarks ?? [],
+  );
+  const end = await page.evaluate(() => performance.now());
+  const say = (text: string) => {
+    console.log(`ADE-676 ${browserName} ${which} ${text}`);
+  };
+  const seconds = (at: number | undefined, from: number) =>
+    at === undefined ? "never" : `${((at - from) / 1000).toFixed(1)}`;
+  const of = (socket: number | undefined, what: string) =>
+    marks.find((mark) => mark.socket === socket && mark.what === what)?.at;
+  const ended = (socket: number | undefined) =>
+    Math.min(
+      of(socket, "close()") ?? Number.POSITIVE_INFINITY,
+      of(socket, "gone") ?? Number.POSITIVE_INFINITY,
+    );
+  let late = 0;
+  let beside = 0;
+  let silences = 0;
+  for (const [round, from] of returned.entries()) {
+    const until = returned[round + 1] ?? end;
+    const inside = marks.filter(({ at }) => at >= from && at < until);
+    const up = inside.find(({ what }) => what === "answered hello")?.at;
+    if (up === undefined) {
+      say(`round ${String(round + 1)}: no new connection`);
+      continue;
+    }
+    // iroh hears of the cut before the page is seen again.
+    const sockets = marks.filter(
+      ({ at, what }) => what === "opened" && at > from - 500 && at < until,
+    );
+    const lives = sockets.filter(({ socket }) => ended(socket) > up);
+    late += sockets.filter(({ at }) => at > up).length;
+    beside += Math.max(0, lives.length - 1);
+    const drawn = inside
+      .filter(({ at, what }) => what === "drawn" && at >= up)
+      .map(({ at }) => at);
+    const gaps = [...drawn, until]
+      .map((at, index) => ({
+        from: drawn[index - 1] ?? up,
+        long: at - (drawn[index - 1] ?? up),
+      }))
+      .filter(({ long }) => long > 1_000);
+    silences += gaps.length;
+    say(
+      `round ${String(round + 1)} +${String(trips[round])} new up ${seconds(up, from)}; sockets ${sockets
+        .map(({ at, socket }) => {
+          const over = ended(socket);
+          return `${String(socket)} from ${seconds(at, from)} to ${over < until ? seconds(over, from) : "the next return"}`;
+        })
+        .join(
+          ", ",
+        )}; terminal still for over 1 s: ${gaps.map((gap) => `${(gap.long / 1000).toFixed(1)} s from ${seconds(gap.from, from)}`).join(", ") || "never"}`,
+    );
+  }
+  say(
+    `IN ALL ${String(returned.length)} returns: ${String(late)} further sockets opened after the new connection was up, ${String(beside)} living beside it, ${String(silences)} times still`,
+  );
 });
