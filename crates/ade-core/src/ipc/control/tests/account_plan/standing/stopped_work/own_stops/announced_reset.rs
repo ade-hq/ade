@@ -137,6 +137,63 @@ async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn observed_the_one_try_does_not_start_and_nothing_is_read() {
+    let (core, pair, worker, reset) = stopped_with_nowhere_to_go(true).await;
+    let starts = ends_at_its_start(&core, None);
+    let say = |at: &str| {
+        eprintln!("835B {at} record {}", worker.work.ended(&core));
+        for (to, text) in worker.work.told(&core) {
+            eprintln!("835B {at} stopped-letter to {} : {text:?}", to["event"]);
+        }
+        for (_, text) in worker.work.notices(&core, "recovery_failed") {
+            eprintln!("835B {at} failed-letter : {text:?}");
+        }
+        let db = core.db();
+        let sql =
+            "SELECT r.key || ': ' || m.text FROM messages m JOIN roles r ON r.id = m.to_role_id
+                   WHERE json_extract(m.notice, '$.event') = 'recovery_failed'";
+        let mut rows = db.prepare(sql).unwrap();
+        for letter in rows.query_map([], |row| row.get::<_, String>(0)).unwrap() {
+            eprintln!("835B {at} any-failed-letter {:?}", letter.unwrap());
+        }
+        drop(rows);
+        drop(db);
+        let row = "SELECT state, wait_reason, wait_due_at, attempts, reason FROM recovery_episodes";
+        let row: (String, Option<String>, Option<i64>, i64, Option<String>) = core
+            .db()
+            .query_row(row, [], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .unwrap();
+        eprintln!("835B {at} episode {row:?}");
+    };
+    say("before");
+    past_reset(&core, reset, || {}).await;
+    one_try(&core, &starts, &pair.first).await;
+    two_looks(&core).await;
+    say("after the try");
+    under_lock(&core, || {
+        let day = "UPDATE recovery_episodes SET wait_started_at = wait_started_at - 90000000,
+                   due_at = 0 WHERE state = 'waiting'";
+        core.db().execute(day, []).unwrap();
+    });
+    wait("the end of the recovery", || {
+        let closed = "recovery_episodes WHERE closed_at IS NOT NULL";
+        (counted_rows(&core, closed) == 1).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    say("after a day");
+    assert_eq!(starts.lock().unwrap().len(), 1);
+}
+
 /// Event: the client of that try meets the limit and names a new time. The agent waits for that
 /// one, and once it has passed there is one try again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
