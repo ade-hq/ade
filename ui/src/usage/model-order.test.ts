@@ -3,7 +3,7 @@ import type {
   Local_models_memory_fit as MemoryFit,
   Local_models_reviewed_fit as ReviewedFit,
 } from "../ipc/wire.generated";
-import { orderModels } from "./model-order";
+import { collapsedLength, orderModels } from "./model-order";
 
 const catalogue = [
   { name: "Qwen4-35B-A3B" },
@@ -132,4 +132,25 @@ test("the order returns the same model objects, each once, and leaves the input 
   expect(new Set(order.models)).toEqual(new Set(catalogue));
   expect(order.first).toBe(catalogue[0]);
   expect(input).toEqual(catalogue);
+});
+
+test("the collapsed catalogue reaches down to the recommended model, at least three", () => {
+  const belowTight = orderModels(
+    catalogue,
+    estimates({
+      "Qwen4-35B-A3B": "tight",
+      "Qwen3.8-27B": "tight",
+      "Inkling-2-Mini": "tight",
+      "Gemma 4 E4B": "insufficient",
+      "Gemma 4 12B": "fits",
+    }),
+  );
+  expect(belowTight.first?.name).toBe("Gemma 4 12B");
+  expect(collapsedLength(belowTight)).toBe(4);
+  const near = orderModels(
+    catalogue,
+    estimates({ "Qwen4-35B-A3B": "tight", "Qwen3.8-27B": "fits" }),
+  );
+  expect(collapsedLength(near)).toBe(3);
+  expect(collapsedLength(orderModels(catalogue, undefined))).toBe(3);
 });

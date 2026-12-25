@@ -26,7 +26,7 @@ import { language, strings } from "../strings";
 import { installRunning } from "./engine-rows";
 import { EngineFacts, Engines, SimpleEngines } from "./Engines";
 import { formatDecimalSize, formatVramSize } from "./local-model-size";
-import { orderModels } from "./model-order";
+import { collapsedLength, orderModels } from "./model-order";
 import { LlamaModelActions, ManagedLlama } from "./ManagedLlama";
 import { installing, managedFailure, ManagedOllama } from "./ManagedOllama";
 import "./local-models.css";
@@ -219,12 +219,13 @@ function ReviewedCatalogue(props: {
   additionalRows: JSX.Element;
 }) {
   const [expanded, setExpanded] = createSignal(false);
-  const featured = 3;
   // Models that fit this computer come first (local-models.md, Catalogue and
-  // hardware fit), so the collapsed catalogue shows them.
+  // hardware fit), and the collapsed catalogue reaches the recommended one.
   const order = createMemo(() => orderModels(props.models, props.fit));
   const shown = () =>
-    expanded() ? order().models : order().models.slice(0, featured);
+    expanded()
+      ? order().models
+      : order().models.slice(0, collapsedLength(order()));
   const count = () => props.models.length + props.additionalCount;
   return (
     <section class="card local-models-list" aria-labelledby="reviewed-models">
@@ -272,7 +273,12 @@ function ReviewedCatalogue(props: {
           <Show when={expanded()}>{props.additionalRows}</Show>
         </ul>
       </Show>
-      <Show when={props.models.length > featured || props.additionalCount}>
+      <Show
+        when={
+          props.models.length > collapsedLength(order()) ||
+          props.additionalCount
+        }
+      >
         <button
           type="button"
           aria-expanded={expanded() ? "true" : "false"}

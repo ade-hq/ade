@@ -5,7 +5,8 @@
 // counts as enough memory (local-engines.md 2.2), so it stays with the models
 // that do not fit. The recommendation is the first model that fits with room
 // to spare: the estimate assumes 4,096 tokens and an agent needs more, so a
-// tight fit is never recommended.
+// tight fit is never recommended. The collapsed catalogue reaches down to the
+// recommended model, so tight fits above it never hide it.
 import type {
   Local_models_memory_fit as MemoryFit,
   Local_models_reviewed_fit as ReviewedFit,
@@ -40,4 +41,14 @@ export function orderModels<Model extends { name: string }>(
     fitting: head.length,
     first: head.find((model) => estimate(model) === "fits"),
   };
+}
+
+/** How many models the collapsed catalogue shows when nothing pushes it longer. */
+const featuredModels = 3;
+
+/** The length of the collapsed catalogue: down to the recommended model, at least `featuredModels`. */
+export function collapsedLength<Model>(order: ModelOrder<Model>): number {
+  const recommended =
+    order.first === undefined ? 0 : order.models.indexOf(order.first) + 1;
+  return Math.max(featuredModels, recommended);
 }
