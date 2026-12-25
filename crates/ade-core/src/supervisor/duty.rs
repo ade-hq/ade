@@ -276,13 +276,16 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
         if matches!(crate::pick::Hold::on(store, account, now()), Ok(None)) {
             return true;
         }
-    } else if !matches!(
+    } else if matches!(
         reason,
         Some("limit" | "reading" | "gate" | "sign_in" | "sign_in_check" | "model_overloaded")
     ) {
+        if matches!(store.account(account), Ok(Some(record)) if record.changed_at() > checked) {
+            return true;
+        }
+    } else if reason != Some("busy") {
+        // A busy wait hears the other accounts only: its own is looked at by its probe time.
         return false;
-    } else if matches!(store.account(account), Ok(Some(record)) if record.changed_at() > checked) {
-        return true;
     }
     // Another account of the plan, changed since and not known to be full.
     other_accounts(store, &episode.project_id, account)

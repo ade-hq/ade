@@ -547,3 +547,105 @@ async fn a_plan_saved_while_the_recovery_gives_up_is_heard() {
     read(&core, first, 20);
     goes_on(&core, &agent, first);
 }
+
+/// The open wait for something that passes: when it looks next, and the attempts admitted.
+fn busy_wait(core: &Core) -> Option<(i64, i64)> {
+    let row = "SELECT due_at, attempts FROM recovery_episodes
+               WHERE closed_at IS NULL AND state = 'waiting' AND wait_reason = 'busy'";
+    core.db()
+        .query_row(row, [], |row| Ok((row.get(0)?, row.get(1)?)))
+        .ok()
+}
+
+/// Event: after a reboot the agent's account is full and the Codex of the next one says nothing
+/// about its settings. Then another account of the plan is read with room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_for_a_silent_codex_goes_on_when_another_account_gets_room() {
+    let mut core = Core::start_with_config(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 60000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n\
+         recovery_tick_ms = 50\n",
+    );
+    let processes = Arc::new(RebootCodexProcesses {
+        machine: core.machine.clone(),
+        program: core.root.path().canonicalize().unwrap().join("bin/codex"),
+        interactive: Mutex::default(),
+    });
+    core.service().set_test_codex_processes(processes.clone());
+    let launches = fake_codex_with_hooks(&core, |_| {}, {
+        let processes = Arc::downgrade(&processes);
+        move |pid, _| {
+            let processes = processes.upgrade().unwrap();
+            let stamp = processes.live_stamp(pid).unwrap();
+            let mut interactive = processes.interactive.lock().unwrap();
+            interactive.insert(pid, stamp.start);
+        }
+    });
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let own = Account::create_codex(&mut owner, "codex-own").await;
+    let silent = Account::create_codex(&mut owner, "codex-silent").await;
+    let third = Account::create_codex(&mut owner, "codex-third").await;
+    for account in [&own, &silent, &third] {
+        account.catalogue(&["gpt-6.2-sol"]);
+        account.reading(&core, 20, now() + RESET);
+    }
+    let all = [(&own, None), (&silent, None), (&third, None)];
+    plan(&core, &project, &all, &[], true);
+    let args = json!({"project_id":project, "role":{"key":"worker","title":"Worker"},
+        "client":"codex", "cwd":{"kind":"project"}});
+    let started = ok(&owner.mutation("agent.start", args, Uuid::now_v7()).await).clone();
+    assert_account(&started, &own);
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&own, &launch);
+    let terminal = &started["terminal"];
+    wait("the running Codex generation", || {
+        terminal_generation(&core, terminal, 1)
+    })
+    .await;
+    let host = processes.live_stamp(launch.pid).unwrap();
+    report_codex(&core, terminal, &launch, host, false).await;
+    wait("a session that can be resumed", || {
+        (adapter(&core, terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
+    reboot_policy(&mut owner, &started).await;
+    read(&core, &own, 100);
+    read(&core, &third, 100);
+    fs::write(silent.home.join(SAYS_NOTHING), "").unwrap();
+    tokio::time::timeout(BOUND, async {
+        owner.stream.shutdown().await?;
+        tokio::io::copy(&mut owner.stream, &mut tokio::io::sink()).await
+    })
+    .await
+    .expect("the old owner disconnects")
+    .unwrap();
+    drop(owner);
+    core.restart_with_codex_processes(Some(processes.clone()));
+    let looks = || tokio::time::sleep(Duration::from_secs(1));
+
+    // The look that found Codex silent brings no other by itself.
+    let (first, tried) = wait("a recovery that waits", || busy_wait(&core)).await;
+    assert_eq!(tried, 0);
+    looks().await;
+    assert_eq!(busy_wait(&core), Some((first, 0)));
+
+    // A change that gives nothing is looked at once, and uses no attempt.
+    read(&core, &silent, 20);
+    let again = wait("the look", || {
+        busy_wait(&core).filter(|(due, _)| *due != first)
+    })
+    .await;
+    assert_eq!(again.1, 0);
+    looks().await;
+    assert_eq!(busy_wait(&core), Some(again));
+    assert!(launches.try_recv().is_err());
+
+    read(&core, &third, 20);
+    let resumed = launches.recv_timeout(BOUND).expect("the agent goes on");
+    assert_eq!(resumed.session, launch.session);
+    assert_eq!(
+        resumed.env.get(OsStr::new("CODEX_HOME")),
+        Some(third.home.as_os_str())
+    );
+}
