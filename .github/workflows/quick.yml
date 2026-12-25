@@ -195,6 +195,12 @@ jobs:
       - name: Keep the files of the Rust tests in memory
         shell: bash
         run: bash scripts/ci/tests-in-memory.sh
+      - name: Probe, the same cases beside a stopped disk
+        if: matrix.suite == 'workspace'
+        shell: bash
+        run: |
+          cargo test --locked -p ade-core --features ade-core/sandbox --test conformance --no-run
+          bash scripts/ci/probe-734.sh stall
       - name: Probe, sample the folder and the free memory
         shell: bash
         run: |
@@ -232,10 +238,6 @@ jobs:
         if: always()
         shell: bash
         run: bash scripts/ci/probe-734.sh report
-      - name: Probe, the same cases beside a stopped disk
-        if: matrix.suite == 'workspace'
-        shell: bash
-        run: bash scripts/ci/probe-734.sh stall
       # ADE-86: with a marker file in a temporary HOME and CI unset, as on the owner's workstation,
       # every test entry point refuses, and the escape lets through one named script or spec.
       - name: Prove the local-test guard

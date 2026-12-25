@@ -32,13 +32,14 @@ refused)
 stall)
   bin=$(find "$PWD/target/debug" -type f -perm -u+x -name 'conformance-*' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2)
   echo "PROBE734 binary $bin"
+  find "$PWD/target/debug" -type f -perm -u+x \( -name 'ade-core*' -o -name 'ade-replay*' \) -printf 'PROBE734 size %k KiB %f\n' | sort -u
   command -v dmsetup >/dev/null || sudo apt-get install -y dmsetup >/dev/null
   truncate -s 1G "$RUNNER_TEMP/disk.img"
   loop=$(sudo losetup -f --show "$RUNNER_TEMP/disk.img")
   sudo dmsetup create probe734 --table "0 $(sudo blockdev --getsz "$loop") linear $loop 0"
   sudo mkfs.ext4 -q /dev/mapper/probe734
   # The default folder of the tests' files is now on a disk that can be stopped.
-  sudo umount /tmp/t && rmdir /tmp/t
+  sudo umount /tmp/t && rmdir /tmp/t || exit 1
   sudo mount /dev/mapper/probe734 /tmp && sudo chmod 1777 /tmp
   # The setting itself on top of it, as in the job.
   GITHUB_ENV=/dev/null bash scripts/ci/tests-in-memory.sh || exit 1

@@ -11,9 +11,9 @@ size=4g
 
 mkdir -m 700 "$folder"
 sudo mount -t tmpfs -o "size=$size,mode=700,uid=$(id -u),gid=$(id -g)" tmpfs "$folder"
-if [[ $(findmnt -no FSTYPE --mountpoint "$folder") != tmpfs || ! -w $folder ]]; then
+if ! mountpoint -q "$folder" || [[ $(stat -f -c %T "$folder") != tmpfs || ! -w $folder ]]; then
   echo "::error::$folder is no tmpfs that the tests can write to" >&2
   exit 1
 fi
-findmnt --mountpoint "$folder"
+df -h "$folder"
 echo "TMPDIR=$folder" >> "$GITHUB_ENV"
