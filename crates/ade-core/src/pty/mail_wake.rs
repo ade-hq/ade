@@ -154,6 +154,14 @@ pub(super) fn stood_since(process: &Running, adapter: &Generation) -> Option<i64
     (failed || stands(adapter, &state)).then_some(end.at)
 }
 
+/// Whether a request of the agent went without its answer at `since` or later: the person may have
+/// given it then.
+pub(super) fn answer_lost(process: &Running, since: i64) -> bool {
+    let monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+    let lost = monitor.as_ref().and_then(Monitor::lost_answer);
+    lost.is_some_and(|at| at >= since)
+}
+
 /// Asks the tab's server whether the agent's session only waits, as a line asks right before it
 /// goes. The answer comes later, since the server can take seconds and the caller holds the store.
 /// Without the thread the asking fails.

@@ -81,8 +81,9 @@ struct Snapshot {
     answering: BTreeSet<String>,
     /// Requests that are settled. OpenCode says so before it takes them from its list.
     settled: BTreeSet<String>,
-    /// The requests that waited for the person and that no answer has been told of.
-    waiting_for: BTreeSet<String>,
+    /// The requests that waited for the person and that no answer has been told of, each with the
+    /// time a look first found it gone from the server's lists.
+    waiting_for: BTreeMap<String, Option<i64>>,
     /// When the server took the person's last answer to one of them.
     replied: Option<i64>,
     confirmed: bool,
@@ -156,13 +157,26 @@ impl Snapshot {
                 || at.duration_since(since) >= AUTO_REPLY
             {
                 waits.get_or_insert_with(|| Unanswered::read(request, false));
-                self.waiting_for.insert(id.to_owned());
+                self.waiting_for.entry(id.to_owned()).or_default();
             }
             asked.insert(id.to_owned(), since);
         }
         self.asked = asked;
-        let forms_open = forms.iter().filter_map(|form| form["id"].as_str());
-        self.waiting_for.extend(forms_open.map(str::to_owned));
+        for id in forms.iter().filter_map(|form| form["id"].as_str()) {
+            self.waiting_for.entry(id.to_owned()).or_default();
+        }
+        let listed: BTreeSet<_> = permissions
+            .iter()
+            .chain(forms)
+            .map(|request| request["id"].as_str().unwrap_or_default())
+            .collect();
+        for (id, gone) in &mut self.waiting_for {
+            if listed.contains(id.as_str()) {
+                *gone = None;
+            } else {
+                gone.get_or_insert_with(now);
+            }
+        }
         waits.or_else(|| forms.first().map(|form| Unanswered::read(form, true)))
     }
 
@@ -448,6 +462,13 @@ impl Monitor {
     pub(crate) fn replied(&self) -> Option<i64> {
         let snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
         snapshot.replied
+    }
+
+    /// When a look last found that a request had gone and no answer to it had been heard, as when
+    /// the event stream misses it.
+    pub(crate) fn lost_answer(&self) -> Option<i64> {
+        let snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        snapshot.waiting_for.values().copied().flatten().max()
     }
 
     /// When the person's "no" to a request ended the last turn. `None`: it ended otherwise.
@@ -881,8 +902,11 @@ fn receive_event(
     if let Some(id) = settles(event) {
         let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
         snapshot.settle(id);
-        if snapshot.waiting_for.remove(id) {
-            snapshot.replied = snapshot.replied.max(event["created"].as_i64());
+        // An answer without a time says nothing of when it was given, and stays missed.
+        if let Some(at) = event["created"].as_i64()
+            && snapshot.waiting_for.remove(id).is_some()
+        {
+            snapshot.replied = snapshot.replied.max(Some(at));
         }
         look = true;
     }

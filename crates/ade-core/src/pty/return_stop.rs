@@ -548,7 +548,9 @@ impl Manager {
             .then(|| millis(&adapter.binding.state_since).ok())
             .flatten()
             .unwrap_or_default();
-        let over = super::mail_wake::stood_since(process, &adapter);
+        // Uncertain means the agent stays.
+        let over = super::mail_wake::stood_since(process, &adapter)
+            .filter(|_| !super::mail_wake::answer_lost(process, at));
         let bound = service.worker_ended_quiet_ms;
         let found = next(
             at,

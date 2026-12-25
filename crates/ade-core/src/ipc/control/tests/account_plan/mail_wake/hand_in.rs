@@ -305,6 +305,22 @@ async fn a_yes_after_the_hand_in_leaves_an_opencode_worker_running() {
     assert!(lead.listed_as_running_on());
 }
 
+/// Event: the same, and the answer never reaches the core, as when its event stream drops. Nothing
+/// says when it was given, so the worker stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_that_goes_without_its_answer_keeps_an_opencode_worker() {
+    if !starts() {
+        return;
+    }
+    let (lead, _ade, _) = handed_in_past_a_request().await;
+    lead.server.0.lock().unwrap().permissions.clear();
+    lead.reaches(AdapterState::Running).await;
+    lead.later(QUIET);
+    lead.ends("succeeded").await;
+    lead.runs_on().await;
+    assert!(lead.listed_as_running_on());
+}
+
 /// Event: a message the person sent before the hand-in starts its turn as the one before ends, and
 /// the core has not heard of that start yet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
