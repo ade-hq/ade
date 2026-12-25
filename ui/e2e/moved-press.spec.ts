@@ -498,15 +498,80 @@ test.describe("a finger", { tag: "@chromium" }, () => {
     expect(await clicks(page)).toEqual(["other"]);
     await accessKey();
     expect(await clicks(page)).toEqual(["other"]);
-    // A screen reader's activation reaches the page as a mouse's press and click. Stop now stands
-    // where the finger was lifted, so this one lands there.
-    await page.waitForTimeout(500);
-    await page.locator("#other").click();
-    expect(await clicks(page)).toEqual(["other"]);
     await page
       .locator("#other")
       .evaluate((other: HTMLElement) => other.click());
     expect(await clicks(page)).toEqual(["other"]);
+  });
+
+  // A screen reader's activation reaches the page as a mouse's press and click too.
+  test("after a tap without a click, a pen and a mouse at the same place press", async ({
+    page,
+  }) => {
+    await stand(page, `${rows}${stop}${button}`);
+    await tap(page, "#go");
+    expect(await clicks(page)).toEqual(["go"]);
+    await page
+      .locator("#go")
+      .evaluate((go: HTMLElement) =>
+        go.addEventListener("touchend", (event) => event.preventDefault()),
+      );
+    await tap(page, "#go");
+    expect(await clicks(page)).toEqual([]);
+    // Stop now stands where the finger was lifted.
+    const at = await middle(page, "#other");
+    const session = await page.context().newCDPSession(page);
+    for (const type of ["mousePressed", "mouseReleased"] as const)
+      await session.send("Input.dispatchMouseEvent", {
+        type,
+        x: at.x,
+        y: at.y,
+        button: "left",
+        clickCount: 1,
+        pointerType: "pen",
+      });
+    expect(await clicks(page)).toEqual(["other"]);
+    // The finger's record has ended.
+    await page.waitForTimeout(1000);
+    await page.mouse.click(at.x, at.y);
+    expect(await clicks(page)).toEqual(["other"]);
+  });
+
+  // Chromium clicks where a finger came down. WebKitGTK clicks where it was lifted, as a mouse
+  // does (by its source): here `touchend` takes Chromium's click away and the mouse makes that one.
+  test("a finger that drifted onto the button beside does not press it", async ({
+    page,
+  }) => {
+    await stand(
+      page,
+      `<style>#stand button { display: block; inline-size: 240px; block-size: 48px; margin: 0 }</style>${stop}${button}`,
+    );
+    const drift = async () => {
+      await room(page, 0);
+      const top = (await page.locator("#go").boundingBox())!.y;
+      const spot = {
+        ...(await middle(page, "#go")),
+        y: Math.round(top) + 14,
+      };
+      const touch = await fingers(page);
+      await touch("touchStart", spot);
+      // Where it came down is still on Start, and where it is lifted is on Stop.
+      await room(page, 10);
+      await touch("touchMove", { ...spot, y: spot.y - 10 });
+      await touch("touchEnd");
+      await settle(page);
+      return { x: spot.x, y: spot.y - 10 };
+    };
+    await drift();
+    expect(await clicks(page)).toEqual(["go"]);
+    await page
+      .locator("#go")
+      .evaluate((go: HTMLElement) =>
+        go.addEventListener("touchend", (event) => event.preventDefault()),
+      );
+    const lifted = await drift();
+    await page.mouse.click(lifted.x, lifted.y);
+    expect(await clicks(page)).toEqual(["go"]);
   });
 
   test("a tap on a redrawn row, or beside every control, stays the browser's", async ({

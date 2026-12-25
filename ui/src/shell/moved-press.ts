@@ -9,8 +9,12 @@ const LEFT_PX = 4;
  * (`max_touch_move_in_pixels_for_click_` in its gesture_configuration.h).
  */
 const TRAVEL_PX = 15;
-/** A finger's click can come this long after the finger is lifted, as in press.ts. */
-const CLICK_WAIT_MS = 400;
+/**
+ * A finger's record ends this long after the lift. In headless Chromium a tap's click follows the
+ * lift within 10 ms (measured). A browser that waits for a second tap holds it for up to 350 ms
+ * (Chrome and WebKit document 300 to 350), which our `width=device-width` pages do not ask for.
+ */
+const FINGER_MS = 1000;
 
 const controls =
   'button, a[href], summary, label, input[type="checkbox"], input[type="radio"], [role="option"], [role="tab"], [role="switch"]';
@@ -93,15 +97,20 @@ function fingerOf(event: PointerEvent): Finger | undefined {
 
 /** Whether the click is the lifted finger's: not the keyboard's, a screen reader's or the page's. */
 function isFingers(event: MouseEvent, lifted: MouseEvent): boolean {
-  if (!event.isTrusted) return false;
-  if ((event as Partial<PointerEvent>).pointerType === "touch") return true;
-  // An engine that sends a mouse's click after a tap does so at once, where the finger was lifted.
-  // A later one there is a mouse's or a screen reader's, after a tap that gave no click.
-  return (
-    apart(event, lifted) <= LEFT_PX &&
-    event.timeStamp - lifted.timeStamp <= CLICK_WAIT_MS
-  );
+  if (!event.isTrusted || event.timeStamp - lifted.timeStamp > FINGER_MS)
+    return false;
+  const { pointerType } = event as Partial<PointerEvent>;
+  if (pointerType === "touch") return true;
+  // WebKitGTK makes a mouse's press and click out of a tap, where the finger was lifted
+  // (`webkitWebViewBaseTouchRelease`). Nothing makes a pen's out of one.
+  return pointerType !== "pen" && apart(event, lifted) <= LEFT_PX;
 }
+
+/** The control itself, or its own label or field: a press of one is a press of the other. */
+const isSame = (control: Element, other: Element) =>
+  control === other ||
+  (control instanceof HTMLLabelElement && control.control === other) ||
+  (other instanceof HTMLLabelElement && other.control === control);
 
 const apart = (one: Point, other: Point) =>
   Math.hypot(one.clientX - other.clientX, one.clientY - other.clientY);
@@ -128,9 +137,14 @@ function stop(event: Event) {
 function answerFinger(finger: Finger, lifted: Point, event: MouseEvent) {
   const { on, press, clientX, clientY } = finger;
   const clicked = controlOf(event.target);
-  if (press && clicked === press.control) return;
-  // What it came down on is still there: the browser's choice stands, its help for a near miss too.
-  if (document.elementFromPoint(clientX, clientY) === on) return;
+  if (press && clicked && isSame(press.control, clicked)) return;
+  // What it came down on is still there, and no control gets a press that was another's: the
+  // browser's choice stands, its help for a near miss too.
+  if (
+    (!press || !clicked) &&
+    document.elementFromPoint(clientX, clientY) === on
+  )
+    return;
   const own =
     press && apart(finger, lifted) <= TRAVEL_PX && stillThere(press)
       ? press.control
