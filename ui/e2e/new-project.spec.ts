@@ -1938,6 +1938,7 @@ async function createWaitingAccount(page: Page, width: number) {
     .getByRole("button", { name: "Новый аккаунт", exact: true })
     .click();
   await setup.getByRole("button", { name: "Создать", exact: true }).click();
+  // Wait for the account resolution after the core has published account.added.
   const start = card.getByRole("button", {
     name: "Запустить «Agent»",
     exact: true,
@@ -2051,14 +2052,38 @@ test("@chromium a closed sign-in tab gives the start back while the client is si
   await expect(start).toBeEnabled();
 });
 
+test("@chromium a confirmed sign-out keeps the sign-in after its tab has ended", async ({
+  page,
+}) => {
+  const { setup, start } = await createWaitingAccount(page, 1440);
+  await setup.getByRole("button", { name: "Войти", exact: true }).click();
+  const running = setup.getByText("Завершите вход в браузере.", {
+    exact: true,
+  });
+  await expect(running).toBeVisible();
+  await addFixtureAccount(page, {
+    ...account,
+    sign_in: { ...account.sign_in, state: "signed_out" },
+  });
+  await page.evaluate(() =>
+    (window as unknown as { ADE_END_SIGN_IN: () => void }).ADE_END_SIGN_IN(),
+  );
+  await expect(running).toHaveCount(0);
+  await expect(page.locator(".saved-role-start > button")).toHaveText("Войти");
+  await expect(start).toHaveCount(0);
+});
+
 test("@chromium an account nobody has checked starts as before", async ({
   page,
 }) => {
   const card = await openWaitingAgent(page, 1440);
-  await expect(
-    card.getByRole("button", { name: "Добавить аккаунт", exact: true }),
-  ).toBeVisible();
-  // Added elsewhere, not from this card.
+  await card
+    .getByRole("button", { name: "Добавить аккаунт", exact: true })
+    .click();
+  const setup = card.getByRole("region", { name: "Аккаунты Claude Code" });
+  await setup.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await expect(setup).toHaveCount(0);
+  // Added elsewhere, not from this card's panel.
   await addFixtureAccount(page, {
     ...account,
     sign_in: {
