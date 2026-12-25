@@ -5428,33 +5428,75 @@ function wholeRows(box: Element): number {
   }).length;
 }
 
+/** The model list of a new role's form, open in the smallest window or on a phone. */
+async function openSmallList(
+  page: Page,
+  language: Language,
+  options: Result<"account.model_options">,
+  width: 800 | 390 = 800,
+) {
+  const form = await openPlanForm(
+    page,
+    "new role",
+    language,
+    {
+      previews: { new: claudeByPlan, resume: claudeByPlan },
+      models: { ...models, [claude.id]: options },
+    },
+    width,
+  );
+  await page.setViewportSize({ width, height: width === 800 ? 600 : 844 });
+  // The plan's own item names the account too and stands above it.
+  await form.account.click();
+  await page.getByRole("option", { name: claude.label }).last().click();
+  await expect(form.model).toBeEnabled();
+  await form.model.click();
+  const list = page.getByRole("listbox", {
+    name: catalogs[language].modelPicker.model,
+    exact: true,
+  });
+  await expect(list).toBeVisible();
+  return list;
+}
+
+/**
+ * Presses «Обновить», which brings nothing, and says how far the button went
+ * when the sentence came. The sentence is whole and said once.
+ */
+async function refused(page: Page, language: Language) {
+  const words = catalogs[language].modelPicker;
+  const refresh = page.getByRole("button", {
+    name: words.refresh,
+    exact: true,
+  });
+  await expect(refresh).toBeInViewport({ ratio: 1 });
+  const failed = page.locator(".model-catalog-unrefreshed[data-said]");
+  // The refresh on opening says nothing on the screen.
+  await expect(failed).toHaveCount(0);
+  const before = (await refresh.boundingBox())!;
+  await refresh.click();
+  await expect(failed).toHaveText(words.refreshFailed);
+  await expect(failed).toBeInViewport({ ratio: 1 });
+  expect(
+    await failed.evaluate(
+      (line) =>
+        line.scrollWidth <= line.clientWidth &&
+        line.scrollHeight <= line.clientHeight,
+    ),
+    "the sentence is not cut",
+  ).toBe(true);
+  await expect(page.getByText(words.refreshFailed)).toHaveCount(1);
+  const after = (await refresh.boundingBox())!;
+  return Math.hypot(after.x - before.x, after.y - before.y);
+}
+
 for (const language of ["ru", "en"] as const)
   for (const refreshable of [true, false])
     test(`At the smallest window three models stand whole under the documented names, ${refreshable ? "with" : "without"} a refresh, ${language}`, async ({
       page,
     }) => {
       const words = catalogs[language].modelPicker;
-      const form = await openPlanForm(
-        page,
-        "new role",
-        language,
-        {
-          previews: { new: claudeByPlan, resume: claudeByPlan },
-          models: { ...models, [claude.id]: documented(refreshable) },
-        },
-        800,
-      );
-      await page.setViewportSize({ width: 800, height: 600 });
-      // The plan's own item names the account too and stands above it.
-      await form.account.click();
-      await page.getByRole("option", { name: claude.label }).last().click();
-      await expect(form.model).toBeEnabled();
-      await form.model.click();
-      const list = page.getByRole("listbox", {
-        name: words.model,
-        exact: true,
-      });
-      await expect(list).toBeVisible();
+      const list = await openSmallList(page, language, documented(refreshable));
       await expect
         .poll(() => list.evaluate(wholeRows))
         .toBeGreaterThanOrEqual(3);
@@ -5470,22 +5512,82 @@ for (const language of ["ru", "en"] as const)
       await expect(list.getByText(words.documented)).toBeInViewport({
         ratio: 1,
       });
-      if (!refreshable) return;
-
-      // The refresh on opening brought nothing and says nothing on the screen.
-      const failed = page
-        .locator(".model-catalog-footer [role=status] > div")
-        .filter({ hasText: words.refreshFailed });
-      await expect(failed).toHaveCount(0);
-      await refresh.click();
-      await expect(failed).toBeInViewport({ ratio: 1 });
-      // Said once: the line on the screen is the one a screen reader hears.
-      await expect(page.getByText(words.refreshFailed)).toHaveCount(1);
-      await expect
-        .poll(() => list.evaluate(wholeRows))
-        .toBeGreaterThanOrEqual(3);
-      await page.keyboard.press("Escape");
-      await expect(list).toBeHidden();
-      await expect(failed).toBeVisible();
-      await expect(page.getByText(words.refreshFailed)).toHaveCount(1);
     });
+
+/** A list that Claude Code gave `age` milliseconds ago, whose default row takes two lines. */
+const kept = (age: number): Result<"account.model_options"> => ({
+  ...documented(true),
+  default_model: "claude-opus-5-6",
+  models: (
+    [
+      ["opus", "claude-opus-5-6"],
+      ["sonnet", "claude-sonnet-5-6"],
+      ["haiku", "claude-haiku-5-5"],
+      ["fable", "claude-fable-5-2"],
+    ] as const
+  ).map(([id, resolved_id]) => ({
+    id,
+    resolved_id,
+    output_micros_per_mtok: null,
+    efforts: null,
+  })),
+  catalog: {
+    ...documented(true).catalog!,
+    source: "vendor_client",
+    fetched_at: new Date(Date.now() - age).toISOString(),
+  },
+});
+
+const HELD = [
+  ["the documented names", () => documented(true)],
+  ["a list read today", () => kept(60_000)],
+  ["a list read on another day", () => kept(30 * 3_600_000)],
+] as const;
+
+for (const language of ["ru", "en"] as const)
+  for (const [held, options] of HELD)
+    for (const width of [800, 390] as const)
+      test(`A refused refresh is said beside the button, which stays, over ${held} at ${width}, ${language}`, async ({
+        page,
+      }) => {
+        const list = await openSmallList(page, language, options(), width);
+        await expect
+          .poll(() => list.evaluate(wholeRows))
+          .toBeGreaterThanOrEqual(3);
+        expect(await refused(page, language), "in the open menu").toBeLessThan(
+          1,
+        );
+        await expect
+          .poll(() => list.evaluate(wholeRows))
+          .toBeGreaterThanOrEqual(3);
+        await page.keyboard.press("Escape");
+        await expect(list).toBeHidden();
+        await expect(
+          page.locator(".model-catalog-unrefreshed[data-said]"),
+        ).toBeVisible();
+      });
+
+for (const language of ["ru", "en"] as const)
+  for (const [held, options] of HELD)
+    for (const width of [800, 390] as const)
+      test(`A refused refresh under the closed field leaves its button in place, over ${held} at ${width}, ${language}`, async ({
+        page,
+      }) => {
+        const list = await openSmallList(page, language, options(), width);
+        await expect(
+          page.getByRole("button", {
+            name: catalogs[language].modelPicker.refresh,
+            exact: true,
+          }),
+        ).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(list).toBeHidden();
+        // Room below the button for what comes under it.
+        await page
+          .getByRole("button", {
+            name: catalogs[language].modelPicker.refresh,
+            exact: true,
+          })
+          .evaluate((button) => button.scrollIntoView({ block: "center" }));
+        expect(await refused(page, language)).toBeLessThan(1);
+      });
