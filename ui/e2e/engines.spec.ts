@@ -1744,3 +1744,36 @@ test(
     );
   },
 );
+
+/** ADE-808: frames for the PM, on a probe branch only. */
+for (const english of [false, true])
+  for (const width of [390, 800])
+    test(
+      `frames of vLLM installed without and with a model, ${english ? "en" : "ru"} ${width}`,
+      { tag: "@chromium" },
+      async ({ page }) => {
+        const language = english ? "en" : "ru";
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 600,
+        });
+        await prepare(page, english);
+        for (const [scenario, name] of [
+          ["vllmNoModel", "installed-no-model"],
+          ["vllmOneModel", "installed-one-model"],
+        ] as const) {
+          await visit(page, scenario, english);
+          const row = page.locator('.engines-row[data-engine="vllm"]');
+          await expect(row.locator("[data-version]")).toBeVisible();
+          await row.evaluate((element) =>
+            element.scrollIntoView({ block: "center" }),
+          );
+          const path = (kind: string) =>
+            test
+              .info()
+              .outputPath(`ade808-${language}-${width}-${name}-${kind}.png`);
+          await shot(page, { path: path("page"), animations: "disabled" });
+          await shot(row, { path: path("row"), animations: "disabled" });
+        }
+      },
+    );
