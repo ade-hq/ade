@@ -360,6 +360,41 @@ fn a_client_that_brought_no_list_is_asked_again_only_by_a_refresh() {
 }
 
 #[test]
+fn a_kept_list_is_asked_for_again_only_when_it_is_a_day_old() {
+    let Some((mut fx, claude, id)) = account(answers()) else {
+        return;
+    };
+    let kept = fx.core.client.paths.dirs().cache.join("model-lists");
+    let kept = kept.join(format!("{id}.json"));
+    claude.change(|script| script.models = vec!["sonnet", "fable"]);
+    // Read again after a restart, the list has the age that its file tells.
+    let mut aged = |age: i64| {
+        let mut list: Value = serde_json::from_slice(&fs::read(&kept).unwrap()).unwrap();
+        list["read_at"] = json!(chrono::Utc::now().timestamp_millis() - age);
+        fs::write(&kept, list.to_string()).unwrap();
+        fx.restart();
+        let left = claude.count("closed");
+        read_at_once(&mut fx, &id);
+        // The client has left, so it has been asked whatever it was going to be.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while claude.count("closed") == left {
+            assert!(Instant::now() < deadline, "the client did not leave");
+            thread::sleep(Duration::from_millis(20));
+        }
+        claude.count("asked for models")
+    };
+    let hour = 60 * 60 * 1_000;
+    assert_eq!(aged(23 * hour), 1);
+    assert_eq!(aged(25 * hour), 2);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // The core can still be at the end of that client.
+    while ids(&options(&fx, &id)) != ["sonnet", "fable"] {
+        assert!(Instant::now() < deadline, "the new list was not kept");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn the_default_row_reads_the_settings_of_the_account_and_of_the_project() {
     let Some((fx, _, id)) = account(answers()) else {
         return;
