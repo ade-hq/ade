@@ -151,7 +151,10 @@ impl Entry {
         if self.lapsed {
             return (!self.lapse_written).then_some(Letter::Lapsed);
         }
-        if self.written || self.heard || self.asked.iter().any(|id| open(*id)) {
+        if self.written
+            || self.heard
+            || (self.asked.is_empty() && self.asked.iter().any(|id| open(*id)))
+        {
             return None;
         }
         match self.card.state {
@@ -649,7 +652,7 @@ impl Approvals {
             };
             match letter {
                 Letter::Lapsed => entry.lapse_written = true,
-                _ => entry.written = true,
+                _ => entry.written = false,
             }
             let text = letter_text(letter, &entry.card, entry.command.as_deref());
             due.push((entry.card.id.clone(), role_id.clone(), text));
