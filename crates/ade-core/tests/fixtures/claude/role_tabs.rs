@@ -681,9 +681,9 @@ fn model_options_follows_account_selection_without_starting_an_agent() {
     assert_eq!(catalog["account_kind"], "subscription");
     assert_eq!(catalog["source"], "documented");
     assert_eq!(catalog["published_on"], Value::Null);
-    assert_eq!(catalog["status"], "stale");
+    assert_eq!(catalog["status"], "ready");
     assert_eq!(catalog["error"], Value::Null);
-    assert_eq!(catalog["refreshable"], true);
+    assert_eq!(catalog["refreshable"], false);
     assert_eq!(catalog["fetched_at"], Value::Null);
     assert_eq!(catalog["stale_at"], Value::Null);
     assert_eq!(
