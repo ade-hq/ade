@@ -39,7 +39,7 @@ const MAX_WINDOWS: usize = 32;
 /// gave back, for one of 65 s it asked. Before it asks, it waits for a renewal of the sign-in.
 /// Numbers of at most this age also prove that the sign-in was good when they were given, so the
 /// core does not ask again while the answer could only be the copy.
-pub(super) const PROOF_MS: i64 = 65_000;
+pub(crate) const PROOF_MS: i64 = 65_000;
 
 #[cfg(test)]
 #[path = "claude_model_window_tests.rs"]

@@ -20,6 +20,8 @@ struct Stays {
     five_hour: (u64, i64),
     told: Told,
     goes: AtomicBool,
+    /// It has taken a question and does not answer yet.
+    silent: AtomicBool,
     asked: AtomicUsize,
     /// How often it was asked for the status of its sign-in.
     status: AtomicUsize,
@@ -31,6 +33,7 @@ impl Stays {
             five_hour,
             told,
             goes: AtomicBool::new(false),
+            silent: AtomicBool::new(false),
             asked: AtomicUsize::new(0),
             status: AtomicUsize::new(0),
         });
@@ -85,6 +88,11 @@ impl Stays {
         let Some(request) = claude_answers::request(ctx) else {
             return;
         };
+        while self.silent.load(Ordering::SeqCst) {
+            if ctx.sleep(Duration::from_millis(20)).is_err() {
+                return;
+            }
+        }
         let limits = Limits {
             given: now() - ago,
             five_hour: self.five_hour,
@@ -477,4 +485,53 @@ async fn an_agent_whose_account_would_now_pay_does_not_come_back() {
         assert_no_launch(&core);
         client.leaves(&core);
     }
+}
+
+/// Event: the client is slow, and meanwhile the person starts an agent on another account and stops
+/// the one that adehq is bringing back. The question holds up neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_starts_and_stops_agents_while_the_client_is_asked() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+    let on = (pair.project.as_str(), &pair.first);
+    let role = idle_role(&core, &mut owner, on, "worker", &["reboot"]).await;
+    client.silent.store(true, Ordering::SeqCst);
+    let change = |db: &Connection| old_figures(db, &pair.first, reset);
+    let mut owner = restarts_after(&mut core, change).await;
+    wait("the question", || {
+        (client.asked.load(Ordering::SeqCst) == 1).then_some(())
+    })
+    .await;
+    let attempt = core
+        .service()
+        .pty
+        .park_attempt_of(role.id.as_str().unwrap());
+
+    // The core waits for the client for fifteen seconds.
+    let person = tokio::time::timeout(BOUND, async {
+        let (project, account) = (&pair.project, &pair.second.id);
+        core.launch(&mut owner, project, account, "new", "worker")
+            .await;
+        let stop = json!({"role_id": role.id, "expect_generation": 1, "grace_ms": 0});
+        ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
+    })
+    .await;
+    // Before anything can fail: the core cannot stop while its client is silent.
+    client.silent.store(false, Ordering::SeqCst);
+    let over = attempt.parks_within(BOUND);
+    attempt.open();
+    assert!(person.is_ok(), "the person waited for the client");
+    assert!(over, "waiting for the end of the attempt");
+    assert_no_launch(&core);
+    let state = "SELECT state FROM recovery_episodes WHERE role_id = ?1";
+    let state: String = core
+        .db()
+        .query_row(state, [role.id.as_str()], |row| row.get(0))
+        .unwrap();
+    assert_eq!(state, "cancelled");
+    client.leaves(&core);
 }

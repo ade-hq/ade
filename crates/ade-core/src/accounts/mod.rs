@@ -3,7 +3,7 @@
 mod agy_usage;
 pub(crate) mod billing_route;
 mod claude_question;
-mod claude_usage;
+pub(crate) mod claude_usage;
 pub mod codex;
 mod detection;
 pub(crate) mod gate;
