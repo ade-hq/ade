@@ -134,8 +134,8 @@ const cases = {
     [
       change(
         "unknown-window",
-        "item?.context ?? Infinity",
-        "item?.context ?? 0",
+        "item.context ?? Infinity",
+        "item.context ?? 0",
         enabled,
       ),
       [
@@ -160,8 +160,8 @@ const cases = {
     [
       change(
         "unknown-tools",
-        "item?.tools !== false",
-        "item?.tools === true",
+        "item.tools !== false",
+        "item.tools === true",
         enabled,
         1,
       ),
@@ -169,15 +169,15 @@ const cases = {
     [
       change(
         "confirm-tools",
-        "item?.tools !== false",
-        "item?.tools !== false && (item?.tools !== null || window.confirm('Tools?'))",
+        "item.tools !== false",
+        "item.tools !== false && (item.tools !== null || window.confirm('Tools?'))",
         enabled,
         1,
       ),
     ],
-    [change("small-window", ">= answer.minimum", ">= 32000", enabled, 1)],
-    [change("no-tools", "item?.tools !== false", "true", disabled, 1)],
-    [change("too-short", ">= answer.minimum", ">= 0", disabled)],
+    [change("small-window", ">= minimum", ">= 32000", enabled, 1)],
+    [change("no-tools", "item.tools !== false", "true", disabled, 2)],
+    [change("too-short", ">= minimum", ">= 0", disabled, 1)],
     [
       [
         "start-label",
@@ -195,11 +195,35 @@ const cases = {
     ],
     [
       [
+        "auto-select",
+        "the only usable model is selected after checking the server",
+        ui,
+        ').toHaveText("unknown");',
+        [[field, "previous?.id ?? only?.id ??", "previous?.id ??"]],
+      ],
+    ],
+    [
+      [
+        "placeholder",
+        choice,
+        ui,
+        ').toHaveText("Выберите модель");',
+        [
+          [
+            field,
+            "label: strings.core.pickPolicy.chooseModel",
+            "label: text.model",
+          ],
+        ],
+      ],
+    ],
+    [
+      [
         "manual-entry",
         "a typed model is available only without a list",
         ui,
         enabled,
-        [[field, "(item || answer.models === null)", "item"]],
+        [[field, ": answer.models === null", ": false"]],
       ],
     ],
     [
