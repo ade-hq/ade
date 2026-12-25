@@ -2897,6 +2897,7 @@ fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
     bench.finished(&project, "BLUE", 1);
     let session = bench.session(&project);
     let first = bench.role(&project);
+    assert_eq!(first["local"]["context"], 24_000, "{first}");
     let generation = bench.tab(&project)["generation"].clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let target = listener.local_addr().unwrap();
