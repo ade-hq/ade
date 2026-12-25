@@ -691,7 +691,7 @@ async function probeFrames(
     await page.setViewportSize({ width, height });
     await show?.();
     await at?.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
-    await page.screenshot({ path: info.outputPath(`${name}-${width}.png`) });
+    await shot(page, { path: info.outputPath(`${name}-${width}.png`) });
     if (show) await page.keyboard.press("Escape");
   }
   if (before) await page.setViewportSize(before);
