@@ -2189,6 +2189,7 @@ textarea.role-input {
 
 /* A role's first message takes the whole row of the fields around it, in the
    wizard and in «Добавить роль». */
+.team-role-field,
 .wizard-first-task-field {
   grid-column: 1 / -1;
 }

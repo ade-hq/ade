@@ -401,7 +401,7 @@ function WaitingRow(props: {
             disabled={props.controls.busy()}
             onClick={remove}
           >
-            {role.remove}
+            {live.removeShort}
           </button>
           <button
             type="button"

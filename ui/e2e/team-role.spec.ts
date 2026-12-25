@@ -341,7 +341,7 @@ test(
     const question = page.locator(".roster-item .core-confirm");
     await expect(question).toContainText(warning);
     await expect(
-      question.getByRole("button", { name: "Удалить роль" }),
+      question.getByRole("button", { name: "Убрать", exact: true }),
     ).toBeFocused();
     await question.getByRole("button", { name: "Отмена" }).click();
     await expect(question).toHaveCount(0);

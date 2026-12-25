@@ -3,7 +3,7 @@
 // next press: the core would start it again under its first name, with the choices
 // the person has taken back since (ADE-689).
 import { createEffect } from "solid-js";
-import { prepareOperation, type CoreClient } from "../ipc/client";
+import { CoreError, prepareOperation, type CoreClient } from "../ipc/client";
 import type {
   Common_AdapterRole,
   Common_Terminal,
@@ -107,6 +107,17 @@ export function teamAround(
     name: role.title,
     state: "idle" as const,
   }));
+}
+
+/** A refusal before admission made no role. A lost reply may have made one. */
+export function keyAfterRefusal(key: string, roles: Roles, error: unknown) {
+  if (
+    error instanceof CoreError &&
+    !error.payload.admitted &&
+    !roles.some((role) => role.key === key && role.removed_at === null)
+  )
+    return undefined;
+  return key;
 }
 
 /** The key of the next press, and the role to remove before its start. */
