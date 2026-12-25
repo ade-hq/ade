@@ -988,7 +988,7 @@ impl Engines {
         Some(Row {
             cpu_fallback: route.cpu_fallback,
             refusal: refusal(platform, *route, host.pins, host.prerequisites).or_else(|| {
-                (engine == ServingEngine::Vllm && self.vllm_cards().offer().1 && !self.vllm_built())
+                (engine == ServingEngine::Strata && self.vllm_cards().offer().1 && !self.vllm_built())
                     .then_some(EngineRefusal::UnsupportedCard)
             }),
         })
