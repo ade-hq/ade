@@ -710,7 +710,7 @@ impl Manager {
                 && cause.code != ErrorCode::MoveNotSupported
             {
                 let here = (generation, source.account_id.as_str());
-                self.return_later(store, &session, here, *left, *revision)?;
+                self.return_later(service, store, &session, here, (*left, *revision, cause))?;
                 return Ok(false);
             }
             let same = matches!(&admitted, Some(Ok(target))
@@ -719,7 +719,7 @@ impl Manager {
                 if managed_plan::start_fresh_on(&mut request, &pick) {
                     continue;
                 }
-                let source = match boundary {
+                let handover_source = match boundary {
                     ManagedBoundary::Gate(_) => super::handovers::ManagedSource::Gate,
                     ManagedBoundary::Failback { input, .. } => {
                         super::handovers::ManagedSource::Idle(input)
@@ -731,7 +731,7 @@ impl Manager {
                     super::handovers::ManagedHandover {
                         role_id: &role.id,
                         generation,
-                        source,
+                        source: handover_source,
                         pick: pick.clone(),
                         recovery: None,
                         recovery_receipt: None,
@@ -744,6 +744,16 @@ impl Manager {
                 if terminal(&store.lock().expect("store poisoned"), terminal_id)?.generation
                     != generation
                 {
+                    return Ok(false);
+                }
+                // The agent still stands: the new one could not start there, or a person or a turn
+                // came first.
+                if let (ManagedBoundary::Failback { left, revision, .. }, Err(cause)) =
+                    (&boundary, &result)
+                    && super::handovers::may_pass(cause)
+                {
+                    let here = (generation, source.account_id.as_str());
+                    self.return_later(service, store, &session, here, (*left, *revision, cause))?;
                     return Ok(false);
                 }
                 // One held since the choice stays in the plan, so the next choice names its hold.
@@ -1229,6 +1239,22 @@ impl Manager {
                 service.admit_move_target(&request)
             }
         };
+        // Whether the agent stands at the prompt that this move began from, in the same plan.
+        let still_there =
+            |plan: &crate::store::account_plan::EffectiveAccountPlan| -> Result<bool> {
+                let store = store.lock().expect("store poisoned");
+                if managed_plan::read(&store, &project.id)?.as_ref() != Some(plan) {
+                    return Ok(false);
+                }
+                let adapter = store
+                    .claude_generation(&row.id, generation)
+                    .map_err(store_failure)?;
+                let process = session.running();
+                let key = adapter
+                    .zip(process.filter(|process| process.generation == generation))
+                    .and_then(|(adapter, process)| prompt_key(&adapter, &process, now()));
+                Ok(key == automatic)
+            };
         let mut skipped_targets = Vec::new();
         let mut silent = false;
         let mut skip = |id: String, error: &Failure, skipped: &mut Vec<AccountMoveSkip>| {
@@ -1360,6 +1386,22 @@ impl Manager {
                                 continue;
                             }
                             let account_id = account_id.clone();
+                            // The new agent's client has to be there before this one is stopped.
+                            let client = pick.selected.tuple.client;
+                            let tab = (terminal_id, generation);
+                            match fetch_missing(service, store, &mut fetch, client, tab)? {
+                                Package::There => {}
+                                Package::Fetched => continue,
+                                Package::Missing => {
+                                    skipped_targets.push(AccountMoveSkip {
+                                        account_id: account_id.clone(),
+                                        reason: MoveSkipReason::Unavailable,
+                                        until: None,
+                                    });
+                                    excluded.insert(account_id);
+                                    continue;
+                                }
+                            }
                             let result = self.managed_handover(
                                 service,
                                 store,
@@ -1383,6 +1425,14 @@ impl Manager {
                             let current =
                                 terminal(&store.lock().expect("store poisoned"), &row.id)?;
                             if current.generation != generation || current.closed_at.is_some() {
+                                return Err(error);
+                            }
+                            // A key, a turn or a changed plan came first: the agent goes on as it
+                            // is, and no other account is asked for it. Whoever ended it during the
+                            // check looks after it.
+                            if (current.state == State::Running || !error.admitted)
+                                && !still_there(&plan)?
+                            {
                                 return Err(error);
                             }
                             // One held since the choice is weighed again with its hold.

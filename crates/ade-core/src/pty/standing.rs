@@ -974,7 +974,8 @@ impl Manager {
     }
 
     /// Holds the role's next recovery attempt between its last look at the account and what is
-    /// written of it, or right after it fetched a package.
+    /// written of it, or right after it fetched a package. Or holds the check of the agent that is
+    /// to take the role over while the old one still stands.
     pub(crate) fn park_attempt_of(&self, role: &str) -> Arc<Gate> {
         self.park(role)
     }
