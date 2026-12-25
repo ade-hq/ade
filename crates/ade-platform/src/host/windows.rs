@@ -1,6 +1,7 @@
 //! Windows: the display adapters on the PCI bus that Plug and Play has present, read from the
 //! registry, with their PCI location from Plug and Play (local-engines.md 2.2, ADE-26). Adapter
-//! LUIDs change at every boot, so the id comes from the PCI location instead.
+//! LUIDs change at every boot, so the id comes from the PCI location instead. DXCore tells which
+//! adapter is the processor's own graphics and the memory the OS lets it use.
 
 use super::{GpuBackend, GpuDevice};
 
@@ -120,12 +121,62 @@ fn pci_id(bus: u8, device: u8, function: u8) -> Option<String> {
 
 /// The vendor of `VEN_1002&DEV_744C&…`.
 fn hardware_vendor(hardware: &str) -> Option<u16> {
-    let start = hardware.to_ascii_uppercase().find("VEN_")? + "VEN_".len();
+    hardware_number(hardware, "VEN_")
+}
+
+/// The vendor and device ids of `VEN_1002&DEV_744C&…`, which name the chip.
+fn hardware_chip(hardware: &str) -> Option<(u16, u16)> {
+    Some((
+        hardware_number(hardware, "VEN_")?,
+        hardware_number(hardware, "DEV_")?,
+    ))
+}
+
+/// The four hexadecimal digits after `field` in a hardware key.
+fn hardware_number(hardware: &str, field: &str) -> Option<u16> {
+    let start = hardware.to_ascii_uppercase().find(field)? + field.len();
     let digits = hardware.get(start..start + 4)?;
     if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     u16::from_str_radix(digits, 16).ok()
+}
+
+/// What DXCore tells of one adapter [dxcore-property].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CoreAdapter {
+    /// The PCI vendor and device ids of its `HardwareID`.
+    vendor: u32,
+    device: u32,
+    /// `IsIntegrated`: the GPU is part of the processor and shares system memory.
+    integrated: bool,
+    /// The memory the OS lets the adapter use: `DedicatedAdapterMemory`, `DedicatedSystemMemory`
+    /// and `SharedSystemMemory` together; None when one of them gives no reading.
+    memory: Option<u64>,
+}
+
+/// The device as DXCore sees its chip: the processor's own graphics is `unified`, sized by the
+/// memory the OS lets it use, with no free reading (local-engines.md 2.2, ADE-26). DXCore names
+/// no PCI location, so the adapter is found by the vendor and device ids of `chip`: they name the
+/// chip, and whether a GPU is part of the processor is a property of its chip, so adapters with
+/// the same ids agree. A device DXCore does not list stays as the registry has it.
+fn with_core_reading(
+    mut device: GpuDevice,
+    chip: Option<(u16, u16)>,
+    adapters: &[CoreAdapter],
+) -> GpuDevice {
+    let Some((vendor, product)) = chip else {
+        return device;
+    };
+    let same_chip = adapters.iter().find(|adapter| {
+        adapter.vendor == u32::from(vendor) && adapter.device == u32::from(product)
+    });
+    if let Some(adapter) = same_chip.filter(|adapter| adapter.integrated) {
+        device.unified = true;
+        device.total_bytes = adapter.memory.filter(|bytes| *bytes > 0);
+        device.available_bytes = None;
+    }
+    device
 }
 
 /// The text after the last `;` of an indirect description, or the whole text.
@@ -147,14 +198,22 @@ fn memory_bytes(stored: &[u8]) -> Option<u64> {
 // Sources read on 2026-12-25:
 // [cm-property] https://learn.microsoft.com/en-us/windows-hardware/drivers/install/devpkey-device-address
 // and https://learn.microsoft.com/en-us/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_get_devnode_propertyw
+// [dxcore-property] https://learn.microsoft.com/en-us/windows/win32/dxcore/dxcore_interface/ne-dxcore_interface-dxcoreadapterproperty
+// and https://github.com/microsoft/DirectX-Headers/blob/main/include/directx/dxcore_interface.h
+// (the property values, the interface ids and the order of the methods)
+// [dxcore-factory] https://learn.microsoft.com/en-us/windows/win32/api/dxcore/nf-dxcore-dxcorecreateadapterfactory
 
-/// Blocking: a walk of the PCI devices in the registry, and a Plug and Play query for each display
-/// adapter.
+/// Blocking: a walk of the PCI devices in the registry, a Plug and Play query for each display
+/// adapter, and the adapter list of DXCore.
 #[cfg(windows)]
 pub(super) fn gpu_devices() -> Vec<GpuDevice> {
+    let adapters = dxcore::adapters().unwrap_or_default();
     registry::display_adapters()
         .into_iter()
-        .filter_map(adapter_device)
+        .filter_map(|values| {
+            let chip = hardware_chip(&values.hardware);
+            adapter_device(values).map(|device| with_core_reading(device, chip, &adapters))
+        })
         .collect()
 }
 
@@ -365,6 +424,259 @@ mod plug_and_play {
     }
 }
 
+/// DXCore, the adapter list of Windows 10 2004 and later [dxcore-factory], called through the
+/// method tables of its COM interfaces in the order its header declares them [dxcore-property].
+#[cfg(windows)]
+mod dxcore {
+    use std::ffi::c_void;
+    use std::marker::PhantomData;
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    use windows_sys::core::{GUID, HRESULT};
+
+    use super::CoreAdapter;
+
+    const IID_ADAPTER_FACTORY: GUID = GUID::from_u128(0x78ee5945_c36e_4b13_a669_005dd11c0f06);
+    const IID_ADAPTER_LIST: GUID = GUID::from_u128(0x526c7776_40e9_459b_b711_f32ad76dfc28);
+    const IID_ADAPTER: GUID = GUID::from_u128(0xf0db4c7f_fe5a_42a2_bd62_f2a6cf6fc83e);
+    /// `DXCORE_ADAPTER_ATTRIBUTE_D3D12_CORE_COMPUTE`: adapters that run compute, every graphics
+    /// adapter among them.
+    const CORE_COMPUTE: GUID = GUID::from_u128(0x248e2800_a793_4724_abaa_23a6de1be090);
+
+    /// `DXCoreAdapterProperty::HardwareID`, a `DXCoreHardwareID` of four `u32`: vendor, device,
+    /// subsystem and revision.
+    const HARDWARE_ID: u32 = 3;
+    const DEDICATED_ADAPTER_MEMORY: u32 = 7;
+    const DEDICATED_SYSTEM_MEMORY: u32 = 8;
+    const SHARED_SYSTEM_MEMORY: u32 = 9;
+    /// A C++ `bool`, one byte.
+    const IS_INTEGRATED: u32 = 12;
+
+    type Release = unsafe extern "system" fn(*mut c_void) -> u32;
+    type CreateFactory = unsafe extern "system" fn(*const GUID, *mut *mut c_void) -> HRESULT;
+
+    /// `IDXCoreAdapterFactory` up to `CreateAdapterList`.
+    #[repr(C)]
+    struct FactoryMethods {
+        /// `QueryInterface` and `AddRef`, which hold their places.
+        unknown: [usize; 2],
+        release: Release,
+        create_adapter_list: unsafe extern "system" fn(
+            *mut c_void,
+            u32,
+            *const GUID,
+            *const GUID,
+            *mut *mut c_void,
+        ) -> HRESULT,
+    }
+
+    /// `IDXCoreAdapterList` up to `GetAdapterCount`.
+    #[repr(C)]
+    struct ListMethods {
+        /// `QueryInterface` and `AddRef`, which hold their places.
+        unknown: [usize; 2],
+        release: Release,
+        get_adapter:
+            unsafe extern "system" fn(*mut c_void, u32, *const GUID, *mut *mut c_void) -> HRESULT,
+        get_adapter_count: unsafe extern "system" fn(*mut c_void) -> u32,
+    }
+
+    /// `IDXCoreAdapter` up to `GetProperty`.
+    #[repr(C)]
+    struct AdapterMethods {
+        /// `QueryInterface` and `AddRef`, which hold their places.
+        unknown: [usize; 2],
+        release: Release,
+        /// `IsValid`, `IsAttributeSupported` and `IsPropertySupported`, which hold their places.
+        checks: [usize; 3],
+        get_property: unsafe extern "system" fn(*mut c_void, u32, usize, *mut c_void) -> HRESULT,
+    }
+
+    /// Every method table starts with the three of `IUnknown`.
+    trait Methods {
+        fn release(&self) -> Release;
+    }
+
+    impl Methods for FactoryMethods {
+        fn release(&self) -> Release {
+            self.release
+        }
+    }
+
+    impl Methods for ListMethods {
+        fn release(&self) -> Release {
+            self.release
+        }
+    }
+
+    impl Methods for AdapterMethods {
+        fn release(&self) -> Release {
+            self.release
+        }
+    }
+
+    /// One reference to a COM object whose method table is `M`, released on drop.
+    struct Interface<M: Methods> {
+        object: *mut c_void,
+        methods: PhantomData<M>,
+    }
+
+    impl<M: Methods> Interface<M> {
+        /// The object a successful call wrote to `object`, or `None` for a failed call or a null
+        /// object. The value is made only then, as dropping it releases the object through its
+        /// method table.
+        fn new(status: HRESULT, object: *mut c_void) -> Option<Self> {
+            (status >= 0 && !object.is_null()).then(|| Self {
+                object,
+                methods: PhantomData,
+            })
+        }
+
+        fn methods(&self) -> &M {
+            // SAFETY: a COM object starts with a pointer to its method table, which lives as
+            // long as the object; the interface id of the call that made it names `M`.
+            unsafe { &**self.object.cast::<*const M>() }
+        }
+    }
+
+    impl<M: Methods> Drop for Interface<M> {
+        fn drop(&mut self) {
+            // SAFETY: the reference is held once and released once.
+            unsafe { (self.methods().release())(self.object) };
+        }
+    }
+
+    /// The adapters DXCore lists, or `None` where DXCore is missing or refuses.
+    pub(super) fn adapters() -> Option<Vec<CoreAdapter>> {
+        let name: Vec<u16> = "dxcore.dll\0".encode_utf16().collect();
+        // SAFETY: the name is NUL terminated, and only the system folder is searched.
+        let module =
+            unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if module.is_null() {
+            return None;
+        }
+        let adapters = list(module);
+        // SAFETY: the module was loaded above, and `list` released every object it made.
+        unsafe { FreeLibrary(module) };
+        adapters
+    }
+
+    fn list(module: HMODULE) -> Option<Vec<CoreAdapter>> {
+        // SAFETY: the module is loaded and the name is NUL terminated.
+        let create =
+            unsafe { GetProcAddress(module, c"DXCoreCreateAdapterFactory".as_ptr().cast()) }?;
+        // SAFETY: `DXCoreCreateAdapterFactory(REFIID, void**)` returns an HRESULT
+        // [dxcore-factory].
+        let create = unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateFactory>(create)
+        };
+        let mut object = ptr::null_mut();
+        // SAFETY: the interface id and the out pointer are valid for the call.
+        let status = unsafe { create(&IID_ADAPTER_FACTORY, &mut object) };
+        let factory = Interface::<FactoryMethods>::new(status, object)?;
+        let mut object = ptr::null_mut();
+        // SAFETY: the factory is live; one attribute is passed, and the ids and the out pointer
+        // are valid for the call.
+        let status = unsafe {
+            (factory.methods().create_adapter_list)(
+                factory.object,
+                1,
+                &CORE_COMPUTE,
+                &IID_ADAPTER_LIST,
+                &mut object,
+            )
+        };
+        let list = Interface::<ListMethods>::new(status, object)?;
+        // SAFETY: the list is live.
+        let count = unsafe { (list.methods().get_adapter_count)(list.object) };
+        let mut adapters = Vec::new();
+        for index in 0..count {
+            let mut object = ptr::null_mut();
+            // SAFETY: the list is live, and the id and the out pointer are valid for the call.
+            let status = unsafe {
+                (list.methods().get_adapter)(list.object, index, &IID_ADAPTER, &mut object)
+            };
+            if let Some(adapter) = Interface::<AdapterMethods>::new(status, object) {
+                adapters.extend(reading(&adapter));
+            }
+        }
+        Some(adapters)
+    }
+
+    /// The reading of one adapter, or `None` without its hardware ids or its integrated flag.
+    fn reading(adapter: &Interface<AdapterMethods>) -> Option<CoreAdapter> {
+        let [vendor, device, _, _] = property::<[u32; 4]>(adapter, HARDWARE_ID)?;
+        let integrated = property::<u8>(adapter, IS_INTEGRATED)? != 0;
+        let memory = [
+            DEDICATED_ADAPTER_MEMORY,
+            DEDICATED_SYSTEM_MEMORY,
+            SHARED_SYSTEM_MEMORY,
+        ]
+        .into_iter()
+        .try_fold(0u64, |sum, kind| {
+            sum.checked_add(property::<u64>(adapter, kind)?)
+        });
+        Some(CoreAdapter {
+            vendor,
+            device,
+            integrated,
+            memory,
+        })
+    }
+
+    /// The property `kind` as a value of the plain type the header gives it.
+    fn property<T: Copy + Default>(adapter: &Interface<AdapterMethods>, kind: u32) -> Option<T> {
+        let mut value = T::default();
+        // SAFETY: the adapter is live, and the buffer holds `size_of::<T>()` bytes, the size of
+        // the property's type, which has no invalid bit pattern.
+        let status = unsafe {
+            (adapter.methods().get_property)(
+                adapter.object,
+                kind,
+                size_of::<T>(),
+                (&raw mut value).cast(),
+            )
+        };
+        (status >= 0).then_some(value)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::ptr;
+
+        /// On a host without a GPU DXCore still lists, and the calls through the method tables
+        /// return.
+        #[test]
+        fn dxcore_lists_its_adapters_through_the_method_tables() {
+            let adapters = super::adapters();
+            assert!(adapters.is_some());
+        }
+
+        /// `E_FAIL`, the status of a call that failed.
+        const FAILED: super::HRESULT = 0x8000_4005_u32.cast_signed();
+
+        /// A failed call that leaves the out pointer null makes no interface, and nothing is
+        /// released.
+        #[test]
+        fn a_failed_call_with_a_null_object_makes_no_interface() {
+            let interface = super::Interface::<super::AdapterMethods>::new(FAILED, ptr::null_mut());
+            assert!(interface.is_none());
+        }
+
+        /// A call that reports success but leaves the out pointer null makes no interface, and
+        /// nothing is released.
+        #[test]
+        fn a_successful_call_with_a_null_object_makes_no_interface() {
+            let interface = super::Interface::<super::AdapterMethods>::new(0, ptr::null_mut());
+            assert!(interface.is_none());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,5 +816,90 @@ mod tests {
         let mut nameless = adapter(AMD, FIRST_SLOT, &GIB_24);
         nameless.device_description = None;
         assert_eq!(adapter_device(nameless).unwrap().name, AMD);
+    }
+
+    /// An AMD APU's graphics: the registry knows its 512 MiB carve-out.
+    const APU: &str = "VEN_1002&DEV_150E&SUBSYS_8B3D103C&REV_C1";
+    const MIB_512: [u8; 8] = 0x2000_0000_u64.to_le_bytes();
+
+    /// The device the registry and DXCore give together, as `gpu_devices` joins them.
+    fn joined(values: AdapterValues, adapters: &[CoreAdapter]) -> Option<GpuDevice> {
+        let chip = hardware_chip(&values.hardware);
+        adapter_device(values).map(|device| with_core_reading(device, chip, adapters))
+    }
+
+    fn core(vendor: u32, device: u32, integrated: bool, memory: Option<u64>) -> CoreAdapter {
+        CoreAdapter {
+            vendor,
+            device,
+            integrated,
+            memory,
+        }
+    }
+
+    #[test]
+    fn the_chip_of_a_hardware_key_is_its_vendor_and_device_ids() {
+        assert_eq!(hardware_chip(APU), Some((0x1002, 0x150e)));
+        assert_eq!(
+            hardware_chip("ven_8086&dev_7d55&subsys_0"),
+            Some((0x8086, 0x7d55))
+        );
+        assert_eq!(hardware_chip("VEN_1002&DEV_15"), None);
+        assert_eq!(hardware_chip("VEN_1002&SUBSYS_0E3B1002"), None);
+    }
+
+    #[test]
+    fn the_processors_own_graphics_is_unified_and_sized_by_the_memory_the_os_lets_it_use() {
+        // 512 MiB of its own and 15.5 GiB of shared system memory.
+        let adapters = [
+            core(0x1002, 0x744c, false, Some(24 << 30)),
+            core(0x1002, 0x150e, true, Some(16 << 30)),
+        ];
+        let location = "PCI bus 197, device 0, function 0";
+        assert_eq!(
+            joined(adapter(APU, location, &MIB_512), &adapters),
+            Some(GpuDevice {
+                id: "pci:0000:c5:00.0".to_owned(),
+                backends: vec![GpuBackend::Hip, GpuBackend::Vulkan],
+                name: "AMD Radeon RX 7900 XTX".to_owned(),
+                total_bytes: Some(16 << 30),
+                available_bytes: None,
+                unified: true,
+            })
+        );
+        // The discrete card keeps the memory of the registry.
+        let discrete = joined(adapter(AMD, FIRST_SLOT, &GIB_24), &adapters).unwrap();
+        assert!(!discrete.unified);
+        assert_eq!(discrete.total_bytes, Some(24 << 30));
+        // Intel's graphics of the processor the same way.
+        let intel = "VEN_8086&DEV_7D55&SUBSYS_0C1A1028&REV_08";
+        let intel_core = [core(0x8086, 0x7d55, true, Some(17_045_651_456))];
+        let graphics = joined(
+            adapter(intel, "PCI bus 0, device 2, function 0", &[]),
+            &intel_core,
+        )
+        .unwrap();
+        assert!(graphics.unified);
+        assert_eq!(graphics.total_bytes, Some(17_045_651_456));
+    }
+
+    #[test]
+    fn without_a_dxcore_reading_an_adapter_stays_as_the_registry_has_it() {
+        let location = "PCI bus 197, device 0, function 0";
+        let alone = joined(adapter(APU, location, &MIB_512), &[]).unwrap();
+        assert!(!alone.unified);
+        assert_eq!(alone.total_bytes, Some(512 << 20));
+        // Another chip of the same vendor says nothing of this one.
+        let other = [core(0x1002, 0x1681, true, Some(16 << 30))];
+        assert!(
+            !joined(adapter(APU, location, &MIB_512), &other)
+                .unwrap()
+                .unified
+        );
+        // Integrated with a memory reading missing: unified, and unknown is never enough.
+        let unread = [core(0x1002, 0x150e, true, None)];
+        let device = joined(adapter(APU, location, &MIB_512), &unread).unwrap();
+        assert!(device.unified);
+        assert_eq!((device.total_bytes, device.available_bytes), (None, None));
     }
 }

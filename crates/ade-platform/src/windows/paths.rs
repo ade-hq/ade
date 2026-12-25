@@ -5,6 +5,7 @@ use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -427,12 +428,15 @@ impl Paths for WinPaths {
     fn durable_rename(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
         absolute("rename source", from)?;
         absolute("rename target", to)?;
-        let handle = open(
-            from,
-            GENERIC_READ | GENERIC_WRITE | DELETE,
-            FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT,
-        )
-        .map_err(|e| {
+        let mut flags = FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT;
+        // CreateFileW needs backup semantics for a directory, including a directory
+        // reparse point. Inspect the entry itself and leave open to report lookup errors.
+        if std::fs::symlink_metadata(from)
+            .is_ok_and(|meta| meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0)
+        {
+            flags |= FILE_FLAG_BACKUP_SEMANTICS;
+        }
+        let handle = open(from, GENERIC_READ | GENERIC_WRITE | DELETE, flags).map_err(|e| {
             if missing(&e) {
                 PlatformError::NotFound {
                     what: "rename source",
