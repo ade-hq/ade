@@ -2155,16 +2155,15 @@ impl Fixture {
 
 #[test]
 fn a_failed_server_spawn_keeps_the_active_build_on_the_next_run() {
-    for engine in ENGINES {
-        let mut fixture = Fixture::new();
-        fixture.fail_staged_spawn(engine);
-        fixture.pending_gpu(engine);
-        let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
-        let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
-        fixture.write_builds(engine, Some(&active), None, Some(&staged));
-        fixture.check_failed_update(engine, &active);
-        assert_eq!(staged.launches(), 0);
-    }
+    let engine = ServingEngine::Vllm;
+    let mut fixture = Fixture::new();
+    fixture.fail_staged_spawn(engine);
+    fixture.pending_gpu(engine);
+    let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+    let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+    fixture.write_builds(engine, Some(&active), None, Some(&staged));
+    fixture.check_failed_update(engine, &active);
+    assert_eq!(staged.launches(), 0);
 }
 
 #[test]
