@@ -1058,6 +1058,13 @@ function coreBridge(setup: Setup) {
       : {}),
     ADE_REQUESTS: requests,
     ADE_ADD_ACCOUNT: publishAccount,
+    ADE_END_SIGN_IN: () => {
+      for (const tab of terminals) {
+        if (tab.project_id !== null || tab.state !== "running") continue;
+        tab.state = "exited";
+        emit("terminal.updated", { terminal: tab });
+      }
+    },
     ADE_ANSWER_PREVIEWS: () => {
       const waiting = heldPreviews ?? [];
       heldPreviews = null;
@@ -1312,6 +1319,43 @@ function coreBridge(setup: Setup) {
               case "account.list":
                 reply({ accounts });
                 break;
+              case "account.sign_in": {
+                const tab: Common_Terminal = {
+                  id: id("006"),
+                  project_id: null,
+                  worktree_id: null,
+                  cwd: accountTemplate.home.path,
+                  shell: {
+                    program: "/usr/bin/claude",
+                    args: ["auth", "login"],
+                  },
+                  title: "Sign in",
+                  title_user: null,
+                  title_program: null,
+                  size: { cols: 80, rows: 24 },
+                  state: "running",
+                  generation: 1,
+                  process: { pid: 4243, started: at, boot: "fixture" },
+                  exit: null,
+                  survivors: "none",
+                  output_epoch: epoch,
+                  seq_head: 0,
+                  attached: 0,
+                  position: 0,
+                  created_at: stamp(),
+                  accounts: [
+                    {
+                      client: "claude_code",
+                      account_id: String(frame.args.account_id),
+                      resolved_by: "explicit",
+                    },
+                  ],
+                };
+                terminals.push(tab);
+                emit("terminal.added", { terminal: tab });
+                reply({ terminal_id: tab.id });
+                break;
+              }
               case "account.create": {
                 const created: Common_Account = {
                   ...accountTemplate,
@@ -1888,12 +1932,17 @@ async function createWaitingAccount(page: Page, width: number) {
     .getByRole("button", { name: "Новый аккаунт", exact: true })
     .click();
   await setup.getByRole("button", { name: "Создать", exact: true }).click();
-  // Wait for the account resolution after the core has published account.added.
   const start = card.getByRole("button", {
     name: "Запустить «Agent»",
     exact: true,
   });
-  await expect(start).toBeEnabled();
+  await expect(
+    card
+      .locator(".saved-role-start")
+      .getByText("Остался вход в аккаунт.", { exact: true })
+      .first(),
+  ).toBeVisible();
+  await expect(start).toHaveCount(0);
   return { setup, start };
 }
 
@@ -1908,6 +1957,97 @@ test("@chromium a newly created account keeps sign-in open until the core confir
   await addFixtureAccount(page);
   await expect(setup).toHaveCount(0);
   await expect(start).toBeEnabled();
+});
+
+test("@chromium an account just added for a waiting role is signed in before it starts", async ({
+  page,
+}) => {
+  await openCore(page, 1440, { noAccounts: true });
+  await start(page);
+  await answer(page, { title: "Склад" });
+  await deferCreation(wizard(page));
+  await expect(page.locator("#project-title")).toHaveText("Склад");
+  const role = (name: string) =>
+    agentsPanel(page).getByRole("group", { name, exact: true });
+  const setup = role("Разработка").locator(".wizard-setup");
+  await role("Разработка")
+    .getByRole("button", { name: "Добавить аккаунт", exact: true })
+    .click();
+  await setup
+    .getByRole("button", { name: "Новый аккаунт", exact: true })
+    .click();
+  await setup.getByRole("button", { name: "Создать", exact: true }).click();
+  const asksToSignIn = async () => {
+    for (const name of ["ПМ", "Разработка"]) {
+      const card = role(name).locator(".saved-role-start");
+      await expect(card.locator(":scope > p")).toHaveText(
+        "Остался вход в аккаунт.",
+      );
+      await expect(card.locator(":scope > button")).toHaveText("Войти");
+      await expect(
+        role(name).getByRole("button", { name: /^Запустить/ }),
+      ).toHaveCount(0);
+    }
+  };
+  await asksToSignIn();
+  await setup.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await expect(setup).toHaveCount(0);
+  await asksToSignIn();
+  // The card's own button leads back to the sign-in.
+  await role("ПМ")
+    .locator(".saved-role-start")
+    .getByRole("button", { name: "Войти", exact: true })
+    .click();
+  await expect(role("ПМ").locator(".wizard-setup")).toBeVisible();
+  await addFixtureAccount(page);
+  for (const name of ["ПМ", "Разработка"])
+    await expect(
+      role(name).getByRole("button", {
+        name: `Запустить «${name}»`,
+        exact: true,
+      }),
+    ).toBeEnabled();
+});
+
+test("@chromium a sign-in that ends with no answer gives the start back", async ({
+  page,
+}) => {
+  const { setup, start } = await createWaitingAccount(page, 1440);
+  await setup.getByRole("button", { name: "Войти", exact: true }).click();
+  await expect
+    .poll(async () => (await sent(page, "account.sign_in")).length)
+    .toBe(1);
+  await expect(start).toHaveCount(0);
+  // The tab ends and the client says nothing: the account stays unchecked.
+  await page.evaluate(() =>
+    (window as unknown as { ADE_END_SIGN_IN: () => void }).ADE_END_SIGN_IN(),
+  );
+  await expect(start).toBeEnabled();
+  await setup.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await expect(start).toBeEnabled();
+});
+
+test("@chromium an account nobody has checked starts as before", async ({
+  page,
+}) => {
+  const card = await openWaitingAgent(page, 1440);
+  await expect(
+    card.getByRole("button", { name: "Добавить аккаунт", exact: true }),
+  ).toBeVisible();
+  // Added elsewhere, not from this card.
+  await addFixtureAccount(page, {
+    ...account,
+    sign_in: {
+      ...account.sign_in,
+      state: "unknown",
+      source: "none",
+      method: null,
+      checked_at: null,
+    },
+  });
+  await expect(
+    card.getByRole("button", { name: "Запустить «Agent»", exact: true }),
+  ).toBeEnabled();
 });
 
 test("@chromium a blocked saved account in the plan asks for sign-in", async ({
