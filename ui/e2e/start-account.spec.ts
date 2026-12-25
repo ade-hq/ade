@@ -5443,6 +5443,28 @@ for (const language of ["ru", "en"] as const)
         exact: true,
       });
       await expect(list).toBeVisible();
+      await page.waitForTimeout(500);
+      console.log(
+        "GEOMETRY",
+        language,
+        refreshable,
+        await list.evaluate((box) => {
+          const rect = (element: Element | null) => {
+            const at = element?.getBoundingClientRect();
+            return at ? [Math.round(at.top), Math.round(at.bottom)] : null;
+          };
+          const root = box.closest(".dropdown")!;
+          return JSON.stringify({
+            window: window.innerHeight,
+            button: rect(root.querySelector(".dropdown-button")),
+            popup: rect(root.querySelector(".dropdown-popup")),
+            list: rect(box),
+            footer: rect(root.querySelector(".model-catalog-footer")),
+            refresh: rect(root.querySelector(".model-catalog-refresh")),
+            rows: [...box.querySelectorAll('[role="option"]')].map(rect),
+          });
+        }),
+      );
       await expect
         .poll(() =>
           list.evaluate((box) => {
