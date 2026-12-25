@@ -67,16 +67,6 @@ async fn shown(reads: &mut Client, work: &Work) -> Value {
     given.expect("the worker's assignment")["worker_warning"].clone()
 }
 
-/// The journal row of the next message that a window gets about this task, null when it has none.
-async fn next_row(window: &mut Client, work: &Work) -> Value {
-    loop {
-        let event = window.read().await;
-        if event["name"] == "task.updated" && event["data"]["task"]["id"] == work.task.as_str() {
-            return event["data"]["event"].clone();
-        }
-    }
-}
-
 fn silent(since: i64) -> Value {
     json!({"kind": "silent", "since": timestamp(since), "at": timestamp(since + SILENT)})
 }
@@ -91,32 +81,21 @@ async fn a_silence_is_told_once_and_shown_until_the_next_sign_of_life() {
     let (mut window, _) = core.hello(core.owner_pid, None, FEATURES).await;
     let topics = json!({"topics": ["tasks"]});
     ok(&window.req("events.subscribe", topics).await);
+    held_back(&core, &work).await;
     worker.looks(&core, first + SILENT - 1);
     assert!(work.warnings(&core).is_empty());
     worker.looks(&core, first + SILENT);
-
-    // The row reaches the windows, and so does the end of the case, which has none. Neither has a
-    // new status of the task, which the core can hold back for a second (tasks.md 7.4).
-    let warned = tokio::time::timeout(BOUND, async {
-        loop {
-            let row = next_row(&mut window, &work).await;
-            if !row.is_null() {
-                return row;
-            }
+    // The row reaches the windows, and so does the end of the case, which has none.
+    let mut changes = Vec::new();
+    while changes.len() < 2 {
+        let event = window.read().await;
+        if event["name"] == "task.updated" && event["data"]["task"]["id"] == work.task.as_str() {
+            changes.push(event["data"]["event"].clone());
         }
-    });
-    let warned = warned.await.expect("the warning in the window");
-    assert_eq!(warned["kind"], "worker_warned");
-    assert_eq!(warned["data"]["worker_warning"], silent(first));
-    let ended = tokio::time::timeout(BOUND, async {
-        loop {
-            assert_eq!(next_row(&mut window, &work).await, Value::Null);
-            if shown(&mut team.owner, &work).await.is_null() {
-                return;
-            }
-        }
-    });
-    ended.await.expect("the end of the warning in the window");
+    }
+    assert_eq!(changes[0]["kind"], "worker_warned");
+    assert_eq!(changes[0]["data"]["worker_warning"], silent(first));
+    assert_eq!(changes[1], Value::Null);
     drop(window);
 
     // The same silence stands again and is told to nobody.
@@ -536,4 +515,227 @@ async fn a_command_in_front_that_gives_no_result_is_called_a_command() {
     let what = "one command of worker has been running for 30 minutes.";
     let notice = work.warning("worker", what, began, last + SILENT);
     work.warned_once(&core, &record, &notice);
+}
+
+/// The journal row of the next message that a window gets about this task, null when it has none.
+async fn next_row(window: &mut Client, work: &Work) -> Value {
+    loop {
+        let event = window.read().await;
+        if event["name"] == "task.updated" && event["data"]["task"]["id"] == work.task.as_str() {
+            return event["data"]["event"].clone();
+        }
+    }
+}
+
+/// A changed status that the core holds back, by its own way, and that leaves once the window has
+/// subscribed.
+async fn held_back(core: &Core, work: &Work) {
+    let service = core.service();
+    {
+        let handle = service.store_handle().unwrap();
+        let store = handle.lock().unwrap();
+        let find = "SELECT id FROM terminals";
+        let ids: Vec<String> = {
+            let db = core.db();
+            let mut all = db.prepare(find).unwrap();
+            let rows = all.query_map([], |row| row.get(0)).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        service.task_status.remove(&work.task);
+        service.task_status.observe(&work.task, now());
+        let last = &service.task_status_last;
+        last.lock().unwrap().remove(&work.task);
+        for id in ids {
+            let row = store.terminal(&id).unwrap().unwrap();
+            crate::tasks::status::terminal_changed(&service, &store, &row);
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_752_the_changed_case_with_a_status_held_back() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let mut lead = team.lead(&core).await;
+    let (worker, work) = at_work(&core, &mut team, &mut lead, "worker").await;
+    let first = worker.works(&core);
+    let (mut window, _) = core.hello(core.owner_pid, None, FEATURES).await;
+    let topics = json!({"topics": ["tasks"]});
+    ok(&window.req("events.subscribe", topics).await);
+    held_back(&core, &work).await;
+    worker.looks(&core, first + SILENT - 1);
+    assert!(work.warnings(&core).is_empty());
+    worker.looks(&core, first + SILENT);
+
+    // The row reaches the windows, and so does the end of the case, which has none. Neither has a
+    // new status of the task, which the core can hold back for a second (tasks.md 7.4).
+    let warned = tokio::time::timeout(BOUND, async {
+        loop {
+            let row = next_row(&mut window, &work).await;
+            if !row.is_null() {
+                return row;
+            }
+        }
+    });
+    let warned = warned.await.expect("the warning in the window");
+    assert_eq!(warned["kind"], "worker_warned");
+    assert_eq!(warned["data"]["worker_warning"], silent(first));
+    let ended = tokio::time::timeout(BOUND, async {
+        loop {
+            assert_eq!(next_row(&mut window, &work).await, Value::Null);
+            if shown(&mut team.owner, &work).await.is_null() {
+                return;
+            }
+        }
+    });
+    ended.await.expect("the end of the warning in the window");
+    drop(window);
+
+    // The same silence stands again and is told to nobody.
+    let stands = tokio::time::timeout(BOUND, async {
+        loop {
+            worker.looks(&core, first + SILENT);
+            let warning = shown(&mut team.owner, &work).await;
+            if !warning.is_null() {
+                return warning;
+            }
+        }
+    });
+    assert_eq!(stands.await.expect("the warning"), silent(first));
+    let what = "no sign of work from worker for 30 minutes. It may still be working.";
+    let notice = work.warning("worker", what, first, first + SILENT);
+    work.warned_once(&core, &silent(first), &notice);
+
+    passed(first).await;
+    let next = worker.works(&core);
+    worker.looks(&core, next + SILENT - 1);
+    assert_eq!(shown(&mut team.owner, &work).await, Value::Null);
+    assert_eq!(work.warnings(&core).len(), 1, "it has worked since");
+    worker.looks(&core, next + SILENT);
+    assert_eq!(work.warnings(&core), [silent(first), silent(next)]);
+    assert_eq!(work.notices(&core, "worker_warning").len(), 2);
+    assert_eq!(work.ended(&core), Value::Null);
+    assert!(work.rows(&core).is_empty(), "nothing has ended");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_752_the_old_case_that_only_waits_after_it_subscribed() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let mut lead = team.lead(&core).await;
+    let (worker, work) = at_work(&core, &mut team, &mut lead, "worker").await;
+    let first = worker.works(&core);
+    let (mut window, _) = core.hello(core.owner_pid, None, FEATURES).await;
+    let topics = json!({"topics": ["tasks"]});
+    ok(&window.req("events.subscribe", topics).await);
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    worker.looks(&core, first + SILENT - 1);
+    assert!(work.warnings(&core).is_empty());
+    worker.looks(&core, first + SILENT);
+
+    // The row reaches the windows, and so does the end of the case, which has none.
+    let mut changes = Vec::new();
+    while changes.len() < 2 {
+        let event = window.read().await;
+        if event["name"] == "task.updated" && event["data"]["task"]["id"] == work.task.as_str() {
+            changes.push(event["data"]["event"].clone());
+        }
+    }
+    assert_eq!(changes[0]["kind"], "worker_warned");
+    assert_eq!(changes[0]["data"]["worker_warning"], silent(first));
+    assert_eq!(changes[1], Value::Null);
+    drop(window);
+
+    // The same silence stands again and is told to nobody.
+    let stands = tokio::time::timeout(BOUND, async {
+        loop {
+            worker.looks(&core, first + SILENT);
+            let warning = shown(&mut team.owner, &work).await;
+            if !warning.is_null() {
+                return warning;
+            }
+        }
+    });
+    assert_eq!(stands.await.expect("the warning"), silent(first));
+    let what = "no sign of work from worker for 30 minutes. It may still be working.";
+    let notice = work.warning("worker", what, first, first + SILENT);
+    work.warned_once(&core, &silent(first), &notice);
+
+    passed(first).await;
+    let next = worker.works(&core);
+    worker.looks(&core, next + SILENT - 1);
+    assert_eq!(shown(&mut team.owner, &work).await, Value::Null);
+    assert_eq!(work.warnings(&core).len(), 1, "it has worked since");
+    worker.looks(&core, next + SILENT);
+    assert_eq!(work.warnings(&core), [silent(first), silent(next)]);
+    assert_eq!(work.notices(&core, "worker_warning").len(), 2);
+    assert_eq!(work.ended(&core), Value::Null);
+    assert!(work.rows(&core).is_empty(), "nothing has ended");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_752_the_changed_case_that_only_waits_after_it_subscribed() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let mut lead = team.lead(&core).await;
+    let (worker, work) = at_work(&core, &mut team, &mut lead, "worker").await;
+    let first = worker.works(&core);
+    let (mut window, _) = core.hello(core.owner_pid, None, FEATURES).await;
+    let topics = json!({"topics": ["tasks"]});
+    ok(&window.req("events.subscribe", topics).await);
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    worker.looks(&core, first + SILENT - 1);
+    assert!(work.warnings(&core).is_empty());
+    worker.looks(&core, first + SILENT);
+
+    // The row reaches the windows, and so does the end of the case, which has none. Neither has a
+    // new status of the task, which the core can hold back for a second (tasks.md 7.4).
+    let warned = tokio::time::timeout(BOUND, async {
+        loop {
+            let row = next_row(&mut window, &work).await;
+            if !row.is_null() {
+                return row;
+            }
+        }
+    });
+    let warned = warned.await.expect("the warning in the window");
+    assert_eq!(warned["kind"], "worker_warned");
+    assert_eq!(warned["data"]["worker_warning"], silent(first));
+    let ended = tokio::time::timeout(BOUND, async {
+        loop {
+            assert_eq!(next_row(&mut window, &work).await, Value::Null);
+            if shown(&mut team.owner, &work).await.is_null() {
+                return;
+            }
+        }
+    });
+    ended.await.expect("the end of the warning in the window");
+    drop(window);
+
+    // The same silence stands again and is told to nobody.
+    let stands = tokio::time::timeout(BOUND, async {
+        loop {
+            worker.looks(&core, first + SILENT);
+            let warning = shown(&mut team.owner, &work).await;
+            if !warning.is_null() {
+                return warning;
+            }
+        }
+    });
+    assert_eq!(stands.await.expect("the warning"), silent(first));
+    let what = "no sign of work from worker for 30 minutes. It may still be working.";
+    let notice = work.warning("worker", what, first, first + SILENT);
+    work.warned_once(&core, &silent(first), &notice);
+
+    passed(first).await;
+    let next = worker.works(&core);
+    worker.looks(&core, next + SILENT - 1);
+    assert_eq!(shown(&mut team.owner, &work).await, Value::Null);
+    assert_eq!(work.warnings(&core).len(), 1, "it has worked since");
+    worker.looks(&core, next + SILENT);
+    assert_eq!(work.warnings(&core), [silent(first), silent(next)]);
+    assert_eq!(work.notices(&core, "worker_warning").len(), 2);
+    assert_eq!(work.ended(&core), Value::Null);
+    assert!(work.rows(&core).is_empty(), "nothing has ended");
 }
