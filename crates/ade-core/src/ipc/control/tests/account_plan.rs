@@ -391,11 +391,50 @@ fn adapter(core: &Core, terminal: &Value) -> Option<Value> {
     Some(serde_json::from_str(&state).unwrap())
 }
 
+tokio::task_local! {
+    static NEW_TIME_PROBE: (Arc<crate::probe_859::Probe>, Arc<Trace>, PathBuf);
+}
+
+fn dump_recovery(path: &std::path::Path) -> rusqlite::Result<()> {
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::ZERO)?;
+    for (table, sql) in [
+        ("recovery_episodes", "SELECT id, role_id, generation, current_generation, state, attempts,
+            wait_reason, wait_due_at, wait_started_at, probe, due_at, deadline_at, checked_at,
+            opened_at, closed_at, reason FROM recovery_episodes ORDER BY opened_at"),
+        ("recovery_history", "SELECT episode_id, seq, at, kind, source, cause, from_generation,
+            to_generation, reason, due_at FROM recovery_history ORDER BY role_id, seq"),
+        ("task_assignments", "SELECT id, ended_at, worker_ended FROM task_assignments ORDER BY id"),
+    ] {
+        let mut query = db.prepare(sql)?;
+        let columns = query.column_count();
+        eprintln!("ADE859 {table} {:?}", query.column_names());
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let values = (0..columns)
+                .map(|index| row.get::<_, rusqlite::types::Value>(index))
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            eprintln!("ADE859 {table} {values:?}");
+        }
+    }
+    Ok(())
+}
+
 async fn wait<T>(message: &str, mut state: impl FnMut() -> Option<T>) -> T {
     let until = Instant::now() + BOUND;
     loop {
         if let Some(value) = state() {
             return value;
+        }
+        if Instant::now() >= until && message == "the new time" {
+            let _ = NEW_TIME_PROBE.try_with(|(probe, trace, path)| {
+                eprintln!("ADE859 NEW_TIME");
+                if let Err(error) = dump_recovery(path) {
+                    eprintln!("ADE859 snapshot failed: {:?}", error.sqlite_error_code());
+                }
+                probe.dump();
+                trace.dump_probe();
+            });
         }
         assert!(Instant::now() < until, "waiting for {message}");
         tokio::time::sleep(Duration::from_millis(20)).await;

@@ -811,9 +811,15 @@ async fn an_agent_whose_third_try_is_written_off_after_the_reset_still_comes_bac
 /// looks again.
 async fn past_reset(core: &Core, reset: i64, readings: impl FnOnce()) -> i64 {
     let came = reset_comes(core, reset);
+    if let Some(probe) = &core.probe {
+        probe.note(format_args!("reset_comes at={came}"));
+    }
     tokio::time::sleep(Duration::from_millis(500)).await;
     under_lock(core, || {
         readings();
+        if let Some(probe) = &core.probe {
+            probe.note(format_args!("readings written"));
+        }
         looks_again(core);
     });
     came
@@ -822,7 +828,10 @@ async fn past_reset(core: &Core, reset: i64, readings: impl FnOnce()) -> i64 {
 /// The recovery looks now. Call it under the store's lock.
 fn looks_again(core: &Core) {
     let due = "UPDATE recovery_episodes SET due_at = 0 WHERE state = 'waiting'";
-    core.db().execute(due, []).unwrap();
+    let changed = core.db().execute(due, []).unwrap();
+    if let Some(probe) = &core.probe {
+        probe.note(format_args!("looks_again due_at=0 rows={changed}"));
+    }
 }
 
 /// The tries that the open episode has used up, why it waits and until when.
@@ -1098,7 +1107,8 @@ async fn an_agent_whose_try_began_before_the_room_was_read_still_comes_back() {
 /// is told again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_waits_past_its_reset_has_the_new_time_in_its_record() {
-    let core = recovering();
+    let mut core = recovering();
+    core.arm_probe();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
@@ -1123,10 +1133,14 @@ async fn an_agent_that_waits_past_its_reset_has_the_new_time_in_its_record() {
     })
     .await;
     record["until"] = json!(timestamp(later));
-    wait("the new time", || {
-        (worker.work.ended(&core) == record).then_some(())
-    })
-    .await;
+    let probe = core.probe.as_ref().unwrap();
+    probe.note(format_args!("expected record={record}"));
+    let path = core.service().platform.paths.dirs().state.join("ade.sqlite3");
+    NEW_TIME_PROBE
+        .scope((probe.clone(), core.trace.clone(), path), wait("the new time", || {
+            (worker.work.ended(&core) == record).then_some(())
+        }))
+        .await;
     two_looks(&core).await;
     assert_eq!(worker.work.told(&core), told);
     person_hears_the_same(&core, &worker.terminal, &record);

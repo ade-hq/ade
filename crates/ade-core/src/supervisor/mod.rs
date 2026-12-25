@@ -142,6 +142,8 @@ impl fmt::Display for StartError {
 impl std::error::Error for StartError {}
 
 pub(crate) struct Service {
+    #[cfg(test)]
+    pub(crate) probe: Arc<crate::probe_859::Probe>,
     pub(crate) platform: Arc<Platform>,
     pub(crate) decoder: Decoder,
     pub(crate) hub: Hub,
@@ -321,6 +323,8 @@ impl Service {
         );
         let local_models = crate::local_models::Registry::new(&platform);
         Ok(Self {
+            #[cfg(test)]
+            probe: Arc::default(),
             control_availability,
             approvals: Default::default(),
             approval_pending_ms: crate::control::approvals::DEFAULT_PENDING_MS,
@@ -643,6 +647,10 @@ impl Service {
             opened = self.wait_for_store()?;
         }
         let opened = opened.and_then(|mut store| {
+            #[cfg(test)]
+            {
+                store.probe = Some(self.probe.clone());
+            }
             store.hold_instance(self.guard.clone());
             store.set_profile_paths(self.platform.paths.clone());
             store.fence_admissions(self.lan.fence.clone());
@@ -1166,9 +1174,15 @@ pub(crate) fn run_service(
         #[cfg(feature = "test-loopback")]
         loopback: loopback.zip(sockets),
     };
+    #[cfg(test)]
+    let probe = service.probe.clone();
     let result = runtime.block_on(supervise(service, io));
+    #[cfg(test)]
+    probe.step("runtime.shutdown_background");
     // Dropping a Tokio runtime waits without a deadline for blocking tasks.
     runtime.shutdown_background();
+    #[cfg(test)]
+    probe.step("run_service_return");
     result
 }
 
@@ -1281,7 +1295,11 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 };
                 ready_backup = backup;
                 let settling = service.clone();
-                clients.spawn_blocking(move || settling.settle_homes());
+                clients.spawn_blocking(move || {
+                    #[cfg(test)]
+                    let _task = settling.probe.span("settle_homes");
+                    settling.settle_homes()
+                });
                 cleanup = Some(tokio::spawn(cleanup::run(
                     Arc::downgrade(&service),
                     service.cleanup.clone(),
@@ -1320,7 +1338,11 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             }
             _ = retention.tick() => {
                 let service = service.clone();
-                clients.spawn_blocking(move || service.prune_expired_records());
+                clients.spawn_blocking(move || {
+                    #[cfg(test)]
+                    let _task = service.probe.span("prune");
+                    service.prune_expired_records()
+                });
             }
             _ = daily_tick.tick(), if ready_backup.is_some() && daily_backup.is_empty() => {
                 let at = Utc::now();
@@ -1348,22 +1370,40 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             }
             _ = lan_refresh.tick() => {
                 let service = service.clone();
-                clients.spawn_blocking(move || service.lan.refresh(&service));
+                clients.spawn_blocking(move || {
+                    #[cfg(test)]
+                    let _task = service.probe.span("lan_refresh");
+                    service.lan.refresh(&service)
+                });
             }
             _ = projection_tick.tick() => {
                 let service = service.clone();
-                clients.spawn_blocking(move || service.projection_tick());
+                clients.spawn_blocking(move || {
+                    #[cfg(test)]
+                    let _task = service.probe.span("projection_tick");
+                    service.projection_tick()
+                });
             }
             _ = mail_tick.tick() => {
                 let service = service.clone();
-                clients.spawn_blocking(move || service.mail_tick());
+                clients.spawn_blocking(move || {
+                    #[cfg(test)]
+                    let _task = service.probe.span("mail_tick");
+                    service.mail_tick()
+                });
             }
             _ = recovery_tick.tick(), if initialized => {
                 // On a thread of its own: a vendor's reader can take seconds.
                 let standing = service.clone();
-                clients.spawn_blocking(move || standing.pty.look_at_limits(&standing));
+                clients.spawn_blocking(move || {
+                    #[cfg(test)]
+                    let _task = standing.probe.span("look_at_limits");
+                    standing.pty.look_at_limits(&standing)
+                });
                 let service = service.clone();
                 clients.spawn_blocking(move || {
+                    #[cfg(test)]
+                    let _task = service.probe.span("duty tick");
                     crate::pty::lifecycle::managed_plan::follow_holds(&service);
                     crate::pty::lifecycle::managed_plan::follow_ends(&service);
                     duty::tick(&service);
@@ -1373,6 +1413,13 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         }
     };
 
+    #[cfg(test)]
+    service.probe.step("requested");
+    #[cfg(test)]
+    service.probe.note(format_args!(
+        "stop counts clients={} backup={} service={} guard={}",
+        clients.len(), daily_backup.len(), Arc::strong_count(&service), Arc::strong_count(&service.guard)
+    ));
     let asked_to_stop = Instant::now();
     // No client starts in an account's folder any more. One that runs there ends by itself.
     service.accounts.folders.begin_stop();
@@ -1388,15 +1435,29 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     service.ci_receipts.stop();
     service.mail.waits.stop();
     drop(stop);
+    #[cfg(test)]
+    service.probe.step("set_stopping");
     service.set_state(CoreState::Stopping, None, None);
+    #[cfg(test)]
+    service.probe.step("lan");
     service.lan.shutdown();
+    #[cfg(test)]
+    service.probe.step("remote");
     let remote = service.remote.shutdown();
+    #[cfg(test)]
+    service.probe.step("pty.begin_stop");
     service.pty.begin_stop();
+    #[cfg(test)]
+    service.probe.step("meetings.stop");
     service.meetings.stop();
     // A running installer is stopped, and its staged script removed, before the process ends.
+    #[cfg(test)]
+    service.probe.step("installs.begin_stop");
     service.accounts.installs.begin_stop();
     let stopped = tokio::time::timeout(SHUTDOWN_BUDGET, async {
         let stopping = service.clone();
+        #[cfg(test)]
+        service.probe.step("notify_stopping");
         let notified = tokio::task::spawn_blocking(move || {
             let phase = stopping.guard.set_phase(InstancePhase::Stopping);
             let notify = stopping.platform.lifetime.notify_stopping();
@@ -1405,6 +1466,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         })
         .await
         .map_err(|_| StartError::internal())?;
+        #[cfg(test)]
+        service.probe.step("drain");
         let drained = tokio::time::timeout(REQUEST_DRAIN, async {
             let _drained = service.active_requests.write().await;
             if !initialized {
@@ -1417,13 +1480,19 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         }
         let stopping = service.clone();
         tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            stopping.probe.step("terminals.stop_all");
             stopping.pty.stop_all(&stopping);
+            #[cfg(test)]
+            stopping.probe.step("window_close");
             if stopping.commit_window_close().is_err() {
                 stopping.trace("window_close.commit_failed");
             }
         })
         .await
         .map_err(|_| StartError::internal())?;
+        #[cfg(test)]
+        service.probe.step("installs_and_meetings");
         let installing = service.clone();
         let (idle, meeting) = tokio::join!(
             tokio::task::spawn_blocking(move || {
@@ -1438,24 +1507,44 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         if meeting.is_err() {
             service.trace("meeting.stop_timeout");
         }
+        #[cfg(test)]
+        service.probe.step("hub_shutdown");
         service.hub.shutdown();
         let _ = tokio::time::timeout(Duration::from_secs(1), async {
             while clients.join_next().await.is_some() {}
         })
         .await;
+        #[cfg(test)]
+        service.probe.step("clients.shutdown");
+        #[cfg(test)]
+        service.probe.note(format_args!("clients remaining={}", clients.len()));
         clients.shutdown().await;
+        #[cfg(test)]
+        service.probe.step("remote.close");
         if let Some(endpoint) = remote {
             let _ = tokio::time::timeout(crate::remote::CLOSE_BOUND, endpoint.close()).await;
         }
 
         // Terminal and client shutdown can proceed while a backup finishes its
         // current filesystem operation. The store stays open until it joins.
+        #[cfg(test)]
+        service.probe.step("daily_backup");
         while daily_backup.join_next().await.is_some() {}
         let closing = service.clone();
         tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            closing.probe.step("drop_io");
             drop(io);
+            #[cfg(test)]
+            closing.probe.step("store_close");
+            #[cfg(test)]
+            if let Some(store) = closing.store.read().unwrap().as_ref() {
+                closing.probe.note(format_args!("store strong={}", Arc::strong_count(store)));
+            }
             drop(closing.store.write().expect("store slot poisoned").take());
             closing.trace("store.closed");
+            #[cfg(test)]
+            closing.probe.step("trace_flush");
             closing.platform.trace.flush(Duration::from_secs(2));
         })
         .await
@@ -1464,6 +1553,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     })
     .await;
     // The end of this process would end them too, and a renewal of the sign-in with them.
+    #[cfg(test)]
+    service.probe.step("accounts.folders");
     let folders = service.accounts.folders.clone();
     let left = ACCOUNT_CLIENT_STOP_BOUND.saturating_sub(asked_to_stop.elapsed());
     let ended = tokio::task::spawn_blocking(move || folders.wait_idle(left)).await;
@@ -1471,6 +1562,14 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         service.trace("account.client_stop_timeout");
         service.platform.trace.flush(Duration::from_secs(1));
     }
+    #[cfg(test)]
+    service.probe.step("supervise_return");
+    #[cfg(test)]
+    service.probe.note(format_args!(
+        "shutdown elapsed={}us timed_out={} service={} guard={}",
+        asked_to_stop.elapsed().as_micros(), stopped.is_err(),
+        Arc::strong_count(&service), Arc::strong_count(&service.guard)
+    ));
     match stopped {
         Ok(outcome) => result.and(outcome),
         Err(_) => {

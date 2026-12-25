@@ -144,6 +144,7 @@ async fn an_agent_that_did_not_go_on_is_told_once_and_a_later_proof_changes_only
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_same_limit() {
     let mut team = team().await;
+    team.core.arm_probe();
     let (role, work, record) = at_its_limit(&mut team, "worker").await;
     team.restarts().await;
     let mut role = resumed(&team.core, &mut team.owner, &team.pair, role, json!({})).await;
@@ -177,6 +178,7 @@ async fn a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_sa
     assert_eq!(at, record["at"], "it has stood since then");
 
     // The same stop keeps its time through all that follows.
+    team.core.service().probe.note(format_args!("second restart"));
     team.restarts().await;
     assert_eq!(says(&team, &work, &due, 2, DUE).await, at);
     let proved = traced(&team.core, PROVED);

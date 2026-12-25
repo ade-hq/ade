@@ -860,6 +860,8 @@ pub(crate) async fn connection(
     auth: Authentication,
     remaining_hello_time: Duration,
 ) {
+    #[cfg(test)]
+    let _connection = service.probe.span("connection");
     let hello = match timeout(remaining_hello_time, carrier.receive(HELLO_BYTES)).await {
         Ok(Receive::Text(text)) => parse(&text).and_then(|frame| service.decoder.hello(frame)),
         Ok(Receive::Fault(fault)) => Err(fault),
@@ -871,6 +873,8 @@ pub(crate) async fn connection(
     let peer_parent = auth.parent();
     let authenticating = service.clone();
     let negotiated = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _task = authenticating.probe.span("authentication");
         hello.and_then(|hello| {
             let mut requested = Features::requested(&hello.features);
             requested.account_profile_recovery &= local;
@@ -1016,11 +1020,15 @@ pub(crate) async fn connection(
     let worker_principal = principal.clone();
     let worker_binding = binding.clone();
     let dispatcher = tokio::spawn(async move {
+        #[cfg(test)]
+        let _task = worker_service.probe.span("dispatcher");
         while let Some(message) = pending.recv().await {
             let service = worker_service.clone();
             let principal = worker_principal.clone();
             let binding = worker_binding.clone();
             if tokio::task::spawn_blocking(move || {
+                #[cfg(test)]
+                let _task = service.probe.span("request");
                 service.dispatch(id, &principal, &binding, message)
             })
             .await
@@ -1151,6 +1159,8 @@ pub(crate) async fn connection(
                         let principal = principal.clone();
                         let binding = binding.clone();
                         blocking_requests.spawn_blocking(move || {
+                            #[cfg(test)]
+                            let _task = service.probe.span("blocking request");
                             service.dispatch(id, &principal, &binding, call)
                         });
                     }
@@ -1179,6 +1189,8 @@ pub(crate) async fn connection(
     }
     // Detaching terminal streams also shares the renderer and store locks.
     let _ = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _task = service.probe.span("disconnect");
         service.pty.disconnect(&service, id);
         if lan {
             service.lan.disconnected(&service, id);

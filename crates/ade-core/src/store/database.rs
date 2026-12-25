@@ -71,6 +71,8 @@ impl Store {
             unconfirmed_backups,
             fence: None,
             pending_cursors: Default::default(),
+            #[cfg(test)]
+            probe: None,
             profile_paths: None,
             usage_sink: None,
             _instance: None,

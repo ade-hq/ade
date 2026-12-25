@@ -580,6 +580,8 @@ pub struct Retention {
 /// The core's SQLite connection (§6.2). It shares the supervisor's instance
 /// guard, so the lock outlives the connection whoever drops the store last.
 pub struct Store {
+    #[cfg(test)]
+    pub(crate) probe: Option<Arc<crate::probe_859::Probe>>,
     connection: rusqlite::Connection,
     installation_id: Uuid,
     path: PathBuf,

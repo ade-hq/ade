@@ -1737,7 +1737,11 @@ impl Manager {
             for session in self.all() {
                 let store = &store;
                 scope.spawn(move || {
+                    #[cfg(test)]
+                    let _task = service.probe.span("terminal stop");
                     let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+                    #[cfg(test)]
+                    service.probe.note(format_args!("terminal stop lifecycle acquired"));
                     // recovery.md: the orderly drain's intent, saved before
                     // the process ends, for the next start to consume once. A
                     // window close is the owner's stop: its restore plan decides.
@@ -1786,6 +1790,8 @@ impl Manager {
         });
         // A move's thread ends at its next step, with nothing written: the
         // next start settles the move (accounts.md 5.4).
+        #[cfg(test)]
+        service.probe.step("join_moves");
         self.join_moves();
     }
 }

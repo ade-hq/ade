@@ -294,6 +294,18 @@ impl Store {
     /// Commit entity changes without an operation receipt, for example
     /// reconciliation, terminal exit or title/size metadata (§4.4.6, §4.5).
     pub fn apply(&mut self, changes: &[Change<'_>]) -> Result<(), StoreError> {
+        #[cfg(test)]
+        if let Some(probe) = self.probe.clone().filter(|probe| probe.enabled()) {
+            let result = self.commit_changes(changes);
+            if let Err(error) = &result {
+                probe.refused("Store::apply", error);
+            }
+            return result;
+        }
+        self.commit_changes(changes)
+    }
+
+    fn commit_changes(&mut self, changes: &[Change<'_>]) -> Result<(), StoreError> {
         // Unchecked, as `complete_operation`: the steps are read through this store meanwhile.
         let transaction = self.connection.unchecked_transaction()?;
         self.apply_and_tell(changes)?;

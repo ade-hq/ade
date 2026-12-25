@@ -70,6 +70,15 @@ const FEATURES: &[&str] = &[
 #[derive(Default)]
 struct Trace(Mutex<Vec<TraceEvent>>);
 
+impl Trace {
+    fn dump_probe(&self) {
+        let events = self.0.lock().unwrap().clone();
+        for event in events {
+            eprintln!("ADE859 trace {}us {:?}", event.at.as_micros(), event.stage);
+        }
+    }
+}
+
 impl TraceSink for Trace {
     fn event(&self, event: &TraceEvent) {
         self.0.lock().unwrap().push(event.clone());
@@ -111,6 +120,7 @@ struct Launch {
 
 struct Core {
     service: Weak<Service>,
+    probe: Option<Arc<crate::probe_859::Probe>>,
     lifetime: Arc<dyn CoreLifetime>,
     thread: Option<thread::JoinHandle<Result<(), StartError>>>,
     launches: mpsc::Receiver<Launch>,
@@ -250,6 +260,7 @@ impl Core {
         let (service, thread) = Self::serve(platform, &bin, program_files.as_deref(), false, None);
         Self {
             service,
+            probe: None,
             lifetime,
             thread: Some(thread),
             launches,
@@ -306,6 +317,24 @@ impl Core {
         self.service.upgrade().expect("fixture core is running")
     }
 
+    fn arm_probe(&mut self) {
+        let probe = self.service().probe.clone();
+        probe.enable();
+        self.probe = Some(probe);
+    }
+
+    fn dump_stop(&self, phase: &str) {
+        if let Some(probe) = &self.probe {
+            eprintln!(
+                "ADE859 STOP {phase} service_strong={} thread_finished={:?}",
+                self.service.strong_count(),
+                self.thread.as_ref().map(thread::JoinHandle::is_finished)
+            );
+            probe.dump();
+            self.trace.dump_probe();
+        }
+    }
+
     fn restart(&mut self) {
         self.restart_with_codex_processes(None);
     }
@@ -314,7 +343,11 @@ impl Core {
         &mut self,
         codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
     ) {
-        assert_eq!(self.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+        let stopped = self.lifetime.stop(BOUND).unwrap();
+        if stopped != Stopped::Graceful {
+            self.dump_stop("restart");
+        }
+        assert_eq!(stopped, Stopped::Graceful);
         self.thread.take().unwrap().join().unwrap().unwrap();
         let bin = self.root.path().canonicalize().unwrap().join("bin");
         let mut platform = self.machine.another_instance();
@@ -330,6 +363,9 @@ impl Core {
         );
         self.service = service;
         self.thread = Some(thread);
+        if self.probe.is_some() {
+            self.arm_probe();
+        }
     }
 
     async fn owner(&self) -> Client {
@@ -532,13 +568,14 @@ impl Core {
 
 impl Drop for Core {
     fn drop(&mut self) {
-        if let Some(thread) = self.thread.take() {
+        if self.thread.is_some() {
             if self.lifetime.stop(BOUND).unwrap() == Stopped::Forced {
                 // The stop waited out its whole bound: something still holds the service.
+                self.dump_stop("drop");
                 assert!(thread::panicking(), "the core did not stop by itself");
                 return;
             }
-            thread.join().unwrap().unwrap();
+            self.thread.take().unwrap().join().unwrap().unwrap();
         }
     }
 }

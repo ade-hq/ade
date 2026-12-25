@@ -720,9 +720,16 @@ fn advance(
         By::Core => (Uuid::now_v7().to_string(), None),
         By::Duty { role, receipt } => (receipt.request.op_id.to_string(), Some((*role, *receipt))),
     };
+    #[cfg(test)]
+    service.probe.note(format_args!(
+        "advance episode={} began={began} due={:?} wait_due={:?} checked={:?}",
+        episode.id, episode.due_at, episode.wait_due_at, episode.checked_at
+    ));
     let (result, seen) = service
         .pty
         .recover_role(service, store, &episode, &op_id, duty);
+    #[cfg(test)]
+    service.probe.note(format_args!("recover_role finished began={began} seen={seen:?}"));
     let mut guard = store.lock().expect("store poisoned");
     // The outcome belongs to the state this attempt read: its own admission
     // for a start or an admitted failure, the unchanged wait otherwise. Any
@@ -991,6 +998,11 @@ fn schedule_wait(
     if account.is_some() {
         episode.account_id = account;
     }
+    #[cfg(test)]
+    service.probe.note(format_args!(
+        "schedule_wait episode={} began={began} seen={seen:?} reason={reason} evidence={evidence} old_due={:?} new_due={} wait_due={:?}",
+        episode.id, episode.due_at, due.min(episode.deadline_at), episode.wait_due_at
+    ));
     episode.due_at = Some(due.min(episode.deadline_at));
     let history = if changed {
         let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Waiting, at);
@@ -1001,6 +1013,8 @@ fn schedule_wait(
         Vec::new()
     };
     write(store, &episode, history)?;
+    #[cfg(test)]
+    service.probe.note(format_args!("schedule_wait committed began={began}"));
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
     Ok(())

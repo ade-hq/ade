@@ -681,6 +681,11 @@ fn write(
     assignment: &TaskAssignment,
     ended: Option<TaskWorkerEnded>,
 ) -> Result<(), TaskFault> {
+    #[cfg(test)]
+    service.probe.note(format_args!(
+        "worker_ended assignment={} until={:?}", assignment.id,
+        ended.as_ref().and_then(|record| record.until.as_deref())
+    ));
     let mutation = TaskMutation {
         writes: vec![TaskWrite::WorkerEnded(assignment.id.clone(), ended)],
         ..Default::default()
@@ -688,6 +693,8 @@ fn write(
     store
         .apply(&[Change::MutateTask(task, &mutation)])
         .map_err(|_| internal())?;
+    #[cfg(test)]
+    service.probe.note(format_args!("worker_ended committed assignment={}", assignment.id));
     show(service, store, &task.summary.id);
     Ok(())
 }

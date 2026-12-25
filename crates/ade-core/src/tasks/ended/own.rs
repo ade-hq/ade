@@ -445,7 +445,10 @@ fn next_reset(store: &Store, role: &str, n: u64) -> Result<Option<Timestamp>, St
 /// that stop follows it, without a row or a notice. A limit of the vendor's own has a notice of its
 /// own after its reset and is left to it. A try that has run has cleared the record.
 pub(crate) fn reset_follows(service: &Service, store: &mut Store, terminal: &str) {
-    if follow_reset(service, store, terminal).is_err() {
+    let result = follow_reset(service, store, terminal);
+    #[cfg(test)]
+    service.probe.note(format_args!("follow_reset ok={}", result.is_ok()));
+    if result.is_err() {
         service.trace("tasks.reset_follow_failed");
     }
 }
@@ -460,6 +463,10 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
     // A wait for a sign-in has no time, so the record of the stop promises none.
     let timeless = waits_for_sign_in(store, &role, row.generation).map_err(|_| internal())?;
     let until = next_reset(store, &role, row.generation).map_err(|_| internal())?;
+    #[cfg(test)]
+    service.probe.note(format_args!(
+        "follow_reset generation={} until={until:?} timeless={timeless}", row.generation
+    ));
     if until.is_none() && !timeless {
         return Ok(());
     }
