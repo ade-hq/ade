@@ -132,11 +132,12 @@ impl Agy {
     }
 }
 
-/// Event: the person set a ceiling on the Google subscription, set it to nothing, or gave the account
-/// to another project, and the agent ends its turn. Nothing but its `Stop` asks for the check.
+/// Event: the person set a ceiling on the Google subscription, set it to nothing, set the project's
+/// limit on it, or gave the account to another project, and the agent ends its turn. Nothing but its
+/// `Stop` asks for the check.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bound_stops_an_antigravity_agent_as_soon_as_its_turn_ends() {
-    for bound in ["ceiling", "nothing", "plan"] {
+    for bound in ["ceiling", "nothing", "share", "plan"] {
         let core = looks_often("");
         let mut owner = core.owner().await;
         let agent = Agy::start(&core, &mut owner).await;
@@ -144,6 +145,10 @@ async fn a_bound_stops_an_antigravity_agent_as_soon_as_its_turn_ends() {
         match bound {
             "ceiling" => agent.over_its_ceiling(&core),
             "nothing" => ceiling(&core, &agent.account, 0),
+            "share" => {
+                let kept = [(&agent.account, Some(50))];
+                plan(&core, &agent.project, &kept, &[], false);
+            }
             _ => {
                 let other = Account {
                     id: core.account(&mut owner).await,
@@ -158,10 +163,13 @@ async fn a_bound_stops_an_antigravity_agent_as_soon_as_its_turn_ends() {
         stopped(&core, &agent.terminal).await;
         let told = stop_notice(&core).await;
         assert!(!told.contains("command"), "{told}");
-        if bound == "ceiling" {
-            let why = "Stopped at the end of its turn: agy-one reached its 50% ceiling. ";
-            assert!(told.starts_with(why), "{told}");
-        }
+        let why = match bound {
+            "ceiling" => "agy-one reached its 50% ceiling. ",
+            "share" => "the project reached its 50% limit on agy-one. ",
+            _ => continue,
+        };
+        let why = format!("Stopped at the end of its turn: {why}");
+        assert!(told.starts_with(&why), "{told}");
     }
 }
 
