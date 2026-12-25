@@ -51,9 +51,17 @@ impl Store {
             &mut unconfirmed_backups,
         )
         .and_then(|connection| {
+            #[cfg(test)]
+            crate::probe_859::opening_step("open.db.installation_id");
             let installation_id = read_installation_id(&connection)?;
+            #[cfg(test)]
+            crate::probe_859::opening_step("open.db.mail_watch");
             connection.execute_batch(super::tasks::MAIL_WATCH)?;
+            #[cfg(test)]
+            crate::probe_859::opening_step("open.db.clean_media");
             super::owner_pages::clean_media(paths, &connection)?;
+            #[cfg(test)]
+            crate::probe_859::opening_step("open.db.prune_sessions");
             super::control::prune_expired_sessions(&connection, crate::supervisor::now())?;
             Ok((connection, installation_id))
         })
@@ -123,6 +131,8 @@ fn open(
         ));
     }
 
+    #[cfg(test)]
+    crate::probe_859::opening_step("open.db.inspect");
     let version = match inspect(path) {
         Ok(None) => {
             // An orphaned WAL may contain committed data. Leave all files in
@@ -172,6 +182,8 @@ fn open(
         }
         Err(error) => return Err(held(status, error)),
     };
+    #[cfg(test)]
+    crate::probe_859::opening_step("open.db.backup_files");
     status.schema_version = version;
 
     let backups = state_dir.join(BACKUPS);
@@ -183,6 +195,8 @@ fn open(
         }
     }
     let mut kept = Vec::new();
+    #[cfg(test)]
+    crate::probe_859::opening_step("open.db.connect");
     let connection = match version {
         None => initialize(paths, path)?,
         Some(SCHEMA_VERSION) => {
@@ -219,6 +233,8 @@ fn open(
             connection
         }
     };
+    #[cfg(test)]
+    crate::probe_859::opening_step("open.db.latest_backup");
     status.state = StoreState::Unavailable;
     let last_backup = latest_backup(&connection, &backups).map_err(|error| match version {
         // This open has changed nothing yet.
@@ -227,6 +243,8 @@ fn open(
     })?;
     kept.extend(last_backup.clone());
     kept.extend_from_slice(unconfirmed);
+    #[cfg(test)]
+    crate::probe_859::opening_step("open.db.prune_backups");
     prune_backups(&backups, &kept, BACKUP_BYTES_TO_KEEP)?;
     if let Some(last_backup) = last_backup {
         status.last_backup_missing = !file_exists(&last_backup)?;
@@ -331,6 +349,8 @@ fn enable_wal(connection: &Connection) -> Result<(), StoreError> {
 }
 
 fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> {
+    #[cfg(test)]
+    crate::probe_859::opening_step("open.db.initialize");
     // SQLite's Unix VFS uses the database mode to create WAL and SHM.
     paths.create_private_file(path)?;
     let mut connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -338,6 +358,8 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     enable_wal(&connection)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
+    #[cfg(test)]
+    crate::probe_859::opening_step("open.db.schema");
     transaction.execute_batch(SCHEMA_V1)?;
     install_v2(&transaction)?;
     install_v3(&transaction)?;
@@ -376,6 +398,8 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v36(&transaction)?;
     install_v37(&transaction)?;
     check_foreign_keys(&transaction)?;
+    #[cfg(test)]
+    crate::probe_859::opening_step("open.db.commit_schema");
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
     Ok(connection)

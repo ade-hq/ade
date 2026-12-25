@@ -310,6 +310,8 @@ impl Core {
                         service.set_test_codex_processes(processes);
                     }
                     // The fixture must not retain the service's instance guard during stop.
+                    service.probe.enable();
+                    service.probe.note(format_args!("open.endpoint_serving"));
                     send.send(Arc::downgrade(service)).unwrap();
                 },
             )

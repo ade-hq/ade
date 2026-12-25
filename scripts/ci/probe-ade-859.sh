@@ -31,7 +31,7 @@ for run in $(seq "$rounds"); do
   status=$?
   echo "=== $PART round $run: exit $status"
   grep -a "^test result" run.log
-  grep -aE "W859 (STOP|GAP) |ADE859 " run.log
+  grep -aE "W859 (START|STOP|GAP) |ADE859 " run.log
   grep -a "^test ipc.*\.\.\. " run.log | sed 's/^test .*::stopped_work::/  /'
   if ! grep -aEq "^test result: ok. $expected passed; 0 failed; 0 ignored;" run.log; then
     red=1

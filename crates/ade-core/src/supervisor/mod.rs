@@ -632,6 +632,8 @@ impl Service {
     }
 
     fn open(self: &Arc<Self>) -> Option<daily::DailyBackup> {
+        #[cfg(test)]
+        let _opening = crate::probe_859::Opening::start(&self.probe);
         if self.meetings.recover().is_err() {
             self.trace("meeting.recovery_failed");
         }
@@ -640,10 +642,16 @@ impl Service {
         if self.usage.rates_invalid {
             self.trace("usage.rates_invalid");
         }
+        #[cfg(test)]
+        crate::probe_859::opening_step("open.store");
         let mut opened = Store::open(self.platform.paths.as_ref(), &self.guard);
+        #[cfg(test)]
+        crate::probe_859::opening_step("open.reload_environment");
         let _ = self.reload_environment(false);
         if matches!(&opened, Err(StoreError::Open { status, .. }) if status.state == StoreState::Locked)
         {
+            #[cfg(test)]
+            crate::probe_859::opening_step("open.wait_for_store");
             opened = self.wait_for_store()?;
         }
         let opened = opened.and_then(|mut store| {
@@ -655,45 +663,71 @@ impl Service {
             store.set_profile_paths(self.platform.paths.clone());
             store.fence_admissions(self.lan.fence.clone());
             store.set_usage_sink(self.usage_sink());
+            #[cfg(test)]
+            crate::probe_859::opening_step("open.status");
             let status = store.status()?;
             let installation_id = store.installation_id();
             let backup = store.daily_backup();
             // Store recovery observes the same opened connection later lent to the dispatcher.
             // Project terminal histories, before recovery restores a terminal (core-ipc 24.2).
+            #[cfg(test)]
+            crate::probe_859::opening_step("open.histories");
             self.pty.set_histories(store.terminal_histories()?);
             // Recovery may start agents, so the accounts' folders are recognised before it.
+            #[cfg(test)]
+            crate::probe_859::opening_step("open.renumber_homes");
             if self.renumber_homes(&mut store).is_err() {
                 self.trace("account.home_renumber_failed");
             }
             let store = Arc::new(Mutex::new(store));
+            #[cfg(test)]
+            crate::probe_859::opening_step("open.recover");
             recovery::recover(self, &store)?;
+            #[cfg(test)]
+            crate::probe_859::opening_step("open.retain");
             store.lock().expect("store poisoned").retain(now())?;
             Ok((store, status, installation_id, backup))
         });
         match opened {
             Ok((store, status, installation_id, backup)) => {
+                #[cfg(test)]
+                crate::probe_859::opening_step("open.publish_store");
                 let mut slot = self.store.write().expect("store slot poisoned");
                 *slot = Some(store.clone());
                 drop(slot);
+                #[cfg(test)]
+                crate::probe_859::opening_step("open.restore_window");
                 if self.restore_window_close(&store, false).is_err() {
                     self.trace("window_close.restore_failed");
                 }
                 // The window-close result is settled; the recovery writer
                 // reconciles before Ready and launches only after it.
+                #[cfg(test)]
+                crate::probe_859::opening_step("open.reconcile");
                 let reconciled = duty::reconcile(self, &store);
+                #[cfg(test)]
+                crate::probe_859::opening_step("open.untold");
                 let mut held = store.lock().expect("store poisoned");
                 let told = crate::tasks::ended::untold(self, &mut held);
                 // Both have read the intents of the last orderly stop. A start that ends before
                 // this leaves them to the next one, which finds what is done already.
+                #[cfg(test)]
+                crate::probe_859::opening_step("open.consume");
                 let consumed =
                     reconciled.and_then(|()| if told { held.clear_drains() } else { Ok(()) });
                 drop(held);
                 if consumed.is_err() {
                     self.trace("recovery.reconcile_failed");
                 }
+                #[cfg(test)]
+                crate::probe_859::opening_step("open.ready");
                 if self.set_state(CoreState::Ready, Some(status), Some(installation_id)) {
                     self.trace("core.ready");
+                    #[cfg(test)]
+                    self.probe.ready();
                     // A cancel of a new project that the last stop interrupted goes on (projects.md 7.4).
+                    #[cfg(test)]
+                    crate::probe_859::opening_step("open.resume_cancels");
                     crate::projects::create::resume_cancels(self);
                     Some(backup)
                 } else {
@@ -1247,6 +1281,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         &service,
     )));
     let opener = service.clone();
+    #[cfg(test)]
+    opener.probe.note(format_args!("open.scheduled"));
     let mut init = tokio::task::spawn_blocking(move || opener.open());
     let mut initialized = false;
     let mut cleanup = None;
