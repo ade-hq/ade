@@ -4,6 +4,7 @@ use super::{
     same_codex_binding, store_failure,
 };
 use crate::{
+    clients::keeps_running,
     ipc::Caller,
     notifications::Typed,
     store::{
@@ -17,6 +18,7 @@ use crate::{
             AdapterReportSource, AdapterSession, AdapterState, AdapterVerification, ReportArgs,
         },
         control::ControlSet,
+        tasks::TaskNoticeEvent,
     },
 };
 use sha2::{Digest, Sha256};
@@ -90,6 +92,9 @@ impl Evidence {
         state: AdapterState,
         completed_turn_started: impl FnOnce(&str) -> Option<i64>,
     ) {
+        if !report.source.client().reports_turn_end() {
+            return;
+        }
         let matches_prompt = |text: &str| {
             input
                 .submitted
@@ -261,6 +266,20 @@ impl Manager {
                 .map_err(store_failure)?
                 .is_some()
         {
+            return Ok(false);
+        }
+        // Nothing would carry the stop out, and `agent.stop` would answer `pending` for ever. The
+        // agent stays, and whoever gave it the task is told.
+        if !role.client.reports_turn_end() {
+            for notice in &mut mutation.notices {
+                if matches!(
+                    notice.data.event,
+                    TaskNoticeEvent::HandIn | TaskNoticeEvent::Verdict
+                ) {
+                    notice.text.push('\n');
+                    notice.text.push_str(&keeps_running(&role.key, role.client));
+                }
+            }
             return Ok(false);
         }
         let Some(process) = self
@@ -472,6 +491,28 @@ mod tests {
                 assert!(evidence.idle > evidence.complete);
                 assert_eq!(evidence.clear_input(draft, 0, returned_at), None);
             }
+        }
+    }
+
+    /// The property that `record_return_stop` asks says what `observe` can hear.
+    #[test]
+    fn a_report_completes_a_turn_of_exactly_the_clients_that_report_its_end() {
+        for client in AccountClient::REGISTERED {
+            let completes = client.definition().report_sources.iter().any(|source| {
+                ["Stop", "agent-turn-complete"].iter().any(|event| {
+                    let mut evidence = Evidence::default();
+                    observe(
+                        &mut evidence,
+                        *source,
+                        event,
+                        json!({"turn-id": "one"}),
+                        OwnerInput::default(),
+                        None,
+                    );
+                    evidence.complete.is_some()
+                })
+            });
+            assert_eq!(completes, client.reports_turn_end(), "{client:?}");
         }
     }
 

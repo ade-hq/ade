@@ -126,6 +126,33 @@ async fn the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in() {
         "report": "Report"});
     ok(&ade.mutation("task.return", hand_in, Uuid::now_v7()).await);
 
+    // OpenCode reports no end of a turn (tasks.md 2.2): the lead is told that the worker runs on,
+    // and the next dispatch and an ordinary stop reach it at once.
+    let key = lead.started["role"]["key"].as_str().unwrap().to_owned();
+    hears_that_it_runs_on(&mut boss_ade, &key).await;
+    // What `ade role list` reads for its line: who runs on, and that it holds no task.
+    let roles = boss_ade
+        .req("role.list", json!({"project_id": lead.project}))
+        .await;
+    let named: Vec<_> = crate::cli::run_on(ok(&roles))
+        .map(|(role, _)| role["id"].clone())
+        .collect();
+    assert_eq!(named, [json!(lead.role)], "{roles}");
+    let holder = json!({"kind": "role", "role_id": lead.role});
+    let held = boss_ade
+        .req(
+            "task.list",
+            json!({"project_id": lead.project, "holder": holder, "limit": 1}),
+        )
+        .await;
+    assert_eq!(ok(&held)["tasks"], json!([]), "{held}");
+    let again = json!({"task_id": task, "purpose": "work", "note": "Once more",
+        "to": {"kind": "role", "role_id": lead.role}});
+    let again = boss_ade
+        .mutation("task.dispatch", again, Uuid::now_v7())
+        .await;
+    assert!(ok(&again)["queued_dispatch"].is_null(), "{again}");
+
     let args = stop(&lead.started);
     ok(&lead
         .owner
@@ -138,6 +165,92 @@ async fn the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in() {
         .hello(lead.core.owner_pid, capability(&proof), FEATURES)
         .await;
     assert_eq!(bye["details"]["reason"], "capability_unknown", "{bye}");
+}
+
+/// The notice of the hand-in, in the mail of whoever gave the task out.
+async fn hears_that_it_runs_on(dispatcher: &mut Client, key: &str) {
+    let inbox = dispatcher.req("mail.inbox", json!({})).await;
+    let line = format!(
+        "{key} keeps running: OpenCode 2 does not report the end of a turn. Give it the next task, \
+         or stop it with: ade role stop {key}"
+    );
+    let told = ok(&inbox)["messages"].as_array().unwrap();
+    assert!(
+        told.iter()
+            .any(|message| message["text"].as_str().unwrap().contains(&line)),
+        "{inbox}"
+    );
+}
+
+/// Event: a reviewer on OpenCode gives its verdict. It is the second way a stop after a hand-in is
+/// recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opencode_reviewer_runs_on_after_its_verdict_and_stops_when_asked() {
+    if !starts() {
+        return;
+    }
+    let mut lead = Lead::of("reviewer").await;
+    let shell = lead.server.process(0);
+    let (mut ade, _) = lead.core.capability(&shell).await;
+    let account = lead.core.account(&mut lead.owner).await;
+    let (_, launch) = lead
+        .core
+        .launch(&mut lead.owner, &lead.project, &account, "lead", "lead")
+        .await;
+    let mut boss_ade = lead.core.capability(&launch).await.0;
+    let (author, launch) = lead
+        .core
+        .launch(&mut lead.owner, &lead.project, &account, "author", "worker")
+        .await;
+    let mut author_ade = lead.core.capability(&launch).await.0;
+    let policy = lead
+        .owner
+        .req("task.policy.get", json!({"project_id": lead.project}))
+        .await;
+    let mut policy = ok(&policy)["policy"].clone();
+    policy["independence"] = json!("role");
+    ok(&lead
+        .owner
+        .req(
+            "task.policy.set",
+            json!({"project_id": lead.project, "policy": policy}),
+        )
+        .await);
+    let task = json!({"project_id": lead.project, "kind": "research", "title": "Count"});
+    let created = lead
+        .owner
+        .mutation("task.create", task, Uuid::now_v7())
+        .await;
+    let task = ok(&created)["task"]["id"].clone();
+    let work = json!({"task_id": task, "purpose": "work", "note": "Count",
+        "to": {"kind": "role", "role_id": author["role"]["id"]}});
+    ok(&boss_ade
+        .mutation("task.dispatch", work, Uuid::now_v7())
+        .await);
+    let hand_in = json!({"task_id": task, "result": "ready", "summary": "Ready",
+        "report": "Two"});
+    let returned = author_ade
+        .mutation("task.return", hand_in, Uuid::now_v7())
+        .await;
+    let report = ok(&returned)["task"]["report_id"].clone();
+    let review = json!({"task_id": task, "purpose": "review", "note": "Check the count",
+        "to": {"kind": "role", "role_id": lead.role}});
+    ok(&boss_ade
+        .mutation("task.dispatch", review, Uuid::now_v7())
+        .await);
+    let verdict = json!({"task_id": task, "of": {"kind": "report", "report_id": report},
+        "verdict": "approve", "findings": [], "report": "It is two"});
+    ok(&ade.mutation("review.submit", verdict, Uuid::now_v7()).await);
+
+    let key = lead.started["role"]["key"].as_str().unwrap().to_owned();
+    hears_that_it_runs_on(&mut boss_ade, &key).await;
+    let args = stop(&lead.started);
+    let stopped = lead
+        .owner
+        .mutation("agent.stop", args, Uuid::now_v7())
+        .await;
+    assert_ne!(ok(&stopped)["outcome"], "pending", "{stopped}");
+    assert_eq!(ade.read().await["code"], "capability_revoked");
 }
 
 /// Event: a command of the agent loses its variables, or a script of it opens the socket itself.
