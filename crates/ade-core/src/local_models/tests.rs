@@ -5,8 +5,10 @@ use std::{
 };
 
 use ade_platform::{
-    BootId, CpuCounters, MachineCounters, PlatformError, ProcessSample, ProcessTicks, RecordedTree,
+    BootId, CpuCounters, HostOs, MachineCounters, PlatformError, ProcessSample, ProcessTicks,
+    RecordedTree,
     fixture_fs::{deny_reading, link_directory, set_file_mode},
+    host_os,
 };
 
 use super::*;
