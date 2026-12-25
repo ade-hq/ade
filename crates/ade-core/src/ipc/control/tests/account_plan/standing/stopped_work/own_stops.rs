@@ -415,11 +415,7 @@ fn dump(core: &Core, label: &str, ended: &Value) {
         "SELECT n, kind, at, data FROM task_events ORDER BY n",
     ] {
         let mut statement = db.prepare(sql).unwrap();
-        let names: Vec<String> = statement
-            .column_names()
-            .iter()
-            .map(|n| (*n).into())
-            .collect();
+        let names: Vec<String> = statement.column_names().map(String::from).collect();
         let mut rows = statement.query([]).unwrap();
         while let Some(row) = rows.next().unwrap() {
             let line: Vec<String> = names
