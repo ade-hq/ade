@@ -5072,9 +5072,8 @@ export const en = {
       diskShortage: (need: string, available: string) =>
         `The installation needs ${need} free. The disk has ${available}.`,
     },
-    demo: "Open adehq on Linux to check for Ollama on your computer.",
+    demo: "Open adehq on your computer to check whether Ollama is there.",
     offline: "Waiting for the adehq core.",
-    unsupported: "This Ollama pilot runs on Linux.",
     unchecked: "Checking Ollama…",
     unavailable: "Ollama isn’t running",
     install:

@@ -418,8 +418,7 @@ export function LocalModelsPage(props: { title: string }) {
   const llamaRuntime = () => llama()?.runtime;
   const mergedCatalogue = () => llama() !== undefined;
   const usingManaged = () => view()?.using_managed === true;
-  const externalShown = () =>
-    !usingManaged() && !(llama() && view()?.state === "unsupported");
+  const externalShown = () => !usingManaged();
   // ADE-24: an Ollama or llama-server row shows inside the block that keeps
   // its actions, so each engine appears once; without that block it stays a
   // row under «Простые движки».
@@ -616,7 +615,8 @@ export function LocalModelsPage(props: { title: string }) {
   const runtimeStatus = () => {
     if (!core) return text.demo;
     const state = view()?.state;
-    if (state) return text[state];
+    // The schema keeps `unsupported` for older cores; this one never sends it.
+    if (state) return state === "unsupported" ? text.error : text[state];
     return core.connection().state === "live" ? text.unchecked : text.offline;
   };
 
@@ -900,12 +900,7 @@ export function LocalModelsPage(props: { title: string }) {
                         {text.connect}
                       </button>
                     </Match>
-                    <Match
-                      when={
-                        core?.connection().state === "live" &&
-                        view()?.state !== "unsupported"
-                      }
-                    >
+                    <Match when={core?.connection().state === "live"}>
                       <button
                         type="button"
                         disabled={pending()}
