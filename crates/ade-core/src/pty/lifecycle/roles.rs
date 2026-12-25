@@ -1325,6 +1325,7 @@ impl Manager {
         role.local.clone_from(&args.local);
         if let Some(local) = &mut role.local {
             local.id = Some(Uuid::now_v7().to_string());
+            role.client = client;
             role.model = Some(local::model(local)?);
             role.effort = None;
         }
@@ -3319,10 +3320,7 @@ pub(super) fn plan_start(
     }
     let cwd = row.cwd_canonical.as_path();
     let (account, scenario) = if let Some(local) = &role.local {
-        (
-            local::client(&service.platform, cwd, &mut env, local)?,
-            None,
-        )
+        (local::client(&service.platform, cwd, &env, local)?, None)
     } else if project.origin == ProjectOrigin::Sandbox {
         if options.account_id.is_some() {
             return Err(invalid("/args/account_id"));
@@ -3492,7 +3490,7 @@ pub(super) fn plan_start(
                 monitor.as_ref().map(|monitor| monitor.endpoint.clone())
             });
         if let Some(local) = &role.local {
-            local::bind(&mut plan, local)?;
+            local::bind(&service.platform, &mut plan, local)?;
         }
         crate::agents::opencode::server::settle(&mut plan, running.as_ref())
             .map_err(opencode_refused)?;
@@ -3650,6 +3648,7 @@ pub(super) fn opencode_refused(cause: Refusal) -> Failure {
                 "what": "opencode_content_unreadable", "reason": "opencode_content_unreadable",
             }),
         ),
+        Refusal::LocalKey => local::key_error(),
         Refusal::Server => error(
             ErrorCode::SpawnFailed,
             "OpenCode 2 private server could not start",

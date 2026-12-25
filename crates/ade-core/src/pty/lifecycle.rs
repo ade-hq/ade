@@ -805,6 +805,14 @@ impl Manager {
                             .map_err(Into::into)
                     })
                     .map_err(|cause| match plan.recorded["local"]["model"].as_str() {
+                        Some(_)
+                            if matches!(
+                                cause,
+                                crate::agents::opencode::server::Refusal::LocalKey
+                            ) =>
+                        {
+                            crate::agents::opencode::local::key_error()
+                        }
                         Some(model) => crate::agents::opencode::local::route(model),
                         None => roles::opencode_refused(cause),
                     })?;

@@ -1,65 +1,247 @@
-import { createSignal, createUniqueId, Show } from "solid-js";
+import { createSignal, createUniqueId, onCleanup, Show } from "solid-js";
+import { CoreError, type CoreClient } from "../ipc/client";
+import type { Result } from "../ipc/wire";
 import type {
   Common_LocalDestination,
   Common_LocalServerSupport,
 } from "../ipc/wire.generated";
+import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { reasonText } from "./errors";
 
 export function LocalServerField(props: {
   support: Common_LocalServerSupport;
+  client: () => CoreClient | null | undefined;
   busy: boolean;
+  initial?: Common_LocalDestination;
   change: (destination: Common_LocalDestination | undefined) => void;
 }) {
   const text = strings.terminal.single;
+  const local = text.local;
   const addressId = createUniqueId();
+  const keyId = createUniqueId();
   const modelId = createUniqueId();
-  const [address, setAddress] = createSignal("");
-  const [model, setModel] = createSignal("");
-  function update() {
-    props.change(
-      address() && model() ? { address: address(), model: model() } : undefined,
-    );
-  }
+  const [address, setAddress] = createSignal(props.initial?.address ?? "");
+  const [model, setModel] = createSignal(props.initial?.model ?? "");
+  const [saved, setSaved] = createSignal(props.initial?.key_id);
+  const [hasKey, setHasKey] = createSignal(false);
+  const [catalogue, setCatalogue] =
+    createSignal<Result<"agent.local_models">>();
+  const [failure, setFailure] = createSignal("");
+  const [checking, setChecking] = createSignal(false);
+  let key!: HTMLInputElement;
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+  });
+  const busy = () => props.busy || checking();
   const platform = () =>
     ({ linux: "Linux", macos: "macOS", windows: "Windows" })[
       props.support.platform
     ];
+  const chosen = () => catalogue()?.models?.find((item) => item.id === model());
+  const cleartext = () => {
+    try {
+      const url = new URL(address());
+      return (
+        url.protocol === "http:" &&
+        !["localhost", "[::1]"].includes(url.hostname) &&
+        !url.hostname.startsWith("127.")
+      );
+    } catch {
+      return false;
+    }
+  };
+  const warning = () => {
+    const tokens = chosen()?.context;
+    if (tokens == null) return local.unknownContext;
+    if (tokens < (catalogue()?.minimum ?? 0)) {
+      return local.tooSmall(
+        model(),
+        tokens.toLocaleString(strings.locale),
+        catalogue()?.minimum ?? 0,
+      );
+    }
+    return tokens < 32000
+      ? local.small(model(), tokens.toLocaleString(strings.locale))
+      : local.context(tokens.toLocaleString(strings.locale));
+  };
+  const refused = () =>
+    chosen()?.tools === false ||
+    (chosen()?.context ?? Infinity) < (catalogue()?.minimum ?? 0);
+
+  function reset() {
+    setCatalogue(undefined);
+    setFailure("");
+    props.change(undefined);
+  }
+
+  function select(value: string) {
+    setModel(value);
+    const canStart =
+      value &&
+      catalogue() &&
+      (chosen() || catalogue()?.models === null) &&
+      !refused();
+    props.change(
+      canStart
+        ? {
+            address: address(),
+            model: value,
+            ...(saved() ? { key_id: saved() } : {}),
+          }
+        : undefined,
+    );
+  }
+
+  async function check() {
+    const core = props.client();
+    if (busy() || !core || !address()) return;
+    reset();
+    setChecking(true);
+    try {
+      const answer = await core.request("agent.local_models", {
+        address: address(),
+        ...(key.value
+          ? { key: key.value }
+          : saved()
+            ? { key_id: saved() }
+            : {}),
+      });
+      if (disposed) return;
+      setSaved(answer.key_id);
+      key.value = "";
+      setHasKey(false);
+      setCatalogue(answer);
+      const previous = answer.models?.find((item) => item.id === model());
+      select(previous?.id ?? (answer.models === null ? model() : ""));
+    } catch (error) {
+      if (disposed) return;
+      setFailure(
+        error instanceof CoreError
+          ? (reasonText(error.code, error.payload.details) ?? local.server)
+          : local.server,
+      );
+    } finally {
+      setChecking(false);
+    }
+  }
 
   return (
     <Show
       when={props.support.qualified}
-      fallback={<p role="status">{text.local.platform(platform())}</p>}
+      fallback={<p role="status">{local.platform(platform())}</p>}
     >
-      <div class="single-agent-field">
-        <label for={addressId}>{text.local.address}</label>
-        <input
-          id={addressId}
-          type="url"
-          autocomplete="off"
-          spellcheck={false}
-          disabled={props.busy}
-          value={address()}
-          onInput={(event) => {
-            setAddress(event.currentTarget.value.trim());
-            update();
-          }}
-        />
+      <div class="local-server-fields">
+        <div class="single-agent-field">
+          <label for={addressId}>{local.address}</label>
+          <input
+            id={addressId}
+            type="url"
+            autocomplete="off"
+            spellcheck={false}
+            disabled={busy()}
+            value={address()}
+            onInput={(event) => {
+              setAddress(event.currentTarget.value.trim());
+              setSaved(undefined);
+              setModel("");
+              reset();
+            }}
+          />
+        </div>
+        <div class="single-agent-field">
+          <label for={keyId}>{local.key}</label>
+          <input
+            ref={(input) => {
+              key = input;
+            }}
+            id={keyId}
+            type="password"
+            autocomplete="new-password"
+            disabled={busy()}
+            placeholder={saved() ? "••••••••" : ""}
+            onInput={(event) => {
+              setSaved(undefined);
+              setHasKey(Boolean(event.currentTarget.value));
+              reset();
+            }}
+          />
+        </div>
+        <p>{local.terms}</p>
+        <Show when={(hasKey() || saved()) && cleartext()}>
+          <p role="status">{local.insecure}</p>
+        </Show>
+        <button
+          type="button"
+          disabled={busy() || !address() || !props.client()}
+          onClick={() => void check()}
+        >
+          {checking() ? local.checking : local.check}
+        </button>
+        <Show when={failure()}>
+          <p role="alert">{failure()}</p>
+        </Show>
+        <Show when={catalogue()}>
+          {(answer) => (
+            <Show
+              when={answer().models?.length !== 0}
+              fallback={<p role="status">{local.empty}</p>}
+            >
+              <div class="single-agent-field">
+                <label for={modelId}>{text.model}</label>
+                <Show
+                  when={answer().models}
+                  fallback={
+                    <>
+                      <p>{local.noList}</p>
+                      <input
+                        id={modelId}
+                        autocomplete="off"
+                        spellcheck={false}
+                        disabled={busy()}
+                        value={model()}
+                        onInput={(event) =>
+                          select(event.currentTarget.value.trim())
+                        }
+                      />
+                    </>
+                  }
+                >
+                  {(models) => (
+                    <Dropdown
+                      id={modelId}
+                      label={text.model}
+                      value={model()}
+                      disabled={busy()}
+                      options={[
+                        { value: "", label: text.model },
+                        ...models().map(({ id }) => ({ value: id, label: id })),
+                      ]}
+                      onChange={select}
+                    />
+                  )}
+                </Show>
+              </div>
+              <Show when={model()}>
+                <div role="status">
+                  <p>
+                    {local.source} · {model()}
+                  </p>
+                  <p>{warning()}</p>
+                  <Show when={chosen()?.tools !== true}>
+                    <p>
+                      {chosen()?.tools === false
+                        ? local.tools(model())
+                        : local.unknownTools(model())}
+                    </p>
+                  </Show>
+                </div>
+              </Show>
+            </Show>
+          )}
+        </Show>
       </div>
-      <div class="single-agent-field">
-        <label for={modelId}>{text.model}</label>
-        <input
-          id={modelId}
-          autocomplete="off"
-          spellcheck={false}
-          disabled={props.busy}
-          value={model()}
-          onInput={(event) => {
-            setModel(event.currentTarget.value.trim());
-            update();
-          }}
-        />
-      </div>
-      <p>{text.local.terms}</p>
     </Show>
   );
 }

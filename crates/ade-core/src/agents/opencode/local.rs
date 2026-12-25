@@ -1,10 +1,10 @@
 //! The person's server is a destination, never an account.
 
-use std::{ffi::OsStr, path::Path};
+use std::{ffi::OsStr, path::Path, time::Duration};
 
-use ade_platform::{Environment, HostOs, Platform};
+use ade_platform::{Environment, HostOs, Interaction, Platform, SecretKey, SecretValue};
 use serde_json::{Value, json};
-use url::{Host, Url};
+use url::Url;
 
 use super::{CONTENT, isolated_environment, prepare_home};
 use crate::{
@@ -12,7 +12,10 @@ use crate::{
     ipc::{error, internal},
     wire::{
         accounts::{AccountKind, InstallPlatform, LocalServerSupport, ResolvedBy},
-        agents::{AccountClient, LocalDestination, StartArgs},
+        agents::{
+            AccountClient, LocalDestination, LocalModel, LocalModelsArgs, LocalModelsResult,
+            StartArgs,
+        },
         common::{Error, ErrorCode},
     },
 };
@@ -21,6 +24,12 @@ type Failure = Error<ErrorCode>;
 
 const PROVIDER: &str = "ade-local";
 const VERSIONS: &str = "2.4.1 / 2.5.1";
+const KEY_ENV: &str = "ADE_OPENCODE_LOCAL_KEY";
+// First request through the core on Qwen3.5-0.8B, opencode-real run 51767322777.
+// OpenCode 2.4.1 used 6,044 input tokens and 2.5.1 used 5,086. Use the larger
+// reading for both pins. This is a measured startup floor, not a window recommendation.
+const MINIMUM: u64 = 6044;
+const DEFAULT_CONTEXT: u64 = 32000;
 
 pub(crate) fn support(platform: InstallPlatform) -> LocalServerSupport {
     LocalServerSupport {
@@ -89,16 +98,11 @@ pub(crate) fn validate(args: &StartArgs) -> Result<(), Failure> {
 }
 
 fn address(raw: &str) -> Result<Url, Failure> {
+    if raw.len() > 2048 || !raw.contains("://") {
+        return Err(selection());
+    }
     let mut url = Url::parse(raw).map_err(|_| selection())?;
-    let local = match url.host() {
-        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
-        Some(Host::Ipv6(ip)) => {
-            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
-        }
-        Some(Host::Domain(name)) => name == "localhost" || name.ends_with(".local"),
-        None => false,
-    };
-    if !local
+    if url.host().is_none()
         || !matches!(url.scheme(), "http" | "https")
         || raw.chars().any(|c| c.is_control() || c.is_whitespace())
         || raw.contains(['@', '\\', '{', '}'])
@@ -118,15 +122,236 @@ fn address(raw: &str) -> Result<Url, Failure> {
 
 pub(crate) fn model(local: &LocalDestination) -> Result<String, Failure> {
     crate::accounts::model_id(&format!("{PROVIDER}/{}", local.model))
+        .filter(|_| !local.model.starts_with('/'))
         .filter(|_| !local.model.is_empty())
         .ok_or_else(selection)
+}
+
+pub(crate) fn key_error() -> Failure {
+    error(
+        ErrorCode::Unavailable,
+        "Check the server key or unlock the key store",
+        false,
+        json!({"what":"local_role", "reason":"local_key"}),
+    )
+}
+
+fn silent() -> Failure {
+    error(
+        ErrorCode::Unavailable,
+        "The model server did not answer",
+        true,
+        json!({"what":"local_role", "reason":"local_server"}),
+    )
+}
+
+// A reference from a different server must never send that server's key here.
+fn secret_id(url: &Url, id: &str) -> SecretKey {
+    SecretKey {
+        account: format!("opencode-local:{id}:{url}"),
+    }
+}
+
+fn read_key(
+    platform: &Platform,
+    url: &Url,
+    id: Option<&str>,
+    interaction: Interaction,
+) -> Result<Option<SecretValue>, Failure> {
+    id.map(|id| {
+        platform
+            .secrets
+            .get(&secret_id(url, id), interaction)
+            .map_err(|_| key_error())?
+            .ok_or_else(key_error)
+    })
+    .transpose()
+}
+
+fn key_text(secret: &SecretValue) -> Result<&str, Failure> {
+    std::str::from_utf8(secret.expose())
+        .ok()
+        .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_graphic()))
+        .ok_or_else(key_error)
+}
+
+pub(crate) fn discover(
+    platform: &Platform,
+    args: &LocalModelsArgs,
+) -> Result<LocalModelsResult, Failure> {
+    available()?;
+    let url = address(&args.address)?;
+    let secret = match (&args.key, &args.key_id) {
+        (Some(_), Some(_)) => return Err(key_error()),
+        (Some(key), None) => {
+            Some(SecretValue::new(key.as_bytes().to_vec()).map_err(|_| key_error())?)
+        }
+        (None, id) => read_key(platform, &url, id.as_deref(), Interaction::Allowed)?,
+    };
+    let models = catalogue(&url, secret.as_ref())?;
+    let mut key_id = args.key_id.clone();
+    if let Some(secret) = &secret
+        && key_id.is_none()
+    {
+        let id = uuid::Uuid::now_v7().to_string();
+        platform
+            .secrets
+            .set(
+                &secret_id(&url, &id),
+                "OpenCode model server",
+                secret,
+                Interaction::Allowed,
+            )
+            .map_err(|_| key_error())?;
+        key_id = Some(id);
+    }
+    Ok(LocalModelsResult {
+        models,
+        key_id,
+        minimum: MINIMUM,
+    })
+}
+
+fn catalogue(url: &Url, secret: Option<&SecretValue>) -> Result<Option<Vec<LocalModel>>, Failure> {
+    let client = super::server::direct_client()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .map_err(|_| silent())?;
+    let mut request = client.get(format!("{}/models", url.as_str().trim_end_matches('/')));
+    let key = secret.map(key_text).transpose()?;
+    if let Some(key) = key {
+        request = request.bearer_auth(key);
+    }
+    super::server::runtime()
+        .map_err(|_| silent())?
+        .block_on(async {
+            let reply = request.send().await.map_err(|_| silent())?;
+            match reply.status().as_u16() {
+                401 | 403 => Err(key_error()),
+                404 | 405 | 501 => Ok(None),
+                200 => {
+                    let body = super::server::decode(reply, 2 * 1024 * 1024)
+                        .await
+                        .map_err(|_| silent())?;
+                    let list = body["data"].as_array().ok_or_else(silent)?;
+                    let mut models = Vec::new();
+                    for item in list {
+                        let id = item["id"]
+                            .as_str()
+                            .filter(|id| !id.is_empty() && id.len() <= 200)
+                            .ok_or_else(silent)?;
+                        if key.is_some_and(|key| id.contains(key)) {
+                            return Err(key_error());
+                        }
+                        models.push(LocalModel {
+                            id: id.to_owned(),
+                            context: item["context_length"]
+                                .as_u64()
+                                .or_else(|| item["context_window"].as_u64())
+                                .or_else(|| item["limit"]["context"].as_u64()),
+                            tools: item["capabilities"]["tools"]
+                                .as_bool()
+                                .or_else(|| item["supports_tools"].as_bool())
+                                .or_else(|| item["tools"].as_bool()),
+                        });
+                    }
+                    Ok(Some(models))
+                }
+                _ => Err(silent()),
+            }
+        })
+}
+
+fn preflight(platform: &Platform, local: &LocalDestination) -> Result<Option<u64>, Failure> {
+    let url = address(&local.address)?;
+    let secret = read_key(
+        platform,
+        &url,
+        local.key_id.as_deref(),
+        Interaction::NotAllowed,
+    )?;
+    if let Some(secret) = &secret
+        && local.model.contains(key_text(secret)?)
+    {
+        return Err(key_error());
+    }
+    let Some(models) = catalogue(&url, secret.as_ref())? else {
+        return Ok(None);
+    };
+    admit(&models, &local.model)
+}
+
+fn admit(models: &[LocalModel], name: &str) -> Result<Option<u64>, Failure> {
+    let model = models
+        .iter()
+        .find(|model| model.id == name)
+        .ok_or_else(|| {
+            error(
+                ErrorCode::NotFound,
+                "The server does not list this model",
+                false,
+                json!({"what":"local_role","reason":"local_model","model":name}),
+            )
+        })?;
+    if model.tools == Some(false) {
+        return Err(error(
+            ErrorCode::Unsupported,
+            "The model cannot use tools",
+            false,
+            json!({"what":"local_role","reason":"local_tools","model":name}),
+        ));
+    }
+    if let Some(tokens) = model.context
+        && tokens < MINIMUM
+    {
+        return Err(error(
+            ErrorCode::Unsupported,
+            "The context is too small for the first request",
+            false,
+            json!({"what":"local_role","reason":"local_context","model":name,"tokens":tokens,"min":MINIMUM}),
+        ));
+    }
+    Ok(model.context)
+}
+
+/// Only the private server needs the upstream credential or the proxy exception.
+pub(super) fn private_environment(
+    platform: &Platform,
+    env: &mut Environment,
+    destination: &Value,
+) -> Result<(), super::server::Refusal> {
+    use super::server::Refusal;
+    let local: LocalDestination =
+        serde_json::from_value(destination.clone()).map_err(|_| Refusal::Server)?;
+    let url = address(&local.address).map_err(|_| Refusal::Server)?;
+    let host = url.host_str().ok_or(Refusal::Server)?;
+    for name in ["NO_PROXY", "no_proxy"] {
+        let mut value = env.get(OsStr::new(name)).unwrap_or_default().to_os_string();
+        if !value.is_empty() {
+            value.push(",");
+        }
+        value.push(host);
+        env.set(name, value);
+    }
+    env.remove(OsStr::new(KEY_ENV));
+    if let Some(secret) = read_key(
+        platform,
+        &url,
+        local.key_id.as_deref(),
+        Interaction::NotAllowed,
+    )
+    .map_err(|_| Refusal::LocalKey)?
+    {
+        env.set(KEY_ENV, key_text(&secret).map_err(|_| Refusal::LocalKey)?);
+    }
+    Ok(())
 }
 
 /// An isolated history for this destination, even when the role later changes servers.
 pub(crate) fn client(
     platform: &Platform,
     cwd: &Path,
-    env: &mut Environment,
+    env: &Environment,
     local: &LocalDestination,
 ) -> Result<LaunchAccount, Failure> {
     available()?;
@@ -150,16 +375,6 @@ pub(crate) fn client(
                 json!({"what": "local_role", "reason": "local_client", "version": VERSIONS}),
             )
         })?;
-    for name in [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ] {
-        env.remove(OsStr::new(name));
-    }
     Ok(LaunchAccount {
         account_id: String::new(),
         resolved_by: ResolvedBy::Explicit,
@@ -170,17 +385,26 @@ pub(crate) fn client(
     })
 }
 
-pub(crate) fn bind(plan: &mut LaunchPlan, local: &LocalDestination) -> Result<(), Failure> {
+pub(crate) fn bind(
+    platform: &Platform,
+    plan: &mut LaunchPlan,
+    local: &LocalDestination,
+) -> Result<(), Failure> {
     let name = model(local)?;
-    let provider = json!({
+    let reported = preflight(platform, local)?;
+    let context = reported.unwrap_or(DEFAULT_CONTEXT);
+    let mut provider = json!({
         "name": "Your model server",
         "package": "@opencode/ai/providers/openai-compatible",
         "settings": {"baseURL": address(&local.address)?.as_str().trim_end_matches('/')},
         "models": { (local.model.clone()): {
             "capabilities": {"tools": true, "input": ["text"], "output": ["text"]},
-            "limit": {"context": 32000, "output": 4096}
+            "limit": {"context": context, "output": 4096.min(context - MINIMUM + 1)}
         }}
     });
+    if local.key_id.is_some() {
+        provider["env"] = json!([KEY_ENV]);
+    }
     let policy = json!([
         {"action": "provider.use", "resource": "*", "effect": "deny"},
         {"action": "provider.use", "resource": PROVIDER, "effect": "allow"}
@@ -195,6 +419,7 @@ pub(crate) fn bind(plan: &mut LaunchPlan, local: &LocalDestination) -> Result<()
     });
     plan.spec.env.set(CONTENT, content.to_string());
     plan.recorded["local"] = json!(local);
+    plan.recorded["local_context"] = json!(reported);
     Ok(())
 }
 
@@ -206,28 +431,29 @@ pub(super) fn accepts(
     selected: &str,
 ) -> bool {
     let provider = &settings["providers"][PROVIDER];
-    let expected = &provider["settings"]["baseURL"];
-    settings["agents"]["title"]["disabled"] == true
+    let documents = || {
+        entries
+            .iter()
+            .rev()
+            .filter(|entry| entry["type"] == "document")
+            .map(|entry| &entry["info"])
+    };
+    let effective = documents()
+        .map(|info| &info["providers"][PROVIDER])
+        .find(|other| !other.is_null())
+        .unwrap_or(provider);
+    let title = documents()
+        .map(|info| &info["agents"]["title"]["disabled"])
+        .find(|value| !value.is_null())
+        .unwrap_or(&settings["agents"]["title"]["disabled"]);
+    *title == true
+        && effective["settings"]["baseURL"] == provider["settings"]["baseURL"]
+        && effective["package"] == provider["package"]
+        && effective["settings"]["apiKey"].is_null()
         && !models.is_empty()
         && models.iter().all(|value| {
             super::choice::Model::read(value).is_some_and(|model| model.name == selected)
         })
-        && entries
-            .iter()
-            .filter(|entry| entry["type"] == "document")
-            .all(|entry| {
-                let info = &entry["info"];
-                let other = &info["providers"][PROVIDER];
-                (info["model"].is_null()
-                    || super::choice::Model::read(&info["model"])
-                        .is_some_and(|model| model.name == selected))
-                    && (other.is_null()
-                        || (other["settings"]["baseURL"] == *expected
-                            && other["package"] == provider["package"]
-                            && other["settings"]["apiKey"].is_null()))
-                    && (info["agents"]["title"].is_null()
-                        || info["agents"]["title"]["disabled"] == true)
-            })
 }
 
 #[cfg(test)]
@@ -235,12 +461,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_server_on_this_computer_or_the_home_network_is_a_destination() {
+    fn a_server_can_have_a_name_or_address_without_embedded_credentials() {
         for raw in [
             "http://localhost:11434/v1",
             "http://127.0.0.1:8080/v1/",
             "https://192.168.1.20/v1",
             "http://[::1]/v1",
+            "http://nas:11434",
+            "http://pc.lan:8000",
+            "http://100.64.0.9/v1",
+            "https://example.invalid/v1",
         ] {
             assert!(address(raw).is_ok());
         }
@@ -248,11 +478,94 @@ mod tests {
             "http://me@localhost/v1",
             "http://me:word@localhost",
             "http://localhost/v1?key=x",
-            "https://example.invalid/v1",
+            "http://localhost/v1#model",
+            "http://localhost/{key}",
             "file:///tmp",
         ] {
             assert!(address(raw).is_err());
         }
+    }
+
+    #[test]
+    fn a_list_is_authoritative_and_only_explicit_refusals_prevent_start() {
+        let item = |context, tools| LocalModel {
+            id: "chosen".into(),
+            context,
+            tools,
+        };
+        let check = |context, tools| admit(&[item(context, tools)], "chosen");
+        assert_eq!(check(None, None).unwrap(), None);
+        assert_eq!(check(Some(24000), None).unwrap(), Some(24000));
+        assert_eq!(check(Some(MINIMUM), Some(true)).unwrap(), Some(MINIMUM));
+        assert_eq!(
+            check(Some(MINIMUM - 1), None).unwrap_err().details["reason"],
+            "local_context"
+        );
+        assert_eq!(
+            check(None, Some(false)).unwrap_err().details["reason"],
+            "local_tools"
+        );
+        assert_eq!(
+            admit(&[], "chosen").unwrap_err().details["reason"],
+            "local_model"
+        );
+        assert_eq!(
+            admit(&[item(None, None)], "other").unwrap_err().details["reason"],
+            "local_model"
+        );
+    }
+
+    #[test]
+    fn only_absence_of_a_list_allows_a_typed_name() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = address(&format!("http://{}/v1", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            for (status, body) in [
+                ("404 Not Found", "{}"),
+                ("200 OK", r#"{"data":[]}"#),
+                (
+                    "200 OK",
+                    r#"{"data":[{"id":"model/x","context_window":16384}]}"#,
+                ),
+                ("401 Unauthorized", "{}"),
+                ("302 Found", "{}"),
+                ("200 OK", "{}"),
+            ] {
+                let (stream, _) = listener.accept().unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut lines = String::new();
+                loop {
+                    let n = stream.read_line(&mut lines).unwrap();
+                    assert!(n > 0);
+                    if lines.ends_with("\r\n\r\n") {
+                        break;
+                    }
+                }
+                assert!(lines.starts_with("GET /v1/models HTTP/1.1"));
+                assert!(
+                    lines
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer fixture")
+                );
+                write!(stream.get_mut(), "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\nLocation: /other\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        let key = SecretValue::new(b"fixture".to_vec()).unwrap();
+        let fetch = || catalogue(&url, Some(&key));
+        assert_eq!(fetch().unwrap(), None);
+        assert_eq!(fetch().unwrap(), Some(vec![]));
+        let listed = fetch().unwrap().unwrap();
+        assert_eq!(listed[0].id, "model/x");
+        assert_eq!(listed[0].context, Some(16384));
+        assert_eq!(fetch().unwrap_err().details["reason"], "local_key");
+        assert_eq!(fetch().unwrap_err().details["reason"], "local_server");
+        assert_eq!(fetch().unwrap_err().details["reason"], "local_server");
+        server.join().unwrap();
+        assert_eq!(fetch().unwrap_err().details["reason"], "local_server");
     }
 
     #[test]

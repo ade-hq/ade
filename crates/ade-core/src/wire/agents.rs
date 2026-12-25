@@ -21,6 +21,7 @@ pub(crate) const OPS: &[&str] = &[
     "agent.stop",
     "agent.usage",
     "agent.client_prompts",
+    "agent.local_models",
     "role.list",
     "role.set_sandbox",
     "role.set_profile",
@@ -365,6 +366,33 @@ wire_enum!(ClientPrompts {
     Unknown,
 });
 
+/// Owner-only discovery. The key is never part of a role, action receipt or trace.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalModelsArgs {
+    pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalModel {
+    pub id: String,
+    pub context: Option<u64>,
+    pub tools: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalModelsResult {
+    /// None means the server has no catalogue. An empty catalogue is a real answer.
+    pub models: Option<Vec<LocalModel>>,
+    pub minimum: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<Uuid7>,
+}
+
 /// One start as the person set it up, with nothing pressed yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -693,6 +721,8 @@ pub enum AdapterCwd {
 pub struct LocalDestination {
     pub address: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<Uuid7>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<Uuid7>,
 }

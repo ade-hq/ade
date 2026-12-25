@@ -46,6 +46,7 @@ import {
   type StartDraft,
 } from "./start-draft";
 import { NoAccount } from "../accounts/NoAccount";
+import { LocalServerField } from "./LocalServerField";
 import { createStarts } from "../accounts/StartAccounts";
 import {
   ModelPicker,
@@ -75,6 +76,7 @@ import { SavedRoleStart } from "./SavedRoleStart";
 import { createWaitingLaunch } from "./waiting-launch";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import type { CoreClient } from "../ipc/client";
+import type { Args } from "../ipc/wire";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
 import { createPress } from "../shell/press";
@@ -1099,10 +1101,14 @@ export function StartForm(props: {
     pickedClient() ?? props.defaultClient ?? "claude_code";
   /** The person went back to the plan, which picks for a new session only. */
   const [planAsked, setPlanAsked] = draft.planAsked;
+  const [local, setLocal] = createSignal(false);
+  const [destination, setDestination] =
+    createSignal<Args<"agent.start">["local"]>();
   const press = createPress();
   const past = createPastSessions(
     props.controls,
-    () => (props.open && !props.collapsed ? ownClient() : undefined),
+    () =>
+      props.open && !props.collapsed && !local() ? ownClient() : undefined,
     press.hold,
     planAsked,
     draft.session,
@@ -1150,12 +1156,13 @@ export function StartForm(props: {
   const choice = createClientChoice(
     props.controls.accounts,
     () => props.open && !props.collapsed,
+    true,
   );
   const starts = createStarts(
     props.controls.accounts,
     props.controls.projectId,
     choice.open,
-    () => props.open && !selection()?.managed,
+    () => props.open && !local() && !selection()?.managed,
   );
   const resolved = () =>
     starts.starts()?.find((entry) => entry.client === client())?.start;
@@ -1167,8 +1174,9 @@ export function StartForm(props: {
   });
   /** The core has not named the account yet, so the form starts nothing. */
   const naming = () =>
-    planMode() === "loading" ||
-    (planMode() === "managed" && selection() === undefined);
+    !local() &&
+    (planMode() === "loading" ||
+      (planMode() === "managed" && selection() === undefined));
   /**
    * The selection reads the plan apart from the mode, so it decides where the mode's own read
    * failed.
@@ -1204,7 +1212,7 @@ export function StartForm(props: {
   const pickedAccount = () =>
     accounts().find((entry) => entry.id === ownAccount()?.id);
   const unoffered = () =>
-    past.selected()
+    local() || past.selected()
       ? undefined
       : goneAccount(ownAccount(), props.controls.accounts()?.list(), {
           // The plan and the client chosen before are read anew on a connection.
@@ -1222,7 +1230,8 @@ export function StartForm(props: {
           folder(),
           props.controls.client() && props.controls.worktrees(),
         );
-  const gone = () => Boolean(unoffered() || goneFolder() || past.lost());
+  const gone = () =>
+    Boolean(unoffered() || goneFolder() || (!local() && past.lost()));
   const account = () => pickedAccount()?.id ?? "";
   /** The client of the form's own fields: an account picked by name brings its client. */
   const client = () =>
@@ -1240,25 +1249,29 @@ export function StartForm(props: {
       : undefined,
   );
   /** On the plan's item the plan sets the model, the effort and a client that nobody picked. */
-  const byPlan = press.hold(() => planned() && !past.selected() && !account());
+  const byPlan = press.hold(
+    () => !local() && planned() && !past.selected() && !account(),
+  );
   /** The client a press starts, which the rest of the form follows. */
-  const startClient = press.hold(
-    () =>
-      pickedClient() ||
-      (byPlan() &&
-        planClient(
-          selection()?.preview?.next,
-          plannedAccount(),
-          props.controls.accounts()?.list(),
-        )) ||
-      client(),
+  const startClient = press.hold(() =>
+    local()
+      ? "open_code2"
+      : pickedClient() ||
+        (byPlan() &&
+          planClient(
+            selection()?.preview?.next,
+            plannedAccount(),
+            props.controls.accounts()?.list(),
+          )) ||
+        client(),
   );
   // ADE-550: what «Как у клиента» means for the start that a press would make.
   const clientPrompts = press.hold(
     createClientPrompts({
       client: props.controls.client,
       args: () => {
-        if (!props.open || props.collapsed || naming()) return undefined;
+        if (!props.open || props.collapsed || naming() || local())
+          return undefined;
         const source = past.selected();
         const from = source
           ? (past.destination() ?? source.account_id)
@@ -1293,7 +1306,7 @@ export function StartForm(props: {
   };
   /** What stops the default start before the core is asked. */
   const blocked = () => {
-    if (selection()?.managed) return undefined;
+    if (local() || selection()?.managed) return undefined;
     const start = resolved();
     if (start?.kind === "notInstalled") {
       if (client() === "claude_code" && managed())
@@ -1330,7 +1343,7 @@ export function StartForm(props: {
         onSubmit={(event) => {
           event.preventDefault();
           if (
-            past.loading() ||
+            (local() ? !destination() : past.loading()) ||
             busy() ||
             blocked() ||
             sandboxBlocked() ||
@@ -1339,7 +1352,7 @@ export function StartForm(props: {
           )
             return;
           const values = new FormData(event.currentTarget);
-          const resume = past.resume();
+          const resume = local() ? undefined : past.resume();
           const account = resume
             ? past.destination()
             : String(values.get("account") ?? "");
@@ -1349,7 +1362,13 @@ export function StartForm(props: {
           const selected = startClient();
           const expected = shownPlanned();
           // The plan may give an account by now, with a client nobody saw: this press only asks.
-          if (!resume && !account && planMode() !== "none" && !expected) {
+          if (
+            !local() &&
+            !resume &&
+            !account &&
+            planMode() !== "none" &&
+            !expected
+          ) {
             setAsked((times) => times + 1);
             selection()?.again();
             unnamed.made();
@@ -1368,7 +1387,7 @@ export function StartForm(props: {
                     : strings.terminal.role.title,
               },
               client: selected,
-              ...(pickedClient() && !resume && planMode() !== "none"
+              ...(!local() && pickedClient() && !resume && planMode() !== "none"
                 ? { client_chosen: true }
                 : {}),
               ...(sandbox() ? { sandbox: mode() } : {}),
@@ -1386,11 +1405,13 @@ export function StartForm(props: {
                       ? { kind: "worktree" as const, worktree_id: folder }
                       : { kind: "project" as const },
                   }),
-              ...(account
-                ? { account_id: account }
-                : !resume && expected
-                  ? { expect_account_id: expected }
-                  : {}),
+              ...(local()
+                ? { local: destination() }
+                : account
+                  ? { account_id: account }
+                  : !resume && expected
+                    ? { expect_account_id: expected }
+                    : {}),
               ...(model ? { model } : {}),
               ...(effort ? { effort } : {}),
             },
@@ -1412,131 +1433,157 @@ export function StartForm(props: {
           {text.lead}
         </p>
         <div class="single-agent-fields">
-          <div class="single-agent-field">
-            <label for={ids.client}>{text.client}</label>
-            <div class="client-select">
-              <Dropdown
-                id={ids.client}
-                label={text.client}
-                describedBy={clientLine() ? ids.clientStays : undefined}
-                name="client"
-                value={onPlan() ? "" : client()}
-                disabled={busy()}
-                options={[
-                  ...(planned()
-                    ? [{ value: "" as const, label: text.clientByPlan }]
-                    : []),
-                  ...choice.options(client()),
-                ]}
-                onChange={(value) => {
-                  const pick = value || undefined;
-                  setOwnAccount(undefined);
-                  draft.named[1](undefined);
-                  if (props.onClient) props.onClient(pick);
-                  else setOwnPick(pick);
-                  setPlanAsked(!pick);
-                  if (!pick) past.setFresh(true);
-                  unnamed.forget();
-                }}
-              />
-            </div>
-          </div>
-          <ClientStays id={ids.clientStays} line={clientLine()} />
-          <Show when={ownClient()} keyed>
-            {(_anew) => {
-              const named = createNamedModel(client, undefined, draft.named);
-              const options = heldModelOptions(
-                createModelOptions(props.controls.accounts, () =>
-                  props.open && !props.collapsed
-                    ? {
-                        ...(byPlan() && shownPlanned()
-                          ? {
-                              client: startClient(),
-                              account_id: shownPlanned(),
-                            }
-                          : {
-                              client: client(),
-                              account_id: past.selected()
-                                ? (past.destination() ??
-                                  past.selected()?.account_id ??
-                                  undefined)
-                                : account() || undefined,
-                            }),
-                        project_id: props.controls.projectId(),
-                      }
-                    : undefined,
-                ),
-                press.hold,
-              );
-              const planLine = press.hold(() =>
-                byPlan()
-                  ? planPick(
-                      selection()?.preview?.next,
-                      plannedAccount(),
-                      options.options()?.models,
-                      pickedClient(),
-                    )
-                  : undefined,
-              );
-              return (
-                <>
-                  <Show when={!past.selected()}>
-                    <div class="single-agent-field">
-                      <label for={ids.account}>{text.account}</label>
-                      <Dropdown
-                        id={ids.account}
-                        class="start-account"
-                        label={text.account}
-                        describedBy={
-                          unoffered()?.why
-                            ? ids.goneAccount
-                            : !unoffered() && planLine()
-                              ? ids.planPick
-                              : undefined
-                        }
-                        name="account"
-                        value={unoffered()?.id ?? account()}
-                        disabled={busy()}
-                        options={[
-                          { value: "", label: launchOrder() },
-                          ...accountOptions(accounts(), planGivesClient()),
-                          ...goneOption(unoffered()),
-                        ]}
-                        onChange={(id) =>
-                          setOwnAccount(accountChoice(accounts(), id))
-                        }
-                      />
-                      <Show when={unoffered()?.why}>
-                        {(why) => (
-                          <small id={ids.goneAccount} class="handover-why">
-                            {why()}
-                          </small>
-                        )}
-                      </Show>
-                      <Show when={!unoffered() && planLine()}>
-                        {(line) => (
-                          <small id={ids.planPick} class="handover-why">
-                            {line()}
-                          </small>
-                        )}
-                      </Show>
-                    </div>
-                  </Show>
-                  <ModelPicker
-                    live={options}
-                    model={named.model()}
-                    effort={named.effort()}
-                    onModel={named.setModel}
-                    onEffort={named.setEffort}
-                    modelName="model"
-                    effortName="effort"
-                    disabled={busy()}
-                    planned={byPlan()}
+          <Show when={choice.local()}>
+            {(support) => (
+              <>
+                <SettingsSwitch
+                  label={text.local.source}
+                  checked={local()}
+                  disabled={busy()}
+                  onChange={(enabled) => {
+                    setDestination(undefined);
+                    setLocal(enabled);
+                    if (enabled) past.setFresh(true);
+                  }}
+                />
+                <Show when={local()}>
+                  <LocalServerField
+                    support={support()}
+                    client={props.controls.client}
+                    busy={busy()}
+                    change={setDestination}
                   />
-                  <HooksQuestion live={options} />
-                </>
-              );
-            }}
+                </Show>
+              </>
+            )}
+          </Show>
+          <Show when={!local()}>
+            <div class="single-agent-field">
+              <label for={ids.client}>{text.client}</label>
+              <div class="client-select">
+                <Dropdown
+                  id={ids.client}
+                  label={text.client}
+                  describedBy={clientLine() ? ids.clientStays : undefined}
+                  name="client"
+                  value={onPlan() ? "" : client()}
+                  disabled={busy()}
+                  options={[
+                    ...(planned()
+                      ? [{ value: "" as const, label: text.clientByPlan }]
+                      : []),
+                    ...choice.options(client()),
+                  ]}
+                  onChange={(value) => {
+                    const pick = value || undefined;
+                    setOwnAccount(undefined);
+                    draft.named[1](undefined);
+                    if (props.onClient) props.onClient(pick);
+                    else setOwnPick(pick);
+                    setPlanAsked(!pick);
+                    if (!pick) past.setFresh(true);
+                    unnamed.forget();
+                  }}
+                />
+              </div>
+            </div>
+            <ClientStays id={ids.clientStays} line={clientLine()} />
+            <Show when={ownClient()} keyed>
+              {(_anew) => {
+                const named = createNamedModel(client, undefined, draft.named);
+                const options = heldModelOptions(
+                  createModelOptions(props.controls.accounts, () =>
+                    props.open && !props.collapsed
+                      ? {
+                          ...(byPlan() && shownPlanned()
+                            ? {
+                                client: startClient(),
+                                account_id: shownPlanned(),
+                              }
+                            : {
+                                client: client(),
+                                account_id: past.selected()
+                                  ? (past.destination() ??
+                                    past.selected()?.account_id ??
+                                    undefined)
+                                  : account() || undefined,
+                              }),
+                          project_id: props.controls.projectId(),
+                        }
+                      : undefined,
+                  ),
+                  press.hold,
+                );
+                const planLine = press.hold(() =>
+                  byPlan()
+                    ? planPick(
+                        selection()?.preview?.next,
+                        plannedAccount(),
+                        options.options()?.models,
+                        pickedClient(),
+                      )
+                    : undefined,
+                );
+                return (
+                  <>
+                    <Show when={!past.selected()}>
+                      <div class="single-agent-field">
+                        <label for={ids.account}>{text.account}</label>
+                        <Dropdown
+                          id={ids.account}
+                          class="start-account"
+                          label={text.account}
+                          describedBy={
+                            unoffered()?.why
+                              ? ids.goneAccount
+                              : !unoffered() && planLine()
+                                ? ids.planPick
+                                : undefined
+                          }
+                          name="account"
+                          value={unoffered()?.id ?? account()}
+                          disabled={busy()}
+                          options={[
+                            { value: "", label: launchOrder() },
+                            ...accountOptions(accounts(), planGivesClient()),
+                            ...goneOption(unoffered()),
+                          ]}
+                          onChange={(id) =>
+                            setOwnAccount(accountChoice(accounts(), id))
+                          }
+                        />
+                        <Show when={unoffered()?.why}>
+                          {(why) => (
+                            <small id={ids.goneAccount} class="handover-why">
+                              {why()}
+                            </small>
+                          )}
+                        </Show>
+                        <Show when={!unoffered() && planLine()}>
+                          {(line) => (
+                            <small id={ids.planPick} class="handover-why">
+                              {line()}
+                            </small>
+                          )}
+                        </Show>
+                      </div>
+                    </Show>
+                    <ModelPicker
+                      live={options}
+                      model={named.model()}
+                      effort={named.effort()}
+                      onModel={named.setModel}
+                      onEffort={named.setEffort}
+                      modelName="model"
+                      effortName="effort"
+                      disabled={busy()}
+                      planned={byPlan()}
+                    />
+                    <HooksQuestion live={options} />
+                  </>
+                );
+              }}
+            </Show>
           </Show>
           <div class="worktree-sandbox-row">
             <WorktreeSandboxField
@@ -1621,22 +1668,32 @@ export function StartForm(props: {
             />
           </Show>
         </div>
-        <PastSessions picker={past} disabled={busy()} />
+        <Show when={!local()}>
+          <PastSessions picker={past} disabled={busy()} />
+        </Show>
         <div class="core-form-actions">
           <button
             type="submit"
             class="primary"
             disabled={
-              busy() || Boolean(blocked()) || sandboxBlocked() || gone()
+              busy() ||
+              Boolean(blocked()) ||
+              sandboxBlocked() ||
+              gone() ||
+              (local() && !destination())
             }
-            aria-disabled={past.loading() || naming() ? "true" : undefined}
-            aria-busy={past.loading() || naming() ? "true" : undefined}
+            aria-disabled={
+              (!local() && past.loading()) || naming() ? "true" : undefined
+            }
+            aria-busy={
+              (!local() && past.loading()) || naming() ? "true" : undefined
+            }
             aria-describedby={
               blocked() || unnamedWhy() ? ids.reason : undefined
             }
           >
             <ClientMark client={startClient()} />
-            {past.selected() || past.lost()
+            {!local() && (past.selected() || past.lost())
               ? strings.terminal.past.submit
               : startClient() === "codex"
                 ? strings.shell.palette.actions.launchCodex
@@ -1676,7 +1733,7 @@ export function StartForm(props: {
           </Show>
         )}
       </Show>
-      <Show when={!props.collapsed && !blocked() && unnamedWhy()}>
+      <Show when={!local() && !props.collapsed && !blocked() && unnamedWhy()}>
         {(why) => (
           <PressNote id={ids.reason} presses={asked()}>
             {why()}

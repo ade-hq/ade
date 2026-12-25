@@ -2532,12 +2532,46 @@
       }
     },
     "AdapterAgentMode": { "description": "Project.agent_mode (adapters.md 9). single: one agent and no team.", "enum": ["single", "team"] },
+    "agent_local_models_args": {
+      "type": "object",
+      "required": ["address"],
+      "properties": {
+        "address": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "key": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "key_id": { "$ref": "#/$defs/Uuid7" }
+      },
+      "additionalProperties": false
+    },
+    "LocalModel": {
+      "type": "object",
+      "required": ["id", "context", "tools"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "context": { "type": ["integer", "null"], "minimum": 0 },
+        "tools": { "type": ["boolean", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "agent_local_models_result": {
+      "type": "object",
+      "required": ["models", "minimum"],
+      "properties": {
+        "models": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/LocalModel" }
+        },
+        "key_id": { "$ref": "#/$defs/Uuid7" },
+        "minimum": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
     "LocalDestination": {
       "type": "object",
       "required": ["address", "model"],
       "properties": {
         "address": { "type": "string", "maxLength": 2048 },
         "model": { "type": "string", "maxLength": 200 },
+        "key_id": { "$ref": "#/$defs/Uuid7" },
         "id": { "$ref": "#/$defs/Uuid7" }
       },
       "additionalProperties": false

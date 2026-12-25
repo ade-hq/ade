@@ -1540,6 +1540,24 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   gap: var(--space-2) var(--space-3);
 }
 
+.local-server-fields {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.local-server-fields p {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.local-server-fields > button {
+  justify-self: start;
+}
+
 .single-agent-field {
   display: grid;
   align-content: end;

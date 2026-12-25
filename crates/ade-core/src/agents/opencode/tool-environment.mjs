@@ -12,6 +12,7 @@ export default {
   id: "ade-tool-environment",
   async setup(ctx) {
     await ctx.shell.hook("create.before", ({ env }) => {
+      delete env.ADE_OPENCODE_LOCAL_KEY;
       delete env.OPENCODE_PASSWORD;
       delete env.OPENCODE_SERVER_PASSWORD;
       delete env.OPENCODE_SERVER_URL;

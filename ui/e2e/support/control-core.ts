@@ -666,6 +666,7 @@ export type ControlSetup = {
    * the read. `window.ADE_CONTROL_DETECTIONS` counts the answers.
    */
   clients?: Common_AccountClientInfo[];
+  localModels?: Result<"agent.local_models"> | "silent" | "key";
   /**
    * Where Codex will ask about ADE's hooks at the next start: accounts, and
    * the waiting roles that start on one, by id.
@@ -779,6 +780,7 @@ const phoneOps = [
   "agent.relaunch",
   "agent.stop",
   "agent.usage",
+  "agent.local_models",
   "role.list",
   "role.remove",
   "dialogue.read",
@@ -1389,6 +1391,14 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { worktrees: [] });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "agent.local_models":
+        if (!setup.localModels) break;
+        if (typeof setup.localModels === "string")
+          return refuse(id, "unavailable", {
+            what: "local_role",
+            reason: setup.localModels === "key" ? "local_key" : "local_server",
+          });
+        return reply(id, setup.localModels);
       case "account.detect":
         if (!setup.clients) break;
         Object.assign(window, { ADE_CONTROL_DETECTIONS: ++detections });
@@ -1546,6 +1556,7 @@ function controlBridge(setup: BridgeSetup) {
               id: next,
               project_id: start.project_id,
               client: start.client ?? "claude_code",
+              ...(start.local && { local: start.local }),
               terminal_id: next,
               state: "starting" as const,
             }

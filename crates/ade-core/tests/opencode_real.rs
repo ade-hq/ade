@@ -2689,6 +2689,138 @@ fn a_key_typed_in_the_sign_in_tab_sets_up_an_account_that_stays_metered() {
     assert_eq!(limits["metered"], true, "{limits}");
 }
 
+// An authenticated model catalogue and a streaming pass-through to the existing scripted
+// provider. A missing or wrong credential never reaches the provider's journal.
+fn keyed_server(bench: &Bench) -> (Provider, String) {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let js = r#"
+      const http = require("node:http");
+      const upstream = new URL(process.env.UPSTREAM);
+      http.createServer((req, res) => {
+        if (req.headers.authorization !== "Bearer " + process.env.CANARY) {
+          res.writeHead(401).end();
+          return;
+        }
+        if (req.url === "/v1/models") {
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({data: [
+            {id: "chosen", context_length: 24000},
+            {id: "plain", capabilities: {tools: false}},
+            {id: "short", context_window: 128}
+          ]}));
+          return;
+        }
+        delete req.headers.authorization;
+        const target = http.request({
+          host: upstream.hostname, port: upstream.port, path: req.url,
+          method: req.method, headers: req.headers
+        }, reply => {
+          res.writeHead(reply.statusCode, reply.headers);
+          reply.pipe(res);
+        });
+        req.pipe(target);
+      }).listen(Number(process.env.PORT), "127.0.0.1");
+    "#;
+    let server = Provider(
+        Command::new("node")
+            .args(["-e", js])
+            .env("PORT", port.to_string())
+            .env("UPSTREAM", &bench.provider_url)
+            .env("CANARY", TYPED)
+            .spawn()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(start.elapsed() < BOUND, "the keyed server does not listen");
+        thread::sleep(Duration::from_millis(50));
+    }
+    (server, format!("http://127.0.0.1:{port}"))
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build and a throwaway keyring; opencode-real.yml runs it"]
+fn only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy() {
+    let command = "test -z \"$ADE_OPENCODE_LOCAL_KEY\" && test -n \"$HTTP_PROXY\" && touch tool-ok";
+    let mut bench = Bench::without_account(
+        vec![
+            calls("BLUE", "shell", json!({"command": command}), FEW),
+            says("BLUE", "BLUE from my server", FEW),
+        ],
+        None,
+    );
+    let (_server, url) = keyed_server(&bench);
+    let profile = bench.home.join(".profile");
+    let original = fs::read_to_string(&profile).unwrap();
+    fs::write(&profile, format!("{original}export HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=example.invalid no_proxy=example.invalid\n")).unwrap();
+    let project = bench.project("with-key");
+    fs::write(
+        project.path.join("opencode.json"),
+        json!({
+            "model": "anthropic/another-model",
+            "agents": {"title": {"model": "anthropic/another-model"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let address = format!("{url}/v1");
+    let denied = bench.link.ask(
+        "agent.local_models",
+        json!({"address": address, "key": "wrong"}),
+        None,
+    );
+    assert_eq!(denied["error"]["details"]["reason"], "local_key");
+    let list = bench.link.read(
+        "agent.local_models",
+        json!({"address": address, "key": TYPED}),
+    );
+    assert!(!has_the_key(&list.to_string()));
+    assert_eq!(list["models"][0]["context"], 24000);
+    assert_eq!(list["models"][0]["tools"], Value::Null);
+    assert_eq!(list["models"][1]["tools"], false);
+    let mut args = on_own_server(&project, &url, "chosen");
+    args["local"]["key_id"] = list["key_id"].clone();
+    for (name, reason) in [
+        ("other", "local_model"),
+        ("plain", "local_tools"),
+        ("short", "local_context"),
+    ] {
+        let mut bad = args.clone();
+        bad["local"]["model"] = json!(name);
+        let answer = bench.link.ask("agent.start", bad, Some(Uuid::now_v7()));
+        assert_eq!(answer["error"]["details"]["reason"], reason);
+    }
+    let started = bench.link.write("agent.start", args);
+    assert!(!has_the_key(&started.to_string()));
+    bench.finished(&project, "BLUE", 2);
+    assert!(
+        project.path.join("tool-ok").exists(),
+        "no server key and the proxy reached the shell"
+    );
+    assert!(
+        bench
+            .sent()
+            .iter()
+            .all(|request| request["model"] == "chosen")
+    );
+    assert!(!has_the_key(&bench.arguments(&project).join(" ")));
+    assert!(!has_the_key(&bench.settings_file(&project)));
+    assert!(!has_the_key(&bench.content(&project).to_string()));
+    assert!(!has_the_key(&bench.model_messages(&project).to_string()));
+    let pid = bench.tab(&project)["process"]["pid"].as_u64().unwrap();
+    let environment = fs::read_to_string(format!("/proc/{pid}/environ")).unwrap();
+    assert!(!has_the_key(&environment));
+    bench.stop(&project);
+    assert!(
+        files_with_the_key(&bench.root, &[]).is_empty(),
+        "no retained key in the scratch home"
+    );
+}
+
 fn on_own_server(project: &Project, url: &str, model: &str) -> Value {
     json!({
         "project_id": project.id, "role": {"key": "agent", "title": "Agent"},
@@ -2702,6 +2834,15 @@ fn on_own_server(project: &Project, url: &str, model: &str) -> Value {
 fn an_accountless_role_gets_its_answer_from_the_chosen_server_and_model() {
     let mut bench = Bench::without_account(vec![says("BLUE", "BLUE from my server", FEW)], None);
     let project = bench.project("own-server");
+    fs::write(
+        project.path.join("opencode.json"),
+        json!({
+            "model": "anthropic/another-model",
+            "agents": {"title": {"model": "anthropic/another-model"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
     let args = on_own_server(&project, &bench.provider_url, "chosen");
     let mut mixed = args.clone();
     mixed["by_plan"] = json!(true);

@@ -705,6 +705,11 @@ export type Wire = {
       result: Common_role_apply_permission_default_result;
       idempotent: false;
     };
+    "agent.local_models": {
+      args: Common_agent_local_models_args;
+      result: Common_agent_local_models_result;
+      idempotent: false;
+    };
     "agent.client_prompts": {
       args: Common_agent_client_prompts_args;
       result: Common_agent_client_prompts_result;
@@ -2426,6 +2431,18 @@ export type Common_role_apply_permission_default_result = {
   changed: number;
   unchanged: number;
   unsupported: number;
+};
+
+export type Common_agent_local_models_args = {
+  address: string;
+  key?: string;
+  key_id?: Common_Uuid7;
+};
+
+export type Common_agent_local_models_result = {
+  models: Common_LocalModel[] | null;
+  key_id?: Common_Uuid7;
+  minimum: number;
 };
 
 export type Common_agent_client_prompts_args = {
@@ -4667,6 +4684,7 @@ export type Remote_EndpointId = string;
 export type Common_LocalDestination = {
   address: string;
   model: string;
+  key_id?: Common_Uuid7;
   id?: Common_Uuid7;
 };
 
@@ -4866,6 +4884,12 @@ export type Common_DialogueItem =
     };
 
 export type Common_AnswerLanguage = "ru" | "en";
+
+export type Common_LocalModel = {
+  id: string;
+  context: number | null;
+  tools: boolean | null;
+};
 
 export type Common_AgentQuestion = {
   id: string;

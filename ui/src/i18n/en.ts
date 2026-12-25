@@ -1927,13 +1927,38 @@ export const en = {
       modelDefault: "The agent's default model",
       local: {
         source: "Your model server",
+        key: "Server key (optional)",
+        check: "Check server",
+        checking: "Checking server…",
+        noList:
+          "This server does not provide a model list. Enter the model name.",
+        empty: "Start a model with tool support, then connect its server.",
+        server:
+          "The model server did not answer. Check it, then resume the agent.",
+        keyError: "Check the server key or unlock the key store.",
+        missing: (model: string) =>
+          `The server does not list ${model}. Choose a model it offers.`,
+        tools: (model: string) =>
+          `${model} cannot work with files and commands.`,
+        unknownTools: (model: string) =>
+          `The server did not report whether ${model} can work with files and commands.`,
+        unknownContext:
+          "The server did not report its context size. An agent works better with 32,000 tokens or more.",
+        context: (tokens: string) =>
+          `Server reports ${tokens} tokens of context.`,
+        small: (model: string, tokens: string) =>
+          `Context of ${model}: ${tokens} tokens. The agent will soon forget how the work began; 32,000 or more is better.`,
+        tooSmall: (model: string, tokens: string, min: number) =>
+          `Context of ${model}: ${tokens} tokens. An agent needs about ${(Math.ceil(min / 100) * 100).toLocaleString("en-US")} tokens to start. Raise the context size in the server settings.`,
+        insecure:
+          "Anyone who can inspect this network traffic may see the server key. Use HTTPS if the server supports it.",
         address: "Server address",
         terms:
           "This server decides where requests run and whether they cost money.",
         platform: (platform: string) =>
           `adehq can’t start OpenCode on ${platform} yet.`,
         client: (version: string) =>
-          `Install OpenCode ${version} and try again.`,
+          `OpenCode ${version} is required. Install it and try again.`,
         selection: "Check the server address and choose a model.",
         route: (model: string) =>
           `OpenCode did not accept ${model}. The agent did not start.`,

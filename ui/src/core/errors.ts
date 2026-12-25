@@ -153,9 +153,30 @@ export function reasonText(
     const local = strings.terminal.single.local;
     switch (details.reason) {
       case "local_platform":
-        return local.platform(String(details.platform));
+        return local.platform(
+          (
+            { linux: "Linux", macos: "macOS", windows: "Windows" } as Record<
+              string,
+              string
+            >
+          )[String(details.platform)] ?? String(details.platform),
+        );
       case "local_client":
         return local.client(String(details.version));
+      case "local_server":
+        return local.server;
+      case "local_key":
+        return local.keyError;
+      case "local_model":
+        return local.missing(String(details.model));
+      case "local_tools":
+        return local.tools(String(details.model));
+      case "local_context":
+        return local.tooSmall(
+          String(details.model),
+          String(details.tokens),
+          Number(details.min),
+        );
       case "local_route":
         return local.route(String(details.model));
       case "local_selection":

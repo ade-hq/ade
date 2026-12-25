@@ -538,12 +538,16 @@ export function CoreRoleForm(props: {
                 <SettingsSwitch
                   label={text.local.source}
                   checked={local()}
-                  onChange={setUseLocal}
+                  onChange={(enabled) => {
+                    setDestination(undefined);
+                    setUseLocal(enabled);
+                  }}
                   disabled={busy()}
                 />
                 <Show when={local()}>
                   <LocalServerField
                     support={support()}
+                    client={props.controls.client}
                     busy={busy()}
                     change={setDestination}
                   />

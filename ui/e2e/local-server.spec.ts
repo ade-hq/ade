@@ -1,0 +1,196 @@
+import { expect, test, type Page } from "@playwright/test";
+import {
+  addControlCore,
+  ago,
+  controlRequests,
+  singleId,
+  type ControlSetup,
+} from "./support/control-core";
+
+const address = "http://nas:11434/v1";
+const keyId = "01a254bc-f780-7009-8009-5eed00000009";
+const listed = {
+  minimum: 6044,
+  models: [
+    { id: "tiny", context: 6043, tools: true },
+    { id: "chat", context: 64000, tools: false },
+    { id: "work", context: 24000, tools: null },
+    { id: "unknown", context: null, tools: true },
+  ],
+};
+
+async function form(
+  page: Page,
+  answer: ControlSetup["localModels"],
+  platform: "linux" | "macos" | "windows" = "linux",
+  english = false,
+) {
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [],
+    terminals: [],
+    roles: [],
+    localModels: answer,
+    launches: ["started"],
+    clients: [
+      {
+        client: "open_code2",
+        installed: platform === "linux",
+        program: null,
+        version: null,
+        home_variable: null,
+        default_home: "/home/user/.config/opencode",
+        multi_account: true,
+        checked_at: ago(1),
+        local_server: {
+          platform,
+          qualified: platform === "linux",
+          versions: "2.4.1 / 2.5.1",
+        },
+      },
+    ],
+  });
+  await page.goto(`/?project=${singleId}`);
+  await page
+    .getByRole("button", {
+      name: english ? "Start the agent" : "Запустить агента",
+      exact: true,
+    })
+    .click();
+  const fields = page.locator(".single-agent-start:visible");
+  await fields
+    .getByRole("switch", {
+      name: english ? "Your model server" : "Ваш сервер моделей",
+    })
+    .click();
+  const start = fields.locator('button[type="submit"]');
+  return {
+    fields,
+    start,
+    check: fields.getByRole("button", {
+      name: english ? "Check server" : "Проверить сервер",
+    }),
+  };
+}
+
+async function choose(page: Page, id: string) {
+  await page.getByRole("combobox", { name: "Модель", exact: true }).click();
+  await page.getByRole("option", { name: id, exact: true }).click();
+}
+
+test.use({ viewport: { width: 1440, height: 900 } });
+
+test("@chromium the server sets the choices, only explicit refusals block a start", async ({
+  page,
+}) => {
+  const { fields, start, check } = await form(page, {
+    ...listed,
+    key_id: keyId,
+  });
+  await fields.getByLabel("Адрес сервера").fill(address);
+  await fields.getByLabel("Ключ сервера").fill("fixture-credential");
+  await expect(fields.getByText(/доступ к трафику/)).toBeVisible();
+  await check.click();
+  await choose(page, "tiny");
+  await expect(fields.getByText(/Увеличьте его/)).toBeVisible();
+  await expect(start).toBeDisabled();
+  await choose(page, "chat");
+  await expect(fields.getByText(/не умеет работать/)).toBeVisible();
+  await expect(start).toBeDisabled();
+  await choose(page, "unknown");
+  await expect(fields.getByText(/не сообщил размер/)).toBeVisible();
+  await expect(start).toBeEnabled();
+  await choose(page, "work");
+  await expect(fields.getByText(/быстро забывать/)).toBeVisible();
+  await expect(fields.getByText(/не сообщил, умеет ли/)).toBeVisible();
+  await start.click();
+  await expect
+    .poll(
+      async () =>
+        (await controlRequests(page)).find((r) => r.op === "agent.start")?.args,
+    )
+    .toMatchObject({
+      client: "open_code2",
+      local: { address, model: "work", key_id: keyId },
+    });
+  const sent = (await controlRequests(page)).find(
+    (r) => r.op === "agent.start",
+  )!.args;
+  expect(sent).not.toHaveProperty("account_id");
+  expect(sent).not.toHaveProperty("by_plan");
+  expect(JSON.stringify(sent)).not.toContain("fixture-credential");
+});
+
+test("@chromium a typed model is available only without a list and expires on address changes", async ({
+  page,
+}) => {
+  const { fields, start, check } = await form(page, {
+    models: null,
+    minimum: 10000,
+  });
+  const input = fields.getByLabel("Адрес сервера");
+  await input.fill(address);
+  await check.click();
+  await fields.getByRole("textbox", { name: "Модель" }).fill("own/model");
+  await expect(start).toBeEnabled();
+  await input.fill("https://pc.lan/v1");
+  await expect(start).toBeDisabled();
+  await expect(fields.getByRole("textbox", { name: "Модель" })).toHaveCount(0);
+});
+
+for (const [answer, reason] of [
+  ["silent", /Сервер моделей не ответил/],
+  ["key", /Проверьте ключ/],
+  [
+    { models: [], minimum: 10000 } satisfies ControlSetup["localModels"],
+    /Запустите модель/,
+  ],
+] as const) {
+  test(`@chromium ${String(reason)} leaves no manual entry`, async ({
+    page,
+  }) => {
+    const { fields, start, check } = await form(page, answer);
+    await fields.getByLabel("Адрес сервера").fill(address);
+    await check.click();
+    await expect(fields.getByText(reason)).toBeVisible();
+    await expect(start).toBeDisabled();
+    await expect(fields.getByRole("textbox", { name: "Модель" })).toHaveCount(
+      0,
+    );
+  });
+}
+
+test("@chromium an unsupported system explains the disabled start", async ({
+  page,
+}) => {
+  const { fields, start } = await form(page, listed, "windows");
+  await expect(fields.getByText(/OpenCode на Windows/)).toBeVisible();
+  await expect(start).toBeDisabled();
+});
+
+test.describe("@webkit a phone can reach the server fields and the choice", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  test("the keyboard and touch can reach the whole form", async ({ page }) => {
+    const { fields, check, start } = await form(page, listed);
+    const input = fields.getByLabel("Адрес сервера");
+    await input.fill(address);
+    await input.focus();
+    await page.keyboard.press("Tab");
+    await expect(fields.getByLabel("Ключ сервера")).toBeFocused();
+    await check.tap();
+    await fields.getByRole("combobox", { name: "Модель", exact: true }).tap();
+    await page.getByRole("option", { name: "work", exact: true }).tap();
+    await start.scrollIntoViewIfNeeded();
+    await expect(start).toBeInViewport();
+    expect(
+      await fields.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+  });
+});
