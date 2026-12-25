@@ -1606,6 +1606,9 @@ test("@chromium a single-agent project can be made before adding an account", as
   await expect(page.locator(".single-agent-card")).toContainText(
     "Ждёт запуска",
   );
+  await expect(
+    page.getByRole("heading", { name: "Лимиты агента", exact: true }),
+  ).toHaveCount(0);
   expect(await sent(page, "agent.start")).toHaveLength(0);
 });
 
@@ -1769,7 +1772,8 @@ test("@webkit the deferred plan can be reviewed from the keyboard and fits the p
     };
     await button(words.next).click();
     await expect(defer).toBeVisible();
-    await defer.scrollIntoViewIfNeeded();
+    await box.locator(".wizard-problems").scrollIntoViewIfNeeded();
+    await expect(box.locator(".wizard-defer p")).toBeInViewport({ ratio: 1 });
     await frame("plan");
     await defer.press("Enter");
     const create = button(language === "ru" ? "Да, создать" : "Yes, create");

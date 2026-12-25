@@ -615,11 +615,13 @@ export function ProjectPage(props: {
             }
             agentLimits={
               terminals && single() ? (
-                <AgentLimits
-                  controls={terminals}
-                  terminal={singleTerminal()}
-                  selection={singleStart?.()}
-                />
+                <Show when={!waitingSingle() || singleTerminal()}>
+                  <AgentLimits
+                    controls={terminals}
+                    terminal={singleTerminal()}
+                    selection={singleStart?.()}
+                  />
+                </Show>
               ) : undefined
             }
           />
