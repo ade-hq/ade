@@ -1206,6 +1206,9 @@ fn a_command_row_reads_as_the_person_typed_it() {
         assert_eq!(kinds(&items), ["user"]);
         assert_eq!(text_of(&items[0]), typed);
     }
+    // Marked as the person's, it still reads as they typed it.
+    let items = claude_row(json!(row("model", "opus")), Some("human"));
+    assert_eq!(text_of(&items[0]), "/model opus");
     let beside = format!("{} and then some words", row("model", "opus"));
     let items = claude_row(json!(beside), None);
     assert_eq!(text_of(&items[0]), beside);

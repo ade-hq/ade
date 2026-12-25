@@ -94,6 +94,10 @@ const INTERRUPTED: [&str; 2] = [
 /// One text under the person's role: their words, unless the whole of it is one of the texts the
 /// client writes of its own (adapters.md 13.1). What the client marks as the person's stays so.
 fn said(text: &str, by_person: bool, items: &mut Items) {
+    // A command's row is the person's own words, whatever its origin says, and none is lost.
+    if let Some(typed) = typed_command(text.trim()) {
+        return items.message(DialogueRole::User, &typed);
+    }
     if !by_person {
         if let Some(blocks) = only_notices(text) {
             for block in blocks {
@@ -110,9 +114,6 @@ fn said(text: &str, by_person: bool, items: &mut Items) {
                 items.notice(DialogueNotice::CommandAnswer);
             }
             return;
-        }
-        if let Some(typed) = typed_command(whole) {
-            return items.message(DialogueRole::User, &typed);
         }
     }
     items.message(DialogueRole::User, text);
