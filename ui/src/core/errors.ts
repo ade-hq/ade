@@ -174,7 +174,7 @@ export function reasonText(
       case "local_context":
         return local.tooSmall(
           String(details.model),
-          String(details.tokens),
+          Number(details.tokens),
           Number(details.min),
         );
       case "local_route":

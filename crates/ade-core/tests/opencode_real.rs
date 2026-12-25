@@ -606,13 +606,22 @@ impl Core {
     }
 }
 
-impl Drop for Core {
-    fn drop(&mut self) {
+impl Core {
+    fn stop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
         let _ = self.platform.lifetime.stop(Duration::from_secs(8));
         if self.child.try_wait().ok().flatten().is_none() {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        self.stop();
         if thread::panicking() {
             let log = fs::read_to_string(&self.log).unwrap_or_default();
             print_end("core log", &log.lines().collect::<Vec<_>>());
@@ -652,34 +661,9 @@ impl Bench {
     }
 
     /// The same scratch project and provider, with a new core and connection.
-    fn restart(self) -> Self {
-        let Self {
-            core,
-            link,
-            _provider,
-            provider_url,
-            client,
-            root,
-            home,
-            account,
-            account_home,
-            _scratch,
-        } = self;
-        drop(core);
-        drop(link);
-        let (core, link) = Core::start(&root, scratch_home(&root), None);
-        Self {
-            core,
-            link,
-            _provider,
-            provider_url,
-            client,
-            root,
-            home,
-            account,
-            account_home,
-            _scratch,
-        }
+    fn restart(&mut self) {
+        self.core.stop();
+        (self.core, self.link) = Core::start(&self.root, scratch_home(&self.root), None);
     }
 
     /// `content`: settings of the person's own in the environment of their shell.
@@ -2741,6 +2725,10 @@ fn model_server(bench: &Bench, key: Option<&str>) -> (Provider, String) {
           res.writeHead(401).end();
           return;
         }
+        if (req.url === "/models") {
+          res.writeHead(404).end();
+          return;
+        }
         if (req.url === "/v1/models") {
           res.setHeader("Content-Type", "application/json");
           res.end(JSON.stringify({data: [
@@ -2808,9 +2796,14 @@ fn only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy() {
         None,
     );
     assert_eq!(denied["error"]["details"]["reason"], "local_key");
+    let checked = bench
+        .link
+        .read("agent.local_models", json!({"address": url, "key": TYPED}));
+    assert_eq!(checked["address"], address, "the catalogue lives under /v1");
+    assert!(!has_the_key(&checked.to_string()));
     let list = bench.link.read(
         "agent.local_models",
-        json!({"address": address, "key": TYPED}),
+        json!({"address": checked["address"], "key_id": checked["key_id"]}),
     );
     assert!(!has_the_key(&list.to_string()));
     assert_eq!(list["models"][0]["context"], 24000);
@@ -2923,8 +2916,8 @@ fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
     let close = owner.write("core.prepare_window_close", json!({}));
     assert_eq!(close["failures"], json!([]), "{close}");
     assert_eq!(close["stopped"][0]["role_id"], first["id"], "{close}");
-    bench = bench.restart();
     drop(owner);
+    bench.restart();
     let restored = bench.tab(&project);
     assert_eq!(restored["state"], "exited", "{restored}");
     assert_eq!(restored["generation"], generation);

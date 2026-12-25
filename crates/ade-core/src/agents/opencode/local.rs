@@ -1,6 +1,10 @@
 //! The person's server is a destination, never an account.
 
-use std::{ffi::OsStr, path::Path, time::Duration};
+use std::{
+    ffi::OsStr,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use ade_platform::{Environment, HostOs, Interaction, Platform, SecretKey, SecretValue};
 use serde_json::{Value, json};
@@ -22,6 +26,7 @@ use crate::{
 
 type Failure = Error<ErrorCode>;
 
+const CHECK_TIME: Duration = Duration::from_secs(4);
 const PROVIDER: &str = "ade-local";
 const VERSIONS: &str = "2.4.1 / 2.5.1";
 const KEY_ENV: &str = "ADE_OPENCODE_LOCAL_KEY";
@@ -111,6 +116,7 @@ pub(crate) fn destination(
     validate_destination(input)?;
     let url = address(&input.address)?;
     let mut selected = input.clone();
+    selected.address = base(&url).to_owned();
     selected.id = saved
         .filter(|old| old.model == input.model && address(&old.address).ok().as_ref() == Some(&url))
         .and_then(|old| old.id.clone())
@@ -118,11 +124,20 @@ pub(crate) fn destination(
     Ok(selected)
 }
 
+fn base(url: &Url) -> &str {
+    url.as_str().trim_end_matches('/')
+}
+
 fn address(raw: &str) -> Result<Url, Failure> {
-    if raw.len() > 2048 || !raw.contains("://") {
+    if raw.is_empty() || raw.len() > 2048 {
         return Err(selection());
     }
-    let mut url = Url::parse(raw).map_err(|_| selection())?;
+    let mut url = if raw.contains("://") {
+        Url::parse(raw)
+    } else {
+        Url::parse(&format!("http://{raw}"))
+    }
+    .map_err(|_| selection())?;
     if url.host().is_none()
         || !matches!(url.scheme(), "http" | "https")
         || raw.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -137,6 +152,9 @@ fn address(raw: &str) -> Result<Url, Failure> {
     if url.path().ends_with('/') {
         let path = url.path().trim_end_matches('/').to_owned();
         url.set_path(&path);
+    }
+    if base(&url).len() > 2048 {
+        return Err(selection());
     }
     Ok(url)
 }
@@ -201,7 +219,7 @@ pub(crate) fn discover(
     args: &LocalModelsArgs,
 ) -> Result<LocalModelsResult, Failure> {
     available()?;
-    let url = address(&args.address)?;
+    let mut url = address(&args.address)?;
     let secret = match (&args.key, &args.key_id) {
         (Some(_), Some(_)) => return Err(key_error()),
         (Some(key), None) => {
@@ -209,10 +227,28 @@ pub(crate) fn discover(
         }
         (None, id) => read_key(platform, &url, id.as_deref(), Interaction::Allowed)?,
     };
-    let models = catalogue(&url, secret.as_ref())?;
+    let deadline = Instant::now() + CHECK_TIME;
+    let mut models = fetch(&url, secret.as_ref(), CHECK_TIME)?;
+    let mut moved = false;
+    // A server with a catalogue at its root, even an empty one, already answered.
+    if models.is_none() && url.path() == "/" {
+        let mut versioned = url.clone();
+        versioned.set_path("/v1");
+        if base(&versioned).len() > 2048 {
+            return Err(selection());
+        }
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(silent)?;
+        if let Some(list) = fetch(&versioned, secret.as_ref(), remaining)? {
+            url = versioned;
+            models = Some(list);
+            moved = true;
+        }
+    }
     let mut key_id = args.key_id.clone();
     if let Some(secret) = &secret
-        && key_id.is_none()
+        && (key_id.is_none() || moved)
     {
         let id = uuid::Uuid::now_v7().to_string();
         platform
@@ -227,18 +263,23 @@ pub(crate) fn discover(
         key_id = Some(id);
     }
     Ok(LocalModelsResult {
+        address: (base(&url) != args.address).then(|| base(&url).to_owned()),
         models,
         key_id,
         minimum: MINIMUM,
     })
 }
 
-fn catalogue(url: &Url, secret: Option<&SecretValue>) -> Result<Option<Vec<LocalModel>>, Failure> {
+fn fetch(
+    url: &Url,
+    secret: Option<&SecretValue>,
+    timeout: Duration,
+) -> Result<Option<Vec<LocalModel>>, Failure> {
     let client = super::server::direct_client()
-        .timeout(Duration::from_secs(4))
+        .timeout(timeout)
         .build()
         .map_err(|_| silent())?;
-    let mut request = client.get(format!("{}/models", url.as_str().trim_end_matches('/')));
+    let mut request = client.get(format!("{}/models", base(url)));
     let key = secret.map(key_text).transpose()?;
     if let Some(key) = key {
         request = request.bearer_auth(key);
@@ -300,7 +341,7 @@ pub(crate) fn preflight(
     {
         return Err(key_error());
     }
-    let Some(models) = catalogue(&url, secret.as_ref())? else {
+    let Some(models) = fetch(&url, secret.as_ref(), CHECK_TIME)? else {
         return Ok(None);
     };
     admit(&models, &local.model)
@@ -421,7 +462,7 @@ pub(crate) fn bind(
     let mut provider = json!({
         "name": "Your model server",
         "package": "@opencode/ai/providers/openai-compatible",
-        "settings": {"baseURL": address(&local.address)?.as_str().trim_end_matches('/')},
+        "settings": {"baseURL": base(&address(&local.address)?)},
         "models": { (local.model.clone()): {
             "capabilities": {"tools": true, "input": ["text"], "output": ["text"]},
             "limit": {"context": context, "output": 4096.min(context - MINIMUM + 1)}
@@ -506,6 +547,14 @@ mod tests {
         input.model.clone_from(&saved.model);
         input.address = "http://nas:11435/v1".into();
         assert_ne!(destination(&input, Some(&saved)).unwrap().id, saved.id);
+    }
+
+    #[test]
+    fn a_bare_host_or_ip_uses_http() {
+        for raw in ["nas:11434", "192.168.1.20:11434"] {
+            assert_eq!(base(&address(raw).unwrap()), format!("http://{raw}"));
+        }
+        assert!(address("user:pass@nas:11434").is_err());
     }
 
     #[test]
@@ -603,7 +652,7 @@ mod tests {
             }
         });
         let key = SecretValue::new(b"fixture".to_vec()).unwrap();
-        let fetch = || catalogue(&url, Some(&key));
+        let fetch = || fetch(&url, Some(&key), CHECK_TIME);
         assert_eq!(fetch().unwrap(), None);
         assert_eq!(fetch().unwrap(), Some(vec![]));
         let listed = fetch().unwrap().unwrap();

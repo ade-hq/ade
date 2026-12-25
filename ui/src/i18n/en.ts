@@ -1949,15 +1949,18 @@ export const en = {
           `The server did not report whether ${model} can work with files and commands.`,
         unknownContext:
           "The server did not report its context size. An agent works better with 32,000 tokens or more.",
-        context: (tokens: string) =>
-          `Server reports ${tokens} tokens of context.`,
-        small: (model: string, tokens: string) =>
-          `Context of ${model}: ${tokens} tokens. The agent will soon forget how the work began; 32,000 or more is better.`,
-        tooSmall: (model: string, tokens: string, min: number) =>
-          `Context of ${model}: ${tokens} tokens. An agent needs about ${(Math.ceil(min / 100) * 100).toLocaleString("en-US")} tokens to start. Raise the context size in the server settings.`,
+        context: (tokens: number) =>
+          `Server reports ${numbers.format(tokens)} tokens of context.`,
+        small: (model: string, tokens: number) =>
+          `Context of ${model}: ${numbers.format(tokens)} tokens. The agent will soon forget how the work began; 32,000 or more is better.`,
+        tooSmall: (model: string, tokens: number, min: number) =>
+          `Context of ${model}: ${numbers.format(tokens)} tokens. An agent needs about ${numbers.format(Math.ceil(min / 100) * 100)} tokens to start. Raise the context size in the server settings.`,
         insecure:
           "Anyone who can inspect this network traffic may see the server key. Use HTTPS if the server supports it.",
         address: "Server address",
+        example: "For example, http://192.168.1.20:11434/v1",
+        answered: (count: number) =>
+          `The server answered. Models: ${numbers.format(count)}.`,
         terms:
           "This server decides where requests run and whether they cost money.",
         platform: (platform: string) =>

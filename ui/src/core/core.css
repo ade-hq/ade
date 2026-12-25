@@ -648,6 +648,25 @@
 }
 
 @media (max-width: 30rem) {
+  .terminal-head .role-tab-header[data-folded]:has(.role-tab-local) {
+    .role-tab-row {
+      display: contents;
+    }
+
+    .role-tab-who {
+      grid-area: 1 / 1 / 2 / -1;
+    }
+
+    .role-tab-actions {
+      grid-area: 2 / 1;
+      justify-self: end;
+    }
+
+    > .terminals-bar {
+      grid-area: 2 / 2;
+    }
+  }
+
   .terminal-tabs {
     flex-basis: 100%;
   }
@@ -1548,9 +1567,20 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   overflow-wrap: anywhere;
 }
 
+.role-tab-local {
+  flex-basis: 100%;
+}
+
+.local-warning {
+  color: var(--warn);
+}
+
 .local-server-fields p {
   margin: 0;
   font-size: var(--text-sm);
+}
+
+.local-server-fields p:not(.local-warning, .core-error) {
   color: var(--text-muted);
 }
 

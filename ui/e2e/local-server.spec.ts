@@ -155,6 +155,39 @@ test("@chromium the start button follows a different client and the server switc
   await expect(start).toHaveAccessibleName("Запустить Qwen Code");
 });
 
+test("@chromium the checked address and its catalogue reach the start", async ({
+  page,
+}) => {
+  const { fields, start, check } = await form(page, {
+    ...listed,
+    address,
+    models: listed.models.slice(0, 3),
+  });
+  const input = fields.getByLabel("Адрес сервера");
+  await expect(
+    fields.getByText("Например, http://192.168.1.20:11434/v1"),
+  ).toBeVisible();
+  await input.fill("nas:11434");
+  await check.click();
+  await expect(input).toHaveValue(address);
+  await expect(fields.getByText("Сервер ответил. Моделей: 3.")).toBeVisible();
+  await choose(page, "tiny");
+  await expect(fields.getByText(/Контекст tiny/)).toContainText(
+    "6\u00a0043 токена",
+  );
+  await expect(start).toBeDisabled();
+  await choose(page, "work");
+  await expect(fields.getByText(/Контекст work/)).toContainText("32\u00a0000");
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect
+    .poll(
+      async () =>
+        (await controlRequests(page)).find((r) => r.op === "agent.start")?.args,
+    )
+    .toMatchObject({ local: { address, model: "work", key_id: keyId } });
+});
+
 test("@chromium the only usable model is selected after checking the server", async ({
   page,
 }) => {

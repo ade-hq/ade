@@ -2441,6 +2441,7 @@ export type Common_agent_local_models_args = {
 };
 
 export type Common_agent_local_models_result = {
+  address?: string;
   models: Common_LocalModel[] | null;
   key_id?: Common_Uuid7;
   minimum: number;

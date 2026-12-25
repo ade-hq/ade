@@ -2556,6 +2556,7 @@
       "type": "object",
       "required": ["models", "minimum"],
       "properties": {
+        "address": { "type": "string", "minLength": 1, "maxLength": 2048 },
         "models": {
           "type": ["array", "null"],
           "items": { "$ref": "#/$defs/LocalModel" }
