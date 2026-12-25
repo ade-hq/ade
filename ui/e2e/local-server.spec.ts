@@ -750,6 +750,9 @@ test("@webkit the wizard's rows keep their place for the own server's switch", a
   const row = page.locator('[data-agent="lead"]');
   await settings(row).click();
   await chooses(page, row, "CLI агента");
+  await expect(
+    page.getByRole("button", { name: "Далее", exact: true }),
+  ).toBeEnabled();
   await switchComesInPlace(page, row);
 });
 
