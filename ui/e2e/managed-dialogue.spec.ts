@@ -26,7 +26,16 @@ type Setup = FixtureBuild & {
 };
 
 /** A message that waits at a limit until 18:40 today: the answer to its first withdrawal can get lost, or it went out. */
-type WaitingMessage = { id: string; text: string; meanwhile?: "lost" | "sent" };
+type WaitingMessage = {
+  id: string;
+  text: string;
+  meanwhile?: "lost" | "lost_then_moving" | "moving" | "sent";
+  previous?: boolean;
+  cut?: boolean;
+};
+
+const longPreviousMessage =
+  "Сравни вывод последнего запуска с отчётом за вчера. Если в журнале есть новые ошибки, выпиши их вместе с номерами строк и укажи, на каком шаге они появились.";
 
 function bridge({
   build,
@@ -89,6 +98,8 @@ function bridge({
   const relaunches: Args<"agent.relaunch">[] = [];
   let managedReply: number | undefined;
   let queue = [...waiting];
+  const removed = (id: string) =>
+    localStorage.getItem(`fixture-removed-${id}`) === "yes";
   const reset = new Date();
   reset.setHours(18, 40, 0, 0);
   const submitted = new Map<
@@ -234,6 +245,14 @@ function bridge({
             reply(frame.id, { worktrees: [] });
             break;
           case "dialogue.read":
+            if (terminal.agent?.client === "open_code2") {
+              reply(frame.id, {
+                state: "unavailable",
+                client: terminal.agent.client,
+                reason: "unsupported_client",
+              });
+              break;
+            }
             reply(frame.id, {
               state: "available",
               client: "claude_code",
@@ -285,6 +304,33 @@ function bridge({
           }
           case "dialogue.turn": {
             const { action } = frame.args as Args<"dialogue.turn">;
+            // Two windows share the core's removals, but keep their own last view.
+            queue = queue.filter((item) => !removed(item.id));
+            if (action.kind === "forget_waiting") {
+              if (!queue.some((item) => item.id === action.id)) {
+                failure(frame.id, "conflict", { reason: "turn_changed" });
+                break;
+              }
+              localStorage.setItem(`fixture-removed-${action.id}`, "yes");
+              queue = queue.filter((item) => item.id !== action.id);
+            }
+            if (action.kind === "send_waiting") {
+              const message = queue.find((item) => item.id === action.id);
+              if (message?.meanwhile === "sent") {
+                queue = queue.filter((item) => item !== message);
+                failure(frame.id, "conflict", { reason: "turn_changed" });
+                break;
+              }
+              if (message) {
+                queue = queue.filter((item) => item !== message);
+                submitted.set(action.id, {
+                  id: action.id,
+                  state: "complete",
+                  mail: false,
+                });
+                sessionStorage.setItem("fixture-sent-waiting", message.text);
+              }
+            }
             if (action.kind === "submit") {
               const accepted = {
                 id: action.id,
@@ -302,7 +348,7 @@ function bridge({
             }
             if (action.kind === "decide") approval = null;
             let withdrawn: { id: string; text: string } | undefined;
-            if (action.kind === "withdraw") {
+            if (action.kind === "withdraw" || action.kind === "take_waiting") {
               const message = waiting.find(({ id }) => id === action.id);
               queue = queue.filter((queued) => queued !== message);
               if (!message || message.meanwhile === "sent") {
@@ -312,6 +358,31 @@ function bridge({
               if (message.meanwhile === "lost") {
                 delete message.meanwhile;
                 failure(frame.id, "interrupted");
+                break;
+              }
+              if (
+                action.kind === "take_waiting" &&
+                message.meanwhile === "lost_then_moving"
+              ) {
+                message.meanwhile = "moving";
+                sessionStorage.setItem("fixture-take-claim", action.claim);
+                failure(frame.id, "interrupted");
+                break;
+              }
+              if (
+                action.kind === "take_waiting" &&
+                message.meanwhile === "moving"
+              ) {
+                delete message.meanwhile;
+                failure(frame.id, "conflict", { state: "moving" });
+                break;
+              }
+              if (
+                action.kind === "take_waiting" &&
+                sessionStorage.getItem("fixture-take-claim") &&
+                sessionStorage.getItem("fixture-take-claim") !== action.claim
+              ) {
+                failure(frame.id, "conflict", { reason: "turn_changed" });
                 break;
               }
               withdrawn = { id: message.id, text: message.text };
@@ -330,20 +401,33 @@ function bridge({
             reply(frame.id, {
               online: !offline && terminal.state === "running",
               current,
-              queued: submitted.size + queue.length,
+              queued:
+                submitted.size + queue.filter((item) => !item.previous).length,
               approval,
               submission,
               ...(queue.length > 0
                 ? {
-                    waiting: queue.map(({ id, text }) => ({
+                    waiting: queue.map(({ id, text, previous, cut }) => ({
                       id,
-                      text: text.slice(0, 40),
-                      cut: text.length > 40,
+                      ...(previous
+                        ? {
+                            text: cut ? text.slice(0, 40) : text,
+                            previous,
+                            cut: Boolean(cut),
+                            ...(cut &&
+                            action.kind === "status" &&
+                            action.id === id
+                              ? { full_text: text }
+                              : {}),
+                          }
+                        : // The ADE-741 case exercises a fixture that supplies a cut preview.
+                          { text: text.slice(0, 40), cut: text.length > 40 }),
                     })),
                   }
                 : {}),
               ...(withdrawn ? { withdrawn } : {}),
-              ...(queue.length > 0 && terminal.state === "running"
+              ...(queue.some((item) => !item.previous) &&
+              terminal.state === "running"
                 ? { hold: { until: reset.toISOString(), may_move: true } }
                 : {}),
             });
@@ -365,21 +449,31 @@ async function open(
   addAlternate = false,
   offline = false,
   waiting: WaitingMessage[] = [],
+  inTerminal = false,
 ) {
   const source = terminals.find((item) => item.id === workerTerminal);
   if (!source?.agent) throw new Error("Missing Claude tab fixture");
+  const client = inTerminal ? "open_code2" : source.agent.client;
   const agent = {
     ...source.agent,
-    state: "waiting_input",
-    notes: ["managed_dialogue"],
+    client,
+    model: inTerminal ? null : source.agent.model,
+    state: waiting.some((item) => !item.previous)
+      ? "at_limit"
+      : "waiting_input",
+    notes: inTerminal ? [] : ["managed_dialogue"],
     session: {
       ...source.agent.session,
+      client,
       verification: "verified",
       resumable: true,
     },
   } satisfies NonNullable<Common_Terminal["agent"]>;
   const terminal: Common_Terminal = {
     ...source,
+    ...(inTerminal
+      ? { shell: { program: "/usr/bin/opencode", args: [] }, accounts: [] }
+      : {}),
     title: locale === "ru" ? "Разработка" : "Development",
     title_user: locale === "ru" ? "Разработка" : "Development",
     agent,
@@ -421,6 +515,7 @@ for (const locale of ["ru", "en"] as const) {
   for (const width of [390, 1024, 1200, 1440]) {
     test(`managed dialogue at ${width}px (${locale})`, async ({
       page,
+      browserName,
     }, info) => {
       await open(page, width, locale);
       const draft = page.getByRole("textbox", {
@@ -562,6 +657,90 @@ for (const locale of ["ru", "en"] as const) {
         attempt,
         { ...attempt, managed: false },
       ]);
+
+      // ADE-796: use fresh tabs for the PM's frames after the original screen checks.
+      if (
+        browserName === "webkit" &&
+        locale === "ru" &&
+        (width === 390 || width === 1440)
+      ) {
+        const previous = {
+          id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+          text: "Сверь вывод последнего запуска.",
+          previous: true,
+        };
+        const dialogue = await page.context().newPage();
+        await open(dialogue, width, locale, false, false, [
+          previous,
+          {
+            id: "1f799c76-62a4-4bdf-8005-2d18e62a4b02",
+            text: "Запиши итог в отчёт.",
+          },
+        ]);
+        await expect(dialogue.locator(".managed-waiting li")).toHaveCount(2);
+        await expect(dialogue.locator(".managed-status")).toContainText(
+          "18:40",
+        );
+        const queue = dialogue.locator(".managed-waiting");
+        await expect(queue.locator("li > span")).toHaveText([
+          "Запиши итог в отчёт.",
+          previous.text,
+        ]);
+        await expect(
+          queue.locator("li[data-previous] .managed-previous"),
+        ).toHaveCount(1);
+        await dialogue.evaluate(() => document.fonts.ready);
+        if (width === 390) {
+          await dialogue
+            .locator(".managed-composer")
+            .evaluate((composer) =>
+              composer.scrollIntoView({ block: "center" }),
+            );
+        }
+        await expect(queue).toBeInViewport({ ratio: 1 });
+        await shot(dialogue, {
+          path: info.outputPath(`ade-796-previous-ru-${width}.png`),
+          animations: "disabled",
+        });
+        await dialogue.close();
+
+        const terminal = await page.context().newPage();
+        await open(
+          terminal,
+          width,
+          locale,
+          false,
+          false,
+          [
+            {
+              ...previous,
+              text: longPreviousMessage,
+            },
+          ],
+          true,
+        );
+        const list = terminal.locator(".previous-messages");
+        await list
+          .getByText("Неотправленные сообщения из прошлых сессий: 1")
+          .click();
+        await list.getByRole("button", { name: "Убрать", exact: true }).click();
+        await expect(
+          list.getByText(
+            "Убрать сообщение из очереди? Вернуть его будет нельзя.",
+          ),
+        ).toBeVisible();
+        await expect(
+          list.getByRole("button", { name: "Отмена" }),
+        ).toBeInViewport({ ratio: 1 });
+        await expect(
+          list.getByRole("button", { name: "Убрать сообщение" }),
+        ).toBeInViewport({ ratio: 1 });
+        await shot(terminal, {
+          path: info.outputPath(`ade-796-terminal-ru-${width}.png`),
+          animations: "disabled",
+        });
+        await terminal.close();
+      }
     });
   }
 }
@@ -774,6 +953,270 @@ test(
     ).toBeVisible();
     await expect(waiting).toHaveCount(0);
     await expect(field).toHaveValue(`Сначала это.\n${long}`);
+  },
+);
+
+// ADE-796: the first press loses its answer. The other row is sent on its own.
+test(
+  "two messages from an earlier session have independent actions",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const first = "Проверь вывод последнего запуска.";
+    const second = "Сверь отчёт с журналом.";
+    await open(page, 390, "ru", false, false, [
+      {
+        id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+        text: first,
+        previous: true,
+        meanwhile: "lost",
+      },
+      {
+        id: "1f799c76-62a4-4bdf-8005-2d18e62a4b02",
+        text: second,
+        previous: true,
+      },
+    ]);
+    const rows = page
+      .getByRole("list", { name: "Ждут отправки" })
+      .getByRole("listitem");
+    const field = page.getByRole("textbox", { name: "Сообщение агенту" });
+    await expect(rows).toHaveCount(2);
+    await field.fill("Черновик");
+    await rows
+      .first()
+      .getByRole("button", { name: "Убрать из очереди" })
+      .click();
+    await expect(field).toHaveValue(`Черновик\n${first}`);
+    await expect(rows).toHaveCount(1);
+    await rows.first().getByRole("button", { name: "Отправить" }).click();
+    await expect(rows).toHaveCount(0);
+    await expect(field).toHaveValue(`Черновик\n${first}`);
+    expect(
+      await page.evaluate(() => sessionStorage.getItem("fixture-sent-waiting")),
+    ).toBe(second);
+  },
+);
+
+const changedMessage = "Сообщения уже нет в очереди: его убрали или отправили.";
+
+test(
+  "a lost withdrawal survives a move before the same press gets its answer",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const message = "Сверь отчёт с журналом.";
+    await open(page, 390, "ru", false, false, [
+      {
+        id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+        text: message,
+        previous: true,
+        meanwhile: "lost_then_moving",
+      },
+    ]);
+    const field = page.getByRole("textbox", { name: "Сообщение агенту" });
+    await field.fill("Черновик");
+    await page.getByRole("button", { name: "Убрать из очереди" }).click();
+    await expect(field).toHaveValue(`Черновик\n${message}`);
+  },
+);
+
+test(
+  "sending a message taken elsewhere reports the changed queue",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await open(page, 390, "ru", false, false, [
+      {
+        id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+        text: "Сверь отчёт с журналом.",
+        previous: true,
+        meanwhile: "sent",
+      },
+    ]);
+    await page
+      .locator(".managed-waiting")
+      .getByRole("button", { name: "Отправить" })
+      .click();
+    await expect(
+      page.getByRole("status").filter({ hasText: changedMessage }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Отправка прервана. Черновик сохранён."),
+    ).toHaveCount(0);
+  },
+);
+
+test(
+  "a wide waiting row shows the full line",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    const line = "Check the last run and compare the report with the log.";
+    await open(page, 1440, "en", false, false, [
+      {
+        id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+        text: line,
+        previous: true,
+      },
+    ]);
+    const row = page.locator(".managed-waiting li > span");
+    await expect(row).toHaveText(line);
+    await page.evaluate(() => document.fonts.ready);
+    expect(
+      await row.evaluate((node) => node.scrollHeight <= node.clientHeight),
+    ).toBe(true);
+    await shot(page, {
+      path: info.outputPath("ade-796-previous-en-1440.png"),
+      animations: "disabled",
+    });
+  },
+);
+
+test(
+  "Dialogue uses the same 24-hour clock as the limit",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await open(page, 1440, "en", false, false, [
+      { id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01", text: "Read the report." },
+    ]);
+    await expect(page.locator(".role-view-dialogue time")).toHaveText("04:00");
+    await expect(page.locator(".managed-status")).toContainText("18:40");
+  },
+);
+
+test(
+  "a terminal keeps earlier messages available to copy and remove",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const message = "Сверь отчёт с журналом.";
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: (body: string) => sessionStorage.setItem("copied", body),
+        },
+      });
+    });
+    await open(
+      page,
+      390,
+      "ru",
+      false,
+      false,
+      [
+        {
+          id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+          text: message,
+          previous: true,
+        },
+      ],
+      true,
+    );
+    const list = page.locator(".previous-messages");
+    await list
+      .getByText("Неотправленные сообщения из прошлых сессий: 1")
+      .click();
+    await list.getByRole("button", { name: "Скопировать" }).click();
+    await expect(list.getByText("Скопировано")).toBeVisible();
+    expect(await page.evaluate(() => sessionStorage.getItem("copied"))).toBe(
+      message,
+    );
+    await expect(list.getByText(message)).toBeVisible();
+    await list.getByRole("button", { name: "Убрать", exact: true }).click();
+    await list.getByRole("button", { name: "Убрать сообщение" }).click();
+    await expect(list).toHaveCount(0);
+  },
+);
+
+async function terminalWindows(page: Page, cut: boolean) {
+  const other = await page.context().newPage();
+  const waiting = [
+    {
+      id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+      text: longPreviousMessage,
+      previous: true,
+      cut,
+    },
+  ];
+  for (const window of [page, other]) {
+    await open(window, 390, "ru", false, false, waiting, true);
+    await window.locator(".previous-messages summary").click();
+  }
+  return other;
+}
+
+test(
+  "two terminal windows confirm removal of the same last message",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const other = await terminalWindows(page, false);
+    for (const window of [page, other]) {
+      await window
+        .locator(".previous-messages")
+        .getByRole("button", { name: "Убрать", exact: true })
+        .click();
+    }
+    await page.getByRole("button", { name: "Убрать сообщение" }).click();
+    await expect(page.locator(".previous-messages")).toHaveCount(0);
+    await other.getByRole("button", { name: "Убрать сообщение" }).click();
+    await expect(other.getByText(changedMessage)).toBeVisible();
+    await expect(other.locator(".previous-messages")).toHaveCount(0);
+    await expect(
+      other.getByRole("button", { name: "Убрать сообщение" }),
+    ).toHaveCount(0);
+  },
+);
+
+test(
+  "copying a cut message removed in another window refreshes the terminal list",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const other = await terminalWindows(page, true);
+    await page
+      .locator(".previous-messages")
+      .getByRole("button", { name: "Убрать", exact: true })
+      .click();
+    await page.getByRole("button", { name: "Убрать сообщение" }).click();
+    await expect(page.locator(".previous-messages")).toHaveCount(0);
+    await other
+      .locator(".previous-messages")
+      .getByRole("button", { name: "Скопировать" })
+      .click();
+    await expect(other.getByText(changedMessage)).toBeVisible();
+    await expect(other.locator(".previous-messages")).toHaveCount(0);
+  },
+);
+
+test(
+  "the terminal shows both removal choices after a long message",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await open(
+      page,
+      390,
+      "ru",
+      false,
+      false,
+      [
+        {
+          id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+          text: longPreviousMessage,
+          previous: true,
+        },
+      ],
+      true,
+    );
+    const list = page.locator(".previous-messages");
+    await list.locator("summary").click();
+    const remove = list.getByRole("button", { name: "Убрать", exact: true });
+    await remove.click();
+    const cancel = list.getByRole("button", { name: "Отмена" });
+    const confirm = list.getByRole("button", { name: "Убрать сообщение" });
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    await expect(confirm).toBeInViewport({ ratio: 1 });
+    await expect(cancel).toBeFocused();
+    await expect(remove).toHaveCount(0);
+    await expect(list.getByRole("button", { name: "Скопировать" })).toHaveCount(
+      0,
+    );
+    await cancel.click();
+    await expect(remove).toBeFocused();
   },
 );
 

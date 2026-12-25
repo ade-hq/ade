@@ -49,6 +49,7 @@ import {
 import { useRoleAccountPlan } from "../accounts/AccountPlanStatus";
 import { DialoguePane, type DialogueBlock } from "../dialogue/DialoguePane";
 import { ManagedComposer } from "../dialogue/ManagedComposer";
+import { PreviousMessages } from "../dialogue/PreviousMessages";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
 import {
@@ -1850,6 +1851,24 @@ export function ProjectTerminals(props: {
         }
       >
         <Show when={props.sandbox}>{roleHeader()}</Show>
+        <Show
+          when={
+            isRole() &&
+            !managed() &&
+            !props.sandbox &&
+            props.open &&
+            terminal()?.id
+          }
+          keyed
+        >
+          {(id) => (
+            <PreviousMessages
+              client={client}
+              terminalId={id}
+              generation={terminal()!.generation}
+            />
+          )}
+        </Show>
         <Show
           when={
             (isRole() || detectedDialogueAvailable()) &&
