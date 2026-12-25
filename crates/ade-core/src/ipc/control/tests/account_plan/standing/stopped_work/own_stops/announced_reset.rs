@@ -629,7 +629,7 @@ fn dump(core: &Core, at: &str) {
         .unwrap();
     for table in tables {
         let mut read = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
-        let names: Vec<String> = read.column_names().iter().map(|n| n.to_string()).collect();
+        let names: Vec<String> = read.column_names().map(String::from).collect();
         let mut rows = read.query([]).unwrap();
         while let Some(row) = rows.next().unwrap() {
             let cells: Vec<_> = (names.iter().enumerate())
