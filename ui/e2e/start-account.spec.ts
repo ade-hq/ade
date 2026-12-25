@@ -373,6 +373,7 @@ function bridge(setup: Setup) {
             : {},
         );
       }
+      case "account.model_options_refresh":
       case "account.model_options": {
         // Only the list of the account asked for, and only as its own client.
         const { account_id, client } = args as Args<"account.model_options">;
@@ -5393,3 +5394,125 @@ test.describe("another client in a replacement", () => {
     expect(await view.changed()).toEqual([]);
   });
 });
+
+// Probe only (ADE-818): the frames of Claude's lists for the PM.
+const efforts818 = ["low", "medium", "high", "xhigh", "max", "ultracode"];
+function list818(
+  source: "documented" | "vendor_client",
+  status: "ready" | "stale",
+  fetched: string | null,
+  rows: (readonly [string, string | null])[],
+  unreached = false,
+): Result<"account.model_options"> {
+  return {
+    default_model: source === "documented" ? null : "claude-opus-5-6",
+    models: rows.map(([id, resolved]) => ({
+      id,
+      output_micros_per_mtok: null,
+      efforts: efforts818,
+      ...(resolved ? { resolved_id: resolved } : {}),
+    })),
+    efforts: efforts818,
+    catalog: {
+      account_id: claude.id,
+      account_kind: "subscription",
+      source,
+      fetched_at: fetched,
+      stale_at: null,
+      published_on: null,
+      refreshable: true,
+      status,
+      error: unreached ? "source_failed" : null,
+    },
+  };
+}
+const listed818 = [
+  ["opus", "claude-opus-5-6"],
+  ["fable", "claude-fable-5-2"],
+  ["sonnet", "claude-sonnet-5-6"],
+  ["haiku", "claude-haiku-5-5"],
+  ["claude-opus-5-5", "claude-opus-5-5"],
+  ["claude-opus-5", "claude-opus-5"],
+  ["claude-sonnet-5-5", "claude-sonnet-5-5"],
+  ["claude-fable-5", "claude-fable-5"],
+  ["claude-opus-4-8", "claude-opus-4-8"],
+  ["claude-sonnet-4-6", "claude-sonnet-4-6"],
+] as const;
+const scenes818 = {
+  "before-first-list": () =>
+    list818("documented", "stale", null, [
+      ["opus", null],
+      ["sonnet", null],
+      ["haiku", null],
+      ["fable", null],
+    ]),
+  listed: () =>
+    list818("vendor_client", "ready", new Date().toISOString(), [...listed818]),
+  "no-network": () =>
+    list818(
+      "vendor_client",
+      "stale",
+      new Date(Date.now() - 30 * 3_600_000).toISOString(),
+      [...listed818],
+      true,
+    ),
+  // As Windows answers: the documented names and nothing to refresh.
+  windows: () => {
+    const answer = list818("documented", "ready", null, [
+      ["opus", null],
+      ["sonnet", null],
+      ["haiku", null],
+      ["fable", null],
+    ]);
+    answer.catalog!.refreshable = false;
+    return answer;
+  },
+  organization: (): Result<"account.model_options"> => ({
+    default_model: null,
+    models: [],
+    efforts: efforts818,
+    catalog: {
+      account_id: claude.id,
+      account_kind: "subscription",
+      source: null,
+      fetched_at: null,
+      stale_at: null,
+      published_on: null,
+      refreshable: false,
+      status: "unavailable",
+      error: "unsupported",
+      set_by_organization: true,
+    },
+  }),
+};
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+  [1440, 900],
+] as const)
+  for (const [scene, list] of Object.entries(scenes818))
+    test(`frames 818 ${scene} ${width}`, async ({ page }, info) => {
+      models[claude.id] = list();
+      const form = await openPlanForm(
+        page,
+        "new role",
+        "ru",
+        { previews: { new: claudeByPlan, resume: claudeByPlan } },
+        width,
+      );
+      await page.setViewportSize({ width, height });
+      // The plan's own item names the account too and stands above it.
+      await form.account.click();
+      await page.getByRole("option", { name: claude.label }).last().click();
+      await expect(form.model).toBeEnabled();
+      await form.model.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: info.outputPath(`ade-818-${scene}-closed-ru-${width}.png`),
+      });
+      await form.model.click();
+      await expect(page.getByRole("option").first()).toBeVisible();
+      await page.screenshot({
+        path: info.outputPath(`ade-818-${scene}-open-ru-${width}.png`),
+      });
+    });
