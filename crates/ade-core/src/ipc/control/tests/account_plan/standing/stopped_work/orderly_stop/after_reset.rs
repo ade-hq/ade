@@ -1,7 +1,7 @@
 //! What whoever gave out the work hears after the reset of an agent that did not go on: once, also
 //! over restarts of adehq, and that the limit has reset only when a reading proves it
 //! (docs/contracts/tasks.md 2.4).
-use super::super::super::resumed::{resumed, used_up};
+use super::super::super::resumed::{is_proved, resumed, used_up};
 use super::*;
 
 const DUE: &str = "Its limit was due to reset, but it did not go on.";
@@ -116,7 +116,7 @@ async fn a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_sa
     let mut team = team().await;
     let (role, work, record) = at_its_limit(&mut team, "worker").await;
     team.restarts().await;
-    let mut role = resumed(&team.core, &mut team.owner, role, json!({})).await;
+    let mut role = resumed(&team.core, &mut team.owner, &team.pair, role, json!({})).await;
     two_looks(&team.core).await;
     assert_eq!(work.ended(&team.core), record);
     assert_eq!(work.told(&team.core).len(), 1);
@@ -130,6 +130,11 @@ async fn a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_sa
         let terminal = role.terminal["id"].as_str();
         let times = params![terminal, timestamp(since), timestamp(reset), since, reset];
         assert_eq!(team.core.db().execute(moved, times).unwrap(), 1);
+        // The first generation too: a later start looks for the limit there.
+        let ended = "UPDATE generations SET launch = json_set(launch, '$.adapter.turn.end.at', ?2)
+             WHERE terminal_id = ?1 AND n = 1";
+        let ended = team.core.db().execute(ended, params![terminal, since]);
+        assert_eq!(ended.unwrap(), 1);
         let read_at = now() - 110 * MINUTE;
         team.pair.first.reading_at(&team.core, 100, reset, read_at);
     });
@@ -142,9 +147,15 @@ async fn a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_sa
 
     team.restarts().await;
     says(&team, &work, &due, 2, DUE).await;
-    role = resumed(&team.core, &mut team.owner, role, json!({})).await;
+    let proved = traced(&team.core, PROVED);
+    role = resumed(&team.core, &mut team.owner, &team.pair, role, json!({})).await;
     says(&team, &work, &due, 2, DUE).await;
     assert_eq!(role.state(&team.core), "at_limit");
+    // The start needed a fresh reading, and that proves the reset. The lead has been told.
+    is_proved(&team.core, proved).await;
+    let shown = waits_for(&mut team.owner, &team.pair, &role, "limit_reset").await;
+    let known = json!({"reason": "limit_reset", "evidence": "adapter_state", "wait": shown["id"]});
+    says(&team, &work, &known, 2, DUE).await;
 }
 
 /// Nobody has started the agent again. A person's own stop tells the lead nothing, so after the reset

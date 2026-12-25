@@ -29,7 +29,7 @@ async fn stands(core: &Core, owner: &mut Client, pair: &Pair, key: &str) -> Role
 
 /// Moves the stored times of the ended first generation instead of waiting: it came to the limit two
 /// hours ago, and the reset was half an hour ago.
-fn long_ago(core: &Core, pair: &Pair, role: &Role) -> (i64, i64) {
+fn long_ago(core: &Core, role: &Role) -> (i64, i64) {
     let (since, reset) = (now() - 120 * MINUTE, now() - 30 * MINUTE);
     under_lock(core, || {
         let db = core.db();
@@ -40,14 +40,21 @@ fn long_ago(core: &Core, pair: &Pair, role: &Role) -> (i64, i64) {
         let marked = "UPDATE recovery_marks SET resets_at = ?2
                       WHERE terminal_id = ?1 AND generation = 1 AND at_limit = 1";
         assert_eq!(db.execute(marked, params![terminal, reset]).unwrap(), 1);
-        pair.first
-            .reading_at(core, 100, reset, now() - 110 * MINUTE);
     });
     (since, reset)
 }
 
-/// The person starts the session again, with these arguments beside the usual ones.
-pub(super) async fn resumed(core: &Core, owner: &mut Client, role: Role, more: Value) -> Role {
+/// The person starts the session again, with these arguments beside the usual ones. The vendor has
+/// just said that the account has room: nobody starts an agent where the limit is unknown
+/// (docs/contracts/accounts.md 4.4).
+pub(super) async fn resumed(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    role: Role,
+    more: Value,
+) -> Role {
+    five_hour(core, &pair.first, (2, now() + 300 * MINUTE), now());
     let mut args = json!({"role_id": role.id, "expect_generation": role.terminal["generation"],
         "session": "resume", "grace_ms": 0});
     args.as_object_mut()
@@ -73,15 +80,8 @@ async fn stopped(owner: &mut Client, role: &Role) {
     assert_eq!(ok(&answer)["terminal"]["state"], "exited", "{answer}");
 }
 
-/// The account has room again, and the agent has had its minute since that was read.
-async fn has_room_now(core: &Core, pair: &Pair) {
-    let proved = traced(core, PROVED);
-    five_hour(core, &pair.first, (2, now() + 300 * MINUTE), now());
-    is_proved(core, proved).await;
-}
-
 /// One proof more than `proved`, and the minute after it.
-async fn is_proved(core: &Core, proved: usize) {
+pub(super) async fn is_proved(core: &Core, proved: usize) {
     wait("the proof", || {
         (traced(core, PROVED) > proved).then_some(())
     })
@@ -100,12 +100,10 @@ async fn a_session_resumed_after_its_reset_waits_as_one_that_did_not_go_on() {
         core.restart();
         owner = core.owner().await;
         if since.is_none() {
-            since = Some(long_ago(&core, &pair, &role));
+            since = Some(long_ago(&core, &role));
         }
         let proved = traced(&core, PROVED);
-        // What the vendor said since has replaced the figures of the limit.
-        five_hour(&core, &pair.first, (2, now() + 300 * MINUTE), now());
-        role = resumed(&core, &mut owner, role, json!({})).await;
+        role = resumed(&core, &mut owner, &pair, role, json!({})).await;
         assert_eq!(role.terminal["generation"], generation);
         assert_eq!(role.state(&core), "at_limit");
         is_proved(&core, proved).await;
@@ -140,9 +138,10 @@ async fn the_person_makes_a_session_resumed_after_its_reset_go_on() {
     let role = stands(&core, &mut owner, &pair, "worker").await;
     core.restart();
     owner = core.owner().await;
-    let (_, reset) = long_ago(&core, &pair, &role);
-    let role = resumed(&core, &mut owner, role, json!({})).await;
-    has_room_now(&core, &pair).await;
+    let (_, reset) = long_ago(&core, &role);
+    let proved = traced(&core, PROVED);
+    let role = resumed(&core, &mut owner, &pair, role, json!({})).await;
+    is_proved(&core, proved).await;
     let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
     let pressed = owner
         .mutation("agent.relaunch", go_on(&role, &wait["id"]), Uuid::now_v7())
@@ -169,16 +168,17 @@ async fn adehq_makes_a_resumed_session_go_on_only_when_no_person_had_stopped_it(
             core.restart();
             owner = core.owner().await;
         }
-        let (_, reset) = long_ago(&core, &pair, &role);
-        role = resumed(&core, &mut owner, role, json!({})).await;
+        let (_, reset) = long_ago(&core, &role);
         if by_person {
             // The person's stop is remembered through an end that was not theirs.
+            role = resumed(&core, &mut owner, &pair, role, json!({})).await;
             core.restart();
             owner = core.owner().await;
-            role = resumed(&core, &mut owner, role, json!({})).await;
         }
+        let proved = traced(&core, PROVED);
+        role = resumed(&core, &mut owner, &pair, role, json!({})).await;
         allow(&mut owner, &role, "ade", &["reset"], 0).await;
-        has_room_now(&core, &pair).await;
+        is_proved(&core, proved).await;
         if !by_person {
             wait("the restart by adehq", || {
                 (traced(&core, "recovery.standing_restart") > 0).then_some(())
@@ -203,10 +203,9 @@ async fn a_restart_of_the_core_leaves_an_agent_that_a_person_stopped_at_its_limi
     let (mut core, _vendor, mut owner, pair) = fixture().await;
     let role = stands(&core, &mut owner, &pair, "worker").await;
     stopped(&mut owner, &role).await;
-    long_ago(&core, &pair, &role);
-    let role = resumed(&core, &mut owner, role, json!({})).await;
+    long_ago(&core, &role);
+    let role = resumed(&core, &mut owner, &pair, role, json!({})).await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
-    five_hour(&core, &pair.first, (2, now() + 300 * MINUTE), now());
     drop(owner);
     core.restart();
     let _owner = core.owner().await;
@@ -235,20 +234,19 @@ async fn a_session_with_a_message_on_another_account_or_past_its_limit_stands_at
         }
         core.restart();
         owner = core.owner().await;
-        long_ago(&core, &pair, &role);
+        long_ago(&core, &role);
         let more = match case {
             "message" => json!({"prompt": "Do something else"}),
             "account" => json!({"account_id": pair.second.id}),
             _ => json!({}),
         };
-        let role = resumed(&core, &mut owner, role, more).await;
+        let role = resumed(&core, &mut owner, &pair, role, more).await;
         let shown = if case == "message" {
             "running"
         } else {
             "waiting_input"
         };
         assert_eq!(role.state(&core), shown, "{case}");
-        five_hour(&core, &pair.first, (2, now() + 300 * MINUTE), now());
         two_looks(&core).await;
         assert_eq!(awaited(&core, &role), None, "{case}");
         let shown = waits(&mut owner, &pair, &role).await;
@@ -256,8 +254,8 @@ async fn a_session_with_a_message_on_another_account_or_past_its_limit_stands_at
     }
 }
 
-/// The plan moves an agent that ended with adehq. One that a person had stopped stays, until the
-/// person's first message puts it back under the plan.
+/// Before the reset the plan moves an agent that ended with adehq. One that a person had stopped
+/// stays, until the person's first message puts it back under the plan.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_message() {
     let (mut core, _vendor, mut owner, pair) = fixture().await;
@@ -271,11 +269,12 @@ async fn the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_mes
     core.restart();
     owner = core.owner().await;
     core.service().pty.test_queue_turn_gates();
-    for role in [&left, &cut] {
-        long_ago(&core, &pair, role);
+    left = resumed(&core, &mut owner, &pair, left, json!({})).await;
+    cut = resumed(&core, &mut owner, &pair, cut, json!({})).await;
+    for role in [&mut left, &mut cut] {
+        assert_eq!(role.state(&core), "at_limit");
+        idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
     }
-    left = resumed(&core, &mut owner, left, json!({})).await;
-    cut = resumed(&core, &mut owner, cut, json!({})).await;
     pair.second.reading(&core, 10, now() + 60 * MINUTE);
     let accounts = [(&pair.first, None), (&pair.second, None)];
     plan(&core, &pair.project, &accounts, &[], true);
@@ -296,5 +295,11 @@ async fn the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_mes
         .await;
     left.reports("StopFailure", json!({"error": "rate_limit"}))
         .await;
+    wait("the new limit", || {
+        (left.state(&core) == "at_limit").then_some(())
+    })
+    .await;
+    used_up(&core, &mut left, now() + 60 * MINUTE).await;
+    idle(&core, &mut left.peer, &left.terminal, &left.launch).await;
     assert_resume(&last_launch(&core), &pair.second, &left.launch);
 }
