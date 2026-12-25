@@ -41,10 +41,37 @@ pub(in crate::pty::lifecycle) fn resume_source(
     {
         return Ok(Some(moved.from_account_id));
     }
-    Ok(store
-        .claude_account(&row.id, row.generation)
+    let account = |generation| {
+        store
+            .claude_account(&row.id, generation)
+            .map_err(store_failure)
+            .map(|held| held.map(|held| held.account_id))
+    };
+    if let Some(account) = account(row.generation)? {
+        return Ok(Some(account));
+    }
+    // A start that was refused to a handover of the core's own holds no account: the session
+    // stayed on the account of the generation that the handover left. A tab that has none for any
+    // other reason has none on purpose.
+    let Some(role) = store.role_id(&row.id).map_err(store_failure)? else {
+        return Ok(None);
+    };
+    let Some(left) = store
+        .left_by_a_move(&role, &row.id, row.generation, false)
         .map_err(store_failure)?
-        .map(|binding| binding.account_id))
+    else {
+        return Ok(None);
+    };
+    let same_session = store
+        .claude_generation(&row.id, left)
+        .map_err(store_failure)?
+        .is_some_and(|held| {
+            held.binding.session.client == binding.client && held.binding.session.id == binding.id
+        });
+    if !same_session {
+        return Ok(None);
+    }
+    account(left)
 }
 
 /// The selection read by the planner is checked again under the store lock at admission.
