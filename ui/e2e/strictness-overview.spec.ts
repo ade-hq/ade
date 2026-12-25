@@ -18,6 +18,7 @@ import {
 import {
   addSteps,
   changeAccounts,
+  everShown,
   failReads,
   putTasks,
   stepsAsked,
@@ -32,6 +33,9 @@ import {
 
 const lostText =
   "Проверять некому: модели другого поставщика в проекте больше нет. Задачи не вливаются.";
+
+/** What the refusal of a deleted branch says after its name. */
+const noBranch = "в проекте нет.";
 
 /** A project at Careful, and the branches that have it too. */
 const careful = (
@@ -203,7 +207,7 @@ test(
 // Event: branches with a step of their own were deleted after the last reading.
 // The core refuses «Обычно» for each, and the row would never go.
 test(
-  "a deleted branch leaves the row, and the last place takes the row with it",
+  "a deleted branch leaves the row without a word, and the last place takes the row with it",
   { tag: "@chromium" },
   async ({ page }) => {
     const { list, row, count } = await open(
@@ -216,15 +220,8 @@ test(
     const usual = team.getByRole("button", { name: "Поставить «Обычно»" });
     await expect(usual).toHaveCount(3);
     await expect(count).toHaveText("Ждёт вас: 1");
+    const refused = await everShown(page, noBranch);
 
-    // The answer stands under its button until the steps are read.
-    await failReads(page, true);
-    await usual.nth(1).click();
-    await expect(
-      team.getByText("Ветки «test-server» в проекте нет.", { exact: true }),
-    ).toBeVisible();
-    await expect(usual).toHaveCount(3);
-    await failReads(page, false);
     await usual.nth(1).click();
     await expect(usual).toHaveCount(2);
     await expect(team).not.toContainText("test-server");
@@ -238,11 +235,44 @@ test(
     await expect(list).toHaveCount(0);
     await expect(count).toHaveCount(0);
     await expect(page.locator("#section-title")).toBeFocused();
+    expect(await refused()).toBe(false);
     expect(await stepsSet(page)).toEqual([
-      { branch: "test-server", step: "usual" },
       { branch: "test-server", step: "usual" },
       { step: "usual" },
       { branch: "try", step: "usual" },
     ]);
+  },
+);
+
+// Event: the same while the core cannot read the steps, so the line stays and
+// the press needs its answer.
+test(
+  "the refusal of a deleted branch stands in the row while the steps cannot be read",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { row } = await open(
+      page,
+      {},
+      { [teamId]: careful(true, "test-server") },
+    );
+    const team = row(teamId);
+    await team.getByRole("button", { name: lostText }).click();
+    const usual = team.getByRole("button", { name: "Поставить «Обычно»" });
+    await expect(usual).toHaveCount(2);
+    await failReads(page, true);
+    await usual.nth(1).click();
+    await expect(
+      page.getByText("Не удалось прочитать строгость проекта"),
+    ).toBeVisible();
+    await expect(usual.nth(1)).not.toHaveAttribute("aria-disabled");
+    await expect(
+      team.getByText("Ветки «test-server» в проекте нет.", { exact: true }),
+    ).toBeVisible();
+    await expect(usual).toHaveCount(2);
+
+    await failReads(page, false);
+    await page.getByRole("button", { name: "Повторить" }).click();
+    await expect(usual).toHaveCount(1);
+    await expect(team).not.toContainText(noBranch);
   },
 );

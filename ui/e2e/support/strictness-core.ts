@@ -253,6 +253,24 @@ export const putTasks = (page: Page, tasks: Common_TaskSummary[]) =>
     steps.publish("task.updated", { task: tasks[0], event: null });
   }, tasks);
 
+/** Tells whether the text has stood on the page since, even for a moment. */
+export async function everShown(page: Page, text: string) {
+  const seen = await page.evaluateHandle((text) => {
+    const seen = { ever: false };
+    const look = () => {
+      seen.ever ||= document.body.textContent.includes(text);
+    };
+    look();
+    new MutationObserver(look).observe(document.body, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    return seen;
+  }, text);
+  return () => seen.evaluate(({ ever }) => ever);
+}
+
 /** From now on the core refuses to read the steps, or reads them again. */
 export const failReads = (page: Page, failing: boolean) =>
   page.evaluate((failing) => {

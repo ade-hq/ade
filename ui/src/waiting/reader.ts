@@ -13,8 +13,11 @@ export interface Reader<T> {
   read: Accessor<Read<T>>;
   /** The same at once, for code that runs between a write and its flush. */
   latest(): Read<T>;
-  /** Reads again; a list that failed says that it loads until the answer. */
-  refresh(): void;
+  /**
+   * Reads again; a list that failed says that it loads until the answer. Ends
+   * with that reading, also when it is refused.
+   */
+  refresh(): Promise<void>;
   /** The subscription before the read was refused, or is asked for again. */
   mark(state: "failed" | "loading"): void;
   close(): void;
@@ -45,6 +48,7 @@ export function createReader<T>(
     setRead(next);
   };
   let busy = false;
+  let reading = Promise.resolve();
   let again = false;
   let closed = false;
   async function run() {
@@ -64,12 +68,12 @@ export function createReader<T>(
     latest: () => latest,
     refresh() {
       if (latest.state === "failed") put("loading");
-      if (busy) {
-        again = true;
-        return;
+      if (busy) again = true;
+      else {
+        busy = true;
+        reading = new Promise((done) => enqueue(() => run().then(done)));
       }
-      busy = true;
-      enqueue(run);
+      return reading;
     },
     mark: (state) => put(state),
     close() {

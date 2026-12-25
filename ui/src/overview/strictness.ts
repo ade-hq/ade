@@ -196,7 +196,8 @@ const lacksBranch: (...refusal: Parameters<ErrorTexts>) => boolean = (
 
 /**
  * The branch is gone. The core takes its step away when it is asked for the
- * steps (strictness.md 3), so whoever shows them reads them again.
+ * steps (strictness.md 3), so whoever shows them reads them again, and says
+ * the refusal only where the branch is still listed.
  */
 export const isBranchGone = (cause: unknown) =>
   cause instanceof CoreError && lacksBranch(cause.code, cause.payload.details);

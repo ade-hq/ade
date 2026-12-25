@@ -441,7 +441,11 @@ export function createWaiting(source: ProjectsSource) {
     }).attempt(client);
     feeds().get(task.project_id)?.notDone?.refresh();
   }
-  /** «Обычно» for the project or a branch whose second provider is gone. */
+  /**
+   * «Обычно» for the project or a branch whose second provider is gone. The
+   * refusal of a deleted branch comes after a new reading, which takes its line
+   * away: only a line that stays has room for it.
+   */
   async function setUsual(
     projectId: string,
     branch: string | null,
@@ -456,7 +460,7 @@ export function createWaiting(source: ProjectsSource) {
         ...(branch === null ? {} : { branch }),
       }).attempt(client);
     } catch (cause) {
-      if (isBranchGone(cause)) readAgain();
+      if (isBranchGone(cause)) await readAgain();
       throw cause;
     }
     readAgain();

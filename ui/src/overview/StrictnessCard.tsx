@@ -193,14 +193,15 @@ export function StrictnessCard(props: {
       // The row of the branch has left, and the focus with it.
       if (branch !== undefined && !step) onSettled(() => field?.focus());
     } catch (cause) {
+      if (branch !== undefined && added() !== branch && isBranchGone(cause)) {
+        // The reading takes the line of the branch away. The refusal stands
+        // only where the line stays.
+        await props.strictness.read();
+        onSettled(() => {
+          if (document.activeElement === document.body) field?.focus();
+        });
+      }
       setError({ cause });
-      if (branch === undefined || added() === branch || !isBranchGone(cause))
-        return;
-      await props.strictness.read();
-      // The same, when the press was in the row of the branch.
-      onSettled(() => {
-        if (document.activeElement === document.body) field?.focus();
-      });
     } finally {
       setBusy(false);
     }

@@ -20,6 +20,7 @@ import {
   changeAccounts,
   changeSteps,
   cutCore,
+  everShown,
   failReads,
   stepsSet,
 } from "./support/strictness-core";
@@ -359,33 +360,34 @@ test(
   },
 );
 
-// Event: a branch with a step of its own was deleted after the last reading,
-// so every press on it is refused.
-test(
-  "a deleted branch leaves the page once the core has refused it",
-  { tag: "@chromium" },
-  async ({ page }) => {
-    const branch = (name: string, one_maker: boolean) => ({
-      branch: name,
+/** The second provider is gone, and the project has these branches too. */
+const lostWith = (
+  branches: Record<string, boolean>,
+): Common_strictness_get_result => ({
+  ...lost,
+  places: [
+    ...lost.places.filter((place) => place.branch === null),
+    ...Object.entries(branches).map(([branch, one_maker]) => ({
+      branch,
       strictness: { step: "careful" as const, by, at: ago(20) },
       one_maker,
-    });
-    const { row, toggle, option } = await open(page, {
-      ...lost,
-      places: [
-        ...lost.places.filter((place) => place.branch === null),
-        branch("old-server", true),
-        branch("old-try", false),
-      ],
-    });
+    })),
+  ],
+});
+
+// Event: branches with a step of their own were deleted after the last reading,
+// so every press on them is refused.
+test(
+  "a deleted branch leaves the page without a word once the core has refused it",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { row, toggle, option } = await open(
+      page,
+      lostWith({ "old-server": true, "old-try": false }),
+    );
     const setUsual = row.getByRole("button", { name: "Поставить «Обычно»" });
     await expect(setUsual).toHaveCount(2);
-    await failReads(page, true);
-    await setUsual.nth(1).click();
-    await expect(
-      row.getByText("Ветки «old-server» в проекте нет.", { exact: true }),
-    ).toBeVisible();
-    await failReads(page, false);
+    const refused = await everShown(page, "в проекте нет.");
     await setUsual.nth(1).click();
     await expect(setUsual).toHaveCount(1);
     await expect(row).not.toContainText("old-server");
@@ -404,5 +406,33 @@ test(
       .click();
     await expect(listed).toHaveCount(0);
     await expect(row.getByLabel("Ветка со своей строгостью")).toBeFocused();
+    expect(await refused()).toBe(false);
+  },
+);
+
+// Event: the same while the core cannot read the steps, so the line stays and
+// the press needs its answer.
+test(
+  "the refusal of a deleted branch stands on the page while the steps cannot be read",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { row } = await open(page, lostWith({ "old-server": true }));
+    const setUsual = row.getByRole("button", { name: "Поставить «Обычно»" });
+    await expect(setUsual).toHaveCount(2);
+    await failReads(page, true);
+    await setUsual.nth(1).click();
+    await expect(
+      row.getByText("Не удалось прочитать строгость."),
+    ).toBeVisible();
+    await expect(setUsual.nth(1)).not.toHaveAttribute("aria-disabled");
+    await expect(
+      row.getByText("Ветки «old-server» в проекте нет.", { exact: true }),
+    ).toBeVisible();
+    await expect(setUsual).toHaveCount(2);
+
+    await failReads(page, false);
+    await row.getByRole("button", { name: "Повторить" }).click();
+    await expect(setUsual).toHaveCount(1);
+    await expect(row).not.toContainText("в проекте нет.");
   },
 );
