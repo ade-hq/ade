@@ -37,9 +37,9 @@ WRAPPER
       } >"$script"
       local -a locale=("${russian[@]}")
       [[ $lang != en ]] || locale=("${other[@]}")
-      for width in 390 1024 1200 1440; do
+      for width in 800 1024 1200 1440; do
         case "$width" in
-          390) height=844 ;;
+          800) height=600 ;;
           1024) height=768 ;;
           1200) height=800 ;;
           1440) height=900 ;;

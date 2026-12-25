@@ -249,11 +249,15 @@ fn exec_words(value: &str) -> Option<Vec<String>> {
 
 /// List editors with a launcher on the current desktop.
 pub fn editor_options() -> Vec<EditorOption> {
-    Discovery::current()
-        .editors()
+    let discovery = Discovery::current();
+    let known = discovery.editors();
+    let installed = installed_editors(&discovery, &known);
+    known
         .into_iter()
+        .map(|(id, editor)| (id.to_owned(), editor))
+        .chain(installed)
         .map(|(id, editor)| EditorOption {
-            id: id.into(),
+            id,
             label: editor.label,
         })
         .collect()
@@ -265,7 +269,7 @@ pub fn open_editor(id: &str, command: Option<&str>, folder: &Path) -> io::Result
     let editor = if id == "other" {
         command.and_then(|command| discovery.custom(command))
     } else {
-        find(discovery.editors(), id)
+        installed_editor(&discovery, id).or_else(|| find(discovery.editors(), id))
     };
     leave_running(editor.ok_or_else(unavailable)?.launch(folder)?);
     Ok(())
@@ -303,14 +307,33 @@ fn file_editor(id: &str, command: Option<&str>) -> Option<Editor> {
     if id == "other" {
         discovery.custom(command?)
     } else {
-        discovery.file_editor(id)
+        installed_editor(&discovery, id).or_else(|| discovery.file_editor(id))
     }
 }
 
-pub(crate) fn find(editors: Vec<(&'static str, Editor)>, id: &str) -> Option<Editor> {
+pub(crate) fn find<K: AsRef<str>>(editors: Vec<(K, Editor)>, id: &str) -> Option<Editor> {
     editors
         .into_iter()
-        .find_map(|(key, editor)| (key == id).then_some(editor))
+        .find_map(|(key, editor)| (key.as_ref() == id).then_some(editor))
+}
+
+const INSTALLED_PREFIX: &str = "installed:";
+
+fn installed_editor(discovery: &Discovery, id: &str) -> Option<Editor> {
+    if !id.starts_with(INSTALLED_PREFIX) {
+        return None;
+    }
+    find(installed_editors(discovery, &discovery.editors()), id)
+}
+
+#[cfg(unix)]
+fn installed_editors(discovery: &Discovery, known: &[(&str, Editor)]) -> Vec<(String, Editor)> {
+    discovery.installed_editors(known)
+}
+
+#[cfg(windows)]
+fn installed_editors(_discovery: &Discovery, _known: &[(&str, Editor)]) -> Vec<(String, Editor)> {
+    vec![]
 }
 
 fn unavailable() -> io::Error {

@@ -151,6 +151,14 @@ const notInMain = (mergeRecorded: boolean): string =>
     : "These changes are not in the main branch on this computer yet. If they are already merged, update it.";
 
 export const en = {
+  desktopPickers: {
+    chooseFolder: "Choose…",
+    chooseProgram: "Choose application…",
+    projectsFolder: "Projects folder",
+    projectFolder: "Project folder",
+  },
+  startAtLoginOtherBuild:
+    "The core is from a different build. Click “Restart core” at the top of the window.",
   locale,
   appName,
   documentTitle: (project: string | null) =>

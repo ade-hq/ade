@@ -12,6 +12,57 @@ const editors = [
   { id: "system", label: "xdg-open" },
 ];
 
+test.describe("custom editor application", () => {
+  test.use({ locale: "en-US", viewport: { width: 800, height: 600 } });
+
+  test("keeps a picked application path with spaces across a reload @chromium", async ({
+    page,
+  }) => {
+    const program = "/opt/Example Editor/bin/example";
+    await page.addInitScript((program) => {
+      Object.assign(window, {
+        isTauri: true,
+        __ADE_DESKTOP__: { locale: "en-US", editorSupported: true },
+        __TAURI_INTERNALS__: {
+          async invoke(command: string, args: unknown) {
+            if (command === "editor_options") return [];
+            if (command === "plugin:dialog|open") {
+              const { options } = args as {
+                options: { directory: boolean; multiple: boolean };
+              };
+              if (options.directory || options.multiple)
+                throw new Error("Expected a single application chooser");
+              return program;
+            }
+            if (command === "open_editor") {
+              Reflect.set(window, "ADE_OPENED_EDITOR", args);
+            }
+            return null;
+          },
+        },
+      });
+    }, program);
+    await page.goto("/?data=demo&section=settings&settings=general");
+    const setting = page.locator(".editor-setting");
+    await setting.getByRole("combobox", { name: "Editor" }).click();
+    await setting.getByRole("option", { name: "Other" }).click();
+    await setting.getByRole("button", { name: "Choose application…" }).click();
+    await expect(setting.getByRole("textbox", { name: "Command" })).toHaveValue(
+      program,
+    );
+    await setting.getByRole("button", { name: "Save" }).click();
+    await page.goto("/?data=demo&project=demo-lotos&tab=overview");
+    await page.locator(".project-head-ide").click();
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "ADE_OPENED_EDITOR")))
+      .toEqual({
+        id: "other",
+        command: program,
+        folder: "/home/user/project/lotos",
+      });
+  });
+});
+
 for (const locale of ["en-US", "ru-RU"]) {
   for (const viewport of [
     { width: 390, height: 844 },

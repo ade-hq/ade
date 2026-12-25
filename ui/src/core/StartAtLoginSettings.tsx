@@ -13,12 +13,20 @@ export function StartAtLoginSettings() {
   const core = useCore();
   return (
     <Show when={core?.terminalClient()} keyed>
-      {(client) => <StartAtLoginSwitch client={client} />}
+      {(client) => (
+        <StartAtLoginSwitch
+          client={client}
+          restartAvailable={core?.buildCheck()?.remedy === "restart"}
+        />
+      )}
     </Show>
   );
 }
 
-function StartAtLoginSwitch(props: { client: CoreClient }) {
+function StartAtLoginSwitch(props: {
+  client: CoreClient;
+  restartAvailable: boolean;
+}) {
   const [state, setState] = createSignal<Status["state"]>();
   const [busy, setBusy] = createSignal(false);
   const [failure, setFailure] = createSignal<
@@ -86,7 +94,9 @@ function StartAtLoginSwitch(props: { client: CoreClient }) {
       </Show>
       <Show when={state() === "unavailable"}>
         <p role="status" class="muted">
-          {text.unavailable}
+          {props.restartAvailable
+            ? strings.startAtLoginOtherBuild
+            : text.unavailable}
         </p>
       </Show>
       <Show when={failure()}>
