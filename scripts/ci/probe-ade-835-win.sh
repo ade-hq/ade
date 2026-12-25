@@ -24,16 +24,5 @@ cases=(
 
 cargo test --locked -p ade-core --features sandbox --lib --no-run || exit 1
 
-run() {
-  for round in 1 2 3 4 5; do
-    cargo test --locked -q -p ade-core --features sandbox --lib -- \
-      --exact --test-threads=1 --nocapture "${cases[@]}" > "run-$1-$round.log" 2>&1
-    echo "=== $1, round $round, exit $?"
-    grep -a "^test result" "run-$1-$round.log"
-    grep -a "^    ipc::" "run-$1-$round.log"
-  done
-}
-
-run with-line
-export ADE_PROBE_NO_LINE=1
-run without-line
+cargo test --locked -q -p ade-core --features sandbox --lib -- \
+  --exact --test-threads=1 --nocapture "${cases[0]}" 2>&1 | tail -60
