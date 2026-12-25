@@ -3,7 +3,8 @@
 use super::*;
 
 /// Every operation a worker may use, with a command of `ade` that asks for it: none for one that
-/// has no command of its own. `{own}` is the worker's tab, `{id}` an id that nothing has.
+/// has no command of its own. `{own}` is the worker's tab, `{lead}` the lead's, `{id}` an id that
+/// nothing has, `{task}` a task that nobody holds: `ade` looks a task up before it acts on it.
 const COMMANDS: &[(&str, &str)] = &[
     ("settings.list", "settings list"),
     ("settings.get", "settings get theme"),
@@ -17,7 +18,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("terminal.list", "terminal list"),
     ("worktree.list", "worktree list"),
     ("worktree.cleanup.plan", "worktree cleanup"),
-    ("worktree.cleanup.log", "worktree cleanup log"),
+    ("worktree.cleanup.log", "worktree log"),
     ("usage.limits", "limits"),
     ("usage.spend", "spend"),
     ("usage.models", "models"),
@@ -34,20 +35,23 @@ const COMMANDS: &[(&str, &str)] = &[
     ("worktree.changes", ""),
     ("worktree.commits", ""),
     ("task.list", "task list"),
-    ("task.get", "task show T-1"),
+    ("task.get", "task show {task}"),
     ("task.diff", ""),
-    ("task.events", "task events T-1"),
+    ("task.events", "task events {task}"),
     ("task.report", "task report {id}"),
     ("task.policy.get", ""),
     ("strictness.get", "strictness get"),
     ("sprint.list", "sprint list"),
     ("sprint.get", "sprint show {id}"),
     ("mail.list", ""),
-    ("merge.check", "merge check T-1"),
-    ("task.return", "task return T-1 --blocked --summary stuck"),
+    ("merge.check", "merge check {task}"),
+    (
+        "task.return",
+        "task return {task} --blocked --summary stuck",
+    ),
     (
         "review.submit",
-        "review submit T-1 --approve --of-report {id} --findings findings.json --report note.txt",
+        "review submit {task} --approve --of-report {id} --findings findings.json --report note.txt",
     ),
     ("mail.send", "mail send --to lead --text-file note.txt"),
     ("mail.inbox", "mail inbox"),
@@ -79,6 +83,7 @@ ROUND = sys.argv[1]
 control = pathlib.Path(os.environ["ADE_CONTROL_FILE"])
 own = os.environ["ADE_TERMINAL_ID"]
 lead = pathlib.Path("lead.tab").read_text()
+task = pathlib.Path("task.key").read_text()
 
 def ade(words, drop=(), **changes):
     env = {name: value for name, value in os.environ.items() if name not in drop}
@@ -123,7 +128,7 @@ seen = {"welcome": talk({"scheme": "role-capability", "proof": proof}, None)["we
 seen["commands"] = {}
 for op, command in COMMANDS:
     if command:
-        words = command.format(own=own, lead=lead, id="01990000-0000-7000-8000-000000000001")
+        words = command.format(own=own, lead=lead, task=task, id="01990000-0000-7000-8000-000000000001")
         seen["commands"][op] = ade(words.split())
 # A command that lost its variables, a stranger's way in, and the file of another role.
 seen["lost_file"] = ade(["mail", "inbox"], drop=("ADE_CONTROL_FILE",))
@@ -287,6 +292,13 @@ fn the_shell_of_a_workers_agent_runs_ade_with_the_workers_right() {
     });
     let lead_tab = lead["terminal"]["id"].as_str().unwrap();
     fs::write(project.path.join("lead.tab"), lead_tab).unwrap();
+    let task = json!({"project_id": project.id, "kind": "research", "title": "A task"});
+    let task = owner.write("task.create", task);
+    fs::write(
+        project.path.join("task.key"),
+        task["task"]["key"].as_str().unwrap(),
+    )
+    .unwrap();
     let args = bench.start_args(&project, "ALPHA begin", role("worker", "Worker"));
     let worker = owner.write("agent.start", args);
     let (role_id, tab) = (&worker["role"]["id"], &worker["terminal"]["id"]);
