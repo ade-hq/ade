@@ -333,7 +333,7 @@ impl Store {
         state.profile.require_current()?;
         let account = plan.recorded["account_id"].as_str();
         state.carried_limit = self.limit_still_stood_at(terminal, &state, account)?;
-        state.turn.told_unread = self.unread_told_before(terminal, &state)?;
+        state.turn.told_unread = self.unread_told_before(terminal, &state)?.and(None);
         let mut recorded = plan.recorded.clone();
         recorded["adapter"] = serde_json::to_value(&state)?;
         Ok(PreparedLaunch {
