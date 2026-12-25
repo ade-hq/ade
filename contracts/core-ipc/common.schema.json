@@ -527,7 +527,7 @@
                 "required": ["what", "after_ms"],
                 "properties": {
                   "what": {
-                    "enum": ["repo_queue", "git", "spawn", "resize", "input", "stop", "environment", "turn_end", "confirm", "build"]
+                    "enum": ["repo_queue", "git", "spawn", "resize", "input", "stop", "environment", "turn_end", "confirm", "build", "answer"]
                   },
                   "after_ms": { "type": "integer", "minimum": 0 },
                   "phase": { "type": "string", "maxLength": 64 },
@@ -2387,6 +2387,64 @@
       "type": "object",
       "required": ["prompts"],
       "properties": { "prompts": { "enum": ["asks", "does_not_ask", "reviews", "unknown"] } }
+    },
+    "agent_question_args": {
+      "type": "object",
+      "required": ["terminal_id"],
+      "properties": { "terminal_id": { "$ref": "#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "agent_question_result": {
+      "description": "The question that the tab's wait stands for (core-ipc.md 4.5.16). Null: the tab waits with none, or the core cannot read it.",
+      "type": "object",
+      "required": ["question"],
+      "properties": {
+        "question": { "anyOf": [{ "$ref": "#/$defs/AgentQuestion" }, { "type": "null" }] }
+      }
+    },
+    "AgentQuestion": {
+      "type": "object",
+      "required": ["id", "kind", "text", "cut", "others", "choices"],
+      "properties": {
+        "id": { "description": "The id of the tab's wait.", "type": "string", "minLength": 1, "maxLength": 200 },
+        "kind": { "enum": ["permission", "question"] },
+        "tool": { "description": "What the client calls the thing it asks for. Absent for a question.", "type": "string", "maxLength": 200 },
+        "text": { "type": "string", "maxLength": 16384 },
+        "cut": { "description": "text is only the start.", "type": "boolean" },
+        "others": { "description": "How many more open requests a reject closes.", "type": "integer", "minimum": 0 },
+        "choices": {
+          "description": "Empty: the question is answered in the terminal only.",
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/AgentQuestionChoice" }
+        }
+      }
+    },
+    "AgentQuestionChoice": {
+      "description": "once and reject for a permission, without a label. An option of a question carries the client's label and its explanation.",
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/AgentChoiceId" },
+        "label": { "type": "string", "maxLength": 16384 },
+        "detail": { "type": "string", "maxLength": 16384 }
+      }
+    },
+    "AgentChoiceId": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+    "agent_answer_args": {
+      "description": "id is that of the question, and choice the id of one of its choices.",
+      "type": "object",
+      "required": ["terminal_id", "id", "choice"],
+      "properties": {
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "choice": { "$ref": "#/$defs/AgentChoiceId" }
+      },
+      "additionalProperties": false
+    },
+    "agent_answer_result": {
+      "description": "The client's own server has taken the answer.",
+      "type": "object"
     },
     "SandboxAuthority": {
       "oneOf": [
@@ -5546,7 +5604,7 @@
     "ControlOverage": {"enum":["possible","unknown"]},
     "ControlConsent": {"type":"object","required":["account_id","overage","consented_at","in_force"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"overage":{"$ref":"#/$defs/ControlOverage"},"consented_at":{"$ref":"#/$defs/Timestamp"},"in_force":{"type":"boolean"}},"additionalProperties":false},
     "ControlSession": {"type":"object","required":["name","project_id","set","created_at","expires_at"],"properties":{"name":{"$ref":"#/$defs/Slug"},"project_id":{"$ref":"#/$defs/Uuid7"},"set":{"$ref":"#/$defs/ControlSessionSet"},"created_at":{"$ref":"#/$defs/Timestamp"},"expires_at":{"$ref":"#/$defs/Timestamp"}},"additionalProperties":false},
-    "ControlApprovalReason": {"enum":["api_account","overage_account","standing_role","external_worktree","ignored_files","cli_write","cli_session","strictness"]},
+    "ControlApprovalReason": {"enum":["api_account","overage_account","unmeasured_limit","standing_role","external_worktree","ignored_files","cli_write","cli_session","strictness"]},
     "ControlRequester": {"oneOf":[{"type":"object","required":["kind","role_id","key","title"],"properties":{"kind":{"const":"role"},"role_id":{"$ref":"#/$defs/Uuid7"},"key":{"$ref":"#/$defs/Slug"},"title":{"type":"string"}},"additionalProperties":false},{"type":"object","required":["kind"],"properties":{"kind":{"const":"cli"},"session":{"$ref":"#/$defs/Slug"}},"additionalProperties":false}]},
     "ControlReceiptRequester": {"oneOf":[{"type":"object","required":["kind","role_id"],"properties":{"kind":{"const":"role"},"role_id":{"$ref":"#/$defs/Uuid7"}},"additionalProperties":false},{"type":"object","required":["kind","name","project_id"],"properties":{"kind":{"const":"session"},"name":{"$ref":"#/$defs/Slug"},"project_id":{"$ref":"#/$defs/Uuid7"}},"additionalProperties":false},{"type":"object","required":["kind"],"properties":{"kind":{"const":"outside"}},"additionalProperties":false}]},
     "ControlTerms": {"type":"object","required":[],"properties":{"sandbox":{"$ref":"#/$defs/SandboxMode"},"sandbox_by":{"$ref":"#/$defs/SandboxAuthority"},"set":{"$ref":"#/$defs/ControlSet"},"client":{"$ref":"#/$defs/AccountClient"},"managed":{"description":"The role opens in Write in Dialogue; absent for a terminal.","type":"boolean"},"account_id":{"$ref":"#/$defs/Uuid7"},"account_kind":{"$ref":"#/$defs/AccountKind"},"overage":{"$ref":"#/$defs/AccountOverage"},"model":{"oneOf":[{"type":"string"},{"type":"null"}]},"effort":{"oneOf":[{"type":"string"},{"type":"null"}]},"worktree_id":{"$ref":"#/$defs/Uuid7"},"ignored_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"session_name":{"$ref":"#/$defs/Slug"},"strictness":{"$ref":"#/$defs/ControlStrictness"}},"additionalProperties":false},
@@ -5781,9 +5839,9 @@
       "subject": { "description": "hand_in when ready, verdict, and worker_stopped of a review: what it is about.", "$ref": "#/$defs/TaskSubjectRef" },
       "queued_dispatch_id": { "$ref": "#/$defs/Uuid7" },
       "error": { "$ref": "#/$defs/ErrorV1" },
-      "event": { "enum": ["dispatched", "dispatch_settled", "hand_in", "verdict", "withdrawn", "worker_stopped", "worker_warning", "unanswered", "unread", "answered", "ci_final", "ci_stalled", "reassigned", "closed", "mail_failed", "recovered", "recovery_failed"] },
+      "event": { "enum": ["dispatched", "dispatch_settled", "hand_in", "verdict", "withdrawn", "worker_stopped", "worker_warning", "unanswered", "unread", "answered", "ci_final", "ci_stalled", "reassigned", "closed", "mail_failed", "recovered", "recovery_failed", "strictness_changed"] },
       "message_id": { "description": "unanswered and answered: the question. unread: the oldest unread notice.", "$ref": "#/$defs/Uuid7" },
-      "n": { "description": "The journal row; null for answered, ci_stalled, mail_failed, recovered and recovery_failed.", "type": ["integer", "null"], "minimum": 1 },
+      "n": { "description": "The journal row; null for answered, ci_stalled, mail_failed, recovered, recovery_failed and strictness_changed.", "type": ["integer", "null"], "minimum": 1 },
       "assignment_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "receipt_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }, "result": { "description": "hand_in: ready, blocked or declined. verdict: approve or changes. worker_stopped: its reason. worker_warning: its kind. withdrawn: recalled, closed, role_removed or taken_over. ci_final: passed or failed. ci_stalled: not_started or no_change.", "type": "string", "maxLength": 32 },
       "run": { "description": "ci_stalled: the workflow run and attempt that stands still, when the check has one.", "type": "object", "required": ["id", "attempt"], "properties": { "id": { "type": "integer", "minimum": 1 }, "attempt": { "type": "integer", "minimum": 1 } } } } },
     "TaskMailDelivery": { "type": "object", "required": ["state", "reach", "deliveries", "delivered_at", "acked_at", "nudge", "failed"], "properties": {
@@ -5981,7 +6039,7 @@
     "StrictnessPlace": { "description": "A step that a project or one of its branches holds.", "type": "object", "required": ["branch", "strictness", "one_maker"], "properties": {
       "branch": { "description": "null: the project itself.", "oneOf": [{ "$ref": "#/$defs/BranchName" }, { "type": "null" }] }, "strictness": { "$ref": "#/$defs/Strictness" },
       "one_maker": { "description": "The step asks for a review by another maker and the project has none, so nothing merges.", "type": "boolean" } } },
-    "strictness_get_result": { "type": "object", "required": ["places", "makers"], "properties": { "places": { "description": "The project's own first, then the branches by name.", "type": "array", "items": { "$ref": "#/$defs/StrictnessPlace" } }, "makers": { "description": "Whose models the project's accounts give (strictness.md 2).", "type": "array", "items": { "$ref": "#/$defs/TaskVendor" } } } },
+    "strictness_get_result": { "type": "object", "required": ["places", "makers"], "properties": { "places": { "description": "The project's own first, then the branches by name.", "type": "array", "items": { "$ref": "#/$defs/StrictnessPlace" } }, "makers": { "description": "Whose models the project's accounts give (strictness.md 2).", "type": "array", "items": { "$ref": "#/$defs/TaskVendor" } }, "unread": { "description": "The roles at work that have not read the newest change of their step (strictness.md 5). Absent: none.", "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Uuid7" } } } },
     "strictness_set_args": { "description": "Without a branch the step is the project's.", "type": "object", "required": ["project_id", "step"], "properties": {
       "project_id": { "$ref": "#/$defs/Uuid7" }, "branch": { "$ref": "#/$defs/BranchName" }, "step": { "description": "null takes the step away.", "oneOf": [{ "$ref": "#/$defs/StrictnessStep" }, { "type": "null" }] },
       "own": { "description": "The values of own, and only of own.", "$ref": "#/$defs/StrictnessValues" },
@@ -6001,7 +6059,8 @@
     "event_wait_args": { "type": "object", "required": ["for", "wait_ms"], "properties": { "for": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "$ref": "#/$defs/TaskWaitFor" } }, "wait_ms": { "type": "integer", "minimum": 0, "maximum": 60000 } }, "additionalProperties": false },
     "event_wait_result": { "type": "object", "required": ["state", "met", "messages", "now"], "properties": { "state": { "enum": ["met", "timeout", "replaced"] },
       "met": { "description": "The ci and delivered conditions that hold, by their index in for.", "type": "array", "maxItems": 32, "items": { "type": "object", "required": ["index"], "properties": { "index": { "type": "integer", "minimum": 0, "maximum": 31 }, "ci": { "type": "object", "required": ["head", "state", "receipts"], "properties": { "head": { "$ref": "#/$defs/CommitId" }, "state": { "enum": ["passed", "failed"] }, "receipts": { "type": "array", "items": { "$ref": "#/$defs/TaskCiReceipt" } } } }, "message": { "$ref": "#/$defs/TaskMail" } } } },
-      "messages": { "description": "With a mail or task condition: the unread messages and notices it covers, oldest first, now marked delivered.", "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/TaskMail" } }, "now": { "$ref": "#/$defs/Timestamp" } } },
+      "messages": { "description": "With a mail or task condition: the unread messages and notices it covers, oldest first, now marked delivered.", "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/TaskMail" } },
+      "note": { "description": "A last line for the agent: a role of Antigravity CLI is told to start its wait again.", "type": "string", "minLength": 1, "maxLength": 1000 }, "now": { "$ref": "#/$defs/Timestamp" } } },
     "review_submit_args": { "type": "object", "required": ["task_id", "of", "verdict", "findings", "report"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "of": { "$ref": "#/$defs/TaskSubjectRef" }, "verdict": { "enum": ["approve", "changes"] }, "findings": { "type": "array", "maxItems": 200, "items": { "type": "object", "required": ["severity", "trigger", "text"], "properties": { "id": { "description": "An earlier finding that is still there or is now judged differently. Omitted: a new one.", "$ref": "#/$defs/TaskFindingId" }, "severity": { "enum": ["blocking", "minor"] }, "trigger": { "enum": ["observed", "constructed"] }, "where": { "type": "string", "minLength": 1, "maxLength": 500 }, "text": { "type": "string", "minLength": 1, "maxLength": 4000 } }, "additionalProperties": false } }, "report": { "type": "string", "minLength": 1, "maxLength": 262144 } }, "additionalProperties": false },
     "review_resolve_args": { "type": "object", "required": ["task_id", "finding", "action", "ref"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "finding": { "$ref": "#/$defs/TaskFindingId" }, "action": { "enum": ["fixed", "backlog", "dropped"] }, "ref": { "description": "fixed: a commit id, or a report id for a task that offers a report. backlog: a task key. dropped: the reason.", "$ref": "#/$defs/TaskText" } }, "additionalProperties": false },
     "review_verify_fix_args": { "type": "object", "required": ["task_id", "review_id", "of", "cause", "report"], "properties": { "task_id": { "$ref": "#/$defs/Uuid7" }, "review_id": { "$ref": "#/$defs/Uuid7" }, "of": { "$ref": "#/$defs/TaskSubjectRef" }, "cause": { "enum": ["findings", "ci", "conflict"] }, "ci_receipt_id": { "$ref": "#/$defs/Uuid7" }, "why_bounded": { "$ref": "#/$defs/TaskText" }, "report": { "type": "string", "minLength": 1, "maxLength": 262144 } }, "additionalProperties": false },

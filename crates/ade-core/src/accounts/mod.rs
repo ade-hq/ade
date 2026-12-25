@@ -760,6 +760,14 @@ impl Service {
                     "subscription_required",
                 ));
             }
+            // A ceiling that can never be measured is not set anew: 0 pauses, and one that
+            // stands stays until the person removes it (accounts.md 4.4).
+            if ceiling.is_some_and(|percent| percent > 0)
+                && ceiling != row.account.limit_ceiling_percent
+                && gate::unmeasured(&row.account)
+            {
+                return Err(invalid("/args/limit_ceiling_percent", "not_measured"));
+            }
             row.account.limit_ceiling_percent = ceiling;
         }
         if row.account.kind != AccountKind::Subscription {

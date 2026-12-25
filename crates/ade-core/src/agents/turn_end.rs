@@ -125,6 +125,10 @@ pub(crate) struct TurnEnd {
     /// The client's own code of the error, never its message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) code: Option<String>,
+    /// Only the client's display showed it, after Escape in Antigravity. Such a line can come late,
+    /// into the next turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shown: bool,
     /// What the tab's processes say. They are asked only where the client's lists do not answer.
     #[serde(default)]
     pub(crate) processes: OwnWork,
@@ -195,7 +199,15 @@ impl Turn {
     pub(crate) fn over(&mut self, at: i64) {
         if self.end.is_none() {
             self.end_as(at, TurnOutcome::Over, None);
+            if let Some(end) = &mut self.end {
+                end.shown = true;
+            }
         }
+    }
+
+    /// When the client itself reported the end of its turn, and not only its display.
+    pub(crate) fn reported_end(&self) -> Option<i64> {
+        self.end.as_ref().filter(|end| !end.shown).map(|end| end.at)
     }
 
     fn end_as(&mut self, at: i64, outcome: TurnOutcome, code: Option<&str>) {
@@ -203,6 +215,7 @@ impl Turn {
             at,
             outcome,
             code: code.map(str::to_owned),
+            shown: false,
             processes: OwnWork::Unknown,
         });
     }
@@ -225,6 +238,16 @@ impl Turn {
     /// The client named a wait for the role's mail alone.
     pub(crate) fn listens(&self) -> bool {
         self.named.tasks.iter().any(|task| task.listens)
+    }
+
+    /// The client says that work goes on and names none of it. `listens`: it is the role's wait for
+    /// its mail, as far as the client and the core can tell. The tab's processes say the rest.
+    pub(crate) fn unnamed_listens(&mut self, listens: bool) {
+        for task in &mut self.named.tasks {
+            if task.kind == TaskKind::Other {
+                task.listens = listens;
+            }
+        }
     }
 
     /// The role keeps no wait open, so one that the client named is work like any other.

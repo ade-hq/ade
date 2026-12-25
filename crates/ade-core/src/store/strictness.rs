@@ -3,14 +3,18 @@
 use std::path::Path;
 
 use rusqlite::{Connection, Row, params};
+use uuid::Uuid;
 
 use super::{
-    Store, StoreError,
+    Millis, RecoveryMail, Store, StoreError,
     entities::{from_json, optional_json, read_many, read_one, to_json, to_optional_json},
 };
 use crate::{
-    strictness::{Link, Offer},
-    wire::strictness::Strictness,
+    strictness::{Heard, Link, Offer},
+    wire::{
+        strictness::Strictness,
+        tasks::{TaskHolder, TaskNoticeEvent},
+    },
 };
 
 impl Store {
@@ -120,6 +124,76 @@ impl Store {
              ORDER BY updated_at DESC, id DESC LIMIT 1",
             [worktree],
             |row| Ok((row.get("parent_id")?, link(row)?)),
+        )
+    }
+
+    /// The notice of a changed step that nobody has taken yet, and what its role last heard of. A
+    /// role has one at most, since a newer change rewrites it.
+    pub(crate) fn unread_step_change(
+        &self,
+        role: &str,
+    ) -> Result<Option<(String, Vec<Heard>)>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT id, json_extract(notice, '$.was') AS was FROM messages
+             WHERE to_role_id = ?1 AND state = 'queued' AND kind = 'notice'
+                 AND json_extract(notice, '$.event') = 'strictness_changed'",
+            [role],
+            |row| Ok((row.get("id")?, from_json(row, "was")?)),
+        )
+    }
+
+    /// Writes the notice of a role, or rewrites the one that is still `unread` under its id. `was`
+    /// stays beside the notice, where no reader of the wire looks.
+    pub(crate) fn put_step_change(
+        &self,
+        project: &str,
+        role: &str,
+        unread: Option<String>,
+        was: &[Heard],
+        text: &str,
+        at: Millis,
+    ) -> Result<(), StoreError> {
+        let id = if let Some(id) = unread {
+            id
+        } else {
+            let id = Uuid::now_v7().to_string();
+            let mail = RecoveryMail {
+                id: id.clone(),
+                project_id: project.into(),
+                to: TaskHolder::Role {
+                    role_id: role.into(),
+                },
+                event: TaskNoticeEvent::StrictnessChanged,
+                text: text.into(),
+                at,
+            };
+            super::recovery::put_mail(&self.connection, &mail)?;
+            id
+        };
+        self.connection.execute(
+            "UPDATE messages SET text = ?2, sent_at = ?3,
+                 notice = json_set(notice, '$.was', json(?4)) WHERE id = ?1",
+            params![id, text, at, to_json(&was)?],
+        )?;
+        Ok(())
+    }
+
+    /// The role is back at the step it last heard of, so there is nothing to tell.
+    pub(crate) fn close_step_change(&self, id: &str, at: Millis) -> Result<(), StoreError> {
+        super::tasks::acknowledge(&self.connection, id, at)
+    }
+
+    /// The roles that have not read the notice of a changed step.
+    pub(crate) fn unread_step_changes(&self, project: &str) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT DISTINCT to_role_id FROM messages
+             WHERE project_id = ?1 AND to_role_id IS NOT NULL AND kind = 'notice'
+                 AND state IN ('queued', 'delivered')
+                 AND json_extract(notice, '$.event') = 'strictness_changed' ORDER BY to_role_id",
+            [project],
+            |row| Ok(row.get(0)?),
         )
     }
 }

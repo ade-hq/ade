@@ -217,6 +217,10 @@ async fn print_events(client: &mut Client<'_>, result: &Value) {
         .join(" ");
         println!("{} {context} {outcome} {text}", field(notice, "event"));
     }
+    if let Some(note) = result["note"].as_str() {
+        // An empty line, so that it does not read as the sender's words.
+        println!("\n{note}");
+    }
 }
 
 #[cfg(test)]

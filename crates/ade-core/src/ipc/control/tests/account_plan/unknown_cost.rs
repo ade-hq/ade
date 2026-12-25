@@ -261,3 +261,45 @@ async fn a_restart_leaves_a_role_on_opencode_to_the_person() {
     assert_eq!(last["reason"], "metered", "{last}");
     assert_no_launch(&core);
 }
+
+/// ADE cannot tell how much of a Qwen Code subscription is used, so a limit of the project cannot
+/// hold its start back (accounts.md 4.4). Event: a lead asks for such an account while the project
+/// has a share on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_names_qwen_under_a_project_limit_waits_for_the_person() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let program = core.root.path().join("bin/qwen");
+    fs::write(&program, "").unwrap();
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"qwen 0.29.9\n").unwrap();
+                return;
+            }
+            until_the_end(&ctx);
+        }),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let client = AccountClient::QwenCode;
+    let asked_for = Account::register(&core, &mut owner, "qwen", client, false).await;
+    let accounts = [
+        (&pair.first, None),
+        (&pair.second, None),
+        (&asked_for, Some(50)),
+    ];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let (_, launch) = core
+        .launch(&mut owner, &pair.project, &pair.first.id, "lead", "lead")
+        .await;
+    let (mut lead, _) = core.capability(&launch).await;
+
+    let mut args = start_args(&pair, "worker");
+    args["client"] = json!(client);
+    args["account_id"] = json!(asked_for.id);
+    let response = lead.mutation("agent.start", args, Uuid::now_v7()).await;
+    let error = &response["error"];
+    assert_eq!(error["code"], "approval_required", "{response}");
+    assert_eq!(error["details"]["reasons"], json!(["unmeasured_limit"]));
+}

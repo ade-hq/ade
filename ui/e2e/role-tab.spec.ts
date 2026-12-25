@@ -652,7 +652,12 @@ function coreBridge({
                     ok: false,
                     error: {
                       code: "account_unusable",
-                      message: "The account reached its subscription ceiling",
+                      // The core's sentence for the reason (accounts/gate.rs).
+                      message:
+                        (relaunchRefusal as { reason?: string }).reason ===
+                        "ceiling_unknown"
+                          ? "The account's limits are unknown, so its ceiling cannot be checked"
+                          : "The account reached its subscription ceiling",
                       retryable: false,
                       admitted: false,
                       details: relaunchRefusal,
@@ -688,6 +693,24 @@ function coreBridge({
                 }
                 updateTerminal(terminal);
                 reply(frame.id, { terminal });
+                break;
+              }
+              case "account.update": {
+                requests.push(frame.args);
+                const id = (frame.args as { account_id: string }).account_id;
+                const account = {
+                  ...accounts!.find((each) => each.id === id)!,
+                  limit_ceiling_percent: undefined,
+                  ceiling: undefined,
+                };
+                send({
+                  t: "evt",
+                  sub: 1,
+                  ev: ++ev,
+                  name: "account.updated",
+                  data: { account },
+                });
+                reply(frame.id, { account });
                 break;
               }
               case "account.move":
@@ -2793,6 +2816,100 @@ test.describe("starting a stopped role", () => {
       });
     });
   }
+
+  // ADE-730: a ceiling on use that nothing can measure refuses every start, and
+  // the refusal itself takes it off. One engine at the phone width: the check is
+  // what the tap sends and what goes.
+  test(
+    "the refusal of a ceiling that nothing can check takes it off",
+    { tag: "@chromium" },
+    async ({ page }, info) => {
+      await page.clock.setFixedTime(now);
+      await page.setViewportSize({ width: 390, height: 844 });
+      const agent = stopped.agent!;
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: {
+          ...stopped,
+          accounts: [
+            {
+              client: "qwen_code",
+              account_id: accountId,
+              resolved_by: "role",
+            },
+          ],
+          agent: {
+            ...agent,
+            client: "qwen_code",
+            session: { ...agent.session, client: "qwen_code" },
+          },
+        },
+        epoch,
+        at,
+        accounts: [
+          {
+            ...subscription,
+            client: "qwen_code",
+            limit_ceiling_percent: 50,
+            ceiling: {
+              state: "unknown",
+              percent: null,
+              window: null,
+              resets_at: null,
+            },
+          },
+        ],
+        relaunchRefusal: {
+          account_id: accountId,
+          reason: "ceiling_unknown",
+          limit_percent: 50,
+        },
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+      );
+      await page
+        .locator(".stopped-role")
+        .getByRole("button", { name: "Запустить", exact: true })
+        .click();
+      const refusal = page.getByRole("alert").filter({
+        hasText:
+          "На аккаунте стоит потолок 50 %, а расход Qwen Code adehq измерить не может: новые сессии не запускаются.",
+      });
+      const remove = refusal.getByRole("button", {
+        name: "Убрать потолок",
+        exact: true,
+      });
+      await expect(remove).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await remove.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath("ade-730-refused-ru-390.png"),
+        animations: "disabled",
+      });
+      await remove.click();
+      await expect
+        .poll(() => roleRequests(page))
+        .toEqual([
+          { role_id: roleId, expect_generation: 1, session: "resume" },
+          { account_id: accountId, limit_ceiling_percent: null },
+        ]);
+      // The ceiling is gone: the refusal says so and offers no button.
+      await expect(
+        page
+          .getByRole("alert")
+          .filter({ hasText: "Потолок убран. Запустите ещё раз." }),
+      ).toBeVisible();
+      // The core's own words about the ceiling do not stay under it.
+      await expect(
+        page.getByRole("alert").getByText("its ceiling cannot be checked"),
+      ).toHaveCount(0);
+      await expect(refusal).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "Убрать потолок", exact: true }),
+      ).toHaveCount(0);
+    },
+  );
 });
 
 // ADE-75: a subscription ceiling and a project share that hold a role

@@ -962,6 +962,13 @@ impl Generation {
         self.state(AdapterState::Running, at);
     }
 
+    /// The turn that the end of the role's wait should have begun did not come, or it was cut and
+    /// the client said nothing (tasks.md 3.3).
+    pub(crate) fn stands_again(&mut self, at: i64) {
+        self.turn.over(at);
+        self.state(AdapterState::WaitingInput, at);
+    }
+
     pub(super) fn state(&mut self, state: AdapterState, at: i64) {
         if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
             self.turn.began();

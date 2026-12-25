@@ -10,6 +10,7 @@ mod launch_state;
 pub(crate) mod lifecycle;
 mod line;
 mod links;
+mod mail_wake;
 
 pub(crate) use lifecycle::client_prompts;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
@@ -21,6 +22,8 @@ pub(crate) use lifecycle::window_close;
 pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
 mod output;
 mod prompt_context;
+mod question;
+pub(crate) use question::AnswerWait;
 mod read;
 mod reflow;
 mod rest;
@@ -155,6 +158,7 @@ struct Running {
     return_stop: Mutex<return_stop::Evidence>,
     turn_processes: turn_processes::TurnProcesses,
     open_wait: Mutex<open_wait::OpenWait>,
+    mail_wake: mail_wake::MailWake,
     /// A limit or a project's share stops this generation once its turn ends (accounts.md 4.4).
     gate_pending: AtomicBool,
 }
@@ -684,7 +688,19 @@ impl Manager {
                 process.adapter_dirty.store(true, Ordering::Release);
             }
         }
-        if before.binding.idle_confirmed_at.is_none() && state.binding.idle_confirmed_at.is_some() {
+        // Antigravity never confirms idle, so its `Stop` is the moment to look (accounts.md 4.4).
+        let ended = state.binding.client == AccountClient::Antigravity
+            && before.turn.reported_end().is_none()
+            && state.turn.reported_end().is_some();
+        // Only a status line after it says that nothing but the open wait is left (tasks.md 3.3).
+        let only_waits = state.binding.client == AccountClient::Antigravity
+            && !before.turn.listens()
+            && state.turn.listens();
+        if ended
+            || only_waits
+            || before.binding.idle_confirmed_at.is_none()
+                && state.binding.idle_confirmed_at.is_some()
+        {
             *gates = Some(GateScope::Terminal(report.terminal_id.clone()));
         }
         // Qwen Code's account evidence (adapters.md 6.4), for the verified binding's own account.
@@ -1972,6 +1988,19 @@ pub(crate) mod tests_hook {
         monitor
             .get_or_insert_with(Monitor::alone)
             .finds(permissions, forms);
+    }
+
+    /// The monitor of an OpenCode launch on a stand-in for its private server, for a running tab
+    /// of another client.
+    pub(crate) fn follow_server(
+        manager: &super::Manager,
+        terminal: &str,
+        url: &str,
+        cwd: std::path::PathBuf,
+    ) {
+        let monitor = Monitor::of_standin(url, cwd);
+        let process = running(manager, terminal);
+        *process.opencode.lock().expect("OpenCode monitor poisoned") = Some(monitor);
     }
 
     /// The processes of a running tab, to end them as its program itself would.

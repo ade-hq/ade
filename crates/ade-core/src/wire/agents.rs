@@ -33,7 +33,12 @@ pub(crate) const OPS: &[&str] = &[
     "agent.handover_confirm",
     "role.recovery.set",
     "role.recovery.history",
+    "agent.question",
+    "agent.answer",
 ];
+/// An answer from the page to the question that a tab waits with (core-ipc 4.5.16).
+pub(crate) const ANSWER_FEATURE: &str = "agent_answer";
+pub(crate) const ANSWER_OPS: &[&str] = &["agent.question", "agent.answer"];
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
 
 /// Which session a hook asks for. `adapter.stop_context` has the same arguments.
@@ -43,11 +48,20 @@ pub struct PromptContextArgs {
     pub terminal_id: Uuid7,
     pub generation: u64,
     pub session_id: String,
+    /// Only at a `Stop`: the client's id of the turn, where the client does not report each begin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptContextResult {
     pub phone: bool,
+    /// The text of an unread `strictness_changed`, for a hook that knows the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// What the agent gets with the begin of its turn, from a role of Antigravity CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,6 +386,60 @@ pub struct ClientPromptsArgs {
 pub struct ClientPromptsResult {
     pub prompts: ClientPrompts,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionArgs {
+    pub terminal_id: Uuid7,
+}
+
+/// Null: the tab waits with no question, or the core cannot read it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionResult {
+    pub question: Option<AgentQuestion>,
+}
+
+wire_enum!(AgentQuestionKind {
+    Permission,
+    Question
+});
+
+/// It can hold a command or a file's content, so it has no `Debug`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentQuestion {
+    /// That of the tab's wait.
+    pub id: String,
+    pub kind: AgentQuestionKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    pub text: String,
+    /// `text` is only the start.
+    pub cut: bool,
+    /// How many more open requests a refusal closes.
+    pub others: u64,
+    /// Empty: the question is answered in the terminal only.
+    pub choices: Vec<AgentQuestionChoice>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentQuestionChoice {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerArgs {
+    pub terminal_id: Uuid7,
+    pub id: String,
+    pub choice: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerResult {}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

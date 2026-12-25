@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use uuid::Variant;
 
 use super::entities::{
@@ -84,9 +84,9 @@ impl Store {
             Some(Err(Revoked)) => return Ok(Admission::Revoked),
             pass => pass,
         };
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Unchecked, as `complete_operation`: the steps are read through this store meanwhile.
+        let transaction =
+            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         match lookup(&transaction, request.op_id, now)? {
             OperationLookup::Found(receipt) => {
                 return Ok(
@@ -129,7 +129,7 @@ impl Store {
                 now,
             ],
         )?;
-        apply_changes(&transaction, changes)?;
+        self.apply_and_tell(changes)?;
         if let Some(completion) = completion {
             write_progress(&transaction, request.op_id, progress, Some(completion), now)?;
         }

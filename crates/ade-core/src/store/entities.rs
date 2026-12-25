@@ -294,10 +294,22 @@ impl Store {
     /// Commit entity changes without an operation receipt, for example
     /// reconciliation, terminal exit or title/size metadata (§4.4.6, §4.5).
     pub fn apply(&mut self, changes: &[Change<'_>]) -> Result<(), StoreError> {
-        let transaction = self.connection.transaction()?;
-        apply_changes(&transaction, changes)?;
+        // Unchecked, as `complete_operation`: the steps are read through this store meanwhile.
+        let transaction = self.connection.unchecked_transaction()?;
+        self.apply_and_tell(changes)?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// The changes, in the caller's transaction, and a notice to each role at work whose own step
+    /// they move (strictness.md 5).
+    pub(super) fn apply_and_tell(&self, changes: &[Change<'_>]) -> Result<(), StoreError> {
+        let before = crate::strictness::before(self, changes)?;
+        apply_changes(&self.connection, changes)?;
+        match before {
+            Some(before) => before.tell(self, crate::supervisor::now()),
+            None => Ok(()),
+        }
     }
 }
 
@@ -339,6 +351,9 @@ pub(super) fn apply_changes(
                 branch,
                 strictness,
             } => super::strictness::put(connection, project, *branch, *strictness)?,
+            Change::BranchGone { project, branch } => {
+                super::strictness::put(connection, project, Some(*branch), None)?
+            }
             Change::InsertTask(task, next, entry) => {
                 super::tasks::insert(connection, task, *next, entry)?
             }

@@ -29,7 +29,7 @@ use crate::{
     control::{approvals, consent, sessions},
     events::{ConnectionId, Written, response_failure},
     git,
-    pty::{InputCompletion, TerminalWait},
+    pty::{AnswerWait, InputCompletion, TerminalWait},
     store::Store,
     supervisor::{Service, now, snapshot},
     wire::{
@@ -108,6 +108,7 @@ enum Execution {
     Reply(JsonObject),
     Replied,
     Input(InputCompletion),
+    Answer(AnswerWait),
     TerminalWait(TerminalWait),
     ApprovalWait(approvals::Wait),
     EventWait(crate::tasks::wait::EventWait),
@@ -309,6 +310,7 @@ impl Service {
             || (op == crate::wire::worktrees::CHANGES_OP && !features.worktree_changes)
             || (op == crate::wire::worktrees::COMMITS_OP && !features.worktree_commits)
             || (op == crate::wire::terminals::FILE_OP && !features.terminal_files)
+            || (crate::wire::agents::ANSWER_OPS.contains(&op.as_str()) && !features.agent_answer)
         {
             Err(DecodeError::UnknownOp { id, op: op.clone() })
         } else {
@@ -442,12 +444,46 @@ impl Service {
                 }
                 Ok(Request::AdapterPromptContext(request)) if call.agents => {
                     let args = &request.args;
-                    let phone = binding.admits_generation(&args.terminal_id, args.generation)
-                        && self.pty.prompt_phone_hint(self, args, binding.peer_parent);
-                    Ok(object(crate::wire::agents::PromptContextResult { phone }))
+                    let admitted = binding.admits_generation(&args.terminal_id, args.generation);
+                    let context = if admitted {
+                        let knows_step = call.features.strictness;
+                        self.pty
+                            .prompt_context(self, args, binding.peer_parent, knows_step)
+                    } else {
+                        Default::default()
+                    };
+                    let text = admitted
+                        .then(|| self.pty.begin_request(self, args))
+                        .flatten();
+                    let (step, delivery) = context.step.unzip();
+                    let result = object(crate::wire::agents::PromptContextResult {
+                        phone: context.phone,
+                        step,
+                        text,
+                    });
+                    if let Some(delivery) = delivery {
+                        let written = Some(delivery.after_write(self));
+                        self.finish_answer(connection, id, call.trace, result, written);
+                        return;
+                    }
+                    Ok(result)
                 }
                 Ok(Request::AdapterStopContext(request)) if call.agents => {
                     let args = &request.args;
+                    if args.prompt_id.is_some()
+                        && principal
+                            .set
+                            .is_some_and(crate::agents::open_wait::hears_mail)
+                        && binding.admits_generation(&args.terminal_id, args.generation)
+                    {
+                        let (service, args, trace) = (self.clone(), args.clone(), call.trace);
+                        tokio::spawn(async move {
+                            let text = service.pty.stop_request_after_look(&service, &args).await;
+                            let result = object(crate::wire::agents::StopContextResult { text });
+                            service.finish_call(connection, id, trace, Ok(Some(result)));
+                        });
+                        return;
+                    }
                     let text = binding
                         .admits_generation(&args.terminal_id, args.generation)
                         .then(|| self.pty.stop_request(self, args))
@@ -572,6 +608,21 @@ impl Service {
                         id,
                         trace,
                         result.map(|written| Some(object(InputResult { written }))),
+                    );
+                });
+                return;
+            }
+            Ok(Execution::Answer(wait)) => {
+                let service = self.clone();
+                let trace = call.trace;
+                tokio::spawn(async move {
+                    let _active = active;
+                    let result = wait.finish().await;
+                    service.finish_call(
+                        connection,
+                        id,
+                        trace,
+                        result.map(|result| Some(object(result))),
                     );
                 });
                 return;
@@ -717,7 +768,20 @@ impl Service {
         };
         let service = self.clone();
         tokio::spawn(async move {
-            let result = wait.finish(connection).await;
+            let (tab, listens) = (wait.tab(), wait.listens());
+            let mut result = wait.finish(connection).await;
+            // Before the answer: the client can be through its turn within a moment after it.
+            if let (Some((terminal, generation)), Ok((answer, _))) = (tab, &mut result)
+                && answer.state != crate::wire::tasks::EventWaitResultState::Timeout
+            {
+                if listens && answer.state == crate::wire::tasks::EventWaitResultState::Met {
+                    let letters = answer.messages.len();
+                    answer.note = service
+                        .pty
+                        .wait_note(&service, &terminal, generation, letters);
+                }
+                service.pty.wait_ended(&service, &terminal, generation);
+            }
             service.mail.waits.settle(ticket, result);
         });
     }
@@ -1320,6 +1384,13 @@ impl Service {
             Request::AccountQwenConsoleReport(call) => {
                 self.report_qwen_console(&call.args)?;
                 object(json!({}))
+            }
+            Request::AgentQuestion(call) => object(self.pty.question(self, &call.args)?),
+            Request::AgentAnswer(call) => {
+                return self
+                    .pty
+                    .answer(self, principal, &call.args)
+                    .map(Execution::Answer);
             }
             Request::DialogueTurn(call) => {
                 object(self.pty.dialogue_turn(self, principal, &call.args)?)

@@ -24,6 +24,7 @@ import {
   roleGateLine,
   type RoleGate,
 } from "../accounts/gates";
+import { unmeasured } from "../accounts/unmeasured";
 import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { CoreError } from "../ipc/client";
@@ -681,6 +682,7 @@ export function RoleTabHeader(props: {
         kind: "ceiling",
         limit: account?.limit_ceiling_percent,
         gate: account?.ceiling,
+        never: unmeasured(account),
       },
       { kind: "share", limit: share?.limit, gate: share?.gate },
     ];

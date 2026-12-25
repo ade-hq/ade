@@ -75,6 +75,9 @@ impl ShareWeights {
         limit: Option<u8>,
         at: i64,
     ) -> Result<AccountLimitGate, StoreError> {
+        if let Some(uncounted) = gate::uncounted_share(&row.account, limit) {
+            return Ok(uncounted);
+        }
         let weight = gate::output_weight(row.account.client);
         gate::share(
             limit,

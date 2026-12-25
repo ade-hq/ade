@@ -2210,6 +2210,28 @@ export const en = {
     inputError: "The terminal rejected input or a resize.",
     /** ADE-722: a phone's keys under a question; all three for screen readers. */
     keys: { title: "Keys", up: "Up arrow", down: "Down arrow" },
+    /** ADE-723: the strip that answers an agent's question on a phone. */
+    answer: {
+      /** By what the client calls the action. */
+      asks: {
+        shell: "Run this command?",
+        read: "Read this file?",
+        edit: "Change this file?",
+        external_directory: "Let the agent use a folder outside the project?",
+        webfetch: "Let the agent fetch this page?",
+      },
+      others: (count: number) => `Deny also refuses other requests: ${count}`,
+      inTerminal: "Answer this question in the terminal.",
+      silent: "OpenCode did not answer. Try again.",
+      sent: "Answer sent",
+      late: "This question is already answered",
+      /** The client can go on showing one of several closed requests. */
+      refused: {
+        one: "Denied. The agent has stopped, tell it what to do next.",
+        several:
+          "Denied, the agent has stopped. The terminal may still show a closed question: press Enter below, then type.",
+      },
+    },
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
       size: (percent: number) => `Text ${percentOf(percent)}`,
@@ -6368,6 +6390,35 @@ export const en = {
       changed: "The setup changed. Review the files again before confirming.",
       failed: `${appName} could not prepare this change.`,
     },
+    /** ADE-730: Qwen Code and OpenCode subscriptions, whose use is never measured. */
+    unmeasured: {
+      note: (client: string) =>
+        `${appName} cannot measure how much of a ${client} subscription is used, so there is no ceiling here.`,
+      pause: "Pause: start no new sessions.",
+      pauseNote: `${appName} will not stop a running agent.`,
+      standing: (percent: number) =>
+        `A ${percentOf(percent)} ceiling is set. It cannot be checked, so no new sessions start.`,
+      remove: "Remove ceiling",
+      lifted: "Ceiling removed. Start again.",
+      refused: (percent: number, client: string) =>
+        `This account has a ${percentOf(percent)} ceiling and ${appName} cannot measure ${client} use, so no new sessions start on it.`,
+      reason: (client: string) =>
+        `it has a ceiling, and ${appName} cannot measure ${client} use`,
+      ceiling: (percent: number) =>
+        `Ceiling ${percentOf(percent)}: use cannot be measured, no new sessions start`,
+      startReason: "it has a ceiling that cannot be checked",
+      notSet: "No ceiling can be set here, only a pause.",
+      leftOut: (names: string) =>
+        `The limit leaves out ${names}. ${appName} cannot measure Qwen Code or OpenCode use, and never picks these accounts by itself.`,
+      row: `The project limit does not count this account. ${appName} never picks it by itself.`,
+      notCounted: "not counted",
+      maximum: (client: string) =>
+        `The maximum is not checked on this account: ${client} use cannot be measured.`,
+      zero: (clients: readonly string[]) =>
+        `A ${percentOf(0)} limit does not stop a running ${[clients.slice(0, -1).join(", "), ...clients.slice(-1)].filter(Boolean).join(" or ")} agent. Stop it yourself.`,
+      removed: (client: string) =>
+        `Removing the account from the plan does not stop a running ${client} agent. Stop it yourself.`,
+    },
     ceiling: {
       title: "Subscription ceiling",
       percent: "Subscription ceiling (%)",
@@ -7191,6 +7242,8 @@ export const en = {
       reasons: {
         api_account: "account paid per use",
         overage_account: "subscription can spend past its plan",
+        unmeasured_limit:
+          "subscription use cannot be measured, and the project has a limit",
         standing_role: "new standing role",
         external_worktree: "folder outside the adehq layout",
         ignored_files: "the folder holds ignored files",
@@ -7202,6 +7255,7 @@ export const en = {
       tags: {
         api_account: "paid per use",
         overage_account: "past the plan",
+        unmeasured_limit: "use not measured",
         standing_role: "standing role",
         external_worktree: "folder outside adehq",
         ignored_files: "ignored files",

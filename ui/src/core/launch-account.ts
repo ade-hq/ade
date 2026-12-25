@@ -2,6 +2,8 @@
 // sent with it, and the words of a refusal about it.
 import { createEffect, createMemo, createSignal, type Signal } from "solid-js";
 import { modelName } from "../clients/model-name";
+import { clientFacts } from "../accounts/clients";
+import { unmeasuredName } from "../accounts/unmeasured";
 import type { PlanAtLimit } from "../accounts/AccountPlanStatus";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
@@ -394,7 +396,17 @@ export const overloadedLine = (preview: LaunchPreview | undefined) =>
     ? strings.core.overloaded.named(modelName(preview.next.model))
     : undefined;
 
-export function choiceReason(reason: unknown, until: unknown): string {
+export function choiceReason(
+  reason: unknown,
+  until: unknown,
+  client?: Common_AccountClient,
+): string {
+  if (
+    reason === "ceiling_unknown" &&
+    client &&
+    !clientFacts[client].useMeasured
+  )
+    return strings.accounts.unmeasured.reason(unmeasuredName(client));
   const words = text.reasons;
   const at = typeof until === "string" ? until : undefined;
   switch (reason) {
@@ -456,7 +468,7 @@ function accountLine(
     if (choice.reason)
       return text.chosenBlocked(
         account,
-        choiceReason(choice.reason, choice.retry_at),
+        choiceReason(choice.reason, choice.retry_at, choice.client),
       );
     return session === "new"
       ? text.newChosen(account)
@@ -536,6 +548,7 @@ export function launchErrorText(
   name: Name,
   running = false,
   replacing = false,
+  client?: (id: string) => Common_AccountClient | undefined,
 ) {
   const { reason, chosen_by, account_id, expected_account_id, ...rest } =
     details(error);
@@ -545,6 +558,7 @@ export function launchErrorText(
     const why = choiceReason(
       reason,
       rest.until ?? rest.resets_at ?? rest.retry_at,
+      client?.(account_id),
     );
     return running
       ? text.refusedRunning(account, why, replacing)

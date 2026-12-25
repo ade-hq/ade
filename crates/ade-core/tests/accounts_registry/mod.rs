@@ -3208,6 +3208,62 @@ fn subscription_update_refuses_out_of_range_ceilings() {
     }
 }
 
+/// Use of a Qwen Code subscription is never known (accounts.md 4.4): no ceiling is set anew there
+/// and a share does not hold its start, while a share of 0 and a ceiling that stands still do.
+#[test]
+fn a_qwen_subscription_takes_no_new_ceiling_and_only_a_zero_share_holds_it() {
+    let mut fx = Fixture::new();
+    let account = fx.register("qwen_code", &fx.dir(".qwen"));
+    let id = account_id(&account).to_owned();
+    let (project, _) = project_and_role(&fx.db());
+    let start = json!({"client":"qwen_code","account_id":id,"project_id":project});
+    let share = |percent: u8| {
+        json!({
+            "project_id":project,"auto_move":false,"limit_share_percent":percent,
+            "allowed":[{"account_id":id,"client":"qwen_code","spend_cap":null}],
+        })
+    };
+    let ceiling = |percent: Option<u8>| json!({"account_id":id,"limit_ceiling_percent":percent});
+    let refused = |frame| refusal(frame, "account_unusable")["reason"].clone();
+
+    assert_eq!(
+        refusal(
+            fx.read("account.update", ceiling(Some(70))),
+            "invalid_argument"
+        ),
+        json!({"pointer":"/args/limit_ceiling_percent","reason":"not_measured"}),
+    );
+    ok(fx.read("account.project.set", share(50)));
+    ok(fx.read("account.resolve", start.clone()));
+    let shown = ok(fx.read("account.project.get", json!({"project_id":project})));
+    assert_eq!(shown["shares"][0]["state"], "none", "{shown}");
+    ok(fx.read("account.project.set", share(0)));
+    assert_eq!(
+        refused(fx.read("account.resolve", start.clone())),
+        "share_reached"
+    );
+
+    // A pause can be set, and a ceiling from before this rule stays until the person removes it.
+    ok(fx.read("account.project.set", share(50)));
+    ok(fx.read("account.update", ceiling(Some(0))));
+    assert_eq!(
+        refused(fx.read("account.resolve", start.clone())),
+        "ceiling_reached"
+    );
+    fx.db()
+        .execute(
+            "UPDATE accounts SET limit_ceiling_percent = 70 WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+    assert_eq!(
+        refused(fx.read("account.resolve", start.clone())),
+        "ceiling_unknown"
+    );
+    ok(fx.read("account.update", ceiling(Some(70))));
+    ok(fx.read("account.update", ceiling(None)));
+    ok(fx.read("account.resolve", start));
+}
 #[test]
 fn subscription_ceiling_survives_restart_and_can_be_cleared() {
     let mut fx = Fixture::new();

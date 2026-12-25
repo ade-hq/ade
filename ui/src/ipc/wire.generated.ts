@@ -693,6 +693,16 @@ export type Wire = {
       result: Common_agent_client_prompts_result;
       idempotent: false;
     };
+    "agent.question": {
+      args: Common_agent_question_args;
+      result: Common_agent_question_result;
+      idempotent: false;
+    };
+    "agent.answer": {
+      args: Common_agent_answer_args;
+      result: Common_agent_answer_result;
+      idempotent: false;
+    };
     "role.list": {
       args: Common_adapter_role_list_args;
       result: Common_adapter_role_list_result;
@@ -731,6 +741,8 @@ export type Wire = {
       };
       result: {
         phone: boolean;
+        step?: Common_TaskMailText;
+        text?: string;
       };
       idempotent: false;
     };
@@ -739,6 +751,7 @@ export type Wire = {
         terminal_id: Common_Uuid7;
         generation: number;
         session_id: string;
+        prompt_id?: string;
       };
       result: {
         text?: string;
@@ -2407,6 +2420,22 @@ export type Common_agent_client_prompts_result = {
   prompts: "asks" | "does_not_ask" | "reviews" | "unknown";
 };
 
+export type Common_agent_question_args = {
+  terminal_id: Common_Uuid7;
+};
+
+export type Common_agent_question_result = {
+  question: Common_AgentQuestion | null;
+};
+
+export type Common_agent_answer_args = {
+  terminal_id: Common_Uuid7;
+  id: string;
+  choice: Common_AgentChoiceId;
+};
+
+export type Common_agent_answer_result = Record<string, unknown>;
+
 export type Common_adapter_role_list_args = {
   project_id?: Common_Uuid7;
   include_removed?: boolean;
@@ -2466,6 +2495,8 @@ export type Common_adapter_handover_confirm_result = {
   role: Common_AdapterRole;
   handover: Common_AdapterHandover;
 };
+
+export type Common_TaskMailText = string;
 
 export type Common_account_plan_get_args = {
   project_id?: Common_Uuid7;
@@ -3529,6 +3560,7 @@ export type Common_strictness_get_args = {
 export type Common_strictness_get_result = {
   places: Common_StrictnessPlace[];
   makers: Common_TaskVendor[];
+  unread?: Common_Uuid7[];
 };
 
 export type Common_strictness_set_args = {
@@ -3608,6 +3640,7 @@ export type Common_event_wait_result = {
     message?: Common_TaskMail;
   }[];
   messages: Common_TaskMail[];
+  note?: string;
   now: Common_Timestamp;
 };
 
@@ -4800,6 +4833,18 @@ export type Common_DialogueItem =
     };
 
 export type Common_AnswerLanguage = "ru" | "en";
+
+export type Common_AgentQuestion = {
+  id: string;
+  kind: "permission" | "question";
+  tool?: string;
+  text: string;
+  cut: boolean;
+  others: number;
+  choices: Common_AgentQuestionChoice[];
+};
+
+export type Common_AgentChoiceId = string;
 
 export type Common_RecoveryAuthority = "none" | "ade" | "duty" | "outside";
 
@@ -6146,8 +6191,6 @@ export type Common_TaskMailTo =
       kind: "dispatcher" | "owner";
     };
 
-export type Common_TaskMailText = string;
-
 export type Common_ExpectedTask = {
   assignment_id: Common_Uuid7;
   base: Common_CommitId;
@@ -7288,6 +7331,12 @@ export type Common_DialogueSender =
       kind: "core";
     };
 
+export type Common_AgentQuestionChoice = {
+  id: Common_AgentChoiceId;
+  label?: string;
+  detail?: string;
+};
+
 export type Common_RecoveryCause = "reboot" | "reset" | "crash";
 
 export type Common_AdapterHandoverTarget = {
@@ -7856,6 +7905,7 @@ export type Common_ControlRequester =
 export type Common_ControlApprovalReason =
   | "api_account"
   | "overage_account"
+  | "unmeasured_limit"
   | "standing_role"
   | "external_worktree"
   | "ignored_files"
@@ -8249,7 +8299,8 @@ export type Common_TaskNotice = {
     | "closed"
     | "mail_failed"
     | "recovered"
-    | "recovery_failed";
+    | "recovery_failed"
+    | "strictness_changed";
   message_id?: Common_Uuid7;
   n: number | null;
   assignment_id: Common_Uuid7 | null;

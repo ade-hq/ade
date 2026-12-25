@@ -232,6 +232,8 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `terminal_files` adds the operation `terminal.file` (4.5.14). Only the local owner can negotiate it: the file opens in an editor on that computer.
 
+`agent_answer` adds the operations `agent.question` and `agent.answer` (4.5.16). Only the local owner and a paired phone can negotiate it.
+
 ### 2.8 Operation ids: admission, idempotency, expiry
 
 Operations whose idempotency column in 4.1 says `op_id` require `op_id`, a UUIDv7 chosen by the client. UUIDv7 carries "the number of milliseconds since midnight 1 Jan 1970 UTC" in its first 48 bits ([RFC 9562](https://www.rfc-editor.org/rfc/rfc9562), section 5.7), which is what lets the core tell an expired id from an unseen one.
@@ -282,8 +284,8 @@ Unless the table says otherwise, `admitted` is false.
 | `interrupted` | yes | Admitted. The core stopped or crashed during the operation, and recovery settled it as failed. `phase`; for a Git operation also the settlement details of 4.4.8. |
 | `not_found` | no | `kind`, `id`. |
 | `already_exists` | no | `kind`, `id` of the existing entity. |
-| `conflict` | no | The entity's state does not allow the operation. `state`, or for a handover `reason` (and `pack_sha256`, required with `pack_changed`), 16.3, or for `account.move` with `expect_billing_route_verified` the `reason` `billing_changed` (accounts.md 5.1). |
-| `timeout` | yes | A bounded wait expired. `what` (`repo_queue`, `git`, `spawn`, `resize`, `input`, `stop`, `environment`, for an account move `turn_end` and `confirm`, accounts.md 5.4, and for a handover's pack `build`, handover.md 3.2), `after_ms`. `admitted` says whether it happened after admission; an admitted Git step also carries the settlement details of 4.4.8. |
+| `conflict` | no | The entity's state does not allow the operation. `state`, or for a handover `reason` (and `pack_sha256`, required with `pack_changed`), 16.3, or for `account.move` with `expect_billing_route_verified` the `reason` `billing_changed` (accounts.md 5.1), or for `agent.answer` the `reason` `question_answered` (4.5.16). |
+| `timeout` | yes | A bounded wait expired. `what` (`repo_queue`, `git`, `spawn`, `resize`, `input`, `answer`, `stop`, `environment`, for an account move `turn_end` and `confirm`, accounts.md 5.4, and for a handover's pack `build`, handover.md 3.2), `after_ms`. `admitted` says whether it happened after admission; an admitted Git step also carries the settlement details of 4.4.8. |
 | `unavailable` | yes | A dependency is missing. `dependency` (`git`, `shell`). With `reason: "core_replaced"`: an update replaced the core's program file with one that cannot report to the running core, so no agent starts until the core restarts (adapters.md 3). |
 | `unsupported` | no | The platform cannot do this on this OS or in this state (`PlatformError::Unsupported`), such as `TERM` on Windows or `INT` with no foreground process group (platform.md 1.6). `what`. |
 | `os_error` | no | The platform reported an OS failure. `platform_code` (`PlatformError::code()`), `op`. |
@@ -1192,6 +1194,35 @@ A press goes either to ADE or to the program, never to both. That is decided whe
 - A tap of a finger on an address is ADE's in every program, because a phone has no Shift. The program does not hear of that tap. Any other tap is the program's.
 - Codex opens a link itself on a plain press and on no other ([its source at 0.180.0](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/transcript_view/input.rs)). Claude Code in full screen opens one with Ctrl, or ⌘ on a Mac, but leaves it to a terminal it takes for xterm.js ([its documentation](https://code.claude.com/docs/en/fullscreen)). ADE calls itself `ADE` and does not answer the query for its version (5.5), so Claude Code has no sign of xterm.js from it. Both presses stay theirs either way, and Shift, or ⌥, brings the menu.
 
+#### 4.5.16 `agent.question` and `agent.answer`
+
+Feature `agent_answer` (2.7), for the owner's window and a paired phone. The core does not offer it to a role, a guest or `ade`, so both operations are `unknown_op` for them (2.6 step 2). A program in a role's tab that shows no proof is refused with `permission_denied` before that, as for every request (control.md 3.3). Event: an agent asks while its person is away from the computer, and a key pressed on the phone can answer another question than the one they read. An answer here names its question. Which questions have one, and what the page shows, is in [waiting.md 6](waiting.md#6-an-answer-from-the-page).
+
+**`agent.question`** `{terminal_id}` returns `{question}`: the question that the tab's wait stands for, or null when it waits with none or the core cannot read it.
+
+| Field | Meaning |
+| --- | --- |
+| `id` | the `id` of the tab's wait (waiting.md 1) |
+| `kind` | `permission` or `question` |
+| `tool` | what the client calls the thing it asks for, such as `shell`; absent for a question |
+| `text` | what is asked, up to 16,384 bytes of UTF-8 |
+| `cut` | `text` is only the start |
+| `others` | how many more open requests a `reject` closes; 0 for a question |
+| `choices` | what can be answered, at most 16 of `{id, label?, detail?}`; empty when this question is answered in the terminal only |
+
+The choices of a permission are `once` and `reject`, without a label: the page has its own words for them. Those of a question carry the client's label and its explanation. The text can hold a command or a file's content, so it is in no event, no list and no log, and the core keeps it in memory until the question closes. `terminal.updated` comes when the question or `others` changes, and the page then reads again.
+
+**`agent.answer`** `{terminal_id, id, choice}` returns `{}` once the client's own server has taken the answer. `choice` is the `id` of one of the choices. The operation is at most once and carries no `op_id`: the question's `id` is good for one answer.
+
+1. The tab's question has this `id`, and no answer to it is on its way. Otherwise `conflict` with `reason: "question_answered"`, and nothing is sent. This is also the answer when the client's server says that the request is gone, because the person answered at the computer or the agent withdrew it. While an account move or a handover holds the tab, the refusal is that of `terminal.input`.
+2. The question has this choice. Otherwise `invalid_argument`.
+3. The core sends the answer to the client for this one request. It types nothing, so the terminal's size keeps its owner (4.5.6).
+4. The question closes, the tab's wait ends or gives way to the next one, and the core reads the client again.
+
+When the client's server does not answer within 4 s, the result is `timeout` with `what: "answer"` and `after_ms`, and the question stays as it was. The same answer can be sent again: the client takes one for each request. If the first did arrive, the second gets `question_answered`.
+
+Errors: `not_found`, `terminal_not_running`, `conflict`, `invalid_argument`, `timeout`, and `internal` when the client's server refuses the answer for another reason. Events: `terminal.updated`.
+
 ### 4.6 Settling operations left running at start-up
 
 | Operation | Settled as |
@@ -1817,6 +1848,8 @@ The feature name is `agents` (2.7). A core sends nothing of this section, and di
 | `agent.stop` | agents | write | role | `op_id` | `adapter_stop_args` / `adapter_stop_result` |
 | `agent.usage` | agents | read | project, role or none | none needed | `adapter_usage_args` / `adapter_usage_result` |
 | `agent.client_prompts` | agents | read | project | none needed | `agent_client_prompts_args` / `agent_client_prompts_result` (adapters.md 2.1.3) |
+| `agent.question` | agents | read | terminal, owner and paired phone only | none needed | `agent_question_args` / `agent_question_result` (4.5.16) |
+| `agent.answer` | agents | input | terminal, owner and paired phone only | at most once | `agent_answer_args` / `agent_answer_result` (4.5.16) |
 | `dialogue.read` | agents | read | role (through its tab) | none needed | `dialogue_read_args` / `dialogue_read_result` (adapters.md 13) |
 | `dialogue.turn` | agents | read or write by action | role (through its tab), owner only | submission UUID | `dialogue_turn_request` / `dialogue_turn_response` in the agents schema (adapters.md 13.6) |
 | `role.list` | agents | read | project or none | none needed | `adapter_role_list_args` / `adapter_role_list_result` |

@@ -393,6 +393,7 @@ struct Features {
     worktree_changes: bool,
     worktree_commits: bool,
     terminal_files: bool,
+    agent_answer: bool,
 }
 
 impl Features {
@@ -423,6 +424,7 @@ impl Features {
             worktree_changes: has(crate::wire::worktrees::CHANGES_FEATURE),
             worktree_commits: has(crate::wire::worktrees::COMMITS_FEATURE),
             terminal_files: has(crate::wire::terminals::FILE_FEATURE),
+            agent_answer: has(crate::wire::agents::ANSWER_FEATURE),
         }
     }
 }
@@ -451,6 +453,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         worktree_changes,
         worktree_commits,
         terminal_files: _,
+        agent_answer,
     } = features;
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
@@ -512,7 +515,11 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                 (account_model_catalog && principal.kind == PrincipalKind::Phone)
                     .then_some(&crate::wire::accounts::MODEL_CATALOG_REFRESH),
             )
-            .chain(agent_ops)
+            .chain(
+                agent_ops
+                    .iter()
+                    .filter(|op| agent_answer || !crate::wire::agents::ANSWER_OPS.contains(op)),
+            )
             .chain(create_ops)
             .chain(task_ops.iter().filter(|op| {
                 task_phone_op(op)
@@ -584,6 +591,8 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let worktree_commits = requested.worktree_commits && extension_caller;
     // A file opens in an editor on this machine, so only the window here asks where it is.
     let terminal_files = requested.terminal_files && principal.kind == PrincipalKind::Owner;
+    // An agent never answers for the person, so no role and no `ade` caller gets it.
+    let agent_answer = requested.agent_answer && agents && owner;
     let control = requested.control
         && agents
         && accounts
@@ -631,6 +640,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(worktree_changes.then(|| crate::wire::worktrees::CHANGES_FEATURE.to_owned()))
             .chain(worktree_commits.then(|| crate::wire::worktrees::COMMITS_FEATURE.to_owned()))
             .chain(terminal_files.then(|| crate::wire::terminals::FILE_FEATURE.to_owned()))
+            .chain(agent_answer.then(|| crate::wire::agents::ANSWER_FEATURE.to_owned()))
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
@@ -659,6 +669,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 worktree_changes,
                 worktree_commits,
                 terminal_files,
+                agent_answer,
             },
         ),
         session: None,

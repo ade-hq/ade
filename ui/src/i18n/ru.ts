@@ -2206,6 +2206,28 @@ export const ru: typeof en = {
     inputError: "Терминал не принял ввод или изменение размера.",
     /** ADE-722: a phone's keys under a question; all three for screen readers. */
     keys: { title: "Клавиши", up: "Стрелка вверх", down: "Стрелка вниз" },
+    /** ADE-723: the strip that answers an agent's question on a phone. */
+    answer: {
+      /** By what the client calls the action. */
+      asks: {
+        shell: "Выполнить команду?",
+        read: "Прочитать файл?",
+        edit: "Изменить файл?",
+        external_directory: "Дать агенту доступ к папке вне проекта?",
+        webfetch: "Дать агенту загрузить страницу?",
+      },
+      others: (count: number) => `Отказ закроет и другие запросы: ${count}`,
+      inTerminal: "Ответьте на этот вопрос в терминале.",
+      silent: "OpenCode не ответил. Попробуйте ещё раз.",
+      sent: "Ответ отправлен",
+      late: "На этот вопрос уже ответили",
+      /** The client can go on showing one of several closed requests. */
+      refused: {
+        one: "Отказ отправлен. Агент остановился, напишите ему, что делать дальше.",
+        several:
+          "Отказ отправлен, агент остановился. В терминале мог остаться закрытый вопрос: нажмите Enter ниже, потом пишите.",
+      },
+    },
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
       size: (percent: number) => `Текст ${percentOf(percent)}`,
@@ -6415,6 +6437,35 @@ export const ru: typeof en = {
         "Настройки изменились. Просмотрите файлы ещё раз перед подтверждением.",
       failed: "Не удалось подготовить изменение.",
     },
+    /** ADE-730: Qwen Code and OpenCode subscriptions, whose use is never measured. */
+    unmeasured: {
+      note: (client: string) =>
+        `${appName} не может измерить расход подписки ${client}, поэтому потолка здесь нет.`,
+      pause: "Пауза: не запускать новые сессии.",
+      pauseNote: `Работающего агента ${appName} не остановит.`,
+      standing: (percent: number) =>
+        `Стоит потолок ${percentOf(percent)}. Проверить его нельзя, поэтому новые сессии не запускаются.`,
+      remove: "Убрать потолок",
+      lifted: "Потолок убран. Запустите ещё раз.",
+      refused: (percent: number, client: string) =>
+        `На аккаунте стоит потолок ${percentOf(percent)}, а расход ${client} ${appName} измерить не может: новые сессии не запускаются.`,
+      reason: (client: string) =>
+        `на нём стоит потолок, а расход ${client} ${appName} измерить не может`,
+      ceiling: (percent: number) =>
+        `Потолок ${percentOf(percent)}: расход не измерить, новые сессии не запускаются`,
+      startReason: "на нём стоит потолок, который нечем проверить",
+      notSet: "Потолок здесь задать нельзя, только паузу.",
+      leftOut: (names: string) =>
+        `Предел не учитывает: ${names}. Расход Qwen Code и OpenCode ${appName} измерить не может и сам эти аккаунты не выбирает.`,
+      row: `Предел проекта этот аккаунт не учитывает. Сам ${appName} его не выбирает.`,
+      notCounted: "не учитывается",
+      maximum: (client: string) =>
+        `Максимум на этом аккаунте не проверяется: расход ${client} не измерить.`,
+      zero: (clients: readonly string[]) =>
+        `Предел ${percentOf(0)} не остановит работающего агента ${[clients.slice(0, -1).join(", "), ...clients.slice(-1)].filter(Boolean).join(" или ")}. Остановите его сами.`,
+      removed: (client: string) =>
+        `Работающего агента ${client} ${appName} не остановит, когда вы уберёте его аккаунт из плана. Остановите его сами.`,
+    },
     ceiling: {
       title: "Потолок подписки",
       percent: "Потолок подписки (%)",
@@ -7234,6 +7285,8 @@ export const ru: typeof en = {
       reasons: {
         api_account: "аккаунт с оплатой за использование",
         overage_account: "подписка может тратить сверх плана",
+        unmeasured_limit:
+          "расход подписки не измерить, а у проекта стоит предел",
         standing_role: "новая постоянная роль",
         external_worktree: "папка вне раскладки adehq",
         ignored_files: "в папке есть игнорируемые файлы",
@@ -7245,6 +7298,7 @@ export const ru: typeof en = {
       tags: {
         api_account: "оплата за использование",
         overage_account: "сверх плана",
+        unmeasured_limit: "расход не измерить",
         standing_role: "постоянная роль",
         external_worktree: "папка вне adehq",
         ignored_files: "игнорируемые файлы",

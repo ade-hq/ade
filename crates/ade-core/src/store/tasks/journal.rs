@@ -417,6 +417,7 @@ pub(in crate::store) fn move_mail(
                          delivered_at = NULL, delivered_terminal_id = NULL, delivered_generation = NULL
                      WHERE project_id = ?1 AND (to_role_id = ?2 OR to_session = ?3)
                        AND state IN ('queued','delivered')
+                       AND json_extract(notice, '$.event') IS NOT 'strictness_changed'
                        AND (?6 IS NULL OR task_id IN (SELECT value FROM json_each(?6)))",
                     params![args.project_id, from_role, from_session, role, session, ids],
                 )?;

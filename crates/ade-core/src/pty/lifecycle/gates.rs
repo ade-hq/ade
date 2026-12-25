@@ -556,6 +556,9 @@ impl Manager {
                         AccountClient::Codex => adapter.as_ref().is_some_and(|adapter| {
                             process.turn_ended(last_write, &adapter.binding.session)
                         }),
+                        AccountClient::Antigravity => adapter.as_ref().is_some_and(|adapter| {
+                            crate::pty::rest::antigravity_stands(adapter, &process.writer)
+                        }),
                         _ => false,
                     };
                     // A turn that runs keeps the tab busy: the stop waits until
