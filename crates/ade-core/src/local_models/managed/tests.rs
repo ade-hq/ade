@@ -766,9 +766,7 @@ impl Outside {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&library).unwrap();
         std::fs::write(library.join("libfixture.so"), b"library").unwrap();
-        let free = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let address = free.local_addr().unwrap();
-        drop(free);
+        let address = engine_address().unwrap();
         let test = concat!(module_path!(), "::serve_fixture").trim_start_matches("ade_core::");
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--ignored", "--nocapture"])
