@@ -228,7 +228,6 @@
   .accounts:not(.wizard-setup) .accounts-client-head > .accounts-install {
     align-content: flex-start;
     row-gap: var(--space-3);
-    min-block-size: calc(2lh + var(--space-3));
   }
 }
 
