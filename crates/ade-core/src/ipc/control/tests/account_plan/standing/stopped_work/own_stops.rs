@@ -498,8 +498,8 @@ fn far_reset() -> i64 {
 }
 
 /// The announced reset comes now. Every place where the product reads that time says so, and the
-/// wait for it is due.
-fn reset_comes(core: &Core, reset: i64) {
+/// wait for it is due. Returns the time.
+fn reset_comes(core: &Core, reset: i64) -> i64 {
     under_lock(core, || {
         let db = core.db();
         let at = now();
@@ -528,7 +528,8 @@ fn reset_comes(core: &Core, reset: i64) {
             named += db.execute(&moved, [&was, &is]).unwrap();
         }
         assert!(named > 0, "no stored place names that reset");
-    });
+        at
+    })
 }
 
 /// The reset has passed, both accounts have room, and the recovery looks again.
