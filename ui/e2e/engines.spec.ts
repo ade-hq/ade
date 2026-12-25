@@ -896,7 +896,7 @@ test(
     await expect(cuda.locator("[data-version]")).toHaveCount(0);
     await expect(cuda.locator("[data-process]")).toHaveCount(0);
     await expect(cuda.getByRole("alert")).toHaveText(
-      "Движок не запустился на этой карте. Попробуйте другой движок.",
+      "Движок не запустился на этой карте. Освободите её память и повторите или попробуйте другой движок.",
     );
   },
 );

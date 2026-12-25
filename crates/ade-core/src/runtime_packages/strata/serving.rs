@@ -308,10 +308,23 @@ impl StrataServing {
             },
             settings.profile.clone(),
         ));
-        let plan = bridge.plan_start()?;
-        if plan.engine != entry.engine {
+        // The staged tuple runs its own control program before the supervisor starts the host.
+        let staged = matches!(which, StartPackage::Staged);
+        if staged {
+            self.supervisor.note_staged_launch(&package);
+        }
+        let plan = bridge.plan_start();
+        if let Ok(plan) = &plan
+            && plan.engine != entry.engine
+        {
             return Err(ServingError::EngineMismatch);
         }
+        // A refusal can concern the profile or model. After a valid plan the host still
+        // has to pass preparation and recovery before its own spawn attempt counts.
+        if staged && matches!(plan, Ok(_) | Err(BridgeError::Refused { .. })) {
+            let _ = self.supervisor.take_staged_launch();
+        }
+        let plan = plan?;
         let backend = EffectiveBackend::of(&entry.config);
         // The supervisor takes the slot next. The host rechecks the planned digests, and the
         // readiness check compares the package.

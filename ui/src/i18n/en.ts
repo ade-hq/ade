@@ -4919,7 +4919,7 @@ export const en = {
       modelLabel: "Model",
       updateFailed: "The new version did not start",
       pendingReadinessFailed:
-        "The engine did not start on this card. Try another engine.",
+        "The engine did not start on this card. Free its memory and try again, or try another engine.",
       install_accelerated: "Install",
       install_cpu: "Install for the CPU",
       cancel: "Cancel install",

@@ -87,8 +87,13 @@ impl Supervisor {
         self
     }
 
-    /// The staged child that actually started, even if the adapter has since restored the
-    /// active build. The caller consumes this once at the end of the command.
+    /// Record an attempt to run the staged package before invoking its program.
+    pub(super) fn note_staged_launch(&mut self, package: &Package) {
+        self.staged_launch = Some(package.directory);
+    }
+
+    /// The attempted package survives a fallback to the active build. The caller consumes
+    /// it once at the end of the command.
     pub(super) fn take_staged_launch(&mut self) -> Option<Uuid> {
         self.staged_launch.take()
     }
@@ -341,6 +346,9 @@ impl Supervisor {
                 boot: self.processes.boot_id().as_str().into(),
             },
         )?;
+        if matches!(which, StartPackage::Staged) {
+            self.note_staged_launch(&package);
+        }
         let child = self.processes.spawn_piped(
             &spec,
             PipedStdio {
@@ -358,9 +366,6 @@ impl Supervisor {
                 return Err(Failure::Process);
             }
         };
-        if matches!(which, StartPackage::Staged) {
-            self.staged_launch = Some(package.directory);
-        }
         // Own the handle before recording or awaiting readiness. Dropping this future
         // stops the pending child and never publishes the staged package.
         let mut running = Running {
