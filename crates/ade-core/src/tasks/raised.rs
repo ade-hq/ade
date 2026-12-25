@@ -18,7 +18,7 @@ use crate::{
         tasks::{Notice, PlainNotice, Stuck, TaskJournalEntry, TaskMutation, TaskRecord, millis},
     },
     supervisor::{Service, duty, timestamp},
-    wire::{agents::AdapterState, events::SubscriptionData, tasks::*},
+    wire::{agents::AdapterState, events::SubscriptionData, tasks::*, terminals::WaitReason},
 };
 
 /// How long somebody has before it goes up.
@@ -83,8 +83,10 @@ fn raise_question(
         .map_err(|_| internal())?
         .ok_or_else(internal)?;
     let Some(pm) = pm else {
+        // Read before the row ends the step: a read that fails leaves it to be tried again.
+        let told = all_told(store, &question.to, slice::from_ref(question))?;
         write(service, store, &[Raised::to_owner(question, at)], None, at)?;
-        if !all_told(store, &question.to, slice::from_ref(question))? {
+        if !told {
             mail::notify_owner(service, store, &mail.project_id, &mail.from, &mail.id);
         }
         return Ok(());
@@ -159,13 +161,16 @@ fn raise_unread(
             .iter()
             .map(|event| Raised::to_owner(event, at))
             .collect();
-        // The person knows already that this role does not read: its own tab waits for them.
-        let known = match reader {
-            Some(reader) => waits(service, store, reader, at)?,
-            None => false,
-        };
+        // The person knows already that this role does not read: they were told of these letters,
+        // or its own tab waits for them with something else. Read before the rows end the step: a
+        // read that fails leaves it to be tried again.
+        let known = all_told(store, &first.to, case)?
+            || match reader {
+                Some(reader) => waits(service, store, reader, at)?,
+                None => false,
+            };
         write(service, store, &rows, None, at)?;
-        if !known && !all_told(store, &first.to, case)? {
+        if !known {
             tell_owner(service, store, first)?;
         }
         return Ok(());
@@ -228,7 +233,8 @@ fn at_rest_since(store: &Store, role: &str, since: Millis) -> Result<Option<Mill
     Ok(Some(since))
 }
 
-/// The tab of the role has a wait of its own (waiting.md 1), so the person has its row.
+/// The tab of the role has a wait of its own (waiting.md 1), so the person knows that it does not
+/// read. The wait `unread` says that only once its notice has told them, which `all_told` answers.
 fn waits(service: &Service, store: &Store, role: &str, at: Millis) -> Result<bool, TaskFault> {
     let role = store.role(role).map_err(|_| internal())?;
     let Some(terminal) = role.and_then(|role| role.terminal_id) else {
@@ -252,9 +258,8 @@ fn waits(service: &Service, store: &Store, role: &str, at: Millis) -> Result<boo
         prompted: adapter.prompt_passed(),
         asked: service.pty.asked(&terminal, row.generation),
     };
-    Ok(waits::read(store, &tab, at)
-        .map_err(|_| internal())?
-        .is_some())
+    let wait = waits::read(store, &tab, at).map_err(|_| internal())?;
+    Ok(wait.is_some_and(|wait| wait.reason != WaitReason::Unread))
 }
 
 fn tell_owner(service: &Arc<Service>, store: &Store, first: &Stuck) -> Result<(), TaskFault> {

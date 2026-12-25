@@ -304,3 +304,32 @@ async fn one_unread_letter_gives_the_person_one_notice_whichever_way_comes_first
         assert_eq!(both, expected, "idle first: {idle_first}, joins: {joins}");
     }
 }
+
+/// Event: the row of an unread letter stands, its five minutes not yet over, when the step to the
+/// person comes: each new letter gives the row five minutes of its own. Nobody has told them of
+/// this one, so the step does, and it is the one notice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_that_comes_before_the_notice_of_the_idle_agent_tells_the_person_once() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    // Without a PM the person hears of it once the hour is over.
+    let agent = team.starts(&core, "lead", "lead").await;
+    agent.begins(&core, "Give out the work");
+    let (notice, at) = unread(&core, &mut team, &agent, "lead", 0).await;
+    agent.stops(&core);
+    let service = core.service();
+    let later = now() + 2 * MINUTE;
+    assert!(
+        service
+            .pty
+            .test_look_for_wait(&service, agent.terminal(), later)
+    );
+    tick(&core, at + HOLD);
+    assert_eq!(steps(&core, &notice), [person(at + HOLD)]);
+    assert_eq!((told_idle(&core), told_person(&core)), (0, 1));
+
+    // The five minutes of the row pass.
+    service.pty.test_unread_later(agent.terminal(), 10 * MINUTE);
+    looked_twice().await;
+    assert_eq!((told_idle(&core), told_person(&core)), (0, 1));
+}
