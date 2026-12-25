@@ -10,9 +10,8 @@ permissions:
 
 jobs:
   red-client:
-    name: Review cases on the unmended product (OpenCode ${{ matrix.version }})
-    # Shown red in runs 51790482789 and 51792074756.
-    if: false
+    name: Six deliberate breaks of the last head (OpenCode ${{ matrix.version }})
+    if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -37,7 +36,7 @@ jobs:
           sparse-checkout: evidence/ade-791
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 921f641f385dcafa8c8724fcfc95bc0c81d02ff4
+          ref: 6be52490900c42e1c8650948f4ad32d94145c665
           path: product
           persist-credentials: false
 
@@ -117,11 +116,6 @@ jobs:
           sed -i 's/launch_available: false/launch_available: true/' crates/ade-core/src/clients.rs
           git diff --stat
 
-      - name: Add the new cases, and nothing of the product
-        run: |
-          git apply "$GITHUB_WORKSPACE/evidence/ade-791/review.patch"
-          git diff --stat
-
       - &build-cases
         name: Build the core and the cases
         run: |
@@ -130,34 +124,6 @@ jobs:
           cases=$(jq -r 'select(.target.name? == "opencode_real" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
           [[ -x $cases ]]
           echo "CASES=$cases" >> "$GITHUB_ENV"
-
-      - name: The core cases and the plugin's hook on the unmended product
-        run: |
-          failed=0
-          # red <name> <file whose line panics> <text of that line> <cargo arguments...>
-          red() {
-            local name=$1 file=$2 needle=$3 line out status
-            shift 3
-            line=$(grep -nF "$needle" "crates/ade-core/$file" | head -1 | cut -d: -f1)
-            set +e
-            out=$(cargo test --locked -p ade-core --features test-loopback "$@" 2>&1)
-            status=$?
-            set -e
-            echo "$out" | tail -30
-            if [[ $status != 0 && -n $line ]] && grep -q "$(basename "$file"):$line:" <<< "$out"; then
-              echo "EXPECTED RED $name $file:$line"
-            else
-              echo "::error title=Not the expected red::$name at $file:$line, exit $status"
-              failed=1
-            fi
-          }
-          red monitor src/agents/opencode/monitor.rs 'assert_eq!(after(&[(61, retry, &refused)]), waiting);' \
-            --lib -- --exact agents::opencode::monitor::tests::a_local_server_that_takes_no_connection_is_waited_for_and_then_given_up
-          red failed-move src/pty/lifecycle/handovers.rs 'assert_eq!(failure.reason.as_deref(), Some("local_server"));' \
-            --lib -- --exact pty::lifecycle::handovers::tests::a_failed_move_to_a_persons_server_keeps_its_cause
-          red plugin tests/fixtures/opencode/v2/retry-hold.mjs 'assert.equal(registered.name, "retry");' \
-            --test opencode_v2 -- --exact a_persons_server_that_takes_no_connection_holds_the_clients_next_try
-          exit $failed
 
       # 2.5.1 can keep a request from --auto by an organization's policy, which it reads from here.
       - name: Install the policy of a made-up organization
@@ -190,7 +156,7 @@ jobs:
           gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
             --method org.freedesktop.Secret.Service.SetAlias default /org/freedesktop/secrets/collection/login >/dev/null
           cd "$WORKSPACE"
-          node evidence/ade-791/red.mjs review
+          node evidence/ade-791/red.mjs real
           EOF
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
@@ -206,15 +172,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-791-red-${{ github.job }}
+          name: ade-791-breaks-${{ matrix.version }}
           path: receipts/
           if-no-files-found: ignore
           retention-days: 7
 
   red-native:
-    name: Preview platform case on ${{ matrix.os }}
-    # Shown red in runs 51790482789 and 51792074756.
-    if: false
+    name: New cases of the last head on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
     strategy:
       fail-fast: false
       matrix:
@@ -236,7 +201,7 @@ jobs:
           sparse-checkout: evidence/ade-791
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 921f641f385dcafa8c8724fcfc95bc0c81d02ff4
+          ref: 6be52490900c42e1c8650948f4ad32d94145c665
           path: product
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -251,62 +216,14 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run build
-      - name: The preview of a local target answers as the form does
+      - name: The new cases, on the product as it is
         working-directory: product
         run: |
-          git apply "$GITHUB_WORKSPACE/evidence/ade-791/review.patch"
-          case=a_local_target_preview_checks_the_same_platform_as_discovery
-          line=$(grep -n 'assert_eq!(preview\["error"\], discovery\["error"\]' crates/ade-core/tests/handover_flow.rs | cut -d: -f1)
-          set +e
-          out=$(cargo test --locked -p ade-core --test handover_flow -- --exact "$case" 2>&1)
-          status=$?
-          set -e
-          echo "$out" | tail -40
-          [[ $status != 0 ]] && grep -q "handover_flow.rs:$line:" <<< "$out" || {
-            echo "::error title=Not the expected red::$case at line $line, exit $status"
-            exit 1
-          }
-          echo "EXPECTED RED $case handover_flow.rs:$line"
-
-  red-core:
-    name: Review core cases on the unmended product
-    if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-    defaults:
-      run:
-        working-directory: product
-    steps:
-      - *checkout
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 921f641f385dcafa8c8724fcfc95bc0c81d02ff4
-          path: product
-          persist-credentials: false
-      - *setup-node
-      - *packages
-      - *restore-packages
-      - *install-tools
-      - *install
-      - *build-web
-      - *switch-on
-      - name: Add the new cases, and nothing of the product
-        run: git apply "$GITHUB_WORKSPACE/evidence/ade-791/review.patch"
-      - name: What the start is given, where the reason is not yet known
-        run: |
-          sed -i 's|^    let unregistered = past.is_some() \&\& options.account_id.is_none();|    eprintln!("DIAG client={:?} account={:?} past={} model={:?} local={}", role.client, options.account_id, past.is_some(), role.model, role.local.is_some());\n&|' \
-            crates/ade-core/src/pty/lifecycle/roles.rs
-          grep -c DIAG crates/ade-core/src/pty/lifecycle/roles.rs
-          for case in team_dialogue::an_agents_relaunch_on_a_server_needs_approval_before_the_key_and_the_server; do
-            out=$(cargo test --locked -p ade-core --features test-loopback --lib -- --exact "ipc::control::tests::account_plan::$case" 2>&1) && status=0 || status=$?
-            grep -E 'DIAG|panicked|"error"|test result' <<< "$out" | cut -c1-600 || true
-            if [[ $status != 0 ]] && grep -qF 'local_key' <<< "$out"; then
-              echo "EXPECTED RED t $case"
-            else
-              echo "::error title=Not the expected red::t, exit $status"
-              exit 1
-            fi
-          done
+          cargo test --locked -p ade-core --features sandbox --test handover_flow -- --exact a_local_target_preview_checks_the_same_platform_as_discovery
+          cargo test --locked -p ade-core --features sandbox --test opencode_v2
+          cargo test --locked -p ade-core --features sandbox --lib -- \
+            a_replacement_off_a_persons_server a_stopped_role_of_a_persons_server a_waiting_role_of_a_persons_server \
+            an_agents_relaunch_on_a_server a_worker_on_a_persons_server a_failed_move_to_a_persons_server \
+            a_local_server_that_takes_no_connection an_agents_server_request | tee new-cases.log
+          # A filter that matches nothing passes: the nine cases must really have run.
+          grep -F 'test result: ok. 9 passed' new-cases.log

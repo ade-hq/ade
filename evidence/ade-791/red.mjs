@@ -84,8 +84,8 @@ const cases = {
         [
           [
             src + "pty/lifecycle/managed_plan/route.rs",
-            "Some(role) if role.local.is_some() && args.account_id.is_none() => Ok(false),",
-            "Some(role) if role.local.is_some() && args.account_id.is_none() => Ok(true),",
+            "args.account_id.is_none() =>\n        {\n            Ok(false)",
+            "args.account_id.is_none() =>\n        {\n            Ok(true)",
           ],
           [
             src + "pty/lifecycle/managed_plan/route.rs",
