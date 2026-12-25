@@ -678,16 +678,20 @@ impl Manager {
             Err(attempt) => return Ok(attempt),
         };
         // The bound that a move left has reset: an account with room comes before another try
-        // where the move put the agent. With none, that one is checked as ever.
+        // where the move put the agent. With none, or with others that only wait for an overloaded
+        // model, that one is checked as ever, and its own wait is weighed against theirs there.
         if exact.plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
             && duty::left_bound_reset(&store.lock().expect("store poisoned"), episode)
                 .map_err(store_failure)?
                 .is_some_and(|reset| reset <= now())
         {
             drop(order.take());
-            let other = self.recover_on_successor(service, store, &exact, episode, op_id, duty)?;
-            if let Some(other) = other {
-                return Ok(other);
+            match self.recover_on_successor(service, store, &exact, episode, op_id, duty)? {
+                None
+                | Some(Attempt::Wait {
+                    reason: OVERLOADED, ..
+                }) => {}
+                Some(other) => return Ok(other),
             }
             // The lock was let go, so the checks are made again.
             order = Some(operations.lock().expect("role operations poisoned"));
