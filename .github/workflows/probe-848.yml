@@ -1,0 +1,119 @@
+name: ADE-848 probe
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-848-turn-end-3"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  probe:
+    name: The cases of the mend
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+      FILTERS: "mail_wake::commands return_stop:: cli::roles::tests"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - shell: bash
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: "Green: build"
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: "Green: the cases as committed"
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- $FILTERS
+      - name: "Red, the stop is recorded: change the source"
+        if: always()
+        shell: bash
+        run: |
+          git checkout -- crates
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("crates/ade-core/src/pty/return_stop.rs")
+          s = p.read_text()
+          old = '            }\n            return Ok(false);\n        }\n        let Some(process)'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, '            }\n        }\n        let Some(process)'))
+          PY
+          git diff --stat
+      - name: "Red, the stop is recorded: build"
+        if: always()
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: "Red, the stop is recorded: the named cases fail"
+        if: always()
+        shell: bash
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- $FILTERS > red.log 2>&1 || true
+          cat red.log
+          grep -E "the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in \.\.\. FAILED" red.log
+          grep -E "the_next_dispatch_reaches_a_worker_on_opencode_that_has_handed_in \.\.\. FAILED" red.log
+          grep -E "an_opencode_reviewer_runs_on_after_its_verdict_and_stops_when_asked \.\.\. FAILED" red.log
+      - name: "Red, OpenCode said to report: change the source"
+        if: always()
+        shell: bash
+        run: |
+          git checkout -- crates
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("crates/ade-core/src/clients.rs")
+          s = p.read_text()
+          old = 'Self::ClaudeCode | Self::Codex | Self::QwenCode | Self::Antigravity => true,\n            Self::OpenCode2 => false,'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, 'Self::ClaudeCode | Self::Codex | Self::QwenCode | Self::Antigravity | Self::OpenCode2 => true,'))
+          PY
+          git diff --stat
+      - name: "Red, OpenCode said to report: build"
+        if: always()
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: "Red, OpenCode said to report: the named cases fail"
+        if: always()
+        shell: bash
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- $FILTERS > red.log 2>&1 || true
+          cat red.log
+          grep -E "a_report_completes_a_turn_of_exactly_the_clients_that_report_its_end \.\.\. FAILED" red.log
+          grep -E "failed: OpenCode2" red.log
+          grep -E "only_the_roles_that_no_hand_in_stops_are_said_to_run_on \.\.\. FAILED" red.log
+          grep -E "the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in \.\.\. FAILED" red.log
+          grep -E "the_next_dispatch_reaches_a_worker_on_opencode_that_has_handed_in \.\.\. FAILED" red.log
+          grep -E "an_opencode_reviewer_runs_on_after_its_verdict_and_stops_when_asked \.\.\. FAILED" red.log
+      - name: "Red, Codex said not to report: change the source"
+        if: always()
+        shell: bash
+        run: |
+          git checkout -- crates
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("crates/ade-core/src/clients.rs")
+          s = p.read_text()
+          old = 'Self::ClaudeCode | Self::Codex | Self::QwenCode | Self::Antigravity => true,\n            Self::OpenCode2 => false,'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, 'Self::ClaudeCode | Self::QwenCode | Self::Antigravity => true,\n            Self::Codex | Self::OpenCode2 => false,'))
+          PY
+          git diff --stat
+      - name: "Red, Codex said not to report: build"
+        if: always()
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: "Red, Codex said not to report: the named cases fail"
+        if: always()
+        shell: bash
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- $FILTERS > red.log 2>&1 || true
+          cat red.log
+          grep -E "a_report_completes_a_turn_of_exactly_the_clients_that_report_its_end \.\.\. FAILED" red.log
+          grep -E "failed: Codex" red.log
