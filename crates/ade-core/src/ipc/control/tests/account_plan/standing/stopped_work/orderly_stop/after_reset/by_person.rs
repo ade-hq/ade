@@ -161,11 +161,43 @@ async fn an_agent_that_a_person_starts_again_at_the_same_limit_is_told_next_afte
     started_once(&team.core, &work);
 }
 
-/// The lead's own order is no news to it, and neither is its start after the person's stop. That one
-/// only ends what stood on the work.
+/// The lead has heard that the limit was due to reset, so the stop says nothing of that limit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stop_and_a_start_by_a_lead_tell_nobody() {
+async fn a_persons_stop_after_the_reset_does_not_name_the_limit() {
+    let mut team = team().await;
+    let (role, work, _) = at_its_limit(&mut team, "worker").await;
+    let reset = now() - 11 * MINUTE;
+    two_hours_ago(&team.core, &team.pair, &[&role], reset);
+    given_an_hour_ago(&team.core, &work);
+    let due = json!({"reason": "at_limit", "evidence": "adapter_state",
+        "until": timestamp(reset), "wait_over": true});
+    says(&team, &work, &due, 2, DUE).await;
+
+    stopped(&mut team.owner, &role).await;
+    let (record, notice) = stopped_by_person(&team.core, &role, &work, false);
+    let plain = json!({"reason": "stopped_by_person", "evidence": "process_exit"});
+    says(&team, &work, &plain, 3, STOPPED).await;
+    assert_eq!(work.ended(&team.core), record);
+    assert_eq!(work.told(&team.core)[2].1, notice);
+}
+
+/// The person presses Stop on an agent whose end the lead has heard of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_stop_of_an_agent_that_is_down_already_is_no_news() {
     let mut team = Team::of("").await;
+    let (role, work) = team.works("worker").await;
+    team.restarts().await;
+    told_as_ended(&team.core, &role.terminal, &work, "worker");
+    stopped(&mut team.owner, &role).await;
+    for _ in 0..2 {
+        two_looks(&team.core).await;
+        told_as_ended(&team.core, &role.terminal, &work, "worker");
+        team.restarts().await;
+    }
+}
+
+/// Another lead, on its own connection, with a worker that it has started and given work to.
+async fn a_boss_with_a_worker(team: &mut Team) -> (Client, Value, Launch, Work) {
     let (project, pair) = (team.pair.project.clone(), &team.pair);
     let (seat, launch) = team
         .core
@@ -181,6 +213,15 @@ async fn a_stop_and_a_start_by_a_lead_tell_nobody() {
         .launch(&mut boss, &project, &pair.first.id, "worker", "worker")
         .await;
     let work = giver.gives(&started).await;
+    (boss, started, launch, work)
+}
+
+/// The lead's own order is no news to it, and neither is its start after the person's stop. That one
+/// only ends what stood on the work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_and_a_start_by_a_lead_tell_nobody() {
+    let mut team = Team::of("").await;
+    let (mut boss, started, launch, work) = a_boss_with_a_worker(&mut team).await;
     let terminal = started["terminal"].clone();
     let mut peer = verified_claude(&team.core, &terminal, &launch, false).await;
     idle(&team.core, &mut peer, &terminal, &launch).await;
@@ -193,7 +234,7 @@ async fn a_stop_and_a_start_by_a_lead_tell_nobody() {
     stopped(&mut boss, &role).await;
     two_looks(&team.core).await;
     told_nothing(&team.core, &work);
-    role = resumed(&team.core, &mut boss, pair, role, json!({})).await;
+    role = resumed(&team.core, &mut boss, &team.pair, role, json!({})).await;
     two_looks(&team.core).await;
     told_nothing(&team.core, &work);
     assert!(work.notices(&team.core, "worker_started").is_empty());
@@ -201,11 +242,46 @@ async fn a_stop_and_a_start_by_a_lead_tell_nobody() {
     stopped(&mut team.owner, &role).await;
     let (record, notice) = stopped_by_person(&team.core, &role, &work, false);
     work.told_once(&team.core, &record, &notice);
-    let _role = resumed(&team.core, &mut boss, pair, role, json!({})).await;
+    let _role = resumed(&team.core, &mut boss, &team.pair, role, json!({})).await;
     two_looks(&team.core).await;
     assert_eq!(work.ended(&team.core), Value::Null);
     assert_eq!(work.told(&team.core).len(), 1);
     assert!(work.notices(&team.core, "worker_started").is_empty());
+}
+
+/// Event: a lead stops its worker at the limit and adehq runs on. That stop is not told, so the lead
+/// hears after the reset that the worker is down. No other agent has ended, so nobody looks at ended
+/// ones until this stop, and nothing but its end begins those looks again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_a_lead_stopped_at_its_limit_is_told_after_its_reset() {
+    let mut team = team().await;
+    let (mut boss, started, launch, work) = a_boss_with_a_worker(&mut team).await;
+    let mut role = Role::reaches_its_limit(&team.core, &started, launch).await;
+    used_up(&team.core, &mut role, now() + 60 * MINUTE).await;
+    wait("the limit on the work", || {
+        (work.told(&team.core).len() == 1).then_some(())
+    })
+    .await;
+    let limit = work.ended(&team.core);
+    two_looks(&team.core).await;
+    stopped(&mut boss, &role).await;
+    two_looks(&team.core).await;
+    assert_eq!(work.ended(&team.core), limit);
+    assert_eq!(work.told(&team.core).len(), 1);
+
+    let reset = timestamp(now() - 11 * MINUTE);
+    under_lock(&team.core, || {
+        let moved = "UPDATE task_assignments
+             SET worker_ended = json_set(worker_ended, '$.until', ?2)
+             WHERE task_id = ?1 AND purpose = 'work'";
+        let moved = team.core.db().execute(moved, params![work.task, reset]);
+        assert_eq!(moved.unwrap(), 1);
+    });
+    let due = json!({"reason": "at_limit", "evidence": "process_exit",
+        "until": reset, "wait_over": true});
+    let at = says(&team, &work, &due, 2, DUE_DOWN).await;
+    assert_eq!(at, limit["at"], "it has stood since then");
+    assert_no_launch(&team.core);
 }
 
 /// The texts of the notices about work that was taken back, to the lead of this team.
