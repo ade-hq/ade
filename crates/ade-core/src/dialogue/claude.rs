@@ -5,8 +5,9 @@ use serde_json::Value;
 
 use super::{Items, Located, Source, at, locate_transcript};
 use crate::{
+    agents::only_notices,
     claude::Generation,
-    wire::agents::{DialogueItem, DialogueRole},
+    wire::agents::{DialogueItem, DialogueNotice, DialogueRole},
 };
 
 pub(super) struct Claude;
@@ -38,10 +39,8 @@ impl Source for Claude {
             Some("user") if row["repeatsCompactSummary"] == true => {}
             Some("user") => {
                 items.record(&row["uuid"]);
-                match compact_command(&row["message"]["content"]) {
-                    Some(typed) => items.message(DialogueRole::User, &typed),
-                    None => user(&row["message"]["content"], &mut items),
-                }
+                let by_person = row["origin"]["kind"] == "human";
+                user(&row["message"]["content"], by_person, &mut items);
             }
             Some("assistant") => assistant(&row, &mut items),
             Some("system") => {
@@ -62,26 +61,14 @@ impl Source for Claude {
     }
 }
 
-/// `/compact` as the person typed it, from the row Claude Code writes for the command.
-fn compact_command(content: &Value) -> Option<String> {
-    let row = content
-        .as_str()?
-        .strip_prefix("<command-name>/compact</command-name>")?;
-    let words = row
-        .split_once("<command-args>")
-        .and_then(|(_, rest)| rest.rsplit_once("</command-args>"))
-        .map_or("", |(words, _)| words);
-    Some(format!("/compact {}", words.trim()).trim_end().into())
-}
-
-fn user(content: &Value, items: &mut Items) {
+fn user(content: &Value, by_person: bool, items: &mut Items) {
     match content {
-        Value::String(text) => items.message(DialogueRole::User, text),
+        Value::String(text) => said(text, by_person, items),
         Value::Array(blocks) => {
             for block in blocks {
                 match block["type"].as_str() {
                     Some("text") => {
-                        items.message(DialogueRole::User, block["text"].as_str().unwrap_or(""));
+                        said(block["text"].as_str().unwrap_or(""), by_person, items);
                     }
                     Some("tool_result") => {
                         items.tool_result(
@@ -96,6 +83,78 @@ fn user(content: &Value, items: &mut Items) {
         }
         _ => {}
     }
+}
+
+/// What Claude Code writes under the person's role when the person stops a turn.
+const INTERRUPTED: [&str; 2] = [
+    "[Request interrupted by user]",
+    "[Request interrupted by user for tool use]",
+];
+
+/// One text under the person's role: their words, unless the whole of it is one of the texts the
+/// client writes of its own (adapters.md 13.1). What the client marks as the person's stays so.
+fn said(text: &str, by_person: bool, items: &mut Items) {
+    if !by_person {
+        if let Some(blocks) = only_notices(text) {
+            for block in blocks {
+                items.notice(task_notice(block));
+            }
+            return;
+        }
+        let whole = text.trim();
+        if INTERRUPTED.contains(&whole) {
+            return items.notice(DialogueNotice::Interrupted);
+        }
+        if let Some(output) = command_output(whole) {
+            if !output.trim().is_empty() {
+                items.notice(DialogueNotice::CommandAnswer);
+            }
+            return;
+        }
+        if let Some(typed) = typed_command(whole) {
+            return items.message(DialogueRole::User, &typed);
+        }
+    }
+    items.message(DialogueRole::User, text);
+}
+
+/// A notification without a status is a word from a task that still runs.
+fn task_notice(block: &str) -> DialogueNotice {
+    // What a monitor saw comes last and is the program's own text.
+    let head = block.split_once("<event>").map_or(block, |(head, _)| head);
+    let of_a_command = head
+        .split_once("<summary>")
+        .is_some_and(|(_, summary)| summary.starts_with("Background command "));
+    match head.contains("<status>") {
+        false => DialogueNotice::TaskUpdate,
+        true if of_a_command => DialogueNotice::CommandEnded,
+        true => DialogueNotice::TaskEnded,
+    }
+}
+
+/// What a command of the client's printed, when the text is that and nothing else.
+fn command_output(text: &str) -> Option<&str> {
+    let (output, after) = text
+        .strip_prefix("<local-command-stdout>")?
+        .split_once("</local-command-stdout>")?;
+    after.is_empty().then_some(output)
+}
+
+/// A command as the person typed it, from the row Claude Code writes for it.
+fn typed_command(text: &str) -> Option<String> {
+    let (name, rest) = text
+        .strip_prefix("<command-name>")?
+        .split_once("</command-name>")?;
+    let mut rest = rest.trim_start();
+    if let Some(block) = rest.strip_prefix("<command-message>") {
+        rest = block.split_once("</command-message>")?.1.trim_start();
+    }
+    let mut words = "";
+    if let Some(block) = rest.strip_prefix("<command-args>") {
+        (words, rest) = block.rsplit_once("</command-args>")?;
+    }
+    (name.starts_with('/') && rest.is_empty())
+        .then(|| format!("{name} {}", words.trim()).trim_end().into())
 }
 
 fn assistant(row: &Value, items: &mut Items) {

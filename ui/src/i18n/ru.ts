@@ -2222,6 +2222,25 @@ export const ru: typeof en = {
       callFailed: "Вызов завершился ошибкой",
       noResult: "Ответа пока нет",
       compacted: "Контекст сжат",
+      /** One line for a row of the same notice (adapters.md 13.5). */
+      notices: {
+        command_ended: (count: number) =>
+          count > 1
+            ? `Фоновые команды закончились: ${count}`
+            : "Фоновая команда закончилась",
+        task_ended: (count: number) =>
+          count > 1
+            ? `Фоновые задачи закончились: ${count}`
+            : "Фоновая задача закончилась",
+        task_update: (count: number) =>
+          count > 1
+            ? `Сообщения от фоновой задачи: ${count}`
+            : "Пришло сообщение от фоновой задачи",
+        command_answer: (count: number) =>
+          count > 1 ? `Ответы на команды: ${count}` : "Ответ на команду",
+        interrupted: (count: number) =>
+          count > 1 ? `Прерванные ходы: ${count}` : "Ход прерван",
+      },
       result: "Результат",
       error: "Ошибка",
       truncated: "Текст обрезан.",

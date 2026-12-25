@@ -572,6 +572,32 @@ fn recorded_compactions_leave_only_the_conversation_in_the_excerpt() {
     )));
 }
 
+/// A note of the client's own is nobody's words to the next client (ADE-852).
+#[test]
+fn a_task_notification_is_left_out_of_the_excerpt() {
+    let mut fixture = Fixture::new();
+    let says = |text: &str| assistant(json!([{"type": "text", "text": text}]));
+    let recording = [
+        user("Run the build and wait for it"),
+        says("It runs in the background"),
+        user("<task-notification>\n<status>completed</status>\n</task-notification>"),
+        says("The build passed"),
+    ]
+    .concat();
+    let generation = fixture.generation(&recording);
+    let mut build = fixture.build();
+    build.generation = Some(&generation);
+    let pack = build.pack();
+    assert_eq!(
+        text(&pack, "transcript.md").lines().collect::<Vec<_>>(),
+        [
+            "User: Run the build and wait for it",
+            "Agent: It runs in the background",
+            "Agent: The build passed",
+        ]
+    );
+}
+
 #[test]
 fn transcript_byte_limit_drops_oldest_entries_and_marks_the_cut() {
     let mut fixture = Fixture::new();

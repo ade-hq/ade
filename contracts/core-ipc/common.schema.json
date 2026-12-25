@@ -3485,6 +3485,19 @@
             "truncated": { "type": "boolean" }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "ADE-852: the client wrote a text of its own where the person's words stand. notice says which one; the text itself does not travel.",
+          "type": "object",
+          "required": ["kind", "offset", "n", "notice"],
+          "properties": {
+            "kind": { "const": "notice" },
+            "offset": { "$ref": "#/$defs/Seq" },
+            "n": { "$ref": "#/$defs/U32" },
+            "at": { "$ref": "#/$defs/Timestamp" },
+            "notice": { "enum": ["command_ended", "task_ended", "task_update", "command_answer", "interrupted"] }
+          },
+          "additionalProperties": false
         }
       ]
     },

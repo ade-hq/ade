@@ -4873,6 +4873,18 @@ export type Common_DialogueItem =
       at?: Common_Timestamp;
       text: string;
       truncated: boolean;
+    }
+  | {
+      kind: "notice";
+      offset: Common_Seq;
+      n: Common_U32;
+      at?: Common_Timestamp;
+      notice:
+        | "command_ended"
+        | "task_ended"
+        | "task_update"
+        | "command_answer"
+        | "interrupted";
     };
 
 export type Common_AnswerLanguage = "ru" | "en";
