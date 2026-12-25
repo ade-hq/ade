@@ -625,6 +625,13 @@ async function signInFrames(
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   for (const width of [390, 800, 1440]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    if (result === "incomplete") {
+      const screen = row.locator(".terminal-screen");
+      await screen.scrollIntoViewIfNeeded();
+      await expect(
+        screen.locator(".xterm-rows").getByText(/Sign-in output/),
+      ).toBeVisible();
+    }
     await shot(row, {
       path: info.outputPath("ade-847-" + result + "-" + width + ".png"),
       animations: "disabled",
@@ -645,6 +652,7 @@ test(
     await expect(
       row.getByText("Сессия завершена", { exact: true }),
     ).toHaveCount(0);
+    await expect(tab.locator(".terminal-status")).toHaveCount(0);
     await reportSignIn(page, {
       state: "signed_in",
       identity: "Fixture User",
@@ -678,10 +686,12 @@ test(
     await expect(tab.locator(".xterm-accessibility-tree")).toContainText(
       "Sign-in output from the program",
     );
-    await expect(
-      row.getByRole("button", { name: "Войти ещё раз" }),
-    ).toBeVisible();
+    const retry = row.getByRole("button", { name: "Войти ещё раз" });
+    await expect(retry).toBeVisible();
     await signInFrames(page, row, info, "incomplete");
+    await expect(tab.locator(".terminal-status")).toHaveCount(0);
+    await tab.locator(".xterm-helper-textarea").press("Control+Shift+F6");
+    await expect(retry).toBeFocused();
     await row.getByRole("button", { name: "Закрыть", exact: true }).click();
     await expect(tab).toHaveCount(0);
     await expect(row).toBeFocused();
@@ -722,6 +732,10 @@ for (const outcome of [
         state: outcome.state,
         identity: outcome.before,
       });
+      if (outcome.client === "qwen_code")
+        await tab
+          .getByRole("button", { name: "Отключить", exact: true })
+          .click();
       await endSignIn(page, { kind: "unix_code", code: 1 });
       await reportSignIn(page, {
         state: outcome.state,
@@ -736,6 +750,7 @@ for (const outcome of [
         );
       } else {
         await expect(tab).toBeVisible();
+        await expect(tab.locator(".terminal-attach")).toHaveCount(0);
         await tab.getByRole("button", { name: "Войти ещё раз" }).click();
         await expect(tab).toBeVisible();
         await expect(row.getByText(outcome.line, { exact: true })).toHaveCount(

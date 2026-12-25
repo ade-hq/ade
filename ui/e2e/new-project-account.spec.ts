@@ -464,7 +464,7 @@ function coreBridge(setup: Setup) {
         return {
           stream: 1,
           mode: "control",
-          mode_used: "replay",
+          mode_used: "snapshot",
           output_epoch: epoch,
           size: terminal.size,
           state: terminal.state,
@@ -550,6 +550,30 @@ function coreBridge(setup: Setup) {
         )
           waiting = reply;
         else reply();
+        if (frame.op === "terminal.attach" && answer && terminal) {
+          const output = encoder.encode("Sign-in cancelled\r\n");
+          send({
+            t: "evt",
+            stream: 1,
+            name: "stream.snapshot",
+            data: {
+              snap: 1,
+              seq: terminal.seq_head,
+              generation: terminal.generation,
+              ...terminal.size,
+              encoding: "vt-replay-1",
+              bytes: output.length,
+            },
+          });
+          const message = new Uint8Array(17 + output.length);
+          message[0] = 1;
+          const header = new DataView(message.buffer, 1);
+          header.setUint8(0, 2);
+          header.setUint8(1, 1);
+          header.setUint32(4, 1);
+          message.set(output, 17);
+          channel?.({ index: index++, message });
+        }
         return null;
       },
     },
@@ -636,6 +660,11 @@ test(
     await expect(
       tab.getByRole("button", { name: "Закрыть", exact: true }),
     ).toBeEnabled();
+    const screen = tab.locator(".terminal-screen");
+    await screen.scrollIntoViewIfNeeded();
+    await expect(
+      screen.locator(".xterm-rows").getByText("Sign-in cancelled"),
+    ).toBeVisible();
     await frame(page, info, "sign-in-incomplete");
   },
 );
