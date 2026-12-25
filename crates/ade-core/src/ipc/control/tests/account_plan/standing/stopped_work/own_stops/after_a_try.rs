@@ -1,0 +1,440 @@
+//! What the task says after a try of a recovery has failed: the stop that the try was made for, and
+//! `exited` only where the agent's own process ended (docs/contracts/tasks.md 2.4).
+use super::*;
+
+/// A recovery that waits ten minutes after a failed try, so that what the try leaves is read before
+/// another one begins. A try has `confirm_ms` to show its session.
+fn one_try_at_a_time(confirm_ms: u32) -> Core {
+    let confirm = format!("recovery_confirm_ms = {confirm_ms}");
+    let config = RECOVERY
+        .replace("recovery_confirm_ms = 5000", &confirm)
+        .replace("recovery_retry_ms = 10", "recovery_retry_ms = 600000")
+        .replace("recovery_watch_ms = 300", "recovery_watch_ms = 600000");
+    let config = format!("{config}move_confirm_ms = 5000\n");
+    Core::start_fixture(
+        FakeContainment::Cgroup,
+        &config,
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Bound {
+    /// The project's share of the first account; the second one is full.
+    Share,
+    /// The vendor's limit; the plan moves nobody.
+    Vendor,
+    /// The vendor's limit; the second account is full too.
+    NoAccount,
+}
+
+/// An agent that adehq stopped, with the recovery on and with what its task said then.
+struct Stopped {
+    core: Core,
+    owner: Client,
+    pair: Pair,
+    worker: Worker,
+    reset: i64,
+    record: Value,
+}
+
+/// `ahead`: how far the reset of the first account is.
+async fn stopped_at(bound: Bound, confirm_ms: u32, ahead: i64, mortal: bool) -> Stopped {
+    let mut core = one_try_at_a_time(confirm_ms);
+    if mortal {
+        Mortal::install(&mut core);
+    }
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    let recovery = json!({"role_id": worker.started["role"]["id"], "on_reboot": false,
+        "on_reset": true, "on_crash": true, "authority": "ade", "expect_revision": 0});
+    ok(&owner.req("role.recovery.set", recovery).await);
+    let reset = now() + ahead;
+    let (moves, share, used) = match bound {
+        Bound::Share => (true, Some(50), 60),
+        Bound::Vendor => (false, None, 100),
+        Bound::NoAccount => (true, None, 100),
+    };
+    nowhere_to_go(&core, &pair, moves, share);
+    under_lock(&core, || pair.first.reading(&core, used, reset));
+    check_gates(&core, &pair.project);
+    stopped(&core, &worker.terminal).await;
+    wait("the notice", || {
+        (!worker.work.told(&core).is_empty()).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let record = worker.work.ended(&core);
+    assert_eq!(record["goes_on"], true, "{record}");
+    Stopped {
+        core,
+        owner,
+        pair,
+        worker,
+        reset,
+        record,
+    }
+}
+
+impl Stopped {
+    /// The first account's reset passes and it has room.
+    async fn reset_passes(&self) {
+        let later = now() + 300 * MINUTE;
+        past_reset(&self.core, self.reset, || {
+            self.pair.first.reading(&self.core, 20, later);
+        })
+        .await;
+    }
+
+    /// The record without these fields.
+    fn without(&self, fields: &[&str]) -> Value {
+        let mut record = self.record.clone();
+        for field in fields {
+            record.as_object_mut().unwrap().remove(*field);
+        }
+        record
+    }
+
+    /// The task says `record`, and nobody has heard of the try: one notice and one journal line.
+    #[track_caller]
+    fn says(&self, record: &Value) {
+        says(&self.core, &self.worker.work, record);
+    }
+}
+
+#[track_caller]
+fn says(core: &Core, work: &Work, record: &Value) {
+    assert_eq!(work.ended(core), *record);
+    assert_eq!(work.told(core).len(), 1);
+    assert_eq!(work.rows(core).len(), 1);
+}
+
+async fn written_off_once(core: &Core) {
+    wait("the try that failed", || {
+        (written_off(core) == 1).then_some(())
+    })
+    .await;
+    two_looks(core).await;
+}
+
+/// Event: the client of a try ends at its start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_try_at_a_share_stop_says_that_stop_again() {
+    let mut at = stopped_at(Bound::Share, 5000, 10_000, false).await;
+    ends_at_its_start(&at.core, None);
+    at.reset_passes().await;
+    written_off_once(&at.core).await;
+    let expected = at.without(&["until"]);
+    at.says(&expected);
+    at.core.restart();
+    two_looks(&at.core).await;
+    at.says(&expected);
+}
+
+/// Event: the client of a try stays and never shows its session, and adehq stops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_shows_no_session_says_that_stop_again() {
+    let at = stopped_at(Bound::Share, 1000, 10_000, false).await;
+    ends_at_its_start(&at.core, Some(1));
+    at.reset_passes().await;
+    written_off_once(&at.core).await;
+    at.says(&at.without(&["until"]));
+}
+
+/// Event: the client's program is gone between the choice of the try and its start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_does_not_start_says_that_stop_again() {
+    let at = stopped_at(Bound::Share, 5000, 10_000, false).await;
+    let launch_lock = at.core.service().before_launch(&at.pair.first.id);
+    {
+        let held = launch_lock.lock().unwrap();
+        at.reset_passes().await;
+        wait_blocking("the try", || {
+            second_end(&at.core, &at.worker.terminal).is_some()
+        });
+        let (program, aside) = client(&at.core);
+        at.core.machine.move_program(&program, &aside);
+        drop(held);
+    }
+    written_off_once(&at.core).await;
+    let ended = second_end(&at.core, &at.worker.terminal);
+    assert_eq!(ended, Some(Some("spawn_failed".into())));
+    at.says(&at.without(&["until"]));
+}
+
+/// Event: the core is restarted while a try waits for its session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_at_a_share_stop_cut_by_a_restart_says_that_stop_again() {
+    let mut at = stopped_at(Bound::Share, 15_000, 10_000, false).await;
+    let starts = ends_at_its_start(&at.core, Some(1));
+    at.reset_passes().await;
+    wait("the try", || {
+        (starts.lock().unwrap().len() == 1).then_some(())
+    })
+    .await;
+    assert_eq!(written_off(&at.core), 0, "the try still waits");
+    at.core.restart();
+    written_off_once(&at.core).await;
+    at.says(&at.without(&["until"]));
+}
+
+/// Event: every try on the second account fails before the first one resets, and the last try waits
+/// for that reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tries_before_the_reset_keep_the_reason_and_its_time() {
+    let (core, _pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    let told = worker.work.rows(&core);
+    let record = json!({"reason": "gate_stop", "evidence": "adapter_state",
+        "gate": "five_hour_share", "goes_on": true, "until": timestamp(reset),
+        "at": told[0]["at"]});
+    says(&core, &worker.work, &record);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_try_at_a_vendor_limit_says_the_limit_again() {
+    let mut at = stopped_at(Bound::Vendor, 5000, 10_000, false).await;
+    assert_eq!(at.record["reason"], "at_limit", "{}", at.record);
+    ends_at_its_start(&at.core, None);
+    at.reset_passes().await;
+    written_off_once(&at.core).await;
+    at.says(&at.record);
+    at.core.restart();
+    two_looks(&at.core).await;
+    at.says(&at.record);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_at_a_vendor_limit_cut_by_a_restart_says_the_limit_again() {
+    let mut at = stopped_at(Bound::Vendor, 15_000, 10_000, false).await;
+    let starts = ends_at_its_start(&at.core, Some(1));
+    at.reset_passes().await;
+    wait("the try", || {
+        (starts.lock().unwrap().len() == 1).then_some(())
+    })
+    .await;
+    at.core.restart();
+    written_off_once(&at.core).await;
+    at.says(&at.record);
+}
+
+/// Event: the one notice after the reset has been given, and a try fails after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_try_after_the_reset_was_told_tells_nothing_more() {
+    let at = stopped_at(Bound::Vendor, 5000, 10_000, false).await;
+    under_lock(&at.core, || {
+        let told = "UPDATE task_assignments
+             SET worker_ended = json_set(worker_ended, '$.wait_over', json('true'))
+             WHERE task_id = ?1 AND purpose = 'work'";
+        let told = at.core.db().execute(told, [&at.worker.work.task]);
+        assert_eq!(told.unwrap(), 1);
+    });
+    let mut record = at.record.clone();
+    record["wait_over"] = json!(true);
+    ends_at_its_start(&at.core, None);
+    at.reset_passes().await;
+    written_off_once(&at.core).await;
+    at.says(&record);
+}
+
+/// Event: the agent stands with no account that could take it, and a try fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_try_of_an_agent_without_an_account_says_so_again() {
+    let at = stopped_at(Bound::NoAccount, 5000, 10_000, false).await;
+    assert_eq!(at.record["reason"], "no_account", "{}", at.record);
+    ends_at_its_start(&at.core, None);
+    at.reset_passes().await;
+    written_off_once(&at.core).await;
+    let record = at.worker.work.ended(&at.core);
+    let kept = |record: &Value| {
+        let fields = ["reason", "evidence", "at", "goes_on"];
+        fields.map(|field| record[field].clone())
+    };
+    assert_eq!(kept(&record), kept(&at.record), "{record}");
+    assert_eq!(record["until"], Value::Null, "{record}");
+    assert_eq!(at.worker.work.told(&at.core).len(), 1);
+    assert_eq!(at.worker.work.rows(&at.core).len(), 1);
+}
+
+/// A worker whose process ended with an error, with its task, and what was told of that.
+async fn crashed_worker(confirm_ms: u32) -> (Core, Client, Lead, Role, Work, Value) {
+    let mut core = one_try_at_a_time(confirm_ms);
+    Mortal::install(&mut core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut boss = lead(&core, &mut owner, &pair, "lead").await;
+    let (role, work) = crashes(&core, &mut owner, &pair, &mut boss, "worker").await;
+    let told = work.rows(&core)[0].clone();
+    assert_eq!(told["reason"], "exited", "{told}");
+    (core, owner, boss, role, work, told)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_after_a_crash_that_shows_no_session_says_exited_again() {
+    let (core, _owner, _boss, _role, work, told) = crashed_worker(1000).await;
+    written_off_once(&core).await;
+    says(&core, &work, &told);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_after_a_crash_cut_by_a_restart_says_exited_again() {
+    let (mut core, _owner, _boss, role, work, told) = crashed_worker(15_000).await;
+    wait("the try", || {
+        (second_end(&core, &role.terminal) == Some(None)).then_some(())
+    })
+    .await;
+    core.restart();
+    written_off_once(&core).await;
+    says(&core, &work, &told);
+}
+
+/// Event: a try shows its session, and its process ends while the recovery still watches it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attempt_that_ends_within_its_watch_says_exited() {
+    let at = stopped_at(Bound::Share, 5000, 10_000, true).await;
+    at.reset_passes().await;
+    let next = last_launch(&at.core);
+    let current = json!({"id": at.worker.terminal["id"], "generation": 2});
+    let mut peer = verified_claude(&at.core, &current, &next, true).await;
+    let prompt = json!({"hook_event_name": "UserPromptSubmit", "prompt": "Go on",
+        "session_id": next.session});
+    hook(&mut peer, &current, "UserPromptSubmit", prompt).await;
+    let watched = "recovery_episodes WHERE state = 'watching'";
+    wait("the watch", || {
+        (counted_rows(&at.core, watched) == 1).then_some(())
+    })
+    .await;
+    let id = current["id"].as_str().unwrap();
+    at.core.service().pty.test_type(id, b"exit\r");
+    let waits = "recovery_episodes WHERE state = 'waiting'";
+    wait("the end within the watch", || {
+        (counted_rows(&at.core, waits) == 1).then_some(())
+    })
+    .await;
+    two_looks(&at.core).await;
+    let ended = ended_at(&at.core, &current).expect("the try has ended");
+    let record = json!({"reason": "exited", "evidence": "process_exit", "goes_on": true,
+        "at": timestamp(ended)});
+    at.says(&record);
+}
+
+/// Event: the person stops the agent while a try waits for its session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_stop_during_a_try_is_that_persons_stop() {
+    let mut at = stopped_at(Bound::Share, 15_000, 10_000, false).await;
+    let starts = ends_at_its_start(&at.core, Some(1));
+    at.reset_passes().await;
+    wait("the try", || {
+        (starts.lock().unwrap().len() == 1).then_some(())
+    })
+    .await;
+    let order = json!({"role_id": at.worker.started["role"]["id"], "expect_generation": 2,
+        "grace_ms": 0});
+    ok(&at.owner.mutation("agent.stop", order, Uuid::now_v7()).await);
+    wait("the person's stop", || {
+        (at.worker.work.ended(&at.core)["reason"] == "stopped_by_person").then_some(())
+    })
+    .await;
+    two_looks(&at.core).await;
+    let record = at.worker.work.ended(&at.core);
+    assert_eq!(record["reason"], "stopped_by_person", "{record}");
+    assert_eq!(record["goes_on"], Value::Null, "{record}");
+}
+
+/// Event: all three tries fail, and the recovery gives up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_that_gives_up_says_the_stop_and_promises_nothing() {
+    let at = stopped_at(Bound::Share, 5000, 10_000, false).await;
+    ends_at_its_start(&at.core, None);
+    at.reset_passes().await;
+    for tries in 1..3 {
+        wait("the try that failed", || {
+            (written_off(&at.core) == tries).then_some(())
+        })
+        .await;
+        under_lock(&at.core, || looks_again(&at.core));
+    }
+    ends_for_its_tries(&at.core).await;
+    at.says(&at.without(&["until", "goes_on"]));
+}
+
+/// Event: a try fails, and the client's program is gone before the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_that_gives_up_without_a_client_says_the_stop() {
+    let at = stopped_at(Bound::Share, 5000, 10_000, false).await;
+    ends_at_its_start(&at.core, None);
+    at.reset_passes().await;
+    written_off_once(&at.core).await;
+    let (program, aside) = client(&at.core);
+    at.core.machine.move_program(&program, &aside);
+    under_lock(&at.core, || looks_again(&at.core));
+    let over = "recovery_episodes WHERE closed_at IS NOT NULL";
+    wait("the end of the recovery", || {
+        (counted_rows(&at.core, over) == 1).then_some(())
+    })
+    .await;
+    two_looks(&at.core).await;
+    at.says(&at.without(&["until", "goes_on"]));
+}
+
+/// Event: the project is paused while the agent waits for its reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_that_waits_on_a_paused_project_keeps_the_record() {
+    let at = stopped_at(Bound::Share, 5000, 10_000, false).await;
+    at.core.pause_project(&at.pair.project);
+    at.reset_passes().await;
+    wait("the wait for the pause", || {
+        (waiting(&at.core).1.as_deref() == Some("project_paused")).then_some(())
+    })
+    .await;
+    two_looks(&at.core).await;
+    at.says(&at.record);
+    assert_no_launch(&at.core);
+}
+
+/// Event: the person takes the account out of the project's plan. No recovery follows that stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_account_left_the_plan_is_not_tried() {
+    let mut core = one_try_at_a_time(5000);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
+    plan(&core, &pair.project, &[(&pair.second, None)], &[], false);
+    check_gates(&core, &pair.project);
+    stopped(&core, &worker.terminal).await;
+    wait("the notice", || {
+        (!worker.work.told(&core).is_empty()).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let record = worker.work.ended(&core);
+    assert_eq!(record["reason"], "account_removed", "{record}");
+    core.restart();
+    two_looks(&core).await;
+    says(&core, &worker.work, &record);
+    assert_eq!(counted_rows(&core, "recovery_episodes"), 0);
+    assert_no_launch(&core);
+}
+
+/// Event: the account is taken out of the plan while the agent waits at its share of it, and the try
+/// on the other account fails. The reset of the removed account brings nothing back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_after_the_account_left_the_plan_names_no_time_of_it() {
+    let at = stopped_at(Bound::Share, 5000, 60 * MINUTE, false).await;
+    ends_at_its_start(&at.core, None);
+    plan(
+        &at.core,
+        &at.pair.project,
+        &[(&at.pair.second, None)],
+        &[],
+        true,
+    );
+    under_lock(&at.core, || {
+        let later = now() + 300 * MINUTE;
+        at.pair.second.reading(&at.core, 20, later);
+        looks_again(&at.core);
+    });
+    written_off_once(&at.core).await;
+    at.says(&at.without(&["until"]));
+}

@@ -3,6 +3,7 @@
 //! account left the plan, and after a move of adehq's own that failed.
 use super::*;
 
+mod after_a_try;
 mod after_reset;
 mod command;
 
