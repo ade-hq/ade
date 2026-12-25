@@ -24,7 +24,7 @@ jobs:
           sparse-checkout: evidence/ade-791
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: c8f73fdd272b586f6b9d112a1a9333d0b45e885f
+          ref: 280ea4ff9893e4dfeb439426e6d39ddd030dd7cb
           path: product
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -77,7 +77,7 @@ jobs:
           sparse-checkout: evidence/ade-791
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: c8f73fdd272b586f6b9d112a1a9333d0b45e885f
+          ref: 280ea4ff9893e4dfeb439426e6d39ddd030dd7cb
           path: product
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -132,7 +132,7 @@ jobs:
           sparse-checkout: evidence/ade-791
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: c8f73fdd272b586f6b9d112a1a9333d0b45e885f
+          ref: 280ea4ff9893e4dfeb439426e6d39ddd030dd7cb
           path: product
           persist-credentials: false
 

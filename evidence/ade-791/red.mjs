@@ -21,7 +21,7 @@ const keys =
   "only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy";
 const move =
   "a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session";
-const enabled = "await expect(start).toBeEnabled();";
+const work = "await expect(heading).toHaveText(/OpenCode 2 · work/);";
 const localTest = (name, before, after, needle, offset = 0) => [
   name,
   list,
@@ -43,88 +43,20 @@ const cases = {
   rust: [
     [
       localTest(
-        "window-floor",
-        "tokens < MINIMUM",
-        "tokens < 1",
-        "check(Some(MINIMUM - 1),",
-      ),
-      [
-        "review-maker",
-        "a_local_name_does_not_identify_a_review_provider",
-        review,
-        'vendor(AccountClient::OpenCode2, Some("ade-local/claude-opus"))',
-        [
-          [
-            review,
-            'model.starts_with("ade-local/")',
-            'model.starts_with("other/")',
-          ],
-        ],
-        -1,
-      ],
-      [
-        "answer-cut",
-        "only_the_shown_local_session_stands_and_keeps_its_first_refusal",
-        monitor,
-        'hear("ses_fixture", "session.step.failed", "")',
-        [
-          [
-            monitor,
-            "state.partial_reply = true",
-            "state.partial_reply = false",
-          ],
-        ],
-        -1,
-      ],
-      [
-        "history",
-        "history_belongs_to_the_address_and_model_even_after_a_key_change",
-        local,
-        "assert_eq!(destination(&input, Some(&saved)).unwrap().id, saved.id);",
-        [
-          [
-            local,
-            "old.model == input.model &&",
-            "old.key_id == input.key_id &&",
-          ],
-        ],
-      ],
-    ],
-    [
-      localTest(
         "no-tools",
         "model.tools == Some(false)",
-        "model.tools == Some(true)",
+        "false",
         "check(None, Some(false))",
       ),
-      [
-        "vllm",
-        "only_absence_of_a_list_allows_a_typed_name",
-        local,
-        "assert_eq!(listed[1].context, Some(6043));",
-        [[local, 'item["max_model_len"]', 'item["unknown_length"]']],
-      ],
-      [
-        "approval",
-        "an_agents_server_request_needs_approval_before_discovery",
-        src + "ipc/control/tests/account_plan/team_dialogue.rs",
-        'assert_eq!(pending["error"]["code"], "approval_required"',
-        [
-          [
-            roles,
-            "if role.local.is_some() && !is_person(&receipt.request.principal)",
-            "if role.local.is_none() && !is_person(&receipt.request.principal)",
-          ],
-        ],
-      ],
     ],
     [
-      localTest(
-        "small-warning",
-        "tokens < MINIMUM",
-        "tokens < DEFAULT_CONTEXT",
-        "assert_eq!(check(Some(24000),",
-      ),
+      [
+        "bare-address",
+        "a_bare_host_or_ip_uses_http",
+        local,
+        "assert_eq!(base(&address(raw).unwrap())",
+        [[local, 'Url::parse(&format!("http://{raw}"))', "Url::parse(raw)"]],
+      ],
     ],
   ],
   browser: [
@@ -133,8 +65,7 @@ const cases = {
         "unknown-tools",
         "item ? usable(item, answer.minimum)",
         "item ? usable(item, answer.minimum) && item.tools === true",
-        enabled,
-        1,
+        work,
       ),
     ],
     [
@@ -142,8 +73,7 @@ const cases = {
         "confirm-tools",
         "item ? usable(item, answer.minimum)",
         "item ? usable(item, answer.minimum) && (item.tools !== null || window.confirm('Tools?'))",
-        enabled,
-        1,
+        work,
       ),
     ],
     [
@@ -151,12 +81,26 @@ const cases = {
         "small-window",
         "item ? usable(item, answer.minimum)",
         "item ? usable(item, 32000)",
-        enabled,
-        1,
+        work,
       ),
     ],
   ],
   real: [
+    [
+      [
+        "versioned-catalogue",
+        keys,
+        client,
+        '"the catalogue lives under /v1"',
+        [
+          [
+            local,
+            'models.is_none() && url.path() == "/"',
+            'models.is_none() && url.path() == "/v1"',
+          ],
+        ],
+      ],
+    ],
     [
       [
         "provider",
