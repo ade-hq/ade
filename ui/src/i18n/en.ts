@@ -6508,6 +6508,7 @@ export const en = {
     lead: "Each account has its own client folder with its settings, history and sign-in. A new adehq tab gets each client's account: the one chosen for the project, or the default. When there is none or it cannot be used (its folder is missing, or its sign-in is out or expired), the tab opens without it and the client uses the folder your environment points it to, as in a plain terminal.",
     detect: "Look again",
     detecting: "Looking for clients and their folders…",
+    looking: "Looking…",
     detectFailed: "Could not check the clients and their folders.",
     openCode2Description:
       "Current OpenCode. Choose it for new setups and OpenCode 2 plugins.",
