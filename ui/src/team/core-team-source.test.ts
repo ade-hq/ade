@@ -328,7 +328,7 @@ async function follow(core: FakeCore, more: Partial<CoreSource> = {}) {
     flush();
     await tick();
   };
-  return { link, changes, connect };
+  return { source, link, changes, connect };
 }
 
 /** The last change of `kind` the source gave. */
@@ -742,6 +742,58 @@ describe("the core-backed team source", () => {
     flush();
     await tick();
     expect(lastOf(changes, "names")?.roles).toBe(1);
+  });
+
+  test("a changed step has the merge rules read again, also one changed while away (ADE-694)", async () => {
+    const core = new FakeCore();
+    const { source, connect } = await follow(core);
+    const revision = () => source.policyRevision?.(projectId) ?? Number.NaN;
+    const changed = async (project_id: string) => {
+      core.harness.frame({
+        t: "evt",
+        sub: 7,
+        ev: 900,
+        name: "strictness.updated",
+        data: { project_id },
+      } as unknown as ServerFrame);
+      flush();
+      await tick();
+    };
+    // The first read of the page is no change.
+    expect(revision()).toBe(0);
+
+    await changed("01a254bc-f780-7001-8001-0000000000a2");
+    expect(revision()).toBe(0);
+    await changed(projectId);
+    expect(revision()).toBe(1);
+
+    // A role has read of it: who has not is asked again, the rules are not.
+    const steps = () => source.strictness?.revision(projectId);
+    expect(steps()).toBe(1);
+    core.harness.frame({
+      t: "evt",
+      sub: 7,
+      ev: 901,
+      name: "mail.updated",
+      data: {
+        message: {
+          project_id: projectId,
+          task_id: null,
+          kind: "notice",
+          from: { kind: "core" },
+          to: { kind: "role", role_id: "01a254bc-f780-7001-8001-0000000000c1" },
+          notice: { event: "strictness_changed" },
+        },
+      },
+    } as unknown as ServerFrame);
+    flush();
+    await tick();
+    expect(steps()).toBe(2);
+    expect(revision()).toBe(1);
+
+    await connect(null);
+    await connect(new FakeCore());
+    expect(revision()).toBe(2);
   });
 
   test("a question about a task created while away keeps its task (B4, round 2)", async () => {

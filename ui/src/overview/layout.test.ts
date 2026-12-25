@@ -28,6 +28,7 @@ describe("normalizeLayout", () => {
       "models",
       "pm",
       "waiting",
+      "strictness",
       "spend",
     ] satisfies BlockId[]);
     expect(new Set(layout.order).size).toBe(blockIds.length);
@@ -50,16 +51,18 @@ describe("placeBlocks", () => {
     expect(at).toEqual({
       pm: [0, 0, 1, 6],
       waiting: [0, 6, 1, 6],
-      ci: [1, 0, 1, 7],
-      limits: [1, 7, 1, 5],
-      worktree: [2, 0, 1, 12],
-      load: [3, 0, 1, 12],
-      deploy: [4, 0, 1, 12],
-      models: [5, 0, 1, 12],
-      spend: [6, 0, 1, 12],
+      strictness: [1, 0, 1, 12],
+      ci: [2, 0, 1, 7],
+      limits: [2, 7, 1, 5],
+      worktree: [3, 0, 1, 12],
+      load: [4, 0, 1, 12],
+      deploy: [5, 0, 1, 12],
+      models: [6, 0, 1, 12],
+      spend: [7, 0, 1, 12],
     });
     expect(rows).toEqual([
       "minmax(max-content, auto)",
+      "max-content",
       "minmax(max-content, auto)",
       "max-content",
       "max-content",
@@ -94,7 +97,7 @@ describe("placeBlocks", () => {
     expect(ids).not.toContain("limits");
     expect(ids).not.toContain("deploy");
     expect(blocks.find((block) => block.id === "ci")).toMatchObject({
-      row: 1,
+      row: 2,
       column: 0,
     });
   });

@@ -11,6 +11,7 @@ const text = strings.overview;
 export const blockIds = [
   "pm",
   "waiting",
+  "strictness",
   "ci",
   "limits",
   "worktree",
@@ -54,6 +55,14 @@ export const overviewBlocks: readonly BlockSpec[] = [
     span: { columns: 6, rows: 1 },
     minSpan: { columns: 4, rows: 1 },
     hideable: false,
+  },
+  {
+    id: "strictness",
+    title: text.strictness.title,
+    span: { columns: 12, rows: 1 },
+    minSpan: { columns: 4, rows: 1 },
+    hideable: false,
+    compact: true,
   },
   {
     id: "ci",

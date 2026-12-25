@@ -1,0 +1,117 @@
+/* «Строгость» on the overview (StrictnessCard.tsx, ADE-694). */
+
+/* The row lets the pointer through to its button; the list keeps it. */
+.ov-strictness .dropdown {
+  pointer-events: auto;
+}
+
+/* The open list stands over the rest of its card and the cards below. */
+.ov-strictness:has(.dropdown[data-open]) {
+  z-index: 41;
+}
+
+.ov-strictness > :has(.dropdown[data-open]) {
+  z-index: 2;
+}
+
+/* The whole line: what is wrong has no other place in the closed row. */
+.ov-row-summary.ov-strictness-summary {
+  overflow: visible;
+  white-space: normal;
+}
+
+/* Each reason on a line of its own under the description. */
+.ov-strictness-steps .dropdown-option-hint {
+  white-space: pre-line;
+}
+
+/* The button stands higher than the row's line, and on a narrow row it would
+   cover the summary under it. */
+@container (max-width: 30rem) {
+  .ov-strictness .ov-row-end {
+    margin-block: 0;
+  }
+}
+
+/* The five descriptions and the warning are the point of the list, so it is
+   wider than its button. It ends where the button ends, which stands at the
+   window's right edge, and never begins left of the window. */
+@media (min-width: 44rem) {
+  .ov-strictness-steps > .dropdown-popup {
+    --steps-width: min(34rem, calc(100vw - 1rem));
+
+    inset-inline-start: max(
+      0.5rem,
+      calc(
+        var(--dropdown-left, 0px) + var(--dropdown-width, 0px) -
+          var(--steps-width)
+      )
+    );
+    inline-size: var(--steps-width);
+    max-inline-size: none;
+    max-block-size: min(36rem, var(--dropdown-room, 36rem));
+  }
+}
+
+/* The sheet is taller than others, so that all five steps stand in it. */
+@media (max-width: 43.99rem) {
+  .ov-strictness-steps.dropdown:not([data-anchored]) > .dropdown-popup {
+    max-block-size: 85dvh;
+  }
+}
+
+.ov-strictness-note {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border-block-start: 1px solid var(--glass-edge);
+  font-size: var(--text-sm);
+}
+
+.ov-strictness-note > a,
+.ov-strictness-actions > a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--touch-target);
+}
+
+.ov-strictness p {
+  margin: 0;
+}
+
+.ov-strictness-outside {
+  padding-inline-start: 1.875rem;
+  font-size: var(--text-sm);
+}
+
+.ov-strictness-lost {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.ov-strictness-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+
+.ov-strictness > .ov-row-panel > p {
+  font-size: var(--text-sm);
+}
+
+.ov-strictness-branches {
+  display: grid;
+  gap: var(--space-1);
+  margin-block-start: var(--space-2);
+}
+
+.ov-strictness-branches > h4 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 650;
+}
+
+.ov-strictness-branch {
+  font-family: var(--font-terminal);
+  overflow-wrap: anywhere;
+}

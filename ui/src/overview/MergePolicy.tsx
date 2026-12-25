@@ -7,6 +7,7 @@ import {
   createEffect,
   createSignal,
   createUniqueId,
+  untrack,
   useContext,
 } from "solid-js";
 import { ErrorMessage, createAnswerView } from "../core/parts";
@@ -65,17 +66,23 @@ export function MergePolicySettings(props: {
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   const answer = createAnswerView(error, busy);
 
+  // The page saves all its choices at once. Read anew when the step changes
+  // (strictness.md 3): a new target would else bring the old reviewer back.
   createEffect(
-    () => (props.open ? props.projectId : null),
-    (projectId) => {
-      if (!projectId || !source.getPolicy) return;
+    () =>
+      props.open
+        ? ([props.projectId, source.policyRevision?.(props.projectId)] as const)
+        : null,
+    (shown) => {
+      if (!shown || !source.getPolicy) return;
       let active = true;
-      source.getPolicy(projectId).then(
+      source.getPolicy(shown[0]).then(
         (read) => {
           if (active) setPolicy(read);
         },
         (cause: unknown) => {
-          if (active) setError({ cause });
+          // Nobody pressed for a later read, and what was read stays.
+          if (active && !untrack(policy)) setError({ cause });
         },
       );
       return () => {

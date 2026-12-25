@@ -1,8 +1,10 @@
 // What «Ждёт вас» reads from an approval (control.md 5.3): which ones still
 // wait, in what order, and which card offers the second button of 5.4.
 import type { ControlAccount } from "../data/projects-source";
+import { CoreError } from "../ipc/client";
 import type { Common_ControlApproval } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { lacksMaker, type ErrorTexts } from "./errors";
 
 const text = strings.control.waiting;
 
@@ -99,6 +101,27 @@ export function approvalWhy(approval: Common_ControlApproval): string {
     ),
   );
 }
+
+/** What is said when the branch's step changed while its proposal waited (strictness.md 4). */
+export function proposalWithdrawn(
+  approval: Common_ControlApproval,
+  cause: unknown,
+): string | null {
+  const proposed = proposedStep(approval);
+  return proposed &&
+    cause instanceof CoreError &&
+    cause.code === "approval_invalid" &&
+    cause.payload.details.reason === "terms_changed"
+    ? text.strictness.withdrawn(proposed.branch)
+    : null;
+}
+
+/**
+ * control.md 6.2: `conflict` is an approval no longer pending. A step that the
+ * project cannot hold now is refused too, and its request still waits.
+ */
+export const decisionText: ErrorTexts = (code, details) =>
+  code === "conflict" && !lacksMaker(code, details) ? text.gone : undefined;
 
 /** The reasons in the closed row: short, since the opened row says them whole. */
 export function approvalTags(approval: Common_ControlApproval): string[] {

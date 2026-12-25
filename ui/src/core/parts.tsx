@@ -16,10 +16,10 @@ import {
   type CoreActions,
 } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
-import { followInApp } from "../shell/section-list";
+import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import type { Action } from "./action";
-import { describeError, type ErrorTexts } from "./errors";
+import { describeError, lacksMaker, type ErrorTexts } from "./errors";
 import { heldText, holdsHref } from "./holds";
 import "./core.css";
 
@@ -77,6 +77,16 @@ export function LiftHoldLink() {
   );
 }
 
+/** «Добавить аккаунт»: where a step needs a model of another maker. */
+export function AddMakerLink() {
+  const href = settingsHref("accounts");
+  return (
+    <a href={href} onClick={(event) => followInApp(event, href)}>
+      {strings.core.oneMaker.add}
+    </a>
+  );
+}
+
 const refusedByHold = (error: unknown) =>
   error instanceof CoreError &&
   heldText(error.code, error.payload.details) !== undefined;
@@ -112,6 +122,16 @@ export function ErrorMessage(props: {
       <Show when={refusedByHold(props.error)}>
         <p>
           <LiftHoldLink />
+        </p>
+      </Show>
+      <Show
+        when={
+          props.error instanceof CoreError &&
+          lacksMaker(props.error.code, props.error.payload.details)
+        }
+      >
+        <p>
+          <AddMakerLink />
         </p>
       </Show>
       <Show when={props.note}>{(note) => <p>{note()}</p>}</Show>

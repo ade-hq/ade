@@ -68,6 +68,8 @@ import type {
   TeamSource,
 } from "./team-source";
 
+/** The protocol feature of the steps; the core offers it with the journal (strictness.md 8). */
+const STRICTNESS_FEATURE = "strictness";
 /** The protocol feature of the task journal (tasks.md 7.1). */
 export const TASKS_FEATURE = "tasks";
 
@@ -203,6 +205,13 @@ interface Feed {
     Accessor<number>,
     (update: (value: number) => number) => void,
   ];
+  /** Rises when a step has changed, or may have while nobody followed. */
+  policyRevision: [
+    Accessor<number>,
+    (update: (value: number) => number) => void,
+  ];
+  /** Rises when a notice of a changed step was stored, read or closed. */
+  toldRevision: [Accessor<number>, (update: (value: number) => number) => void];
   mergeObservations: Map<string, { key: string | null; revision: number }>;
   taskActions: TaskJournalActions;
 }
@@ -271,6 +280,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         synced: -1,
         required: null,
         actionRevision: createSignal(0),
+        policyRevision: createSignal(0),
+        toldRevision: createSignal(0),
         mergeObservations: new Map(),
         taskActions: createTaskJournalActions({
           projectId,
@@ -702,6 +713,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     // the window was away included.
     if (mail)
       emit(feed, { kind: "questions", questions: questionsOf(feed, mail) });
+    // A step can have changed while the connection was away.
+    if (feed.synced >= 0) feed.policyRevision[1]((revision) => revision + 1);
     // Every row is this connection's: the owner may act and write again.
     feed.synced = epoch;
     feed.actionRevision[1]((revision) => revision + 1);
@@ -785,9 +798,14 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     ) {
       if (event.data.project_id === feed.projectId)
         emit(feed, { kind: "sprintsChanged" });
+    } else if (event.name === "strictness.updated") {
+      if (event.data.project_id === feed.projectId)
+        feed.policyRevision[1]((revision) => revision + 1);
     } else if (event.name === "mail.updated") {
       const mail = event.data.message;
       if (mail.project_id !== feed.projectId) return;
+      if (mail.notice?.event === "strictness_changed")
+        feed.toldRevision[1]((revision) => revision + 1);
       if (mail.task_id) changed(feed, mail.task_id);
       if (mail.task_id && feed.opened.has(mail.task_id))
         refreshDetail(feed, mail.task_id);
@@ -1201,6 +1219,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       feedOf(projectId).required = requiredOf(policy);
       return policyOf(policy);
     },
+    policyRevision: (projectId) => feedOf(projectId).policyRevision[0](),
     async setPolicy(projectId, choices: MergePolicy) {
       const client = await liveClient();
       const base =
@@ -1214,6 +1233,27 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       stored.set(projectId, policy);
       feedOf(projectId).required = requiredOf(policy);
       return policyOf(policy);
+    },
+    strictness: {
+      offered: () =>
+        core.currentClient()?.welcome.features.includes(STRICTNESS_FEATURE),
+      revision(projectId) {
+        const feed = feedOf(projectId);
+        return feed.policyRevision[0]() + feed.toldRevision[0]();
+      },
+      read: async (projectId) =>
+        (await liveClient()).request("strictness.get", {
+          project_id: projectId,
+        }),
+      async set(projectId, step, branch) {
+        const client = untrack(core.currentClient);
+        if (!client) throw new CoreNotReady("disconnected");
+        await prepareOperation("strictness.set", {
+          project_id: projectId,
+          step,
+          ...(branch === undefined ? {} : { branch }),
+        }).attempt(client);
+      },
     },
   };
 }

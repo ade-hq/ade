@@ -1,0 +1,426 @@
+// «Строгость»: how strictly the project's agents work (ADE-694,
+// docs/contracts/strictness.md 4). A row whose list sets the step with the
+// second press; opened, what the step means, who has not heard of a change,
+// and the branches that go by a step of their own.
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onSettled,
+  useContext,
+  type Accessor,
+} from "solid-js";
+import {
+  AddMakerLink,
+  ErrorMessage,
+  createAnswerView,
+  useAway,
+} from "../core/parts";
+import type {
+  Common_AdapterRole,
+  Common_StrictnessPlace,
+  Common_Strictness,
+  Common_StrictnessStep,
+  Common_strictness_get_result,
+} from "../ipc/wire.generated";
+import { Dropdown } from "../shell/Dropdown";
+import { ReviewIcon } from "../shell/icons";
+import { useNotice } from "../shell/notice";
+import { strings } from "../strings";
+import { TeamSourceContext } from "../team/team-source";
+import type { CiReadState } from "./overview-source";
+import { RowBlock, noValue } from "./parts";
+import {
+  branchRefusal,
+  describeStep,
+  lostPlaces,
+  needsMaker,
+  projectPlace,
+  stepName,
+  stepOptions,
+  strictnessSummary,
+  unreadLine,
+  whoChose,
+  type StepChoice,
+  type StepFacts,
+} from "./strictness";
+import "./strictness.css";
+
+const text = strings.overview.strictness;
+const said = strings.control.waiting.strictness;
+
+/** The project's steps as last read; read again as they change. */
+export function createStrictness(
+  projectId: Accessor<string>,
+  open: Accessor<boolean>,
+) {
+  const source = useContext(TeamSourceContext).strictness;
+  // The row stays while no core answers, with what was read last.
+  const offered = createMemo<boolean>(
+    (before = false) => source?.offered() ?? before,
+  );
+  const [shown, setShown] = createSignal<Common_strictness_get_result>();
+  const [failed, setFailed] = createSignal(false);
+  let asked = 0;
+  const read = async () => {
+    if (!source) return;
+    const mine = ++asked;
+    try {
+      const result = await source.read(projectId());
+      if (mine !== asked) return;
+      setShown(() => result);
+      setFailed(false);
+    } catch {
+      if (mine === asked) setFailed(true);
+    }
+  };
+  createEffect(
+    () =>
+      open() && source?.offered()
+        ? ([projectId(), source.revision(projectId())] as const)
+        : null,
+    (now) => {
+      if (now) void read();
+    },
+  );
+  return {
+    offered,
+    shown,
+    failed,
+    read,
+    set: (step: Common_StrictnessStep | null, branch?: string) =>
+      source
+        ? source.set(projectId(), step, branch)
+        : Promise.reject(new Error("The source has no steps")),
+  };
+}
+
+type Strictness = ReturnType<typeof createStrictness>;
+
+/** A branch with a step of its own, or one that waits for its first. */
+interface BranchRow {
+  branch: string;
+  place?: Common_StrictnessPlace;
+}
+
+export function StrictnessCard(props: {
+  strictness: Strictness;
+  roles: readonly Common_AdapterRole[];
+  /** The project has one agent. */
+  alone: boolean;
+  ci?: CiReadState;
+}) {
+  const notice = useNotice();
+  const away = useAway();
+  const branchesId = createUniqueId();
+  const fieldId = createUniqueId();
+  const hintId = createUniqueId();
+  const rowId = createUniqueId();
+  const [expanded, setExpanded] = createSignal(false);
+  /** A branch that was named and has no step yet. */
+  const [added, setAdded] = createSignal<string>();
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
+  let field: HTMLInputElement | undefined;
+
+  const shown = () => props.strictness.shown();
+  const facts = (): StepFacts => ({
+    makers: shown()?.makers ?? [],
+    alone: props.alone,
+  });
+  const project = () => {
+    const read = shown();
+    return read && projectPlace(read)?.strictness;
+  };
+  const branches = createMemo((): BranchRow[] => {
+    const own = (shown()?.places ?? []).flatMap((place) =>
+      place.branch === null ? [] : [{ branch: place.branch, place }],
+    );
+    const name = added();
+    return name && !own.some(({ branch }) => branch === name)
+      ? [...own, { branch: name }]
+      : own;
+  });
+  /** Who chose the project's step, where the closed line does not say it. */
+  const chosenBy = (held: Common_Strictness) => {
+    const read = shown();
+    return read && strictnessSummary(read) !== whoChose(held, true)
+      ? whoChose(held)
+      : undefined;
+  };
+  const blocked = () => {
+    const read = shown();
+    return read && !lostPlaces(read).length ? needsMaker(facts()) : null;
+  };
+
+  /** `control` is where the press was made, so its answer stands there. */
+  const save = async (
+    control: string,
+    step: Common_StrictnessStep | null,
+    branch?: string,
+  ) => {
+    answer.pressed(control);
+    setBusy(true);
+    setError(null);
+    try {
+      await props.strictness.set(step, branch);
+      await props.strictness.read();
+      const named = step
+        ? stepName(step)
+        : said.asProject(stepName(project()?.step));
+      notice.say(
+        branch === undefined
+          ? text.saidProject(named)
+          : `${said.what(branch, named)}.`,
+      );
+      if (branch !== undefined && added() === branch) setAdded(undefined);
+      // The row of the branch has left, and the focus with it.
+      if (branch !== undefined && !step) onSettled(() => field?.focus());
+    } catch (cause) {
+      setError({ cause });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const choose = (choice: StepChoice, branch?: string) => {
+    if (choice === "") return;
+    if (branch === undefined) {
+      if (choice !== "project") void save("project", choice);
+      return;
+    }
+    if (choice !== "project") void save(branchControl(branch), choice, branch);
+    else if (added() === branch) {
+      setError(null);
+      setAdded(undefined);
+      onSettled(() => field?.focus());
+    } else void save(branchControl(branch), null, branch);
+  };
+  const add = () => {
+    const name = field?.value.trim();
+    if (!name || !field) return;
+    setError(null);
+    if (!branches().some(({ branch }) => branch === name)) setAdded(name);
+    field.value = "";
+    onSettled(() => document.getElementById(dropdownId(name))?.focus());
+  };
+
+  const branchControl = (branch: string) => `branch ${branch}`;
+  const dropdownId = (branch: string) => `${rowId}-${branch}`;
+  const refusal = (control: string, branch?: string) => (
+    <Show when={answer.at(control) && error()}>
+      {(failure) => (
+        <ErrorMessage
+          error={failure().cause}
+          place={answer.place}
+          texts={branch === undefined ? undefined : branchRefusal(branch)}
+        />
+      )}
+    </Show>
+  );
+  const unread = () =>
+    unreadLine(shown()?.unread ?? [], props.roles, props.alone);
+
+  return (
+    <RowBlock
+      area="strictness"
+      icon={<ReviewIcon />}
+      title={text.title}
+      summary={(() => {
+        const read = shown();
+        return read ? strictnessSummary(read) : noValue;
+      })()}
+      expanded={expanded()}
+      onToggle={() => setExpanded((open) => !open)}
+      end={
+        <Show when={shown()}>
+          <Dropdown<StepChoice>
+            class="ov-strictness-steps"
+            label={text.title}
+            value={project()?.step ?? ""}
+            options={stepOptions(project()?.step, facts())}
+            disabled={away()}
+            busy={busy()}
+            onChange={(choice) => choose(choice)}
+            note={
+              needsMaker(facts())
+                ? () => (
+                    <p class="ov-strictness-note">
+                      <AddMakerLink />
+                    </p>
+                  )
+                : undefined
+            }
+          />
+        </Show>
+      }
+      outside={
+        <>
+          {/* Over an older reading too: it can be out of date. While the core
+              is away the opened row says that. */}
+          <Show when={props.strictness.failed() && !(shown() && away())}>
+            <p class="ov-strictness-outside" role="alert">
+              {text.readFailed}{" "}
+              <button
+                type="button"
+                class="ov-button quiet"
+                onClick={() => void props.strictness.read()}
+              >
+                {strings.overview.retry}
+              </button>
+            </p>
+          </Show>
+          <For each={lostPlaces(shown() ?? { places: [], makers: [] })}>
+            {(place) => (
+              <div class="ov-strictness-outside ov-strictness-lost">
+                <p>
+                  <Show when={place.branch}>
+                    {(branch) =>
+                      `${said.what(branch(), stepName(place.strictness.step))}. `
+                    }
+                  </Show>
+                  {text.lost}
+                </p>
+                <p class="ov-strictness-actions">
+                  <button
+                    type="button"
+                    class="ov-button"
+                    disabled={busy() || away()}
+                    onClick={() =>
+                      void save("lost", "usual", place.branch ?? undefined)
+                    }
+                  >
+                    {text.setUsual}
+                  </button>
+                  <AddMakerLink />
+                </p>
+              </div>
+            )}
+          </For>
+          {refusal("project")}
+          {refusal("lost")}
+        </>
+      }
+    >
+      <Show when={shown()}>
+        <Show when={away()}>
+          <p class="muted">{text.away}</p>
+        </Show>
+        <Show when={project()} fallback={<p>{text.notChosenText}</p>}>
+          {(held) => (
+            <>
+              <p>{describeStep(held().step, facts(), "long")}</p>
+              <Show when={chosenBy(held())}>
+                {(who) => <p class="muted">{who()}</p>}
+              </Show>
+              <Show
+                when={
+                  held().step === "careful" &&
+                  !props.alone &&
+                  (props.ci === "connect_github" || props.ci === "not_github")
+                }
+              >
+                <p class="muted">{text.noCi}</p>
+              </Show>
+            </>
+          )}
+        </Show>
+        <Show when={unread()}>{(line) => <p>{line()}</p>}</Show>
+        {/* The list skips a step that cannot be chosen, for the keyboard and a
+            screen reader too, so its reason and its way out stand here. */}
+        <Show when={blocked()}>
+          {(why) => (
+            <p class="muted">
+              {text.blocked(stepName("careful"), why().replace("\n", " "))}{" "}
+              <AddMakerLink />
+            </p>
+          )}
+        </Show>
+        <section class="ov-strictness-branches" aria-labelledby={branchesId}>
+          <h4 id={branchesId}>{text.branches}</h4>
+          <Show
+            when={branches().length}
+            fallback={<p class="muted">{text.noBranches}</p>}
+          >
+            <For each={branches()} keyed={(row) => row.branch}>
+              {(row) => (
+                <>
+                  <div class="settings-row">
+                    <span class="settings-row-text">
+                      <span
+                        class="ov-strictness-branch"
+                        id={`${dropdownId(row().branch)}-name`}
+                        translate="no"
+                      >
+                        {row().branch}
+                      </span>
+                      <Show
+                        when={(() => {
+                          const place = row().place;
+                          return place && whoChose(place.strictness);
+                        })()}
+                      >
+                        {(who) => <span class="muted">{who()}</span>}
+                      </Show>
+                    </span>
+                    <Dropdown<StepChoice>
+                      class="ov-strictness-steps"
+                      id={dropdownId(row().branch)}
+                      label={text.title}
+                      labelledBy={`${dropdownId(row().branch)}-name`}
+                      value={row().place?.strictness.step ?? ""}
+                      options={stepOptions(
+                        row().place?.strictness.step,
+                        facts(),
+                        { step: project()?.step },
+                      )}
+                      disabled={away()}
+                      busy={busy()}
+                      onChange={(choice) => choose(choice, row().branch)}
+                    />
+                  </div>
+                  {refusal(branchControl(row().branch), row().branch)}
+                </>
+              )}
+            </For>
+          </Show>
+          <form
+            class="settings-row settings-field"
+            onSubmit={(event) => {
+              event.preventDefault();
+              add();
+            }}
+          >
+            <span class="settings-row-text">
+              <label for={fieldId}>{text.addLabel}</label>
+              <span id={hintId} class="muted">
+                {text.addHint}
+              </span>
+            </span>
+            <span class="settings-field-control">
+              <input
+                id={fieldId}
+                ref={(element) => (field = element)}
+                translate="no"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck={false}
+                aria-describedby={hintId}
+              />
+              <button
+                type="submit"
+                class="ov-button"
+                disabled={busy() || away()}
+              >
+                {text.add}
+              </button>
+            </span>
+          </form>
+        </section>
+      </Show>
+    </RowBlock>
+  );
+}

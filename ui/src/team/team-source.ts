@@ -12,12 +12,14 @@ import type {
   Common_sprint_preview_result,
   Common_TaskBoard,
   Common_TaskCiStanding,
+  Common_StrictnessStep,
   Common_TaskNotDone,
   Common_TaskEvent,
   Common_TaskDetail,
   Common_TaskMail,
   Common_task_create_args,
   Common_task_events_result,
+  Common_strictness_get_result,
   Common_task_update_args,
 } from "../ipc/wire.generated";
 
@@ -716,7 +718,25 @@ export interface TeamSource {
   link?(projectId: string): TeamLink | null;
   /** The project's merge policy; null when the project has none to set. */
   getPolicy?(projectId: string): Promise<MergePolicy | null>;
+  /** Tracked: rises when a step may have changed the policy in force. */
+  policyRevision?(projectId: string): number;
   setPolicy?(projectId: string, policy: MergePolicy): Promise<MergePolicy>;
+  /** How strictly agents work (strictness.md); without it the source has no steps. */
+  strictness?: StrictnessSource;
+}
+
+export interface StrictnessSource {
+  /** Tracked: whether the core knows the steps; undefined while none answers. */
+  offered(): boolean | undefined;
+  /** Tracked: rises when a step changed and when a role has read of it. */
+  revision(projectId: string): number;
+  read(projectId: string): Promise<Common_strictness_get_result>;
+  /** Without a branch the project's own step; null gives it back. */
+  set(
+    projectId: string,
+    step: Common_StrictnessStep | null,
+    branch?: string,
+  ): Promise<void>;
 }
 
 /**
