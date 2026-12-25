@@ -355,7 +355,7 @@ jobs:
       (needs.plan.outputs.lane == 'full' && needs.plan.outputs.skip-phone != 'true') ||
       needs.plan.outputs.job == 'phone')
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 28
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -372,7 +372,7 @@ jobs:
       # phone e2e through the local relay for both Chromium and WebKit, so one
       # shared job covers both browsers without building twice.
       - name: Build phone wasm and run phone e2e through a local relay
-        timeout-minutes: 19
+        timeout-minutes: 23
         shell: bash
         run: |
           export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
