@@ -614,7 +614,8 @@ impl Store {
         else {
             return Ok(None);
         };
-        let failed = !episode.waits_for_a_person()
+        let failed = std::env::var_os("ADE_PROBE_OLD_WAIT").is_none()
+            && !episode.waits_for_a_person()
             && self
                 .try_failed(&episode.role_id, episode.current_generation)?
                 .is_some();
