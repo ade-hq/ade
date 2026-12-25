@@ -1,6 +1,6 @@
 //! Windows: the display adapters on the PCI bus that Plug and Play has present, read from the
-//! registry (local-engines.md 2.2, ADE-26). Adapter LUIDs change at every boot, so the id comes from
-//! the PCI location instead.
+//! registry, with their PCI location from Plug and Play (local-engines.md 2.2, ADE-26). Adapter
+//! LUIDs change at every boot, so the id comes from the PCI location instead.
 
 use super::{GpuBackend, GpuDevice};
 
@@ -17,8 +17,11 @@ const LAST_FUNCTION: u8 = 7;
 struct AdapterValues {
     /// The hardware key under `Enum\PCI`, such as `VEN_1002&DEV_744C&SUBSYS_0E3B1002&REV_C8`.
     hardware: String,
-    /// `LocationInformation`, such as `PCI bus 3, device 0, function 0`.
-    location: String,
+    /// `DEVPKEY_Device_BusNumber` and `DEVPKEY_Device_Address` from Plug and Play, numbers that
+    /// are never translated [cm-property].
+    bus_and_address: Option<(u32, u32)>,
+    /// `LocationInformation` as stored, for an adapter Plug and Play gives no numbers for.
+    location: Option<String>,
     /// `DriverDesc` of the driver key.
     driver_description: Option<String>,
     /// `DeviceDesc` of the device key, such as `@oem12.inf,%amd744c.1%;AMD Radeon RX 7900 XTX`.
@@ -29,7 +32,10 @@ struct AdapterValues {
 
 /// The device of an adapter, or `None` without a location or with a vendor no engine runs on.
 fn adapter_device(values: AdapterValues) -> Option<GpuDevice> {
-    let id = location_id(&values.location)?;
+    let id = match values.bus_and_address {
+        Some((bus, address)) => address_id(bus, address),
+        None => location_id(values.location.as_deref()?),
+    }?;
     let backends = vendor_backends(hardware_vendor(&values.hardware)?)?;
     let name = values
         .driver_description
@@ -67,20 +73,47 @@ fn vendor_backends(vendor: u16) -> Option<Vec<GpuBackend>> {
     }
 }
 
-/// The id of `PCI bus 3, device 0, function 0`. Windows translates the words of this text, so only
-/// its three numbers count, in this order. It names no PCI domain, so the domain is `0`.
+/// The id of Plug and Play's bus number and address; a PCI address holds the device in its high
+/// word and the function in its low word [cm-property].
+fn address_id(bus: u32, address: u32) -> Option<String> {
+    pci_id(
+        u8::try_from(bus).ok()?,
+        u8::try_from(address >> 16).ok()?,
+        u8::try_from(address & 0xffff).ok()?,
+    )
+}
+
+/// The id of a stored `LocationInformation`. The registry usually keeps an indirect text with the
+/// numbers in its last parentheses, `@System32\drivers\pci.sys,#65536;PCI bus %1, device %2,
+/// function %3;(3,0,0)`, and otherwise the finished text, `PCI bus 3, device 0, function 0`, whose
+/// words Windows translates; either way only the three numbers count, in this order.
 fn location_id(location: &str) -> Option<String> {
-    let mut numbers = location
+    let location = location.trim();
+    let numbers = match location
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once('('))
+    {
+        Some((_, numbers)) => numbers,
+        None if location.starts_with('@') => return None,
+        None => location,
+    };
+    let mut numbers = numbers
         .split(|character: char| !character.is_ascii_digit())
         .filter(|part| !part.is_empty());
     let bus: u8 = numbers.next()?.parse().ok()?;
     let device: u8 = numbers.next()?.parse().ok()?;
     let function: u8 = numbers.next()?.parse().ok()?;
-    if numbers.next().is_some() || device > LAST_DEVICE || function > LAST_FUNCTION {
+    if numbers.next().is_some() {
         return None;
     }
-    // The form of the Linux id (local-engines.md 2.2), so one card has one id on both systems.
-    Some(format!("pci:0000:{bus:02x}:{device:02x}.{function:x}"))
+    pci_id(bus, device, function)
+}
+
+/// The id of a card in a PCI slot. Windows names no PCI domain here, so the domain is `0`, in the
+/// form of the Linux id (local-engines.md 2.2): one card has one id on both systems.
+fn pci_id(bus: u8, device: u8, function: u8) -> Option<String> {
+    (device <= LAST_DEVICE && function <= LAST_FUNCTION)
+        .then(|| format!("pci:0000:{bus:02x}:{device:02x}.{function:x}"))
 }
 
 /// The vendor of `VEN_1002&DEV_744C&…`.
@@ -111,7 +144,12 @@ fn memory_bytes(stored: &[u8]) -> Option<u64> {
     }
 }
 
-/// Blocking: a walk of the PCI devices in the registry.
+// Sources read on 2026-12-25:
+// [cm-property] https://learn.microsoft.com/en-us/windows-hardware/drivers/install/devpkey-device-address
+// and https://learn.microsoft.com/en-us/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_get_devnode_propertyw
+
+/// Blocking: a walk of the PCI devices in the registry, and a Plug and Play query for each display
+/// adapter.
 #[cfg(windows)]
 pub(super) fn gpu_devices() -> Vec<GpuDevice> {
     registry::display_adapters()
@@ -161,15 +199,15 @@ mod registry {
                 if !display || !key_exists(&format!(r"{key}\Control")) {
                     continue;
                 }
-                let Some(location) = text(&key, "LocationInformation") else {
-                    continue;
-                };
                 let driver_name = text(&key, "Driver");
                 let driver = driver_name.map(|name| format!(r"{DRIVER_KEYS}\{name}"));
                 let driver = driver.as_deref();
                 adapters.push(AdapterValues {
+                    bus_and_address: super::plug_and_play::bus_and_address(&format!(
+                        r"PCI\{hardware}\{instance}"
+                    )),
+                    location: text(&key, "LocationInformation"),
                     hardware: hardware.clone(),
-                    location,
                     driver_description: driver.and_then(|driver| text(driver, "DriverDesc")),
                     device_description: text(&key, "DeviceDesc"),
                     memory: driver.and_then(memory),
@@ -291,6 +329,51 @@ mod registry {
     }
 }
 
+/// The PCI location of a device that Plug and Play has present.
+#[cfg(windows)]
+mod plug_and_play {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_DevNode_PropertyW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS,
+    };
+    use windows_sys::Win32::Devices::Properties::{
+        DEVPKEY_Device_Address, DEVPKEY_Device_BusNumber, DEVPROP_TYPE_UINT32, DEVPROPTYPE,
+    };
+    use windows_sys::Win32::Foundation::DEVPROPKEY;
+
+    /// The bus number and address of the device `instance` (`PCI\VEN_…\…`), or `None` when it is
+    /// not present or Plug and Play gives no numbers.
+    pub(super) fn bus_and_address(instance: &str) -> Option<(u32, u32)> {
+        let instance: Vec<u16> = OsStr::new(instance).encode_wide().chain([0]).collect();
+        let mut node = 0u32;
+        // SAFETY: the instance id is NUL terminated and the node is written only on success.
+        let status =
+            unsafe { CM_Locate_DevNodeW(&mut node, instance.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) };
+        if status != CR_SUCCESS {
+            return None;
+        }
+        Some((
+            number(node, &DEVPKEY_Device_BusNumber)?,
+            number(node, &DEVPKEY_Device_Address)?,
+        ))
+    }
+
+    fn number(node: u32, key: &DEVPROPKEY) -> Option<u32> {
+        let mut kind: DEVPROPTYPE = 0;
+        let mut value = [0u8; 4];
+        let mut size = value.len() as u32;
+        // SAFETY: the node came from CM_Locate_DevNodeW, and size is the writable byte count of
+        // value.
+        let status = unsafe {
+            CM_Get_DevNode_PropertyW(node, key, &mut kind, value.as_mut_ptr(), &mut size, 0)
+        };
+        (status == CR_SUCCESS && kind == DEVPROP_TYPE_UINT32 && size == 4)
+            .then(|| u32::from_le_bytes(value))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,7 +381,8 @@ mod tests {
     fn adapter(hardware: &str, location: &str, memory: &[u8]) -> AdapterValues {
         AdapterValues {
             hardware: hardware.to_owned(),
-            location: location.to_owned(),
+            bus_and_address: None,
+            location: Some(location.to_owned()),
             driver_description: None,
             device_description: Some("@oem1.inf,%amd744c%;AMD Radeon RX 7900 XTX".to_owned()),
             memory: Some(memory.to_vec()),
@@ -334,6 +418,37 @@ mod tests {
         assert_eq!(location_id("PCI bus 3, device 0, function 8"), None);
         assert_eq!(location_id("PCI bus 256, device 0, function 0"), None);
         assert_eq!(location_id("PCI bus 3, device 0, function 0, 1"), None);
+    }
+
+    /// `LocationInformation` as the registry stores it for the card on bus 3.
+    const STORED_LOCATION: &str =
+        r"@System32\drivers\pci.sys,#65536;PCI bus %1, device %2, function %3;(3,0,0)";
+
+    #[test]
+    fn the_stored_indirect_location_gives_the_numbers_of_its_last_parentheses() {
+        let device = adapter_device(adapter(AMD, STORED_LOCATION, &GIB_24)).unwrap();
+        assert_eq!(device.id, "pci:0000:03:00.0");
+        let moved =
+            r"@System32\drivers\pci.sys,#65536;PCI bus %1, device %2, function %3;(67,31,7)";
+        assert_eq!(location_id(moved).as_deref(), Some("pci:0000:43:1f.7"));
+        let unfilled = r"@System32\drivers\pci.sys,#65536;PCI bus %1, device %2, function %3";
+        assert_eq!(location_id(unfilled), None);
+        assert_eq!(location_id(r"@pci.sys,#65536;PCI bus %1;(3,0)"), None);
+    }
+
+    #[test]
+    fn plug_and_play_numbers_give_the_id_before_any_text() {
+        let mut values = adapter(AMD, STORED_LOCATION, &GIB_24);
+        // Bus 0x43, device 0 in the high word, function 1 in the low word.
+        values.bus_and_address = Some((0x43, 0x0000_0001));
+        assert_eq!(adapter_device(values).unwrap().id, "pci:0000:43:00.1");
+        let mut values = adapter(AMD, "", &GIB_24);
+        values.location = None;
+        values.bus_and_address = Some((3, 0x001f_0007));
+        assert_eq!(adapter_device(values).unwrap().id, "pci:0000:03:1f.7");
+        assert_eq!(address_id(256, 0), None);
+        assert_eq!(address_id(3, 0x0020_0000), None);
+        assert_eq!(address_id(3, 0x0000_0008), None);
     }
 
     #[test]
@@ -377,6 +492,9 @@ mod tests {
     #[test]
     fn an_adapter_without_a_location_or_of_another_vendor_is_left_out() {
         assert_eq!(adapter_device(adapter(AMD, "on the board", &GIB_24)), None);
+        let mut unlocated = adapter(AMD, "", &GIB_24);
+        unlocated.location = None;
+        assert_eq!(adapter_device(unlocated), None);
         assert_eq!(
             adapter_device(adapter("DEV_744C", FIRST_SLOT, &GIB_24)),
             None
