@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
+  accounts,
   addControlCore,
   ago,
   controlRequests,
@@ -11,6 +12,55 @@ import {
 } from "./support/control-core";
 
 test.use({ viewport: { width: 1440, height: 900 } });
+
+test("@chromium replacing a local role leaves the account's model at its default", async ({
+  page,
+}) => {
+  const tab = terminals.find((item) => item.project_id === singleId)!;
+  const role = roles.find((item) => item.project_id === singleId)!;
+  const agent = {
+    ...tab.agent!,
+    client: "open_code2" as const,
+    session: {
+      ...tab.agent!.session,
+      client: "open_code2" as const,
+      id: "ses_fixture",
+      verification: "verified" as const,
+      resumable: true,
+    },
+    model: "ade-local/work",
+    effort: null,
+  };
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    handoverFiles: [],
+    accounts: [{ ...accounts[0], client: agent.client, label: "OpenCode 2" }],
+    roles: [
+      {
+        ...role,
+        client: agent.client,
+        session: agent.session,
+        model: agent.model,
+        effort: null,
+        local: { address: "http://nas:11434/v1", model: "work" },
+      },
+    ],
+    terminals: [{ ...tab, agent, accounts: [] }],
+  });
+  await page.goto(`/?project=${singleId}`);
+  const header = page
+    .getByRole("region", { name: "Агент проекта" })
+    .getByRole("region", { name: "Агент", exact: true });
+  await header.getByRole("button", { name: "Ещё действия" }).click();
+  await header.getByRole("button", { name: "Заменить агента…" }).click();
+  const form = header.getByRole("form", { name: "Заменить агента" });
+  await expect(
+    form.getByRole("combobox", { name: "Модель", exact: true }),
+  ).toContainText("По умолчанию");
+});
 
 test("@chromium a stopped server leaves the model and the refusal on the tab and explains a refused resume", async ({
   page,
