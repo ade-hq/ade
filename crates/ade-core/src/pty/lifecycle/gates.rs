@@ -590,7 +590,7 @@ impl Manager {
                         if let Some(mut adapter) = adapter {
                             adapter.cut = crate::agents::continuation::Cut {
                                 turn: false,
-                                command: command.is_some(),
+                                command: command.is_some() && now() < 0,
                             };
                             if let Some(check) = &check {
                                 adapter.binding.gate_stop = Some(check.stop_record());

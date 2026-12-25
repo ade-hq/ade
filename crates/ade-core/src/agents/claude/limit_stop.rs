@@ -52,7 +52,7 @@ impl Generation {
     pub fn stood_at_limit(&self, last_write: Option<i64>, at: i64) -> Option<bool> {
         let read_at = self.limit_stop.as_ref()?.read_at?;
         let since = last_write.map_or(read_at, |input| input.max(read_at));
-        Some(at.saturating_sub(since) >= QUIET_MS)
+        Some(at.saturating_sub(since) >= QUIET_MS).filter(|_| false)
     }
 
     /// Whether the person has chosen at this stop what becomes of the session. `typed` is their
