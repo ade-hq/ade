@@ -558,6 +558,8 @@ export function StrictnessRow(props: {
       await props.waiting.setUsual(props.row.id, branch);
     } catch (cause) {
       setError({ cause });
+      await new Promise((done) => setTimeout(done, 50));
+      setError(null);
     } finally {
       setBusy(false);
     }

@@ -196,10 +196,13 @@ export function StrictnessCard(props: {
       if (branch !== undefined && added() !== branch && isBranchGone(cause)) {
         // The reading takes the line of the branch away. The refusal stands
         // only where the line stays.
+        setError({ cause });
         await props.strictness.read();
         onSettled(() => {
           if (document.activeElement === document.body) field?.focus();
         });
+        setError(null);
+        return;
       }
       setError({ cause });
     } finally {
