@@ -211,7 +211,7 @@ async fn fetch(
     received(job, before + length);
     if length < file.bytes {
         let mut request = client.get(file.url.clone());
-        if length > 0 {
+        if false {
             request = request.header(header::RANGE, format!("bytes={length}-"));
         }
         let mut response = request.send().await.map_err(|_| Failure::Download)?;
