@@ -930,6 +930,87 @@ test("a line added to the record shows and the rest is not drawn again", async (
   expect(requests.at(-1)?.after).toBeGreaterThan(0);
 });
 
+// ADE-823. An update of the tab is not another tab: the Dialogue is not read
+// anew, so a reader stays where they are.
+test(
+  "a reader above the end keeps the place through an update of the tab (ADE-823)",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await open(page, { width: 1440, height: 700, lines: conversation(60) });
+    const dialogue = page.getByRole("region", { name: "Диалог" });
+    await expect(
+      dialogue.getByText("Готово (59): всё зелёное."),
+    ).toBeInViewport();
+    const log = dialogue.getByRole("log");
+    const drawn = () =>
+      page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          ),
+      );
+    const update = async (state: "running" | "waiting_input") => {
+      const next = roleTab("verified");
+      next.agent!.state = state;
+      await page.evaluate(
+        (value) =>
+          (
+            window as unknown as {
+              ADE_DIALOGUE_NEXT_GENERATION(next: unknown): void;
+            }
+          ).ADE_DIALOGUE_NEXT_GENERATION(value),
+        next,
+      );
+      await expect(page.locator(".role-tab-state")).toHaveAttribute(
+        "data-state",
+        state,
+      );
+      await drawn();
+    };
+
+    const place = await log.evaluate((node) => {
+      node.scrollTop = Math.round((node.scrollHeight - node.clientHeight) / 2);
+      return node.scrollTop;
+    });
+    await drawn();
+    await update("running");
+    expect(await log.evaluate((node) => node.scrollTop)).toBe(place);
+
+    // At the end it goes on following.
+    await log.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    await drawn();
+    await update("waiting_input");
+    await page.evaluate(
+      ({ at }) =>
+        (
+          window as unknown as { ADE_DIALOGUE_APPEND(lines: unknown[]): void }
+        ).ADE_DIALOGUE_APPEND([
+          {
+            offset: 400 * 1000,
+            end: 400 * 1001,
+            items: [
+              {
+                kind: "message",
+                offset: 400 * 1000,
+                n: 0,
+                at,
+                role: "assistant",
+                text: "Новая реплика из записи",
+                truncated: false,
+              },
+            ],
+          },
+        ]),
+      { at },
+    );
+    await expect(
+      dialogue.getByText("Новая реплика из записи"),
+    ).toBeInViewport();
+  },
+);
+
 test("older messages load as the owner reaches the top", async ({ page }) => {
   await open(page, { width: 1440, lines: conversation(60) });
   const dialogue = page.getByRole("region", { name: "Диалог" });
