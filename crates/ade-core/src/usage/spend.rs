@@ -1,7 +1,10 @@
 //! `usage.spend` and `usage.models` (usage.md 3, 4): sums over the ledger, price equivalents
 //! and coverage.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+};
 
 use chrono::{DateTime, Datelike, Months, NaiveDate, Utc};
 
@@ -18,11 +21,12 @@ use crate::{
         usage::{
             CalendarMonth, UsageCalendar, UsageCharges, UsageChargesReason, UsageChargesState,
             UsageCoverage, UsageCoverageClient, UsageCurrency, UsageDimension, UsageEquivalent,
-            UsageEquivalentState, UsageIntake, UsageKind, UsageKindSource, UsageMatrixAmount,
-            UsageMatrixCell, UsageMatrixColumn, UsageMatrixRow, UsageModelKind, UsageModelMeasures,
-            UsageModelRow, UsageModelsArgs, UsageModelsResult, UsageMonthCoverage, UsageOutcomes,
-            UsageOutcomesReason, UsageOutcomesState, UsagePeriod, UsageSpendArgs, UsageSpendKey,
-            UsageSpendMatrix, UsageSpendResult, UsageSpendRow, UsageSpendTotals,
+            UsageEquivalentState, UsageIntake, UsageKind, UsageKindSource, UsageLocalRow,
+            UsageMatrixAmount, UsageMatrixCell, UsageMatrixColumn, UsageMatrixRow, UsageModelKind,
+            UsageModelMeasures, UsageModelRow, UsageModelsArgs, UsageModelsResult,
+            UsageMonthCoverage, UsageOutcomes, UsageOutcomesReason, UsageOutcomesState,
+            UsagePeriod, UsageSpendArgs, UsageSpendKey, UsageSpendMatrix, UsageSpendResult,
+            UsageSpendRow, UsageSpendTotals,
         },
     },
 };
@@ -53,7 +57,7 @@ pub(super) struct Acc {
 }
 
 impl Acc {
-    fn add(&mut self, row: &LedgerRow, table: &RateTable) {
+    fn add_usage(&mut self, row: &LedgerRow) {
         let tokens = &row.tokens;
         self.input = self.input.saturating_add(tokens.input_tokens);
         self.cache_read = self.cache_read.saturating_add(tokens.cache_read_tokens);
@@ -68,6 +72,11 @@ impl Acc {
         self.hours.insert(row.hour);
         self.roles.insert(row.role_id.clone());
         self.projects.insert(row.project_id.clone());
+    }
+
+    fn add(&mut self, row: &LedgerRow, table: &RateTable) {
+        self.add_usage(row);
+        let tokens = &row.tokens;
         match table.lookup(row.client, &row.model, row.hour) {
             Some(rate) => {
                 let prices = &rate.micros_per_mtok;
@@ -162,6 +171,41 @@ impl Acc {
 
     fn rate_ids(&self) -> Vec<String> {
         self.rate_ids.iter().cloned().collect()
+    }
+}
+
+#[derive(Default)]
+struct LocalRows<'a> {
+    rows: BTreeMap<(AccountClient, &'a str, &'a str), Acc>,
+}
+
+impl<'a> LocalRows<'a> {
+    fn collect(&mut self, row: &'a LedgerRow) -> bool {
+        let Some(engine) = row.local_engine.as_deref() else {
+            return false;
+        };
+        self.rows
+            .entry((row.client, engine, &row.model))
+            .or_default()
+            .add_usage(row);
+        true
+    }
+
+    fn finish(self) -> Vec<UsageLocalRow> {
+        let mut rows: Vec<_> = self
+            .rows
+            .into_iter()
+            .map(|((client, engine, model), acc)| UsageLocalRow {
+                client,
+                engine: engine.into(),
+                model: model.into(),
+                tokens: acc.tokens(),
+                counted_tokens: acc.counted(),
+                sessions: acc.sessions.len() as u64,
+            })
+            .collect();
+        rows.sort_by_key(|row| Reverse(row.counted_tokens));
+        rows
     }
 }
 
@@ -581,9 +625,17 @@ fn spend_in_zone(
     let mut groups: BTreeMap<Group, Acc> = BTreeMap::new();
     let mut loose: BTreeMap<Loose, Acc> = BTreeMap::new();
     let mut clients = BTreeSet::new();
+    let mut local = LocalRows::default();
+    let mut observed_hours = None::<(i64, i64)>;
     for row in ledger.iter().filter(in_scope) {
-        total.add(row, table);
         clients.insert(row.client);
+        let (first, last) = observed_hours.get_or_insert((row.hour, row.hour));
+        *first = (*first).min(row.hour);
+        *last = (*last).max(row.hour);
+        if local.collect(row) {
+            continue;
+        }
+        total.add(row, table);
         match args.by {
             UsageDimension::Project => groups
                 .entry(Group::Project(row.project_id.clone()))
@@ -671,8 +723,17 @@ fn spend_in_zone(
     for row in rows.iter().chain(&unallocated) {
         named.extend(row.rate_ids.iter().cloned());
     }
-    let matrix = (args.matrix == Some(true) && args.by == UsageDimension::Project)
-        .then(|| spend_matrix(&rows, ledger.iter().filter(in_scope), &names, table));
+    let matrix = (args.matrix == Some(true) && args.by == UsageDimension::Project).then(|| {
+        spend_matrix(
+            &rows,
+            ledger
+                .iter()
+                .filter(in_scope)
+                .filter(|row| row.local_engine.is_none()),
+            &names,
+            table,
+        )
+    });
     Ok(UsageSpendResult {
         as_of: timestamp(as_of),
         period: args.period,
@@ -682,6 +743,7 @@ fn spend_in_zone(
         total: total.totals(),
         rows,
         unallocated,
+        local: local.finish(),
         coverage: coverage(&launches, &ledger, &clients, filter_args.model.is_some()),
         calendar: Some(UsageCalendar {
             months,
@@ -689,8 +751,8 @@ fn spend_in_zone(
         }),
         month_coverage: calendar_end.map(|(_, end)| UsageMonthCoverage {
             retained_from: (retained_from < end).then(|| timestamp(retained_from)),
-            first_recorded_hour: total.hours.first().copied().map(timestamp),
-            last_recorded_hour: total.hours.last().copied().map(timestamp),
+            first_recorded_hour: observed_hours.map(|(first, _)| timestamp(first)),
+            last_recorded_hour: observed_hours.map(|(_, last)| timestamp(last)),
             launch_history_partial: (from < as_of - TERMINAL_LIFETIME).then_some(true),
         }),
         matrix,
@@ -741,8 +803,12 @@ pub(super) fn models(
     let mut by_model: BTreeMap<(AccountClient, String), (Acc, BTreeMap<String, Acc>)> =
         BTreeMap::new();
     let mut clients = BTreeSet::new();
+    let mut local = LocalRows::default();
     for row in &ledger {
         clients.insert(row.client);
+        if local.collect(row) {
+            continue;
+        }
         let (acc, kinds) = by_model.entry((row.client, row.model.clone())).or_default();
         acc.add(row, table);
         let key = role_keys
@@ -790,6 +856,7 @@ pub(super) fn models(
         from: timestamp(from),
         to: timestamp(to),
         models,
+        local: local.finish(),
         coverage: coverage(&launches, &ledger, &clients, false),
         outcomes: UsageOutcomes {
             state: UsageOutcomesState::Unavailable,

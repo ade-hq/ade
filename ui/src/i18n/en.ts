@@ -5286,6 +5286,10 @@ export const en = {
       legend:
         "Counted tokens and API list-price equivalents. Select a column title to sort projects.",
     },
+    local: {
+      title: "Local models",
+      costNotCounted: "Cost is not counted",
+    },
     taskKindSpend: {
       title: "Task kinds",
       allTime: "All time",

@@ -3029,6 +3029,7 @@ export type Common_usage_spend_result = {
   total: Common_UsageSpendTotals;
   rows: Common_UsageSpendRow[];
   unallocated: Common_UsageSpendRow[];
+  local?: Common_UsageLocalRow[];
   coverage: Common_UsageCoverage;
   rates: Common_UsageRate[];
   calendar?: Common_UsageCalendar;
@@ -3050,6 +3051,7 @@ export type Common_usage_models_result = {
   from: Common_Timestamp;
   to: Common_Timestamp;
   models: Common_UsageModelRow[];
+  local?: Common_UsageLocalRow[];
   coverage: Common_UsageCoverage;
   outcomes: Common_UsageOutcomes;
   rates: Common_UsageRate[];
@@ -4798,6 +4800,7 @@ export type Common_AdapterUsageBucket = {
   account_id: Common_Uuid7 | null;
   session_id: Common_AdapterVendorSessionId | null;
   model: string | null;
+  local_engine?: string;
   hour: Common_Timestamp;
   tokens: Common_AdapterTokens;
   cost_usd_estimate: number | null;
@@ -5472,6 +5475,15 @@ export type Common_UsageSpendRow = {
   rate_ids: Common_UsageRateIds;
   charges?: Common_UsageCharges;
 } & Common_UsageSpendTotals;
+
+export type Common_UsageLocalRow = {
+  client: Common_AccountClient;
+  engine: string;
+  model: string;
+  tokens: Common_AdapterTokens;
+  counted_tokens: number;
+  sessions: number;
+};
 
 export type Common_UsageCoverage = {
   model_filter_ignored: boolean;
