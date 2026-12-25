@@ -120,7 +120,7 @@ impl Folders {
 
     fn gives_way(&self, folder: &Path) -> bool {
         let state = self.state.lock().expect("folders poisoned");
-        state.stopping || state.wanted.contains(folder)
+        state.stopping
     }
 
     /// The client in `folder` was given up. Who waits for its end hears so at once.
