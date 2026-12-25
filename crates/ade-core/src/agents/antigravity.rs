@@ -669,6 +669,7 @@ impl Generation {
             kind: TaskKind::Other,
             since: now,
             listens: false,
+            awaits_more: false,
         });
         let named = Named {
             tasks: tasks.into_iter().collect(),

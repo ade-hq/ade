@@ -23,6 +23,7 @@ use crate::{
     },
 };
 
+mod background;
 mod compaction;
 mod listening;
 mod own_command;

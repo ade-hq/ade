@@ -12,7 +12,8 @@ import {
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
-import { createStopClock, holderMark } from "../team/stop";
+import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
+import { backgroundWords } from "./background";
 import {
   AccountPlanStatus,
   roleTitle,
@@ -161,9 +162,14 @@ type RoleTarget = { role_id: string; expect_generation: number };
 /**
  * What every place that names a role's state shows (adapters.md 6.1): a lost
  * tab, a limit that has reset while the agent stands and a resumed session that
- * did not go on (waiting.md), a confirmed idle session as «Свободен», otherwise the agent's display state.
+ * did not go on (waiting.md), work that goes on in the background, a confirmed
+ * idle session as «Свободен», otherwise the agent's display state. With `now`
+ * a background command has its minutes.
  */
-export function roleStateLabel(terminal: Common_Terminal): string {
+export function roleStateLabel(
+  terminal: Common_Terminal,
+  now?: number,
+): string {
   const agent = terminal.agent;
   if (terminal.state === "lost") return text.lost;
   if (!agent) return text.state.unknown;
@@ -172,6 +178,8 @@ export function roleStateLabel(terminal: Common_Terminal): string {
   if (terminal.waits?.reason === "resumed_idle")
     return strings.terminal.single.waiting.resumed_idle;
   if (awaitsFirstMessage(terminal)) return text.firstMessage;
+  // Claude Code confirms idle beside a running command, too.
+  if (terminal.background) return backgroundWords(terminal.background, now);
   if (agent.state === "waiting_input" && agent.idle_confirmed_at)
     return text.idle;
   return text.state[agent.state];
@@ -957,7 +965,10 @@ export function RoleTabHeader(props: {
       : count;
   };
   const limitUnknown = () => limitUnread() && !reachedLimit();
-  const badge = () => blocked() ?? roleStateLabel(props.terminal);
+  const stateClock = createMinuteClock(() =>
+    Boolean(props.terminal.background),
+  );
+  const badge = () => blocked() ?? roleStateLabel(props.terminal, stateClock());
   const limit = () => {
     // The badge of the state says it already.
     if (reachedLimit())

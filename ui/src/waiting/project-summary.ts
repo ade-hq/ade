@@ -30,7 +30,9 @@ export type StandReason =
 
 /** What an agent does while it neither stands nor works. */
 export type RestState =
-  Exclude<ProjectAgent["state"], "starting" | "running"> | "first_message";
+  | Exclude<ProjectAgent["state"], "starting" | "running">
+  | "first_message"
+  | `background_${NonNullable<ProjectAgent["background"]>}`;
 
 type Doing =
   | {
@@ -98,10 +100,12 @@ function doing(terminal: Common_Terminal, tasks: Tasks): Doing | null {
   if (state === "starting" || agent.state === "starting")
     return { kind: "works", state: "starting" };
   if (agent.state === "running") return { kind: "works", state: "running" };
-  return {
-    kind: "rests",
-    state: awaitsFirstMessage(terminal) ? "first_message" : agent.state,
-  };
+  if (awaitsFirstMessage(terminal))
+    return { kind: "rests", state: "first_message" };
+  // It has not finished, so it is not one of the free ones.
+  if (terminal.background)
+    return { kind: "rests", state: `background_${terminal.background.kind}` };
+  return { kind: "rests", state: agent.state };
 }
 
 /** Those the owner must answer first, then whoever has stood the longest. */

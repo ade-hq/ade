@@ -69,9 +69,9 @@ use crate::{
         envelope::Success,
         events::SubscriptionData,
         terminals::{
-            AckArgs, AttachArgs, AttachResult, DetachResult, InputArgs, ListArgs, ListResult, Mode,
-            RenameArgs, ResizeArgs, ResizeResult, Signal, SignalArgs, SignalResult, State,
-            Survivors, Terminal, TerminalResult,
+            AckArgs, AttachArgs, AttachResult, Background, DetachResult, InputArgs, ListArgs,
+            ListResult, Mode, RenameArgs, ResizeArgs, ResizeResult, Signal, SignalArgs,
+            SignalResult, State, Survivors, Terminal, TerminalResult, WaitReason,
         },
     },
 };
@@ -686,6 +686,7 @@ impl Manager {
             store.save_claude(&report.terminal_id, &state)?;
             if state.binding != before.binding
                 || state.context_used_percent != before.context_used_percent
+                || state.turn.background() != before.turn.background()
             {
                 process.adapter_dirty.store(true, Ordering::Release);
             }
@@ -1099,6 +1100,24 @@ impl Manager {
                 },
                 now(),
             )?;
+            // Whatever waits for the person goes first. A letter does not: the tab's header keeps
+            // the agent's state beside it (waiting.md 2).
+            let waits = &terminal.waits;
+            terminal.background = adapter
+                .turn
+                .background()
+                .filter(|_| {
+                    terminal.state == State::Running
+                        && adapter.binding.client == AccountClient::ClaudeCode
+                        && adapter.binding.state == AdapterState::WaitingInput
+                        && waits
+                            .as_ref()
+                            .is_none_or(|wait| wait.reason == WaitReason::Unread)
+                })
+                .map(|(kind, since)| Background {
+                    kind,
+                    since: crate::supervisor::timestamp(since),
+                });
             let binding = &mut adapter.binding;
             if let Some(id) = &binding.session.id
                 && binding.session.verification == AdapterVerification::Verified

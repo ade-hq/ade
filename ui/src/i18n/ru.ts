@@ -1821,6 +1821,13 @@ export const ru: typeof en = {
       idle: "Свободен",
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Ждёт первого сообщения",
+      /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
+      background: {
+        command: "Ждёт фоновую команду",
+        commandFor: (minutes: number) =>
+          `Ждёт фоновую команду, ${numbers.format(minutes)} мин`,
+        unknown: "Идёт фоновая работа",
+      },
       /** ADE-413: сначала последствие, потом причина, потом что сделать. */
       hookStatus: {
         chip: "Работа не видна",
@@ -4452,6 +4459,11 @@ export const ru: typeof en = {
       noBranch: "без ветки",
       noAgent: "агент не запущен",
       firstMessage: "ждёт первого сообщения",
+      /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
+      background: {
+        command: "ждёт фоновую команду",
+        unknown: "идёт фоновая работа",
+      },
       agentState: {
         starting: "запускается",
         running: "работает",

@@ -23,6 +23,7 @@ import { createPress, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
 import {
+  createMinuteClock,
   createStopClock,
   holderMark,
   type HolderWarning,
@@ -117,6 +118,7 @@ function RoleRow(props: {
   const agent = () => props.terminal.agent!;
   const control = useRoleControl(() => agent().role_id);
   const title = () => rosterTitle(props.terminal.title, control());
+  const now = createMinuteClock(() => Boolean(props.terminal.background));
   const { bound, account } = createRoleAccount(
     props.controls,
     () => props.terminal,
@@ -184,7 +186,7 @@ function RoleRow(props: {
         <span class="agent-row-state">
           <span class="agent-state" data-tone={rosterTone(props.terminal)}>
             <span class="state-dot" aria-hidden="true" />
-            <span>{roleStateLabel(props.terminal)}</span>
+            <span>{roleStateLabel(props.terminal, now())}</span>
           </span>
         </span>
         <span class="agent-row-task" translate="no" title={props.terminal.cwd}>
