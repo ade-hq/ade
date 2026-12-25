@@ -494,6 +494,34 @@ impl Service {
             .start_verdict(row.account.limits.as_ref(), now())
     }
 
+    /// `recovery_route` for a new session that the plan is about to begin on another account, with
+    /// the reason for which a move leaves that account out. As for a move, a client that has just
+    /// been asked and ends soon is waited for.
+    pub(crate) fn check_new_session(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> Result<()> {
+        self.route(row, cwd, billing, Start::Automatic)
+            .map_err(|(passes, reason)| {
+                let mut refusal = skipped(
+                    &row.account.id,
+                    match reason {
+                        "home" => MoveSkipReason::Home,
+                        "sign_in" => MoveSkipReason::SignedOut,
+                        "metered" => MoveSkipReason::Metered,
+                        "billing_route" => MoveSkipReason::BillingRouteUnknown,
+                        _ => MoveSkipReason::ReadingUnknown,
+                    },
+                );
+                if passes {
+                    refusal.details.insert(UNANSWERED.into(), json!(true));
+                }
+                refusal
+            })
+    }
+
     /// The billing route and the sign-in an unattended launch on the saved
     /// account would use, by the checks a move applies to its target
     /// (accounts.md 5.3): a usable home, a subscription without overage, a
@@ -505,9 +533,19 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> std::result::Result<(), (bool, &'static str)> {
+        self.route(row, cwd, billing, Start::Again)
+    }
+
+    fn route(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+        start: Start,
+    ) -> std::result::Result<(), (bool, &'static str)> {
         self.recovery_route_stands(row, cwd, billing)?;
         let live = match row.account.client {
-            AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, Start::Again) {
+            AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
                 Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
                 Ok(Live::Nobody) => return Err((false, "sign_in")),
                 // No answer from the client: ask again at the next check.

@@ -884,6 +884,24 @@ impl Store {
         )
     }
 
+    /// Whether the role holds a task given for work or review, or has handed it in and can get it
+    /// back: the newest assignment of its purpose on an open task, unless that was taken from it.
+    pub(crate) fn task_in_hand(&self, role: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM task_assignments a JOIN tasks t ON t.id = a.task_id
+                 WHERE a.role_id = ?1 AND t.state = 'open' AND a.purpose IN ('work','review')
+                   AND (a.ended_at IS NULL
+                        OR json_extract(a.\"end\", '$.reason') IN ('returned','reviewed'))
+                   AND NOT EXISTS (
+                       SELECT 1 FROM task_assignments later
+                       WHERE later.task_id = a.task_id AND later.purpose = a.purpose
+                         AND (later.started_at, later.id) > (a.started_at, a.id)))",
+            [role],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The state of every task the role worked on, including ended assignments.
     pub(crate) fn task_history_open(&self, role: &str) -> Result<Option<bool>, StoreError> {
         Ok(self.connection.query_row(
