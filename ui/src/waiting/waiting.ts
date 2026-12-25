@@ -442,9 +442,9 @@ export function createWaiting(source: ProjectsSource) {
     feeds().get(task.project_id)?.notDone?.refresh();
   }
   /**
-   * «Обычно» for the project or a branch whose second provider is gone. The
-   * refusal of a deleted branch comes after a new reading, which takes its line
-   * away: only a line that stays has room for it.
+   * «Обычно» for the project or a branch whose second provider is gone. It ends
+   * with a new reading, which takes the line away, so that nobody presses twice
+   * and the refusal of a deleted branch stands only where its line stays.
    */
   async function setUsual(
     projectId: string,
@@ -463,7 +463,7 @@ export function createWaiting(source: ProjectsSource) {
       if (isBranchGone(cause)) await readAgain();
       throw cause;
     }
-    readAgain();
+    await readAgain();
   }
   const first = takeNamedRow();
   const [named, setNamed] = createSignal(first?.id);

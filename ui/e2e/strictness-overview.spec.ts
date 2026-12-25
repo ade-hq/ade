@@ -20,6 +20,7 @@ import {
   changeAccounts,
   everShown,
   failReads,
+  holdReads,
   putTasks,
   stepsAsked,
   stepsSet,
@@ -201,6 +202,42 @@ test(
       { ...unfinished, board: { ...board, archived_at: ago(0) } },
     ]);
     await expect(list).toHaveCount(0);
+  },
+);
+
+// Event: the person presses twice, since the row still stands while the steps
+// are read again.
+test(
+  "a second press sends nothing before the steps are read again",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { row } = await open(
+      page,
+      {},
+      { [teamId]: careful(true, "test-server") },
+    );
+    const team = row(teamId);
+    await team.getByRole("button", { name: lostText }).click();
+    const usual = team.getByRole("button", { name: "Поставить «Обычно»" });
+    await expect(usual).toHaveCount(2);
+    // The projects are read one after another, so the held answers must be
+    // none of the first ones.
+    await expect
+      .poll(() => stepsAsked(page))
+      .toEqual(expect.arrayContaining([teamId, storeId]));
+    const reads = () => stepsAsked(page).then((ids) => ids.length);
+    const before = await reads();
+    await holdReads(page, true);
+    await usual.first().click();
+    // The step is set by now: the page asks again only after that answer.
+    await expect.poll(reads).toBe(before + 1);
+    // Without Playwright's own wait for a button that is free.
+    await usual.first().click({ force: true });
+    await usual.nth(1).click({ force: true });
+    await holdReads(page, false);
+    await expect(usual).toHaveCount(1);
+    expect(await stepsSet(page)).toEqual([{ step: "usual" }]);
+    await expect(usual).not.toHaveAttribute("aria-disabled");
   },
 );
 

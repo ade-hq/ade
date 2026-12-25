@@ -818,12 +818,15 @@ describe("the core-backed team source", () => {
     expect(steps()).toBe(1);
     await say("account.added", { account: { id: "a2" } });
     expect(steps()).toBe(2);
-    // Antigravity has the second maker once its limits name the group, and
-    // the readings after that change nothing.
+    // Antigravity has the second maker while its limits name the group. The
+    // first event of an account counts, since nobody knows what it had.
     for (const [group, revision] of [
-      ["Gemini Models", 2],
-      ["Claude and GPT models", 3],
-      ["Claude and GPT models", 3],
+      ["Gemini Models", 3],
+      ["Gemini Models", 3],
+      ["Claude and GPT models", 4],
+      ["Claude and GPT models", 4],
+      ["Gemini Models", 5],
+      ["Gemini Models", 5],
     ] as const) {
       const limits = { windows: [{ name: `${group}.weekly` }] };
       await say("account.updated", {
@@ -834,9 +837,9 @@ describe("the core-backed team source", () => {
     const allows = (project_id: string) =>
       say("account.project.updated", { settings: { project_id } });
     await allows("01a254bc-f780-7001-8001-0000000000a2");
-    expect(steps()).toBe(3);
+    expect(steps()).toBe(5);
     await allows(projectId);
-    expect(steps()).toBe(4);
+    expect(steps()).toBe(6);
     expect(source.policyRevision?.(projectId)).toBe(0);
   });
 

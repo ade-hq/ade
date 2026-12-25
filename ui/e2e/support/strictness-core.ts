@@ -25,6 +25,8 @@ type Steps = {
   publish: (name: string, data: object) => void;
   /** `strictness.get` is refused. */
   failing: boolean;
+  /** While set, the answers to `strictness.get` wait here. */
+  held?: (() => void)[];
   /** Ends the connection, and the core stays away. */
   cut: () => void;
 };
@@ -134,9 +136,11 @@ export const addSteps = (
           });
         if (op === "strictness.get") {
           steps.asked.push(project_id);
-          return steps.failing
-            ? refuse("unavailable", { dependency: "git" })
-            : reply(structuredClone(read));
+          const tell = () =>
+            steps.failing
+              ? refuse("unavailable", { dependency: "git" })
+              : reply(structuredClone(read));
+          return steps.held ? steps.held.push(tell) : tell();
         }
         const asked = args as {
           project_id: string;
@@ -252,6 +256,15 @@ export const putTasks = (page: Page, tasks: Common_TaskSummary[]) =>
     steps.tasks = tasks;
     steps.publish("task.updated", { task: tasks[0], event: null });
   }, tasks);
+
+/** From now on `strictness.get` has no answer, until this is called with false. */
+export const holdReads = (page: Page, hold: boolean) =>
+  page.evaluate((hold) => {
+    const steps = (window as unknown as StepsWindow).ADE_STEPS;
+    const held = steps.held ?? [];
+    steps.held = hold ? held : undefined;
+    if (!hold) for (const tell of held) tell();
+  }, hold);
 
 /** Tells whether the text has stood on the page since, even for a moment. */
 export async function everShown(page: Page, text: string) {

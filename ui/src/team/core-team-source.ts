@@ -88,8 +88,8 @@ const HOSTED_MODELS = "Claude and GPT models";
  * every event for it.
  */
 export function watchMakers(projectId: string) {
-  /** The Antigravity accounts whose limits name that group. */
-  const hosted = new Set<string>();
+  /** Whether the limits of an Antigravity account named that group when last seen. */
+  const hosted = new Map<string, boolean>();
   return (event: EventFrame): boolean => {
     if (!("sub" in event)) return false;
     if (event.name === "account.removed") return true;
@@ -97,18 +97,17 @@ export function watchMakers(projectId: string) {
       return event.data.settings.project_id === projectId;
     if (event.name !== "account.added" && event.name !== "account.updated")
       return false;
-    // Antigravity counts as Anthropic too only once its limits have the group
-    // (strictness.md 2), which is after the account was added.
     const { id, client, limits } = event.data.account;
-    const had = hosted.has(id);
-    const has =
-      client === "antigravity" &&
-      Boolean(
-        limits?.windows.some(({ name }) => name.startsWith(HOSTED_MODELS)),
-      );
-    if (has) hosted.add(id);
-    else hosted.delete(id);
-    return event.name === "account.added" || (has && !had);
+    if (client !== "antigravity") return event.name === "account.added";
+    // It counts as Anthropic too only while its limits have the group
+    // (strictness.md 2). An account not seen yet can have changed while there
+    // was no connection.
+    const had = hosted.get(id);
+    const has = Boolean(
+      limits?.windows.some(({ name }) => name.startsWith(HOSTED_MODELS)),
+    );
+    hosted.set(id, has);
+    return event.name === "account.added" || has !== had;
   };
 }
 
