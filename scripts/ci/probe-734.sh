@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Probe (ADE-734), never merged.
+set -uo pipefail
+samples="$RUNNER_TEMP/shm.txt"
+case "$1" in
+sample)
+  while sleep 1; do
+    used=$(df -k --output=used /dev/shm | tail -1)
+    free=$(awk '/^MemAvailable/ {print $2}' /proc/meminfo)
+    echo "$(date +%T) ${used// /} $free $(pgrep -c rustc)"
+  done
+  ;;
+report)
+  # In MiB: the folder's peak with the free memory at that moment, and the least free memory.
+  awk 'NF == 4 {n++
+      if ($2 > peak) {peak = $2; at = $1; beside = $3}
+      if (!least || $3 < least) {least = $3; when = $1; held = $2; rustc = $4}
+      if ($4 == 0 && (!run || $3 < run)) {run = $3; ran = $1}}
+    END {printf "PROBE734 %d samples; folder peak %.0f MiB at %s with %.0f MiB free; least free %.0f MiB at %s with folder %.0f MiB and %d rustc; least free without rustc %.0f MiB at %s\n",
+      n, peak/1024, at, beside/1024, least/1024, when, held/1024, rustc, run/1024, ran}' "$samples"
+  echo "PROBE734 left in the folder: $(du -sm "$TMPDIR" | cut -f1) MiB, $(find "$TMPDIR" -mindepth 1 -maxdepth 1 | wc -l) entries"
+  free -m
+  ;;
+stall)
+  bin=$(find "$PWD/target/debug" -type f -perm -u+x -name 'conformance-*' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2)
+  echo "PROBE734 binary $bin"
+  command -v dmsetup >/dev/null || sudo apt-get install -y dmsetup >/dev/null
+  truncate -s 1G "$RUNNER_TEMP/disk.img"
+  loop=$(sudo losetup -f --show "$RUNNER_TEMP/disk.img")
+  sudo dmsetup create probe734 --table "0 $(sudo blockdev --getsz "$loop") linear $loop 0"
+  sudo mkfs.ext4 -q /dev/mapper/probe734
+  # The default folder of the tests' files is now on a disk that can be stopped.
+  sudo mount /dev/mapper/probe734 /tmp && sudo chmod 1777 /tmp
+  cases() { (cd crates/ade-core && "$@" "$bin" accounts_registry::antigravity_) 2>&1; }
+  wrong=0
+  check() { # <what> <expected: ok|FAILED> <output>
+    result=$(grep -o 'test result: [A-Za-z]*\. [0-9]* passed; [0-9]* failed' <<<"$3")
+    opening=$(grep 'did not finish initialization' <<<"$3" | grep -c '"state":"opening"')
+    echo "PROBE734 $1: $result, $opening on opening"
+    [[ $result == "test result: $2."* ]] || { wrong=1; tail -30 <<<"$3" | cut -c1-300; }
+  }
+  stopped() {
+    sync -f /tmp
+    sudo dmsetup suspend --noflush --nolockfs probe734
+    (sleep 9; sudo dmsetup resume probe734) &
+    output=$(cases "$@")
+    wait
+  }
+  check "disk runs, default folder" ok "$(cases env -u TMPDIR)"
+  for round in 1 2; do
+    stopped env -u TMPDIR
+    check "disk stopped, default folder, round $round" FAILED "$output"
+    stopped env "TMPDIR=$TMPDIR"
+    check "disk stopped, folder in memory, round $round" ok "$output"
+  done
+  sudo umount /tmp
+  exit $wrong
+  ;;
+esac
