@@ -1489,3 +1489,50 @@ for (const language of ["ru", "en"] as const)
       },
     );
   }
+
+// Probe only: the two rows of ADE-835 for the PM.
+test("probe-835 frames", async ({ page }) => {
+  const words = "попытка после сброса лимита не удалась, запустите агента";
+  const list = [
+    {
+      reason: "gate_stop",
+      record: {
+        evidence: "adapter_state",
+        gate: "five_hour_share",
+        try_failed: true,
+      },
+      state: "ended",
+      waits: {
+        id: "try_failed:1",
+        reason: "try_failed",
+        since: ago(3),
+      },
+      words: { ru: words, en: words },
+    },
+  ] as Stop[];
+  const pages = [
+    ["list", "/?section=overview"],
+    ["card", "/?section=projects"],
+    ["agents", `/?project=${teamId}&tab=agents`],
+    ["tasks", `/?project=${teamId}&tab=tasks`],
+    ["overview", `/?project=${teamId}&tab=overview`],
+  ] as const;
+  await open(page, "ru", 390, 844, "agents", list);
+  for (const [width, height] of [
+    [390, 844],
+    [1440, 900],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    for (const [name, url] of pages) {
+      await page.goto(url);
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      await page.waitForTimeout(1500);
+      const seen = await page.getByText("не удалась").count();
+      console.log(`probe-835 ${name} ${width}: rows with the words ${seen}`);
+      await page.screenshot({
+        path: `../artifacts/probe-835/${name}-${width}.png`,
+        fullPage: true,
+      });
+    }
+  }
+});
