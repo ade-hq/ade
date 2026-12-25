@@ -323,7 +323,7 @@ const words = {
     signIn: "Войти",
     more: "Действия: OpenCode 2",
     keyHelp: "Как настроить ключ",
-    done: "Вход настроен",
+    done: "Вход выполнен",
     key: "Ключ API, оплата по использованию",
     keyNote:
       "adehq не хранит ключи. После добавления нажмите «Войти» и введите ключ в терминале: его сохранит сам OpenCode.",
@@ -343,7 +343,7 @@ const words = {
     signIn: "Sign in",
     more: "Actions: OpenCode 2",
     keyHelp: "How to set up the key",
-    done: "Sign-in set up",
+    done: "Signed in",
     key: "API key, pay per use",
     keyNote:
       "adehq keeps no keys. After adding, press Sign in and type the key in the terminal: OpenCode itself keeps it.",
