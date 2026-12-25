@@ -7655,6 +7655,7 @@ export const en = {
         settling: "for the old process to end",
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
+        sign_in: "for a sign-in to the account",
         account_held: "for the account's hold to end",
         model_overloaded: "for the provider's model to have capacity",
         project_paused: "for the project's pause to be lifted",
@@ -7662,6 +7663,9 @@ export const en = {
         session_open: "until the conversation ends in the project terminal",
       } as Record<string, string>,
       waitingFor: (reason: string) => `Waiting ${reason}`,
+      /** `waiting.sign_in` with the name of the account. */
+      waitingSignIn: (account: string) =>
+        `for a sign-in to the account “${account}”`,
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
         starting: "adehq is starting the agent again",
@@ -7680,6 +7684,9 @@ export const en = {
           session_open: "Close this conversation in the project terminal.",
           sign_in: "Sign in to the account.",
         } as Record<string, string>,
+        /** `act.sign_in` with the name of the account. */
+        signInTo: (account: string) =>
+          `Sign in to the account “${account}”: Settings, Accounts.`,
         /** `button` is the name of the tab's own button. */
         press: (button: string) => `Press ${button}.`,
       },

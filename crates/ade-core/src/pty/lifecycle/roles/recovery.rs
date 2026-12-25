@@ -147,6 +147,47 @@ struct ExactResume {
     plan: Option<EffectiveAccountPlan>,
 }
 
+/// A wait for numbers or for room while the account that a move left is signed out is a wait for
+/// its sign-in: no number comes of it, and no time is promised. A known end of another account
+/// stays with the wait, which lives to it.
+fn or_sign_in(
+    store: &SharedStore,
+    episode: &Episode,
+    attempt: Attempt,
+    seen: &mut Option<i64>,
+) -> Attempt {
+    let Attempt::Wait {
+        reason: "limit" | "reading" | "gate",
+        until,
+        evidence,
+        ..
+    } = attempt
+    else {
+        return attempt;
+    };
+    let guard = store.lock().expect("store poisoned");
+    // Where the agents are not moved, that sign-in would not bring this one there.
+    if !matches!(guard.moves_by_itself(&episode.project_id), Ok(true)) {
+        return attempt;
+    }
+    let Ok(Some(left)) = duty::left_bound(&guard, episode) else {
+        return attempt;
+    };
+    if !matches!(duty::signed_out(&guard, &left.account), Ok(true)) {
+        return attempt;
+    }
+    let Ok(Some(row)) = guard.account(&left.account) else {
+        return attempt;
+    };
+    *seen = Some(row.changed_at());
+    Attempt::Wait {
+        reason: "sign_in",
+        until,
+        evidence,
+        account: Some(left.account),
+    }
+}
+
 /// What the billing route and sign-in checks of an account depended on.
 fn route_key(row: &AccountRecord) -> String {
     let account = &row.account;
@@ -431,7 +472,10 @@ impl Admission {
         episode.target_generation = Some(row.generation);
         episode.account_id = Some(self.account_id.clone());
         episode.wait_reason = None;
-        episode.wait_due_at = None;
+        // While the try runs: whether the reset of an account that a move left was proven as it
+        // began (`duty::attempt_failed`).
+        episode.wait_due_at =
+            duty::proven_reset(service, store, &episode).map_err(store_failure)?;
         episode.wait_started_at = None;
         episode.probe = 0;
         episode.due_at = None;
@@ -591,6 +635,7 @@ impl Manager {
                 Attempt::GiveUp(reason)
             }
         };
+        let attempt = or_sign_in(store, episode, attempt, &mut seen);
         #[cfg(test)]
         self.pass_gate(&episode.role_id);
         (attempt, seen)
@@ -663,20 +708,74 @@ impl Manager {
         heard: &mut Heard,
     ) -> Result<Attempt> {
         let operations = self.project_role_operations(&episode.project_id);
-        let _order = operations.lock().expect("role operations poisoned");
+        let mut order = Some(operations.lock().expect("role operations poisoned"));
         let writer = if duty.is_some() {
             RecoverySource::Duty
         } else {
             RecoverySource::Core
         };
-        let checked = {
+        let checks = || {
             let mut guard = store.lock().expect("store poisoned");
-            self.recovery_checks(service, &mut guard, episode, writer)?
+            self.recovery_checks(service, &mut guard, episode, writer)
         };
-        let exact = match checked {
+        let mut exact = match checks()? {
             Ok(checked) => checked,
             Err(attempt) => return Ok(attempt),
         };
+        // The bound that a move left has reset: an account with room comes before another try
+        // where the move put the agent. With none, or with others that only wait for an overloaded
+        // model, that one is checked as ever, and its own wait is weighed against theirs there.
+        // One that is signed out has no reset to wait for.
+        let left = if exact.plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
+            let guard = store.lock().expect("store poisoned");
+            match duty::left_bound(&guard, episode).map_err(store_failure)? {
+                Some(left) => (left.reset <= now()
+                    || duty::signed_out(&guard, &left.account).map_err(store_failure)?)
+                .then_some(left),
+                None => None,
+            }
+        } else {
+            None
+        };
+        // The last try does not go to another account behind a reset that nothing has proven.
+        let spare = left
+            .as_ref()
+            .filter(|_| episode.attempts + 1 >= duty::MAX_ATTEMPTS);
+        if left.is_some() {
+            drop(order.take());
+            match self.recover_on_successor(service, store, &exact, episode, op_id, duty, spare)? {
+                None
+                | Some(Attempt::Wait {
+                    reason: OVERLOADED, ..
+                }) => {}
+                Some(other) => return Ok(other),
+            }
+            // The lock was let go, so the checks are made again.
+            order = Some(operations.lock().expect("role operations poisoned"));
+            exact = match checks()? {
+                Ok(checked) => checked,
+                Err(attempt) => return Ok(attempt),
+            };
+        }
+        if let Some(left) = spare {
+            let (waits, changed) = {
+                let guard = store.lock().expect("store poisoned");
+                let waits =
+                    duty::kept_try_waits(service, &guard, episode, left).map_err(store_failure)?;
+                let account = guard.account(&left.account).map_err(store_failure)?;
+                (waits, account.as_ref().map(AccountRecord::changed_at))
+            };
+            if let Some((reason, until)) = waits {
+                // The wait is on that account: only what is read or changed of it after this wakes it.
+                *seen = changed;
+                return Ok(Attempt::Wait {
+                    reason,
+                    until,
+                    evidence: reason == "limit" && until.is_some(),
+                    account: Some(left.account.clone()),
+                });
+            }
+        }
         *seen = exact.seen;
         let ExactResume {
             role,
@@ -687,13 +786,13 @@ impl Manager {
             plan,
             ..
         } = &exact;
-        let mut order = Some(_order);
         let mut replace = |otherwise: Attempt| {
             if !plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
                 return Ok(otherwise);
             }
             drop(order.take());
-            let other = self.recover_on_successor(service, store, &exact, episode, op_id, duty)?;
+            let other =
+                self.recover_on_successor(service, store, &exact, episode, op_id, duty, spare)?;
             Ok(match other {
                 Some(other) => otherwise.or_overloaded(other),
                 None => otherwise,
@@ -989,6 +1088,7 @@ impl Manager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn recover_on_successor(
         &self,
         service: &Arc<Service>,
@@ -997,17 +1097,34 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
+        spare: Option<&duty::LeftBound>,
     ) -> Result<Option<Attempt>> {
         use super::super::{handovers, managed_plan};
         let Some(plan) = &exact.plan else {
             return Ok(None);
         };
-        let adapter = store
-            .lock()
-            .expect("store poisoned")
-            .claude_generation(&exact.row.id, exact.row.generation)
-            .map_err(store_failure)?
-            .ok_or_else(|| refused("unverified"))?;
+        // A start that was refused has no record of its own: the session is the one of the
+        // generation that a move left.
+        let adapter = {
+            let store = store.lock().expect("store poisoned");
+            let terminal = &exact.row.id;
+            match store
+                .claude_generation(terminal, exact.row.generation)
+                .map_err(store_failure)?
+            {
+                Some(held) => Some(held),
+                None => match store
+                    .left_by_a_move(&exact.role.id, terminal, exact.row.generation, false)
+                    .map_err(store_failure)?
+                {
+                    Some(left) => store
+                        .claude_generation(terminal, left)
+                        .map_err(store_failure)?,
+                    None => None,
+                },
+            }
+        }
+        .ok_or_else(|| refused("unverified"))?;
         let id = exact
             .binding
             .id
@@ -1057,6 +1174,20 @@ impl Manager {
                 }
                 Err(cause) => return Err(cause),
             };
+            if let Some(left) = spare
+                && pick.selected.account_id != left.account
+                && duty::kept_try_waits(
+                    service,
+                    &store.lock().expect("store poisoned"),
+                    episode,
+                    left,
+                )
+                .map_err(store_failure)?
+                .is_some()
+            {
+                excluded.insert(pick.selected.account_id.clone());
+                continue;
+            }
             let client = pick.selected.tuple.client;
             let tab = (exact.row.id.as_str(), exact.row.generation);
             match fetch_missing(service, store, &mut fetch, client, tab)? {

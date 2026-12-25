@@ -2689,6 +2689,10 @@
         "restarted_at": {
           "description": "When adehq last restarted the role by itself because it stood after a limit reset (recovery.md). Absent if it never did.",
           "$ref": "#/$defs/Timestamp"
+        },
+        "waiting_account_id": {
+          "description": "The account whose sign-in the waiting recovery needs, present only with waiting: sign_in.",
+          "$ref": "#/$defs/Uuid7"
         }
       },
       "additionalProperties": false

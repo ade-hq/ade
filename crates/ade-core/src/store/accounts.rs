@@ -173,8 +173,8 @@ impl Store {
         self.save_limit_state(row, reading, None, at)
     }
 
-    /// The client gave no numbers. The last ones stay with their own time, unless the reason is
-    /// one that the page has to say instead of them.
+    /// The client gave no numbers. The last ones stay with their own time, also where it cannot be
+    /// asked, unless the reason is one that the page has to say instead of them.
     pub(crate) fn save_claude_limit_failure(
         &mut self,
         row: &mut AccountRecord,
@@ -186,6 +186,8 @@ impl Store {
             UsageNoneWhy::ClaudeNoAnswer
                 | UsageNoneWhy::ClaudeProbeFailed
                 | UsageNoneWhy::ClaudeOutputUnrecognised
+                | UsageNoneWhy::ProbeNotEligible
+                | UsageNoneWhy::ClaudePlatformUnsupported
         );
         let reading = row.account.limits.clone().filter(|_| passes);
         self.save_limit_state(row, reading, Some(failure), at)

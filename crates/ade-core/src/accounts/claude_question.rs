@@ -262,8 +262,14 @@ impl Service {
             }
             if let Some(why) = unavailable {
                 // The reason itself is all that is known of a plan that is never asked again.
+                // A folder that cannot be asked keeps its last numbers: only a sign-out, or a
+                // sign-in that has expired, takes them away.
                 if !beside
                     && why != UsageNoneWhy::ClaudePlanUnsupported
+                    && matches!(
+                        row.account.sign_in.state,
+                        SignInState::SignedOut | SignInState::Expired
+                    )
                     && store
                         .save_account_limits(&mut row, None, at)
                         .map_err(store_error)?
