@@ -544,8 +544,19 @@ impl Runtime {
             "request": {"subtype": "initialize"}
         }))
         .expect("new Claude transport queue");
+        let probed = session.clone();
         std::thread::spawn(move || {
-            while let Ok(message) = writes.recv() {
+            loop {
+                let message = match writes.recv_timeout(Duration::from_millis(100)) {
+                    Ok(message) => message,
+                    Err(mpsc::RecvTimeoutError::Timeout) => match super::probe::command(&probed) {
+                        Some(command) if command == "close" => break,
+                        Some(command) => serde_json::from_str(&command).unwrap(),
+                        None => continue,
+                    },
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                super::probe::record(&probed, "to_client", &message);
                 if serde_json::to_writer(&mut stdin, &message).is_err()
                     || stdin.write_all(b"\n").is_err()
                     || stdin.flush().is_err()
@@ -556,6 +567,7 @@ impl Runtime {
         });
         let heard = Arc::new(AtomicI64::new(0));
         let hears = heard.clone();
+        let probed = session.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut bytes = Vec::new();
@@ -564,6 +576,9 @@ impl Runtime {
                 .take(MAX_FRAME_BYTES + 1)
                 .read_until(b'\n', &mut bytes)
             {
+                let text = String::from_utf8_lossy(&bytes);
+                let shown = serde_json::from_str(&text).unwrap_or_else(|_| json!(text));
+                super::probe::record(&probed, if n == 0 { "eof" } else { "from_client" }, &shown);
                 if n == 0 || n as u64 > MAX_FRAME_BYTES {
                     break;
                 }

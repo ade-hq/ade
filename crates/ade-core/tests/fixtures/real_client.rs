@@ -172,6 +172,12 @@ impl Core {
         self.link.as_mut().unwrap().call(op, args, None)
     }
 
+    /// PROBE: the whole answer, a refusal too.
+    pub fn ask(&mut self, op: &str, args: Value) -> Value {
+        let frame = json!({"t": "req", "id": 1, "op": op, "args": args});
+        self.link.as_mut().unwrap().exchange(&frame)
+    }
+
     pub fn write(&mut self, op: &str, args: Value) -> Value {
         let link = self.link.as_mut().unwrap();
         link.call(op, args, Some(Uuid::now_v7()))

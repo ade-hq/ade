@@ -42,6 +42,9 @@ fn pin() -> Option<NpmPackage<'static>> {
 
 /// Called before taking project role and repository locks.
 pub(crate) fn prepare(service: &Service) -> Result<(), Error<ErrorCode>> {
+    if crate::agents::probe::client().is_some() {
+        return Ok(());
+    }
     let pin = pin().ok_or_else(|| package_error(Failure::Unqualified))?;
     let runtime = service
         .runtime_handle
@@ -83,6 +86,9 @@ impl Fetch {
 
 /// Whether a launch finds its package without `prepare`.
 pub(crate) fn is_there(service: &Service) -> bool {
+    if crate::agents::probe::client().is_some() {
+        return true;
+    }
     pin().is_some_and(|pin| Store::new(&service.platform).cached_npm(&pin).is_ok())
 }
 
@@ -98,6 +104,10 @@ pub(super) fn launch_program(
     cwd: &Path,
     env: &Environment,
 ) -> Result<(PathBuf, Option<String>), Error<ErrorCode>> {
+    if let Some(program) = crate::agents::probe::client() {
+        let version = detect_version(&service.platform, &program, cwd, env);
+        return Ok((program, version));
+    }
     let pin = pin().ok_or_else(|| package_error(Failure::Unqualified))?;
     let program = Store::new(&service.platform)
         .cached_npm(&pin)

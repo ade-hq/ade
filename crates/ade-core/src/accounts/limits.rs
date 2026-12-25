@@ -222,6 +222,9 @@ impl Service {
     }
 
     pub(crate) fn read_account_limits(&self, id: &str) -> Result<ReadLimitsResult> {
+        if crate::agents::probe::client().is_some() {
+            return self.read_limits(id, Beside::Standing);
+        }
         self.read_limits(id, Beside::Never)
     }
 

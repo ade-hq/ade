@@ -49,7 +49,10 @@ jobs:
       fail-fast: false
       matrix:
         # The digests of linux-x64 in the manifest.json of the vendor's own release.
+        # PROBE of ADE-741, never to be merged. 2.1.345 is what the dialogue view runs today.
         include:
+          - version: "2.1.345"
+            sha256: ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6
           - version: "2.1.357"
             sha256: 13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62
           - version: "2.1.358"
@@ -74,6 +77,9 @@ jobs:
           }
           echo "$SHA256  $RUNNER_TEMP/claude/claude" | sha256sum --check --strict
           chmod 755 "$RUNNER_TEMP/claude/claude"
+          # Which limit headers and windows this build knows by name.
+          grep -a -o -E 'anthropic-ratelimit-unified-[a-z0-9_-]*' "$RUNNER_TEMP/claude/claude" | sort | uniq -c
+          grep -a -o -E '"(five_hour|seven_day)[a-z_]*"' "$RUNNER_TEMP/claude/claude" | sort | uniq -c
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         timeout-minutes: 5
@@ -165,11 +171,11 @@ jobs:
           chmod 644 hosts
 
       - name: Run the cases without a network
-        timeout-minutes: 10
+        timeout-minutes: 25
         env:
           VERSION: ${{ matrix.version }}
         run: |
-          mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
+          mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home" "$RUNNER_TEMP/probe"
           cat > "$RUNNER_TEMP/cases.sh" <<'EOS'
           set -euo pipefail
           if curl --silent --max-time 5 https://github.com > /dev/null; then
@@ -183,9 +189,9 @@ jobs:
           [[ $have == "$VERSION (Claude Code)" ]] || { echo '::error title=Wrong build::--version names another version'; exit 1; }
           cd crates/ade-core
           # A case that is not built or not marked any more must not pass for one that ran.
-          found=$("$CASES" --ignored --list | grep -c ': test$') || true
-          [[ $found == 8 ]] || { echo "::error title=Wrong cases::$found cases found, 8 belong here"; exit 1; }
-          "$CASES" --ignored --nocapture --test-threads=1
+          found=$("$CASES" --ignored --list probe_ | grep -c ': test$') || true
+          [[ $found == 2 ]] || { echo "::error title=Wrong cases::$found cases found, 2 belong here"; exit 1; }
+          "$CASES" --ignored --nocapture --test-threads=1 probe_
           EOS
           runtime="/run/user/$(id -u)"
           # In the namespaces alone: the service's name leads to loopback, and its port is free to use.
@@ -198,6 +204,16 @@ jobs:
             HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
             XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
             CASES="$CASES" RUST_BACKTRACE=1 VERSION="$VERSION" ADE_CLAUDE="$RUNNER_TEMP/claude/claude" \
-            ADE_STAND_IN="$RUNNER_TEMP/stand-in" \
+            ADE_STAND_IN="$RUNNER_TEMP/stand-in" ADE_PROBE_DIR="$RUNNER_TEMP/probe" \
             systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
             bash "$RUNNER_TEMP/cases.sh"
+
+      - name: Keep what was written down
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: probe-${{ matrix.version }}
+          path: ${{ runner.temp }}/probe/*.*.jsonl
+          retention-days: 7
+          if-no-files-found: warn

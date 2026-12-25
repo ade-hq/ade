@@ -37,6 +37,9 @@ use serde_json::{Value, json};
 mod real_client;
 use real_client::{Core, PROJECTS};
 
+#[path = "fixtures/claude_print_probe.rs"]
+mod probe;
+
 const ACCOUNT: &str = "00000000-0000-4000-8000-000000000001";
 const ORGANIZATION: &str = "00000000-0000-4000-8000-000000000002";
 /// The name under which Claude Code keeps the last limits it was given, and their time in it.
@@ -69,6 +72,9 @@ struct StandIn {
     /// client takes answers with one id for one.
     spoken: Mutex<u64>,
     reset: DateTime<Utc>,
+    /// PROBE: what goes wrong for an account, and a reset of its own.
+    faults: Mutex<HashMap<String, probe::Fault>>,
+    resets: Mutex<HashMap<String, DateTime<Utc>>>,
 }
 
 /// How the stand-in treats one account.
@@ -109,6 +115,8 @@ fn stand_in() -> &'static StandIn {
         turns: Mutex::default(),
         spoken: Mutex::default(),
         reset: Utc::now() + TimeDelta::hours(3),
+        faults: Mutex::default(),
+        resets: Mutex::default(),
     });
     STARTED.get_or_init(|| {
         let files = PathBuf::from(std::env::var("ADE_STAND_IN").expect("set by claude-real.yml"));
@@ -244,7 +252,27 @@ impl StandIn {
 
     fn is_used_up(&self, account: &str) -> bool {
         let used_up = self.used_up.lock().unwrap();
-        used_up.iter().any(|one| one == account)
+        used_up.iter().any(|one| one == account) && Utc::now() < self.first_reset(account)
+    }
+
+    fn first_reset(&self, account: &str) -> DateTime<Utc> {
+        let resets = self.resets.lock().unwrap();
+        resets.get(account).copied().unwrap_or(self.reset)
+    }
+
+    /// The reset of the window that runs now.
+    fn reset_of(&self, account: &str) -> DateTime<Utc> {
+        let first = self.first_reset(account);
+        if Utc::now() < first {
+            first
+        } else {
+            first + TimeDelta::hours(5)
+        }
+    }
+
+    fn fault(&self, account: &str) -> probe::Fault {
+        let faults = self.faults.lock().unwrap();
+        faults.get(account).cloned().unwrap_or_default()
     }
 
     /// The conversations of the account that have these words, oldest first.
@@ -259,7 +287,10 @@ impl StandIn {
 
     /// What the service says with each answer about the windows of the account.
     fn windows(&self, account: &str) -> String {
-        let reset = self.reset.timestamp();
+        if let Some(windows) = probe::windows(self, account) {
+            return windows;
+        }
+        let reset = self.reset_of(account).timestamp();
         let week = reset + TimeDelta::days(5).num_seconds();
         let (status, used) = if self.is_used_up(account) {
             ("rejected", "1.0")
@@ -294,6 +325,8 @@ impl StandIn {
         drop(spoken);
         // The client's own small questions, a title for one, carry no tools.
         let mut opens_wait = false;
+        let fault = self.fault(account);
+        let mut runs = None;
         if asked["tools"]
             .as_array()
             .is_some_and(|tools| !tools.is_empty())
@@ -304,19 +337,31 @@ impl StandIn {
                 && news.contains(WAIT)
                 && !news.contains("tool_result");
             println!("stand-in: a turn of {account:?} opens the wait: {opens_wait}");
+            if news.contains(probe::RUN) && !news.contains("tool_result") {
+                runs = fault.command.clone();
+            }
             self.turns.lock().unwrap().push((account.clone(), messages));
         }
+        if let Some(refused) = probe::refuses(self, request, &fault) {
+            return refused;
+        }
         if self.is_used_up(account) {
-            let wait = (self.reset - Utc::now()).num_seconds();
+            let wait = (self.reset_of(account) - Utc::now()).num_seconds();
             let headers = format!("{windows}retry-after: {wait}\r\n");
             let error = json!({"type": "error", "error": {"type": "rate_limit_error",
                 "message": "This request would exceed your account's rate limit."}});
             let status = "429 Too Many Requests";
             return whole_answer(status, "application/json", &headers, &error.to_string());
         }
-        let (block, empty, delta, end) = if opens_wait {
-            let input = json!({"command": WAIT, "description": "Wait for messages",
-                "run_in_background": true});
+        if runs.is_some() && fault.kind == "mid" {
+            self.uses_up_window(account);
+        }
+        let (block, empty, delta, end) = if opens_wait || runs.is_some() {
+            let input = match &runs {
+                Some(command) => json!({"command": command, "description": "The probe's command"}),
+                None => json!({"command": WAIT, "description": "Wait for messages",
+                    "run_in_background": true}),
+            };
             let block = |input: &Value| {
                 json!({"type": "tool_use", "id": format!("toolu_{number}"),
                 "name": "Bash", "input": input})
@@ -390,6 +435,13 @@ impl StandIn {
         let connection = ServerConnection::new(config).map_err(std::io::Error::other)?;
         let mut stream = BufReader::new(StreamOwned::new(connection, stream));
         let request = read_request(&mut stream)?;
+        if self.fault(&request.account).kind == "network" {
+            println!(
+                "stand-in: {} from {:?}: cut off",
+                request.path, request.account
+            );
+            return Ok(());
+        }
         let answer = self.answers(&request);
         println!(
             "stand-in: {} from {:?}: {}",
@@ -424,14 +476,15 @@ impl StandIn {
             "/api/oauth/usage" => {
                 let mut answers = self.answers.lock().unwrap();
                 *answers += 1;
-                let used = if self.is_used_up(account) {
+                let kind = self.fault(account).kind;
+                let used = if self.is_used_up(account) || kind == "overage" {
                     100
                 } else {
                     10 + *answers
                 };
                 self.told.lock().unwrap().insert(account.clone(), used);
                 let window = |used: u64, days: i64| {
-                    let reset = self.reset + TimeDelta::days(days);
+                    let reset = self.reset_of(account) + TimeDelta::days(days);
                     json!({"utilization": used,
                         "resets_at": reset.to_rfc3339_opts(SecondsFormat::Secs, true)})
                 };
@@ -440,7 +493,7 @@ impl StandIn {
                         "resets_at": window(used, days)["resets_at"],
                         "severity": "normal", "is_active": days == 0})
                 };
-                let body = json!({
+                let mut body = json!({
                     "five_hour": window(used, 0),
                     "seven_day": window(5, 5), "seven_day_oauth_apps": null,
                     "seven_day_opus": null, "seven_day_sonnet": null,
@@ -449,6 +502,13 @@ impl StandIn {
                     "extra_usage": {"is_enabled": false, "monthly_limit": null,
                         "used_credits": null, "utilization": null},
                 });
+                if kind == "model" {
+                    body["seven_day_opus"] = window(100, 5);
+                    let mut scoped = row("weekly_scoped", "weekly", 100, 5);
+                    scoped["scope"] = json!({"model": {"id": null, "display_name": "Opus"},
+                        "surface": null});
+                    body["limits"].as_array_mut().unwrap().push(scoped);
+                }
                 answer("200 OK", &body)
             }
             "/api/oauth/profile" => {

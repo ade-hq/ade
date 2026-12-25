@@ -28,6 +28,7 @@ pub(crate) mod open_wait;
 pub(crate) mod opencode;
 pub(crate) mod overload;
 pub(crate) mod own_program;
+pub(crate) mod probe;
 pub(crate) mod qwen;
 pub(crate) mod refused;
 pub(crate) mod role_profile;
@@ -190,7 +191,14 @@ pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
             .read_to_end(&mut bytes)
             .is_ok()
         {
+            let held = event.as_deref() == Some("PermissionRequest");
             send_report(terminal_id, generation, source, event, &bytes);
+            #[cfg(feature = "test-loopback")]
+            if held {
+                probe::hold();
+            }
+            #[cfg(not(feature = "test-loopback"))]
+            let _ = held;
         }
     }
 }
@@ -767,6 +775,8 @@ impl Service {
             return;
         };
         let args = report.args;
+        let kind = args.event.as_deref().unwrap_or("status_line");
+        probe::record(&args.terminal_id, kind, &json!(args.payload));
         if self.adapter_reports.end_test(&args.terminal_id) {
             return;
         }
