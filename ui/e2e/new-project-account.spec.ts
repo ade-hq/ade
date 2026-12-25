@@ -313,6 +313,7 @@ function coreBridge(setup: Setup) {
         forced: false,
       };
       terminal = { ...terminal, state: "exited", exit };
+      emit("terminal.updated", { terminal });
       emit("terminal.exited", {
         terminal_id: terminal.id,
         generation: terminal.generation,

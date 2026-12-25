@@ -147,6 +147,7 @@ function coreBridge(setup: Setup) {
         at: "2026-12-25T02:00:10.000Z",
       };
       tab = { ...tab, state: "exited", exit };
+      emit("terminals", "terminal.updated", { terminal: tab });
       emit("terminals", "terminal.exited", {
         terminal_id: tab.id,
         generation: tab.generation,
