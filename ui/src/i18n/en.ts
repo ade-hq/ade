@@ -1157,6 +1157,12 @@ export const en = {
       creation_finished: "The project is already created",
       creation_running: "The creation is still running",
     } as Partial<Record<string, string>>,
+    /** A step that needs models of two makers, in a project with one (strictness.md 2). */
+    oneMaker: {
+      refused:
+        "Needs an account from another provider: the code is reviewed by a model other than the one that wrote it",
+      add: "Add account",
+    },
     unknownError: (code: string) => `The core returned error ${code}`,
     unexpected: "Unexpected error",
   },

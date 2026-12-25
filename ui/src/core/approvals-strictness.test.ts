@@ -6,8 +6,15 @@ import type {
   Common_ControlApproval,
   Common_StrictnessStep,
 } from "../ipc/wire.generated";
+import { CoreError } from "../ipc/client";
 import { strings } from "../strings";
-import { approvalWhat, approvalWhy, proposedStep } from "./approvals";
+import {
+  approvalWhat,
+  approvalWhy,
+  decisionText,
+  proposedStep,
+} from "./approvals";
+import { describeError } from "./errors";
 
 const text = strings.control.waiting;
 type Step = Common_StrictnessStep | null;
@@ -114,6 +121,26 @@ describe("a proposed step", () => {
     // The press on a start starts an agent, and its row says so.
     const both = approvalWhat({ ...asked, op: "agent.start" });
     expect(both).toBe(text.what["agent.start"]!("Reviewer"));
+  });
+
+  // Event: the second account is removed while the request waits, and the press
+  // was answered "already decided", though the request still stood there.
+  test("a press without a second maker says what is missing", () => {
+    const refused = (details: Record<string, unknown>) =>
+      new CoreError({
+        code: "conflict",
+        message: "The core's words",
+        retryable: false,
+        admitted: false,
+        details,
+      });
+    const one = refused({ reason: "one_maker", makers: ["anthropic"] });
+    const { refused: missing } = strings.core.oneMaker;
+    expect(describeError(one, false, decisionText).text).toBe(missing);
+    // The merge rules are refused with the same reason.
+    expect(describeError(one).text).toBe(missing);
+    const decided = refused({ state: "denied" });
+    expect(describeError(decided, false, decisionText).text).toBe(text.gone);
   });
 
   test("another request proposes no step", () => {

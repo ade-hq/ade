@@ -1152,6 +1152,12 @@ export const ru: typeof en = {
       creation_finished: "Проект уже создан",
       creation_running: "Создание ещё идёт",
     } as Partial<Record<string, string>>,
+    /** A step that needs models of two makers, in a project with one (strictness.md 2). */
+    oneMaker: {
+      refused:
+        "Нужен аккаунт другого поставщика: код проверяет не та модель, что его писала",
+      add: "Добавить аккаунт",
+    },
     unknownError: (code: string) => `Ядро ответило ошибкой ${code}`,
     unexpected: "Неожиданная ошибка",
   },

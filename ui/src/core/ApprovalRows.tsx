@@ -41,6 +41,7 @@ import {
   approvalWho,
   approvalWhy,
   changedAccount,
+  decisionText,
   minutesSince,
   overageConsent,
   proposedStep,
@@ -705,8 +706,7 @@ function ApprovalRow(props: {
               <ErrorMessage
                 error={shown.cause}
                 place={answer.place}
-                // control.md 6.2: `conflict` is an approval no longer pending.
-                texts={(code) => (code === "conflict" ? text.gone : undefined)}
+                texts={decisionText}
               />
             );
           }}

@@ -138,6 +138,12 @@ function antigravityRouteText(
   return cloud ? words.cloud(version) : undefined;
 }
 
+/** The step needs models of two makers, and the project has those of one (strictness.md 2). */
+export const lacksMaker = (
+  code: string,
+  details: Record<string, unknown>,
+): boolean => code === "conflict" && details.reason === "one_maker";
+
 /** What an error's reason code says in words, where the app has them. */
 export function reasonText(
   code: string,
@@ -146,6 +152,7 @@ export function reasonText(
   if (details.reason === "core_replaced") return text.build.replaced;
   if (details.reason === "project_paused") return text.paused.refused;
   if (details.reason === "wait_over") return text.waitOver;
+  if (lacksMaker(code, details)) return text.oneMaker.refused;
   return (
     sandboxReason(details.platform_code ?? details.what) ??
     heldText(code, details) ??
