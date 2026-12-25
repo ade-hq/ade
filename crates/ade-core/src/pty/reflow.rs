@@ -10,7 +10,7 @@
 use std::{collections::VecDeque, fmt::Write as _, num::NonZeroU16};
 
 use super::{
-    links::{GAP, is_gap, off},
+    links::{GAP, is_gap},
     screen::{CONTINUED, Style},
 };
 use crate::wire::common::Size;
@@ -256,8 +256,7 @@ fn line_before(screen: &mut vt100::Screen, newer: usize, open: bool, reach: usiz
 fn cells(line: &[Row]) -> Vec<vt100::Cell> {
     let mut cells = Vec::new();
     for (index, row) in line.iter().enumerate() {
-        let gap = !off("cells")
-            && row.cells.last().is_some_and(is_gap)
+        let gap = row.cells.last().is_some_and(is_gap)
             && line.get(index + 1).is_some_and(Row::starts_wide);
         cells.extend_from_slice(&row.cells[..row.cells.len() - usize::from(gap)]);
     }
@@ -265,7 +264,7 @@ fn cells(line: &[Row]) -> Vec<vt100::Cell> {
 }
 
 fn has_text(cell: &vt100::Cell) -> bool {
-    cell.has_contents() && (off("text") || !is_gap(cell))
+    cell.has_contents() && !is_gap(cell)
 }
 
 /// Cells up to the last one with text. A background alone does not count.
@@ -371,8 +370,7 @@ fn draw(rows: &[Row], cols: usize, text: &mut String) {
         }
         // A row whose next one starts with a wide character can end early.
         let next = rows.get(index + 1).filter(|next| next.joined);
-        wraps = next.is_some()
-            && !(off("reflow") && text_width(cells) != cols && next.is_some_and(Row::starts_wide));
+        wraps = next.is_some();
         if wraps && text_width(cells) != cols {
             let last = cells.get(cols - 1);
             last.map_or_else(Style::default, Style::of)

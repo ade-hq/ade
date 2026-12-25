@@ -234,11 +234,6 @@ pub(super) fn is_wide(sign: char) -> bool {
     }
 }
 
-/// Probe only: whether this part of the change is taken out.
-pub(super) fn off(part: &str) -> bool {
-    std::env::var("ADE_OFF").is_ok_and(|off| off == part)
-}
-
 pub(super) fn is_gap(cell: &vt100::Cell) -> bool {
     cell.contents() == GAP
 }
@@ -247,9 +242,6 @@ pub(super) fn is_gap(cell: &vt100::Cell) -> bool {
 pub(super) fn bare(text: String) -> String {
     if !text.contains(is_mark) {
         return text;
-    }
-    if off("bare") {
-        return text.replace(is_mark, "");
     }
     let text = fill_gaps(&text, |rest| {
         let next = rest.chars().next();
@@ -268,9 +260,6 @@ pub(super) fn bare(text: String) -> String {
 pub(super) fn draw_gaps(drawn: String) -> String {
     if !drawn.contains(GAP) {
         return drawn;
-    }
-    if off("draw") {
-        return drawn.replace(GAP, " ");
     }
     fill_gaps(&drawn, |rest| {
         let next = after_styles(rest).chars().next();

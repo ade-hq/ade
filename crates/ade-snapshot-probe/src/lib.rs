@@ -4,6 +4,8 @@
 
 mod after;
 mod before;
+mod first;
+mod twin;
 
 mod wire {
     pub mod common {
@@ -27,7 +29,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use crate::{after, after::links::GAP, before, wire::common::Size};
+    use crate::{after, after::links::GAP, before, first, twin, wire::common::Size};
 
     const LIMIT: usize = 2 * 1024 * 1024;
     const HISTORY: usize = 10_000;
@@ -361,7 +363,7 @@ mod tests {
         )
     }
 
-    const ROUNDS: usize = 41;
+    const ROUNDS: usize = 25;
 
     fn median(mut times: Vec<f64>) -> String {
         times.sort_by(f64::total_cmp);
@@ -370,7 +372,7 @@ mod tests {
     }
 
     /// Both versions by turns, so that a slower moment of the machine meets
-    /// both. The first one twice shows the noise.
+    /// all. The old code compiled twice shows the noise, also of where code lies.
     #[test]
     fn speed() {
         let size = Size {
@@ -378,7 +380,9 @@ mod tests {
             rows: 50,
         };
         let phone = Size { cols: 46, rows: 38 };
-        println!("MB/s, median and the middle half of {ROUNDS}: before | before again | after");
+        println!(
+            "MB/s, median and the middle half of {ROUNDS}: before | before, compiled twice | first head | after"
+        );
         type Make = fn(usize) -> String;
         for (name, line) in [
             ("latin, full lines", plain as Make),
@@ -400,7 +404,7 @@ mod tests {
             }
             let output = output.as_bytes();
             for piece in [64 * 1024, 200] {
-                let mut times = [Vec::new(), Vec::new(), Vec::new()];
+                let mut times = [const { Vec::new() }; 4];
                 macro_rules! run {
                     ($version:ident, $place:expr) => {{
                         let mut screen = $version::screen::Screen::new(size, 1_000);
@@ -416,16 +420,17 @@ mod tests {
                     }};
                 }
                 for round in 0..ROUNDS {
-                    for turn in 0..3 {
-                        match (round + turn) % 3 {
+                    for turn in 0..4 {
+                        match (round + turn) % 4 {
                             0 => run!(before, 0),
-                            1 => run!(before, 1),
-                            _ => run!(after, 2),
+                            1 => run!(twin, 1),
+                            2 => run!(first, 2),
+                            _ => run!(after, 3),
                         }
                     }
                 }
-                let [one, again, new] = times.map(median);
-                println!("{name}, pieces of {piece}: {one} | {again} | {new}");
+                let [one, again, first_head, new] = times.map(median);
+                println!("{name}, pieces of {piece}: {one} | {again} | {first_head} | {new}");
             }
         }
         println!("ms, 10,000 rows of history: snapshot, to a phone, back, plain read of 100");
