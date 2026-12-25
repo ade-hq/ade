@@ -142,15 +142,6 @@ jobs:
           echo "the build says: $have"
           [[ $have == "opencode v$ADE_OPENCODE_VERSION" ]] || { echo '::error title=Wrong answer::--version does not say what ADE reads'; exit 1; }
           cd crates/ade-core
-          rm -f /tmp/ade861-stream.log
-          proof=the_core_can_prove_here_that_a_tab_is_gone
-          "$CASES" --ignored --nocapture --exact "$proof"
-          "$CASES" --ignored --test-threads=3 --skip "$proof" --skip a_real_model --skip probe_queued || true
-          log=/tmp/ade861-stream.log
-          echo "STREAM monitors=$(awk '$1=="connected"{print $2}' $log | sort -u | wc -l)"
-          echo "STREAM connected=$(grep -c '^connected' $log) lost=$(grep -c '^lost' $log)"
-          echo "STREAM reconnected monitors=$(awk '$1=="connected"{c[$2]++} END{n=0; for(k in c) if(c[k]>1) n++; print n}' $log)"
-          grep -E '^lost' $log | head -40 | sed 's/^/STREAM /'
           for again in 1 2; do
             echo "TIMES round $again of OpenCode $ADE_OPENCODE_VERSION"
             "$CASES" --ignored --nocapture --exact commands::probe_queued_turns || true
