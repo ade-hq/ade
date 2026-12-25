@@ -1904,7 +1904,7 @@ async function openPlanForm(
   kind: "new role" | "project agent",
   language: Language,
   scene: Pick<Setup, "previews" | "refusals" | "naming" | "secondPlanRead"> &
-    Pick<Setup, "byClient" | "past" | "planOf" | "planStays"> & {
+    Pick<Setup, "byClient" | "past" | "planOf" | "planStays" | "models"> & {
       /** An account beside the ones that every such form has. */
       also?: Common_Account;
     },
@@ -1919,8 +1919,8 @@ async function openPlanForm(
     language,
     width,
     {
-      ...setup,
       models,
+      ...setup,
       accounts: [own, planned, chosen, claude, ...(also ? [also] : [])],
       ...(single
         ? {
@@ -5393,3 +5393,80 @@ test.describe("another client in a replacement", () => {
     expect(await view.changed()).toEqual([]);
   });
 });
+
+/** The names of Claude Code's documentation, with something to refresh or nothing. */
+const documented = (refreshable: boolean): Result<"account.model_options"> => ({
+  default_model: null,
+  models: ["opus", "sonnet", "haiku", "fable"].map((id) => ({
+    id,
+    output_micros_per_mtok: null,
+    efforts: null,
+  })),
+  efforts: [],
+  catalog: {
+    account_id: claude.id,
+    account_kind: "subscription",
+    source: "documented",
+    fetched_at: null,
+    stale_at: null,
+    published_on: null,
+    refreshable,
+    status: refreshable ? "stale" : "ready",
+    error: null,
+  },
+});
+
+for (const language of ["ru", "en"] as const)
+  for (const refreshable of [true, false])
+    test(`At the smallest window three models stand whole under the documented names, ${refreshable ? "with" : "without"} a refresh, ${language}`, async ({
+      page,
+    }) => {
+      const words = catalogs[language].modelPicker;
+      const form = await openPlanForm(
+        page,
+        "new role",
+        language,
+        {
+          previews: { new: claudeByPlan, resume: claudeByPlan },
+          models: { ...models, [claude.id]: documented(refreshable) },
+        },
+        800,
+      );
+      await page.setViewportSize({ width: 800, height: 600 });
+      // The plan's own item names the account too and stands above it.
+      await form.account.click();
+      await page.getByRole("option", { name: claude.label }).last().click();
+      await expect(form.model).toBeEnabled();
+      await form.model.click();
+      const list = page.getByRole("listbox", {
+        name: words.model,
+        exact: true,
+      });
+      await expect(list).toBeVisible();
+      await expect
+        .poll(() =>
+          list.evaluate((box) => {
+            const shown = box.getBoundingClientRect();
+            const bottom = Math.min(shown.bottom, window.innerHeight);
+            return [...box.querySelectorAll('[role="option"]')].filter(
+              (row) => {
+                const place = row.getBoundingClientRect();
+                return place.top >= shown.top && place.bottom <= bottom;
+              },
+            ).length;
+          }),
+        )
+        .toBeGreaterThanOrEqual(3);
+      // The sentence scrolls with the list; the button stays under it.
+      await expect(list.getByText(words.documented)).toBeAttached();
+      const refresh = page.getByRole("button", {
+        name: words.refresh,
+        exact: true,
+      });
+      if (refreshable) await expect(refresh).toBeInViewport({ ratio: 1 });
+      else await expect(refresh).toHaveCount(0);
+      await list.evaluate((box) => (box.scrollTop = box.scrollHeight));
+      await expect(list.getByText(words.documented)).toBeInViewport({
+        ratio: 1,
+      });
+    });
