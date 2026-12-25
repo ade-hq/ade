@@ -2,6 +2,16 @@
 # Probe (ADE-734), never merged.
 set -uo pipefail
 samples="$RUNNER_TEMP/shm.txt"
+# Every process with a file, a folder, a program or a mapping under /tmp/t, and the mounts below it.
+holders() {
+  echo "PROBE734 entries $1: $(sudo find /tmp/t -mindepth 1 -maxdepth 2 -printf '%y %P %TT; ' | cut -c1-600)"
+  echo "PROBE734 mounts $1: $(findmnt -rno TARGET | grep -c '^/tmp/t')"
+  sudo bash -c 'for p in /proc/[0-9]*; do
+    held=$( (readlink "$p"/cwd "$p"/root "$p"/exe "$p"/fd/*; grep -o "/tmp/t/.*" "$p/maps") 2>/dev/null | grep "^/tmp/t" | sort -u | head -4 | tr "\n" " ")
+    [ -z "$held" ] || echo "PROBE734 holder pid ${p#/proc/} $(ps -o ppid=,etimes=,comm= -p "${p#/proc/}") | $(tr "\0" " " < "$p/cmdline" | cut -c1-200) | $held"
+  done'
+  echo "PROBE734 holders $1: end"
+}
 case "$1" in
 sample)
   while sleep 1; do
@@ -20,6 +30,10 @@ report)
       n, peak/1024, at, beside/1024, least/1024, when, held/1024, rustc, run/1024, ran}' "$samples"
   echo "PROBE734 left in the folder: $(du -sm "$TMPDIR" | cut -f1) MiB, $(find "$TMPDIR" -mindepth 1 -maxdepth 1 | wc -l) entries"
   free -m
+  ;;
+holders)
+  holders "$2"
+  if sudo umount /tmp/t; then echo "PROBE734 umount $2: free"; else echo "PROBE734 umount $2: busy"; fi
   ;;
 refused)
   # Without the mount the step has to be red and to set nothing.
@@ -65,7 +79,8 @@ stall)
     stopped env "TMPDIR=$TMPDIR"
     check "disk stopped, folder in memory, round $round" ok "$output"
   done
-  sudo umount /tmp/t && sudo umount /tmp && bash scripts/ci/tests-in-memory.sh
+  holders "after the proof"
+  sudo umount -l /tmp/t; sudo umount -l /tmp; bash scripts/ci/tests-in-memory.sh || exit 1
   exit $wrong
   ;;
 esac

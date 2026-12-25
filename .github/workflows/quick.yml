@@ -31,7 +31,7 @@ jobs:
   # already ran the checks. Concept captures run on the lead's full/ push.
   plan:
     name: Plan and quick checks
-    if: github.repository == 'ade-hq/ade'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -122,26 +122,15 @@ jobs:
 
   unit:
     name: ${{ matrix.name }}
-    needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick'
+    if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 27
     strategy:
       fail-fast: false
       matrix:
         include:
-          - suite: core-library
-            name: Unit tests (core library)
           - suite: workspace
             name: Unit tests
-          - suite: core-control
-            name: Unit tests (core library control)
-          - suite: loopback-library
-            name: Unit tests (core library, loopback)
-          - suite: loopback-tasks
-            name: Unit tests (core library tasks, loopback)
-          - suite: features
-            name: Unit tests (loopback and desktop)
     env:
       LINUX_PACKAGES: build keyring user-bus sandbox
     steps:
@@ -238,6 +227,10 @@ jobs:
         if: always()
         shell: bash
         run: bash scripts/ci/probe-734.sh report
+      - name: Probe, who still holds the folder
+        if: always()
+        shell: bash
+        run: bash scripts/ci/probe-734.sh holders "after the tests"
       # ADE-86: with a marker file in a temporary HOME and CI unset, as on the owner's workstation,
       # every test entry point refuses, and the escape lets through one named script or spec.
       - name: Prove the local-test guard
@@ -327,10 +320,7 @@ jobs:
   quick:
     name: quick
     needs: [plan, check, unit, browser]
-    if: >-
-      ${{ always() && github.repository == 'ade-hq/ade' &&
-      needs.plan.outputs.lane != 'green' && needs.plan.outputs.lane != 'shots' &&
-      needs.plan.outputs.lane != 'shots-webkit' }}
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
