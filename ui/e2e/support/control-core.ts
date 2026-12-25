@@ -884,6 +884,7 @@ function controlBridge(setup: BridgeSetup) {
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
+  let stream = 0;
   let ev = 1;
   // While true the window's reconnects fail.
   let offline = false;
@@ -1529,6 +1530,57 @@ function controlBridge(setup: BridgeSetup) {
           submission: null,
           approval: null,
         });
+      case "terminal.attach": {
+        if (!setup.teamFrames) break;
+        const tab = setup.terminals.find(
+          (item) => item.id === args.terminal_id,
+        );
+        if (!tab) return refuse(id, "not_found");
+        const bytes = encoder.encode(
+          "Claude Code\r\n\r\nЯ ПМ проекта. С чего начнём?\r\n",
+        );
+        stream++;
+        reply(id, {
+          stream,
+          mode: args.mode ?? "control",
+          mode_used: "snapshot",
+          generation: tab.generation,
+          state: tab.state,
+          size: tab.size,
+          size_owner: true,
+          output_epoch: tab.output_epoch,
+          seq_head: bytes.length,
+        });
+        send({
+          t: "evt",
+          stream,
+          name: "stream.snapshot",
+          data: {
+            snap: 1,
+            seq: bytes.length,
+            generation: tab.generation,
+            ...tab.size,
+            encoding: "vt-replay-1",
+            bytes: bytes.length,
+          },
+        });
+        const message = new Uint8Array(17 + bytes.length);
+        message[0] = 1;
+        const header = new DataView(message.buffer, 1);
+        header.setUint8(0, 2);
+        header.setUint8(1, 1);
+        header.setUint32(4, stream);
+        header.setBigUint64(8, BigInt(bytes.length));
+        message.set(bytes, 17);
+        channel?.({ index: index++, message });
+        return;
+      }
+      case "terminal.detach":
+        if (!setup.teamFrames) break;
+        return reply(id, { stream: args.stream });
+      case "terminal.resize":
+        if (!setup.teamFrames) break;
+        return reply(id, { size: { cols: args.cols, rows: args.rows } });
       case "dialogue.read":
         if (setup.dialogueRead) return reply(id, setup.dialogueRead);
         if (setup.dialogueTurn === undefined) break;
