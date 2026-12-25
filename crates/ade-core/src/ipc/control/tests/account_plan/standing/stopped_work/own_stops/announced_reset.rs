@@ -106,11 +106,13 @@ async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
         let moved = last_launch(&core);
         assert_resume(&moved, &pair.second, &worker.launch);
         let current = json!({"id": worker.terminal["id"], "generation": 2});
-        let _peer = verified_claude(&core, &current, &moved, true).await;
+        let mut peer = verified_claude(&core, &current, &moved, true).await;
         wait("the end of the move", || {
             (move_states(&core, &worker.terminal) == ["done"]).then_some(())
         })
         .await;
+        // The share stops an agent whose turn is over.
+        idle(&core, &mut peer, &current, &moved).await;
         pack_git(&core, true);
         let session = format!("projects/team-fixture/{}.jsonl", worker.launch.session);
         fs::write(pair.first.home.join(session), b"another history\n").unwrap();
