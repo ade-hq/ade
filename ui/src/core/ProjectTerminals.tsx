@@ -345,7 +345,7 @@ export function createProjectTerminals(
    * What was read last stays, so `client` alone does not say it.
    */
   const elsewhere = () => takesOver(core.connection()) !== null;
-  const busy = () => !client() || elsewhere() || action.running();
+  const busy = () => !client() || action.running();
   const roleTab = () => terminals().find((item) => item.agent);
   const roleAvailable = () =>
     client()?.welcome.features.includes("agents") ?? false;
