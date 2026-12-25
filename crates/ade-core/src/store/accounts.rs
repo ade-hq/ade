@@ -258,6 +258,17 @@ impl Store {
                 params![id, to_json(&stored)?, at],
             )?;
         } else {
+            let trace = std::backtrace::Backtrace::force_capture().to_string();
+            let by: Vec<&str> = trace
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.contains("ade_core::") && !line.contains("save_limit_state"))
+                .take(5)
+                .collect();
+            eprintln!(
+                "W816 reading deleted at={at} account={id} by={}",
+                by.join(" <- ")
+            );
             tx.execute("DELETE FROM account_readings WHERE account_id = ?1", [id])?;
         }
         if changed {
@@ -287,6 +298,10 @@ impl Store {
         {
             return Ok(false);
         }
+        eprintln!(
+            "W816 sign_in at={at} account={} from={:?} to={:?}",
+            row.account.id, row.account.sign_in.state, sign_in.state
+        );
         row.account.sign_in = sign_in;
         row.touch(at);
         put(&self.connection, row)?;

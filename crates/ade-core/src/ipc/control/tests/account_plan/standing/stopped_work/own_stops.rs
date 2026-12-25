@@ -320,8 +320,14 @@ fn fails_the_start(
         NoStart::ClientEnds => {
             core.machine.move_program(&program, &aside);
             fs::write(&program, "").unwrap();
-            core.machine
-                .register_program(&program, Arc::new(|ctx: ProcCtx, _| ctx.exit(1)));
+            core.machine.register_program(
+                &program,
+                Arc::new(|ctx: ProcCtx, args: Vec<String>| {
+                    let what = format!("exit 1 to {:?}", args.first());
+                    super::super::super::super::w816_asked(&what, &ctx);
+                    ctx.exit(1)
+                }),
+            );
         }
     });
     then();
@@ -1141,6 +1147,7 @@ fn ends_at_its_start(core: &Core, silent: Option<usize>) -> Starts {
             if args == ["--version"] {
                 ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
             } else if args == ["auth", "status"] {
+                super::super::super::super::w816_asked("auth status (tries)", &ctx);
                 let status = json!({"authMethod": "claude.ai", "configDirectory": home});
                 ctx.write_out(status.to_string().as_bytes()).unwrap();
             } else if claude_answers::asked(&args) {
