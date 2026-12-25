@@ -503,6 +503,12 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
             }
             _ => previous.goes_on,
         };
+        eprintln!(
+            "835X {} follow gen={} until={until:?} before={:?}",
+            now(),
+            row.generation,
+            previous.until
+        );
         let ended = TaskWorkerEnded {
             until: until.clone(),
             goes_on,
@@ -561,6 +567,14 @@ pub(crate) fn after_stop(
     };
     let own = OwnStop::of(service, store, terminal, true)?;
     let block = store.active_move_block(terminal)?;
+    eprintln!(
+        "835X {} after_stop gen={} own={:?} block={} episode={:?}",
+        now(),
+        row.generation,
+        own.as_ref().map(|own| (own.ended.n, own.until.clone())),
+        block.is_some(),
+        store.open_episode(&role)?
+    );
     let full = own
         .as_ref()
         .is_some_and(|own| own.reason == TaskWorkerEndedReason::AtLimit);

@@ -1677,6 +1677,16 @@ fn fail(service: &Arc<Service>, store: &Arc<Mutex<Store>>, id: &str, reason: &st
 }
 
 fn write(store: &mut Store, episode: &Episode, history: Vec<HistoryRow>) -> Result<()> {
+    eprintln!(
+        "835X {} write {:?} gen={} reason={:?} due={:?} account={:?} attempts={}",
+        now(),
+        episode.state,
+        episode.current_generation,
+        episode.wait_reason,
+        episode.wait_due_at,
+        episode.account_id,
+        episode.attempts
+    );
     store.apply(&[Change::PutRecovery(RecoveryWrite {
         policy: None,
         episode: Some(episode),

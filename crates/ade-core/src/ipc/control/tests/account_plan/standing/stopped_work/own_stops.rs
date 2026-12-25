@@ -1139,6 +1139,10 @@ async fn an_agent_that_waits_past_its_reset_has_the_new_time_in_its_record() {
     .await;
     two_looks(&core).await;
     assert_eq!(worker.work.told(&core), told);
+    eprintln!(
+        "835X {} reset={reset} later={later} before the reading of the notice",
+        now()
+    );
     person_hears_the_same(&core, &worker.terminal, &record);
     assert_no_launch(&core);
 }

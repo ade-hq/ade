@@ -484,6 +484,13 @@ impl Admission {
         {
             return Err(refused("account_policy"));
         }
+        eprintln!(
+            "835X {} admit gen={} account={} by_time={}",
+            now(),
+            row.generation,
+            self.account_id,
+            self.by_time
+        );
         episode.state = EpisodeState::Starting;
         episode.attempts += 1;
         episode.op_id = Some(self.op_id.clone());
