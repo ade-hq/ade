@@ -104,6 +104,8 @@ interface Scenario {
   waitingSingle?: boolean;
   waitingPlan?: boolean;
   waitingPlanChoice?: "signed_out";
+  /** Leave the completed steps on screen before the wizard opens the project. */
+  holdCompletedSteps?: boolean;
   /** The core's plan previews wait until the test answers them. */
   holdPreviews?: boolean;
   desktopFolder?: string;
@@ -837,6 +839,8 @@ function coreBridge(setup: Setup) {
       step.state = "done";
       update(creation);
     }
+    if (scenario.holdCompletedSteps)
+      await new Promise<void>((done) => (release = done));
     if (cancelling(creation)) return cancelled(creation);
     creation.state = "done";
     update(creation);
@@ -2240,6 +2244,86 @@ test("@webkit the deferred plan can be reviewed from the keyboard and fits the p
     await page.close();
   }
 });
+
+for (const { width, height, desktopFrame } of [
+  { width: 390, height: 844, desktopFrame: false },
+  { width: 800, height: 600, desktopFrame: true },
+  { width: 1440, height: 900, desktopFrame: false },
+] as const) {
+  test(`@webkit ADE-809 frames ru ${width}x${height}`, async ({
+    context,
+  }, info) => {
+    test.setTimeout(90_000);
+    const page = await context.newPage();
+    const { button, box, words } = await openAgentsStep(page, "ru", width, {
+      noAccounts: true,
+      desktopFrame,
+      control: false,
+      holdCompletedSteps: true,
+    });
+    await page.setViewportSize({ width, height });
+    const frame = async (stage: string, area: Locator) => {
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
+      await area.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await shot(page, {
+        path: info.outputPath(`ade-809-ru-${width}x${height}-${stage}.png`),
+        animations: "disabled",
+      });
+    };
+    await button(words.next).click();
+    const defer = button("Создать без запуска агента");
+    await expect(defer).toBeVisible();
+    const planned = box
+      .locator(".wizard-writes li")
+      .filter({ hasText: /^Разработка:/ });
+    await frame("1-plan", planned);
+    await defer.click();
+    await expect(button(words.create)).toBeEnabled();
+    await frame("2-plan-deferred", planned);
+    await button(words.create).click();
+    await held(page);
+    const progress = box.locator(".wizard-progress");
+    await expect(progress).toContainText("создан, не запущен");
+    await frame("3-created-list", progress);
+    await release(page);
+    await expect(page.locator("#project-title")).toHaveText("Shop");
+    const role = (name: string) =>
+      page.getByRole("group", { name, exact: true });
+    const add = (name: string) =>
+      role(name).getByRole("button", { name: "Добавить аккаунт", exact: true });
+    await expect(add(words.pm)).toBeVisible();
+    await expect(add(words.lead)).toBeVisible();
+    await frame("4-team-no-account-pm", role(words.pm));
+    await frame("5-team-no-account-lead", role(words.lead));
+    await add(words.lead).click();
+    const setup = role(words.lead).locator(".wizard-setup");
+    await expect(setup).toBeVisible();
+    await frame("6-after-press", setup);
+    await setup
+      .getByRole("button", { name: "Новый аккаунт", exact: true })
+      .click();
+    await setup.getByRole("button", { name: "Создать", exact: true }).click();
+    await expect(
+      setup.getByRole("button", { name: "Войти", exact: true }),
+    ).toBeVisible();
+    await frame("7-new-account-sign-in", setup);
+    await addFixtureAccount(page);
+    await expect(setup).toHaveCount(0);
+    await expect(
+      role(words.lead).getByRole("button", {
+        name: `Запустить «${words.lead}»`,
+        exact: true,
+      }),
+    ).toBeEnabled();
+    await frame("8-signed-in-lead", role(words.lead));
+    await frame("9-signed-in-pm", role(words.pm));
+    await page.close();
+  });
+}
 
 /** The first three steps with their answers, up to the plan. */
 async function answer(
