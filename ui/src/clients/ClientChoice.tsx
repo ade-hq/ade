@@ -69,8 +69,6 @@ export function createClientChoice(
   /** `current` stays in the list whatever was found: the form or the agent stands on it. */
   const options = (
     current?: Common_AccountClient,
-    /** The form's answer can wait for an account, so none is needed to choose (ADE-817). */
-    mayWait = false,
   ): DropdownOption<Common_AccountClient>[] =>
     accountClients
       .filter((client) => client === current || offer(client) !== "none")
@@ -78,11 +76,10 @@ export function createClientChoice(
         value: client,
         label: strings.accounts.clients[client],
         icon: () => <ClientMark client={client} />,
-        ...(!mayWait &&
-          offer(client) === "needsAccount" && {
-            disabled: true,
-            hint: strings.accounts.openCodeNeedsAccount,
-          }),
+        ...(offer(client) === "needsAccount" && {
+          disabled: true,
+          hint: strings.accounts.openCodeNeedsAccount,
+        }),
       }));
 
   return { open, options };
