@@ -22,12 +22,7 @@ import { onReturn } from "../wizard/plan-check";
 import { accountName } from "./launch-account";
 import { ErrorMessage, useCore } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
-import {
-  awaitsSignIn,
-  rememberAccounts,
-  watchSignIns,
-  type WaitingLaunch,
-} from "./waiting-launch";
+import { awaitsSignIn, watchPanel, type WaitingLaunch } from "./waiting-launch";
 
 /** The role already exists. Ask for an account on its saved client before its first start. */
 export function SavedRoleStart(props: {
@@ -152,7 +147,7 @@ export function SavedRoleStart(props: {
           ? error.payload.details?.account_id
           : undefined;
     const account = accounts.list().find((account) => account.id === id);
-    return !!account && awaitsSignIn(core, accounts, account);
+    return !!account && awaitsSignIn(core, account);
   };
   /** What stands in place of «Запустить», and the button that opens the way out of it. */
   const stopped = () => {
@@ -171,11 +166,9 @@ export function SavedRoleStart(props: {
   };
   const panelActions = () => {
     const accounts = controls.accounts();
-    return accounts && watchSignIns(accounts);
+    return accounts && watchPanel(accounts);
   };
   function openSetup() {
-    const accounts = controls.accounts();
-    if (accounts) rememberAccounts(accounts, props.role.client);
     setSetup(true);
     onSettled(() => document.getElementById(id)?.focus());
   }

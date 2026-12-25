@@ -5,11 +5,7 @@ import { usePlanMode } from "../accounts/AccountPlanStatus";
 import { reportedKind } from "../accounts/clients";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
-import type {
-  Common_Account,
-  Common_AccountClient,
-  Common_AdapterRole,
-} from "../ipc/wire.generated";
+import type { Common_Account, Common_AdapterRole } from "../ipc/wire.generated";
 import type { Hold } from "../shell/press";
 import { strings } from "../strings";
 import { signedIn } from "../wizard/creation";
@@ -33,6 +29,8 @@ import { rosterModel } from "./roster-model";
 
 export type WaitingLaunch = ReturnType<typeof createWaitingLaunch>;
 
+/** The accounts a card's panel has created. */
+const [addedHere, setAddedHere] = createSignal<ReadonlySet<string>>(new Set());
 /** By account, the last sign-in tab opened from a card's panel. */
 const [signIns, setSignIns] = createSignal<ReadonlyMap<string, string>>(
   new Map(),
@@ -41,8 +39,8 @@ const watched = new WeakMap<AccountActions, AccountActions>();
 /** Sign-in tabs the page's list has shown: one that is no longer there was closed. */
 const seenTabs = new Set<string>();
 
-/** The accounts as a card's panel gets them: the same, with its sign-in tabs remembered. */
-export function watchSignIns(accounts: AccountActions) {
+/** The accounts as a card's panel gets them: what it creates and signs in to is remembered. */
+export function watchPanel(accounts: AccountActions) {
   const known = watched.get(accounts);
   if (known) return known;
   const note = (account: string, tab: unknown) => {
@@ -51,6 +49,11 @@ export function watchSignIns(accounts: AccountActions) {
   };
   const wrapped: AccountActions = {
     ...accounts,
+    async create(args, track) {
+      const account = await accounts.create(args, track);
+      setAddedHere((ids) => new Set(ids).add(account.id));
+      return account;
+    },
     async signIn(account, track) {
       try {
         const tab = await accounts.signIn(account, track);
@@ -82,48 +85,22 @@ function wentThroughSignIn(core: CoreActions | undefined, account: string) {
   return listed.state === "exited" || listed.state === "lost";
 }
 
-/** A client's accounts as they were when a card first opened its account panel. */
-const beforeAdding = new WeakMap<
-  AccountActions,
-  Map<Common_AccountClient, ReadonlySet<string>>
->();
-
-/** Called as a card opens its panel: what comes to the client after this was added here. */
-export function rememberAccounts(
-  accounts: AccountActions,
-  client: Common_AccountClient,
-) {
-  const known = beforeAdding.get(accounts) ?? new Map();
-  beforeAdding.set(accounts, known);
-  // The first time counts: the panel opens again for the account it added.
-  if (!known.has(client))
-    known.set(
-      client,
-      new Set(
-        accounts
-          .list()
-          .filter((account) => account.client === client)
-          .map((account) => account.id),
-      ),
-    );
-}
-
 /**
  * Added here, and its sign-in is still to be done (ADE-809). An older account nobody has checked
  * may well be signed in and starts. So does OpenCode's, whose local models need no sign-in
- * (accounts.md 1.5), and an account with no sign-in to offer: a key, or Antigravity.
+ * (accounts.md 1.5), and an account with no sign-in to offer: a key, or Antigravity. A sign-in
+ * gone through counts only while the client says nothing: a confirmed sign-out still waits.
  */
 export function awaitsSignIn(
   core: CoreActions | undefined,
-  accounts: AccountActions,
   account: Common_Account,
 ) {
-  const before = beforeAdding.get(accounts)?.get(account.client);
   return (
-    !!before &&
-    !before.has(account.id) &&
+    addedHere().has(account.id) &&
     !signedIn(account) &&
-    !wentThroughSignIn(core, account.id) &&
+    !(
+      account.sign_in.state === "unknown" && wentThroughSignIn(core, account.id)
+    ) &&
     (account.client === "claude_code" ||
       account.client === "codex" ||
       account.client === "qwen_code") &&
@@ -308,7 +285,7 @@ export function createListLaunch(
         .some(
           (account) =>
             (named ? account.id === named : account.client === role().client) &&
-            !awaitsSignIn(core, accounts, account),
+            !awaitsSignIn(core, account),
         );
     },
     (lacks) => {
