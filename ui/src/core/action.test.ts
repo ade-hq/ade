@@ -38,8 +38,8 @@ async function setup() {
           setClient(() => shown);
           flush();
         },
-        live() {
-          setConnection({ state: "live" });
+        connects(state: "connecting" | "live") {
+          setConnection(state === "live" ? { state } : { state, last: null });
           flush();
         },
       };
@@ -68,7 +68,7 @@ test.each(ends)(
 );
 
 test("a press refused while the connection was in doubt says so until that connection proves to live (ADE-676)", async () => {
-  const { core, first, action, live, dispose } = await setup();
+  const { core, first, action, connects, dispose } = await setup();
   first.hold(true);
   await action.run(() => first.request("settings.reset", { id: "language" }));
   flush();
@@ -76,9 +76,26 @@ test("a press refused while the connection was in doubt says so until that conne
     strings.core.errors.not_connected,
   );
   first.hold(false);
-  live();
+  connects("live");
   expect(action.error()).toBeNull();
   expect(core.requests, "nothing was sent").toHaveLength(0);
+  dispose();
+});
+
+test("a press refused by a connection that breaks in that moment keeps its line (ADE-676)", async () => {
+  const { first, next, action, show, connects, dispose } = await setup();
+  connects("live");
+  first.close();
+  await action.run(() => first.request("core.status", {}));
+  flush();
+  const said = () => describeError(action.error())?.text;
+  expect(said(), "the page still calls it live").toBe(
+    strings.core.errors.not_connected,
+  );
+  connects("connecting");
+  expect(said()).toBe(strings.core.errors.not_connected);
+  show(next);
+  expect(action.error()).toBeNull();
   dispose();
 });
 
