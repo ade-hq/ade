@@ -1054,14 +1054,12 @@ impl Manager {
         };
         // A start that was refused has no record of its own: the session is the one of the
         // generation that a move left.
-        // A handover to another client that ran nobody has no record of the session either.
         let adapter = {
             let store = store.lock().expect("store poisoned");
             let terminal = &exact.row.id;
             match store
                 .claude_generation(terminal, exact.row.generation)
                 .map_err(store_failure)?
-                .filter(|held| held.binding.session.client == exact.binding.client)
             {
                 Some(held) => Some(held),
                 None => match store
