@@ -83,17 +83,52 @@ async fn the_kept_try_is_made_after_the_announced_reset() {
     }
 }
 
-/// Event: the same, and the first account has another history under the session's name: the kept try
-/// goes on there in a new session.
+/// Event: the same after a move, when the account that was left holds another history of the
+/// session: the try goes on there in a new session, with what the outgoing one has said.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_kept_try_after_the_announced_reset_can_go_on_in_a_new_session() {
+async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
     for &settings in ways() {
-        let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+        let core = recovering();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let worker = Worker::idle(&core, &mut owner, &pair).await;
+        recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
         of_an_organisation(&pair.first, settings);
+        let reset = far_reset();
+        under_lock(&core, || {
+            pair.first.reading(&core, 60, reset);
+            pair.second.reading(&core, 10, now() + 300 * MINUTE);
+        });
+        let share = [(&pair.first, Some(50)), (&pair.second, Some(50))];
+        plan(&core, &pair.project, &share, &[], true);
+        check_gates(&core, &pair.project);
+        stopped(&core, &worker.terminal).await;
+        wait("the move to the second account", || {
+            (last_launch(&core).session == worker.launch.session
+                && last_launch(&core).pid != worker.launch.pid)
+                .then_some(())
+        })
+        .await;
+        let moved = last_launch(&core);
+        assert_home(&moved, &pair.second);
+        let current = json!({"id": worker.terminal["id"], "generation": 2});
+        let _peer = verified_claude(&core, &current, &moved, true).await;
+        wait("the end of the move", || {
+            (move_states(&core, &worker.terminal) == ["done"]).then_some(())
+        })
+        .await;
         pack_git(&core, true);
         let session = format!("projects/team-fixture/{}.jsonl", worker.launch.session);
         fs::write(pair.first.home.join(session), b"another history\n").unwrap();
-        works_again(&core);
+        under_lock(&core, || {
+            pair.second.reading(&core, 60, now() + 300 * MINUTE);
+        });
+        check_gates(&core, &pair.project);
+        wait("the stop on the second account", || {
+            (worker.work.ended(&core)["goes_on"] == true).then_some(())
+        })
+        .await;
+        two_looks(&core).await;
         past_reset(&core, reset, || {}).await;
         let next = last_launch(&core);
         assert_home(&next, &pair.first);
