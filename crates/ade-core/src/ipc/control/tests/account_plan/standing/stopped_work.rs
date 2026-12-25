@@ -174,7 +174,8 @@ async fn an_agent_that_the_core_stops_with_every_account_used_up_is_told_before_
     pair.second.reading(&core, 100, reset * 1000);
     // A full reading of its own account would stop it the other way, in the next case.
     pair.first.reading(&core, 20, reset * 1000);
-    idle(&core, &mut peer, terminal, &launch).await;
+    // The stop can follow at once and ends the confirmed idle with the generation.
+    report_idle(&mut peer, terminal, &launch).await;
     wait("the notice", || {
         (!work.told(&core).is_empty()).then_some(())
     })
