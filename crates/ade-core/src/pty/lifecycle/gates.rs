@@ -414,10 +414,16 @@ impl Manager {
             sessions.swap(index, last);
         }
         for session in sessions {
-            if self
-                .enforce_gate(service, &store, &session, &scope, origin.as_ref())
-                .is_err()
+            if let Err(cause) =
+                self.enforce_gate(service, &store, &session, &scope, origin.as_ref())
             {
+                eprintln!(
+                    "PROBE {} gate check of {} failed in scope {:?}: {:?}",
+                    crate::supervisor::now(),
+                    session.id,
+                    scope,
+                    cause
+                );
                 service.trace("account.gate_check_failed");
             }
         }
@@ -654,6 +660,19 @@ impl Manager {
                 .trace
                 .emit(&tag.to_string(), None, Stage::Core(stage));
         };
+        eprintln!(
+            "PROBE {} gate decision for {} generation {} in scope {:?}: {}",
+            crate::supervisor::now(),
+            session.id,
+            target.generation,
+            scope,
+            match &decision {
+                Decision::Clear => "clear",
+                Decision::Unknown(_) => "unknown",
+                Decision::Pending(_) => "pending",
+                Decision::Stop(..) => "stop",
+            }
+        );
         match decision {
             Decision::Clear => {
                 trace("clear", "account.gate_clear");
@@ -681,10 +700,28 @@ impl Manager {
                 );
                 // The move comes after the stop: until it is over, the agent is down on purpose.
                 let moving = switching.then(|| self.gate_move(&session.id));
-                self.stop_role_process(service, store, session, None, None)?;
+                eprintln!(
+                    "PROBE {} gate asks {} to stop",
+                    crate::supervisor::now(),
+                    session.id
+                );
+                let stopped = self.stop_role_process(service, store, session, None, None);
+                eprintln!(
+                    "PROBE {} gate stop of {} returned {:?}",
+                    crate::supervisor::now(),
+                    session.id,
+                    stopped.as_ref().map(Option::is_some)
+                );
+                stopped?;
                 drop(_fence);
                 drop(_order);
                 let mut none_free = false;
+                eprintln!(
+                    "PROBE {} gate stop of {}: switching {}",
+                    crate::supervisor::now(),
+                    session.id,
+                    switching
+                );
                 if switching {
                     match self.move_at_boundary(
                         service,
@@ -693,9 +730,28 @@ impl Manager {
                         target.generation,
                         super::moves::ManagedBoundary::Gate(Default::default()),
                     ) {
-                        Ok(true) => return Ok(()),
-                        Ok(false) => service.trace("account.managed_successor_unavailable"),
+                        Ok(true) => {
+                            eprintln!(
+                                "PROBE {} move at the gate took {}",
+                                crate::supervisor::now(),
+                                session.id
+                            );
+                            return Ok(());
+                        }
+                        Ok(false) => {
+                            eprintln!(
+                                "PROBE {} move at the gate: no successor for {}",
+                                crate::supervisor::now(),
+                                session.id
+                            );
+                            service.trace("account.managed_successor_unavailable");
+                        }
                         Err(cause) => {
+                            eprintln!(
+                                "PROBE {} move at the gate failed: {:?}",
+                                crate::supervisor::now(),
+                                cause
+                            );
                             none_free = cause.code == ErrorCode::NoAccount;
                             service.trace("account.managed_successor_failed");
                         }
@@ -1018,6 +1074,7 @@ impl Manager {
         if self.check_stopping().is_err() {
             return AfterStop::default();
         }
+        eprintln!("PROBE {} told_down of {terminal}", crate::supervisor::now());
         let mut store = store.lock().expect("store poisoned");
         if crate::tasks::ended::own_stop(service, &mut store, terminal, true).is_err() {
             service.trace("tasks.own_stop_failed");

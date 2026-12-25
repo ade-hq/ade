@@ -551,6 +551,10 @@ fn open(
     cause: RecoveryCause,
 ) -> Result<()> {
     let at = now();
+    eprintln!(
+        "PROBE {at} recovery opens for generation {} cause {cause:?}",
+        generation.n
+    );
     let stopped = generation.ended_at.unwrap_or(at);
     let deadline = stopped.saturating_add(DEADLINE_MS);
     // An integrated duty's episode waits for the duty's request, which may
@@ -741,6 +745,17 @@ fn advance(
         return Ok(result);
     };
     let at = now();
+    eprintln!(
+        "PROBE {at} recovery attempt on generation {}: {}",
+        current.current_generation,
+        match &result {
+            Attempt::Started { target, .. } => format!("started {target}"),
+            Attempt::Wait { reason, until, .. } => format!("wait {reason:?} until {until:?}"),
+            Attempt::GiveUp(why) => format!("give up {why}"),
+            Attempt::Cancel(why) => format!("cancel {why}"),
+            Attempt::Failed(why) => format!("failed {why}"),
+        }
+    );
     match &result {
         Attempt::Started { target, .. } => {
             current.state = EpisodeState::Verifying;
@@ -1400,6 +1415,10 @@ pub(crate) fn finish_cancelled(
     reason: &str,
     at: i64,
 ) -> Result<()> {
+    eprintln!(
+        "PROBE {at} recovery of generation {} cancelled: {reason}",
+        episode.current_generation
+    );
     episode.state = EpisodeState::Cancelled;
     episode.reason = Some(reason.into());
     episode.closed_at = Some(at);
