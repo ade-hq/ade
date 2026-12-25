@@ -82,7 +82,6 @@ fn run(
     prune_packages(&packages, &inventory)?;
     // A core that ended during an install left its half-unpacked tree here.
     let stage = slot.path.join("stage");
-    remove_dir(&stage)?;
     let downloads = slot.path.join(DOWNLOADS);
     slot.ensure_private_dir(&downloads)?;
     forget_others(&downloads, selection)?;
