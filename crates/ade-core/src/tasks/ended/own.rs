@@ -125,6 +125,7 @@ impl OwnStop {
         };
         // A reset that has passed is no time to show. The recovery can wait for the next one.
         let until = match until {
+            _ if waits_for_sign_in(store, &role, ended.n)? => None,
             Some(until) if millis(&until).is_ok_and(|until| until > now()) => Some(until),
             Some(_) => next_reset(store, &role, ended.n)?,
             None => None,
@@ -301,6 +302,14 @@ pub(crate) fn own_stop(
     Ok(())
 }
 
+/// Whether the recovery of the agent which ended as generation `n` waits for a sign-in: no time is
+/// promised then.
+fn waits_for_sign_in(store: &Store, role: &str, n: u64) -> Result<bool, StoreError> {
+    Ok(store.open_episode(role)?.is_some_and(|episode| {
+        episode.current_generation == n && episode.wait_reason.as_deref() == Some("sign_in")
+    }))
+}
+
 /// The reset that the recovery of the agent which ended as generation `n` waits for.
 fn next_reset(store: &Store, role: &str, n: u64) -> Result<Option<Timestamp>, StoreError> {
     let episode = store.open_episode(role)?.filter(|episode| {
@@ -329,9 +338,12 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
     ) else {
         return Ok(());
     };
-    let Some(until) = next_reset(store, &role, row.generation).map_err(|_| internal())? else {
+    // A wait for a sign-in has no time, so the record of the stop promises none.
+    let timeless = waits_for_sign_in(store, &role, row.generation).map_err(|_| internal())?;
+    let until = next_reset(store, &role, row.generation).map_err(|_| internal())?;
+    if until.is_none() && !timeless {
         return Ok(());
-    };
+    }
     for id in store.task_open_for_role(&role).map_err(|_| internal())? {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let assignments = chain::assignments(store, &task)?;
@@ -341,15 +353,19 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
                 && matches!(&one.holder, TaskHolder::Role { role_id } if *role_id == role);
             let ended = one.worker_ended.as_ref().filter(|_| mine)?;
             let passed = ended.until.as_deref().and_then(|until| millis(until).ok());
-            (ended.reason == TaskWorkerEndedReason::GateStop
-                && passed.is_some_and(|passed| passed <= now()))
-            .then_some((one, ended))
+            let follows = if timeless {
+                passed.is_some()
+            } else {
+                ended.reason == TaskWorkerEndedReason::GateStop
+                    && passed.is_some_and(|passed| passed <= now())
+            };
+            follows.then_some((one, ended))
         });
         let Some((assignment, previous)) = told else {
             continue;
         };
         let ended = TaskWorkerEnded {
-            until: Some(until.clone()),
+            until: until.clone(),
             ..previous.clone()
         };
         write(service, store, &task, assignment, Some(ended))?;

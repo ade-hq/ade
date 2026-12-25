@@ -7678,6 +7678,7 @@ export const ru: typeof en = {
         settling: "конца старого процесса",
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
+        sign_in: "входа в аккаунт",
         account_held: "конца паузы аккаунта",
         model_overloaded: "пока модель у поставщика освободится",
         project_paused: "снятия паузы проекта",
@@ -7687,6 +7688,8 @@ export const ru: typeof en = {
       /** A reason that is a clause takes a comma: «Ждёт, пока роль освободится». */
       waitingFor: (reason: string) =>
         `Ждёт${reason.startsWith("пока ") ? "," : ""} ${reason}`,
+      /** `waiting.sign_in` with the name of the account. */
+      waitingSignIn: (account: string) => `входа в аккаунт «${account}»`,
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
         starting: "adehq запускает агента снова",
@@ -7705,6 +7708,8 @@ export const ru: typeof en = {
           session_open: "Закройте этот разговор в терминале проекта.",
           sign_in: "Войдите в аккаунт.",
         } as Record<string, string>,
+        /** `act.sign_in` with the name of the account. */
+        signInTo: (account: string) => `Войдите в аккаунт «${account}».`,
         /** `button` is the name of the tab's own button. */
         press: (button: string) => `Нажмите «${button}».`,
       },

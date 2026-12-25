@@ -12,8 +12,8 @@ export type ComesBack =
   | { kind: "starting" }
   /** The core tries again by itself; `at` is null once that time has come. */
   | { kind: "waiting"; at: string | null; reason: string | null }
-  /** No try succeeds before somebody has acted. */
-  | { kind: "held"; reason: string }
+  /** No try succeeds before somebody has acted; `account` names whose sign-in. */
+  | { kind: "held"; reason: string; account?: string }
   | { kind: "failed"; reason: string | null }
   /** The recovery was called off, and nobody else starts the agent. */
   | { kind: "off"; reason: string };
@@ -27,7 +27,21 @@ const personActs = new Set([
   "project_paused",
   "invalid_pick_policy",
   "session_open",
+  "sign_in",
 ]);
+
+let accountLabel: (id: string) => string | undefined = () => undefined;
+
+/** Where the name of an account comes from, for a wait for its sign-in. */
+export function nameAccounts(lookup: (id: string) => string | undefined) {
+  accountLabel = lookup;
+}
+
+/** Nothing for an account that is not in the list here. */
+function waitedAccount(recovery: Common_RoleRecovery): string | undefined {
+  const id = recovery.waiting_account_id;
+  return id ? accountLabel(id) : undefined;
+}
 
 /** Ends of a recovery that leave the agent down though nobody stopped it. */
 const calledOff = new Set(["policy_off", "authority_changed", "core_restart"]);
@@ -86,7 +100,8 @@ export function comesBack(
     // Under a duty role the core only keeps the deadline.
     if (recovery.authority !== "ade")
       return reason ? { kind: "held", reason } : undefined;
-    if (reason && personActs.has(reason)) return { kind: "held", reason };
+    if (reason && personActs.has(reason))
+      return { kind: "held", reason, account: waitedAccount(recovery) };
     const at = toCome(next);
     return at || reason
       ? { kind: "waiting", at, reason }
@@ -109,10 +124,19 @@ export function comesBack(
 }
 
 /** «Ждёт сброса лимита», in the words of the role's «Восстановление». */
-function waitsFor(reason: string): string | undefined {
+function waitsFor(reason: string, account?: string): string | undefined {
   const words = strings.control.recovery;
-  const known = words.waiting[reason];
+  const known = account ? words.waitingSignIn(account) : words.waiting[reason];
   return known ? words.waitingFor(known) : undefined;
+}
+
+/** The same from the recovery itself; nothing for a reason without words. */
+export function recoveryWaitsFor(
+  recovery: Common_RoleRecovery,
+): string | undefined {
+  return recovery.waiting
+    ? waitsFor(recovery.waiting, waitedAccount(recovery))
+    : undefined;
 }
 
 /** The state in every list; nothing where the plain state stays. */
@@ -122,7 +146,7 @@ export function comesBackLabel(back: ComesBack): string | undefined {
     case "waiting":
       return back.at ? words.comesBack.next(back.at) : words.comesBack.later;
     case "held":
-      return waitsFor(back.reason) ?? words.states.waiting;
+      return waitsFor(back.reason, back.account) ?? words.states.waiting;
     case "off":
       return undefined;
     default:
@@ -155,7 +179,9 @@ export function comesBackNote(back: ComesBack): string | undefined {
     case "waiting":
       return back.reason ? waitsFor(back.reason) : undefined;
     case "held":
-      return act[back.reason];
+      return back.account
+        ? words.comesBack.signInTo(back.account)
+        : act[back.reason];
     default: {
       const why = back.reason ? words.reasons[back.reason] : undefined;
       const todo = [

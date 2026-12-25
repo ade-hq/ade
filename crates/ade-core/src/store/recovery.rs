@@ -580,15 +580,25 @@ impl Store {
                 .as_ref()
                 .filter(|episode| episode.state == EpisodeState::Waiting)
                 .and_then(|episode| episode.wait_reason.clone()),
+            // A wait for a sign-in has no time: only the person ends it.
             next_check_at: open
                 .as_ref()
+                .filter(|episode| !for_sign_in(episode))
                 .and_then(|episode| episode.due_at)
                 .map(timestamp),
             deadline_at: open.as_ref().map(|episode| timestamp(episode.deadline_at)),
             last,
             restarted_at: self.last_restart(role)?.map(timestamp),
+            waiting_account_id: open
+                .as_ref()
+                .filter(|episode| for_sign_in(episode))
+                .and_then(|episode| episode.account_id.clone()),
         }))
     }
+}
+
+fn for_sign_in(episode: &Episode) -> bool {
+    episode.state == EpisodeState::Waiting && episode.wait_reason.as_deref() == Some("sign_in")
 }
 
 /// The adapter held a verified limit when this generation ended; written in
