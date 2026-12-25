@@ -97,6 +97,32 @@ pub async fn card_memory() -> Vec<CardMemory> {
     }
 }
 
+/// What the host offers the vLLM ROCm package (local-models.md, vLLM ROCm qualification package).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RocmHost {
+    /// The glibc major and minor version; None for another C library or no reading.
+    pub glibc: Option<(u16, u16)>,
+    /// The amdgpu kernel module is loaded.
+    pub amdgpu: bool,
+    /// This user may read and write `/dev/kfd`.
+    pub kfd_access: bool,
+    /// This user may read and write at least one `/dev/dri/renderD*`.
+    pub render_node_access: bool,
+}
+
+/// The vLLM ROCm prerequisites of this host (local-engines.md 11.1). Blocking: a few file-system
+/// checks, no process. Outside Linux nothing is available.
+pub fn rocm_host() -> RocmHost {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::rocm_host()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        RocmHost::default()
+    }
+}
+
 /// A regular file (a link is followed) the user can run: on Linux and macOS one with an execute
 /// bit, on Windows any regular file, since the extension decides there.
 pub fn is_runnable_file(path: &Path) -> bool {
