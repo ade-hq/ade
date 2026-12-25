@@ -2034,3 +2034,282 @@ fn a_context_outside_the_range_of_the_schema_leaves_the_running_row_without_one(
         fixture.command(ServingEngine::Vllm, EngineCommand::Stop);
     }
 }
+
+/// Fail the first spawn of the staged server, after Strata's management request has
+/// succeeded. The fake platform otherwise starts every registered program.
+struct FailStagedSpawn {
+    processes: Arc<dyn ade_platform::ProcessSupervisor>,
+    package: PathBuf,
+    failed: AtomicBool,
+}
+
+impl ade_platform::ProcessSupervisor for FailStagedSpawn {
+    fn spawn_piped(
+        &self,
+        spec: &ade_platform::LaunchSpec,
+        stdio: ade_platform::PipedStdio,
+    ) -> Result<ade_platform::PipedChild, ade_platform::PlatformError> {
+        if !stdio.stdin
+            && spec.program.starts_with(&self.package)
+            && !self.failed.swap(true, Ordering::AcqRel)
+        {
+            return Err(ade_platform::PlatformError::NotFound {
+                what: "program",
+                detail: "the staged server could not start".into(),
+            });
+        }
+        self.processes.spawn_piped(spec, stdio)
+    }
+
+    fn find_survivors(
+        &self,
+        recorded: &[ade_platform::RecordedTree],
+    ) -> Result<Vec<ade_platform::Survivors>, ade_platform::PlatformError> {
+        self.processes.find_survivors(recorded)
+    }
+
+    fn kill_survivor(
+        &self,
+        survivor: &ade_platform::ExactSurvivor,
+    ) -> Result<ade_platform::KillOutcome, ade_platform::PlatformError> {
+        self.processes.kill_survivor(survivor)
+    }
+
+    fn current(&self) -> Result<ade_platform::ProcessIdentity, ade_platform::PlatformError> {
+        self.processes.current()
+    }
+
+    fn boot_id(&self) -> ade_platform::BootId {
+        self.processes.boot_id()
+    }
+
+    fn current_user(&self) -> ade_platform::UserId {
+        self.processes.current_user()
+    }
+}
+
+impl Fixture {
+    fn fail_staged_spawn(&mut self, engine: ServingEngine) {
+        self.platform.processes = Arc::new(FailStagedSpawn {
+            processes: self.platform.processes.clone(),
+            package: self.package_folder(engine, 2),
+            failed: AtomicBool::new(false),
+        });
+        self.engines = Arc::new(Engines::new(&self.platform));
+    }
+
+    /// Answer the staged tuple's first management request with a bad plan or a refusal.
+    /// All later requests and the host use the normal fake program.
+    fn fail_first_strata_plan(&self, reply: Value) {
+        let root = self.package_folder(ServingEngine::Strata, 2);
+        let engine = root.join("engine/strata-engine");
+        let failed = AtomicBool::new(false);
+        self.machine.register_program(
+            root.join("bin/python"),
+            Arc::new(move |ctx: fake::ProcCtx, args: Vec<String>| {
+                if !args.iter().any(|arg| arg == "strata_control.management") {
+                    strata_host(&ctx);
+                } else if failed.swap(true, Ordering::AcqRel) {
+                    strata_management(&ctx, &engine);
+                } else {
+                    let _ = ctx.write_out(reply.to_string().as_bytes());
+                }
+            }),
+        );
+    }
+
+    fn check_failed_update(&self, engine: ServingEngine, active: &Build) {
+        let inventory = self.inventory(engine);
+        let run = || self.gpu_command(engine, start(model(engine), None));
+        let failed = run();
+        assert_eq!(failed.failure, Some(Failure::Process.into()));
+        assert_eq!(failed.install, EngineInstall::Staged);
+        assert_eq!(failed.version.as_deref(), Some("1.0.0"));
+        assert_eq!(failed.process, EngineProcess::Running);
+        assert_eq!(active.launches(), 1);
+        assert_eq!(self.inventory(engine), inventory);
+        self.gpu_command(engine, EngineCommand::Stop);
+        let retry = run();
+        assert_eq!(retry.failure, None);
+        assert_eq!(retry.version.as_deref(), Some("1.0.0"));
+        assert_eq!(retry.process, EngineProcess::Running);
+        assert_eq!(active.launches(), 2);
+        assert_eq!(self.inventory(engine), inventory);
+    }
+
+    fn check_first_install_retry(&self, engine: ServingEngine, failure: Failure) {
+        let run = || self.gpu_command(engine, start(model(engine), None));
+        let failed = run();
+        assert_eq!(failed.failure, Some(failure.into()));
+        assert_eq!(failed.install, EngineInstall::Staged);
+        assert_eq!(failed.version, None);
+        assert_ne!(failed.process, EngineProcess::Running);
+        let ready = run();
+        assert_eq!(ready.failure, None);
+        assert_eq!(ready.install, EngineInstall::Installed);
+        assert_eq!(ready.version.as_deref(), Some("2.0.0"));
+        assert_eq!(ready.process, EngineProcess::Running);
+        assert_eq!(self.versions(engine), (Some("2.0.0".into()), None));
+    }
+}
+
+#[test]
+fn a_failed_server_spawn_keeps_the_active_build_on_the_next_run() {
+    for engine in ENGINES {
+        let mut fixture = Fixture::new();
+        fixture.fail_staged_spawn(engine);
+        fixture.pending_gpu(engine);
+        let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+        let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+        fixture.write_builds(engine, Some(&active), None, Some(&staged));
+        fixture.check_failed_update(engine, &active);
+        assert_eq!(staged.launches(), 0);
+    }
+}
+
+#[test]
+fn a_broken_strata_plan_or_a_mismatched_engine_keeps_the_active_build_on_the_next_run() {
+    let engine = ServingEngine::Strata;
+    for reply in [
+        json!({"schema_version": 1, "ok": true}),
+        json!({"schema_version": 1, "ok": true, "plan": {
+            "launch": {"profile_revision": "0123456789abcdef", "engine_exe": "another-engine"},
+            "source_sha256": "ab".repeat(32),
+        }}),
+    ] {
+        let fixture = Fixture::new();
+        fixture.pending_gpu(engine);
+        let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+        let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+        fixture.write_builds(engine, Some(&active), None, Some(&staged));
+        fixture.fail_first_strata_plan(reply);
+        fixture.check_failed_update(engine, &active);
+    }
+}
+
+#[test]
+fn a_strata_profile_refusal_leaves_the_staged_build_eligible() {
+    let engine = ServingEngine::Strata;
+    let fixture = Fixture::new();
+    fixture.pending_gpu(engine);
+    let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+    let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+    fixture.write_builds(engine, Some(&active), None, Some(&staged));
+    fixture.fail_first_strata_plan(
+        json!({"schema_version": 1, "ok": false, "error": "invalid_profile"}),
+    );
+    let run = || fixture.gpu_command(engine, start(STRATA_MODEL, None));
+    let refused = run();
+    assert_eq!(refused.failure, Some(Failure::Process.into()));
+    assert_eq!(refused.install, EngineInstall::Installed);
+    assert_eq!(refused.version.as_deref(), Some("1.0.0"));
+    assert_eq!(active.launches(), 1);
+    let ready = run();
+    assert_eq!(ready.failure, None);
+    assert_eq!(ready.version.as_deref(), Some("2.0.0"));
+}
+
+#[test]
+fn a_first_install_can_start_after_a_failed_spawn_or_plan() {
+    for engine in ENGINES {
+        let mut fixture = Fixture::new();
+        fixture.fail_staged_spawn(engine);
+        fixture.pending_gpu(engine);
+        let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+        fixture.write_builds(engine, None, None, Some(&staged));
+        fixture.check_first_install_retry(engine, Failure::Process);
+        assert_eq!(staged.launches(), 1);
+    }
+    let engine = ServingEngine::Strata;
+    let fixture = Fixture::new();
+    fixture.pending_gpu(engine);
+    let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+    fixture.write_builds(engine, None, None, Some(&staged));
+    fixture.fail_first_strata_plan(json!({"schema_version": 1, "ok": true}));
+    fixture.check_first_install_retry(engine, Failure::Process);
+}
+
+#[test]
+fn freeing_memory_after_a_first_install_allows_the_same_build_to_start() {
+    let engine = ServingEngine::Vllm;
+    let fixture = Fixture::new();
+    fixture.pending_gpu(engine);
+    let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+    fixture.write_builds(engine, None, None, Some(&staged));
+    let run = || fixture.gpu_command(engine, start(VLLM_MODEL, None));
+    fixture.engines.test_cards(vec![radeon(Some(GpuMemory {
+        total_bytes: 24 * GIB,
+        available_bytes: GIB,
+    }))]);
+    let refused = run();
+    assert!(matches!(
+        refused.failure,
+        Some(EngineFailure::GpuMemory(
+            GpuMemoryRefusal::GpuMemoryShortage { .. }
+        ))
+    ));
+    assert_eq!(refused.install, EngineInstall::Staged);
+    assert_eq!(refused.version, None);
+    assert_eq!(staged.launches(), 0);
+    fixture.engines.test_cards(vec![radeon(Some(GpuMemory {
+        total_bytes: 24 * GIB,
+        available_bytes: 22 * GIB,
+    }))]);
+    let ready = run();
+    assert_eq!(ready.failure, None);
+    assert_eq!(ready.install, EngineInstall::Installed);
+    assert_eq!(ready.version.as_deref(), Some("2.0.0"));
+    assert_eq!(ready.process, EngineProcess::Running);
+    assert_eq!(staged.launches(), 1);
+}
+
+#[test]
+fn native_strata_starts_without_a_card_list() {
+    for (platform, backend) in [
+        (EnginePlatform::MacosArm64, EngineBackend::Metal),
+        (EnginePlatform::WindowsX86_64, EngineBackend::Hip),
+    ] {
+        let fixture = Fixture::new();
+        let engine = ServingEngine::Strata;
+        fixture.engines.test_cards(Vec::new());
+        fixture.model_folder(engine, STRATA_MODEL);
+        let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+        fixture.write_builds(engine, Some(&active), None, None);
+        let host = Host {
+            platform: Some(platform),
+            ..linux(ALL_PRESENT)
+        };
+        fixture
+            .send(&host, engine, backend, start(STRATA_MODEL, None))
+            .unwrap();
+        let running = fixture.settled(engine);
+        assert_eq!(running.failure, None);
+        assert_eq!(running.process, EngineProcess::Running);
+        assert_eq!(active.launches(), 1);
+    }
+}
+
+#[test]
+fn after_two_readiness_failures_the_same_first_build_can_become_active() {
+    for engine in ENGINES {
+        let fixture = Fixture::new();
+        fixture.pending_gpu(engine);
+        let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Fails);
+        fixture.write_builds(engine, None, None, Some(&staged));
+        let run = || fixture.gpu_command(engine, start(model(engine), None));
+        for attempt in 1..=2 {
+            let failed = run();
+            assert_eq!(failed.failure, Some(Failure::Readiness.into()));
+            assert_eq!(failed.version, None);
+            assert_eq!(staged.launches(), attempt);
+        }
+        // The same package can now finish starting. Its inventory entry and core stay put.
+        let ready = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+        assert_eq!(ready.package, staged.package);
+        let running = run();
+        assert_eq!(running.failure, None);
+        assert_eq!(running.process, EngineProcess::Running);
+        assert_eq!(running.version.as_deref(), Some("2.0.0"));
+        assert_eq!(ready.launches(), 1);
+    }
+}
