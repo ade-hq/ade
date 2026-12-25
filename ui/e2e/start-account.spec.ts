@@ -2911,6 +2911,97 @@ test(
   },
 );
 
+// ADE-809: the answers come after the role is shown, and both rows grow into cards.
+for (const [way, person] of [
+  ["common list", "waits"],
+  ["common list", "scrolls"],
+  // The project's own way to a role, when its page is open already.
+  ["palette", "waits"],
+] as const)
+  test(`A role opened from the ${way} as its rows grow, the person ${person}`, async ({
+    page,
+  }) => {
+    await addLateAnswers(page, planOp);
+    const none = { code: "no_account", details: {} };
+    await open(
+      page,
+      "ru",
+      800,
+      {
+        previews: {
+          new: { ...preview(null, "start"), reason: "no_eligible_option" },
+          resume: preview(own, "resume"),
+        },
+        accounts: [],
+        roles: [upperRole, lowerRole],
+        unusable: { claude_code: none, codex: none },
+      },
+      way === "palette" ? "agents" : way,
+    );
+    await page.setViewportSize({ width: 800, height: 600 });
+    const upper = waitingRow(page, "ru", upperRole);
+    const lower = waitingRow(page, "ru", lowerRole);
+    if (way === "palette") {
+      await expect(lower.start).toBeVisible();
+      await page.keyboard.press("Control+K");
+      await page.keyboard.type(lowerRole.title);
+      await page
+        .getByRole("option", { name: new RegExp(`^${lowerRole.title}`) })
+        .click();
+    } else
+      await page
+        .locator(`.global-roster a.agent-row[href*="role=${lowerRole.id}"]`)
+        .click();
+    await expect(lower.start).toBeFocused();
+    // Not 1: a scroll to the nearest edge can end a fraction of a pixel short.
+    await expect(lower.start).toBeInViewport({ ratio: 0.99 });
+    if (person === "scrolls") {
+      await page.mouse.move(600, 300);
+      await page.mouse.wheel(0, -2000);
+    }
+    // Nothing above the upper row grows, so its place says whether the page moved.
+    const place = async () => Math.round((await upper.row.boundingBox())!.y);
+    await expect.poll(async () => (await place()) - (await place())).toBe(0);
+    const before = await place();
+    // The page keeps the role in view while rows still await their answers, unless told to stop.
+    const keeping = page.locator(".roster[data-keeping]");
+    await expect.soft(keeping).toHaveCount(person === "waits" ? 1 : 0);
+
+    // The plans answer first, and the cards' own look for an account after them: a row grows
+    // once more, below a card that already has the focus.
+    await page.evaluate(() => {
+      const late = (
+        window as unknown as {
+          ADE_LATE_ANSWERS: { answer(): void; hold(op: string): void };
+        }
+      ).ADE_LATE_ANSWERS;
+      late.answer();
+      late.hold("account.resolve");
+    });
+    const card = lower.row.locator(".saved-role-start");
+    await expect(card).toBeVisible();
+    if (person === "waits") await expect(card).toBeFocused();
+    await expect.poll(async () => (await place()) - (await place())).toBe(0);
+    await releaseAnswers(page);
+    const add = (row: Locator) =>
+      row.getByRole("button", {
+        name: catalogs.ru.wizard.core.setup.add,
+        exact: true,
+      });
+    await expect(add(upper.row)).toBeVisible();
+    await expect(add(lower.row)).toBeVisible();
+    if (person === "waits") {
+      await expect(add(lower.row)).toBeInViewport({ ratio: 1 });
+      await expect(lower.row.locator(".saved-role-start")).toBeFocused();
+      // And it stops by itself once they have settled.
+      await expect(keeping).toHaveCount(0);
+    } else {
+      // The role went off the screen, and the page was left to the person.
+      await expect(add(lower.row)).not.toBeInViewport({ ratio: 1 });
+      expect(await place()).toBe(before);
+    }
+  });
+
 for (const width of [390, 1440]) {
   test(`A waiting role pressed as the question of the row above comes starts alone, ${width}`, async ({
     page,
