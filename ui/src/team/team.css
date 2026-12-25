@@ -2210,6 +2210,10 @@ textarea.role-input {
   grid-column: 1 / -1;
 }
 
+.team-role-field > .ov-button {
+  justify-self: start;
+}
+
 .role-dropdown {
   display: flex;
 }
