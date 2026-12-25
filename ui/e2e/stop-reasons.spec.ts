@@ -1536,3 +1536,60 @@ test("probe-835 frames", async ({ page }) => {
     }
   }
 });
+
+// Probe only: what stands behind the link of the waiting line.
+test("probe-835 after press", async ({ page }) => {
+  const words = "попытка после сброса лимита не удалась, запустите агента";
+  const list = [
+    {
+      reason: "gate_stop",
+      record: {
+        evidence: "adapter_state",
+        gate: "five_hour_share",
+        try_failed: true,
+      },
+      state: "ended",
+      waits: { id: "try_failed:1", reason: "try_failed", since: ago(3) },
+      words: { ru: words, en: words },
+    },
+  ] as Stop[];
+  for (const [width, height] of [
+    [390, 844],
+    [1440, 900],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    if (width === 390) {
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      const { setup, listed } = world("ru", list);
+      // What the core writes on a tab whose resumed start showed nothing.
+      setup.waiting.terminals![0]!.agent!.notes = ["resume_failed"];
+      await addControlCore(page, {
+        available: true,
+        sessions: [],
+        consents: [],
+        roles: listed,
+        ...setup,
+      });
+    }
+    await page.goto("/?section=overview");
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    await page.getByRole("button", { name: /попытка после сброса/ }).click();
+    await page.waitForTimeout(2000);
+    const buttons = page.getByRole("button", {
+      name: /^(Запустить|Продолжить|Перезапустить)/,
+    });
+    for (const button of await buttons.all()) {
+      if (!(await button.isVisible())) continue;
+      const box = await button.boundingBox();
+      console.log(
+        `probe-835 after ${width}: «${await button.innerText()}» y=${box?.y} of ${height}`,
+      );
+    }
+    console.log(`probe-835 after ${width}: url ${page.url()}`);
+    await page.screenshot({
+      path: `artifacts/probe-835/after-press-${width}.png`,
+    });
+  }
+});
