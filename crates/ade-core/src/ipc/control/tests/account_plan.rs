@@ -422,12 +422,23 @@ async fn report_idle(peer: &mut Client, terminal: &Value, launch: &Launch) {
     })).await;
 }
 
-async fn idle(core: &Core, peer: &mut Client, terminal: &Value, launch: &Launch) {
-    report_idle(peer, terminal, launch).await;
-    wait("idle prompt", || {
-        (!adapter(core, terminal)?["binding"]["idle_confirmed_at"].is_null()).then_some(())
-    })
-    .await;
+#[track_caller]
+fn idle(
+    core: &Core,
+    peer: &mut Client,
+    terminal: &Value,
+    launch: &Launch,
+) -> impl Future<Output = ()> {
+    let caller = std::panic::Location::caller();
+    async move {
+        report_idle(peer, terminal, launch).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        println!("PROBE idle() from {caller}");
+        wait("idle prompt", || {
+            (!adapter(core, terminal)?["binding"]["idle_confirmed_at"].is_null()).then_some(())
+        })
+        .await;
+    }
 }
 
 fn check_gates(core: &Core, project: &str) {
