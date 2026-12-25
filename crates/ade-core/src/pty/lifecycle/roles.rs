@@ -2222,7 +2222,7 @@ impl Manager {
                         .unfinished_handover(&role.id)
                         .map_err(store_failure)?
                         .is_some());
-            if stopped_by_person {
+            if stopped_by_person && false {
                 store
                     .mark_stopped_by_person(&row.id, row.generation)
                     .map_err(store_failure)?;
