@@ -1741,13 +1741,7 @@ export function CorePlanStep(props: {
           )}
         </Show>
         <Show when={!bound() && !reviewing()}>
-          <button
-            type="button"
-            onClick={() => {
-              if (draft().deferStart) changeDraft({ deferStart: false });
-              props.onBack();
-            }}
-          >
+          <button type="button" onClick={() => props.onBack()}>
             {strings.wizard.back}
           </button>
         </Show>

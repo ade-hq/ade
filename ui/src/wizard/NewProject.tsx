@@ -194,7 +194,10 @@ export function NewProject(props: {
   createEffect(
     () => props.step,
     (step, previous) => {
-      if (step !== draft().step) changeDraft({ step });
+      const answers = draft();
+      if (step !== "plan" && answers.deferStart && !answers.creation)
+        changeDraft({ step, deferStart: false });
+      else if (step !== answers.step) changeDraft({ step });
       if (previous === undefined || step === previous) return;
       const role = step === "agents" ? openRole() : null;
       const client = role
