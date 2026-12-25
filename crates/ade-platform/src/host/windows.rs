@@ -644,12 +644,33 @@ mod dxcore {
 
     #[cfg(test)]
     mod tests {
+        use std::ptr;
+
         /// On a host without a GPU DXCore still lists, and the calls through the method tables
         /// return.
         #[test]
         fn dxcore_lists_its_adapters_through_the_method_tables() {
             let adapters = super::adapters();
             assert!(adapters.is_some());
+        }
+
+        /// `E_FAIL`, the status of a call that failed.
+        const FAILED: super::HRESULT = 0x8000_4005_u32.cast_signed();
+
+        /// A failed call that leaves the out pointer null makes no interface, and nothing is
+        /// released.
+        #[test]
+        fn a_failed_call_with_a_null_object_makes_no_interface() {
+            let interface = super::Interface::<super::AdapterMethods>::new(FAILED, ptr::null_mut());
+            assert!(interface.is_none());
+        }
+
+        /// A call that reports success but leaves the out pointer null makes no interface, and
+        /// nothing is released.
+        #[test]
+        fn a_successful_call_with_a_null_object_makes_no_interface() {
+            let interface = super::Interface::<super::AdapterMethods>::new(0, ptr::null_mut());
+            assert!(interface.is_none());
         }
     }
 }
