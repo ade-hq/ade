@@ -1791,3 +1791,9 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   font-weight: 600;
   line-height: 1.35;
 }
+
+@media (max-width: 43.99rem) {
+  .start-at-login-settings {
+    min-inline-size: 440px;
+  }
+}
