@@ -170,11 +170,12 @@ pm, lead     Mark a task that touches money as critical.
 pm           Work on a place, a test server too, is a task with the branch of that place as its target: ade task create --target <branch>. That also holds for what you or a standing role do yourselves. Without a task it goes by the step of <branch>.
 pm           When the person says in the chat how careful to be on a branch, propose it: ade strictness set <step> --branch <branch> --why "<their words>". They confirm with one press. Never propose one that they did not ask for.
 each launch  The brief of a task names that task's own step, which goes before this one.
-on a change  The person changed how strict to work for <place>: <step>, was <step>. It counts from now on, also for work you have begun. Do not redo what is finished, and stop waiting for what it no longer asks for.
+on a change  The person changed how strict to work for <place>: <step>, was <step>. <from now>
+             nobody pressed: The step for your work has changed: <step>, was <step>. <from now>
+<from now>   It counts from now on, also for work you have begun. Do not redo what is finished, and stop waiting for what it no longer asks for.
 taken away   The person took the step <step> for <place> away. The project's own rules count again from now on, also for work you have begun.
+             nobody pressed: The step <step> does not hold for your work any more. The project's own rules count again from now on, also for work you have begun.
 ```
-
-**The last two are not sent yet.** Until they are, a role hears of another step at its next launch, and of a task's step in its next brief.
 
 **The five values choose the lines**, not the name of the step: `tests` the sentence on tests, `review` and `ci` theirs, `care` the rest. So a step of its own has lines too. Event: at `usual` the person sets three review rounds in «Слияние», and the project's step becomes `own`. Two values stand in no named step. `write` says "Write tests for what you change. You need not run them." and `all` says "Write tests for what you change. The whole set passes before the merge."
 
@@ -200,9 +201,21 @@ taken away   The person took the step <step> for <place> away. The project's own
 | --- | --- |
 | a role at each start, resume, move or replacement | in the launch's additional instructions (adapters 4.6): for a worker or reviewer with an open task the step of that task, else for a worker that of its folder (section 3). A reviewer without a task gets no step, since the step is that of an author. Where the launch cannot carry them (a Windows command file, too long a line, an older client), a PM or a lead gets them by mail; a worker and a reviewer have them in the brief. |
 | a worker or reviewer that gets a task | in the brief (tasks 2.3) |
-| a role at work when its step changes, not built yet | as the notice `strictness_changed` (tasks 3.3), also for a single agent. An open wait hears it at once; a dialogue after the running turn; Claude Code and Codex in a terminal with the person's next prompt (its hook carries only the phone mark today, `agents.rs:340`); the others at their next look into the mailbox or their next start. |
+| a role at work when its step changes | as the notice `strictness_changed` (tasks 3.1), also for a single agent. An open wait hears it at once, in Claude Code and in Qwen Code; a dialogue after the running turn; an idle agent on OpenCode once the person has done nothing there for ten seconds (tasks 3.3), except a single agent; Claude Code and Codex in a terminal with the person's next prompt (adapters 6.6); the others at their next look into the mailbox or their next start. |
 
-The locks change with the press and the text later, so once the notice is built the picker names the roles that have not read it. Only roles whose own step changed hear of it, and a newer change replaces an unread one. The rules in an account's folder never carry a step, because several projects share them ([homes.md](homes.md) 2).
+The locks change with the press and the text later, so `strictness.get` names in `unread` the roles that have not read it, for the picker. The rules in an account's folder never carry a step, because several projects share them ([homes.md](homes.md) 2).
+
+**The notice of a change** has the sentence of the change and below it all lines of the new step, as a launch or a brief has them. Without a new step it is the sentence alone.
+
+- A role goes by the step of its folder, unless it is a reviewer or a worker with an open task, and by that of each task it holds. It hears when one of them asks for something else than before. The number of review rounds is in no line, so nobody hears of it. Its neighbours, whose step stays, hear nothing.
+- Five things change a step: `strictness.set`, the press on a PM's proposal, `task.policy.set`, a branch that is gone, and `task.update` of a target, a kind or a parent. The notice is stored with the change itself.
+- "The person changed" stands only where they pressed for the place that the step came from or comes from now. A task that was moved, or a branch that is gone, has the second sentence.
+- `, was <step>` is left out where no step counted before, or one of the same name. Where nobody pressed and the name stays, the sentence begins "The step for your work asks for something else now: <step>." The step `own` is called "a step of its own".
+- A role that holds tasks beside its folder, or several, gets one notice. Before each part stands what it is about: "For your work without a task, SHOP-4, SHOP-7:". Parts that say the same are one.
+- **A newer change rewrites the notice that the role has not read yet**: the same letter with the new text, and "was" stays the step the role last heard of. Event: the person presses Draft, then Fast, then Usual, and an agent that is woken for each letter would begin three turns. When the role is back at the step it last heard of, the unread notice is closed as `acked` with no delivery, and none comes.
+- The end of a generation closes it too, since the next launch tells the step.
+- It asks Git nothing, so where the step asks for all checks it has the second variant of `<ci>`.
+- Where nobody has read the project's policy yet, `strictness.set` reads and stores it as `task.policy.get` does (tasks 5.6), since the lines go by it. While Git does not answer, the step is stored and nobody hears of it before the next launch.
 
 ## 6. Not done
 
@@ -241,7 +254,7 @@ Two features, both requiring `tasks`. `not_done` adds the field to `task.return`
 | Operation | Args |
 | --- | --- |
 | `task.not_done.seen` | `task_id`, and `at` of the list that was on the screen |
-| `strictness.get` | `project_id`; gives the step of the project and of each branch, with who chose it and when and whether it is `one_maker`, and the makers; the conflicts later |
+| `strictness.get` | `project_id`; gives the step of the project and of each branch, with who chose it and when and whether it is `one_maker`, the makers, and in `unread` the roles at work that have not read the newest change of their step (section 5), absent when there are none; the conflicts later. `mail.updated` of such a notice says when to ask again. |
 | `strictness.set` | `project_id`, `branch?`, `step` (null takes it away), `own?` (all five values, only with the step `own`; those of a named step are stored as that step), `why?`: the person's words, which a PM's proposal needs. `task_id?` comes with a task's own step. |
 | `strictness.conflict` | `setting`, `source` |
 
