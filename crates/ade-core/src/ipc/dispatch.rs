@@ -714,6 +714,10 @@ impl Service {
             (result, _) => self.finish_call(connection, id, call.trace, result),
         }
         self.spawn_closed_task_reap(&caller, effects.closed_tasks);
+        // Probe: the close keeps its turn for a moment after its answer.
+        if window_turn {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
     }
 
     /// Owe the answer of an open wait to whoever comes first: the wait, or the
