@@ -185,6 +185,28 @@
                   "required": ["kind", "id"],
                   "properties": { "kind": { "const": "withdraw" }, "id": { "$ref": "#/$defs/turn_id" } },
                   "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "id"],
+                  "properties": { "kind": { "const": "send_waiting" }, "id": { "$ref": "#/$defs/turn_id" } },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "id", "claim"],
+                  "properties": {
+                    "kind": { "const": "take_waiting" },
+                    "id": { "$ref": "#/$defs/turn_id" },
+                    "claim": { "$ref": "#/$defs/turn_id" }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "id"],
+                  "properties": { "kind": { "const": "forget_waiting" }, "id": { "$ref": "#/$defs/turn_id" } },
+                  "additionalProperties": false
                 }
               ]
             }
@@ -225,6 +247,8 @@
                 "properties": {
                   "id": { "$ref": "#/$defs/turn_id" },
                   "text": { "type": "string" },
+                  "previous": { "type": "boolean" },
+                  "full_text": { "type": "string" },
                   "cut": { "type": "boolean" }
                 },
                 "additionalProperties": false

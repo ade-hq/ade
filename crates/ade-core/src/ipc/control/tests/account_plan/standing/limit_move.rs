@@ -483,6 +483,67 @@ async fn a_message_held_at_the_limit_outlives_a_restart_and_goes_out_once() {
     }
 }
 
+/// A new session has no conversation to go on with. Only the message the person
+/// chooses is admitted, and the lost withdrawal is recoverable after a core restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_dialogue_offers_each_waiting_message_without_sending_it() {
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    core.service().pty.test_queue_turn_gates();
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let mut role = in_dialogue(&core, &mut owner, &pair, &dialogue).await;
+    waits_at_its_limit(&core, &mut owner, &mut role, &dialogue).await;
+    is_proved(&core, &role).await;
+    says(&mut owner, &role, 3, "Write the summary").await;
+    let status = || json!({"kind": "status"});
+    let before = asks(&mut owner, &role, status()).await;
+    assert_eq!(before["waiting"].as_array().unwrap().len(), 2);
+    assert_eq!(role.state(&core), "at_limit");
+    stopped(&mut owner, &role).await;
+    five_hour(&core, &pair.first, (2, now() + 300 * MINUTE), now());
+    let args = json!({
+        "role_id": role.id, "expect_generation": role.terminal["generation"],
+        "session": "new", "managed": true, "account_id": pair.first.id,
+    });
+    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    role.terminal = ok(&answer)["terminal"].clone();
+    let launch = dialogue.launch();
+    assert_ne!(role.launch.session, launch.session);
+    role.peer = verified_claude(&core, &role.terminal, &launch, false).await;
+    role.launch = launch;
+    let shown = asks(&mut owner, &role, status()).await;
+    assert_eq!(shown["queued"], 0, "{shown}");
+    for n in 0..2 {
+        let row = &shown["waiting"][n];
+        assert_eq!(row["previous"], true, "{shown}");
+        assert_eq!(row["id"], before["waiting"][n]["id"]);
+        assert_eq!(row["text"], before["waiting"][n]["text"]);
+    }
+    // A fresh message has a turn of its own. Neither older message goes first.
+    says(&mut owner, &role, 4, "Read the project").await;
+    wait("the new turn", || (dialogue.told() >= 2).then_some(())).await;
+    assert_eq!(told(&dialogue), ["Fix the build", "Read the project"]);
+    let take = json!({"kind":"take_waiting", "id":shown["waiting"][0]["id"],
+        "claim":"8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e05"});
+    asks(&mut owner, &role, take.clone()).await;
+    let send = json!({"kind":"send_waiting", "id":shown["waiting"][1]["id"]});
+    asks(&mut owner, &role, send.clone()).await;
+    wait("the chosen turn", || (dialogue.told() >= 3).then_some(())).await;
+    let repeat = asks(&mut owner, &role, send).await;
+    assert_eq!(repeat["submission"]["id"], shown["waiting"][1]["id"]);
+    stopped(&mut owner, &role).await;
+    core.restart();
+    owner = core.owner().await;
+    let recovered = asks(&mut owner, &role, take).await;
+    assert_eq!(recovered["withdrawn"]["text"], "Then the tests");
+    assert!(recovered["waiting"].is_null());
+    assert_eq!(
+        told(&dialogue),
+        ["Fix the build", "Read the project", "Write the summary"]
+    );
+}
+
 /// The line that says what became of the session comes before what the person wrote meanwhile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_that_waits_at_the_limit_follows_the_line_to_the_other_account() {
