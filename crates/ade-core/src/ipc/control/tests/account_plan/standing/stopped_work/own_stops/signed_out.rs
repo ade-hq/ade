@@ -96,7 +96,7 @@ async fn waits_for_the_sign_in(second: impl FnOnce(&Core, &Account)) -> (Core, P
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
-    let reset = now() + 10_000;
+    let reset = far_reset();
     under_lock(&core, || pair.first.reading(&core, 60, reset));
     let share = [(&pair.first, Some(50)), (&pair.second, None)];
     let ends = (NoStart::ClientEnds, reset);
