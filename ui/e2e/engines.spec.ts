@@ -371,6 +371,12 @@ function bridge(
         delete target.failure;
         break;
       case "start":
+        // A retry starts: core drops the mark from the row while it runs.
+        if (args.command.retry_failed) {
+          target.transition = "starting";
+          delete target.update_failed;
+          break;
+        }
         if (target.gpu === "verification_pending") {
           if (target.version) target.install = "staged";
           else target.process = "failed";
@@ -926,6 +932,142 @@ test(
     await expect(vllm.getByRole("alert")).toBeVisible();
     await expect(vllm.locator("[data-version]")).toHaveCount(0);
     await expect(run).toBeEnabled();
+  },
+);
+
+test(
+  "a failed new version is tried again only when nothing of its engine runs (ADE-814)",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const engines = linuxRows().map((item) => {
+      // vLLM: stopped, with the mark and nothing else left of the failure.
+      if (item.engine === "vllm")
+        return {
+          ...item,
+          cpu_fallback: false,
+          install: "installed" as const,
+          version: "0.34.0",
+          update_failed: true,
+        };
+      // Strata: the previous version runs again after the failed update.
+      if (item.engine === "strata")
+        return {
+          ...item,
+          install: "staged" as const,
+          version: "1.0.0",
+          process: "running" as const,
+          failure: { code: "readiness" as const },
+          update_failed: true,
+        };
+      return item;
+    });
+    await addCoreBridge(page, bridge, {
+      reviewedCatalogue,
+      scenarios: { ...scenarios, linux: { ...scenarios.linux, engines } },
+    });
+    await page.setViewportSize(sizes[0]);
+    const body = await visit(page, "linux");
+    const block = body.getByRole("region", {
+      name: words.ru.title,
+      exact: true,
+    });
+    const strata = engineRow(block, "Strata");
+    const vllm = engineRow(block, "vLLM");
+    const retry = { name: "Попробовать новую версию", exact: true };
+    for (const target of [strata, vllm])
+      await expect(target.locator("[data-install]")).toHaveText(
+        "Новая версия не запустилась",
+      );
+    await expect(vllm.getByRole("button")).toHaveText([
+      words.ru.runGpu,
+      retry.name,
+    ]);
+    await expect(strata.getByRole("button")).toHaveText([words.ru.stop]);
+    await strata.getByRole("button", { name: words.ru.stop }).click();
+    await expect(strata.getByRole("button", retry)).toBeVisible();
+
+    await vllm.getByRole("button", retry).click();
+    await expect(vllm.getByText("Запуск…", { exact: true })).toBeVisible();
+    await expect(vllm.getByRole("button")).toHaveCount(0);
+    const sent = await page.evaluate(
+      () =>
+        (window as unknown as { adeEngineActions: unknown[] }).adeEngineActions,
+    );
+    expect(
+      sent.filter((action) => JSON.stringify(action).includes("retry_failed")),
+    ).toEqual([
+      {
+        action: "engine",
+        engine: "vllm",
+        backend: "rocm",
+        command: {
+          kind: "start",
+          model: "Apriel-Agent-26B-A4B-Preview",
+          retry_failed: true,
+        },
+      },
+    ]);
+  },
+);
+
+test(
+  "a first installation is ready to start until a start fails (ADE-814)",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const engines = linuxRows().map((item) => {
+      // Strata: nothing has been pressed yet.
+      if (item.engine === "strata")
+        return { ...item, install: "staged" as const };
+      // vLLM: a press refused for card memory, before any server existed.
+      if (item.engine === "vllm")
+        return {
+          ...item,
+          cpu_fallback: false,
+          install: "staged" as const,
+          failure: {
+            code: "gpu_memory_shortage" as const,
+            device: radeon,
+            required: 20 * gib,
+            required_is_estimate: true,
+            available: 3 * gib,
+            total: 24 * gib,
+          },
+        };
+      return item;
+    });
+    await addCoreBridge(page, bridge, {
+      reviewedCatalogue,
+      scenarios: { ...scenarios, linux: { ...scenarios.linux, engines } },
+    });
+    await page.setViewportSize(sizes[0]);
+    const body = await visit(page, "linux");
+    const block = body.getByRole("region", {
+      name: words.ru.title,
+      exact: true,
+    });
+    const strata = engineRow(block, "Strata");
+    const vllm = engineRow(block, "vLLM");
+    const ready = "Готов к запуску";
+    const failed = "Не запустился";
+    await expect(strata.locator("[data-install]")).toHaveText(ready);
+    await expect(strata.getByText(failed, { exact: true })).toHaveCount(0);
+
+    await expect(vllm.locator("[data-process]")).toHaveText(failed);
+    await expect(vllm.locator("[data-install]")).toHaveCount(0);
+    await expect(vllm.getByRole("alert")).toContainText(
+      "должно быть свободно около 20",
+    );
+    await expect(vllm.getByRole("alert")).toContainText("свободно 3");
+
+    await strata
+      .getByRole("button", { name: words.ru.runGpu, exact: true })
+      .click();
+    await expect(strata.locator("[data-process]")).toHaveText(failed);
+    await expect(strata.locator("[data-install]")).toHaveCount(0);
+    for (const target of [strata, vllm])
+      await expect(
+        target.getByRole("button", { name: "Попробовать новую версию" }),
+      ).toHaveCount(0);
   },
 );
 

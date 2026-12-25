@@ -4918,6 +4918,8 @@ export const en = {
       placement: (placement: string) => `Device: ${placement}`,
       modelLabel: "Model",
       updateFailed: "The new version did not start",
+      retryUpdate: "Try the new version",
+      readyToStart: "Ready to start",
       pendingReadinessFailed:
         "The engine did not start on this card. Free its memory and try again, or try another engine.",
       install_accelerated: "Install",
