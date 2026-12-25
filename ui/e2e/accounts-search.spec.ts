@@ -396,3 +396,31 @@ test(
     expect(moved).toBeLessThan(1);
   },
 );
+
+test(
+  "an install button on a line of its own stands clear of the words at 375px",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    const { screen } = await openMixed(page, 375, 812);
+    await releaseAnswers(page);
+    for (const client of ["claude_code", "antigravity"]) {
+      const section = screen.locator(
+        `section.accounts-client[data-client="${client}"]`,
+      );
+      const link = section.getByRole("link", { name: "Как установить" });
+      await expect(link).toBeVisible();
+      const words = await place(link);
+      const box = await place(
+        section.getByRole("button", { name: "Установить", exact: true }),
+      );
+      expect(box.y - (words.y + words.height)).toBeCloseTo(8, 0);
+      // And it still ends before the card or the warning under the head.
+      const below = section.locator(".accounts-warning, .account").first();
+      expect(box.y + box.height).toBeLessThanOrEqual((await place(below)).y);
+    }
+    await shot(page, {
+      path: info.outputPath("accounts-after-answer-375.png"),
+      fullPage: true,
+    });
+  },
+);
