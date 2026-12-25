@@ -226,7 +226,16 @@ impl Running {
             .lock()
             .expect("managed transport poisoned")
             .as_ref()
-            .is_some_and(|runtime| !runtime.idle())
+            .is_some_and(crate::agents::managed::Runtime::busy)
+    }
+
+    /// Whether a message of the person waits in the dialogue or is with the client.
+    fn written_to(&self) -> bool {
+        self.managed
+            .lock()
+            .expect("managed transport poisoned")
+            .as_ref()
+            .is_some_and(crate::agents::managed::Runtime::addressed)
     }
 
     /// A Codex `agent-turn-complete`: the turn ends after the tab's latest

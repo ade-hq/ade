@@ -52,8 +52,18 @@ jobs:
         include:
           - version: "2.1.357"
             sha256: 13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62
+            cases: --skip dialogue_
+            count: 8
           - version: "2.1.358"
             sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+            cases: --skip dialogue_
+            count: 8
+          # The build of the dialogue view, for its own case. It moves together with the pin in
+          # crates/ade-core/runtime/claude-managed-version.txt.
+          - version: "2.1.345"
+            sha256: ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6
+            cases: dialogue_
+            count: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
@@ -168,6 +178,8 @@ jobs:
         timeout-minutes: 10
         env:
           VERSION: ${{ matrix.version }}
+          CHOSEN: ${{ matrix.cases }}
+          COUNT: ${{ matrix.count }}
         run: |
           mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
           cat > "$RUNNER_TEMP/cases.sh" <<'EOS'
@@ -183,9 +195,10 @@ jobs:
           [[ $have == "$VERSION (Claude Code)" ]] || { echo '::error title=Wrong build::--version names another version'; exit 1; }
           cd crates/ade-core
           # A case that is not built or not marked any more must not pass for one that ran.
-          found=$("$CASES" --ignored --list | grep -c ': test$') || true
-          [[ $found == 8 ]] || { echo "::error title=Wrong cases::$found cases found, 8 belong here"; exit 1; }
-          "$CASES" --ignored --nocapture --test-threads=1
+          read -ra chosen <<< "$CHOSEN"
+          found=$("$CASES" --ignored --list "${chosen[@]}" | grep -c ': test$') || true
+          [[ $found == "$COUNT" ]] || { echo "::error title=Wrong cases::$found cases found, $COUNT belong here"; exit 1; }
+          "$CASES" --ignored --nocapture --test-threads=1 "${chosen[@]}"
           EOS
           runtime="/run/user/$(id -u)"
           # In the namespaces alone: the service's name leads to loopback, and its port is free to use.
@@ -197,7 +210,7 @@ jobs:
             exec sudo -u "$0" -- env "${@:2}"' "$(id -un)" "$RUNNER_TEMP/stand-in/hosts" \
             HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
             XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
-            CASES="$CASES" RUST_BACKTRACE=1 VERSION="$VERSION" ADE_CLAUDE="$RUNNER_TEMP/claude/claude" \
+            CASES="$CASES" CHOSEN="$CHOSEN" COUNT="$COUNT" RUST_BACKTRACE=1 VERSION="$VERSION" ADE_CLAUDE="$RUNNER_TEMP/claude/claude" \
             ADE_STAND_IN="$RUNNER_TEMP/stand-in" \
             systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
             bash "$RUNNER_TEMP/cases.sh"

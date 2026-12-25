@@ -1,6 +1,7 @@
 //! What proves that Claude Code stands at a usage limit (docs/contracts/accounts.md 5.2). It sends
 //! no `idle_prompt` there, neither beside its open menu nor while it waits for the reset, so its own
-//! stop and the status line after it have to show it.
+//! stop and the status line after it have to show it. In adehq's dialogue it draws no status line:
+//! there its stream names the used-up window.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,6 +11,35 @@ use crate::wire::JsonObject;
 
 /// A person who has just seen the stop can still press a key.
 const QUIET_MS: i64 = if cfg!(test) { 1_000 } else { 10_000 };
+
+/// A turn of the dialogue that the client gave up at a used-up window, by its own stream.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LimitRefusal {
+    pub(crate) resets_at: i64,
+    /// When the turn ended.
+    pub(crate) at: i64,
+}
+
+/// When the window that this `rate_limit_info` calls used up resets, in milliseconds. The outer
+/// `status` is `rejected` for every refusal with the status 429, so only the window's own entry
+/// proves it. A limit of one model has no such entry, and with extra usage the turn goes on.
+pub(crate) fn used_up_until(info: &Value) -> Option<i64> {
+    const WINDOWS: [&str; 2] = ["five_hour", "seven_day"];
+    let reset = |name: &str| {
+        let window = &info["unifiedWindows"][name];
+        (window["status"] == "rejected")
+            .then(|| window["resetsAt"].as_i64()?.checked_mul(1000))
+            .flatten()
+    };
+    let claim = info["rateLimitType"]
+        .as_str()
+        .filter(|claim| WINDOWS.contains(claim))?;
+    if info["status"] != "rejected" || info["isUsingOverage"] == true {
+        return None;
+    }
+    reset(claim)?;
+    WINDOWS.into_iter().filter_map(reset).max()
+}
 
 /// The last `StopFailure` at a limit. Any later hook but a mere notice ends it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +77,28 @@ impl LimitStop {
 }
 
 impl Generation {
+    /// The dialogue's stream and the hooks come by two ways, so either can be here first.
+    pub(crate) fn refused_at_limit(&mut self, refusal: LimitRefusal, at: i64) {
+        // A turn that has begun since says for itself how it ends.
+        if self
+            .last_prompt_submit
+            .is_some_and(|submit| submit <= refusal.at)
+        {
+            self.limit_refusal = Some(refusal);
+            self.proves_refusal(at);
+        }
+    }
+
+    pub(super) fn proves_refusal(&mut self, at: i64) {
+        let resets_at = (self.limit_refusal.as_ref())
+            .map(|refusal| refusal.resets_at)
+            .filter(|reset| *reset > at);
+        if let (Some(stop), Some(resets_at)) = (&mut self.limit_stop, resets_at) {
+            stop.read_at.get_or_insert(at);
+            self.at_usage_limit(resets_at, at);
+        }
+    }
+
     /// Whether the session has stood at its limit long enough to be moved; `None` without the
     /// proof that it stands there at all.
     pub fn stood_at_limit(&self, last_write: Option<i64>, at: i64) -> Option<bool> {

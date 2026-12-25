@@ -7,7 +7,7 @@ use super::Generation;
 use crate::{
     agents::waits::limit_reset_id,
     supervisor::timestamp,
-    wire::agents::{AdapterLimit, AdapterLimitKind, AdapterLimitSource, AdapterState},
+    wire::agents::{AdapterLimit, AdapterLimitKind, AdapterLimitSource, AdapterNote, AdapterState},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +34,10 @@ impl Generation {
         });
         self.state(AdapterState::AtLimit, at);
         self.binding.state_since = timestamp(carried.since);
+        // With `--print` the client says nothing of being idle, and it has no wait of its own.
+        if self.binding.notes.contains(&AdapterNote::ManagedDialogue) {
+            self.binding.idle_confirmed_at = Some(timestamp(at));
+        }
     }
 
     /// The limit of an earlier generation, while this one still stands at it.

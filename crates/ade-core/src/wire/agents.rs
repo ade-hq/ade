@@ -1690,6 +1690,10 @@ pub enum DialogueTurnAction {
     Dismiss {
         id: uuid::Uuid,
     },
+    /// Takes the person's waiting message back, also from a stopped agent's queue.
+    Withdraw {
+        id: uuid::Uuid,
+    },
 }
 
 /// Choices by their place in the question, and the person's own words.
@@ -1753,13 +1757,45 @@ pub struct ManagedInputPart {
     pub next: Option<usize>,
 }
 
+/// A message of the person that waits in the queue.
+#[derive(Serialize, Deserialize)]
+pub struct ManagedWaitingTurn {
+    pub id: uuid::Uuid,
+    /// The start of its text.
+    pub text: String,
+    /// Whether the text goes on after that.
+    pub cut: bool,
+}
+
+/// A message taken back, with its whole text.
+#[derive(Serialize, Deserialize)]
+pub struct ManagedWithdrawnTurn {
+    pub id: uuid::Uuid,
+    pub text: String,
+}
+
+/// Why the person's messages wait: the usage limit is used up.
+#[derive(Serialize, Deserialize)]
+pub struct ManagedHold {
+    pub until: Timestamp,
+    /// The project lets adehq move the agent, and nothing stands in the way so far.
+    pub may_move: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct DialogueTurnResult {
     pub online: bool,
     pub queued: usize,
+    /// What the person can take back, in the order of the queue.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<ManagedWaitingTurn>,
     pub current: Option<ManagedTurnView>,
     pub submission: Option<ManagedTurnView>,
     pub approval: Option<ManagedApprovalView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_part: Option<ManagedInputPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn: Option<ManagedWithdrawnTurn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<ManagedHold>,
 }

@@ -634,11 +634,20 @@ export type Wire = {
           | {
               kind: "dismiss";
               id: Agents_turn_id;
+            }
+          | {
+              kind: "withdraw";
+              id: Agents_turn_id;
             };
       };
       result: {
         online: boolean;
         queued: number;
+        waiting?: {
+          id: Agents_turn_id;
+          text: string;
+          cut: boolean;
+        }[];
         current: Agents_managed_turn_view | null;
         submission: Agents_managed_turn_view | null;
         approval: {
@@ -659,6 +668,14 @@ export type Wire = {
           offset: number;
           text: string;
           next: number | null;
+        };
+        hold?: {
+          until: Common_Timestamp;
+          may_move: boolean;
+        };
+        withdrawn?: {
+          id: Agents_turn_id;
+          text: string;
         };
       };
       idempotent: false;
@@ -2330,6 +2347,8 @@ export type Agents_managed_turn_view = {
     | "unknown";
   mail: boolean;
 };
+
+export type Common_Timestamp = string;
 
 export type Common_dialogue_read_args = {
   terminal_id: Common_Uuid7;
@@ -4245,8 +4264,6 @@ export type Session_setting_definition = {
   summary?: Session_setting_text;
   managed_in?: string;
 };
-
-export type Common_Timestamp = string;
 
 export type Events_core_data = {
   core: Common_CoreInfo;

@@ -22,7 +22,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::overload::{OVERLOADED, Overload};
+use super::{
+    claude::{LimitRefusal, used_up_until},
+    overload::{OVERLOADED, Overload},
+};
 use crate::{
     ipc::{error, internal},
     supervisor::now,
@@ -30,7 +33,7 @@ use crate::{
         agents::{
             DialogueTurnAction, DialogueTurnResult, ManagedAllowAfter, ManagedAnswer,
             ManagedApprovalField, ManagedApprovalView, ManagedInputPart, ManagedTurnState as State,
-            ManagedTurnView,
+            ManagedTurnView, ManagedWaitingTurn, ManagedWithdrawnTurn,
         },
         common::{Error, ErrorCode},
         tasks::TaskActor,
@@ -50,7 +53,11 @@ const PART_BYTES: usize = 64 * 1024;
 const FIELD_BYTES: usize = 1024;
 const FIELD_LIMIT: usize = 32;
 const OWN_ANSWER_CHARS: usize = 4096;
+/// The start of a waiting message, enough to tell it from the others.
+const WAITING_BYTES: usize = 256;
 pub(crate) const QUESTION_TOOL: &str = "AskUserQuestion";
+/// What the client calls the failure of a turn at a limit of the plan.
+const LIMIT_REACHED: &str = "usage_limit_reached";
 const MAIL_PROMPT: &str =
     "ADE inbox notice: You have unread role mail. Read it with `ade mail inbox`.";
 
@@ -74,6 +81,9 @@ struct Turn {
     /// The role or session whose brief this is; absent for the person's own turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from: Option<TaskActor>,
+    /// The person took this message back, so it is never sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    withdrawn: bool,
 }
 
 impl Turn {
@@ -87,6 +97,7 @@ impl Turn {
             text: Some(text.into()),
             digest: Sha256::digest(text.as_bytes()).into(),
             from: None,
+            withdrawn: false,
         }
     }
 
@@ -107,6 +118,16 @@ impl Turn {
         let words = self.text.as_deref()?.trim().strip_prefix("/compact")?;
         (self.of_person() && (words.is_empty() || words.starts_with(char::is_whitespace)))
             .then(|| format!("/compact {}", words.trim()).trim_end().into())
+    }
+
+    /// It went to Claude, whatever became of it there.
+    fn began(&self) -> bool {
+        self.view.state != State::Queued && !self.withdrawn
+    }
+
+    /// A message the person can still take back.
+    fn waits(&self) -> bool {
+        self.view.state == State::Queued && self.of_person()
     }
 
     fn active(&self) -> bool {
@@ -148,12 +169,20 @@ impl Queue {
     }
 
     pub(crate) fn initial(&mut self, text: &str, from: Option<TaskActor>) {
-        // The launch prompt joins the same FIFO as messages from the composer.
+        // The launch prompt joins the same FIFO as messages from the composer. adehq's own line
+        // says what became of the session, so it goes before the messages that still wait.
         if !text.trim().is_empty() {
-            self.0.push(Turn {
-                from,
-                ..Turn::new(Uuid::now_v7(), text, false)
-            });
+            let at = (from == Some(TaskActor::Core))
+                .then(|| self.0.iter().position(Turn::waits))
+                .flatten()
+                .unwrap_or(self.0.len());
+            self.0.insert(
+                at,
+                Turn {
+                    from,
+                    ..Turn::new(Uuid::now_v7(), text, false)
+                },
+            );
         }
     }
 
@@ -171,7 +200,7 @@ impl Queue {
         self.0
             .iter()
             .rev()
-            .find(|turn| turn.view.state != State::Queued)
+            .find(|turn| turn.began())
             .is_some_and(|turn| turn.view.state == State::Complete)
     }
 
@@ -192,26 +221,57 @@ impl Queue {
             .count()
     }
 
+    /// Takes the person's waiting message back. The last one taken back keeps its text, so a
+    /// window that the answer did not reach asks for it again.
+    pub(crate) fn withdraw(&mut self, id: Uuid) -> Result<ManagedWithdrawnTurn, Failure> {
+        let (at, text) = self
+            .0
+            .iter()
+            .enumerate()
+            .find(|(_, turn)| turn.view.id == id && (turn.waits() || turn.withdrawn))
+            .and_then(|(at, turn)| Some((at, turn.text.clone()?)))
+            .ok_or_else(|| conflict("turn_changed"))?;
+        for turn in self.0.iter_mut().filter(|turn| turn.withdrawn) {
+            turn.text = None;
+        }
+        let turn = &mut self.0[at];
+        turn.finish(State::Interrupted);
+        turn.withdrawn = true;
+        turn.text = Some(text.clone());
+        Ok(ManagedWithdrawnTurn { id, text })
+    }
+
     pub(crate) fn view(&self, id: Option<Uuid>, online: bool) -> DialogueTurnResult {
         DialogueTurnResult {
             online,
             queued: self.queued(),
+            waiting: self
+                .0
+                .iter()
+                .filter(|turn| turn.waits())
+                .map(|turn| {
+                    let text = turn.text.as_deref().unwrap_or_default();
+                    let shown = start(text, WAITING_BYTES);
+                    ManagedWaitingTurn {
+                        id: turn.view.id,
+                        text: shown.into(),
+                        cut: shown.len() < text.len(),
+                    }
+                })
+                .collect(),
             current: self
                 .0
                 .iter()
                 .find(|turn| turn.active())
-                .or_else(|| {
-                    self.0
-                        .iter()
-                        .rev()
-                        .find(|turn| turn.view.state != State::Queued)
-                })
+                .or_else(|| self.0.iter().rev().find(|turn| turn.began()))
                 .map(|turn| turn.view.clone()),
             submission: id
                 .and_then(|id| self.0.iter().find(|turn| turn.view.id == id))
                 .map(|turn| turn.view.clone()),
             approval: None,
             input_part: None,
+            withdrawn: None,
+            hold: None,
         }
     }
 }
@@ -260,6 +320,14 @@ struct TransportState {
     model: Option<String>,
     /// The turns that an overloaded model refused since the last look.
     overloads: Vec<Overload>,
+    /// The reset of the window that the client's last word on the limits calls used up. It does
+    /// not repeat that word at the next refusal.
+    used_up: Option<i64>,
+    /// The refusal of the last turn at that window, until the next look.
+    limit: Option<LimitRefusal>,
+    /// The person's messages wait until then: the limit refused a turn of this session on this
+    /// account, and nothing has gone through since.
+    held_until: Option<i64>,
 }
 
 /// Where the line that tells a recovered role to go on stands (recovery.md).
@@ -586,6 +654,7 @@ impl Runtime {
                             | "control_request"
                             | "control_response"
                             | "control_cancel_request"
+                            | "rate_limit_event"
                     )
                 ) && frames.send(frame).is_err()
                 {
@@ -632,6 +701,7 @@ impl Runtime {
         action: &DialogueTurnAction,
     ) -> Result<DialogueTurnResult, Failure> {
         let mut input_part = None;
+        let mut withdrawn = None;
         let id = match action {
             DialogueTurnAction::Status { id } => *id,
             DialogueTurnAction::Submit { id, text } => {
@@ -707,6 +777,13 @@ impl Runtime {
                 self.save(next)?;
                 Some(*id)
             }
+            DialogueTurnAction::Withdraw { id } => {
+                let mut next = self.queue.clone();
+                let turn = next.withdraw(*id)?;
+                self.save(next)?;
+                withdrawn = Some(turn);
+                None
+            }
         };
         let mut view = self
             .queue
@@ -724,6 +801,7 @@ impl Runtime {
             .filter(|_| !self.transport.fault)
             .map(Approval::view);
         view.input_part = input_part;
+        view.withdrawn = withdrawn;
         Ok(view)
     }
 
@@ -776,7 +854,7 @@ impl Runtime {
             .0
             .iter()
             .rev()
-            .find(|turn| turn.view.state != State::Queued)
+            .find(|turn| turn.began())
             .is_some_and(Turn::of_person)
     }
 
@@ -790,15 +868,36 @@ impl Runtime {
     }
 
     pub(crate) fn idle(&self) -> bool {
-        self.transport.ready
-            && !self.transport.vendor_busy
-            && !self.transport.fault
-            && self.transport.approvals.is_empty()
-            && !self
-                .queue
-                .0
-                .iter()
-                .any(|turn| turn.active() || turn.view.state == State::Queued)
+        !self.busy() && self.queue.queued() == 0
+    }
+
+    /// Whether a turn goes on or is about to begin. A message held at the limit begins none.
+    pub(crate) fn busy(&self) -> bool {
+        !self.transport.ready
+            || self.transport.vendor_busy
+            || self.transport.fault
+            || !self.transport.approvals.is_empty()
+            || self.queue.0.iter().any(Turn::active)
+            || self.upcoming().is_some()
+    }
+
+    /// The place of the turn that goes out next.
+    fn upcoming(&self) -> Option<usize> {
+        let held = self.held_until().is_some();
+        self.queue
+            .0
+            .iter()
+            .position(|turn| turn.view.state == State::Queued && !(held && turn.waits()))
+    }
+
+    /// The reset until which the person's messages wait.
+    pub(crate) fn held_until(&self) -> Option<i64> {
+        self.transport.held_until.filter(|until| *until > now())
+    }
+
+    /// Holds the messages from the start, where the session stood at its limit before.
+    pub(crate) fn hold(&mut self, until: Option<i64>) {
+        self.transport.held_until = until;
     }
 
     /// adehq's own line, as the turn `id`: submitted at most once, and only while nothing else
@@ -870,6 +969,10 @@ impl Runtime {
         std::mem::take(&mut self.transport.overloads)
     }
 
+    pub(crate) fn take_limit(&mut self) -> Option<LimitRefusal> {
+        self.transport.limit.take()
+    }
+
     pub(crate) fn tick(&mut self, mail: Option<Uuid>, held: bool) -> Result<(), Failure> {
         for _ in 0..64 {
             match self.receive.try_recv() {
@@ -894,16 +997,15 @@ impl Runtime {
             return Ok(());
         }
         let mut next = self.queue.clone();
-        if self.idle()
+        let at = if self.idle()
             && let Some(id) = mail
         {
             next.0.push(Turn::new(id, MAIL_PROMPT, true));
-        }
-        let Some(at) = next
-            .0
-            .iter()
-            .position(|turn| turn.view.state == State::Queued)
-        else {
+            Some(next.0.len() - 1)
+        } else {
+            self.upcoming()
+        };
+        let Some(at) = at else {
             return Ok(());
         };
         self.submit(next, at)
@@ -1011,6 +1113,12 @@ impl Runtime {
                     self.transport.fault = true;
                 }
             }
+            Some("rate_limit_event") => {
+                self.transport.used_up = used_up_until(&frame["rate_limit_info"]);
+                if self.transport.used_up.is_none() {
+                    self.transport.held_until = None;
+                }
+            }
             Some("control_cancel_request") => {
                 self.transport
                     .approvals
@@ -1038,13 +1146,25 @@ impl Runtime {
                             .is_some_and(|ids| ids.iter().any(|value| value == &id)))
                 {
                     self.transport.approvals.clear();
-                    turn.finish(
-                        if frame["subtype"] == "success" && frame["is_error"] != true {
-                            State::Complete
-                        } else {
-                            State::Failed
-                        },
-                    );
+                    self.transport.limit = (self.transport.used_up)
+                        .filter(|_| {
+                            frame["is_error"] == true && frame["api_error"] == LIMIT_REACHED
+                        })
+                        .map(|resets_at| LimitRefusal {
+                            resets_at,
+                            at: now(),
+                        });
+                    let passed = frame["subtype"] == "success" && frame["is_error"] != true;
+                    if passed {
+                        self.transport.held_until = None;
+                    } else if let Some(limit) = &self.transport.limit {
+                        self.transport.held_until = Some(limit.resets_at);
+                    }
+                    turn.finish(if passed {
+                        State::Complete
+                    } else {
+                        State::Failed
+                    });
                 } else {
                     return Ok(());
                 }

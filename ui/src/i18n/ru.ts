@@ -2096,6 +2096,13 @@ export const ru: typeof en = {
         send: "Отправить",
         retry: "Повторить отправку",
         queued: (count: number) => `В очереди: ${count}`,
+        waiting: "Ждут отправки",
+        held: (until: string, mayMove: boolean) =>
+          `Лимит исчерпан. Сообщения уйдут после сброса ${at(until)}${mayMove ? " или раньше, если агент перейдёт на другой аккаунт" : ""}.`,
+        withdraw: "Убрать из очереди",
+        alreadySent: "Сообщение уже ушло агенту, вернуть его нельзя.",
+        tooLong:
+          "Текст длиннее 16 384 символов. Сократите его, чтобы отправить.",
         offline: "Ожидаем Claude Code",
         /** ADE-612: nothing is starting, and a message is refused until then. */
         stopped: "Агент остановлен. Запустите его, чтобы отправить сообщение.",
