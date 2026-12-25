@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// How long the turn is over, and how long a wake of the core has to begin the next one.
-const BOUND_MS: i64 = 60_000;
+const BOUND_MS: i64 = 0;
 /// How long the row stands before its notice.
 const NOTICE_MS: i64 = 5 * 60_000;
 
