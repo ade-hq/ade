@@ -323,10 +323,10 @@ index bf707ad..0ca4881 100644
        if (started) return;
        started = true;
 diff --git a/ui/src/ipc/client.ts b/ui/src/ipc/client.ts
-index 1576c59..a83d98f 100644
+index 224b64d..afe95f0 100644
 --- a/ui/src/ipc/client.ts
 +++ b/ui/src/ipc/client.ts
-@@ -67,6 +67,66 @@ const EARLY: ReadonlySet<Operation> = new Set<Operation>([
+@@ -67,6 +67,67 @@ const EARLY: ReadonlySet<Operation> = new Set<Operation>([
    "account.resolve",
  ]);
  
@@ -349,6 +349,7 @@ index 1576c59..a83d98f 100644
 +  "account.projection.resolve",
 +  "account.set_default",
 +  "account.update",
++  "agent.answer",
 +  "control.approval.decide",
 +  "control.overage.set",
 +  "control.session.end",
@@ -393,7 +394,7 @@ index 1576c59..a83d98f 100644
  /** A return to a core that is known: its first reads go out behind the hello. */
  export interface EarlyReads {
    /** The welcome before this one; it stands until the new one is here. */
-@@ -78,7 +138,7 @@ export interface EarlyReads {
+@@ -78,7 +139,7 @@ export interface EarlyReads {
  }
  
  /** How long the core may take from an open connection to its `welcome`. */
@@ -402,7 +403,7 @@ index 1576c59..a83d98f 100644
  
  /** ADE-661, a probe, never merged: when a frame went out and was answered. */
  function mark(what: string) {
-@@ -166,6 +226,7 @@ export class CoreClient {
+@@ -166,6 +227,7 @@ export class CoreClient {
    private negotiated?: Wire["welcome"];
    private early?: EarlyReads;
    private failure?: Error;
@@ -410,7 +411,7 @@ index 1576c59..a83d98f 100644
    private sends = Promise.resolve();
    private nextId = 0;
    private readonly pending = new Map<number, Pending>();
-@@ -282,6 +343,14 @@ export class CoreClient {
+@@ -284,6 +346,14 @@ export class CoreClient {
      this.fail(new ClosedHere("Core connection closed by client"));
    }
  
@@ -425,7 +426,7 @@ index 1576c59..a83d98f 100644
    /** Apply attach/subscribe responses before the next frame can be delivered. */
    request<K extends RequestOperation>(
      op: K,
-@@ -311,6 +380,8 @@ export class CoreClient {
+@@ -313,6 +383,8 @@ export class CoreClient {
      accept?: Listener<Result<K>>,
    ): Promise<Result<K>> {
      if (this.failure) return Promise.reject(unanswered(this.failure, false));
