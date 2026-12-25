@@ -284,3 +284,64 @@ for (const name of ["Terminals", "Settings"])
     await expect(said).toBeVisible();
     await expect(page.locator(".load-error")).toHaveCount(0);
   });
+
+test.describe("sections", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  test.describe.configure({ timeout: 240_000 });
+  test("what every section shows without a connection", async ({
+    browserName,
+    page,
+    request,
+  }, info) => {
+    test.skip(browserName !== "chromium", "behaviour runs in Chromium alone");
+    await phone(page, request, 0);
+    const problems: string[] = [];
+    page.on("pageerror", (error) => problems.push(error.message));
+    const nav = page.getByRole("navigation").first();
+    console.log(`SEC nav: ${JSON.stringify(await nav.innerText())}`);
+    for (const name of [
+      "Overview",
+      "Agents",
+      "Limits",
+      "Resources",
+      "Local models",
+      "Settings",
+    ]) {
+      await page.reload();
+      await page.waitForTimeout(2_500);
+      // A reload stays in the section it was in: go back to the projects first.
+      await nav
+        .getByText("Projects", { exact: true })
+        .first()
+        .click({ timeout: 3_000 })
+        .catch(() => undefined);
+      await page.reload();
+      await page.waitForTimeout(3_000);
+      problems.length = 0;
+      await page.evaluate(() =>
+        window.dispatchEvent(new PageTransitionEvent("pagehide")),
+      );
+      const clicked = await nav
+        .getByText(name, { exact: true })
+        .first()
+        .click({ timeout: 3_000 })
+        .then(
+          () => "opened",
+          () => "NOT CLICKED",
+        );
+      for (const after of [1_500, 5_000]) {
+        await page.waitForTimeout(after);
+        const broken = await page.locator(".load-error").count();
+        const text = await page.locator("main").first().innerText();
+        console.log(
+          `SEC ${name} ${clicked} +${String(after)} ${broken ? "BROKEN" : "stands"} errors ${JSON.stringify(problems)} text ${JSON.stringify(text.slice(0, 900))}`,
+        );
+        await page.screenshot({
+          path: info.outputPath(
+            `${name.replace(" ", "-")}-${String(after)}.png`,
+          ),
+        });
+      }
+    }
+  });
+});
