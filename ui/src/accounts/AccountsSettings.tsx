@@ -184,6 +184,7 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
                 actions={props.actions}
                 client={client}
                 info={info()}
+                searching={detecting()}
                 home={userHome(detected()?.clients)}
                 candidates={
                   detected()?.candidates.filter(
@@ -207,6 +208,8 @@ export function ClientAccounts(props: {
   actions: AccountActions;
   client: Common_AccountClient;
   info: Common_AccountClientInfo | null;
+  /** Whether a search runs, on a page that shows it beside each client. */
+  searching?: boolean;
   candidates: readonly Common_AccountHomeCandidate[];
   /** The user's home, shown as ~ in the found folders' paths. */
   home: string | null;
@@ -265,6 +268,14 @@ export function ClientAccounts(props: {
             {text.clients[props.client]}
           </ClientName>
         </h4>
+        {/* ADE-751: on a phone what is known of the client is a line above its
+            accounts. It has its place before the first answer, so that the
+            answer moves no account; after a failed search it stands empty. */}
+        <Show when={props.info === null && props.searching !== undefined}>
+          <span class="muted accounts-install">
+            {props.searching ? text.looking : "\u00a0"}
+          </span>
+        </Show>
         <Show when={!held() && props.info}>
           {(info) => (
             <Show

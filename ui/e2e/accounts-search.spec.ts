@@ -10,11 +10,13 @@ import {
   answerIsLate,
   holdAnswers,
   pressThroughAnswer,
+  refuseFromLoad,
   releaseAnswers,
 } from "./support/late-answer";
 import type { Common_AccountClientInfo } from "../src/ipc/wire.generated";
 
 const sentence = "Ищем клиентов и их папки…";
+const looking = "Ищем…";
 
 const clients = (
   ["claude_code", "codex", "qwen_code", "antigravity"] as const
@@ -32,10 +34,11 @@ const clients = (
 async function open(
   page: Page,
   width: number,
-  options: { accounts?: []; held?: string } = {},
+  options: { accounts?: []; held?: string; refused?: string[] } = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
   await addLateAnswers(page, options.held);
+  if (options.refused) await refuseFromLoad(page, options.refused);
   await addControlCore(page, {
     available: true,
     approvals: [],
@@ -88,6 +91,10 @@ for (const width of [390, 1440])
     expect(await place(toggle)).toEqual(row);
     await expect(button.locator(".status-glyph")).toBeVisible();
     await expect(said).toHaveCount(1);
+    // What is known of a client stays in sight.
+    await expect(
+      screen.getByText("Установлен, версия 1.0.0", { exact: true }),
+    ).toHaveCount(clients.length);
     // A press draws the button smaller for a moment.
     await expect.poll(() => place(button)).toEqual(look);
     await shot(page, {
@@ -100,6 +107,27 @@ for (const width of [390, 1440])
     await expect(said).toHaveCount(0);
     expect(await place(toggle)).toEqual(row);
     await expect.poll(() => place(button)).toEqual(look);
+  });
+
+for (const width of [390, 1440])
+  test(`the first result leaves the accounts where they are at ${String(width)}px`, async ({
+    page,
+  }) => {
+    const { screen, button } = await open(page, width, {
+      held: "account.detect",
+    });
+    await answerIsLate(page);
+    await expect(button).toBeDisabled();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const rows = await screen.locator(".account-toggle").all();
+    // Accounts of two clients: each client above adds its own line.
+    await expect(screen.locator(".accounts-list")).toHaveCount(2);
+    const before = await Promise.all(rows.map(place));
+    await releaseAnswers(page);
+    await expect(
+      screen.getByText("Установлен, версия 1.0.0", { exact: true }),
+    ).toHaveCount(clients.length);
+    expect(await Promise.all(rows.map(place))).toEqual(before);
   });
 
 test("a press on an account holds while a search ends at 390px", async ({
@@ -132,6 +160,9 @@ for (const width of [390, 1440])
     ).toHaveCount(clients.length);
     await expect(button).toBeDisabled();
     await expect(said).toHaveCount(1);
+    await expect(screen.getByText(looking, { exact: true })).toHaveCount(
+      clients.length,
+    );
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     await shot(page, {
       path: info.outputPath(`accounts-first-search-${String(width)}.png`),
@@ -139,4 +170,20 @@ for (const width of [390, 1440])
     await releaseAnswers(page);
     await expect(button).toBeEnabled();
     await expect(said).toHaveCount(0);
+    await expect(screen.getByText(looking, { exact: true })).toHaveCount(0);
   });
+
+test("a search that fails leaves no client waiting at 390px", async ({
+  page,
+}) => {
+  const { screen, button } = await open(page, 390, {
+    refused: ["account.detect"],
+  });
+  await expect(
+    screen.getByText("Не удалось проверить клиентов и их папки.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(button).toBeEnabled();
+  await expect(screen.getByText(looking, { exact: true })).toHaveCount(0);
+});
