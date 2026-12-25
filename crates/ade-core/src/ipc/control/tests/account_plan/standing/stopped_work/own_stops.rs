@@ -685,6 +685,37 @@ async fn an_agent_whose_left_account_stays_full_is_tried_again_where_the_move_pu
     assert_resume(&last_launch(&core), &pair.second, &worker.launch);
 }
 
+/// Event: the reset passes and nothing has been read of the account that was left. The recovery
+/// waits for that reading: it does not look again at every tick, and the reading brings it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_waits_for_a_reading_of_the_left_account_is_looked_at_when_one_comes() {
+    let (core, pair, worker, _, _) = tries_spent_on_the_second_account().await;
+    wait("the wait for that reading", || {
+        (waiting(&core).1.as_deref() == Some("reading")).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // A look writes the time of the next one.
+    let due = || -> i64 {
+        let open = "SELECT due_at FROM recovery_episodes WHERE closed_at IS NULL";
+        core.db().query_row(open, [], |row| row.get(0)).unwrap()
+    };
+    let (mut last, mut looks) = (due(), 0);
+    // Twenty ticks of the recovery.
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let next = due();
+        if next != last {
+            (last, looks) = (next, looks + 1);
+        }
+    }
+    assert_eq!(looks, 0, "looked again before a reading came");
+    works_again(&core);
+    let later = now() + 300 * MINUTE;
+    under_lock(&core, || pair.first.reading(&core, 100, later));
+    assert_resume(&last_launch(&core), &pair.second, &worker.launch);
+}
+
 /// Event: the third try begins before the reset and is written off after it, its client having shown
 /// no session. It was a try from before the reset: the one after it is kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
