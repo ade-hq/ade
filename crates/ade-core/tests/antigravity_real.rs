@@ -84,6 +84,9 @@ fn next(request: &Value) -> Value {
     if !request["tools"].to_string().contains("\"run_command\"") {
         return words;
     }
+    if let Some(answer) = continues::answer(&request["contents"]) {
+        return answer;
+    }
     // A resumed conversation sends its earlier messages too: the newest is the last.
     let sent = request["contents"].to_string();
     let Some((_, order)) = sent.rsplit_once(ORDER) else {
@@ -287,4 +290,245 @@ fn the_commands_run_in_the_project_after_a_resume_too() {
     let resumed = bench.resume(&first, "full");
     assert_eq!(bench.goes_ahead(&resumed), session, "the same conversation");
     bench.ran_in_the_project(&resumed);
+}
+
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn a_stop_hook_sends_the_agent_on_once_a_turn() {
+    continues::probe();
+}
+
+/// ADE-713, a probe that is never merged: what the client does when a `Stop` hook answers
+/// `{"decision": "continue", "reason": ...}` (https://antigravity.google/docs/hooks). The hook is one
+/// of the project's own, beside the core's. It answers so at every `Stop` that does not say
+/// `continuationActive: true`. The timeline that it prints is the result.
+mod continues {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::Mutex,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+
+    use ade_platform::quote_hook_argument;
+    use serde_json::{Value, json};
+
+    use super::Bench;
+
+    /// The core's own words, to see what the client makes of `<` and `>`.
+    const REASON: &str = "You have 1 unread message. Read it: ade mail inbox. Confirm it: ade mail ack <id>. Then start your wait in the background: ade event wait";
+    const SECOND: &str = "ade-continue-second";
+    const STEP: Duration = Duration::from_secs(60);
+    /// Long enough to see a `Stop` or a request that should not come.
+    const QUIET: Duration = Duration::from_secs(4);
+    /// No more answers than this, should the client never say that a turn was sent on.
+    const HOOK: &str = r#"
+    folder=$1; event=$2; at=$(date +%s%N)
+    cat > "$folder/$at.part"
+    if [ "$event" = Stop ] && ! grep -Eq '"continuationActive" *: *true' "$folder/$at.part" &&
+        [ "$(ls "$folder" | grep -c '\.answered$')" -lt 8 ]; then
+        touch "$folder/$at.answered"
+        cat "$folder/answer"
+    fi
+    mv "$folder/$at.part" "$folder/$at-$event.json"
+    "#;
+    const COMMAND: &str = r#"
+    while [ ! -f "$1/release" ]; do sleep 0.05; done
+    printf 'the held command is over\n'
+    "#;
+
+    /// The folder of the scene and what the model was asked, with the time.
+    static SCENE: Mutex<Option<(PathBuf, Vec<(u128, String)>)>> = Mutex::new(None);
+
+    fn now() -> u128 {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        since.unwrap().as_nanos()
+    }
+
+    pub(super) fn answer(contents: &Value) -> Option<Value> {
+        let mut scene = SCENE.lock().unwrap();
+        let (folder, asked) = scene.as_mut()?;
+        if !contents.to_string().contains(&*folder.to_string_lossy()) {
+            return None;
+        }
+        let last = contents.as_array()?.last()?;
+        let text = last.to_string();
+        asked.push((now(), text.clone()));
+        // The last part alone: the client can put several messages into one.
+        let part = last["parts"].as_array()?.last()?.to_string();
+        if part.contains(SECOND) {
+            let script = quote_hook_argument(COMMAND);
+            let folder = quote_hook_argument(folder.to_str().unwrap());
+            return Some(json!({"functionCall": {"name": "run_command", "args": {
+                "CommandLine": format!("timeout 180 bash -c {script} held {folder}"),
+                "WaitMsBeforeAsync": 500, "toolSummary": "Hold the command"}}}));
+        }
+        Some(json!({"text": format!("answer {}", asked.len())}))
+    }
+
+    fn records_hooks(workspace: &Path, folder: &Path) {
+        let plugin = workspace.join(".agents/plugins/continue-probe");
+        fs::create_dir_all(&plugin).unwrap();
+        let manifest = json!({"name": "continue-probe", "version": "1.0.0",
+            "description": "Send the agent on at its Stop"});
+        fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
+        let script = quote_hook_argument(HOOK);
+        let place = quote_hook_argument(folder.to_str().unwrap());
+        let handler = |event: &str| {
+            json!([{"type": "command", "timeout": 5,
+                "command": format!("bash -c {script} probe {place} {event}")}])
+        };
+        let hooks = json!({"continue-probe": {"PreInvocation": handler("PreInvocation"),
+            "PostInvocation": handler("PostInvocation"), "Stop": handler("Stop")}});
+        fs::write(plugin.join("hooks.json"), hooks.to_string()).unwrap();
+        let answer = json!({"decision": "continue", "reason": REASON});
+        fs::write(folder.join("answer"), answer.to_string()).unwrap();
+    }
+
+    fn hooks(folder: &Path) -> Vec<(u128, String, Value)> {
+        let files = fs::read_dir(folder).unwrap();
+        let mut hooks: Vec<_> = files
+            .filter_map(|file| {
+                let path = file.unwrap().path();
+                let name = path
+                    .file_name()?
+                    .to_str()?
+                    .strip_suffix(".json")?
+                    .to_owned();
+                let (at, event) = name.split_once('-')?;
+                let body = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                Some((at.parse().unwrap(), event.to_owned(), body))
+            })
+            .collect();
+        hooks.sort_by_key(|hook| hook.0);
+        hooks
+    }
+
+    fn count(folder: &Path) -> usize {
+        let hooks = hooks(folder).into_iter();
+        hooks.filter(|hook| hook.1 == "Stop").count()
+    }
+
+    /// Follows the core's state until `stops` more hooks of that name and a quiet time have passed.
+    fn follow(
+        bench: &mut Bench,
+        id: &Value,
+        folder: &Path,
+        stops: usize,
+        states: &mut Vec<(u128, String)>,
+    ) {
+        let began = Instant::now();
+        let mut reached = None;
+        loop {
+            let state = bench.core.tab(id)["agent"]["state"].to_string();
+            if states.last().is_none_or(|last| last.1 != state) {
+                states.push((now(), state));
+            }
+            if reached.is_none() && count(folder) >= stops {
+                reached = Some(Instant::now());
+            }
+            if reached.is_some_and(|at| at.elapsed() > QUIET) {
+                return;
+            }
+            if began.elapsed() > STEP {
+                println!("NOT REACHED: {stops} Stop hooks, {} came", count(folder));
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub(super) fn probe() {
+        let mut bench = Bench::start();
+        let folder = bench.core.root.join("continue-probe");
+        fs::create_dir(&folder).unwrap();
+        records_hooks(&bench.folder, &folder);
+        *SCENE.lock().unwrap() = Some((folder.clone(), Vec::new()));
+        let zero = now();
+        let prompt = format!("ade-continue-first {}", folder.display());
+        let started = bench.core.write(
+            "agent.start",
+            json!({"project_id": bench.project, "role": {"key": "agent", "title": "Agent"},
+                "client": "antigravity", "account_id": bench.account, "prompt": prompt,
+                "profile": {"permission": "full"}}),
+        );
+        let id = started["terminal"]["id"].clone();
+        let mut states = Vec::new();
+        let mut marks = vec![(
+            now(),
+            "the first message, nothing in the background".to_owned(),
+        )];
+        follow(&mut bench, &id, &folder, 2, &mut states);
+        let first = count(&folder);
+        marks.push((
+            now(),
+            "the second message, with a command that runs on".into(),
+        ));
+        bench.core.types(&id, SECOND);
+        bench.core.until("the message in the input line", |core| {
+            core.screen(&id).contains(SECOND).then_some(())
+        });
+        bench.core.types(&id, "\r");
+        follow(&mut bench, &id, &folder, first + 2, &mut states);
+        let second = count(&folder);
+        marks.push((now(), "the command ends".into()));
+        fs::write(folder.join("release"), []).unwrap();
+        follow(&mut bench, &id, &folder, second + 2, &mut states);
+        let all = count(&folder);
+
+        let asked = SCENE.lock().unwrap().take().unwrap().1;
+        let mut lines: Vec<(u128, String)> = Vec::new();
+        for (at, event, body) in hooks(&folder) {
+            let keys = [
+                "invocationNum",
+                "initialNumSteps",
+                "executionNum",
+                "continuationActive",
+                "fullyIdle",
+                "terminationReason",
+                "error",
+                "lastUserInput",
+            ];
+            let kept: serde_json::Map<_, _> = keys
+                .iter()
+                .filter_map(|key| Some(((*key).to_owned(), body.get(key)?.clone())))
+                .collect();
+            let same = body["conversationId"] == body["rootConversationId"];
+            lines.push((
+                at,
+                format!("hook {event} (root: {same}): {}", Value::Object(kept)),
+            ));
+        }
+        lines.extend(
+            states
+                .into_iter()
+                .map(|(at, state)| (at, format!("core {state}"))),
+        );
+        lines.extend(
+            marks
+                .into_iter()
+                .map(|(at, mark)| (at, format!("--- {mark}"))),
+        );
+        for (at, text) in &asked {
+            let text: String = text.chars().take(1_200).collect();
+            lines.push((*at, format!("model: {text}")));
+        }
+        lines.sort();
+        println!("continue probe:");
+        for (at, line) in lines {
+            println!("{:>9.3} s  {line}", at.saturating_sub(zero) as f64 / 1e9);
+        }
+        println!(
+            "Stop hooks by turn: {first}, {}, {}",
+            second - first,
+            all - second
+        );
+        println!("screen:\n{}", bench.core.screen(&id));
+        assert!(
+            asked
+                .iter()
+                .any(|(_, text)| text.contains("You have 1 unread message")),
+            "the reason never reached the model"
+        );
+    }
 }
