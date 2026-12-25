@@ -9,6 +9,8 @@ import {
 
 for (const [width, english] of [
   [390, false],
+  [1024, false],
+  [1200, false],
   [1440, false],
   [1440, true],
 ] as const) {
@@ -90,6 +92,14 @@ for (const [width, english] of [
       await page.goto(`/?project=${singleId}&tab=terminals&terminal=${tab.id}`);
       const source = page.locator(".terminal-head .role-tab-local");
       await expect(source.getByRole("alert")).toBeVisible();
+      await expect(source).toHaveText(/work\s+(Контекст|Context)/, {
+        useInnerText: true,
+      });
+      if (width === 390) {
+        const head = await page.locator(".terminal-head").boundingBox();
+        const facts = await source.boundingBox();
+        expect(facts!.width).toBeGreaterThan(head!.width * 0.9);
+      }
       await expect(page.locator("[data-launch=unverified]")).toHaveCount(0);
       if (width === 1440) {
         await expect(

@@ -101,11 +101,13 @@ for (const [width, english] of [
     ] as const) {
       test(state, async ({ page }, info) => {
         const answer =
-          state === "manual"
-            ? { models: null, minimum: listed.minimum }
-            : state === "silent"
-              ? "silent"
-              : listed;
+          state === "checked" || state === "short" || state === "list"
+            ? { ...listed, address, models: listed.models.slice(0, 3) }
+            : state === "manual"
+              ? { models: null, minimum: listed.minimum }
+              : state === "silent"
+                ? "silent"
+                : listed;
         const { fields, check, start } = await form(
           page,
           answer,
@@ -115,8 +117,24 @@ for (const [width, english] of [
         if (state !== "platform") {
           await fields
             .getByLabel(english ? "Server address" : "Адрес сервера")
-            .fill(address);
+            .fill(
+              state === "checked" || state === "short" || state === "list"
+                ? "http://nas:11434"
+                : address,
+            );
           await check.click();
+          if (state === "checked" || state === "short" || state === "list") {
+            await expect(
+              fields.getByLabel(english ? "Server address" : "Адрес сервера"),
+            ).toHaveValue(address);
+            await expect(
+              fields.getByText(
+                english
+                  ? "The server answered. Models: 3."
+                  : "Сервер ответил. Моделей: 3.",
+              ),
+            ).toBeVisible();
+          }
           if (state === "silent")
             await expect(fields.getByRole("alert")).toBeVisible();
           else if (state === "checked")
@@ -149,6 +167,13 @@ for (const [width, english] of [
               })
               .click();
           }
+        }
+        if (state === "short" || state === "list") {
+          await expect(
+            fields.locator(
+              state === "short" ? "p.core-error" : "p.local-warning",
+            ),
+          ).toBeVisible();
         }
         if (width === 390) {
           const server =
