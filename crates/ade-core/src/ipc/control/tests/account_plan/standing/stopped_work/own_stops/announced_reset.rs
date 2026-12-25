@@ -194,6 +194,8 @@ async fn a_try_that_does_not_start_is_said_once() {
 async fn a_later_reading_with_room_starts_it_after_the_try_that_failed() {
     for &settings in ways() {
         let (core, pair, worker, starts) = the_one_try_failed(settings, Some(2)).await;
+        let mut owner = core.owner().await;
+        let (_, seen) = tab_of(&mut owner, &pair.project, &worker.terminal).await;
         under_lock(&core, || {
             pair.first.reading(&core, 20, far_reset());
             looks_again(&core);
@@ -205,6 +207,12 @@ async fn a_later_reading_with_room_starts_it_after_the_try_that_failed() {
         two_looks(&core).await;
         assert_resume(&last_launch(&core), &pair.first, &worker.launch);
         assert_eq!(worker.work.ended(&core)["try_failed"], Value::Null);
+        // The person presses on the stopped tab they still see: the second one starts nothing.
+        let relaunch = json!({"role_id": worker.started["role"]["id"],
+            "expect_generation": seen, "session": "resume"});
+        let late = owner.req("agent.relaunch", relaunch).await;
+        assert_eq!(late["error"]["code"], "generation_mismatch", "{late}");
+        assert_no_launch(&core);
     }
 }
 
@@ -225,6 +233,13 @@ async fn a_person_starts_the_agent_whose_one_try_failed() {
         assert_eq!(starts.lock().unwrap().len(), 2);
         assert_resume(&last_launch(&core), &pair.first, &worker.launch);
         assert_eq!(worker.work.ended(&core)["try_failed"], Value::Null);
+        // A reading with room that comes after the press starts nothing more.
+        under_lock(&core, || {
+            pair.first.reading(&core, 20, far_reset());
+            looks_again(&core);
+        });
+        two_looks(&core).await;
+        assert_no_launch(&core);
     }
 }
 
