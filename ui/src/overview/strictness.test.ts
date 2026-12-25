@@ -14,6 +14,8 @@ import { strings } from "../strings";
 import {
   branchRefusal,
   describeStep,
+  lostPlaces,
+  placeStep,
   stepOptions,
   strictnessSummary,
   unreadLine,
@@ -111,6 +113,27 @@ describe("the closed row", () => {
     );
     expect(strictnessSummary(read([project]))).toBe(text.fromStartShort);
     expect(strictnessSummary(read([]))).toBe(text.notChosenText);
+  });
+});
+
+describe("a place whose second provider is gone", () => {
+  const read: Common_strictness_get_result = {
+    places: [
+      place(null, "careful", "owner", true),
+      place("try", "careful", "owner", true),
+      place("shop", "usual"),
+    ],
+    makers: ["anthropic"],
+  };
+
+  test("it is named with its branch, and none in a project with one agent", () => {
+    expect(lostPlaces(read).map(placeStep)).toEqual([
+      steps.careful,
+      strings.control.waiting.strictness.what("try", steps.careful),
+    ]);
+    // Nothing is reviewed or merged there, so nothing has stopped.
+    expect(lostPlaces(read, true)).toEqual([]);
+    expect(strictnessSummary(read, true)).toBe(text.ownBranches(2));
   });
 });
 

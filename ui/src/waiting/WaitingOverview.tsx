@@ -25,6 +25,7 @@ import {
   QuestionRow,
   ReadFailed,
   Rows,
+  StrictnessRow,
   UnreadRow,
   keepFocus,
   type WaitingOpeners,
@@ -181,6 +182,21 @@ export function WaitingOverview(props: {
                       waiting={waiting()}
                       projectId={row().project_id ?? ""}
                       project={nameOf(row().project_id)}
+                      open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "strictness"}>
+                <Rows
+                  rows={waiting().strictness().rows}
+                  label={text.kinds.strictness}
+                >
+                  {(row) => (
+                    <StrictnessRow
+                      row={row()}
+                      waiting={waiting()}
+                      project={nameOf(row().id)}
                       open={props.open}
                     />
                   )}

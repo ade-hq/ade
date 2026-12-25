@@ -796,6 +796,37 @@ describe("the core-backed team source", () => {
     expect(revision()).toBe(2);
   });
 
+  // Event: the project's page stands open, and an account is removed on the
+  // phone. The event comes on the window's own subscription.
+  test("the steps are read again when the project's accounts change, the merge rules are not (ADE-740)", async () => {
+    const core = new FakeCore();
+    const { source } = await follow(core);
+    const steps = () => source.strictness?.revision(projectId);
+    const say = async (name: string, data: object) => {
+      core.harness.frame({
+        t: "evt",
+        sub: 3,
+        ev: 900,
+        name,
+        data,
+      } as unknown as ServerFrame);
+      flush();
+      await tick();
+    };
+    expect(steps()).toBe(0);
+    await say("account.removed", { account_id: "a1" });
+    expect(steps()).toBe(1);
+    await say("account.added", { account: { id: "a2" } });
+    expect(steps()).toBe(2);
+    const allows = (project_id: string) =>
+      say("account.project.updated", { settings: { project_id } });
+    await allows("01a254bc-f780-7001-8001-0000000000a2");
+    expect(steps()).toBe(2);
+    await allows(projectId);
+    expect(steps()).toBe(3);
+    expect(source.policyRevision?.(projectId)).toBe(0);
+  });
+
   test("a question about a task created while away keeps its task (B4, round 2)", async () => {
     const first = new FakeCore();
     first.tasks = [summary("t1", "ALPHA-1")];

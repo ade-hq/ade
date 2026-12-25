@@ -1,0 +1,208 @@
+// ADE-740: the second provider of a project is gone, and its step asks for a
+// review by one. «Обзор» of all projects says so among what waits for the
+// person, with both ways out (docs/contracts/strictness.md 4).
+import { expect, test, type Page } from "@playwright/test";
+import type { Common_strictness_get_result } from "../src/ipc/wire.generated";
+import { shot } from "./support/core-build";
+import {
+  accounts,
+  addControlCore,
+  ago,
+  nightAccount,
+  publishTerminal,
+  singleId,
+  spareAccount,
+  teamId,
+  terminals,
+} from "./support/control-core";
+import {
+  addSteps,
+  changeAccounts,
+  putTasks,
+  stepsAsked,
+  stepsSet,
+} from "./support/strictness-core";
+import {
+  everythingWaits,
+  longProject,
+  nothingWaits,
+  storeId,
+} from "./support/waiting-core";
+
+const lostText =
+  "Проверять некому: модели другого поставщика в проекте больше нет. Задачи не вливаются.";
+
+/** A project at Careful, and the branches that have it too. */
+const careful = (
+  one_maker: boolean,
+  ...branches: string[]
+): Common_strictness_get_result => ({
+  places: [null, ...branches].map((branch) => ({
+    branch,
+    strictness: { step: "careful", by: { kind: "owner" }, at: ago(300) },
+    one_maker,
+  })),
+  makers: one_maker ? ["anthropic"] : ["anthropic", "openai"],
+});
+
+const [sample] = everythingWaits().waiting.tasks;
+if (!sample) throw new Error("the fixture has no task");
+const unfinished = { ...sample, step: "worker" as const };
+
+async function open(
+  page: Page,
+  waiting: Partial<ReturnType<typeof nothingWaits>["waiting"]>,
+  others: Record<string, Common_strictness_get_result>,
+) {
+  await addSteps(page, careful(false), ["main"], others);
+  const setup = nothingWaits();
+  await addControlCore(page, {
+    available: true,
+    sessions: [],
+    consents: [],
+    approvals: setup.approvals,
+    waiting: { ...setup.waiting, ...waiting },
+  });
+  await page.goto("/?section=overview");
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+  const list = page.getByRole("region", { name: /^Строгость/ });
+  return {
+    list,
+    row: (id: string) => list.locator(`[data-waiting="${id}"]`),
+    count: page.locator(
+      ".workspace > .sections .section-count .visually-hidden",
+    ),
+  };
+}
+
+for (const width of [390, 1440])
+  test(
+    `a lost provider on the overview of all projects at ${String(width)}px`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "a phone has the sentence, the project and both ways out on a narrow row, a desktop on a wide one",
+      },
+    },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const frame = (name: string) =>
+        shot(page, {
+          path: info.outputPath(`${name}-${String(width)}.png`),
+          animations: "disabled",
+        });
+      // The team has an agent at work; the shop has only an unfinished task.
+      const { list, row } = await open(
+        page,
+        {
+          tasks: [{ ...unfinished, project_id: storeId, key: "STORE-3" }],
+        },
+        {
+          [teamId]: careful(true, "test-server"),
+          [storeId]: careful(true),
+          [singleId]: careful(true),
+        },
+      );
+      const team = row(teamId);
+      await expect(team).toContainText(lostText);
+      await expect(team).toContainText("Платёжный шлюз · Тщательно · и ещё 1");
+      await expect(row(storeId)).toContainText(`${longProject} · Тщательно`);
+      // Nobody reviews in a project with one agent, so its step is not read.
+      await expect(list.locator("[data-waiting]")).toHaveCount(2);
+      expect(await stepsAsked(page)).not.toContain(singleId);
+      await page.evaluate(() => document.fonts.ready);
+      await frame("closed");
+
+      await team.getByRole("button", { name: lostText }).click();
+      await expect(team).toContainText("Строгость проекта: Тщательно.");
+      await expect(team).toContainText(
+        "Строгость ветки «test-server»: Тщательно.",
+      );
+      await frame("opened");
+
+      // The branch was deleted meanwhile, so the core refuses it.
+      const usual = team.getByRole("button", { name: "Поставить «Обычно»" });
+      await usual.nth(1).click();
+      const refused = "Ветки «test-server» в проекте нет.";
+      await expect(team.getByText(refused)).toBeVisible();
+      await frame("refused");
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+
+      await usual.first().click();
+      await expect(usual).toHaveCount(1);
+      expect(await stepsSet(page)).toEqual([
+        { branch: "test-server", step: "usual" },
+        { step: "usual" },
+      ]);
+
+      // An account of another provider ends the rest without a press here.
+      const [any] = accounts;
+      if (!any) throw new Error("the fixture has no account");
+      await changeAccounts(
+        page,
+        {
+          name: "account.added",
+          data: { account: { ...any, id: spareAccount, client: "codex" } },
+        },
+        { [teamId]: careful(false, "test-server") },
+      );
+      await expect(team).toHaveCount(0);
+      await expect(row(storeId)).toBeVisible();
+    },
+  );
+
+// Event: a person has old projects at Careful and removes an account. A row
+// for each would stand there although nothing waits in them.
+test(
+  "a quiet project has no row, and it comes with an agent or an open task",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { list, row, count } = await open(
+      page,
+      { terminals: [] },
+      { [teamId]: careful(false) },
+    );
+    await expect.poll(() => stepsAsked(page)).toContain(teamId);
+    await changeAccounts(
+      page,
+      { name: "account.removed", data: { account_id: nightAccount } },
+      { [teamId]: careful(true) },
+    );
+    const reads = () =>
+      stepsAsked(page).then((ids) => ids.filter((id) => id === teamId).length);
+    await expect.poll(reads).toBeGreaterThan(1);
+    await expect(page.getByText("Ничего не ждёт")).toBeVisible();
+    await expect(list).toHaveCount(0);
+    await expect(count).toHaveCount(0);
+
+    const agent = terminals.find(({ project_id }) => project_id === teamId);
+    if (!agent?.agent) throw new Error("the fixture has no agent");
+    await publishTerminal(page, agent);
+    await expect(row(teamId)).toBeVisible();
+    await expect(count).toHaveText("Ждёт вас: 1");
+    await publishTerminal(page, {
+      ...agent,
+      state: "exited",
+      agent: { ...agent.agent, state: "ended" },
+    });
+    await expect(list).toHaveCount(0);
+
+    await putTasks(page, [unfinished]);
+    await expect(row(teamId)).toBeVisible();
+    await putTasks(page, [{ ...unfinished, state: "closed" }]);
+    await expect(list).toHaveCount(0);
+
+    await putTasks(page, [unfinished]);
+    await expect(row(teamId)).toBeVisible();
+    const { board } = unfinished;
+    if (!board) throw new Error("the fixture's task has no board");
+    await putTasks(page, [
+      { ...unfinished, board: { ...board, archived_at: ago(0) } },
+    ]);
+    await expect(list).toHaveCount(0);
+  },
+);

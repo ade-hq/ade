@@ -148,7 +148,7 @@ export function StrictnessCard(props: {
   /** Who chose the project's step, where the closed line does not say it. */
   const chosenBy = (held: Common_Strictness) => {
     const read = shown();
-    return read && strictnessSummary(read) !== whoChose(held, true)
+    return read && strictnessSummary(read, props.alone) !== whoChose(held, true)
       ? whoChose(held)
       : undefined;
   };
@@ -231,7 +231,7 @@ export function StrictnessCard(props: {
       title={text.title}
       summary={(() => {
         const read = shown();
-        return read ? strictnessSummary(read) : noValue;
+        return read ? strictnessSummary(read, props.alone) : noValue;
       })()}
       expanded={expanded()}
       onToggle={() => setExpanded((open) => !open)}
@@ -273,7 +273,12 @@ export function StrictnessCard(props: {
               </button>
             </p>
           </Show>
-          <For each={lostPlaces(shown() ?? { places: [], makers: [] })}>
+          <For
+            each={lostPlaces(
+              shown() ?? { places: [], makers: [] },
+              props.alone,
+            )}
+          >
             {(place) => (
               <div class="ov-strictness-outside ov-strictness-lost">
                 <p>

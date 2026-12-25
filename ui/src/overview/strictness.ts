@@ -13,7 +13,7 @@ import type { DropdownOption } from "../shell/Dropdown";
 import { strings } from "../strings";
 
 const text = strings.overview.strictness;
-const { steps } = strings.control.waiting.strictness;
+const { steps, what } = strings.control.waiting.strictness;
 
 export type NamedStep = Exclude<Common_StrictnessStep, "own">;
 
@@ -107,10 +107,24 @@ export const projectPlace = (
 ): Common_StrictnessPlace | undefined =>
   read.places.find(({ branch }) => branch === null);
 
-/** The places whose tasks nobody can review now, so none is merged. */
+/**
+ * The places whose tasks nobody can review now, so none is merged. A project
+ * with one agent has neither a review nor a merge, so none there.
+ */
 export const lostPlaces = (
   read: Common_strictness_get_result,
-): Common_StrictnessPlace[] => read.places.filter((place) => place.one_maker);
+  alone = false,
+): Common_StrictnessPlace[] =>
+  alone ? [] : read.places.filter((place) => place.one_maker);
+
+/** A place's step, for a line that names the project already. */
+export const placeStep = ({
+  branch,
+  strictness,
+}: Common_StrictnessPlace): string => {
+  const step = stepName(strictness.step);
+  return branch === null ? step : what(branch, step);
+};
 
 export function whoChose(
   { by, at }: Common_Strictness,
@@ -123,8 +137,11 @@ export function whoChose(
 }
 
 /** The closed row has one line: what is wrong first, who chose it last. */
-export function strictnessSummary(read: Common_strictness_get_result): string {
-  if (lostPlaces(read).length) return text.lostShort;
+export function strictnessSummary(
+  read: Common_strictness_get_result,
+  alone = false,
+): string {
+  if (lostPlaces(read, alone).length) return text.lostShort;
   const unread = read.unread?.length ?? 0;
   if (unread) return text.unreadShort(unread);
   const branches = read.places.filter(({ branch }) => branch !== null).length;
@@ -173,8 +190,9 @@ export function unreadLine(
 
 /** What a refused press on a branch's step says (tasks.md 7.5). */
 export const branchRefusal =
-  (branch: string): ErrorTexts =>
+  (branch: string | null): ErrorTexts =>
   (code, details) => {
+    if (branch === null) return undefined;
     if (code === "not_found" && details.kind === "branch")
       return text.noBranch(branch);
     if (code === "unavailable" && details.dependency === "git")

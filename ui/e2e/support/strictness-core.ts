@@ -3,17 +3,26 @@
 // answers `strictness.get` and `strictness.set` itself and passes the rest on.
 import type { Page } from "@playwright/test";
 import type {
+  Common_Account,
   Common_StrictnessStep,
+  Common_TaskSummary,
   Common_strictness_get_result,
 } from "../../src/ipc/wire.generated";
 
 type Steps = {
   read: Common_strictness_get_result;
+  /** What `strictness.get` answers for these projects, instead of `read`. */
+  others: Record<string, Common_strictness_get_result>;
+  /** The projects whose steps the page read, in order. */
+  asked: string[];
+  /** Once set, the open tasks of every project, instead of the fake core's. */
+  tasks?: Common_TaskSummary[];
   /** The branches that Git finds. */
   known: string[];
   /** What the page asked to set, in order. */
   set: { branch?: string; step: Common_StrictnessStep | null }[];
   changed: (projectId: string) => void;
+  publish: (name: string, data: object) => void;
   /** `strictness.get` is refused. */
   failing: boolean;
   /** Ends the connection, and the core stays away. */
@@ -26,6 +35,7 @@ export const addSteps = (
   page: Page,
   read: Common_strictness_get_result,
   known: string[],
+  others: Record<string, Common_strictness_get_result> = {},
 ) =>
   page.addInitScript(
     (given) => {
@@ -42,17 +52,14 @@ export const addSteps = (
       let end: (() => void) | undefined;
       let away = false;
       let event = 1_000;
+      const publish = (name: string, data: object) =>
+        write?.({ t: "evt", sub: 1, ev: ++event, name, data });
       const steps: Steps = {
         ...given,
+        asked: [],
         set: [],
-        changed: (project_id) =>
-          write?.({
-            t: "evt",
-            sub: 1,
-            ev: ++event,
-            name: "strictness.updated",
-            data: { project_id },
-          }),
+        changed: (project_id) => publish("strictness.updated", { project_id }),
+        publish,
         failing: false,
         cut: () => {
           away = true;
@@ -113,10 +120,21 @@ export const addSteps = (
               details,
             },
           });
-        if (op === "strictness.get")
+        const { project_id } = args as { project_id: string };
+        const read = steps.others[project_id] ?? steps.read;
+        if (op === "task.list")
+          return reply({
+            tasks: steps.tasks?.filter(
+              (task) => task.project_id === project_id && task.state === "open",
+            ),
+            next: null,
+          });
+        if (op === "strictness.get") {
+          steps.asked.push(project_id);
           return steps.failing
             ? refuse("unavailable", { dependency: "git" })
-            : reply(structuredClone(steps.read));
+            : reply(structuredClone(read));
+        }
         const asked = args as {
           project_id: string;
           branch?: string;
@@ -132,11 +150,9 @@ export const addSteps = (
           by: { kind: "owner" as const },
           at: new Date().toISOString(),
         };
-        steps.read.places = steps.read.places.filter(
-          (held) => held.branch !== place,
-        );
+        read.places = read.places.filter((held) => held.branch !== place);
         if (strictness)
-          steps.read.places.push({
+          read.places.push({
             branch: place,
             strictness,
             one_maker: false,
@@ -166,7 +182,11 @@ export const addSteps = (
               } = JSON.parse(
                 decoder.decode((args as Uint8Array).subarray(1)),
               ) as { op?: string; id: number; args: unknown };
-              if (op !== "strictness.get" && op !== "strictness.set")
+              if (
+                op !== "strictness.get" &&
+                op !== "strictness.set" &&
+                !(op === "task.list" && steps.tasks)
+              )
                 return invoke(command, args);
               setTimeout(() => answer(id, op, given));
               return Promise.resolve(null);
@@ -175,7 +195,7 @@ export const addSteps = (
         },
       });
     },
-    { read, known },
+    { read, known, others },
   );
 
 /** What the page asked the core to set so far. */
@@ -196,6 +216,38 @@ export const changeSteps = (
     },
     { projectId, read },
   );
+
+/** The projects whose steps the page read so far. */
+export const stepsAsked = (page: Page) =>
+  page.evaluate(() => (window as unknown as StepsWindow).ADE_STEPS.asked);
+
+/**
+ * An account goes or comes. The core says only that, and never which project
+ * has models of other makers now.
+ */
+export const changeAccounts = (
+  page: Page,
+  event:
+    | { name: "account.removed"; data: { account_id: string } }
+    | { name: "account.added"; data: { account: Common_Account } },
+  reads: Record<string, Common_strictness_get_result>,
+) =>
+  page.evaluate(
+    ({ event, reads }) => {
+      const steps = (window as unknown as StepsWindow).ADE_STEPS;
+      Object.assign(steps.others, reads);
+      steps.publish(event.name, event.data);
+    },
+    { event, reads },
+  );
+
+/** From now on these are the open tasks; the core publishes the first. */
+export const putTasks = (page: Page, tasks: Common_TaskSummary[]) =>
+  page.evaluate((tasks) => {
+    const steps = (window as unknown as StepsWindow).ADE_STEPS;
+    steps.tasks = tasks;
+    steps.publish("task.updated", { task: tasks[0], event: null });
+  }, tasks);
 
 /** From now on the core refuses to read the steps, or reads them again. */
 export const failReads = (page: Page, failing: boolean) =>

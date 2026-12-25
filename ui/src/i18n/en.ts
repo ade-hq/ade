@@ -2424,6 +2424,7 @@ export const en = {
       permissions: "Agents waiting for you",
       approvals: "Permissions: actions in adehq",
       moves: "Blocked account moves",
+      strictness: "Strictness",
       notDone: "Not done",
       merges: "Ready to merge",
       ci: "Checks that need you",
@@ -2439,6 +2440,8 @@ export const en = {
       permissions: () => "Could not read what agents ask permission for.",
       approvals: () => "Could not read the approval requests.",
       moves: () => "Could not read the blocked account moves.",
+      strictness: (project: string) =>
+        `Could not read the strictness of “${project}”.`,
       notDone: (project: string) =>
         `Could not check what is not done in “${project}”.`,
       merges: (project: string) =>

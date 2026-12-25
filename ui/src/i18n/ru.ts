@@ -2415,6 +2415,7 @@ export const ru: typeof en = {
       permissions: "Агенты ждут вас",
       approvals: "Разрешения: действия в adehq",
       moves: "Остановленные переносы",
+      strictness: "Строгость",
       notDone: "Не сделано",
       merges: "Готово к слиянию",
       ci: "Проверки ждут вас",
@@ -2430,6 +2431,8 @@ export const ru: typeof en = {
       permissions: () => "Не удалось прочитать, что просят разрешить агенты.",
       approvals: () => "Не удалось прочитать запросы на разрешение.",
       moves: () => "Не удалось прочитать остановленные переносы.",
+      strictness: (project: string) =>
+        `Не удалось прочитать строгость проекта «${project}».`,
       notDone: (project: string) =>
         `Не удалось проверить, что не сделано в проекте «${project}».`,
       merges: (project: string) =>

@@ -2,8 +2,9 @@
 // tasks.md 9.2, control.md section 10): open proposals, questions, roles that
 // do not read what happened to their tasks, permission requests of running
 // agents, in the dialogue or in the terminal, pending approvals, account moves
-// that are blocked, what a return left out, changes ready to merge, and CI that
-// no agent is there to look at.
+// that are blocked, projects whose tasks no model can review any more, what a
+// return left out, changes ready to merge, and CI that no agent is there to
+// look at.
 // «Обзор» lists it, the left panel counts it, and a single-agent project
 // shows its own proposals from it.
 //
@@ -40,6 +41,7 @@ import type { AnswerKept } from "../team/team-source";
 import {
   awaitsMerge,
   ciAwaitsOwner,
+  inUse,
   openProjectReads,
   type ProjectReads,
 } from "./project-reads";
@@ -61,6 +63,7 @@ export const waitingKinds = [
   "permissions",
   "approvals",
   "moves",
+  "strictness",
   "notDone",
   "merges",
   "ci",
@@ -202,6 +205,7 @@ export function createWaiting(source: ProjectsSource) {
             // One agent has no role mail and no merge approval (tasks.md 1).
             tasks: offersTasks(client) && !single,
             notDone: client.welcome.features.includes("not_done"),
+            strictness: client.welcome.features.includes("strictness"),
           };
           const known = before?.get(id);
           if (offers.proposals || offers.tasks)
@@ -307,6 +311,16 @@ export function createWaiting(source: ProjectsSource) {
       tabs(
         (terminal) => Boolean(terminal.account_move_blocked),
         waitsSince.moves,
+      ),
+    ),
+    // The core keeps no time for it: the oldest project comes first.
+    strictness: createMemo(() =>
+      gather(
+        ({ projectId, tasks, lostProvider }) =>
+          inUse(tasks?.read().rows ?? [], core?.terminals(projectId) ?? [])
+            ? lostProvider?.read()
+            : undefined,
+        () => "",
       ),
     ),
     notDone: createMemo(() =>
@@ -425,6 +439,20 @@ export function createWaiting(source: ProjectsSource) {
       at: task.not_done.at,
     }).attempt(client);
     feeds().get(task.project_id)?.notDone?.refresh();
+  }
+  /** «Обычно» for the project or a branch whose second provider is gone. */
+  async function setUsual(
+    projectId: string,
+    branch: string | null,
+  ): Promise<void> {
+    const client = core?.terminalClient();
+    if (!client) throw new CoreNotReady("disconnected");
+    await prepareOperation("strictness.set", {
+      project_id: projectId,
+      step: "usual",
+      ...(branch === null ? {} : { branch }),
+    }).attempt(client);
+    feeds().get(projectId)?.lostProvider?.refresh();
   }
   const first = takeNamedRow();
   const [named, setNamed] = createSignal(first?.id);
@@ -546,6 +574,7 @@ export function createWaiting(source: ProjectsSource) {
       return tabs.find(({ state }) => state === "running") ?? tabs[0];
     },
     seenNotDone,
+    setUsual,
     questionRows,
     closedQuestion,
     /** The owner's answer, as the task's own thread sends it (tasks.md 4.2). */

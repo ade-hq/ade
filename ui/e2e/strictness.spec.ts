@@ -9,6 +9,7 @@ import {
   ago,
   agentRole,
   leadRole,
+  nightAccount,
   roles,
   singleId,
   teamId,
@@ -16,6 +17,7 @@ import {
 } from "./support/control-core";
 import {
   addSteps,
+  changeAccounts,
   changeSteps,
   cutCore,
   failReads,
@@ -321,5 +323,38 @@ test(
       path: info.outputPath("open-one-agent-390.png"),
       animations: "disabled",
     });
+  },
+);
+
+// Event: the page stands open in the window, and the account of the second
+// provider is removed on the phone. The core names no project then.
+test(
+  "an account that goes while the page is open is said there",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { row, steps } = await open(page, careful);
+    await expect(steps).toHaveText("Тщательно");
+    await expect(row).not.toContainText("Проверять некому");
+    await changeAccounts(
+      page,
+      { name: "account.removed", data: { account_id: nightAccount } },
+      { [teamId]: lost },
+    );
+    await expect(row).toContainText("Проверять некому");
+    await expect(row).toContainText("нужен второй поставщик");
+  },
+);
+
+// Event: the same in a project with one agent, where nothing is reviewed or
+// merged, so nothing has stopped.
+test(
+  "a project with one agent is not told that nobody can review",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { row, steps } = await open(page, lost, singleId);
+    await expect(steps).toHaveText("Тщательно");
+    await expect(row).toContainText("своя у 1 ветки");
+    await expect(row).not.toContainText("Проверять некому");
+    await expect(row).not.toContainText("нужен второй поставщик");
   },
 );

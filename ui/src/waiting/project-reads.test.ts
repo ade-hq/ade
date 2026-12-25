@@ -4,7 +4,7 @@
 import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import { CoreError, type CoreClient } from "../ipc/client";
-import { ciAwaitsOwner, openProjectReads } from "./project-reads";
+import { ciAwaitsOwner, inUse, openProjectReads } from "./project-reads";
 import { createQueue } from "./reader";
 
 const projectId = "01a254bc-f780-7006-8006-5eed00000001";
@@ -48,8 +48,8 @@ function fakeCore(answers: Record<string, Answer>) {
   return {
     client: client as unknown as CoreClient,
     asked,
-    publish: (name: string, data: object) =>
-      listener?.({ t: "evt", sub: 7, ev: 1, name, data }),
+    publish: (name: string, data: object, sub = 7) =>
+      listener?.({ t: "evt", sub, ev: 1, name, data }),
   };
 }
 
@@ -603,4 +603,79 @@ test("65 projects stay within the core's limit of requests, and a closed one ask
   expect(states()).toEqual(new Set(["ready"]));
   expect(subscribed).toEqual(ids);
   for (const feed of feeds) feed.close();
+});
+
+// Event: the person removes the only account of the second provider. The core
+// says that an account went, on the window's own subscription, and no more.
+test("the steps are read again when an account goes or comes, and name the places nobody can review", async () => {
+  let one_maker = false;
+  const place = (branch: string | null, step: string, lost: boolean) => ({
+    branch,
+    strictness: { step, by: { kind: "owner" }, at: "2026-12-25T04:00:00.000Z" },
+    one_maker: lost,
+  });
+  const core = fakeCore({
+    "mail.list": () => ({ messages: [], next: null }),
+    "task.list": () => ({ tasks: [], next: null }),
+    "strictness.get": () => ({
+      places: [place(null, "careful", one_maker), place("try", "draft", false)],
+      makers: ["anthropic"],
+    }),
+  });
+  const reads = openProjectReads(
+    core.client,
+    projectId,
+    { proposals: false, tasks: true, strictness: true },
+    queues(),
+  );
+  const lost = () => {
+    const { state, rows } = reads.lostProvider!.latest();
+    return [state, ...rows.map(({ places }) => places.map((p) => p.branch))];
+  };
+  const asked = () => core.asked.filter((op) => op === "strictness.get").length;
+  await expect.poll(lost).toEqual(["ready"]);
+
+  const own = 3;
+  one_maker = true;
+  core.publish("account.removed", { account_id: "a1" }, own);
+  await expect.poll(lost).toEqual(["ready", [null]]);
+  one_maker = false;
+  core.publish("account.added", { account: { id: "a2" } }, own);
+  await expect.poll(lost).toEqual(["ready"]);
+
+  // The accounts another project may use are none of this one's.
+  const before = asked();
+  const allows = (project_id: string) =>
+    core.publish("account.project.updated", { settings: { project_id } }, own);
+  allows("another");
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(asked()).toBe(before);
+  one_maker = true;
+  allows(projectId);
+  await expect.poll(lost).toEqual(["ready", [null]]);
+  expect(asked()).toBe(before + 1);
+
+  one_maker = false;
+  core.publish("strictness.updated", { project_id: projectId });
+  await expect.poll(lost).toEqual(["ready"]);
+  reads.close();
+});
+
+test("a project is in use with an open task or an agent at work, and quiet without", () => {
+  type Tasks = Parameters<typeof inUse>[0];
+  type Tabs = Parameters<typeof inUse>[1];
+  const task = (state: string, archived_at: string | null = null) =>
+    [{ state, board: { archived_at } }] as unknown as Tasks;
+  const tab = (state: string, agent: string | null) =>
+    [{ state, agent: agent && { state: agent } }] as unknown as Tabs;
+  expect(inUse([], [])).toBe(false);
+  expect(inUse(task("open"), [])).toBe(true);
+  expect(inUse(task("closed"), [])).toBe(false);
+  expect(inUse(task("open", "2026-12-25T04:00:00.000Z"), [])).toBe(false);
+  expect(inUse([], tab("running", "waiting_input"))).toBe(true);
+  expect(inUse([], tab("starting", "starting"))).toBe(true);
+  expect(inUse([], tab("running", "ended"))).toBe(false);
+  expect(inUse([], tab("lost", "running"))).toBe(false);
+  // A shell of the person's own.
+  expect(inUse([], tab("running", null))).toBe(false);
 });

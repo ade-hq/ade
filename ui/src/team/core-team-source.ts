@@ -25,6 +25,7 @@ import {
   newOpId,
   prepareOperation,
   type CoreClient,
+  type EventFrame,
 } from "../ipc/client";
 import type { Args, Mutation, Result } from "../ipc/wire";
 import type {
@@ -76,6 +77,18 @@ export const TASKS_FEATURE = "tasks";
 export function offersTasks(client: CoreClient): boolean {
   return client.welcome.features.includes(TASKS_FEATURE);
 }
+
+/**
+ * Whether the project's accounts may have models of other makers now. The core
+ * sends no `strictness.updated` for that, and the event comes on the window's
+ * own subscription, so whoever reads the steps looks at every event for it.
+ */
+export const changesMakers = (event: EventFrame, projectId: string): boolean =>
+  "sub" in event &&
+  (event.name === "account.added" ||
+    event.name === "account.removed" ||
+    (event.name === "account.project.updated" &&
+      event.data.settings.project_id === projectId));
 
 /** Whether the connection of `client` has ended. */
 function closed(client: CoreClient): boolean {
@@ -210,7 +223,7 @@ interface Feed {
     Accessor<number>,
     (update: (value: number) => number) => void,
   ];
-  /** Rises when a notice of a changed step was stored, read or closed. */
+  /** Rises when a notice of a changed step was stored, read or closed, and with `changesMakers`. */
   toldRevision: [Accessor<number>, (update: (value: number) => number) => void];
   mergeObservations: Map<string, { key: string | null; revision: number }>;
   taskActions: TaskJournalActions;
@@ -850,6 +863,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
             })
             .catch(() => undefined);
         const unlisten = client.onEvent((event) => {
+          if (changesMakers(event, feed.projectId))
+            feed.toldRevision[1]((revision) => revision + 1);
           if (!("sub" in event) || sub === undefined || event.sub !== sub)
             return;
           if (event.name === "events.lagged") {
