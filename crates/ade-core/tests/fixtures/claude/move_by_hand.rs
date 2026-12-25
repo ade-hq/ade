@@ -1623,12 +1623,27 @@ fn a_crash_in_each_state_of_a_move_settles_it_as_interrupted() {
 #[test]
 fn a_target_made_metered_while_the_move_runs_is_never_spawned() {
     let Some(mut setup) = at_limit() else { return };
-    let started = setup.start_move();
-    // The move reads the target again right before it would spawn.
-    let hold = setup.claude.hold(&setup.target_home, Held::Usage);
-    poll("the check before the spawn", || {
-        hold.reached().then_some(())
+    // The admission's own questions go through: they come before the move is stored. The next one
+    // is the move's, right before it would stop the source.
+    let (claude, home) = (setup.claude.clone(), setup.target_home.clone());
+    let db = setup.fixture.db();
+    let mut hold = claude.hold(&home, Held::Usage);
+    let asked = std::thread::spawn(move || {
+        loop {
+            poll("a question to the target", || hold.reached().then_some(()));
+            let moves: i64 = db
+                .query_row("SELECT COUNT(*) FROM account_moves", [], |row| row.get(0))
+                .unwrap();
+            if moves > 0 {
+                return hold;
+            }
+            let next = claude.hold(&home, Held::Usage);
+            hold.release();
+            hold = next;
+        }
     });
+    let started = setup.start_move();
+    let hold = asked.join().unwrap();
     // The owner says the plan has charges beyond its limit, while it is read.
     let target = setup.target.clone();
     ok(setup.fixture.read(
@@ -1636,8 +1651,21 @@ fn a_target_made_metered_while_the_move_runs_is_never_spawned() {
         json!({"account_id":target,"overage":"unknown"}),
     ));
     hold.release();
-    // The move rolls back to the source account and spawns nothing on the target.
-    setup.rolled_back_without_the_target(&started, "metered_target");
+    // The move ends there: nothing starts on the target, and the source goes on untouched.
+    let done = setup.fixture.mv_wait(&started["move_id"], "failed");
+    assert_eq!(done["failure"]["code"], "metered_target", "{done}");
+    assert!(done["outcome"].is_null(), "{done}");
+    let (generation, tab) = (setup.generation(), setup.tab());
+    let listed = setup.fixture.mv_tab(&tab);
+    assert_eq!(listed["state"], "running");
+    assert_eq!(listed["generation"], generation);
+    assert_eq!(listed["accounts"][0]["account_id"], setup.source);
+    let mut typist = Typist::attach(&setup.fixture, &tab);
+    poll("the input of the tab", || {
+        let typed = typist.type_text(&setup.fixture, generation, "draft");
+        (typed["ok"] == true).then_some(())
+    });
+    assert_eq!(setup.claude.launches(), 1);
 }
 
 #[test]
@@ -1754,11 +1782,10 @@ fn input_is_refused_as_moving_while_the_source_has_ended_and_the_target_has_not_
     let tab = setup.tab();
     let mut typist = Typist::attach(&setup.fixture, &tab);
     let started = setup.start_move();
-    // The move holds at the check before the target's spawn: the source is stopped.
-    let hold = setup.claude.hold(&setup.target_home, Held::Usage);
-    poll("the check before the spawn", || {
-        hold.reached().then_some(())
-    });
+    // The move holds at the planning of the target's launch: the source is stopped.
+    let default_home = setup.fixture.account_home.clone();
+    let hold = setup.claude.hold(&default_home, Held::Version);
+    poll("the launch planning", || hold.reached().then_some(()));
     let refused = typist.type_text(&setup.fixture, generation, "draft");
     assert_eq!(failed(refused, "conflict", false)["state"], "moving");
     hold.release();
