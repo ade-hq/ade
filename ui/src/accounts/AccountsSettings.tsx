@@ -68,6 +68,16 @@ type Detected = Result<"account.detect">;
 // the core's 15-second vendor budget.
 const signInWaitMs = 45_000;
 
+/** All clients in a detection have the same observation time. */
+export function newerAccountDetection(
+  previous: Detected | null,
+  next: Detected,
+) {
+  const before = previous?.clients[0]?.checked_at ?? "";
+  const after = next.clients[0]?.checked_at ?? "";
+  return after >= before ? next : previous;
+}
+
 export function AccountsSettings() {
   const core = useCore();
   if (!core) return null;
@@ -88,6 +98,10 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
   let again = false;
   let forced = false;
 
+  function acceptDetection(found: Detected) {
+    setDetected((previous) => newerAccountDetection(previous, found));
+  }
+
   // One detection at a time; a request during one runs once more after it.
   async function detect(rescan = false) {
     if (detecting()) {
@@ -103,7 +117,7 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
         again = false;
         const walk = forced;
         forced = false;
-        setDetected(await props.actions.detect(walk));
+        acceptDetection(await props.actions.detect(walk));
       } while (again);
     } catch (cause) {
       setFailure({ cause });
@@ -195,6 +209,7 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
                     (candidate) => candidate.client === client,
                   ) ?? []
                 }
+                onDetected={acceptDetection}
                 onChanged={() => void detect()}
               />
             </Show>
@@ -217,27 +232,15 @@ export function ClientAccounts(props: {
   candidates: readonly Common_AccountHomeCandidate[];
   /** The user's home, shown as ~ in the found folders' paths. */
   home: string | null;
+  onDetected: (found: Detected) => void;
   onChanged: () => void;
 }) {
   const heading = createUniqueId();
   const facts = clientFacts[props.client];
   const single = props.client === "antigravity";
   const openCode = props.client === "open_code2";
-  const [rowDetection, setRowDetection] = createSignal<{
-    previous: Common_AccountClientInfo | null;
-    result: Common_AccountClientInfo;
-  }>();
-  const info = () => {
-    const detection = rowDetection();
-    return detection?.previous === props.info ? detection.result : props.info;
-  };
-  function detectedByRow(result: Common_AccountClientInfo) {
-    const checked = info()?.checked_at;
-    if (!checked || result.checked_at >= checked)
-      setRowDetection({ previous: props.info, result });
-  }
   // This build does not start the client yet, so it sets up no account.
-  const held = () => info()?.launch_available === false;
+  const held = () => props.info?.launch_available === false;
   const accounts = createMemo(() =>
     clientAccounts(props.actions.list(), props.client),
   );
@@ -268,7 +271,7 @@ export function ClientAccounts(props: {
     client: props.client,
     name: text.clients[props.client],
     get info() {
-      return info();
+      return props.info;
     },
     onChanged: () => props.onChanged(),
   });
@@ -289,12 +292,12 @@ export function ClientAccounts(props: {
             accounts. It has its place before the first answer, so that the
             answer moves no account; after a failed search it stands empty.
             ADE-815: every first answer is as tall as that one line. */}
-        <Show when={info() === null && props.searching !== undefined}>
+        <Show when={props.info === null && props.searching !== undefined}>
           <span class="muted accounts-install">
             {props.searching ? text.looking : "\u00a0"}
           </span>
         </Show>
-        <Show when={!held() && info()}>
+        <Show when={!held() && props.info}>
           {(info) => (
             <Show
               when={info().installed}
@@ -343,13 +346,13 @@ export function ClientAccounts(props: {
             {(account) => (
               <AccountItem
                 inPlace={props.inPlace}
-                installed={info()?.installed === true}
+                installed={props.info?.installed === true}
                 core={props.core}
                 actions={props.actions}
                 account={account}
                 candidates={props.candidates}
                 onAddHome={() => void add.addFolder()}
-                onClientDetected={detectedByRow}
+                onDetected={props.onDetected}
                 onChanged={props.onChanged}
               />
             )}
@@ -471,7 +474,7 @@ function AccountItem(props: {
   candidates: readonly Common_AccountHomeCandidate[];
   /** Opens the client's «Добавить папку», for an account whose folder moved. */
   onAddHome: () => void;
-  onClientDetected: (info: Common_AccountClientInfo) => void;
+  onDetected: (found: Detected) => void;
   onChanged: () => void;
 }) {
   const account = props.account;
@@ -514,6 +517,8 @@ function AccountItem(props: {
   }>();
   const terminalHeading = createUniqueId();
   let heading: HTMLHeadingElement | undefined;
+  let signInRetry: HTMLButtonElement | undefined;
+  let signInSection: HTMLElement | undefined;
   let accountRow: HTMLLIElement | undefined;
   let sameButton: HTMLButtonElement | undefined;
   const rowId = () => accountSettingsId(account().id);
@@ -600,8 +605,11 @@ function AccountItem(props: {
     }
   };
   function closeSignIn() {
+    const focused = document.activeElement;
+    const restore =
+      !focused || focused === document.body || signInSection?.contains(focused);
     setSignInTab(undefined);
-    accountRow?.focus();
+    if (restore) accountRow?.focus();
   }
   let checkDeadline: number | undefined;
   onReturn(() => {
@@ -612,8 +620,9 @@ function AccountItem(props: {
   createEffect(signInResult, (result) => {
     if (result === "confirmed") {
       const identity = account().sign_in.identity;
+      const previous = signInTab()?.before.identity;
       setSignInConfirmed({
-        identity: signInTab()?.before.identity === identity ? null : identity,
+        identity: previous && previous !== identity ? identity : null,
       });
       closeSignIn();
     } else if (result === "checking") {
@@ -627,6 +636,13 @@ function AccountItem(props: {
       setCheckEnded(true);
     }
   });
+  createEffect(
+    () => [account().sign_in.state, refused()] as const,
+    ([state, blocked], previous) => {
+      if (blocked || (state !== previous?.[0] && !activeSignIn(state)))
+        setSignInConfirmed(undefined);
+    },
+  );
   // Its only way on is the person's word about the folder (accounts.md 1.3).
   const replaced = () => refused() === "changed";
   // Another person than the account's own is signed in there, both by name.
@@ -764,7 +780,7 @@ function AccountItem(props: {
       if (checked.sign_in.checked_at !== at) return;
       const detected = await props.actions.detect().catch(() => undefined);
       const info = detected?.clients.find((entry) => entry.client === client);
-      if (info) props.onClientDetected(info);
+      if (detected) props.onDetected(detected);
       setUnanswered({
         at,
         missing: info?.installed === false && info.program === null,
@@ -973,10 +989,15 @@ function AccountItem(props: {
       <div class={signInConfirmed() ? "accounts-note" : "visually-hidden"}>
         <p role="status">
           {signInConfirmed() ? text.signInResult.confirmed : ""}
+          <Show when={signInConfirmed()?.identity}>
+            {(identity) => (
+              <>
+                <br />
+                <span translate="no">{identity()}</span>
+              </>
+            )}
+          </Show>
         </p>
-        <Show when={signInConfirmed()?.identity}>
-          {(identity) => <p translate="no">{identity()}</p>}
-        </Show>
       </div>
       {refusal("menu")}
       <Show when={answer.at("menu") && noNewAnswer()}>
@@ -1191,6 +1212,7 @@ function AccountItem(props: {
               <section
                 class="account-sign-in"
                 aria-labelledby={terminalHeading}
+                ref={(element) => (signInSection = element)}
               >
                 <h5
                   id={terminalHeading}
@@ -1223,6 +1245,7 @@ function AccountItem(props: {
                         <button
                           type="button"
                           class="primary"
+                          ref={(element) => (signInRetry = element)}
                           disabled={action.running()}
                           onClick={from("terminal", signIn)}
                         >
@@ -1250,7 +1273,11 @@ function AccountItem(props: {
                   ended={
                     terminalState() === "exited" || terminalState() === "lost"
                   }
-                  hideEndedStatus
+                  signInResultFocus={() =>
+                    signInRetry?.isConnected && !signInRetry.disabled
+                      ? signInRetry
+                      : heading
+                  }
                 />
               </section>
             )}
