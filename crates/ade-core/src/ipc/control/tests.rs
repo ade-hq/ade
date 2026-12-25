@@ -206,6 +206,7 @@ impl Core {
                     return;
                 }
                 if args == ["auth", "status"] {
+                    w816_asked("auth status", &ctx);
                     let home = ctx
                         .environment()
                         .get(OsStr::new("CLAUDE_CONFIG_DIR"))
@@ -215,6 +216,7 @@ impl Core {
                     return;
                 }
                 if claude_answers::asked(&args) {
+                    w816_asked("usage", &ctx);
                     claude_answers::answer(&ctx);
                     return;
                 }
@@ -494,6 +496,9 @@ impl Core {
         )
         .unwrap();
         db.busy_timeout(BOUND).unwrap();
+        W816_DB.with(|path| {
+            *path.borrow_mut() = db.path().map(PathBuf::from);
+        });
         db
     }
 
@@ -1613,4 +1618,77 @@ async fn a_paired_phone_can_use_the_sandbox_preference_and_launch_arguments() {
     assert_eq!(ok(&relaunched)["role"]["sandbox"], "off");
     assert_eq!(ok(&relaunched)["terminal"]["generation"], 2);
     assert_eq!(ok(&relaunched)["terminal"]["agent"]["sandbox"], "off");
+}
+
+thread_local! {
+    static W816_DB: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn w816_now() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    i64::try_from(since.unwrap().as_millis()).unwrap()
+}
+
+/// A question to a fake client, with the folder it was asked in by its last part only.
+fn w816_asked(what: &str, ctx: &ProcCtx) {
+    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+    let home = home.and_then(|home| {
+        PathBuf::from(home)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    });
+    eprintln!("W816 ask at={} {what} home={home:?}", w816_now());
+}
+
+/// Probe: the rows of the case's own store. Times are milliseconds since the epoch.
+fn w816_dump(at: &str) {
+    let name = std::thread::current().name().map(str::to_owned);
+    let name = name.unwrap_or_default();
+    let name = name.rsplit("::").next().unwrap_or_default();
+    let Some(path) = W816_DB.with(|path| path.borrow().clone()) else {
+        eprintln!("W816 [{name}] no store");
+        return;
+    };
+    let db = Connection::open(path).unwrap();
+    db.busy_timeout(BOUND).unwrap();
+    eprintln!("W816 [{name}] dump ({at}) now={}", w816_now());
+    for sql in [
+        "SELECT 'episode' AS row, state, cause, attempts, wait_reason, wait_due_at, due_at,
+                checked_at, probe, current_generation, target_generation, account_id, reason
+         FROM recovery_episodes ORDER BY opened_at",
+        "SELECT 'account' AS row, a.id, a.updated_at, r.read_at,
+                MAX(a.updated_at, COALESCE(r.read_at, a.updated_at)) AS changed_at, a.sign_in
+         FROM accounts a LEFT JOIN account_readings r ON a.id = r.account_id",
+        "SELECT 'reading' AS row, account_id, read_at, reading FROM account_readings",
+        "SELECT * FROM (SELECT 'history' AS row, seq, at, kind, from_generation, to_generation,
+                account_id, reason, due_at FROM recovery_history ORDER BY seq DESC LIMIT 8)
+         ORDER BY seq",
+        "SELECT 'generation' AS row, terminal_id, n, state, end_reason, started_at, ended_at
+         FROM generations ORDER BY started_at DESC LIMIT 4",
+    ] {
+        let mut statement = db.prepare(sql).unwrap();
+        let names: Vec<String> = statement
+            .column_names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut rows = statement.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let one: Vec<String> = names
+                .iter()
+                .enumerate()
+                .map(|(column, name)| {
+                    let value: rusqlite::types::Value = row.get(column).unwrap();
+                    let value = match value {
+                        rusqlite::types::Value::Null => "-".to_owned(),
+                        rusqlite::types::Value::Integer(number) => number.to_string(),
+                        rusqlite::types::Value::Text(text) => text,
+                        other => format!("{other:?}"),
+                    };
+                    format!("{name}={value}")
+                })
+                .collect();
+            eprintln!("W816 [{name}] {}", one.join(" "), name = name);
+        }
+    }
 }

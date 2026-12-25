@@ -319,8 +319,14 @@ fn fails_the_start(
         NoStart::ClientEnds => {
             core.machine.move_program(&program, &aside);
             fs::write(&program, "").unwrap();
-            core.machine
-                .register_program(&program, Arc::new(|ctx: ProcCtx, _| ctx.exit(1)));
+            core.machine.register_program(
+                &program,
+                Arc::new(|ctx: ProcCtx, args: Vec<String>| {
+                    let what = format!("exit 1 to {:?}", args.first());
+                    super::super::super::super::w816_asked(&what, &ctx);
+                    ctx.exit(1)
+                }),
+            );
         }
     });
     then();
@@ -686,6 +692,7 @@ async fn an_agent_whose_left_account_stays_full_is_tried_again_where_the_move_pu
         terminal,
         last: String::new(),
     };
+    eprintln!("W816 reset at={reset}");
     eprintln!(
         "W816 first={} second={} t={}",
         pair.first.id,
@@ -798,10 +805,16 @@ impl W816 {
              FROM generations WHERE terminal_id = '{}' ORDER BY n DESC LIMIT 2",
             self.terminal
         );
+        let accounts = format!(
+            "SELECT substr(a.id, -4) AS account, a.updated_at - {reset} AS updated,
+                    r.read_at - {reset} AS read, a.sign_in ->> 'state' AS sign_in
+             FROM accounts a LEFT JOIN account_readings r ON a.id = r.account_id ORDER BY a.id"
+        );
         format!(
-            "episode [{}] generations [{}]",
+            "episode [{}] generations [{}] accounts [{}]",
             Self::rows(core, &episodes).join(" | "),
-            Self::rows(core, &generations).join(" | ")
+            Self::rows(core, &generations).join(" | "),
+            Self::rows(core, &accounts).join(" | ")
         )
     }
 
@@ -1258,6 +1271,7 @@ fn ends_at_its_start(core: &Core, silent: Option<usize>) -> Starts {
             if args == ["--version"] {
                 ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
             } else if args == ["auth", "status"] {
+                super::super::super::super::w816_asked("auth status (tries)", &ctx);
                 let status = json!({"authMethod": "claude.ai", "configDirectory": home});
                 ctx.write_out(status.to_string().as_bytes()).unwrap();
             } else if claude_answers::asked(&args) {

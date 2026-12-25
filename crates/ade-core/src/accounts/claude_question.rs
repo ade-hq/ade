@@ -261,6 +261,10 @@ impl Service {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             if let Some(why) = unavailable {
+                eprintln!(
+                    "W816 question265 at={at} account={} why={why:?} state={:?} beside={beside}",
+                    row.account.id, row.account.sign_in.state
+                );
                 // The reason itself is all that is known of a plan that is never asked again.
                 if !beside
                     && why != UsageNoneWhy::ClaudePlanUnsupported
@@ -455,6 +459,11 @@ impl Service {
         }
         let at = now();
         if let Some(said @ (Said::Nobody | Said::Refused)) = answer.said {
+            eprintln!(
+                "W816 question463 at={at} account={} refused={}",
+                current.account.id,
+                said == Said::Refused
+            );
             let sign_in = ended(&current.account.sign_in, said == Said::Refused, at);
             store
                 .save_account_sign_in(&mut current, sign_in, at)

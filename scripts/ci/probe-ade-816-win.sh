@@ -21,17 +21,24 @@ if [[ $PART == alone-* ]]; then
     "$bin" "$name" --exact --nocapture > run.log 2>&1
     status=$?
     echo "=== alone run $run: exit $status"
-    grep -a "^W816\|panicked at\|^the selected\|^later than" run.log | head -120
-    ((status)) && red=1
+    if ((status)); then
+      grep -a "^W816\|panicked at" run.log | grep -a -v "(after the write)" | head -300
+      red=1
+    else
+      grep -a "^W816 round" run.log
+    fi
   done
 else
   for run in $(seq 4); do
     "$bin" standing::stopped_work::own_stops:: --nocapture > run.log 2>&1
     status=$?
     echo "=== beside run $run: exit $status"
-    grep -a "^W816\|panicked at\|^the selected\|^later than\|^test result" run.log | head -160
-    grep -a "$case \.\.\.\|\.\.\. FAILED" run.log | head -20
-    ((status)) && red=1
+    grep -a "^test result\|\.\.\. FAILED\|W816 round" run.log | head -40
+    if ((status)); then
+      grep -a "W816 LATE\|W816 NEVER\|panicked at" run.log | head -30
+      grep -a "W816 \[\|W816 sign_in\|W816 reading deleted\|W816 question\|W816 ask .*exit 1" run.log | head -900
+      red=1
+    fi
   done
 fi
 exit "$red"

@@ -221,9 +221,23 @@ fn assert_model(launch: &Launch, model: &str) {
 }
 
 fn last_launch(core: &Core) -> Launch {
-    core.launches
-        .recv_timeout(BOUND)
-        .expect("the selected Claude generation started")
+    if let Ok(launch) = core.launches.recv_timeout(BOUND) {
+        return launch;
+    }
+    let since = Instant::now();
+    core.db();
+    super::w816_dump("10 s are over, waiting for a launch");
+    match core.launches.recv_timeout(Duration::from_secs(110)) {
+        Ok(_) => {
+            let late = since.elapsed().as_millis() + BOUND.as_millis();
+            super::w816_dump("late");
+            panic!("W816 LATE: the launch came after {late} ms");
+        }
+        Err(_) => {
+            super::w816_dump("never");
+            panic!("W816 NEVER: no launch within 120 s");
+        }
+    }
 }
 
 fn assert_no_launch(core: &Core) {
@@ -397,7 +411,20 @@ async fn wait<T>(message: &str, mut state: impl FnMut() -> Option<T>) -> T {
         if let Some(value) = state() {
             return value;
         }
-        assert!(Instant::now() < until, "waiting for {message}");
+        if Instant::now() >= until {
+            super::w816_dump(&format!("10 s are over, waiting for {message}"));
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_secs(110) {
+                if state().is_some() {
+                    super::w816_dump("late");
+                    let late = since.elapsed().as_millis() + BOUND.as_millis();
+                    panic!("W816 LATE: {message} after {late} ms");
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            super::w816_dump("never");
+            panic!("W816 NEVER: waiting for {message}");
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
