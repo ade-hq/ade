@@ -1644,7 +1644,9 @@ try {
       `the window was ${boundsOf(first)}; at ${boundsOf(window)} its bar is ${JSON.stringify(bar)}`,
     );
 
-    const way = { x: 160, y: 110 };
+    // Down no further than the Dock: macOS stops a dragged window there, and one
+    // of the minimum height has 84 px of room on the runner's 768.
+    const way = { x: 160, y: 45 };
     await tried(async () => {
       const from = emptyPlace(window);
       // Slow at first, as a hand is, and then faster.
