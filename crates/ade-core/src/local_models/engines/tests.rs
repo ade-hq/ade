@@ -12,7 +12,8 @@ use std::{
 };
 
 use ade_platform::{
-    GpuMemory,
+    BootId, DiskSpace, GpuMemory, MachineCounters, MachineLoadSource, PlatformError, ProcessSample,
+    ProcessTicks, RecordedTree,
     fake::{self, FakeConfig},
 };
 use serde_json::json;
@@ -529,6 +530,31 @@ struct Fixture {
     release: Arc<AtomicBool>,
 }
 
+/// The fake machine's own readings, and a disk with room, so the package store installs.
+struct RoomyDisk(Arc<dyn MachineLoadSource>);
+
+impl MachineLoadSource for RoomyDisk {
+    fn read(&self, projects_root: &Path) -> Result<MachineCounters, PlatformError> {
+        self.0.read(projects_root)
+    }
+
+    fn read_processes(
+        &self,
+        boot: &BootId,
+        trees: &[RecordedTree],
+        previous: Option<&ProcessTicks>,
+    ) -> Result<ProcessSample, PlatformError> {
+        self.0.read_processes(boot, trees, previous)
+    }
+
+    fn disk_space(&self, _: &Path) -> Result<DiskSpace, PlatformError> {
+        Ok(DiskSpace {
+            available_bytes: 1 << 40,
+            total_bytes: 1 << 40,
+        })
+    }
+}
+
 impl Drop for Fixture {
     /// A failed test leaves no wait for a start that holds its adapter for ten minutes.
     fn drop(&mut self) {
@@ -548,7 +574,8 @@ impl Fixture {
             tempfile::tempdir_in("/tmp")
         }
         .unwrap();
-        let (platform, machine) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let (mut platform, machine) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        platform.machine_load = Arc::new(RoomyDisk(platform.machine_load.clone()));
         let engines = Arc::new(Engines::new(&platform));
         Self {
             root,
@@ -921,34 +948,41 @@ fn stop_and_cancel_install_pass_the_refusing_steps_and_reach_the_adapter() {
         (ServingEngine::Strata, EngineBackend::Hip),
     ] {
         let fixture = Fixture::serving(engine);
+        // Without the test GPU profile the host's own rows answer, and they refuse.
+        let host_rows = || fixture.engines.test_rows.lock().unwrap().clear();
         let build = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
         fixture.write_builds(engine, Some(&build), None, None);
-        let slot = fixture.command(engine, start_on_cpu(model(engine)));
-        assert_eq!(slot.process, EngineProcess::Running);
-        // Without the test GPU profile the host's own rows answer, and they refuse.
-        fixture.engines.test_rows.lock().unwrap().clear();
-        assert_eq!(
-            refused(fixture.send(&refusing, engine, backend, start_on_cpu(model(engine)))).0,
-            ErrorCode::Unsupported
-        );
 
         // An install whose download stalls halfway, as the row's install holds it.
         let install = fixture.store_install(engine, "2.0.0", false);
         wait_until(|| install.progress().downloaded_bytes > 0);
         fixture.engines.served_activity(engine).install = Some(install.clone());
         assert_eq!(fixture.slot(engine).install, EngineInstall::Installing);
+        host_rows();
+        assert_eq!(
+            refused(fixture.send(&refusing, engine, backend, start_on_cpu(model(engine)))).0,
+            ErrorCode::Unsupported
+        );
         fixture
             .send(&refusing, engine, backend, EngineCommand::CancelInstall)
             .unwrap();
         wait_until(|| install.progress().phase == InstallPhase::Cancelled);
-        let slot = fixture.slot(engine);
-        assert_eq!(slot.failure, Some(EngineFailure::from(Failure::Cancelled)));
-        assert_eq!(slot.process, EngineProcess::Running);
+        assert_eq!(
+            fixture.slot(engine).failure,
+            Some(EngineFailure::from(Failure::Cancelled))
+        );
 
+        fixture
+            .engines
+            .test_gpu_profile(cpu_row(engine, EngineBackend::Rocm));
+        let slot = fixture.command(engine, start_on_cpu(model(engine)));
+        assert_eq!(slot.process, EngineProcess::Running);
+        host_rows();
         fixture
             .send(&refusing, engine, backend, EngineCommand::Stop)
             .unwrap();
         let slot = fixture.settled(engine);
+        assert_eq!(slot.failure, None);
         assert_eq!(slot.process, EngineProcess::Stopped);
         assert_eq!(slot.model, None);
         assert_eq!(build.launches(), 1);
@@ -1718,7 +1752,9 @@ fn the_model_folder_stays_as_it_is_through_install_a_new_build_and_rollback() {
             // The store installs the new build into the slot, as the row's install does; core
             // pins no vLLM download, and Strata's pinned archives are out of a unit test's reach.
             let install = fixture.store_install(engine, "2.0.0", true);
-            wait_until(|| install.progress().phase == InstallPhase::Installed);
+            wait_until(|| !install.running());
+            let progress = install.progress();
+            assert_eq!(progress.phase, InstallPhase::Installed, "{progress:?}");
             assert_eq!(fixture.versions(engine), (Some("1.0.0".into()), None));
             assert_eq!(listing(), before);
             fixture.vllm_build("2.0.0", fixture.staged_directory(engine), Behaviour::Ready)
