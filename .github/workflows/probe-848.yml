@@ -1,0 +1,78 @@
+name: ADE-848 probe
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-848-turn-end"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  probe:
+    name: The cases of the mend
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+      FILTERS: mail_wake::commands return_stop:: cli::roles::tests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - shell: bash
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Green, as committed
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- $FILTERS
+      - name: Red, the return stop is recorded all the same
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("crates/ade-core/src/pty/return_stop.rs")
+          s = p.read_text()
+          old = "            }\n            return Ok(false);\n        }\n        let Some(process)"
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, "            }\n        }\n        let Some(process)"))
+          PY
+          ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- $FILTERS
+      - name: Red, nobody is told
+        if: always()
+        shell: bash
+        run: |
+          git checkout -- crates
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("crates/ade-core/src/pty/return_stop.rs")
+          s = p.read_text()
+          old = "notice.text.push_str(&runs_on(&role.key));"
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, "let _ = runs_on(&role.key);"))
+          PY
+          ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- $FILTERS
+      - name: Red, OpenCode is said to report the end of a turn
+        if: always()
+        shell: bash
+        run: |
+          git checkout -- crates
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("crates/ade-core/src/clients.rs")
+          s = p.read_text()
+          old = "Self::OpenCode2 => false,\n        }\n    }"
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, "Self::OpenCode2 => true,\n        }\n    }"))
+          PY
+          ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- $FILTERS
