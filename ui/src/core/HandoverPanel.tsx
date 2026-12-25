@@ -177,11 +177,15 @@ export function HandoverPanel(props: {
     current() === "open_code2"
       ? props.controls.savedModel(agent().role_id)
       : agent();
+  const leavesLocal = () =>
+    Boolean(props.controls.savedModel(agent().role_id).local);
+  // A model of the person's own server is no model of an account.
+  const chosenModel = () => (leavesLocal() ? "" : (chosen().model ?? ""));
   const fields = untrack(() =>
     props.draft.fields(() => ({
       client: current(),
       account: props.sandbox ? "" : (props.currentAccount() ?? ""),
-      model: chosen().model ?? "",
+      model: chosenModel(),
       effort: chosen().effort ?? "",
     })),
   );
@@ -239,7 +243,7 @@ export function HandoverPanel(props: {
     const back = next === current();
     setListed(back ? (props.currentAccount() ?? "") : "");
     setPicked(undefined);
-    setModel(back ? (chosen().model ?? "") : "");
+    setModel(back ? chosenModel() : "");
     setEffort(back ? (chosen().effort ?? "") : "");
     setShowing(false);
   };
@@ -511,7 +515,8 @@ export function HandoverPanel(props: {
   const resumeAvailable = () => {
     // No client continues another one's session (handover.md 1.4). It also ends here: the plan's
     // account for another client is asked by this answer, and the lines below ask for that account.
-    if (local() || !sameClient()) return false;
+    // The panel offers accounts alone, and a session on a person's server goes on only there.
+    if (local() || leavesLocal() || !sameClient()) return false;
     if (freshRegistration()) return false;
     const answer = preview();
     if (answer) return answer.resume.available;
@@ -526,6 +531,7 @@ export function HandoverPanel(props: {
     if (answer && answer.resume.reasons.length)
       return resumeReasons(answer.resume.reasons);
     if (!sameClient()) return text.resumeReasons.other_client;
+    if (leavesLocal()) return text.resumeReasons.plain_home;
     return props.resumeReason() ?? text.resumeReasons.unknown;
   };
   // Continuing is the default whenever it is available (handover.md 5.1).
@@ -587,6 +593,7 @@ export function HandoverPanel(props: {
    * item, and a paused project says so itself.
    */
   const namesNobody = (shown: LaunchPreview | undefined) =>
+    !local() &&
     planned() &&
     (picked() === "" || (picked() === undefined && !shown?.choice)) &&
     !shown?.next &&
@@ -632,7 +639,7 @@ export function HandoverPanel(props: {
     Boolean(account()) &&
     Boolean(props.currentAccount()) &&
     account() !== props.currentAccount();
-  const modelChanged = () => sameClient() && model() !== (chosen().model ?? "");
+  const modelChanged = () => sameClient() && model() !== chosenModel();
   const contextLines = (): string[] => {
     if (fresh()) return [];
     const lines: string[] = [];
@@ -677,9 +684,7 @@ export function HandoverPanel(props: {
     (note() !== false && preview()?.note.reason === "no_note_transport");
   const confirmDefault = () => preview()?.confirm_default ?? !sameClient();
   const confirmOn = () =>
-    local() ||
-    Boolean(props.controls.savedModel(agent().role_id).local) ||
-    (confirm() ?? confirmDefault());
+    local() || leavesLocal() || (confirm() ?? confirmDefault());
   props.draft.keep(
     () => ({
       generation: props.terminal.generation,
@@ -755,7 +760,8 @@ export function HandoverPanel(props: {
   const send = () => {
     if (submitWhy()) return;
     // A pause that came during the press is drawn after it.
-    if (isPaused(launch.preview()) && !isPaused(shownLaunch())) return;
+    if (!local() && isPaused(launch.preview()) && !isPaused(shownLaunch()))
+      return;
     // The core did not say whom the plan gives. It may by now, with a client nobody saw: this press
     // only asks.
     if (namesNobody(shownLaunch())) {
@@ -938,7 +944,6 @@ export function HandoverPanel(props: {
                   onChange={(enabled) => {
                     setLocal(enabled);
                     setDestination(undefined);
-                    if (enabled) setContext("new");
                   }}
                 />
                 <Show when={local()}>

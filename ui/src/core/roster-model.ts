@@ -13,14 +13,19 @@ const teamClient = {
   antigravity: "antigravity",
 } as const;
 
+/** A person's own server's model goes by its own name; the provider before it is ade's. */
+export const plainModel = (model: string | null | undefined) =>
+  model?.replace(/^ade-local\//, "");
+
 export function rosterModel(
   roleInfo: Pick<Common_AdapterRole, "client" | "model">,
 ) {
+  const own = plainModel(roleInfo.model);
   // The team's table has no OpenCode.
   if (roleInfo.client === "open_code2")
     return strings.team.clientModel(
       strings.accounts.clients.open_code2,
-      roleInfo.model ?? role.default,
+      own ?? role.default,
     );
   return clientModel({
     client: teamClient[roleInfo.client],

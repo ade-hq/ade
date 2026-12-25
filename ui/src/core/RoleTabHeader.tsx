@@ -2142,6 +2142,11 @@ export function RoleTabHeader(props: {
                       ? server.small(choice().model, choice().context!)
                       : server.context(choice().context!)}
                 </div>
+                <Show when={agent().last_error === "local_server_retry"}>
+                  <p class="role-tab-notice local-warning" role="status">
+                    {server.retrying}
+                  </p>
+                </Show>
                 <Show when={refusal()}>
                   <p class="core-error" role="alert">
                     {refusal()}

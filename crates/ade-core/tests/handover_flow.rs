@@ -166,6 +166,31 @@ struct Fixture {
     _temp: TempDir,
 }
 
+#[test]
+fn a_local_target_preview_checks_the_same_platform_as_discovery() {
+    let mut fixture = Fixture::new();
+    let source = fixture.start("claude_code");
+    let address = "http://127.0.0.1:1/v1";
+    let discovery = fixture.read("agent.local_models", json!({"address": address}));
+    let preview = fixture.read(
+        "agent.handover_pack",
+        json!({
+            "role_id": source["role"]["id"],
+            "target": {"session": "new", "client": "open_code2",
+                       "local": {"address": address, "model": "work"}}
+        }),
+    );
+    if discovery["error"]["details"]["reason"] == "local_platform" {
+        assert_eq!(preview["error"], discovery["error"], "{preview}");
+    } else {
+        assert_eq!(
+            discovery["error"]["details"]["reason"], "local_server",
+            "{discovery}"
+        );
+        assert_eq!(ok(&preview)["estimate"], true, "{preview}");
+    }
+}
+
 impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();

@@ -688,7 +688,7 @@ export type ControlSetup = {
    * the read. `window.ADE_CONTROL_DETECTIONS` counts the answers.
    */
   clients?: Common_AccountClientInfo[];
-  localModels?: Result<"agent.local_models"> | "silent" | "key";
+  localModels?: Result<"agent.local_models"> | "silent" | "key" | "held";
   /**
    * Where Codex will ask about ADE's hooks at the next start: accounts, and
    * the waiting roles that start on one, by id.
@@ -1415,6 +1415,8 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { accounts: setup.accounts });
       case "agent.local_models":
         if (!setup.localModels) break;
+        // The server is still being asked.
+        if (setup.localModels === "held") return;
         if (typeof setup.localModels === "string")
           return refuse(id, "unavailable", {
             what: "local_role",

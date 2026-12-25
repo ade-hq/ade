@@ -1038,7 +1038,12 @@ export function ProjectTerminals(props: {
   const control = useControlActions();
   const accountPlan = useRoleAccountPlan({
     actions: props.controls.accounts,
-    terminal: () => (props.open && !props.sandbox ? terminal() : undefined),
+    // The plan gives accounts, so it says nothing of a role on a person's own server.
+    terminal: () => {
+      const tab = props.open && !props.sandbox ? terminal() : undefined;
+      const role = tab?.agent?.role_id;
+      return role && props.controls.savedModel(role).local ? undefined : tab;
+    },
     refusal: () => props.controls.operationError(),
   });
   // What a new tab gets per client; a client whose program is missing cannot

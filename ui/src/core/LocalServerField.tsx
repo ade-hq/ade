@@ -34,6 +34,8 @@ export function LocalServerField(props: {
     createSignal<Result<"agent.local_models">>();
   const [failure, setFailure] = createSignal("");
   const [checking, setChecking] = createSignal(false);
+  /** The model the form came back with, shown until the server is asked again. */
+  const [restored, setRestored] = createSignal(props.initial?.model);
   let key!: HTMLInputElement;
   let disposed = false;
   onCleanup(() => {
@@ -69,6 +71,7 @@ export function LocalServerField(props: {
       : local.context(tokens);
   };
   function reset() {
+    setRestored(undefined);
     setCatalogue(undefined);
     setFailure("");
     props.change(undefined);
@@ -183,7 +186,10 @@ export function LocalServerField(props: {
         </Show>
         <button
           type="button"
-          disabled={busy() || !address() || !props.client()}
+          // Not `disabled` while it checks: that would drop the keyboard's place.
+          disabled={props.busy || !address() || !props.client()}
+          aria-disabled={checking() ? "true" : undefined}
+          aria-busy={checking() ? "true" : undefined}
           onClick={() => void check()}
         >
           {checking() ? local.checking : local.check}
@@ -192,6 +198,21 @@ export function LocalServerField(props: {
           <div class="core-error" role="alert">
             {failure()}
           </div>
+        </Show>
+        <Show when={restored()}>
+          {(kept) => (
+            <div class="single-agent-field">
+              <label for={modelId}>{text.model}</label>
+              <Dropdown
+                id={modelId}
+                label={text.model}
+                value={kept()}
+                disabled
+                options={[{ value: kept(), label: kept() }]}
+                onChange={select}
+              />
+            </div>
+          )}
         </Show>
         <Show when={catalogue()?.models}>
           {(models) => <p role="status">{local.answered(models().length)}</p>}

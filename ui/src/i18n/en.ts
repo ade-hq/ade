@@ -1489,6 +1489,8 @@ export const en = {
       title: (client: string) => `Files for ${client}`,
       goesTo: (vendor: string) =>
         `It goes to ${vendor} with the new agent's first message`,
+      goesToServer: (address: string, model: string) =>
+        `It goes to your server ${address}, model ${model}, with the new agent's first message`,
       start: (client: string) => `Start ${client}`,
       cancel: "Cancel the handover",
       rebuild: "Build again",
@@ -1937,6 +1939,7 @@ export const en = {
           "The model server did not answer. Check that it is running and the address is right.",
         stopped:
           "The model server did not answer. Check it, then resume the agent.",
+        retrying: "The model server did not answer. The agent is trying again.",
         load: (model: string) =>
           `Could not load ${model}. Try a smaller or more compressed one.`,
         turn: "The connection broke during a reply. Check the last reply before retrying.",

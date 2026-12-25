@@ -23,7 +23,7 @@ use crate::{
             AdapterHandoverResume as Resume, AdapterHandoverResumeReason as Reason,
             AdapterHandoverResumeVia as Via, AdapterHandoverTarget, AdapterRole,
             AdapterSessionMode, AdapterVerification, HandoverPackArgs, HandoverPackResult,
-            HandoverPreviewArgs, HandoverPreviewResult,
+            HandoverPreviewArgs, HandoverPreviewResult, LocalDestination,
         },
         common::{Error, ErrorCode},
         projects::ProjectOrigin,
@@ -368,6 +368,18 @@ impl Snapshot {
             }
             _ => resume.reasons.push(Reason::Pending),
         }
+        // A person's server has a home of its own, and only the very same destination goes on
+        // there, as the start allows.
+        if self.from.local.is_some() || self.to.local.is_some() {
+            let destination = |local: &LocalDestination| {
+                (local.id.clone(), local.address.clone(), local.model.clone())
+            };
+            if self.from.local.as_ref().map(destination) != self.to.local.as_ref().map(destination)
+            {
+                resume.reasons.push(Reason::PlainHome);
+            }
+            return Ok(());
+        }
         if self.to.account_id == self.from.account_id || self.from.account_id.is_none() {
             if self.to.account_id.is_some() && self.to_account.is_none() {
                 resume.reasons.push(Reason::NotFound);
@@ -560,6 +572,7 @@ fn target(
 ) -> Result<HandoverSide> {
     use crate::agents::opencode::local;
     if let Some(choice) = &target.local {
+        local::available()?;
         if sandbox
             || target.client != Some(AccountClient::OpenCode2)
             || target.account_id.is_some()

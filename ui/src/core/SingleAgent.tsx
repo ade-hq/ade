@@ -1108,6 +1108,8 @@ export function StartForm(props: {
   const [planAsked, setPlanAsked] = draft.planAsked;
   const [local, setLocal] = draft.local;
   const [destination, setDestination] = draft.destination;
+  /** The system whose server field on the screen now had its check answered. */
+  const [checked, setChecked] = createSignal<object>();
   const press = createPress();
   const past = createPastSessions(
     props.controls,
@@ -1162,6 +1164,8 @@ export function StartForm(props: {
     () => props.open && !props.collapsed,
     true,
   );
+  /** Only what the server field on the screen has checked can start. */
+  const unchecked = () => !destination() || checked() !== choice.local();
   const starts = createStarts(
     props.controls.accounts,
     props.controls.projectId,
@@ -1347,7 +1351,7 @@ export function StartForm(props: {
         onSubmit={(event) => {
           event.preventDefault();
           if (
-            (local() ? !destination() : past.loading()) ||
+            (local() ? unchecked() : past.loading()) ||
             busy() ||
             blocked() ||
             sandboxBlocked() ||
@@ -1437,28 +1441,31 @@ export function StartForm(props: {
           {text.lead}
         </p>
         <div class="single-agent-fields">
-          <Show when={choice.local()}>
+          {/* The way out stands there before the system answers, too. */}
+          <Show when={local() || choice.local()}>
+            <SettingsSwitch
+              label={text.local.source}
+              checked={local()}
+              disabled={busy()}
+              onChange={(enabled) => {
+                setDestination(undefined);
+                setLocal(enabled);
+                if (enabled) past.setFresh(true);
+              }}
+            />
+          </Show>
+          <Show when={local() && choice.local()}>
             {(support) => (
-              <>
-                <SettingsSwitch
-                  label={text.local.source}
-                  checked={local()}
-                  disabled={busy()}
-                  onChange={(enabled) => {
-                    setDestination(undefined);
-                    setLocal(enabled);
-                    if (enabled) past.setFresh(true);
-                  }}
-                />
-                <Show when={local()}>
-                  <LocalServerField
-                    support={support()}
-                    client={props.controls.client}
-                    busy={busy()}
-                    change={setDestination}
-                  />
-                </Show>
-              </>
+              <LocalServerField
+                support={support()}
+                initial={untrack(destination)}
+                client={props.controls.client}
+                busy={busy()}
+                change={(next) => {
+                  setDestination(next);
+                  setChecked(next ? choice.local() : undefined);
+                }}
+              />
             )}
           </Show>
           <Show when={!local()}>
@@ -1684,7 +1691,7 @@ export function StartForm(props: {
               Boolean(blocked()) ||
               sandboxBlocked() ||
               gone() ||
-              (local() && !destination())
+              (local() && unchecked())
             }
             aria-disabled={
               (!local() && past.loading()) || naming() ? "true" : undefined

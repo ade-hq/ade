@@ -85,13 +85,19 @@ pub(super) fn fail(row: &mut HandoverRecord, cause: &Failure) {
 /// data names a sandbox project's folder and lists it in `paths`; it is left out.
 fn stored_failure(phase: Phase, cause: &Failure) -> AdapterHandoverFailure {
     let detail = |key: &str| cause.details.get(key).and_then(serde_json::Value::as_str);
+    // A refusal of a person's own server names it in `what` and its cause in `reason`.
+    let causes: &[&str] = if detail("what") == Some("local_role") {
+        &["reason"]
+    } else {
+        &["platform_code", "what", "reason"]
+    };
     AdapterHandoverFailure {
         code: wire_failure(cause.clone()).code,
         phase,
         what: detail("what").map(str::to_owned),
-        reason: ["platform_code", "what", "reason"]
-            .into_iter()
-            .filter_map(detail)
+        reason: causes
+            .iter()
+            .filter_map(|key| detail(key))
             .find(|value| is_code(value))
             .map(str::to_owned),
         message: (!cause.message.is_empty() && !cause.details.contains_key("paths"))
@@ -1693,6 +1699,16 @@ mod tests {
 
     fn spawn_failed(message: &str, details: serde_json::Value) -> Failure {
         error(ErrorCode::SpawnFailed, message, false, details)
+    }
+
+    #[test]
+    fn a_failed_move_to_a_persons_server_keeps_its_cause() {
+        let failure = stored(&spawn_failed(
+            "The model server did not answer",
+            json!({"what": "local_role", "reason": "local_server"}),
+        ));
+        assert_eq!(failure.what.as_deref(), Some("local_role"));
+        assert_eq!(failure.reason.as_deref(), Some("local_server"));
     }
 
     #[test]

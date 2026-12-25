@@ -37,6 +37,13 @@ const LANGUAGE_RULE: &str = "opencode-language.md";
 const INTRODUCTION: &str = "opencode-introduction.md";
 const TEMP: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
 const PASSWORD: &str = "OPENCODE_PASSWORD";
+/// Its password, its address and the key of a person's server.
+const SERVER_ONLY: [&str; 4] = [
+    local::KEY_ENV,
+    PASSWORD,
+    "OPENCODE_SERVER_PASSWORD",
+    "OPENCODE_SERVER_URL",
+];
 const CONFIG: &str = "OPENCODE_CONFIG";
 /// Settings in the environment. OpenCode puts them above every file of the person.
 const CONTENT: &str = "OPENCODE_CONFIG_CONTENT";
@@ -66,6 +73,9 @@ fn tool_environment(env: &Environment) -> Vec<(&'static str, OsString)> {
         .collect()
 }
 
+/// The environment of an MCP server that the private server starts, which extends its own: the
+/// owner's folders again, and empty what the private server alone has, as for a tool's shell
+/// (`tool-environment.mjs`).
 pub(crate) fn original_tool_env(env: &Environment) -> serde_json::Map<String, Value> {
     OPENCODE_ROOTS
         .iter()
@@ -75,6 +85,7 @@ pub(crate) fn original_tool_env(env: &Environment) -> serde_json::Map<String, Va
             let value = env.get(OsStr::new(&saved_name(name))).unwrap_or_default();
             (name.into(), json!(value.to_string_lossy()))
         })
+        .chain(SERVER_ONLY.map(|name| (name.into(), json!(""))))
         .collect()
 }
 

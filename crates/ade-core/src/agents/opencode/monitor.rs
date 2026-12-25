@@ -37,6 +37,23 @@ const CONNECT_BOUND: Duration = Duration::from_secs(8);
 const DRAIN_BOUND: Duration = Duration::from_secs(3);
 /// How long a client with `--auto` may take to answer a request before it counts as left open.
 const AUTO_REPLY: Duration = Duration::from_secs(3);
+/// A person's server that has taken no connection for this long, in ms, is said to be silent
+/// while the client goes on trying; after the second time its agent is stopped (local-role.md 5).
+const SAYS_WAITING: i64 = 60_000;
+const STOPS_WAITING: i64 = 600_000;
+const WAITING: &str = "local_server_retry";
+/// The system's codes for a connection that was never made, as the client's error text has them.
+const NO_CONNECTION: [&str; 9] = [
+    "ECONNREFUSED",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "ENETUNREACH",
+    "EHOSTUNREACH",
+    "ENETDOWN",
+    "ETIMEDOUT",
+    "ConnectionRefused",
+    "FailedToOpenSocket",
+];
 
 #[derive(Clone, Copy)]
 enum Turn {
@@ -100,6 +117,8 @@ struct Snapshot {
     local: bool,
     local_failure: Option<&'static str>,
     partial_reply: bool,
+    /// The first failed connect to that server since it last answered, by the event's time.
+    unreached: Option<i64>,
     /// The session the client shows, once it is not the one of the launch.
     shown: Option<String>,
     /// The sessions in which the person did something, in that order, until a look says what they
@@ -403,8 +422,16 @@ impl Monitor {
     pub(crate) fn detach(&mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
-            let read =
+            let mut read =
                 std::mem::take(&mut *self.snapshot.lock().expect("OpenCode reports poisoned"));
+            // A stop during the wait leaves the sentence of a server that did not answer.
+            if read
+                .unreached
+                .take()
+                .is_some_and(|since| now() - since >= SAYS_WAITING)
+            {
+                read.local_failure.get_or_insert("local_server");
+            }
             self.snapshot = Arc::new(Mutex::new(read));
         }
     }
@@ -643,6 +670,16 @@ impl Snapshot {
             generation.binding.last_error =
                 Some("OpenCode did not confirm the first message".into());
         }
+        // By the clock alone: the client can hold its next try for a long while.
+        let waited = snapshot.unreached.map(|since| now() - since);
+        if waited.is_some_and(|waited| waited >= STOPS_WAITING) {
+            snapshot.local_failure.get_or_insert("local_server");
+        }
+        if waited.is_some_and(|waited| waited >= SAYS_WAITING) {
+            generation.binding.last_error = Some(WAITING.into());
+        } else if generation.binding.last_error.as_deref() == Some(WAITING) {
+            generation.binding.last_error = None;
+        }
         if let Some(reason) = snapshot.local_failure {
             generation.binding.last_error = Some(reason.into());
         }
@@ -818,6 +855,18 @@ fn for_each_event(buffer: &mut Vec<u8>, mut consume: impl FnMut(Value)) {
     buffer.drain(..offset);
 }
 
+/// Whether the client could not connect at all: refused, no route, no such name, no answer to
+/// the connection. A server that answered carries a status, also with 429 or 503.
+fn failed_connect(error: &Value) -> bool {
+    let message = error["message"].as_str().unwrap_or_default();
+    error["type"] == "provider.transport"
+        && error["status"].is_null()
+        && !message.starts_with("Connection lost")
+        && message
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|word| NO_CONNECTION.contains(&word))
+}
+
 /// Whether the event says that the person refused a request or dismissed a question. That ends the
 /// turn, and its step fails. With a reason beside it the agent goes on, and the step ends well.
 fn refuses(event: &Value) -> bool {
@@ -909,8 +958,27 @@ fn receive_event(
     let shown = state.shown(launch) == id;
     if state.local && shown && !refused_here && state.local_failure.is_none() {
         match event["type"].as_str() {
-            Some("session.execution.started") => state.partial_reply = false,
-            Some("session.text.delta" | "session.text.ended") => state.partial_reply = true,
+            Some("session.execution.started") => {
+                state.partial_reply = false;
+                state.unreached = None;
+            }
+            Some("session.text.delta" | "session.text.ended") => {
+                state.partial_reply = true;
+                state.unreached = None;
+            }
+            Some("session.retry.scheduled") => {
+                state.unreached =
+                    failed_connect(&data["error"]).then(|| state.unreached.unwrap_or(at));
+            }
+            // The server answered without words, or the turn is over.
+            Some(
+                "session.step.streamed"
+                | "session.reasoning.delta"
+                | "session.tool.input.started"
+                | "session.step.ended"
+                | "session.execution.succeeded"
+                | "session.execution.interrupted",
+            ) => state.unreached = None,
             Some("session.execution.failed" | "session.step.failed" | "session.error") => {
                 let error = &data["error"];
                 let code = error["code"]
@@ -1888,6 +1956,81 @@ mod tests {
                 "model_load_failed"
             ),
             Some("local_turn")
+        );
+    }
+
+    /// `session.retry.scheduled` as OpenCode 2.4.1 and 2.5.1 send it, with made-up texts. The
+    /// ages of the events, in seconds, are the clock.
+    #[test]
+    fn a_local_server_that_takes_no_connection_is_waited_for_and_then_given_up() {
+        let root = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::fixture("http://127.0.0.1:1", root.path().canonicalize().unwrap());
+        let transport = |message: &str| json!({"type": "provider.transport", "message": message});
+        let refused = transport("ECONNREFUSED: Unable to connect");
+        let unknown =
+            transport("Can't reach nas. Check the network connection. (ENOTFOUND: getaddrinfo)");
+        let lost = transport("Connection lost while reading the response: ETIMEDOUT");
+        let busy = json!({"type": "provider.rate-limit", "message": "busy", "status": 429});
+        let loading = json!({"type": "provider.internal", "message": "loading", "status": 503});
+        let after = |events: &[(i64, &str, &Value)]| {
+            let snapshot = Mutex::new(Snapshot {
+                local: true,
+                ..Snapshot::default()
+            });
+            let mut generation = generation(root.path());
+            let clock = now();
+            for (age, kind, error) in events {
+                receive_event(
+                    &endpoint,
+                    "ses_fixture",
+                    &snapshot,
+                    0,
+                    &json!({
+                        "created": clock - age * 1000, "type": kind,
+                        "data": {"sessionID": "ses_fixture", "error": error}
+                    }),
+                );
+                snapshot
+                    .lock()
+                    .unwrap()
+                    .apply("ses_fixture", &mut generation, |_| Ok(()))
+                    .unwrap();
+            }
+            let stopped = snapshot.lock().unwrap().local_failure;
+            (generation.binding.last_error.clone(), stopped)
+        };
+        let retry = "session.retry.scheduled";
+        let waiting = (Some("local_server_retry".to_owned()), None);
+        let silent = (Some("local_server".to_owned()), Some("local_server"));
+        let nothing = (None, None);
+        assert_eq!(after(&[(30, retry, &refused)]), nothing);
+        assert_eq!(after(&[(61, retry, &refused)]), waiting);
+        let two_minutes = [(120, retry, &refused), (50, retry, &refused)];
+        assert_eq!(after(&two_minutes), waiting);
+        let back = [
+            two_minutes[0],
+            two_minutes[1],
+            (0, "session.text.delta", &Value::Null),
+        ];
+        assert_eq!(after(&back), nothing);
+        assert_eq!(
+            after(&[(599, retry, &refused), (1, retry, &refused)]),
+            waiting
+        );
+        assert_eq!(
+            after(&[(601, retry, &refused), (1, retry, &refused)]),
+            silent
+        );
+        assert_eq!(after(&[(601, retry, &unknown)]), silent);
+        assert_eq!(
+            after(&[(700, retry, &busy), (650, retry, &loading)]),
+            nothing
+        );
+        assert_eq!(after(&[(700, retry, &lost)]), nothing);
+        // A server that answers is there again, whatever it answers.
+        assert_eq!(
+            after(&[(120, retry, &refused), (60, retry, &busy)]),
+            nothing
         );
     }
 

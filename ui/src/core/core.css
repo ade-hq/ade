@@ -1588,6 +1588,14 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   justify-self: start;
 }
 
+/* While it checks it cannot be pressed and keeps the keyboard's place. */
+.local-server-fields > button[aria-disabled="true"] {
+  background: color-mix(in srgb, var(--accent-primary) 28%, var(--surface));
+  color: var(--text-muted);
+  cursor: not-allowed;
+  filter: none;
+}
+
 .single-agent-field {
   display: grid;
   align-content: end;
