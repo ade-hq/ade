@@ -12,17 +12,10 @@ name: real claude
 # It must run at each change of what the core asks Claude Code and of the versions below
 # (accounts.md 1.5). Only a push to real/<branch> that changes one of the files below starts it; how
 # to make that push is in codex-real.yml.
+# A PROBE BRANCH, never merged.
 on:
   push:
-    branches: ["real/**"]
-    paths:
-      - crates/ade-core/src/accounts/claude_question.rs
-      - crates/ade-core/src/accounts/claude_usage.rs
-      - crates/ade-core/src/accounts/sign_in.rs
-      - crates/ade-core/src/accounts/whole_run.rs
-      - crates/ade-core/tests/claude_real.rs
-      - crates/ade-core/tests/fixtures/real_client.rs
-      - .github/workflows/claude-real.yml
+    branches: ["DXVSI/probe-ade-721-merged"]
 
 permissions:
   contents: read
@@ -46,6 +39,10 @@ jobs:
       matrix:
         # The digests of linux-x64 in the manifest.json of the vendor's own release.
         include:
+          - version: "2.1.318"
+            sha256: 708c77b204db30086ff6f1ed34577bda03e1be74ced80557cbf7b54249ebf0bd
+          - version: "2.1.341"
+            sha256: 7ed575937424744e244f16560d71438c1f4e77f3d1487b24d153d2750eb4baaa
           - version: "2.1.357"
             sha256: 13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62
           - version: "2.1.358"
@@ -180,7 +177,7 @@ jobs:
           cd crates/ade-core
           # A case that is not built or not marked any more must not pass for one that ran.
           found=$("$CASES" --ignored --list | grep -c ': test$') || true
-          [[ $found == 6 ]] || { echo "::error title=Wrong cases::$found cases found, 6 belong here"; exit 1; }
+          [[ $found == 7 ]] || { echo "::error title=Wrong cases::$found cases found, 7 belong here"; exit 1; }
           "$CASES" --ignored --nocapture --test-threads=1
           EOS
           runtime="/run/user/$(id -u)"
