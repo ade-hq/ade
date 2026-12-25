@@ -54,6 +54,7 @@ pub(super) enum Models {
     /// The caller takes both, so it waits for the list as well.
     Waited,
     /// As `Waited`, for a refresh of the list: also of a client that brought none lately.
+    #[allow(dead_code)]
     Anyway,
 }
 
@@ -328,7 +329,7 @@ impl Service {
             None => self.no_claude_answer(&row, ask)?,
             Some(turn) => {
                 let models = if for_models {
-                    Models::Anyway
+                    Models::Waited
                 } else if self.claude_models_wanted(&row) {
                     Models::Later
                 } else {
