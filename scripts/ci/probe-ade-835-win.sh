@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# ADE-835 on Windows, on a probe branch only: fifteen old cases with and without one setup line.
+# ADE-835 on Windows, on a probe branch only: sixteen old cases with and without one setup line.
 set -uo pipefail
 
 m=ipc::control::tests::account_plan::standing::stopped_work::own_stops
 cases=(
+  "$m::an_agent_that_waits_past_its_reset_has_the_new_time_in_its_record"
   "$m::an_agent_whose_accounts_are_both_full_comes_back_where_room_is_first"
   "$m::an_agent_whose_left_account_stays_full_is_tried_again_where_the_move_put_it"
   "$m::signed_out::an_agent_whose_left_account_is_signed_out_after_its_reset_goes_on_on_the_other"
