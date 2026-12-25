@@ -2986,7 +2986,9 @@ test.describe("starting a stopped role", () => {
         await expect(
           page.getByRole("button", { name: "Убрать потолок", exact: true }),
         ).toHaveCount(0);
-        const said = page.getByText("Потолок убран. Запустите ещё раз.");
+        const said = page
+          .getByRole("alert")
+          .getByText("Потолок убран. Запустите ещё раз.");
         await said.scrollIntoViewIfNeeded();
         await shot(page, {
           path: info.outputPath(`ade-730-refusal-lifted-ru-${width}.png`),
