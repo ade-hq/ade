@@ -1172,6 +1172,17 @@ impl Fixture {
 
     /// A vLLM build whose server serves the name it is given on its port.
     fn vllm_build(&self, version: &str, directory: u128, behaviour: Behaviour) -> Build {
+        self.vllm_build_reporting(version, directory, behaviour, 4096)
+    }
+
+    /// A vLLM build whose server reports `context` as the `max_model_len` of the name it serves.
+    fn vllm_build_reporting(
+        &self,
+        version: &str,
+        directory: u128,
+        behaviour: Behaviour,
+        context: u64,
+    ) -> Build {
         let program = self
             .package_folder(ServingEngine::Vllm, directory)
             .join("bin/engine");
@@ -1191,7 +1202,7 @@ impl Fixture {
                 });
                 let body = json!({"object": "list", "data": [{
                     "id": argument(&args, "--served-model-name"),
-                    "max_model_len": 4096,
+                    "max_model_len": context,
                 }]})
                 .to_string();
                 serve(&ctx, listener.as_ref(), &body);
@@ -1697,4 +1708,19 @@ fn a_row_whose_server_is_replaced_carries_no_served_context_while_the_new_one_st
         )
         .unwrap();
     fixture.settled(ServingEngine::Vllm);
+}
+
+#[test]
+fn a_context_outside_the_range_of_the_schema_leaves_the_running_row_without_one() {
+    for reported in [0, 16_777_217] {
+        let fixture = Fixture::serving(ServingEngine::Vllm);
+        let active = fixture.vllm_build_reporting("1.0.0", 1, Behaviour::Ready, reported);
+        fixture.write_builds(ServingEngine::Vllm, Some(&active), None, None);
+        let slot = fixture.command(ServingEngine::Vllm, start_on_cpu(VLLM_MODEL));
+        assert_eq!(slot.process, EngineProcess::Running, "{reported}");
+        assert_eq!(slot.served_context, None, "{reported}");
+        let row = serde_json::to_value(vllm_row(slot)).unwrap();
+        assert!(row.get("served_context").is_none(), "{row}");
+        fixture.command(ServingEngine::Vllm, EngineCommand::Stop);
+    }
 }
