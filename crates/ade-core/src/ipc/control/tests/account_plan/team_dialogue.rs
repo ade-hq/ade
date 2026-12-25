@@ -261,9 +261,11 @@ async fn a_lead_starts_a_worker_in_dialogue_and_cannot_change_the_mode_later() {
     assert_signed_by_the_lead();
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agents_server_request_needs_approval_before_discovery() {
+    if crate::agents::opencode::local::available().is_err() {
+        return;
+    }
     let Some(core) = dialogue_core().await else {
         return;
     };
