@@ -10,6 +10,7 @@ import {
   ago,
   teamId,
   teamProject,
+  terminals,
 } from "./support/control-core";
 import { addLateAnswers, publishEvent } from "./support/late-answer";
 
@@ -157,14 +158,69 @@ test(
     await page.setViewportSize({ width: 1440, height: 900 });
     await narrow("branch", "ветка fix/y");
 
-    // A name that a line of its own holds is drawn whole on the card.
-    const middle = "feature/retry-after-timeout";
-    await publish("worktree.updated", {
-      worktree: { ...folder, branch: middle },
-    });
-    await expect(listed).toHaveText(middle);
-    await expect.poll(drawn).toEqual(whole);
-    await frame(page, info, "name-1440");
+    // A name wider than the room beside the state and narrower than the row,
+    // measured here: on a line of its own, and whole.
+    const card = page.locator(`.project-item[data-project-id="${teamId}"]`);
+    const soft = expect.configure({ soft: true });
+    const middle = async (name: string) => {
+      await publish("worktree.updated", {
+        worktree: { ...folder, branch: "fix/y" },
+      });
+      await expect(listed).toHaveText("fix/y");
+      const { beside, branch } = await listed.evaluate((words) => {
+        const line = words.closest<HTMLElement>(".project-item-line")!;
+        const state = line.querySelector(".project-item-agent")!;
+        const beside =
+          line.clientWidth -
+          state.getBoundingClientRect().width -
+          Number.parseFloat(getComputedStyle(line).columnGap);
+        const context = document.createElement("canvas").getContext("2d")!;
+        context.font = getComputedStyle(words).font;
+        let branch = "fix/";
+        while (
+          context.measureText(branch).width <
+          (beside + line.clientWidth) / 2
+        )
+          branch += "a";
+        return { beside, branch };
+      });
+      // 4rem and more beside the state: a name held to that room is cut there.
+      expect(beside).toBeGreaterThan(64);
+      await publish("worktree.updated", { worktree: { ...folder, branch } });
+      await expect(listed).toHaveText(branch);
+      await soft.poll(drawn, { message: name }).toEqual(whole);
+      await soft
+        .poll(
+          () =>
+            listed.evaluate(
+              (words) =>
+                words
+                  .closest(".project-item-line")!
+                  .querySelector(".project-item-agent")!
+                  .getBoundingClientRect().top >=
+                words.getBoundingClientRect().bottom - 1,
+            ),
+          { message: `${name}: the state on the next line` },
+        )
+        .toBe(true);
+      await frame(page, info, name);
+    };
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(list.or(back).first()).toBeVisible();
+    if (!(await list.isVisible())) await back.click();
+    await middle("middle-list-390");
+    await card.click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // A short state leaves more room beside it.
+    const worker = {
+      ...terminals[0]!,
+      agent: { ...terminals[0]!.agent!, state: "running" as const },
+    };
+    await publish("terminal.added", { terminal: worker });
+    await expect(card).toContainText("работает");
+    await middle("middle-1440");
+    await publish("terminal.removed", { terminal_id: worker.id });
+    await expect(card).toContainText("агент не запущен");
 
     // A longer one than the line is shortened there, and whole in its tooltip
     // and to a screen reader.
@@ -176,10 +232,46 @@ test(
     await expect(listed).toHaveText(long);
     await expect(listed).toHaveAttribute("title", long);
     await expect.poll(drawn).toEqual(shortened);
-    const card = page.locator(`.project-item[data-project-id="${teamId}"]`);
     expect(await card.ariaSnapshot()).toContain(long);
     await frame(page, info, "long-1440");
     await narrow("long", `ветка ${long}`, shortened);
+
+    // Nothing scrolls sideways with that name, from 320 to 1440.
+    const scrolls = () =>
+      page.evaluate(() =>
+        [
+          document.documentElement,
+          ...document.querySelectorAll<HTMLElement>("body *"),
+        ]
+          .filter(
+            (element) =>
+              (element === document.documentElement ||
+                ["auto", "scroll"].includes(
+                  getComputedStyle(element).overflowX,
+                )) &&
+              // The project page's tab bar scrolls sideways on purpose.
+              !element.matches('[role="tablist"]') &&
+              element.scrollWidth > element.clientWidth + 1,
+          )
+          .map(
+            (element) =>
+              `${String(innerWidth)}: ${element.tagName}.${element.className}`,
+          ),
+      );
+    const sideways: string[] = [];
+    for (const width of [320, 390, 800, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(list.or(back).first()).toBeVisible();
+      sideways.push(...(await scrolls()));
+      // On a phone the list is a page of its own.
+      if (!(await list.isVisible())) {
+        await back.click();
+        await expect(list).toBeVisible();
+        sideways.push(...(await scrolls()));
+        await card.click();
+      }
+    }
+    expect(sideways).toEqual([]);
 
     const detached = { ...folder, branch: null };
     await publish("worktree.updated", {
