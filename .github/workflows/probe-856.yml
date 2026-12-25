@@ -1,0 +1,133 @@
+name: ADE-856 probe
+
+# Probe only, never for main: each new case seen red, one mutation after another.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-856-red"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # The three mutations, as commits on this repository.
+  LAX: "830704610e02da9dc8fec0d1bb30c572cdead3a2"
+  FLAT: "070afbd4e80c172741bac0f2198adfa3f169a802"
+  LOOK: "562cc36e8e03d25d98d872edb8d0f7b4a6ae9df0"
+
+jobs:
+  rust:
+    name: The Rust cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - shell: bash
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Green, as committed
+        shell: bash
+        run: |
+          git fetch -q --depth=1 origin "$LAX" "$FLAT" "$LOOK"
+          cat > "$RUNNER_TEMP/cases.sh" <<'SH'
+          cargo test --locked -p ade-core --features test-loopback,sandbox --no-fail-fast \
+            --lib --test handover_pack --test conformance -- \
+            dialogue::tests a_paste_reaches_the_next_agent core_ipc_conformance
+          SH
+          bash "$RUNNER_TEMP/cases.sh"
+      - name: Red, a lax reader
+        if: always()
+        shell: bash
+        run: |
+          git checkout -q "$LAX" -- crates/ade-core/src/dialogue/claude.rs
+          bash "$RUNNER_TEMP/cases.sh" 2>&1 | tee "$RUNNER_TEMP/lax.log" || true
+          git checkout -q HEAD -- crates
+          for case in dialogue::tests::a_paste_is_read_without_its_wrapper \
+            dialogue::tests::a_wrapper_in_doubt_stays_as_written \
+            dialogue::tests::a_cut_inside_a_paste_ends_its_place_with_the_text \
+            a_paste_reaches_the_next_agent_with_its_tags; do
+            grep -F "test $case ... FAILED" "$RUNNER_TEMP/lax.log"
+          done
+      - name: Red, the schema without pastes
+        if: always()
+        shell: bash
+        run: |
+          git checkout -q "$LOOK" -- contracts/core-ipc/common.schema.json
+          bash "$RUNNER_TEMP/cases.sh" 2>&1 | tee "$RUNNER_TEMP/schema.log" || true
+          git checkout -q HEAD -- contracts
+          grep -F "test core_ipc_conformance ... FAILED" "$RUNNER_TEMP/schema.log"
+
+  ui:
+    name: The Vitest and browser cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NO_COLOR: "1"
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Green, as committed
+        shell: bash
+        run: |
+          git fetch -q --depth=1 origin "$FLAT" "$LOOK"
+          cat > "$RUNNER_TEMP/browser.sh" <<'SH'
+          bun run build > /dev/null
+          bun run e2e:browser --project=webkit --reporter=list ui/e2e/dialogue.spec.ts \
+            -g "a paste is a block|a pasted line without spaces|a paste of thousands"
+          SH
+          bun run test:ui ui/src/dialogue/feed.test.ts
+          bash "$RUNNER_TEMP/browser.sh"
+      - name: Red, Vitest, no parts
+        if: always()
+        shell: bash
+        run: |
+          git checkout -q "$FLAT" -- ui/src/dialogue/feed.ts
+          bun run test:ui ui/src/dialogue/feed.test.ts 2>&1 | tee "$RUNNER_TEMP/vitest.log" || true
+          git checkout -q HEAD -- ui/src
+          grep -E "a message splits into typed words and pastes" "$RUNNER_TEMP/vitest.log"
+          grep -E "Tests +1 failed" "$RUNNER_TEMP/vitest.log"
+      - name: Red, no block on screen
+        if: always()
+        shell: bash
+        run: |
+          git checkout -q "$FLAT" -- ui/src/dialogue/DialoguePane.tsx
+          bash "$RUNNER_TEMP/browser.sh" 2>&1 | tee "$RUNNER_TEMP/flat.log" || true
+          git checkout -q HEAD -- ui/src
+          grep -E "✘.*a paste is a block" "$RUNNER_TEMP/flat.log"
+      - name: Red, no wrap and an element for each line
+        if: always()
+        shell: bash
+        run: |
+          git checkout -q "$LOOK" -- ui/src/dialogue/DialoguePane.tsx ui/src/dialogue/dialogue.css
+          bash "$RUNNER_TEMP/browser.sh" 2>&1 | tee "$RUNNER_TEMP/look.log" || true
+          git checkout -q HEAD -- ui/src
+          grep -E "✘.*a pasted line without spaces" "$RUNNER_TEMP/look.log"
+          grep -E "✘.*a paste of thousands" "$RUNNER_TEMP/look.log"
