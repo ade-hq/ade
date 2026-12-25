@@ -879,6 +879,7 @@
 
 .role-tab-state::before {
   content: "";
+  flex: none;
   inline-size: 0.5rem;
   block-size: 0.5rem;
   border-radius: 50%;

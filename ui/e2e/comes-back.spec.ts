@@ -121,6 +121,24 @@ function cutWords(shown: Locator) {
   });
 }
 
+/** The dot is round and stands beside the text, however many lines that has. */
+const dotStands = (shown: Locator) =>
+  shown.evaluate((element) => {
+    const dot = element.querySelector(".state-dot");
+    if (!dot) {
+      const { width, height } = getComputedStyle(element, "::before");
+      return width === height;
+    }
+    const box = dot.getBoundingClientRect();
+    const text = dot.nextElementSibling!.getBoundingClientRect();
+    return (
+      Math.abs(box.width - box.height) < 0.5 &&
+      box.right <= text.left &&
+      box.top >= text.top - 0.5 &&
+      box.bottom <= text.bottom + 0.5
+    );
+  });
+
 const isColor = (shown: Locator, token: string) =>
   shown.evaluate((element, name) => {
     const probe = document.createElement("i");
@@ -137,7 +155,21 @@ for (const width of [390, 1440] as const)
     for (const { name, own, color } of cases)
       test(
         `a stopped agent, ${name}, ${language}-${String(width)}`,
-        { tag: "@webkit" },
+        {
+          tag: "@webkit",
+          annotation: [
+            {
+              type: "why-widths",
+              description:
+                "the list is cards at 390 and a table at 1440, and the state wraps differently",
+            },
+            {
+              type: "why-languages",
+              description:
+                "the lines differ in length and wrap in other places",
+            },
+          ],
+        },
         async ({ page }, info) => {
           const words = catalogs[language];
           const open = async (url: string) => {
@@ -174,6 +206,10 @@ for (const width of [390, 1440] as const)
             await expect(shown).toBeVisible();
             expect(await cutWords(shown)).toEqual([]);
           };
+          const wholeState = async (shown: Locator) => {
+            await whole(shown);
+            expect(await dotStands(shown)).toBe(true);
+          };
           const frame = async (page: Page, place: string) => {
             await expectColumns(page);
             await shot(page, {
@@ -199,7 +235,7 @@ for (const width of [390, 1440] as const)
             ".project-panel-terminals .role-tab-header",
           );
           const state = header.locator(".role-tab-state");
-          await whole(state);
+          await wholeState(state);
           expect(await isColor(state, color)).toBe(true);
           const note = header.locator("[data-comes-back-note]");
           if (name === "starting") await expect(note).toHaveCount(0);
@@ -215,7 +251,7 @@ for (const width of [390, 1440] as const)
           await frame(page, "tab");
 
           await open(`/?project=${teamId}&tab=agents`);
-          await whole(
+          await wholeState(
             page
               .locator(".project-body .agent-row-state")
               .filter({ visible: true })
@@ -224,7 +260,9 @@ for (const width of [390, 1440] as const)
           await frame(page, "list");
 
           await open(`/?project=${teamId}`);
-          await whole(page.locator(".project-panel-overview .ov-pm-state"));
+          await wholeState(
+            page.locator(".project-panel-overview .ov-pm-state"),
+          );
           await frame(page, "card");
         },
       );

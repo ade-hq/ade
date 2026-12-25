@@ -405,6 +405,11 @@
   background: currentColor;
 }
 
+/* A long state wraps beside its dot, not under it. */
+.ov-pm-state .state-dot + span {
+  max-inline-size: calc(100% - 0.875rem);
+}
+
 .ov-pm-state[data-tone="ok"] {
   color: var(--ok);
 }
