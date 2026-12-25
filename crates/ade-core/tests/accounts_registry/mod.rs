@@ -30,6 +30,7 @@ use super::service_helpers::{Core, hello};
 
 mod catalogue_sources;
 mod claude_question;
+mod failed_answers;
 mod home_moves;
 mod profile_binding;
 mod profile_recovery_ipc;
@@ -4165,15 +4166,10 @@ fn antigravity_sign_in_refresh_replaces_the_reading_and_drops_it_without_a_repor
         refreshed["limits"]
     );
 
-    // Review B1 and B2: the derived `authentication required` error, a failure exit with the
-    // report, any other failure, and nothing at all are unknown, and none keeps a reading.
+    // The derived `authentication required` error leaves the sign-in unknown without a reading.
     for (code, body) in [
         (1, AGY_USAGE_AUTH_REQUIRED),
         (0, AGY_USAGE_AUTH_REQUIRED),
-        (1, AGY_USAGE_OTHER_ERROR),
-        (1, AGY_USAGE_RECORDED),
-        (2, "not json"),
-        (1, ""),
     ] {
         check(&mut fx, 0, &other);
         let account = check(&mut fx, code, body);
