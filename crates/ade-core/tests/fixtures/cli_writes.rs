@@ -190,10 +190,11 @@ fn a_pm_starts_a_missing_or_waiting_lead_with_lead_rights() {
         }
         let brief = root.temp.path().join("brief.txt");
         fs::write(&brief, "Lead the team.\n").unwrap();
-        let started = cli_tab(
+        // The fixture uses Claude's --name, which is the role title.
+        let title = pm["title"].as_str().unwrap();
+        send(
             &root,
-            // The fixture uses Claude's --name, which is the role title.
-            pm["title"].as_str().unwrap(),
+            title,
             &[
                 "role",
                 "start",
@@ -207,11 +208,40 @@ fn a_pm_starts_a_missing_or_waiting_lead_with_lead_rights() {
                 "claude_code",
                 "--json",
             ],
-            0,
         );
+        // A new standing role needs the owner's approval. A waiting lead already
+        // has its set, so the CLI answers directly in that case (control.md 5.1).
+        let reply_file = root.temp.path().join(format!("{title}.answer"));
+        let approval = poll(|| {
+            if reply_file.exists() {
+                return Some(None);
+            }
+            owner.call("control.approval.list", json!({"project_id":project}), None)["approvals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|card| card["state"] == "pending")
+                .cloned()
+                .map(Some)
+        });
+        if let Some(card) = &approval {
+            assert!(!waiting, "{card}");
+            assert_eq!(card["reasons"], json!(["standing_role"]), "{card}");
+            assert_eq!(card["subject"]["terms"]["set"], "lead", "{card}");
+            decision(&mut owner, &card["id"], "approve");
+        }
+        let reply = answer(&root, title);
+        assert_eq!(reply["status"], 0, "{reply}");
+        let started: Value =
+            serde_json::from_str(reply["stdout"].as_str().unwrap().lines().last().unwrap())
+                .unwrap();
         let lead = &started["role"];
         assert_eq!(lead["key"], "lead", "{started}");
-        assert_eq!(lead["control"]["set"], "lead", "{started}");
+        assert_eq!(
+            lead["control"]["set"], "lead",
+            "PM start must return lead rights: {started}"
+        );
+        assert_eq!(approval.is_some(), !waiting, "{started}");
         assert_eq!(
             lead["control"]["launch"]["state"], "brief_running",
             "{started}"
