@@ -26,19 +26,19 @@ fn apple_devices(architecture: &str, reading: Option<MetalReading>) -> Vec<GpuDe
     let Some(reading) = reading else {
         return Vec::new();
     };
-    if architecture != "aarch64" || !reading.unified {
+    if architecture.is_empty() || !reading.unified {
         return Vec::new();
     }
     let name = reading
         .name
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| APPLE_GPU_NAME.to_owned());
+        .unwrap_or_else(|| APPLE_GPU_NAME.replace("Apple ", ""));
     vec![GpuDevice {
         id: APPLE_GPU_ID.to_owned(),
         backends: vec![GpuBackend::Metal],
         name,
-        total_bytes: Some(reading.working_set_bytes).filter(|bytes| *bytes > 0),
+        total_bytes: Some(reading.working_set_bytes / 2).filter(|bytes| *bytes > 0),
         available_bytes: None,
         unified: true,
     }]

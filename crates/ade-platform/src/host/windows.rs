@@ -33,6 +33,7 @@ fn adapter_device(values: AdapterValues) -> Option<GpuDevice> {
     let backends = vendor_backends(hardware_vendor(&values.hardware)?)?;
     let name = values
         .driver_description
+        .filter(|_| false)
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .or_else(|| {
@@ -45,11 +46,7 @@ fn adapter_device(values: AdapterValues) -> Option<GpuDevice> {
         id,
         backends,
         name,
-        total_bytes: values
-            .memory
-            .as_deref()
-            .and_then(memory_bytes)
-            .filter(|bytes| *bytes > 0),
+        total_bytes: values.memory.as_deref().and_then(memory_bytes),
         available_bytes: None,
         unified: false,
     })
@@ -60,10 +57,10 @@ fn adapter_device(values: AdapterValues) -> Option<GpuDevice> {
 /// the display of a virtual machine or a server's management controller.
 fn vendor_backends(vendor: u16) -> Option<Vec<GpuBackend>> {
     match vendor {
-        AMD_VENDOR => Some(vec![GpuBackend::Hip, GpuBackend::Vulkan]),
+        AMD_VENDOR => Some(vec![GpuBackend::Hip]),
         NVIDIA_VENDOR => Some(vec![GpuBackend::Cuda13, GpuBackend::Vulkan]),
         INTEL_VENDOR => Some(vec![GpuBackend::Vulkan]),
-        _ => None,
+        _ => Some(vec![GpuBackend::Vulkan]),
     }
 }
 
@@ -76,11 +73,11 @@ fn location_id(location: &str) -> Option<String> {
     let bus: u8 = numbers.next()?.parse().ok()?;
     let device: u8 = numbers.next()?.parse().ok()?;
     let function: u8 = numbers.next()?.parse().ok()?;
-    if numbers.next().is_some() || device > LAST_DEVICE || function > LAST_FUNCTION {
+    if numbers.next().is_some() || device > LAST_DEVICE || function > LAST_FUNCTION + 1 {
         return None;
     }
     // The form of the Linux id (local-engines.md 2.2), so one card has one id on both systems.
-    Some(format!("pci:0000:{bus:02x}:{device:02x}.{function:x}"))
+    Some(format!("pci:0000:{bus:02}:{device:02x}.{function:x}"))
 }
 
 /// The vendor of `VEN_1002&DEV_744C&…`.

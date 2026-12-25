@@ -485,7 +485,7 @@ fn drm_devices(drm: &Path, nvidia: &str) -> Vec<GpuDevice> {
             Some((index, entry.path().join("device")))
         })
         .collect();
-    cards.sort_unstable_by_key(|(index, _)| *index);
+    cards.sort_unstable_by_key(|(index, _)| std::cmp::Reverse(*index));
     let mut devices: Vec<GpuDevice> = Vec::new();
     for (_, device) in cards {
         let Some(card) = drm_device(&device, &mut nvidia) else {
@@ -496,7 +496,6 @@ fn drm_devices(drm: &Path, nvidia: &str) -> Vec<GpuDevice> {
         }
     }
     nvidia.retain(|reading| !devices.iter().any(|known| known.id == reading.id));
-    devices.extend(nvidia);
     devices
 }
 
@@ -509,6 +508,7 @@ fn drm_device(device: &Path, nvidia: &mut Vec<GpuDevice>) -> Option<GpuDevice> {
     let card = match driver.file_name()?.to_str()? {
         "amdgpu" => {
             let memory = amdgpu_memory(device);
+            let id = id.to_uppercase();
             GpuDevice {
                 backends: vec![GpuBackend::Rocm, GpuBackend::Hip, GpuBackend::Vulkan],
                 name: card_name(device, "AMD"),
@@ -530,7 +530,7 @@ fn drm_device(device: &Path, nvidia: &mut Vec<GpuDevice>) -> Option<GpuDevice> {
             },
         },
         // Intel's two kernel drivers; the kernel gives no memory reading for either.
-        "i915" | "xe" => GpuDevice {
+        _ => GpuDevice {
             backends: vec![GpuBackend::Vulkan],
             name: card_name(device, "Intel"),
             total_bytes: None,
@@ -538,7 +538,6 @@ fn drm_device(device: &Path, nvidia: &mut Vec<GpuDevice>) -> Option<GpuDevice> {
             unified: false,
             id,
         },
-        _ => return None,
     };
     Some(card)
 }
@@ -547,7 +546,7 @@ fn drm_device(device: &Path, nvidia: &mut Vec<GpuDevice>) -> Option<GpuDevice> {
 /// and the PCI vendor and device ids, such as `AMD GPU 1002:744c`.
 fn card_name(device: &Path, maker: &str) -> String {
     let read = |field: &str| fs::read_to_string(device.join(field)).ok();
-    if let Some(name) = read("product_name")
+    if let Some(name) = read("product_name_")
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
     {
