@@ -366,3 +366,54 @@ test(
     expect(moved).toBeLessThan(1);
   },
 );
+
+// Probe only: geometry and frames at more widths. Not part of the change.
+for (const [width, height] of [
+  [360, 780],
+  [375, 812],
+  [390, 844],
+  [800, 600],
+  [830, 600],
+  [880, 700],
+  [1024, 768],
+  [1200, 800],
+  [1440, 900],
+] as const)
+  test(`probe ${String(width)}`, { tag: "@webkit" }, async ({ page }, info) => {
+    const { screen } = await openMixed(page, width, height);
+    const measure = () =>
+      screen.evaluate((root) =>
+        [...root.querySelectorAll("section.accounts-client")].map((section) => {
+          const box = (element: Element) => {
+            const r = element.getBoundingClientRect();
+            return [r.x, r.y, r.width, r.height].map((n) => +n.toFixed(2));
+          };
+          const head = section.querySelector(".accounts-client-head")!;
+          return {
+            client: section.getAttribute("data-client"),
+            card: box(section),
+            head: box(head),
+            parts: [...head.querySelectorAll("h4, a, button, span")].map(
+              (e) =>
+                `${e.tagName}:${(e.textContent ?? "").slice(0, 14)}:${box(e).join(",")}`,
+            ),
+            rows: [...section.querySelectorAll(".account-toggle")].map(box),
+          };
+        }),
+      );
+    const log = async (when: string) =>
+      console.log(
+        `ADE815 ${String(width)} ${when} ${JSON.stringify(await measure())}`,
+      );
+    await log("before");
+    await releaseAnswers(page);
+    await expect(
+      screen.getByText("Не установлен", { exact: true }),
+    ).toHaveCount(2);
+    await page.waitForTimeout(500);
+    await log("after");
+    await shot(page, {
+      path: info.outputPath(`probe-after-${String(width)}.png`),
+      fullPage: true,
+    });
+  });
