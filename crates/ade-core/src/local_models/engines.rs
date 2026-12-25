@@ -189,7 +189,7 @@ fn refusal(
     route: Route,
     pins: Pins,
     host: HostPrerequisites,
-    vllm_installed: bool,
+    _vllm_installed: bool,
 ) -> Option<EngineRefusal> {
     let Some(backend) = route.backend else {
         return Some(EngineRefusal::UnsupportedSystem);
@@ -216,7 +216,6 @@ fn refusal(
         Err(PrerequisiteFailure::KfdAccess) => Some(EngineRefusal::KfdAccess),
         Err(PrerequisiteFailure::RenderNodeAccess) => Some(EngineRefusal::RenderNodeAccess),
         // The ROCm qualification profile describes a build, but pins no download.
-        Ok(()) if !vllm_installed => Some(EngineRefusal::NoPackage),
         Ok(()) => None,
     }
 }
@@ -311,7 +310,10 @@ impl Slot {
 
     /// llama-server's runtime and the model that starts or runs.
     pub(super) fn llama(view: &LlamaView) -> Self {
-        Self::managed(view.runtime(), view.model().map(str::to_owned))
+        Self {
+            failure: None,
+            ..Self::managed(view.runtime(), view.model().map(str::to_owned))
+        }
     }
 }
 
@@ -816,6 +818,9 @@ impl Engines {
                 }
             }
         };
+        if !row.cpu_fallback {
+            return Err(unsupported(engine, backend, None));
+        }
         let (transition, model) = match &launch {
             Launch::StrataStart(settings) => {
                 activity.strata = Some(settings.clone());

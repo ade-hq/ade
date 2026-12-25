@@ -71,9 +71,7 @@ export function engineOffer(row: EngineRow): EngineOffer {
   const installs = row.install === "installing" || installRunning(row.progress);
   const busy = installs || row.transition !== undefined;
   const path = (accelerated: boolean): EnginePath | null =>
-    accelerated &&
-    row.gpu !== "none" &&
-    (row.gpu === "verified" || !row.cpu_fallback)
+    accelerated && row.gpu === "verified"
       ? "accelerated"
       : row.cpu_fallback
         ? "cpu"
