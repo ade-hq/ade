@@ -2171,7 +2171,8 @@ impl Run {
                             command: prompt.may_wait && work().is_some(),
                         };
                         if adapter.cut != cut {
-                            let adapter = Generation { cut, ..adapter };
+                            let mut adapter = adapter;
+                            adapter.cut = cut;
                             store
                                 .save_claude(id, &adapter)
                                 .map_err(|cause| Exit::Failed(store_failure(cause)))?;
