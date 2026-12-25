@@ -10,7 +10,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    EndReason, Millis, Store, StoreError, TerminalRecord,
+    EndReason, GenerationRecord, Millis, Store, StoreError, TerminalRecord,
     entities::{from_json, from_text, read_many, sqlite_integer, unsigned},
 };
 use crate::{
@@ -378,7 +378,9 @@ impl Store {
             // The same that keeps the recovery away (duty.rs, `classify`).
             let mark = self.recovery_mark(terminal, n)?;
             by_person |= mark.stop.is_some()
-                || (row.end_reason == Some(EndReason::Closed) && !past.stopped_by_plan());
+                || (row.end_reason == Some(EndReason::Closed)
+                    && !past.stopped_by_plan()
+                    && !self.ended_by_move(&row)?);
             let bound = self.claude_account(terminal, n)?;
             let same = bound.is_some_and(|bound| Some(bound.account_id.as_str()) == account);
             if same {
@@ -400,6 +402,21 @@ impl Store {
             }));
         }
         Ok(None)
+    }
+
+    /// Whether a move to another account ended this generation, on either side of it. A move ends
+    /// them as `closed` too, and while it runs nothing else does so without a mark of its own. A
+    /// relaunch on another account is recorded as a move with its operation, and it stays the order
+    /// of whoever asked for it.
+    fn ended_by_move(&self, ended: &GenerationRecord) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM account_moves
+             WHERE terminal_id = ?1 AND generation <= ?2 AND created_at <= ?3
+               AND (finished_at IS NULL OR finished_at >= ?3)
+               AND NOT (trigger = 'relaunch' AND op_id IS NOT NULL))",
+            params![ended.terminal_id, sqlite_integer(ended.n)?, ended.ended_at],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn claude_account(
