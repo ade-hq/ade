@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::{
     events::ConnectionId,
     ipc::{Caller, Fault, error, internal, not_found, receipts::requester},
-    store::{Change, Millis, OperationRequest, Store, hash_arguments, tasks::NewMail},
+    store::{Change, Millis, OperationRequest, Store, StoreError, hash_arguments, tasks::NewMail},
     strictness,
     supervisor::{Service, now, timestamp},
     wire::{
@@ -631,56 +631,37 @@ impl Approvals {
         }
     }
 
-    /// Writes the letters that are due. The caller holds the store lock.
+    /// Writes the letters that are due. The caller holds the store lock, so no other post runs
+    /// beside this one. A letter counts as written only once it stands in the mailbox; one that
+    /// the store refused stays owed to the next post.
     fn post(&self, service: &Service, store: &Store, stopping: bool) {
-        let mut due = Vec::new();
-        for entry in self
-            .entries
-            .lock()
-            .expect("approvals poisoned")
+        let open = |id| !stopping && service.hub.is_open(id);
+        let mut wrote = false;
+        let mut entries = self.entries.lock().expect("approvals poisoned");
+        let mut due = entries
             .values_mut()
-        {
-            let open = |id| !stopping && service.hub.is_open(id);
-            let Some(letter) = entry.due(open) else {
-                continue;
-            };
+            .filter_map(|entry| entry.due(open).map(|letter| (letter, entry)))
+            .collect::<Vec<_>>();
+        due.sort_unstable_by(|a, b| a.1.card.id.cmp(&b.1.card.id));
+        for (letter, entry) in due {
             let ControlReceiptRequester::Role { role_id } = &entry.key.caller else {
                 continue;
             };
+            let text = letter_text(letter, &entry.card, entry.command.as_deref());
+            if write_letter(store, role_id, text).is_err() {
+                service.trace("approval.letter_failed");
+                continue;
+            }
             match letter {
                 Letter::Lapsed => entry.lapse_written = true,
                 _ => entry.written = true,
             }
-            let text = letter_text(letter, &entry.card, entry.command.as_deref());
-            due.push((entry.card.id.clone(), role_id.clone(), text));
+            wrote = true;
         }
-        if due.is_empty() {
-            return;
+        drop(entries);
+        if wrote {
+            crate::tasks::mail::flush(service, store);
         }
-        due.sort_unstable();
-        for (_, role_id, text) in due {
-            let written = store.role(&role_id).and_then(|role| {
-                let Some(role) = role.filter(|role| role.removed_at.is_none()) else {
-                    return Ok(());
-                };
-                store.put_mail(&NewMail {
-                    id: Uuid::now_v7().to_string(),
-                    project_id: role.project_id,
-                    task_id: None,
-                    from: TaskActor::Core,
-                    owner_source: None,
-                    to: TaskMailbox::Role { role_id: role.id },
-                    kind: TaskMailKind::Note,
-                    text,
-                    reply_to: None,
-                    sent_at: now(),
-                })
-            });
-            if written.is_err() {
-                service.trace("approval.letter_failed");
-            }
-        }
-        crate::tasks::mail::flush(service, store);
     }
 
     fn status(
@@ -895,6 +876,28 @@ fn publish(service: &Service, card: &ControlApproval) {
                 .into(),
         },
     );
+}
+
+/// One note of the core to a role. A role that was removed has nobody to read it.
+fn write_letter(store: &Store, role_id: &str, text: String) -> std::result::Result<(), StoreError> {
+    let Some(role) = store
+        .role(role_id)?
+        .filter(|role| role.removed_at.is_none())
+    else {
+        return Ok(());
+    };
+    store.put_mail(&NewMail {
+        id: Uuid::now_v7().to_string(),
+        project_id: role.project_id,
+        task_id: None,
+        from: TaskActor::Core,
+        owner_source: None,
+        to: TaskMailbox::Role { role_id: role.id },
+        kind: TaskMailKind::Note,
+        text,
+        reply_to: None,
+        sent_at: now(),
+    })
 }
 
 /// What the role reads. The command is quoted as the agent's own shell reads it, or not at all.

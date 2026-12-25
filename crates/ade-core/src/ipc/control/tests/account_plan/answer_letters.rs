@@ -248,6 +248,24 @@ async fn a_command_cut_off_at_the_press_gets_the_letter_or_the_answer_and_never_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_run_again_before_the_answer_gets_it_and_no_letter() {
+    let mut team = Team::new().await;
+    let args = team.lead("lead");
+    let (first, approval) = team.asks("lead").await;
+    drop(first);
+    let (mut again, same) = team.asks("lead").await;
+    assert_eq!(same, approval);
+    waits(&mut again, &approval, None).await;
+    let decided = team.decides(&approval, "approve").await;
+    assert!(decided.get("letter").is_none(), "{decided}");
+    assert_eq!(ok(&again.read().await)["approval"]["state"], "approved");
+    ok(&comes_back(&mut again, &args, &approval).await);
+    last_launch(&team.core);
+    drop(again);
+    team.silent().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_yes_that_expires_unused_is_told_once() {
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
