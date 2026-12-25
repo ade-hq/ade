@@ -78,20 +78,9 @@ export interface NoticeRow {
 export function noticeRows(
   blocks: readonly Block[],
 ): ReadonlyMap<Block, NoticeRow> {
+  // Red probe: nothing is folded.
   const rows = new Map<Block, NoticeRow>();
-  let open: { notice: NoticeBlock["notice"]; row: NoticeRow } | undefined;
-  for (const block of blocks) {
-    if (block.kind !== "notice") {
-      open = undefined;
-    } else if (open?.notice === block.notice) {
-      open.row.count += 1;
-      open.row.at = block.at;
-      rows.set(block, { count: 0, at: block.at });
-    } else {
-      open = { notice: block.notice, row: { count: 1, at: block.at } };
-      rows.set(block, open.row);
-    }
-  }
+  void blocks;
   return rows;
 }
 

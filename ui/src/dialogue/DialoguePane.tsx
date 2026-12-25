@@ -8,7 +8,6 @@ import {
   Show,
   Switch,
   createEffect,
-  createMemo,
   createSignal,
   createUniqueId,
   onCleanup,
@@ -26,13 +25,7 @@ import { ChevronRight } from "../shell/icons";
 import { language, strings } from "../strings";
 import { createPhone } from "../team/TaskParts";
 import { createDialogue } from "./reader";
-import {
-  noticeRows,
-  type Block,
-  type MessageBlock,
-  type NoticeRow,
-  type ToolBlock,
-} from "./feed";
+import type { Block, MessageBlock, ToolBlock } from "./feed";
 import "./dialogue.css";
 
 const text = strings.terminal.dialogue;
@@ -89,7 +82,6 @@ export function DialoguePane(props: {
     atEnd: () => following,
   });
   const { feed } = dialogue;
-  const rows = createMemo(() => noticeRows(feed.blocks()));
   const codexSetup = () => {
     const current = dialogue.state();
     return current.phase === "unavailable" ? current.codexSetup : undefined;
@@ -315,15 +307,9 @@ export function DialoguePane(props: {
                 <ol class="dialogue-list">
                   <For each={feed.blocks()}>
                     {(block) => (
-                      <Show when={rows().get(block)?.count !== 0}>
-                        <li>
-                          <BlockView
-                            block={block}
-                            phone={phone()}
-                            row={rows().get(block)}
-                          />
-                        </li>
-                      </Show>
+                      <li>
+                        <BlockView block={block} phone={phone()} />
+                      </li>
                     )}
                   </For>
                 </ol>
@@ -567,7 +553,7 @@ function author(message: MessageBlock) {
   }
 }
 
-function BlockView(props: { block: Block; phone: boolean; row?: NoticeRow }) {
+function BlockView(props: { block: Block; phone: boolean }) {
   const block = props.block;
   return (
     <Switch>
@@ -627,17 +613,6 @@ function BlockView(props: { block: Block; phone: boolean; row?: NoticeRow }) {
             {(failure() as Extract<Block, { kind: "error" }>).text}
           </p>
         )}
-      </Match>
-      <Match when={block.kind === "notice" && block}>
-        {(event) => {
-          const { at, notice } = event() as Extract<Block, { kind: "notice" }>;
-          return (
-            <p class="dialogue-event">
-              <span>{text.notices[notice](props.row?.count ?? 1)}</span>
-              <time>{clock(props.row?.at ?? at)}</time>
-            </p>
-          );
-        }}
       </Match>
       <Match when={block.kind === "compaction" && block}>
         {(compaction) => {
