@@ -330,7 +330,7 @@ impl Manager {
         }
         // Only the end of a wait beside an idle client begins a turn.
         if adapter.binding.state == AdapterState::WaitingInput {
-            process.open_wait.lock().ok()?.told = true;
+            process.open_wait.lock().ok()?.told = false;
         }
         Some(open_wait::again(letters))
     }
