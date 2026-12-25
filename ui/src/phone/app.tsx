@@ -65,4 +65,10 @@ export const { mountPhoneApp, openPhoneApp } = createPhoneApp({
     keepBuild(core, build);
     location.reload();
   },
+  // Not in a browser from before 2022, whatever the type says.
+  browser: (navigator.locks as LockManager | undefined) && {
+    locks: navigator.locks,
+    document,
+    window,
+  },
 });

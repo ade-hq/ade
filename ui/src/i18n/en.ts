@@ -327,6 +327,11 @@ export const en = {
   },
   core: {
     connecting: "Connecting to the adehq core…",
+    /** One browser holds one connection: another window has it (ADE-748). */
+    elsewhere: {
+      line: "adehq is open in another window. This one is not being updated.",
+      take: "Continue here",
+    },
     nextTry: (seconds: number) => `Next try in ${numbers.format(seconds)} sec.`,
     trying: "Trying again…",
     retry: "Retry now",
@@ -873,6 +878,7 @@ export const en = {
     },
     system: {
       connecting: "Core connecting",
+      elsewhere: "Core: connected in another window",
       failed: "Core unavailable",
       starting: "Core starting",
       ready: "Core online",

@@ -298,7 +298,15 @@ export interface Repository {
 
 export type CoreConnection =
   /** `last` is why there was no core before this try; null on a first one. */
-  | { state: "connecting"; last: { error: unknown } | null }
+  | {
+      state: "connecting";
+      last: { error: unknown } | null;
+      /**
+       * Another window of this browser has the connection (ADE-748), and this
+       * one does not try. The function takes it over.
+       */
+      elsewhere?: (() => void) | undefined;
+    }
   | { state: "live" }
   | { state: "failed"; error: unknown; retryInMs: number };
 
@@ -313,6 +321,11 @@ export function connectionProblem(
   if (connection.state === "connecting" && connection.last)
     return { error: connection.last.error, retryInMs: null };
   return null;
+}
+
+/** Takes the connection over from another window; null while this one has it. */
+export function takesOver(connection: CoreConnection): (() => void) | null {
+  return (connection.state === "connecting" && connection.elsewhere) || null;
 }
 
 /** The core's own state while connected (core-ipc 3): `ready` when it serves. */

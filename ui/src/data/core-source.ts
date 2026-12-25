@@ -171,6 +171,12 @@ export interface CoreSource extends ProjectsSource {
    * and `false` takes it back.
    */
   doubt(on: boolean): void;
+  /**
+   * Another window of the browser has the connection (ADE-748); `takeOver`
+   * brings it here, undefined ends it. The pages keep what they read last for
+   * as long as that holds, and say that it stands still.
+   */
+  elsewhere(takeOver: (() => void) | undefined): void;
   /** Connects; the window calls it after it reported ready. */
   start(): void;
   stop(): void;
@@ -273,9 +279,17 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     last: null,
   });
   const [doubted, setDoubted] = createSignal(false);
+  const [elsewhere, setElsewhere] = createSignal<(() => void) | undefined>(
+    undefined,
+  );
+  /** The same, for what runs before the signal is read again. */
+  let givenAway = false;
   /** What the pages see: a live connection in doubt is one that connects. */
   const seen = (): CoreConnection => {
     const now = connection();
+    const takeOver = elsewhere();
+    if (takeOver)
+      return { state: "connecting", last: null, elsewhere: takeOver };
     return now.state === "live" && doubted()
       ? { state: "connecting", last: null }
       : now;
@@ -371,6 +385,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   /** The connection the pages' own reads go to; on a return, before it is shown. */
   const [asked, setAsked] = createSignal<CoreClient | undefined>(undefined);
   let held: ReturnType<typeof setTimeout> | undefined;
+  function holdValues() {
+    clearTimeout(held);
+    if (!givenAway) held = setTimeout(() => show(undefined), HELD_VALUES_MS);
+  }
   function show(connected: CoreClient | undefined) {
     clearTimeout(held);
     setShown(() => connected);
@@ -609,8 +627,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         const retryInMs = Math.min(10_000, 1_000 * 2 ** Math.min(attempt, 4));
         if (error instanceof ClosedHere) {
           // Such as a phone's page that went to the background.
-          if (liveSince !== undefined)
-            held = setTimeout(() => show(undefined), HELD_VALUES_MS);
+          if (liveSince !== undefined) holdValues();
           setConnection({ state: "connecting", last });
         } else {
           show(undefined);
@@ -1317,6 +1334,14 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     doubt(on) {
       client?.hold(on);
       setDoubted(on && client !== undefined);
+    },
+    elsewhere(takeOver) {
+      const away = takeOver !== undefined;
+      setElsewhere(() => takeOver);
+      if (away === givenAway) return;
+      givenAway = away;
+      // Back here, the values have the time of any return.
+      if (client === undefined && untrack(shown)) holdValues();
     },
     start() {
       if (started) return;

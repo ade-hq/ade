@@ -49,4 +49,6 @@ for project in "${projects[@]}"; do
   node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" owner-pages
   # ADE-676: a page that comes back, over a link that the test slows down and cuts.
   node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" return
+  # ADE-748: two windows of one browser, which hold one connection between them.
+  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" windows
 done
