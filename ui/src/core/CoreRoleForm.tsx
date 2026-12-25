@@ -742,7 +742,7 @@ export function CoreRoleForm(props: {
             />
           </Show>
           <Show when={introduces()}>
-            <Show when={roleControl()}>
+            <Show when={true}>
               <TeamRoleField
                 kind={teamChoice().kind}
                 kinds={teamChoice().kinds}

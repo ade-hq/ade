@@ -2895,7 +2895,7 @@ export function RoleTabHeader(props: {
               }
             >
               {" "}
-              {text.lastPm}
+              {text.cancel}
             </Show>
           </p>
           <button

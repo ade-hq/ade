@@ -390,9 +390,7 @@ function WaitingRow(props: {
       </div>
       <Show when={asking()}>
         <div class="core-confirm">
-          <p>
-            {live.remove(title())}? {role.lastPm}
-          </p>
+          <p>{live.remove(title())}?</p>
           <button
             type="button"
             class="danger"
@@ -511,11 +509,7 @@ export function createCoreRoster(
     },
   );
   const pm = () => roles().find((role) => hasSet(role, "pm"));
-  const missingPm = () =>
-    controls.roleControl() &&
-    controls.roleAvailable() &&
-    (liveRoles() !== null || read().state === "done") &&
-    !pm();
+  const missingPm = () => controls.roleAvailable() && !pm();
   return {
     terminals,
     roles,

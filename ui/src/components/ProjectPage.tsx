@@ -241,7 +241,7 @@ export function ProjectPage(props: {
     setTerminalDefaults(undefined);
     roleDraft.area[1]("other");
     roleDraft.name[1](strings.control.sets.pm);
-    roleDraft.kind[1]("pm");
+    roleDraft.kind[1]("worker");
     addRole(true);
     props.navigation.selectTab(projectId, "agents", "roles");
     onSettled(() =>
