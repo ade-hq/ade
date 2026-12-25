@@ -364,3 +364,140 @@ async fn the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_mes
     idle(&core, &mut left.peer, &left.terminal, &left.launch).await;
     assert_resume(&last_launch(&core), &pair.second, &left.launch);
 }
+
+/// The person moves the agent to the other account, which does not prove the session, so the move
+/// brings it back.
+async fn moved_and_back(core: &Core, owner: &mut Client, pair: &Pair, mut role: Role) -> Role {
+    pair.second.reading(core, 10, now() + 60 * MINUTE);
+    idle(core, &mut role.peer, &role.terminal, &role.launch).await;
+    let args = json!({"terminal_id": role.terminal["id"], "expect_generation": 1,
+        "to_account_id": pair.second.id});
+    ok(&owner.mutation("account.move", args, Uuid::now_v7()).await);
+    let target = last_launch(core);
+    assert_resume(&target, &pair.second, &role.launch);
+    // The client goes on in the file of the account it left.
+    let there = json!({"terminal": {"id": role.terminal["id"], "generation": 2}});
+    let mut proof = report(&there, &target.session, &transcript(&role.launch));
+    proof["args"]["payload"]["source"] = json!("resume");
+    proof["args"]["payload_bytes"] = json!(proof["args"]["payload"].to_string().len());
+    let (mut peer, _) = core.hello(target.pid, None, FEATURES).await;
+    peer.send(&proof).await;
+    let launch = last_launch(core);
+    assert_resume(&launch, &pair.first, &role.launch);
+    let terminal = json!({"id": role.terminal["id"], "generation": 3});
+    let peer = verified_claude(core, &terminal, &launch, true).await;
+    wait("the end of the move", || {
+        (move_states(core, &terminal) == ["failed"]).then_some(())
+    })
+    .await;
+    Role {
+        terminal,
+        launch,
+        peer,
+        ..role
+    }
+}
+
+/// A move ends the agent on both accounts with the same `closed` as a person's relaunch. Only the
+/// relaunch is a person's stop, so only after it adehq leaves the agent alone when the limit has reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_that_went_back_is_no_stop_of_a_person_and_their_relaunch_is_one() {
+    for moved in [true, false] {
+        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let mut role = stands(&core, &mut owner, &pair, "worker").await;
+        role = if moved {
+            moved_and_back(&core, &mut owner, &pair, role).await
+        } else {
+            resumed(&core, &mut owner, &pair, role, json!({})).await
+        };
+        assert_eq!(
+            super::restart::ended(&core, &role, 1).as_deref(),
+            Some("closed")
+        );
+        assert_eq!(role.state(&core), "at_limit");
+        core.restart();
+        owner = core.owner().await;
+        let (_, reset) = long_ago(&core, &role);
+        under_lock(&core, || {
+            let later = "UPDATE recovery_marks SET resets_at = ?2 WHERE terminal_id = ?1";
+            let terminal = role.terminal["id"].as_str();
+            core.db().execute(later, params![terminal, reset]).unwrap();
+        });
+        let proved = traced(&core, PROVED);
+        let named = json!({"account_id": pair.first.id});
+        role = resumed(&core, &mut owner, &pair, role, named).await;
+        assert_eq!(role.state(&core), "at_limit");
+        allow(&mut owner, &role, "ade", &["reset"], 0).await;
+        is_proved(&core, proved).await;
+        if moved {
+            wait("the restart by adehq", || {
+                (traced(&core, "recovery.standing_restart") > 0).then_some(())
+            })
+            .await;
+            super::restart::restarted(&core, role, reset).await;
+            continue;
+        }
+        waits_for(&mut owner, &pair, &role, "limit_reset").await;
+        two_looks(&core).await;
+        assert_eq!(role.state(&core), "at_limit");
+        assert_no_launch(&core);
+    }
+}
+
+/// A turn begins with this message, the limit cuts it, and the client shows the window used up.
+async fn stops_again(core: &Core, role: &mut Role, message: &str) {
+    let prompt = json!({"prompt_id": "fixture-limit", "prompt": message});
+    role.reports("UserPromptSubmit", prompt).await;
+    wait("the turn", || (role.state(core) == "running").then_some(())).await;
+    let stop = json!({"prompt_id": "fixture-limit", "error": "rate_limit"});
+    role.reports("StopFailure", stop).await;
+    used_up(core, role, now() + 60 * MINUTE).await;
+    wait("the proof of the stop", || {
+        let stop = &adapter(core, &role.terminal)?["limit_stop"];
+        (!stop["read_at"].is_null()).then_some(())
+    })
+    .await;
+}
+
+/// Event: a command of the agent's own ends, and Claude Code begins a turn by itself, which fails at
+/// the same limit. The plan moves an agent that ended with adehq from there. One that a person had
+/// stopped stays until the person writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_the_client_begins_leaves_an_agent_where_its_person_stopped_it() {
+    let notice = "<task-notification>\n<status>completed</status>\n</task-notification>";
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let mut left = stands(&core, &mut owner, &pair, "left").await;
+    let mut cut = stands(&core, &mut owner, &pair, "cut").await;
+    stopped(&mut owner, &left).await;
+    core.restart();
+    owner = core.owner().await;
+    core.service().pty.test_queue_turn_gates();
+    left = resumed(&core, &mut owner, &pair, left, json!({})).await;
+    cut = resumed(&core, &mut owner, &pair, cut, json!({})).await;
+    for role in [&mut left, &mut cut] {
+        stops_again(&core, role, notice).await;
+        // It has stood there since the first stop, and the client has proved the new one.
+        let adapter = adapter(&core, &role.terminal).unwrap();
+        let since = adapter["carried_limit"]["since"].as_i64().unwrap();
+        assert_eq!(adapter["binding"]["state_since"], timestamp(since));
+    }
+    pair.second.reading(&core, 10, now() + 60 * MINUTE);
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
+
+    let moved = last_launch(&core);
+    assert_resume(&moved, &pair.second, &cut.launch);
+    let next = json!({"id": cut.terminal["id"], "generation": 3});
+    let _peer = verified_claude(&core, &next, &moved, true).await;
+    wait("the end of the move", || {
+        (move_states(&core, &cut.terminal) == ["done"]).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    assert!(move_states(&core, &left.terminal).is_empty());
+    assert_eq!(left.state(&core), "at_limit");
+    assert_no_launch(&core);
+
+    stops_again(&core, &mut left, "Go on").await;
+    assert_resume(&last_launch(&core), &pair.second, &left.launch);
+}
