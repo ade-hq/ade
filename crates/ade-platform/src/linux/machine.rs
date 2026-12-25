@@ -11,7 +11,7 @@ use crate::unix::machine::disk_space;
 use crate::{
     BootId, CardDriver, CardMemory, Containment, CpuCounters, GpuMemory, InferenceMemory,
     MachineCounters, MachineLoadSource, PlatformError, ProcessCounters, ProcessSample,
-    ProcessTicks, RecordedTree,
+    ProcessTicks, RecordedTree, RocmHost,
 };
 
 use super::{
@@ -457,6 +457,57 @@ async fn nvidia_readings(fields: &str) -> Option<String> {
     .ok()?;
     output.status.success().then_some(())?;
     String::from_utf8(output.stdout).ok()
+}
+
+/// The prerequisites of the vLLM ROCm package as this process meets them now (local-engines.md
+/// 11.1): the C library, the amdgpu module, and read and write access to the compute and render
+/// nodes the ROCm runtime opens.
+pub(crate) fn rocm_host() -> RocmHost {
+    RocmHost {
+        glibc: glibc_version(),
+        amdgpu: Path::new("/sys/module/amdgpu").is_dir(),
+        kfd_access: read_write_access(Path::new("/dev/kfd")),
+        render_node_access: fs::read_dir("/dev/dri")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("renderD"))
+                    && read_write_access(&entry.path())
+            }),
+    }
+}
+
+/// The glibc version, `2.39` or `2.35.9000`, as its major and minor numbers.
+#[cfg(target_env = "gnu")]
+fn glibc_version() -> Option<(u16, u16)> {
+    // SAFETY: gnu_get_libc_version returns a pointer to a static NUL-terminated string that lives
+    // as long as the process and is never written.
+    let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+    let mut numbers = version.to_str().ok()?.split('.');
+    let major = numbers.next()?.parse().ok()?;
+    let minor = numbers.next()?;
+    let digits = minor.bytes().take_while(u8::is_ascii_digit).count();
+    Some((major, minor.get(..digits)?.parse().ok()?))
+}
+
+/// A C library other than glibc has no version the package can be checked against.
+#[cfg(not(target_env = "gnu"))]
+fn glibc_version() -> Option<(u16, u16)> {
+    None
+}
+
+/// Whether the real user may read and write the node, as the ROCm runtime opens it.
+fn read_write_access(path: &Path) -> bool {
+    let Ok(path) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))
+    else {
+        return false;
+    };
+    // SAFETY: path is NUL-terminated and valid for the duration of access.
+    unsafe { libc::access(path.as_ptr(), libc::R_OK | libc::W_OK) == 0 }
 }
 
 pub(crate) fn covering_mount(path: &Path) -> Option<PathBuf> {
