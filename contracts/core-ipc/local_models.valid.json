@@ -641,7 +641,7 @@
       }
     },
     {
-      "name": "Engine install refused without GPU evidence",
+      "name": "Engine install refused without a reviewed package",
       "ref": "envelope.schema.json#/$defs/error_response_v1",
       "message": {
         "t": "res",
@@ -650,13 +650,14 @@
         "ok": false,
         "error": {
           "code": "unsupported",
-          "message": "This engine is not verified on a GPU yet",
+          "message": "This local engine cannot run here",
           "retryable": false,
           "admitted": false,
           "details": {
-            "what": "gpu_verification",
+            "what": "local_engine",
             "engine": "vllm",
-            "backend": "rocm"
+            "backend": "rocm",
+            "refusal": "no_package"
           }
         }
       }

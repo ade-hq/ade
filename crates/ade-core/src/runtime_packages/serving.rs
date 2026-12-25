@@ -16,8 +16,7 @@ pub const EVENT_LIMIT: usize = 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuStatus {
-    /// No live evidence on this OS, backend and card. A profile in this state offers no
-    /// accelerated Install or Run action.
+    /// No live evidence on this OS, backend and card. Compatibility decides which actions fit.
     VerificationPending,
 }
 

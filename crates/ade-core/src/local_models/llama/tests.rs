@@ -934,6 +934,83 @@ async fn ready_to_start(platform: &Platform) -> Registry {
 }
 
 #[tokio::test]
+async fn pending_vulkan_row_reports_the_failed_update_and_can_still_run_and_roll_back() {
+    use crate::{
+        local_models::engines::{Pins, Readings, Slot, rows},
+        wire::local_models::{EngineGpu, EngineId, EngineInstall, EnginePlatform, EngineProcess},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let mut registry = ready_to_start(&platform).await;
+    let row = |registry: &Registry| {
+        let view = registry.llama.as_ref().unwrap().snapshot();
+        let readings = Readings {
+            pins: Pins {
+                ollama: false,
+                llama: true,
+            },
+            host: Default::default(),
+            llama: Slot::llama(&view),
+            ollama: Slot::empty(),
+            vllm: Slot::empty(),
+            strata: Slot::empty(),
+        };
+        let row = rows(EnginePlatform::LinuxX86_64, &readings)
+            .into_iter()
+            .find(|row| row.engine == EngineId::LlamaServer)
+            .unwrap();
+        assert_eq!(row.gpu, EngineGpu::VerificationPending);
+        assert_eq!(row.refusal, None);
+        row
+    };
+    assert_eq!(row(&registry).install, EngineInstall::Staged);
+    let start = || LlamaCommand::Start {
+        model: MODEL.into(),
+    };
+    let activate = || LlamaCommand::Activate {
+        model: MODEL.into(),
+    };
+    command(&registry, &platform, start());
+    wait_for(&registry, |view| running(view, "b1")).await;
+    assert_eq!(row(&registry).process, EngineProcess::Running);
+    command(&registry, &platform, LlamaCommand::Stop);
+    stopped_model(&registry).await;
+    install(&mut registry, &platform, package("b2", "b2").await).await;
+    command(&registry, &platform, activate());
+    wait_for(&registry, |view| running(view, "b2")).await;
+    command(
+        &registry,
+        &platform,
+        LlamaCommand::Rollback {
+            model: MODEL.into(),
+        },
+    );
+    wait_for(&registry, |view| running(view, "b1")).await;
+    command(&registry, &platform, LlamaCommand::Stop);
+    stopped_model(&registry).await;
+    install(&mut registry, &platform, package("b3", "wrong").await).await;
+    command(&registry, &platform, start());
+    wait_for(&registry, |view| running(view, "b1")).await;
+    command(&registry, &platform, activate());
+    wait_for(&registry, |view| {
+        view.runtime.failure == Some(Failure::Readiness)
+    })
+    .await;
+    let failed = row(&registry);
+    assert_eq!(failed.failure, Some(Failure::Readiness.into()));
+    assert_eq!(failed.version.as_deref(), Some("b1"));
+    assert_eq!(failed.process, EngineProcess::Running);
+    command(&registry, &platform, LlamaCommand::Stop);
+    stopped_model(&registry).await;
+    command(&registry, &platform, start());
+    wait_for(&registry, |view| running(view, "b1")).await;
+    assert_eq!(row(&registry).failure, None);
+    command(&registry, &platform, LlamaCommand::Stop);
+    stopped_model(&registry).await;
+}
+
+#[tokio::test]
 async fn stop_ends_a_hanging_start_a_switch_and_its_way_back() {
     if Store::qualification() == Qualification::Unqualified {
         return;
