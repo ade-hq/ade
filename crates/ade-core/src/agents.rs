@@ -291,18 +291,14 @@ async fn hook_output<S: AsyncRead + AsyncWrite + Send + Unpin>(
             None => {}
         }
     }
-    let said = tokio::time::timeout(FORWARD_BOUND, async {
+    let prompt = tokio::time::timeout(FORWARD_BOUND, async {
         let wire = match wire {
             Some(wire) => wire,
             None => connect().await?,
         };
         forward(wire, report).await
     });
-    let said = said.await.ok().flatten()?;
-    if said.phone {
-        return Some(phone_hook_output());
-    }
-    said.text.as_deref().map(begin_hook_output)
+    prompt_hook_output(prompt.await.ok().flatten()?)
 }
 
 pub(crate) fn prompt_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
@@ -374,14 +370,30 @@ fn root_hook_args(report: &ReportArgs, event: &str) -> Option<PromptContextArgs>
     })
 }
 
+/// What the core has for the agent beside the person's words. The changed step stands first. Only
+/// Antigravity CLI gets a `text`, and it gets nothing else.
+fn prompt_hook_output(prompt: PromptContextResult) -> Option<Value> {
+    match (prompt.step, prompt.phone) {
+        (Some(step), true) => Some(prompt_output(&format!("{step}\n\n{}", phone_context()))),
+        (Some(step), false) => Some(prompt_output(&step)),
+        (None, true) => Some(phone_hook_output()),
+        (None, false) => prompt.text.as_deref().map(begin_hook_output),
+    }
+}
+
 fn phone_hook_output() -> Value {
+    prompt_output(&phone_context())
+}
+
+fn phone_context() -> String {
     let guidance = crate::tasks::mail::PHONE_GUIDANCE;
-    json!({
-        "hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit",
-            "additionalContext": format!("Recent owner mail came from a phone. For this reply, the owner may be on a phone. {guidance}")
-        }
-    })
+    format!(
+        "Recent owner mail came from a phone. For this reply, the owner may be on a phone. {guidance}"
+    )
+}
+
+fn prompt_output(context: &str) -> Value {
+    json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}})
 }
 
 /// Antigravity's form of a text for the agent before the call of the model.
@@ -496,7 +508,39 @@ mod prompt_context_tests {
                 .contains("may be on a phone")
         );
     }
+
+    /// Event: the person pressed Draft at the computer or on a phone, and sends the next prompt.
+    #[test]
+    fn a_changed_step_stands_before_the_guidance_for_the_phone() {
+        let added = |phone, step: Option<&str>| {
+            let step = step.map(Into::into);
+            prompt_hook_output(PromptContextResult {
+                phone,
+                step,
+                text: None,
+            })
+        };
+        assert_eq!(added(false, None), None);
+        assert_eq!(added(true, None), Some(phone_hook_output()));
+        let alone = added(false, Some("The step changed.")).unwrap();
+        let expected = json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+            "additionalContext": "The step changed."}});
+        assert_eq!(alone, expected);
+        let both = added(true, Some("The step changed.")).unwrap();
+        let both = both["hookSpecificOutput"]["additionalContext"].as_str();
+        assert!(
+            both.unwrap()
+                .starts_with("The step changed.\n\nRecent owner mail came from a phone.")
+        );
+    }
 }
+
+/// The core gives the notice of a changed step only to a hook that knows the steps.
+pub(crate) const HOOK_FEATURES: &[&str] = &[
+    FEATURE,
+    crate::wire::tasks::FEATURE,
+    crate::wire::strictness::FEATURE,
+];
 
 async fn hook_connection(feature: &str) -> Option<Local> {
     let config = PlatformConfig::default();
@@ -512,7 +556,7 @@ async fn hook_connection(feature: &str) -> Option<Local> {
     let features = if feature == control::FEATURE {
         &[FEATURE, crate::wire::accounts::FEATURE, control::FEATURE][..]
     } else {
-        &[FEATURE][..]
+        HOOK_FEATURES
     };
     wire.send(
         &json!({

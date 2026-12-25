@@ -445,15 +445,28 @@ impl Service {
                 Ok(Request::AdapterPromptContext(request)) if call.agents => {
                     let args = &request.args;
                     let admitted = binding.admits_generation(&args.terminal_id, args.generation);
-                    let phone =
-                        admitted && self.pty.prompt_phone_hint(self, args, binding.peer_parent);
+                    let context = if admitted {
+                        let knows_step = call.features.strictness;
+                        self.pty
+                            .prompt_context(self, args, binding.peer_parent, knows_step)
+                    } else {
+                        Default::default()
+                    };
                     let text = admitted
                         .then(|| self.pty.begin_request(self, args))
                         .flatten();
-                    Ok(object(crate::wire::agents::PromptContextResult {
-                        phone,
+                    let (step, delivery) = context.step.unzip();
+                    let result = object(crate::wire::agents::PromptContextResult {
+                        phone: context.phone,
+                        step,
                         text,
-                    }))
+                    });
+                    if let Some(delivery) = delivery {
+                        let written = Some(delivery.after_write(self));
+                        self.finish_answer(connection, id, call.trace, result, written);
+                        return;
+                    }
+                    Ok(result)
                 }
                 Ok(Request::AdapterStopContext(request)) if call.agents => {
                     let args = &request.args;

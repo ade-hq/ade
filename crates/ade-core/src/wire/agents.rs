@@ -56,6 +56,9 @@ pub struct PromptContextArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptContextResult {
     pub phone: bool,
+    /// The text of an unread `strictness_changed`, for a hook that knows the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
     /// What the agent gets with the begin of its turn, from a role of Antigravity CLI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,

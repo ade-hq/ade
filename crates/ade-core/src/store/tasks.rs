@@ -40,7 +40,9 @@ pub(super) use journal::{
 };
 pub(crate) use mail::Inbox;
 pub use mail::NewMail;
-pub(super) use mail::{WATCH as MAIL_WATCH, fail_removed_mail, insert_mail, repeat_notices};
+pub(super) use mail::{
+    WATCH as MAIL_WATCH, acknowledge, fail_removed_mail, insert_mail, repeat_notices,
+};
 pub(crate) use raised::Stuck;
 
 const PAGE_LIMIT: u64 = 100;
