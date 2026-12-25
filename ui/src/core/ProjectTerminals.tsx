@@ -9,6 +9,7 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { createChangeEffect } from "../on-change";
 import type { CoreActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
 import { CoreError, prepareOperation } from "../ipc/client";
@@ -1222,28 +1223,29 @@ export function ProjectTerminals(props: {
     else if (right > 0) tablist.scrollLeft += right;
     return tab;
   };
-  // Solid effects rerun on recomputation, so the memos filter unchanged values.
-  const revealedId = createMemo(() =>
-    props.open ? terminal()?.id : undefined,
-  );
-  const compactOpen = createMemo(() => props.open && compact());
   // A selection from the address or palette can land on another row or
   // beyond the edge of the short window's single horizontal strip.
-  createEffect(revealedId, (id) => {
-    if (!id) return;
-    onSettled(() => {
-      const tab = revealInStrip();
-      if (!compact())
-        revealQuietly(tab, { block: "nearest", inline: "nearest" });
-    });
-  });
+  createChangeEffect(
+    () => (props.open ? terminal()?.id : undefined),
+    (id) => {
+      if (!id) return;
+      onSettled(() => {
+        const tab = revealInStrip();
+        if (!compact())
+          revealQuietly(tab, { block: "nearest", inline: "nearest" });
+      });
+    },
+  );
   // When the rows fold into a strip, leave the reader's page position alone.
-  createEffect(compactOpen, (entered) => {
-    if (!entered) return;
-    onSettled(() => {
-      revealInStrip();
-    });
-  });
+  createChangeEffect(
+    () => props.open && compact(),
+    (entered) => {
+      if (!entered) return;
+      onSettled(() => {
+        revealInStrip();
+      });
+    },
+  );
   const roleViews = ["terminal", "dialogue"] as const;
   const isRole = () => Boolean(terminal()?.agent);
   const agentRuns = () => {

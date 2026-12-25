@@ -2276,8 +2276,20 @@ async function openRunningRole(
     projectRun?: boolean;
     editor?: boolean;
     warning?: "hooks" | "ceiling" | "task";
+    /** The role runs on a person's own server, which has stopped answering. */
+    ownServer?: boolean;
   } = {},
 ) {
+  const own = {
+    client: "open_code2" as const,
+    model: "ade-local/work",
+    effort: null,
+  };
+  const local = {
+    address: "http://nas:11434/v1",
+    model: "work",
+    context: 24000,
+  };
   const worker = roles.find((role) => role.id === workerRole);
   if (!worker?.control) throw new Error("Missing role fixture");
   if (setup.editor) {
@@ -2311,11 +2323,15 @@ async function openRunningRole(
             },
           }
         : {}),
+      ...(setup.ownServer
+        ? { ...own, last_error: "local_server_retry" as const }
+        : {}),
     },
     role:
       width === 800
         ? {
             ...worker,
+            ...(setup.ownServer ? { ...own, local } : {}),
             id: roleId,
             project_id: projectId,
             terminal_id: terminalId,
@@ -2387,6 +2403,22 @@ test("ADE-800 shows twelve complete terminal rows at 800×600 @webkit", async ({
   ).toBe(true);
   await shot(page, info, "ade-800-ru-terminal-800");
   await expectFullGrid(page);
+});
+
+test("ADE-791 keeps twelve terminal rows under the words of a person's own server at 800×600 @webkit", async ({
+  page,
+}, info) => {
+  await openRunningRole(page, 800, 600, { ownServer: true });
+  const line = page.locator(".role-warning");
+  await expect(line).toContainText(
+    "Сервер моделей не ответил. Агент пробует снова.",
+  );
+  await expect(line).toContainText("+1");
+  await expect(page.locator(".role-tab-local:visible")).toHaveCount(0);
+  await shot(page, info, "ade-791-ru-own-server-800");
+  await expectFullGrid(page);
+  await line.click();
+  await expect(page.locator(".role-details .role-tab-local")).toBeVisible();
 });
 
 test("ADE-800 keeps the full headers and side-by-side views at 1440×900 @webkit", async ({

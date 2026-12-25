@@ -1704,6 +1704,16 @@ export function RoleTabHeader(props: {
   const warnings = createMemo(() => {
     const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
     if (!props.compact) return lines;
+    const choice = local();
+    if (agent().last_error === "local_server_retry")
+      lines.push({ words: server.retrying, tone: "warn" });
+    const refused = refusal();
+    if (refused) lines.push({ words: refused, tone: "danger" });
+    if (choice?.context != null && choice.context < 32000)
+      lines.push({
+        words: server.small(choice.model, choice.context),
+        tone: "warn",
+      });
     const mark = taskMark();
     if (mark)
       lines.push({ ...mark, words: `${props.task?.key} ${mark.words}` });
