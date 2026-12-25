@@ -214,7 +214,8 @@ impl Terminal {
         }
         // A reader of the older list of reasons can refuse the whole tab.
         if !unread_wait {
-            self.waits = (self.waits.take()).filter(|wait| wait.reason != WaitReason::Unread);
+            self.waits = (self.waits.take())
+                .filter(|wait| wait.reason != WaitReason::Unread || !wait.id.is_empty());
         }
         if !accounts {
             self.accounts = None;
