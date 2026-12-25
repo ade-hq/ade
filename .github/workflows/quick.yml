@@ -31,7 +31,7 @@ jobs:
   # already ran the checks. Concept captures run on the lead's full/ push.
   plan:
     name: Plan and quick checks
-    if: false
+    if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -260,21 +260,16 @@ jobs:
   # gate.yml's browser jobs, and scripts/check-policy.mjs holds them to that.
   browser:
     name: Changed browser files (${{ matrix.name }})
-    if: github.repository == 'ade-hq/ade'
+    needs: plan
+    if: >-
+      github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick' &&
+      needs.plan.outputs.browser == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - engine: webkit
-            name: WebKit
-            part: ""
-            files: ui/e2e/moved-press.spec.ts
-          - engine: chromium
-            name: Chromium
-            part: ""
-            files: ui/e2e/moved-press.spec.ts
+        include: ${{ fromJSON(needs.plan.outputs.browser-jobs) }}
     env:
       PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
       ADE_PLAYWRIGHT_CONTAINER: "1"
@@ -301,9 +296,7 @@ jobs:
           ADE_BROWSER_TIMINGS: "1"
         run: |
           read -ra files <<< "$FILES"
-          # "absent" and "always" are red on purpose; three times each.
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" \
-            --fully-parallel --repeat-each=3 "${files[@]}"
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${files[@]}"
       - name: Upload browser screenshots and timings
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -317,7 +310,10 @@ jobs:
   quick:
     name: quick
     needs: [plan, check, unit, browser]
-    if: false
+    if: >-
+      ${{ always() && github.repository == 'ade-hq/ade' &&
+      needs.plan.outputs.lane != 'green' && needs.plan.outputs.lane != 'shots' &&
+      needs.plan.outputs.lane != 'shots-webkit' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
