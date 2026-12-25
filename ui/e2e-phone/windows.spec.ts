@@ -73,303 +73,91 @@ async function another(context: BrowserContext) {
   return { page, dials };
 }
 
-test("two windows in view keep one connection, and a text half written stays", async ({
-  browserName,
-  context,
-  page: first,
-  request,
-}) => {
-  test.skip(browserName !== "chromium", BEHAVIOUR);
-  await pair(first, request);
-  await first.getByRole("tab", { name: "Tasks", exact: true }).click();
-  await first.getByRole("button", { name: "New task", exact: true }).click();
-  const title = first.getByRole("textbox", { name: "Title", exact: true });
-  const message = first.getByRole("textbox", {
-    name: "Description",
-    exact: true,
-  });
-  await title.fill("Written in the first window");
-  await message.fill("A message that is not");
-
-  const second = await another(context);
-  await waits(first);
-  const firstDials = countDials(first);
-  const before = second.dials.count;
-  // Longer than the 35 s after which the older window used to dial again.
-  await first.waitForTimeout(40_000);
-  expect(firstDials.count, "the waiting window does not dial").toBe(0);
-  expect(second.dials.count, "the other one keeps its connection").toBe(before);
-  await waits(first);
-  await works(second.page);
-  // What the core says now reaches the window that has the connection.
-  await second.page.getByRole("tab", { name: "Terminals" }).click();
-  const notice = await request.post("/_phone-e2e/notification");
-  expect(notice.ok()).toBe(true);
-  await expect(
-    second.page
-      .locator(".project-terminals")
-      .getByRole("tablist", { name: "Active terminal" })
-      .getByRole("tab"),
-  ).toHaveCount(1);
-
-  await expect(message).toHaveValue("A message that is not");
-  await first.getByRole("button", { name: "Continue here" }).click();
-  await works(first);
-  await waits(second.page);
-  await expect(message).toHaveValue("A message that is not");
-  await message.pressSequentially(" sent yet");
-  await first.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(
-    first.getByText("Written in the first window", { exact: true }).first(),
-  ).toBeVisible();
-  expect(firstDials.count, "one connection of the window taken back").toBe(1);
-  expect(second.dials.count, "it lets go without dialling").toBe(before);
-});
-
-test("a key pressed in the terminal of the waiting window is not swallowed in silence", async ({
-  browserName,
-  context,
-  page: first,
-  request,
-}) => {
-  test.skip(browserName !== "chromium", BEHAVIOUR);
-  await pair(first, request);
-  await first.getByRole("tab", { name: "Terminals" }).click();
-  const terminals = first.locator(".project-terminals");
-  await terminals.getByRole("button", { name: "New terminal" }).click();
-  const screen = terminals.locator(".terminal-screen");
-  await expect(screen).toHaveAttribute("data-attachment", "attached");
-  const keys = terminals.locator("textarea.xterm-helper-textarea");
-  const refusal = terminals.getByRole("alert");
-
-  await another(context);
-  await waits(first);
-  // Longer than a page keeps its terminal after any other lost connection.
-  await first.waitForTimeout(5_000);
-  await keys.focus();
-  await expect(refusal).toHaveCount(0);
-  await first.keyboard.press("x");
-  await expect(refusal).toHaveText("The terminal rejected input or a resize.");
-
-  // The person has turned to this window, with the focus in its terminal.
-  await first.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await works(first);
-  await expect(screen).toHaveAttribute("data-attachment", "attached", {
-    timeout: 20_000,
-  });
-  await expect(refusal, "it is still said in the new view").toHaveText(
-    "The terminal rejected input or a resize.",
-  );
-  await expect(keys).toBeFocused();
-  await first.keyboard.press("y");
-  await expect(refusal).toHaveCount(0);
-});
-
-test("the waiting window has the connection again when the other is closed, hidden or crashes", async ({
-  browserName,
-  context,
-  page: first,
-  request,
-}) => {
-  test.skip(browserName !== "chromium", BEHAVIOUR);
-  await pair(first, request);
-  const dials = countDials(first);
-  const ends: [string, (page: Page) => Promise<unknown>][] = [
-    ["closed", (page) => page.close()],
-    [
-      "hidden",
-      (page) =>
-        page.evaluate(() => {
-          Object.defineProperty(document, "visibilityState", {
-            configurable: true,
-            value: "hidden",
-          });
-          document.dispatchEvent(new Event("visibilitychange"));
-        }),
-    ],
-    [
-      "crashed",
-      async (page) => {
-        const crash = page.waitForEvent("crash");
-        // The page never answers: its process is gone.
-        page.goto("chrome://crash").catch(() => undefined);
-        await crash;
-      },
-    ],
-  ];
-  for (const [index, [how, end]] of ends.entries())
-    await test.step(how, async () => {
-      const { page: second } = await another(context);
-      await waits(first);
-      // The core has closed the replaced connection by then (ADE-747).
-      await first.waitForTimeout(4_000);
-      const at = Date.now();
-      await end(second);
-      await expect(line(first), how).toHaveCount(0, { timeout: 30_000 });
-      console.log(
-        `the waiting window works ${String(Date.now() - at)} ms after the other was ${how}`,
-      );
-      expect(dials.count, how).toBe(index + 1);
-    });
-});
-
-test("a press that spans the takeover starts nothing, and the next one does", async ({
-  browserName,
-  context,
-  page: first,
-  request,
-}) => {
-  test.skip(browserName !== "chromium", BEHAVIOUR);
-  await pair(first, request);
-  await first.getByRole("tab", { name: "Tasks", exact: true }).click();
-  await first.getByRole("button", { name: "New task", exact: true }).click();
-  const title = first.getByRole("textbox", { name: "Title", exact: true });
-  await title.fill("Saved by the second press");
-  await another(context);
-  await waits(first);
-
-  // The board's button is not grey: only the rule of the press holds it.
-  const save = first.getByRole("button", { name: "Save", exact: true });
-  await save.hover();
-  await first.mouse.down();
-  await first.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await works(first);
-  // The line is gone and the page has moved: the mouse is on the button again.
-  await save.hover();
-  await first.mouse.up();
-  await first.waitForTimeout(1_000);
-  await expect(line(first)).toHaveCount(0);
-  await expect(title).toHaveValue("Saved by the second press");
-  await expect(save).toBeVisible();
-
-  await save.click();
-  await expect(title).toHaveCount(0);
-  await expect(
-    first.getByText("Saved by the second press", { exact: true }),
-  ).toHaveCount(1);
-});
-
-test("what acts is grey while the window waits, and the pages still open", async ({
-  browserName,
-  context,
-  page: first,
-  request,
-}) => {
-  test.skip(browserName !== "chromium", BEHAVIOUR);
-  await pair(first, request);
-  const start = first.getByRole("button", {
-    name: "Start the agent",
-    exact: true,
-  });
-  await expect(start).toBeEnabled({ timeout: 20_000 });
-  await another(context);
-  await waits(first);
-  await expect(start).toBeDisabled();
-  await first.getByRole("tab", { name: "Terminals" }).click();
-  const terminal = first
-    .locator(".project-terminals")
-    .getByRole("button", { name: "New terminal" });
-  await expect(terminal).toBeDisabled();
-  await first.getByRole("button", { name: "Continue here" }).click();
-  await works(first);
-  await expect(terminal).toBeEnabled();
-  await first.getByRole("tab", { name: "Overview", exact: true }).click();
-  await expect(start).toBeEnabled();
-});
-
-// The unit cases answer in the order the specification gives; here the browser does.
-test("quick turns between two windows leave the connection in the last one", async ({
-  browserName,
-  context,
-  page: first,
-  request,
-}) => {
-  test.skip(browserName !== "chromium", BEHAVIOUR);
-  await pair(first, request);
-  const { page: second } = await another(context);
-  await waits(first);
-  const pages = [first, second];
-  // Playwright gives every page the focus; a person's screen gives it to one.
-  const turnTo = (page: Page) =>
-    Promise.all(
-      pages.map((one) =>
-        one.evaluate((focused) => {
-          document.hasFocus = () => focused;
-          if (focused) window.dispatchEvent(new Event("focus"));
-        }, one === page),
-      ),
-    );
-  for (const page of [first, second, first, second]) await turnTo(page);
-  await waits(first);
-  await works(second);
-  const dials = pages.map(countDials);
-  for (const page of [first, second, first]) await turnTo(page);
-  await waits(second);
-  await works(first);
-  // A window that is not at rest would dial within the second.
-  await first.waitForTimeout(3_000);
-  const settled = dials.map(({ count }) => count);
-  await first.waitForTimeout(3_000);
-  expect(dials.map(({ count }) => count)).toEqual(settled);
-  await waits(second);
-  await works(first);
-});
-
-// The PM reads these frames: the line has to fit in both languages, and the
-// header is another one on a phone.
-test("the line of the waiting window, on a phone and on a wide screen", async ({
-  browserName,
-  context,
-  page: first,
-  request,
-}, info) => {
-  test.skip(browserName !== "webkit", "how it looks runs in WebKit alone");
-  await pair(first, request);
-  const { page: second } = await another(context);
-  for (const [locale, words, button] of [
-    [
-      "ru",
-      "adehq открыт в другом окне. Здесь данные не обновляются.",
-      "Продолжить здесь",
-    ],
-    [
-      "en",
-      "adehq is open in another window. This one is not being updated.",
-      "Continue here",
-    ],
-  ] as const) {
-    await first.evaluate(
-      (chosen) => localStorage.setItem("ade.ui.language.v1", chosen),
-      locale,
-    );
-    // Each reload takes the connection, so the other window's comes last.
-    await first.reload();
-    await works(first);
-    await expect(first.locator("html")).toHaveAttribute(
-      "lang",
-      new RegExp(`^${locale}`),
-    );
-    await second.reload();
-    await waits(first);
-    await expect(line(first).getByRole("status")).toHaveText(words);
-    const take = line(first).getByRole("button", { name: button });
-    for (const [width, height] of [
-      [390, 844],
-      [1440, 900],
-    ] as const) {
+// A probe, never merged: a press on a tab of the waiting window, which moves up
+// when the line above it goes.
+test.use({ hasTouch: true });
+for (const [how, width, height] of [
+  ["mouse", 1440, 900],
+  ["mouse", 390, 844],
+  ["finger", 390, 844],
+] as const)
+  for (const early of [false, true])
+    test(`${how} at ${String(width)}, focus ${early ? "before" : "after"} the press began`, async ({
+      browserName,
+      context,
+      page: first,
+      request,
+    }) => {
+      test.skip(browserName !== "chromium", BEHAVIOUR);
       await first.setViewportSize({ width, height });
-      await expect(take).toBeInViewport({ ratio: 1 });
-      expect(
-        await first.evaluate(
-          () => document.documentElement.scrollWidth <= window.innerWidth,
-        ),
-        `${locale} at ${String(width)}`,
-      ).toBe(true);
-      await first.evaluate(() => document.fonts.ready.then(() => undefined));
-      await first.screenshot({
-        path: info.outputPath(`waiting-${locale}-${String(width)}.png`),
-        animations: "disabled",
+      await pair(first, request);
+      const tab = first.getByRole("tab", { name: "Tasks", exact: true });
+      const live = await tab.boundingBox();
+      await another(context);
+      await waits(first);
+      await first.waitForTimeout(500);
+      const waiting = await tab.boundingBox();
+      if (!waiting || !live) throw new Error("no tab");
+      const x = waiting.x + waiting.width / 2;
+      const y = waiting.y + waiting.height / 2;
+      await tab.evaluate((element) => {
+        const seen: string[] = [];
+        Object.assign(window, { seen });
+        const from = performance.now();
+        const at = () => `${String(Math.round(performance.now() - from))}ms`;
+        for (const type of [
+          "pointerdown",
+          "pointerup",
+          "pointercancel",
+          "click",
+        ])
+          window.addEventListener(
+            type,
+            ({ target }) =>
+              seen.push(
+                `${at()} ${type} on ${target instanceof Element ? `${target.tagName} "${(target.textContent ?? "").slice(0, 25)}"` : "?"}`,
+              ),
+            true,
+          );
+        window.addEventListener("focus", () => seen.push(`${at()} focus`));
+        let last: number | undefined;
+        const look = () => {
+          const top = Math.round(element.getBoundingClientRect().top);
+          if (top !== last) seen.push(`${at()} tab top ${String(top)}`);
+          last = top;
+          requestAnimationFrame(look);
+        };
+        look();
       });
-    }
-  }
-});
+      const cdp = await context.newCDPSession(first);
+      const down = () =>
+        how === "mouse"
+          ? first.mouse.down()
+          : cdp.send("Input.dispatchTouchEvent", {
+              type: "touchStart",
+              touchPoints: [{ x, y }],
+            });
+      const up = () =>
+        how === "mouse"
+          ? first.mouse.up()
+          : cdp.send("Input.dispatchTouchEvent", {
+              type: "touchEnd",
+              touchPoints: [],
+            });
+      if (how === "mouse") await first.mouse.move(x, y);
+      const focus = () =>
+        first.evaluate(() => window.dispatchEvent(new Event("focus")));
+      if (early) await focus();
+      await down();
+      if (!early) await focus();
+      await first.waitForTimeout(100);
+      await up();
+      await works(first);
+      await first.waitForTimeout(500);
+      const seen = await first.evaluate(
+        () => (window as unknown as { seen: string[] }).seen,
+      );
+      console.log(
+        `PRESS ${how} ${String(width)} early ${String(early)}: tab ${String(Math.round(waiting.height))} high, top live ${String(Math.round(live.y))}, waiting ${String(Math.round(waiting.y))}, selected ${String(await tab.getAttribute("aria-selected"))}\n${seen.map((row) => `PRESS    ${row}`).join("\n")}`,
+      );
+    });
