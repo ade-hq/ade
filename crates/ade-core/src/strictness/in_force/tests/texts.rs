@@ -332,7 +332,12 @@ fn a_change_names_who_made_it_and_the_step_before() {
         (
             PROJECT,
             Own,
-            "The person took the step of its own for this project away.",
+            "The person removed the step of its own that was set for this project.",
+        ),
+        (
+            TRY,
+            Own,
+            "The person removed the step of its own that was set for the branch try.",
         ),
         (
             None,

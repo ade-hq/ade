@@ -174,6 +174,7 @@ on a change  The person changed how strict to work for <place>: <step>, was <ste
              nobody pressed: The step for your work has changed: <step>, was <step>. <from now>
 <from now>   It counts from now on, also for work you have begun. Do not redo what is finished, and stop waiting for what it no longer asks for.
 taken away   The person took the step <step> for <place> away. The project's own rules count again from now on, also for work you have begun.
+             own: The person removed the step of its own that was set for <place>. The project's own rules count again from now on, also for work you have begun.
              nobody pressed: The step <step> does not hold for your work any more. The project's own rules count again from now on, also for work you have begun.
 ```
 

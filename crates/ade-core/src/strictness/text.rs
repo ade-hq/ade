@@ -138,6 +138,9 @@ pub(super) fn changed(pressed: Option<&str>, was: Option<Step>, now: Option<Step
             None => "step".to_owned(),
         };
         return match pressed {
+            Some(place) if was == Some(Step::Own) => {
+                format!("The person removed the {step} that was set for {place}. {OWN_RULES}")
+            }
             Some(place) => format!("The person took the {step} for {place} away. {OWN_RULES}"),
             None => format!("The {step} does not hold for your work any more. {OWN_RULES}"),
         };
