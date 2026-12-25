@@ -450,6 +450,20 @@ impl Service {
                 }
                 Ok(Request::AdapterStopContext(request)) if call.agents => {
                     let args = &request.args;
+                    if args.prompt_id.is_some()
+                        && principal
+                            .set
+                            .is_some_and(crate::agents::open_wait::hears_mail)
+                        && binding.admits_generation(&args.terminal_id, args.generation)
+                    {
+                        let (service, args, trace) = (self.clone(), args.clone(), call.trace);
+                        tokio::spawn(async move {
+                            let text = service.pty.stop_request_after_look(&service, &args).await;
+                            let result = object(crate::wire::agents::StopContextResult { text });
+                            service.finish_call(connection, id, trace, Ok(Some(result)));
+                        });
+                        return;
+                    }
                     let text = binding
                         .admits_generation(&args.terminal_id, args.generation)
                         .then(|| self.pty.stop_request(self, args))
@@ -734,7 +748,14 @@ impl Service {
         };
         let service = self.clone();
         tokio::spawn(async move {
+            let tab = wait.tab();
             let result = wait.finish(connection).await;
+            // Before the answer: the client can be through its turn within a moment after it.
+            if let (Some((terminal, generation)), Ok((answer, _))) = (tab, &result)
+                && answer.state != crate::wire::tasks::EventWaitResultState::Timeout
+            {
+                service.pty.wait_ended(&service, &terminal, generation);
+            }
             service.mail.waits.settle(ticket, result);
         });
     }

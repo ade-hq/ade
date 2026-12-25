@@ -154,3 +154,20 @@ async fn a_named_wait_is_not_asked_for() {
         .insert("agent_id".into(), json!("subagent"));
     assert_eq!(stop_context_args(&other.args), None);
 }
+
+/// Qwen Code reports no begin of a turn that it began itself, so its id tells the turns apart. A
+/// core from before that refuses the field, and Claude Code's `Stop` never carries it.
+#[tokio::test]
+async fn only_a_client_that_does_not_report_each_begin_names_the_turn() {
+    let mut report = stop(json!([])).args;
+    let id = json!("7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a########2");
+    let named = |report: &ReportArgs| json!(stop_context_args(report).unwrap());
+    report.payload.insert("prompt_id".into(), id.clone());
+    assert_eq!(named(&report).get("prompt_id"), None);
+    report.source = AdapterReportSource::QwenHook;
+    assert_eq!(named(&report)["prompt_id"], id);
+    report.payload.remove("prompt_id");
+    assert_eq!(named(&report).get("prompt_id"), None);
+    report.source = AdapterReportSource::CodexHook;
+    assert_eq!(stop_context_args(&report), None);
+}

@@ -548,7 +548,12 @@
           "properties": {
             "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
             "generation": { "type": "integer", "minimum": 1 },
-            "session_id": { "type": "string", "minLength": 1, "maxLength": 64 }
+            "session_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "prompt_id": {
+              "description": "The client's id of the turn, from a client that does not report the begin of each turn.",
+              "type": "string",
+              "minLength": 1
+            }
           },
           "additionalProperties": false
         },
