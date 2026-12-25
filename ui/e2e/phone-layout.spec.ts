@@ -125,6 +125,51 @@ test("Overview fits the PM model and keeps rows at content height @webkit", asyn
   await frame(page, info, "overview");
 });
 
+test("Agents keep full names and accounts and align names with role controls @webkit", async ({
+  page,
+}) => {
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+  });
+  await page.goto("./");
+  await page.getByRole("link", { name: teamProject.name }).click();
+  await page.getByRole("tab", { name: "Агенты", exact: true }).click();
+  const rows = page.locator(".roster-table[data-live] .agent-row");
+  await expect(rows).toHaveCount(2);
+  await page.evaluate(() => document.fonts.ready);
+
+  for (const row of await rows.all()) {
+    const name = row.locator(".agent-row-name");
+    const nameText = name.locator(".agent-row-name-text");
+    const account = row.locator(".agent-row-account");
+    const role = row.locator(".role-control");
+    for (const label of [name, account]) {
+      await expect(label).toHaveText(/\S/);
+      await expect(label).toHaveAttribute(
+        "title",
+        (await label.textContent())!.trim(),
+      );
+    }
+    await expect(nameText).toHaveCSS("overflow-wrap", "normal");
+    await expect(account).toHaveCSS("white-space", "normal");
+    await expect(name).toBeVisible();
+    await expect(role).toBeVisible();
+    const nameBox = (await name.boundingBox())!;
+    const roleBox = (await role.boundingBox())!;
+    expect(
+      nameBox.y + nameBox.height,
+      "the name is above the role control",
+    ).toBeLessThanOrEqual(roleBox.y + 1);
+    expect(
+      Math.abs(nameBox.x - roleBox.x),
+      "the name and role control have the same left edge",
+    ).toBeLessThanOrEqual(1);
+  }
+});
+
 test("the app header and project title stay above scrolling content @webkit", async ({
   page,
 }, info) => {
