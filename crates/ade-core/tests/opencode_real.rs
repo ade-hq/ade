@@ -3112,6 +3112,7 @@ fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
         // showed the text, so that Enter goes into an empty box. The server is dead here: only
         // the turn's begin says that the message went.
         let begun = (0..5).any(|attempt| {
+            eprintln!("PROBE {message}: attempt {attempt}");
             if attempt > 0 {
                 // A try before this one can have left its text in the box.
                 bench.types(project, "\x15");
