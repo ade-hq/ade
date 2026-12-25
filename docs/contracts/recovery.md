@@ -269,6 +269,8 @@ Every place that names a role's state shows, for a stopped agent, what the recov
 
 The second row is a promise, so it stands only where the core's next try can succeed without the person. In the third row the core looks again too, but each look is refused until somebody has acted. An outcome older than the agent's last start or stop is not shown, and neither is anything under an outside launcher.
 
+The list of projects has room for a few words: it shows the first two rows as "starting" and "adehq will start it again", and the bare state for the rest.
+
 ## One recovery authority during cutover
 
 The core persists one owner-assigned recovery lease per registered role, using the role ID and its vendor client and session ID. These are the existing role and binding identities (`crates/ade-core/src/wire/agents.rs:124-136,175-187`). The lease controls who can initiate unattended recovery. The vendor session lease in the launch path still controls which process may hold the session.

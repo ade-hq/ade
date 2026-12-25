@@ -7619,6 +7619,8 @@ export const ru: typeof en = {
           `adehq запустит агента снова, следующая попытка: ${moment(at)}`,
         /** The time of the next try has come. */
         later: "adehq запустит агента снова",
+        /** The same beside the agent's mark in the list of projects. */
+        short: "adehq запустит снова",
         failed: "Запустить агента снова не удалось",
         because: (reason: string) => `Причина: ${reason}.`,
         /** What only the person can do, by the reason. */

@@ -7575,6 +7575,8 @@ export const en = {
           `adehq will start the agent again, next try: ${moment(at)}`,
         /** The time of the next try has come. */
         later: "adehq will start the agent again",
+        /** The same beside the agent's mark in the list of projects. */
+        short: "adehq will start it again",
         failed: "The agent could not be started again",
         because: (reason: string) => `Reason: ${reason}.`,
         /** What only the person can do, by the reason. */

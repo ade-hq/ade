@@ -8,7 +8,12 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { catalogs, strings } from "../strings";
-import { comesBack, comesBackLabel, comesBackNote } from "./comes-back";
+import {
+  comesBack,
+  comesBackLabel,
+  comesBackNote,
+  comesBackShort,
+} from "./comes-back";
 import { rosterTone } from "./CoreRoster";
 import { roleStateLabel } from "./RoleTabHeader";
 
@@ -245,6 +250,34 @@ describe("the plain state stays", () => {
       recovery({ state: "verifying" }),
     ])
       expect(roleStateLabel(works, own)).toBe(plain.state.running);
+  });
+});
+
+describe("the list of projects (ADE-763)", () => {
+  const short = (own: Common_RoleRecovery) => {
+    const back = comesBack(stopped, own);
+    return back && comesBackShort(back);
+  };
+
+  test("says that adehq starts the agent again", () => {
+    expect(short(waits("limit"))).toBe(text.short);
+    expect(short(waits("limit", null))).toBe(text.short);
+  });
+
+  test("says that it is starting it", () => {
+    expect(short(recovery({ state: "starting" }))).toBe(
+      strings.shell.card.agentState.starting,
+    );
+  });
+
+  test("keeps the plain state where nothing goes on without the person", () => {
+    for (const own of [
+      waits("project_paused"),
+      ended("failed", "sign_in"),
+      ended("cancelled", "policy_off"),
+      recovery({}),
+    ])
+      expect(short(own)).toBeUndefined();
   });
 });
 

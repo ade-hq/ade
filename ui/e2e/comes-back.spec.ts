@@ -1,5 +1,5 @@
-// ADE-750: what adehq does about a stopped agent, as the tab, the agents list and the project card
-// draw it: the colour, whole words and the button. Which text stands when is in
+// ADE-750: what adehq does about a stopped agent, as the tab, the agents list, the project card and
+// the list of projects draw it: the colour, whole words and the button. Which text stands when is in
 // ui/src/core/comes-back.test.ts. The core is the bridge of `control-core.ts`.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type {
@@ -95,6 +95,7 @@ function cutWords(shown: Locator) {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       const node = walker.currentNode;
+      if (node.parentElement?.closest(".visually-hidden")) continue;
       for (const word of (node.textContent ?? "").matchAll(/\p{L}+/gu)) {
         const range = new Range();
         range.setStart(node, word.index);
@@ -150,6 +151,53 @@ const isColor = (shown: Locator, token: string) =>
     return same;
   }, token);
 
+/** The separator before the account can be seen, and which line the account is on. */
+const separator = (shown: Locator) =>
+  shown.evaluate((state) => {
+    const [, label, account] = state.children;
+    const box = account!.getBoundingClientRect();
+    const mark = getComputedStyle(account!, "::before");
+    const end = box.right - parseFloat(mark.right);
+    const room = state.getBoundingClientRect();
+    return {
+      sameLine: box.top < label!.getBoundingClientRect().bottom,
+      seen:
+        mark.position !== "absolute" ||
+        getComputedStyle(state).overflowX === "visible" ||
+        end > room.left + 0.5,
+      covers:
+        mark.position === "absolute" &&
+        end - parseFloat(mark.width) <
+          label!.getBoundingClientRect().right - 0.5 &&
+        end > room.left + 0.5,
+    };
+  });
+
+/** The project with the stopped agent as its PM, so its overview has the PM card. */
+async function openCore(page: Page, own: Common_RoleRecovery, url: string) {
+  const setup = nothingWaits();
+  setup.waiting.terminals = [stopped];
+  await addControlCore(page, {
+    available: true,
+    sessions: [],
+    consents: [],
+    roles: roles.map((role) =>
+      role.id === workerRole
+        ? {
+            ...role,
+            state: "ended" as const,
+            control: { ...role.control!, set: "pm" as const, launch: null },
+          }
+        : role,
+    ),
+    recovery: { [workerRole]: own },
+    ...setup,
+  });
+  await page.goto(url);
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+}
+
 for (const width of [390, 1440] as const)
   for (const language of ["ru", "en"] as const)
     for (const { name, own, color } of cases)
@@ -172,36 +220,7 @@ for (const width of [390, 1440] as const)
         },
         async ({ page }, info) => {
           const words = catalogs[language];
-          const open = async (url: string) => {
-            const setup = nothingWaits();
-            setup.waiting.terminals = [stopped];
-            await addControlCore(page, {
-              available: true,
-              sessions: [],
-              consents: [],
-              // The worker is the project's PM here, so its overview has the PM card.
-              roles: roles.map((role) =>
-                role.id === workerRole
-                  ? {
-                      ...role,
-                      state: "ended" as const,
-                      control: {
-                        ...role.control!,
-                        set: "pm" as const,
-                        launch: null,
-                      },
-                    }
-                  : role,
-              ),
-              recovery: { [workerRole]: own },
-              ...setup,
-            });
-            await page.goto(url);
-            await expect(page.locator("[data-ui-ready]")).toBeVisible();
-            await page.evaluate(() =>
-              document.fonts.ready.then(() => undefined),
-            );
-          };
+          const open = (url: string) => openCore(page, own, url);
           const whole = async (shown: Locator) => {
             await expect(shown).toBeVisible();
             expect(await cutWords(shown)).toEqual([]);
@@ -264,5 +283,53 @@ for (const width of [390, 1440] as const)
             page.locator(".project-panel-overview .ov-pm-state"),
           );
           await frame(page, "card");
+
+          // The list of projects, on a phone a page of its own (ADE-763).
+          if (width === 390) await open("/");
+          const line = page.locator(
+            `.project-item[data-project-id="${teamId}"] .project-item-state`,
+          );
+          const { agentState } = words.shell.card;
+          await expect(line).toHaveText(
+            `${words.accounts.clients.claude_code} ${
+              {
+                starting: agentState.starting,
+                waiting: words.control.recovery.comesBack.short,
+                held: agentState.ended,
+                failed: agentState.ended,
+              }[name]
+            }`,
+          );
+          await whole(line);
+          await frame(page, "projects");
         },
       );
+
+test(
+  "the account has its separator only beside the state",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const state = page.locator(".project-panel-overview .ov-pm-state");
+    await page.setViewportSize({ width: 640, height: 844 });
+    await openCore(
+      page,
+      recovery({ state: "idle", cause: null }),
+      `/?project=${teamId}`,
+    );
+    await expect(state).toBeVisible();
+    expect(await separator(state)).toEqual({
+      sameLine: true,
+      seen: true,
+      covers: false,
+    });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openCore(page, cases[1].own, `/?project=${teamId}`);
+    await expect(state).toBeVisible();
+    expect(await separator(state)).toEqual({
+      sameLine: false,
+      seen: false,
+      covers: false,
+    });
+  },
+);
