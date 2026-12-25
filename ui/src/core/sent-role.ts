@@ -66,14 +66,14 @@ export function roleKey(
   generated: () => string,
 ) {
   return (kind === "pm" || kind === "lead") &&
-    !team.some((role) => role.key === kind)
+    team.some((role) => role.key === kind)
     ? kind
     : generated();
 }
 
 export function roleRights(key: string, set: Introduced) {
   const implied = key === "pm" || key === "lead" ? key : "worker";
-  return set === implied ? {} : { control: { set } };
+  return set === implied || set === "reviewer" ? {} : { control: { set } };
 }
 
 /** The role that stands under `key`, as the page shows it now. */
@@ -119,7 +119,11 @@ export function nextPress(
   const sent = sentRole(key, roles, terminals);
   if (sent?.state === "neverRan") return { key: fresh(), instead: sent.id };
   // The same key again after a lost answer, so that no second role is made.
-  return { key: (sent?.state === "restarted" ? undefined : key) ?? fresh() };
+  return {
+    key:
+      (sent?.state === "restarted" || key === "pm" ? undefined : key) ??
+      fresh(),
+  };
 }
 
 /** A role whose agent never ran, for the start that takes its place. */
