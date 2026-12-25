@@ -4489,6 +4489,93 @@ export const en = {
       openTerminal: "Open terminal",
       openTask: (key: string) => `Open task ${key}`,
     },
+    // ADE-694: how strictly agents work (strictness.md 2 and 4).
+    strictness: {
+      title: "Strictness",
+      loose:
+        "Data can be lost: agents do what you named without a question, with money too. adehq does not know which database and which payment keys are used here.",
+      short: {
+        draft: "No tests and no code review: built and started means done.",
+        fast: "No tests. Another agent reads the code once.",
+        usual:
+          "Tests and a review by another agent, for money and data by a model from another provider.",
+        usualOneMaker:
+          "Tests and a review by another agent. Money and data are reviewed by the same model that wrote the code.",
+        careful:
+          "All tests before the merge, and a model from another provider reviews every task.",
+        maximum:
+          "Like Careful, but models from two providers review separately.",
+        own: "You set up the review yourself in “Merging”.",
+      },
+      long: {
+        draft:
+          "No tests, and nobody reviews the code. Built and started means done.",
+        fast: "No tests. One other agent reads the code once, and the author opens the result.",
+        usual:
+          "Tests for its own change. Another agent reads the code, and where it touches money or data, a model from another provider. Asks before what cannot be undone.",
+        usualOneMaker:
+          "Tests for its own change. Another agent reads the code. Money and data are reviewed by the same model that wrote the code: the project has no other. Asks before what cannot be undone.",
+        careful:
+          "Test first, then code, and all tests before the merge. A model from another provider reviews every task. A plan first for something big.",
+        maximum:
+          "Like Careful, and models from two providers review every task separately.",
+        own: "You set up the review yourself in “Merging”.",
+      },
+      /** A project with one agent: nobody reviews its work. */
+      alone: {
+        draft: "No tests: built and started means done.",
+        fast: "No tests. The agent opens the result itself.",
+        usual: "Tests for its own change. Asks before what cannot be undone.",
+        careful:
+          "Test first, then code, and all tests at the end. A plan first for something big.",
+        maximum:
+          "Like Careful, and the agent compares the finished result itself.",
+        own: "You set up the review yourself in “Merging”.",
+      },
+      needsMakerAlone: "Needs an account from another provider",
+      onlyMaker: (maker: string) => `The project has only ${maker} models now.`,
+      soon: "Coming: adehq cannot run two separate reviews yet.",
+      blocked: (step: string, why: string) => `“${step}”: ${why}`,
+      notChosen: "Not chosen",
+      notChosenText: "Agents go by the rules of “Merging” in Settings.",
+      chosen: (iso: string) => `You chose it ${at(iso)}`,
+      chosenShort: (iso: string) => `you chose it ${at(iso)}`,
+      fromStart: "Every new project starts this way",
+      fromStartShort: "every new project starts this way",
+      unread: (names: string, count: number) =>
+        count === 1
+          ? `Does not know of the change yet: ${names}. It will after its turn or with the next message.`
+          : `Do not know of the change yet: ${names}. They will after their turn or with the next message.`,
+      unreadMore: (names: string, rest: number) =>
+        `${names} and ${numbers.format(rest)} more`,
+      unreadAgent:
+        "The agent does not know of the change yet. Tell it yourself or start it again.",
+      unreadShort: (count: number) =>
+        `${count === 1 ? "does not know yet" : "do not know yet"}: ${numbers.format(count)}`,
+      noCi: "CI is not connected, so the agent runs all tests itself.",
+      lost: "Nobody can review: the project no longer has a model from another provider. Tasks are not merged.",
+      lostShort: "needs another provider",
+      setUsual: "Set to Usual",
+      saidProject: (step: string) => `Project strictness: ${step}.`,
+      branches: "Branches",
+      noBranches: "Every branch goes by the project's strictness.",
+      ownBranches: (count: number) =>
+        count === 1
+          ? "1 branch has its own"
+          : `${numbers.format(count)} branches have their own`,
+      asProject: (step: string) => `As the project (${step})`,
+      choose: "Choose the strictness",
+      add: "Add",
+      addLabel: "A branch with its own strictness",
+      addHint:
+        "For example, a test server's branch. It counts for tasks merged into this branch.",
+      noBranch: (branch: string) =>
+        `The project has no branch “${branch}”. Check the name.`,
+      gitSilent: (branch: string) =>
+        `Git did not answer, so the branch “${branch}” could not be checked. The strictness stays as it was; try again.`,
+      readFailed: "Could not read the strictness.",
+      away: "No connection to the adehq core. This is what was read last.",
+    },
     ci: {
       title: "CI",
       none: "CI is not connected",

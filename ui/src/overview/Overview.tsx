@@ -46,6 +46,7 @@ import {
 import { Card } from "./parts";
 import { CorePmCard, PmCard } from "./PmCard";
 import { SpendCard } from "./SpendCard";
+import { StrictnessCard, createStrictness } from "./StrictnessCard";
 import { WaitingCard } from "./WaitingCard";
 import { WorktreeCard } from "./WorktreeCard";
 import "./overview.css";
@@ -165,6 +166,11 @@ function Blocks(props: {
   const branchRuns = () =>
     props.ci?.runs.filter((run) => run.branch !== latest()?.branch);
 
+  const strictness = createStrictness(
+    () => props.project.id,
+    () => props.open,
+  );
+
   /** Each block's content, by its id in the registry (blocks.ts). */
   const render: Record<BlockId, () => JSX.Element> = {
     pm: () =>
@@ -228,6 +234,14 @@ function Blocks(props: {
           )}
         </TeamBlock>
       ),
+    strictness: () => (
+      <StrictnessCard
+        strictness={strictness}
+        roles={props.coreTeam?.roster.roles() ?? []}
+        alone={Boolean(props.teamless)}
+        ci={props.ci?.state}
+      />
+    ),
     ci: () => (
       <CiCard
         run={latest()}
@@ -278,9 +292,11 @@ function Blocks(props: {
     spend: () => <SpendCard projectId={props.project.id} open={props.open} />,
   };
 
-  // A block with nothing to show (no deploy set up, no team) takes no place.
+  // A block with nothing to show (no deploy set up, no team, a core without
+  // the steps) takes no place.
   const shown = (id: BlockId) =>
     (id !== "deploy" || props.overview.deploy !== null) &&
+    (id !== "strictness" || strictness.offered()) &&
     !(
       props.teamless &&
       teamBlocks.includes(id) &&

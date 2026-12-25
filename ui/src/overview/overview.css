@@ -2024,7 +2024,7 @@
   font-size: var(--text-sm);
 }
 
-.settings-section .settings-field-control {
+:is(.settings-section, .ov-strictness) .settings-field-control {
   display: flex;
   flex: 1 1 16rem;
   flex-wrap: wrap;
@@ -2034,7 +2034,7 @@
 }
 
 /* As the other text fields of the window (core.css, .core-form input). */
-.settings-section .settings-field-control > input {
+:is(.settings-section, .ov-strictness) .settings-field-control > input {
   flex: 1 1 10rem;
   min-inline-size: 0;
   min-block-size: var(--touch-target);
@@ -2046,7 +2046,9 @@
   font-family: var(--font-terminal);
 }
 
-.settings-section .settings-field-control > input:focus-visible {
+:is(.settings-section, .ov-strictness)
+  .settings-field-control
+  > input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }

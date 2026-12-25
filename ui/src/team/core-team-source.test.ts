@@ -767,6 +767,30 @@ describe("the core-backed team source", () => {
     await changed(projectId);
     expect(revision()).toBe(1);
 
+    // A role has read of it: who has not is asked again, the rules are not.
+    const steps = () => source.strictness?.revision(projectId);
+    expect(steps()).toBe(1);
+    core.harness.frame({
+      t: "evt",
+      sub: 7,
+      ev: 901,
+      name: "mail.updated",
+      data: {
+        message: {
+          project_id: projectId,
+          task_id: null,
+          kind: "notice",
+          from: { kind: "core" },
+          to: { kind: "role", role_id: "01a254bc-f780-7001-8001-0000000000c1" },
+          notice: { event: "strictness_changed" },
+        },
+      },
+    } as unknown as ServerFrame);
+    flush();
+    await tick();
+    expect(steps()).toBe(2);
+    expect(revision()).toBe(1);
+
     await connect(null);
     await connect(new FakeCore());
     expect(revision()).toBe(2);
