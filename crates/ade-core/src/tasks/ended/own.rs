@@ -3,8 +3,7 @@
 //! agent again, so each is told from here.
 use super::*;
 use crate::{
-    accounts::gate::managed,
-    store::{EndReason, Episode, GenerationRecord, account_plan::AccountPlanMode},
+    store::{EndReason, Episode, GenerationRecord},
     supervisor::{duty, now},
     wire::{
         accounts::MoveState,
@@ -277,16 +276,6 @@ pub(crate) fn own_stop(
                 stop.wait_over = previous.wait_over == Some(true);
                 follow(service, store, &task, assignment, previous, &stop)?;
             }
-            // A try of the recovery that ended with the core: what stands is the stop that it was
-            // made for, which the recovery has put back.
-            Some(previous)
-                if !own.by_person
-                    && own.with_core
-                    && cleared(store, &id, &assignment.id)
-                        .map_err(|_| internal())?
-                        .is_some_and(|before| {
-                            before.reason == previous.reason && before.at == previous.at
-                        }) => {}
             previous => {
                 // After its reset the limit is not what it stood at any more.
                 stop.at_limit = own.by_person
@@ -310,107 +299,6 @@ pub(crate) fn own_stop(
     }
     service.pty.look_for_ended_limits();
     Ok(())
-}
-
-/// A try of the recovery has failed before it showed its session, so its process is not why the
-/// agent is down. The record that its start cleared stands again with what holds now, without a row
-/// or a notice (tasks.md 2.4). Call it once the episode waits again, or just before it gives up.
-pub(crate) fn failed_try(service: &Service, store: &mut Store, episode: &Episode) {
-    if stands_again(service, store, episode).is_err() {
-        service.trace("tasks.failed_try_record_failed");
-    }
-}
-
-fn stands_again(service: &Service, store: &mut Store, episode: &Episode) -> Result<(), TaskFault> {
-    use TaskWorkerEndedReason as Reason;
-    let (terminal, n) = (&episode.terminal_id, episode.current_generation);
-    // A stop on a person's order during the try is that person's stop.
-    let mark = store.recovery_mark(terminal, n).map_err(|_| internal())?;
-    let Some(tried) = store.generation(terminal, n).map_err(|_| internal())? else {
-        return Ok(());
-    };
-    if mark.stop.is_some() {
-        return Ok(());
-    }
-    let removed = left_the_plan(store, episode).map_err(|_| internal())?;
-    let goes_on = duty::brings_back(store, &episode.role_id, &tried).map_err(|_| internal())?;
-    for id in store
-        .task_open_for_role(&episode.role_id)
-        .map_err(|_| internal())?
-    {
-        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
-        let assignments = chain::assignments(store, &task)?;
-        let Some(assignment) = assignments
-            .iter()
-            .find(|one| held_by(one, &episode.role_id, terminal, n))
-        else {
-            continue;
-        };
-        // The try leaves nothing, or the end of its own process.
-        if assignment
-            .worker_ended
-            .as_ref()
-            .is_some_and(|left| left.reason != Reason::Exited)
-        {
-            continue;
-        }
-        let Some(before) = cleared(store, &id, &assignment.id).map_err(|_| internal())? else {
-            continue;
-        };
-        let ahead = before
-            .until
-            .clone()
-            .filter(|until| millis(until).is_ok_and(|until| until > now()));
-        let until = match before.reason {
-            // The reset of an account that has left the plan brings nothing back.
-            Reason::GateStop => match ahead.filter(|_| !removed) {
-                Some(until) => Some(until),
-                None => next_reset(store, &episode.role_id, n).map_err(|_| internal())?,
-            },
-            Reason::NoAccount => ahead,
-            // A limit keeps its reset: the notice after it is told from the record.
-            _ => before.until.clone(),
-        };
-        let record = TaskWorkerEnded {
-            until,
-            goes_on: goes_on.then_some(true),
-            ..before
-        };
-        write(service, store, &task, assignment, Some(record))?;
-    }
-    Ok(())
-}
-
-/// What stood on the assignment when its newest session was written into it.
-fn cleared(
-    store: &Store,
-    task: &str,
-    assignment: &str,
-) -> Result<Option<TaskWorkerEnded>, StoreError> {
-    let newest = TaskEventsArgs {
-        task_id: task.into(),
-        before_n: None,
-        limit: None,
-    };
-    Ok(store
-        .task_events(&newest)?
-        .events
-        .into_iter()
-        .find(|event| {
-            event.kind == TaskEventKind::SessionChanged
-                && event.data.assignment_id.as_deref() == Some(assignment)
-        })
-        .and_then(|event| event.data.worker_ended))
-}
-
-/// Whether the account of the stop that the recovery was opened for has left the project's plan.
-fn left_the_plan(store: &Store, episode: &Episode) -> Result<bool, StoreError> {
-    let Some(account) = store.claude_account(&episode.terminal_id, episode.generation)? else {
-        return Ok(false);
-    };
-    let saved = store.project_account_plan(&episode.project_id)?;
-    Ok(saved.mode == AccountPlanMode::Managed
-        && managed::entry(&saved.plan, &account.account_id).is_none())
 }
 
 /// The reset that the recovery of the agent which ended as generation `n` waits for.
@@ -453,9 +341,8 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
                 && matches!(&one.holder, TaskHolder::Role { role_id } if *role_id == role);
             let ended = one.worker_ended.as_ref().filter(|_| mine)?;
             let passed = ended.until.as_deref().and_then(|until| millis(until).ok());
-            // One without a time lost it to a try that failed.
             (ended.reason == TaskWorkerEndedReason::GateStop
-                && passed.is_none_or(|passed| passed <= now()))
+                && passed.is_some_and(|passed| passed <= now()))
             .then_some((one, ended))
         });
         let Some((assignment, previous)) = told else {

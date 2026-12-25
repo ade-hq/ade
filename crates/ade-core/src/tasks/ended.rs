@@ -31,7 +31,7 @@ mod warn;
 mod way_on;
 pub(crate) use again::started_again;
 pub(crate) use down::resets_due;
-pub(crate) use own::{AfterStop, after_stop, failed_try, own_stop, reset_follows, untold};
+pub(crate) use own::{AfterStop, after_stop, own_stop, reset_follows, untold};
 use way_on::WayOn;
 pub(crate) use way_on::account_follows;
 
@@ -70,9 +70,6 @@ pub(crate) fn generation_changes(
                 TaskEventData {
                     assignment_id: Some(assignment.id.clone()),
                     cause: Some(cause),
-                    // What the new generation clears: a try of the recovery that fails puts it
-                    // back (`own::failed_try`).
-                    worker_ended: assignment.worker_ended.clone(),
                     ..Default::default()
                 },
             );
