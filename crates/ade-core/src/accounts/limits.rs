@@ -363,7 +363,7 @@ impl Service {
         } else {
             // Such roles can ask one after another. That must not hold a start back for longer
             // than one interval.
-            !limits.asked_beside(id, at, interval.saturating_mul(2))
+            true
         };
         if counts {
             limits.note_beside(id, at);
