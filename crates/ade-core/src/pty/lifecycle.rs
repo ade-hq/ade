@@ -2368,12 +2368,22 @@ fn update_adapter(
     if reread_changed {
         service.trace("compaction.reread.missed");
     }
-    let launch_expired = process
+    let taken = process
+        .opencode
+        .lock()
+        .expect("OpenCode monitor poisoned")
+        .as_ref()
+        .and_then(crate::agents::opencode::monitor::Monitor::took_first);
+    // The evidence comes before the bound: an answer read at its end still counts.
+    let launch_changed = process
         .launch
         .lock()
         .expect("PTY launch poisoned")
         .as_mut()
-        .is_some_and(|launch| launch.expire(Instant::now()));
+        .is_some_and(|launch| {
+            let confirmed = taken.is_some_and(|at| launch.message_taken(process.generation, at));
+            launch.expire(Instant::now()) || confirmed
+        });
     // One request can follow another with the state unchanged.
     let asks_anew = process
         .opencode
@@ -2388,7 +2398,7 @@ fn update_adapter(
         || adapter.binding != before.binding
         || adapter.session_model != before.session_model
         || reread_changed
-        || launch_expired
+        || launch_changed
     {
         let row = terminal(&store, &session.id)?;
         publish_role(
