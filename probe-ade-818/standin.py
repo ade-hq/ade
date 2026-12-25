@@ -114,6 +114,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.renew(mode, word, shown)
         if path == "/api/hello":
             return self.send(200, {})
+        if path == "/api/claude_cli/bootstrap" and mode.get("extra"):
+            time.sleep(mode.get("extra_delay", 0))
+            note({"bootstrap": "answered"})
+            return self.send(200, {"client_data": {}, "additional_model_options": [
+                {"model": "claude-probe-extra", "name": "Probe Extra", "description": "from the service"}]})
         if path == "/v1/messages":
             # The request is on the record with its model; nothing more is wanted of it.
             return self.send(400, {"type": "error", "error": {"type": "invalid_request_error",

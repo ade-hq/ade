@@ -39,9 +39,26 @@ def asked(folder, binary):
     return {"requested": models[:4], "code": result["code"]}
 
 
+def extras(binary):
+    """Models that only the service names: whether a folder that has never held them shows them in
+    its first answer, and in the next one."""
+    for delay, held in ((0, 0), (1, 0), (4, 0), (1, 3)):
+        head(f"the service names one more model after {delay} s, input held {held} s after the answer")
+        mode(extra=True, extra_delay=delay)
+        folder = Folder(f"max-x{delay}{held}")
+        for turn in ("first", "second", "third"):
+            clear_seen()
+            result = folder.ask(binary, [LIST], hold=held if turn == "first" else 0)
+            values = [m.get("value") for m in result["answers"]["list"][1]["response"]["models"]]
+            show(turn, {"at": result["answers"]["list"][0], "ended": result["ended_at"], "values": values,
+                        "asked the service": sum("bootstrap" in str(e.get("path")) for e in seen())})
+    mode()
+
+
 def main():
     mode()
     binary = install(MAIN)
+    extras(binary)
     both = {"model": "sonnet", "env": {"ANTHROPIC_MODEL": "haiku"}}
     for title, settings, shell, project in (
         ("model sonnet and env.ANTHROPIC_MODEL haiku", both, None, None),
