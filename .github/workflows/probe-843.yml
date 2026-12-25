@@ -1,0 +1,74 @@
+name: ADE-843 lead rights probe
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-843-lead-approval"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  probe:
+    name: The PM starts a lead
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+      CASE: "writes::a_pm_starts_a_missing_or_waiting_lead_with_lead_rights"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - shell: bash
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Green with the lead set
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test ade_cli -- "$CASE" --exact --nocapture
+      - name: Remove the explicit set from the two briefs and the command
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          for language in ["ru", "en"]:
+              path = Path(f"ui/src/i18n/introductions/{language}.ts")
+              text = path.read_text()
+              old = "ade role start lead --as lead --main"
+              assert text.count(old) == 1
+              path.write_text(text.replace(old, "ade role start lead --main"))
+          path = Path("crates/ade-core/tests/fixtures/cli_writes.rs")
+          text = path.read_text()
+          old = '                "--as",\n                "lead",\n                "--main",'
+          assert text.count(old) == 1
+          path.write_text(text.replace(old, '                "--main",'))
+          PY
+      - name: Build the changed brief and CLI case
+        shell: bash
+        run: |
+          bun run build
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test ade_cli --no-run
+      - name: Require the new lead to fail the rights assertion as a worker
+        shell: bash
+        run: |
+          # With no explicit lead set, the new worker needs no standing_role approval.
+          output="$RUNNER_TEMP/lead-rights.log"
+          if cargo test --locked -p ade-core --features test-loopback,sandbox --test ade_cli -- "$CASE" --exact --nocapture >"$output" 2>&1; then
+            echo "The case passed without the explicit set"
+            exit 1
+          fi
+          cat "$output"
+          grep -F "test $CASE ... FAILED" "$output"
+          grep -F 'assertion `left == right` failed' "$output"
+          grep -F 'PM start must return lead rights' "$output"
+          grep -F 'left: String("worker")' "$output"
+          grep -F 'right: "lead"' "$output"
