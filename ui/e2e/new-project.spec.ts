@@ -102,6 +102,7 @@ const legacy: Common_Project = {
 interface Scenario {
   noAccounts?: boolean;
   waitingSingle?: boolean;
+  waitingPlan?: boolean;
   desktopFolder?: string;
   desktopFrame?: boolean;
   /**
@@ -1110,6 +1111,7 @@ function coreBridge(setup: Setup) {
                   "accounts",
                   "account_model_catalog",
                   "create_project",
+                  ...(scenario.waitingPlan ? ["account_plan"] : []),
                   ...(scenario.control ? ["control"] : []),
                 ],
                 limits,
@@ -1304,7 +1306,10 @@ function coreBridge(setup: Setup) {
                   break;
                 }
                 const account = accounts.find(
-                  (item) => item.client === frame.args.client,
+                  (item) =>
+                    item.client === frame.args.client &&
+                    (!frame.args.account_id ||
+                      item.id === frame.args.account_id),
                 );
                 if (!account)
                   answer(
@@ -1320,6 +1325,36 @@ function coreBridge(setup: Setup) {
                       resolved_by: "client_default",
                     },
                   });
+                break;
+              }
+              case "account.plan.get":
+                reply({
+                  revision: 1,
+                  mode: "managed",
+                  plan: { auto_move: true, allowed: [], overflow: [] },
+                  roles: [],
+                  limits: [],
+                });
+                break;
+              case "account.plan.preview": {
+                const planned = accounts.find((item) => !item.is_default);
+                reply({
+                  outcome: null,
+                  active: null,
+                  next: planned
+                    ? {
+                        account_id: planned.id,
+                        client: planned.client,
+                        model: "sonnet",
+                        transition: "start",
+                      }
+                    : null,
+                  reason: planned ? null : "no_account_in_plan",
+                  retry_at: null,
+                  limits: [],
+                  auto_move: true,
+                  skipped: [],
+                });
                 break;
               }
               case "account.project.get":
@@ -1658,14 +1693,14 @@ test("@chromium a team created without an account still defers starts after Cont
     });
 });
 
-async function addFixtureAccount(page: Page) {
+async function addFixtureAccount(page: Page, addedAccount = account) {
   await page.evaluate((added) => {
     (
       window as unknown as {
         ADE_ADD_ACCOUNT: (account: Common_Account) => void;
       }
     ).ADE_ADD_ACCOUNT(added);
-  }, account);
+  }, addedAccount);
 }
 
 test("@chromium a saved single agent starts from its project after adding an account", async ({
@@ -1702,6 +1737,54 @@ test("@chromium a saved single agent starts from its project after adding an acc
   });
   expect(launch?.args).not.toHaveProperty("prompt");
 });
+
+for (const launch of ["default", "picked", "plan"] as const) {
+  test(`@chromium the saved agent's ${launch} account keeps its launch semantics`, async ({
+    page,
+  }) => {
+    await openCore(page, 1440, {
+      noAccounts: true,
+      waitingSingle: true,
+      waitingPlan: launch === "plan",
+    });
+    await page
+      .getByRole("list", { name: "Список проектов" })
+      .getByRole("link", { name: "Waiting", exact: true })
+      .click();
+    await addFixtureAccount(page);
+    if (launch !== "default")
+      await addFixtureAccount(page, {
+        ...account,
+        id: spare,
+        label: "Запасной",
+        is_default: false,
+      });
+    const card = page.locator(".single-agent-card");
+    if (launch === "picked") {
+      await card
+        .getByRole("button", { name: "Выберите аккаунт", exact: true })
+        .click();
+      await card.getByRole("option", { name: "Запасной", exact: true }).click();
+    }
+    await card
+      .getByRole("button", { name: "Запустить «Agent»", exact: true })
+      .click();
+    await expect
+      .poll(async () => (await sent(page, "agent.start")).length)
+      .toBe(1);
+    const [started] = await sent(page, "agent.start");
+    if (launch === "plan") {
+      expect(started?.args.expect_account_id).toBe(spare);
+      expect(started?.args).not.toHaveProperty("account_id");
+    } else if (launch === "picked") {
+      expect(started?.args.account_id).toBe(spare);
+      expect(started?.args).not.toHaveProperty("expect_account_id");
+    } else {
+      expect(started?.args).not.toHaveProperty("account_id");
+      expect(started?.args).not.toHaveProperty("expect_account_id");
+    }
+  });
+}
 
 test("@chromium the wizard chooses an existing folder and keeps it when the dialog is closed", async ({
   page,
