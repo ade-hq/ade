@@ -35,7 +35,7 @@ const REQUESTS_LOOK: Duration = Duration::from_millis(20);
 /// when the ones under way ended in time.
 pub(crate) struct CloseTurn {
     _step: OwnedMutexGuard<()>,
-    _alone: Option<OwnedRwLockWriteGuard<()>>,
+    pub(crate) alone: Option<OwnedRwLockWriteGuard<()>>,
 }
 
 impl Service {
@@ -56,10 +56,7 @@ impl Service {
             }
             tokio::time::sleep(REQUESTS_LOOK).await;
         };
-        CloseTurn {
-            _step: step,
-            _alone: alone,
-        }
+        CloseTurn { _step: step, alone }
     }
 
     pub(crate) fn close_behavior(&self) -> Option<CloseBehavior> {

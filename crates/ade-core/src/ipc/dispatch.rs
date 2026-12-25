@@ -545,6 +545,20 @@ impl Service {
             && call.features.window_close;
         let (_exclusive, active) = if window_turn {
             let turn = tokio::runtime::Handle::current().block_on(self.window_close_turn());
+            if turn.alone.is_none() {
+                self.finish_call(
+                    connection,
+                    id,
+                    call.trace,
+                    Err(error(
+                        ErrorCode::Conflict,
+                        "The core is busy. Try closing again.",
+                        true,
+                        json!({}),
+                    )),
+                );
+                return;
+            }
             (Some(turn), None)
         } else {
             let Ok(guard) = self.active_requests.clone().try_read_owned() else {
