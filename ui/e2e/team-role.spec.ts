@@ -1,6 +1,7 @@
 // ADE-843. A role's set and its key can differ. Check what the person sees
 // and the request sent to the control bridge, which does not assign sets.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Locator } from "@playwright/test";
+import { shot } from "./support/core-build";
 import { introductions } from "../src/i18n/introductions/ru";
 import {
   addControlCore,
@@ -461,3 +462,167 @@ test(
     });
   },
 );
+
+for (const width of [390, 800, 1024, 1200, 1440]) {
+  test(
+    `ADE-843 PM frames at ${width}px`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "The PM needs the phone, short tablet, both rail breakpoints and the desktop layout.",
+      },
+    },
+    async ({ page }, info) => {
+      test.setTimeout(90_000);
+      await page.setViewportSize({
+        width,
+        height: width === 800 ? 600 : width === 390 ? 844 : 950,
+      });
+      const frame = async (name: string, target: Locator) => {
+        await expect(target).toBeVisible();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await target.evaluate((element) =>
+          element.scrollIntoView({ block: "center", behavior: "instant" }),
+        );
+        await expect(target).toBeInViewport({ ratio: 1 });
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(`ade-843-${width}-${name}.png`),
+          animations: "disabled",
+        });
+      };
+      const role = fields(page);
+      const form = async (name: string) => {
+        await frame(name, role.who);
+        await frame(name + "-task", role.task);
+        await frame(name + "-start", role.start);
+      };
+      await open(page, { roles: noLead }, "");
+      await frame("overview", addPm(page));
+      await addPm(page).click();
+      await expect(role.who).toHaveText("ПМ");
+      await form("overview-after");
+      await role.form
+        .getByRole("button", { name: "Отмена", exact: true })
+        .click();
+      await frame("agents", addPm(page));
+      await addPm(page).click();
+      await expect(role.who).toHaveText("ПМ");
+      await form("agents-after");
+      await role.start.click();
+      await expect(role.form).toBeHidden();
+      await frame(
+        "pm-started",
+        page.locator(".agent-row").filter({ hasText: "ПМ" }),
+      );
+      await page.goto(`/?project=${teamId}&tab=agents`);
+      await add(page);
+      await role.area("Разработка").check();
+      await expect(role.who).toHaveText("Лид");
+      await form("development-after");
+      await role.start.click();
+      await expect(role.form).toBeHidden();
+      await frame(
+        "lead-started",
+        page.locator(".agent-row").filter({ hasText: "Разработка" }),
+      );
+    },
+  );
+
+  test(
+    `ADE-843 removal frames at ${width}px`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "The question and its buttons must be legible on phone, short tablet, both rail breakpoints and desktop.",
+      },
+    },
+    async ({ page }, info) => {
+      await page.setViewportSize({
+        width,
+        height: width === 800 ? 600 : width === 390 ? 844 : 950,
+      });
+      const capture = async (name: string) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(`ade-843-${width}-${name}.png`),
+          animations: "disabled",
+        });
+      };
+      await open(
+        page,
+        { roles: pm },
+        `&tab=terminals&terminal=${workerTerminal}`,
+      );
+      const header = page.locator(".project-terminals .role-tab-header");
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      const remove = header.getByRole("button", {
+        name: "Удалить роль",
+        exact: true,
+      });
+      await expect(remove).toBeVisible();
+      await capture("tab-menu");
+      await remove.click();
+      const question = header.locator(".role-tab-remove");
+      await expect(question).toContainText(warning);
+      await question.scrollIntoViewIfNeeded();
+      await capture("tab-question");
+      await question.getByRole("button", { name: "Отмена" }).click();
+      await expect(question).toHaveCount(0);
+      await capture("tab-cancelled");
+    },
+  );
+
+  test(
+    `ADE-843 waiting PM frames at ${width}px`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "The waiting row stacks at narrow widths and is a table at desktop widths.",
+      },
+    },
+    async ({ page }, info) => {
+      await page.setViewportSize({
+        width,
+        height: width === 800 ? 600 : width === 390 ? 844 : 950,
+      });
+      const waiting = roles.map((role) =>
+        role.id === leadRole
+          ? {
+              ...role,
+              key: "pm",
+              title: "ПМ",
+              control: { ...role.control!, set: "pm" as const },
+            }
+          : role,
+      );
+      await open(page, { roles: waiting });
+      const button = page.getByRole("button", { name: "Убрать роль «ПМ»" });
+      const capture = async (name: string) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(`ade-843-${width}-${name}.png`),
+          animations: "disabled",
+        });
+      };
+      await button.scrollIntoViewIfNeeded();
+      await capture("waiting");
+      await button.click();
+      const question = page.locator(".roster-item .core-confirm");
+      await expect(question).toContainText(warning);
+      await question.scrollIntoViewIfNeeded();
+      await capture("waiting-question");
+      await question.getByRole("button", { name: "Отмена" }).click();
+      await expect(question).toHaveCount(0);
+      await capture("waiting-cancelled");
+    },
+  );
+}
