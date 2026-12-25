@@ -1092,6 +1092,8 @@ async fn strata_rollback(
     packages: &StrataPackages,
     settings: &ServingSettings,
 ) -> Result<(), EngineFailure> {
+    let running = adapter.settings().cloned();
+    adapter.stop().map_err(strata_failure)?;
     if packages
         .inventory()
         .map_err(EngineFailure::from)?
@@ -1100,8 +1102,6 @@ async fn strata_rollback(
     {
         return Err(Failure::PackageMissing.into());
     }
-    let running = adapter.settings().cloned();
-    adapter.stop().map_err(strata_failure)?;
     let result = adapter
         .start_build(settings, StartPackage::Previous)
         .await
