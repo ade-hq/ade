@@ -1,10 +1,12 @@
 // ADE-843. A role's set and its key can differ. Check what the person sees
 // and the request sent to the control bridge, including the set implied by a key.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Locator } from "@playwright/test";
+import { shot } from "./support/core-build";
 import { introductions } from "../src/i18n/introductions/ru";
 import {
   addControlCore,
   ahead,
+  ago,
   controlRequests,
   leadRole,
   roles,
@@ -499,3 +501,322 @@ test(
     expect(second).not.toHaveProperty("control");
   },
 );
+
+const frameTerminals = terminals.map((terminal) => ({
+  ...terminal,
+  agent: {
+    ...terminal.agent!,
+    state: "running" as const,
+    session: {
+      ...terminal.agent!.session,
+      verification: "verified" as const,
+      resumable: true,
+    },
+  },
+}));
+const frameRoles = roles.map((role) =>
+  role.terminal_id
+    ? {
+        ...role,
+        state: "running" as const,
+        session: frameTerminals.find((tab) => tab.id === role.terminal_id)!
+          .agent.session,
+        control: {
+          ...role.control!,
+          started_by: { kind: "owner" as const },
+          keep: null,
+          launch: {
+            ...role.control!.launch!,
+            state: "brief_running" as const,
+            evidence: "UserPromptSubmit",
+            reason: undefined,
+          },
+        },
+      }
+    : role,
+);
+const frameSetup: Partial<ControlSetup> = {
+  teamFrames: true,
+  terminals: frameTerminals,
+  ci: {
+    state: "ready",
+    runs: [
+      {
+        number: 28,
+        workflow: "CI",
+        branch: "main",
+        head_sha: "a".repeat(40),
+        status: "passed",
+        started_at: ago(12),
+        duration_seconds: 120,
+      },
+    ],
+  },
+  usageLimits: {
+    as_of: ago(0),
+    fresh_ms: 600_000,
+    next_change_at: null,
+    accounts: [
+      {
+        account_id: mainAccount,
+        client: "claude_code",
+        label: "Claude, основной",
+        kind: "subscription",
+        is_default: true,
+        sign_in: "signed_in",
+        reading: {
+          state: "fresh",
+          source: "claude_statusline",
+          read_at: ago(2),
+          completeness: "complete",
+          headline: null,
+          windows: [
+            {
+              name: "five_hour",
+              class: "five_hour",
+              used_percent: 32,
+              reached: false,
+              resets_at: ahead(90),
+              window_minutes: 300,
+              ends_at: ahead(90),
+              ends_by: "reset",
+              state: "current",
+            },
+          ],
+        },
+        projects: [
+          { project_id: teamId, name: "Платёжный шлюз", relations: ["bound"] },
+        ],
+      },
+    ],
+  },
+};
+for (const width of [390, 800, 1024, 1200, 1440]) {
+  test(
+    `ADE-843 PM frames at ${width}px`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "The PM needs the phone, short tablet, both rail breakpoints and the desktop layout.",
+      },
+    },
+    async ({ page }, info) => {
+      test.setTimeout(90_000);
+      await page.setViewportSize({
+        width,
+        height: width === 800 ? 600 : width === 390 ? 844 : 950,
+      });
+      const frame = async (name: string, target: Locator) => {
+        await expect(target).toBeVisible();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await target.evaluate((element) =>
+          element.scrollIntoView({ block: "center", behavior: "instant" }),
+        );
+        await expect(target).toBeInViewport({ ratio: 1 });
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(`ade-843-${width}-${name}.png`),
+          animations: "disabled",
+        });
+      };
+      const role = fields(page);
+      const form = async (name: string) => {
+        await frame(name + "-name", role.name);
+        await frame(name, role.who);
+        await frame(name + "-task", role.task);
+        await frame(name + "-start", role.start);
+      };
+      await open(
+        page,
+        {
+          ...frameSetup,
+          roles: frameRoles.filter((role) => role.id !== leadRole),
+          launches: ["started", "started"],
+        },
+        "",
+      );
+
+      await addPm(page).click();
+      await expect(role.who).toHaveText("ПМ");
+      await form("overview-after");
+      await role.form
+        .getByRole("button", { name: "Отмена", exact: true })
+        .click();
+
+      await addPm(page).click();
+      await expect(role.who).toHaveText("ПМ");
+      await form("agents-after");
+      await role.start.click();
+      await expect(role.form).toBeHidden();
+      await frame(
+        "pm-started",
+        page.locator(".agent-row").filter({ hasText: "ПМ" }),
+      );
+      await page.goto(`/?project=${teamId}&tab=agents`);
+      await add(page);
+      await frame("add-role", role.area("Разработка"));
+      await role.area("Разработка").check();
+      await expect(role.who).toHaveText("Лид");
+      await form("development-after");
+      await frame("development-choice", role.who);
+      await role.who.click();
+      await expect(role.form.getByRole("option")).toHaveCount(4);
+      await shot(page, {
+        path: info.outputPath(`ade-843-${width}-development-options.png`),
+        animations: "disabled",
+      });
+      await page.keyboard.press("Escape");
+      await role.start.click();
+      await expect(role.form).toBeHidden();
+      await frame(
+        "lead-started",
+        page.locator(".agent-row").filter({ hasText: "Разработка" }),
+      );
+    },
+  );
+
+  test(
+    `ADE-843 role read frames at ${width}px`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "The blank field, reason and retry button must fit the project panel across both rail breakpoints.",
+      },
+    },
+    async ({ page }, info) => {
+      await page.setViewportSize({
+        width,
+        height: width === 800 ? 600 : width === 390 ? 844 : 950,
+      });
+      await addLateAnswers(page, "role.list");
+      await refuseFromLoad(page, ["role.list"]);
+      await open(page, { ...frameSetup, roles: pm });
+      await answerIsLate(page);
+      const role = await add(page);
+      const capture = async (name: string) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await role.form
+          .locator(".team-role-field")
+          .evaluate((element) =>
+            element.scrollIntoView({ block: "center", behavior: "instant" }),
+          );
+        await expect(role.form.locator(".team-role-field")).toBeInViewport({
+          ratio: 1,
+        });
+        await shot(page, {
+          path: info.outputPath(`ade-843-${width}-${name}.png`),
+          animations: "disabled",
+        });
+      };
+      await expect(role.who).toHaveAccessibleDescription(
+        "Читаем роли проекта…",
+      );
+      await capture("reading");
+      await releaseAnswers(page);
+      await expect(role.who).toHaveAccessibleDescription(
+        "Роли не загрузились.",
+      );
+      await capture("read-failed");
+      await refuseNoMore(page, "role.list");
+      await role.form
+        .getByRole("button", { name: "Повторить", exact: true })
+        .click();
+      await expect(role.who).toHaveText("Исполнитель");
+      await capture("read-done");
+    },
+  );
+  if (width !== 800) continue;
+  test(
+    `ADE-843 removal frames at ${width}px`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "The question and its buttons must be legible on phone, short tablet, both rail breakpoints and desktop.",
+      },
+    },
+    async ({ page }, info) => {
+      await page.setViewportSize({
+        width,
+        height: width === 800 ? 600 : width === 390 ? 844 : 950,
+      });
+      const capture = async (name: string) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(`ade-843-${width}-${name}.png`),
+          animations: "disabled",
+        });
+      };
+      await open(
+        page,
+        {
+          ...frameSetup,
+          roles: frameRoles.map((role) =>
+            role.id === workerRole
+              ? {
+                  ...role,
+                  title: "ПМ",
+                  key: "pm",
+                  control: { ...role.control!, set: "pm" },
+                }
+              : role,
+          ),
+          dialogueTurn: null,
+          dialogueItems: [
+            {
+              kind: "message",
+              offset: 0,
+              n: 0,
+              at: ago(1),
+              role: "assistant",
+              text: "Я ПМ проекта. С чего начнём?",
+              truncated: false,
+            },
+          ],
+          terminals: frameTerminals.map((terminal) =>
+            terminal.id === workerTerminal
+              ? {
+                  ...terminal,
+                  title: "ПМ",
+                  title_user: "ПМ",
+                }
+              : terminal,
+          ),
+        },
+        `&tab=terminals&terminal=${workerTerminal}`,
+      );
+      const header = page.locator(".project-terminals .role-tab-header");
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      const remove = header.getByRole("button", {
+        name: "Удалить роль",
+        exact: true,
+      });
+      await expect(remove).toBeVisible();
+      await remove.scrollIntoViewIfNeeded();
+      await capture("tab-menu");
+      await remove.click();
+      const question = header.locator(".role-tab-remove");
+      await expect(question).toContainText(warning);
+      await question.scrollIntoViewIfNeeded();
+      await capture("tab-question");
+      await question.getByRole("button", { name: "Отмена" }).click();
+      await expect(question).toHaveCount(0);
+      await capture("tab-cancelled");
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await remove.click();
+      await question.getByRole("button", { name: "Удалить роль" }).click();
+      await expect(header.locator(".role-tab-remove")).toHaveCount(0);
+      await page.getByRole("tab", { name: "Агенты", exact: true }).click();
+      await expect(addPm(page)).toBeVisible();
+      await addPm(page).scrollIntoViewIfNeeded();
+      await capture("tab-removed");
+    },
+  );
+}
