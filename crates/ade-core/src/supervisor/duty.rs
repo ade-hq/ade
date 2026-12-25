@@ -441,16 +441,22 @@ fn classify(
     if mark.stop.is_some() {
         return Ok(None);
     }
-    let gate_stop = store
-        .claude_generation(&generation.terminal_id, generation.n)?
+    let adapter = store.claude_generation(&generation.terminal_id, generation.n)?;
+    let gate_stop = adapter
+        .as_ref()
         .is_some_and(|adapter| adapter.binding.gate_stop.is_some());
+    // A person stopped the agent at this limit and resumed it without a word: it stood there, and
+    // that stop is still the person's.
+    let persons = adapter.is_some_and(|adapter| adapter.stood_where_a_person_stopped());
     let drain = drains.get(&(generation.terminal_id.clone(), generation.n));
     // A verified limit stop takes precedence: the gate's stop is an ADE stop,
     // and an owner's stop of a role sitting at its limit is still the owner's.
     // The limit is the one the generation held when it ended, recorded before
     // the adapter's end cleared it, or when an orderly drain began.
     let limit = gate_stop
-        || (reason != EndReason::Closed && (at_limit || mark.at_limit || drain == Some(&true)))
+        || (reason != EndReason::Closed
+            && !persons
+            && (at_limit || mark.at_limit || drain == Some(&true)))
         // The core stopped the role at its limit to restart it, and the start failed.
         || (reason == EndReason::SpawnFailed
             && store.restarted_by_core(&policy.role_id, generation.n)?);
@@ -470,6 +476,22 @@ fn classify(
         }
     };
     Ok(policy.switch(cause).then_some(cause))
+}
+
+/// Whether the agent worked or stood idle in `generation` when adehq was restarted. One that a
+/// limit, a ceiling or a share had stopped keeps waiting: a restart is no way round them. The
+/// episode's own cause does not tell, since it stays when a later generation meets its limit.
+pub(crate) fn ran_before_restart(
+    store: &Store,
+    episode: &Episode,
+    generation: u64,
+) -> Result<bool> {
+    let terminal = &episode.terminal_id;
+    Ok(episode.cause == RecoveryCause::Reboot
+        && !store.recovery_mark(terminal, generation)?.at_limit
+        && store
+            .claude_generation(terminal, generation)?
+            .is_some_and(|adapter| !adapter.stopped_by_plan()))
 }
 
 /// An unexpected nonzero or signaled exit. An unknown status stays undecided.

@@ -27,6 +27,7 @@ mod compaction;
 mod listening;
 mod own_command;
 mod raised;
+mod unread;
 mod warnings;
 
 const MINUTE: i64 = 60_000;
@@ -138,7 +139,7 @@ impl Work {
         self.notices(core, "worker_stopped")
     }
 
-    fn notices(&self, core: &Core, event: &str) -> Vec<(Value, String)> {
+    pub(super) fn notices(&self, core: &Core, event: &str) -> Vec<(Value, String)> {
         let db = core.db();
         let mut rows = db
             .prepare(
@@ -704,7 +705,7 @@ async fn a_start_that_nothing_confirms_is_told_as_its_wait_begins_and_ends_with_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_process_that_ends_is_told_at_once_and_a_stop_by_the_owner_is_not() {
+async fn a_process_that_ends_and_a_stop_by_the_owner_are_each_told_once() {
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     Mortal::install(&mut core);
     let mut team = Team::of(&core).await;
@@ -726,8 +727,11 @@ async fn a_process_that_ends_is_told_at_once_and_a_stop_by_the_owner_is_not() {
     let what = "Its process ended and the task is not handed in.";
     work.told_once(&core, &record, &work.notice("worker", what, at, None, at));
 
-    assert_eq!(ordered.ended(&core), Value::Null);
-    assert!(ordered.rows(&core).is_empty() && ordered.told(&core).is_empty());
+    let at = millis(&ordered.ended(&core)["at"]);
+    let record =
+        json!({"reason": "stopped_by_person", "evidence": "process_exit", "at": timestamp(at)});
+    let notice = ordered.notice("stopped", "The person stopped it.", at, None, at);
+    ordered.told_once(&core, &record, &notice);
 }
 
 /// A window hears that the task changed, reads it as it does after every such event, and finds this
@@ -754,7 +758,8 @@ async fn is_shown(window: &mut Client, reads: &mut Client, work: &Work, stop: &V
     }
 }
 
-/// The reset of a limit, and whether the client goes on by itself, become known later.
+/// The reset of a limit becomes known later. Claude Code can go on by itself after it, and nothing
+/// that it reports says whether it will.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limit_is_told_at_once_and_what_is_learned_later_reaches_only_the_windows() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -772,8 +777,8 @@ async fn a_limit_is_told_at_once_and_what_is_learned_later_reaches_only_the_wind
     let shown = json!(worker.adapter(&core).binding.state_since);
     let at = millis(&work.ended(&core)["at"]);
     let record = json!({"reason": "at_limit", "evidence": "adapter_state", "at": timestamp(at),
-        "until": timestamp(first * 1000), "goes_on": true});
-    let what = "Its usage limit is used up. It goes on by itself after the reset.";
+        "until": timestamp(first * 1000)});
+    let what = "Its usage limit is used up.";
     let notice = work.notice("worker", what, millis(&shown), Some(first * 1000), at);
     work.told_once(&core, &record, &notice);
 
@@ -785,10 +790,14 @@ async fn a_limit_is_told_at_once_and_what_is_learned_later_reaches_only_the_wind
     known["until"] = json!(timestamp(second * 1000));
     worker.shows_limit(&core, second);
     is_shown(&mut window, &mut team.owner, &work, &known).await;
-    known.as_object_mut().unwrap().remove("goes_on");
     let idle = json!({"notification_type": "idle_prompt"});
     worker.reports(&core, "Notification", idle);
-    is_shown(&mut window, &mut team.owner, &work, &known).await;
+    until("the idle report", || {
+        worker.adapter(&core).binding.idle_confirmed_at.is_some()
+    })
+    .await;
+    worker.looks(&core, now());
+    assert_eq!(work.ended(&core), known);
     worker.looks(&core, now() + 10 * MINUTE);
     assert_eq!(work.ended(&core), known);
     assert_eq!(work.rows(&core), [record]);

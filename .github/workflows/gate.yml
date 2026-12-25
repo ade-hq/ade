@@ -347,15 +347,31 @@ jobs:
       WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps: *browser-steps
 
+  # One job per browser: each builds the wasm and the phone site itself, since a
+  # build handed over would only make the two wait for a third job. The limits
+  # are 1.25 times the slowest measured run of each browser, build included; a
+  # job has two minutes more than its step, for the setup and the uploads.
   phone:
-    name: Build phone wasm and run phone e2e
+    name: Build phone wasm and run phone e2e (${{ matrix.name }})
     needs: plan
     if: >-
       github.repository == 'ade-hq/ade' && (
       (needs.plan.outputs.lane == 'full' && needs.plan.outputs.skip-phone != 'true') ||
       needs.plan.outputs.job == 'phone')
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: ${{ matrix.job-minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: chromium
+            name: Chromium
+            step-minutes: 14
+            job-minutes: 16
+          - engine: webkit
+            name: WebKit
+            step-minutes: 18
+            job-minutes: 20
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -368,21 +384,20 @@ jobs:
       - *restore-bun
       - *install
       - *pull-playwright
-      # phone-e2e.sh builds the wasm and the phone site once, then runs the
-      # phone e2e through the local relay for both Chromium and WebKit, so one
-      # shared job covers both browsers without building twice.
       - name: Build phone wasm and run phone e2e through a local relay
-        timeout-minutes: 23
+        timeout-minutes: ${{ matrix.step-minutes }}
         shell: bash
+        env:
+          PHONE_ENGINE: ${{ matrix.engine }}
         run: |
           export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
-          bun run e2e:phone
+          bun run e2e:phone "$PHONE_ENGINE"
 
       - name: Upload phone e2e screenshots
         if: always()
         uses: *upload-browser-artifact
         with:
-          name: ade-phone-screenshots-attempt-${{ github.run_attempt }}
+          name: ade-phone-${{ matrix.engine }}-screenshots-attempt-${{ github.run_attempt }}
           path: artifacts/phone/**/*.png
           if-no-files-found: ignore
           retention-days: 7
@@ -394,7 +409,7 @@ jobs:
         if: failure()
         uses: *upload-browser-artifact
         with:
-          name: ade-phone-traces-attempt-${{ github.run_attempt }}
+          name: ade-phone-${{ matrix.engine }}-traces-attempt-${{ github.run_attempt }}
           path: artifacts/phone/**/trace.zip
           if-no-files-found: ignore
           retention-days: 7

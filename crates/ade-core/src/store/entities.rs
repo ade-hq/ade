@@ -367,7 +367,7 @@ pub(super) fn apply_changes(
             }
             Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
             Change::PutMail(mail) => super::tasks::insert_mail(connection, mail)?,
-            Change::PutAnswered(answered) => super::tasks::put_answered(connection, answered)?,
+            Change::PutPlainNotice(notice) => super::tasks::put_plain_notice(connection, notice)?,
             Change::OwnerRound(proposal) => super::owner_pages::insert_round(connection, proposal)?,
             Change::OwnerVerdict(id, round, verdict, mail) => {
                 super::owner_pages::insert_verdict(connection, id, *round, verdict, *mail)?
@@ -388,7 +388,7 @@ pub(super) fn apply_changes(
             }
             Change::PutProjectRun(run) => super::project_run::run(connection, run)?,
             Change::RemoveProjectRoles { project_id, at } => {
-                super::tasks::remove_holders(connection, Some(project_id), None, None, *at)?;
+                super::tasks::remove_holders(connection, Some(project_id), None, None, false, *at)?;
                 connection.execute(
                     "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL,
                        introduction = NULL
@@ -482,8 +482,11 @@ pub(super) fn apply_changes(
             Change::ClearRoleAccounts(role) => {
                 connection.execute("DELETE FROM role_accounts WHERE role_id = ?1", [role])?;
             }
+            Change::PersonEndsWork { role, at } => {
+                super::tasks::remove_holders(connection, None, Some(role), None, true, *at)?;
+            }
             Change::RemoveRole { role, by, at } => {
-                super::tasks::remove_holders(connection, None, Some(role), *by, *at)?;
+                super::tasks::remove_holders(connection, None, Some(role), *by, false, *at)?;
                 connection.execute(
                     "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL,
                        introduction = NULL WHERE id = ?1",
@@ -504,7 +507,7 @@ pub(super) fn apply_changes(
                 super::creations::put_introduction(connection, role, text)?
             }
             Change::RemoveWaitingRole { role, by, at } => {
-                super::tasks::remove_holders(connection, None, Some(role), *by, *at)?;
+                super::tasks::remove_holders(connection, None, Some(role), *by, false, *at)?;
                 super::creations::remove_waiting_role(connection, role, *at)?;
                 super::tasks::fail_removed_mail(connection, *at)?;
             }

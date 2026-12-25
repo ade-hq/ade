@@ -10,21 +10,22 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    Millis, Store, StoreError, TerminalRecord,
+    EndReason, GenerationRecord, Millis, Store, StoreError, TerminalRecord,
     entities::{from_json, from_text, read_many, sqlite_integer, unsigned},
 };
 use crate::{
-    agents::{opencode::choice::Model, overload::Overload},
+    agents::{opencode::choice::Model, overload::Overload, turn_end::ToldUnread},
     claude::{
-        Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope, Transcript,
-        UsageRecord, compaction,
+        CarriedLimit, Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope,
+        Transcript, UsageRecord, compaction,
     },
     pick::{Allowed, CAPACITY_BLOCK_MS, CapacityBlock},
     supervisor::now,
     wire::{
         accounts::AccountBinding,
         agents::{
-            AccountClient, AdapterNote, AdapterSession, AdapterSessionMode, AdapterVerification,
+            AccountClient, AdapterNote, AdapterSession, AdapterSessionMode, AdapterState,
+            AdapterVerification,
         },
         control::CompactionReread,
         terminals::{Shell, State, Survivors},
@@ -330,6 +331,9 @@ impl Store {
             Vec::new()
         };
         state.profile.require_current()?;
+        let account = plan.recorded["account_id"].as_str();
+        state.carried_limit = self.limit_still_stood_at(terminal, &state, account)?;
+        state.turn.told_unread = self.unread_told_before(terminal, &state)?;
         let mut recorded = plan.recorded.clone();
         recorded["adapter"] = serde_json::to_value(&state)?;
         Ok(PreparedLaunch {
@@ -338,6 +342,101 @@ impl Store {
             recorded,
             boundaries,
         })
+    }
+
+    /// What the person was told of an unread letter while this session stood in its last generation.
+    fn unread_told_before(
+        &self,
+        terminal: &str,
+        launch: &Generation,
+    ) -> Result<Option<ToldUnread>, StoreError> {
+        let binding = &launch.binding;
+        if binding.session_mode != AdapterSessionMode::Resume || launch.generation < 2 {
+            return Ok(None);
+        }
+        let past = self.claude_generation(terminal, launch.generation - 1)?;
+        Ok(past
+            .filter(|past| {
+                past.binding.client == binding.client
+                    && past.binding.session.id == binding.session.id
+            })
+            .and_then(|past| past.turn.told_unread))
+    }
+
+    /// The limit that the session of this launch stood at when it last worked, if nothing tells the
+    /// agent to go on now. The resumed client says nothing of it (recovery.md, a role that stands at
+    /// its limit).
+    fn limit_still_stood_at(
+        &self,
+        terminal: &str,
+        launch: &Generation,
+        account: Option<&str>,
+    ) -> Result<Option<CarriedLimit>, StoreError> {
+        let binding = &launch.binding;
+        if binding.client != AccountClient::ClaudeCode
+            || binding.session_mode != AdapterSessionMode::Resume
+            || launch.prompt_passed()
+            // A recovery has decided about its line, and the wait `resumed_idle` follows that.
+            || launch.continuation.is_some()
+        {
+            return Ok(None);
+        }
+        let mut by_person = false;
+        let mut resets_at = None;
+        for n in (1..launch.generation).rev() {
+            let (Some(row), Some(past)) = (
+                self.generation(terminal, n)?,
+                self.claude_generation(terminal, n)?,
+            ) else {
+                return Ok(None);
+            };
+            if past.binding.client != binding.client
+                || past.binding.session.id != binding.session.id
+            {
+                return Ok(None);
+            }
+            // The same that keeps the recovery away (duty.rs, `classify`).
+            let mark = self.recovery_mark(terminal, n)?;
+            by_person |= mark.stop.is_some()
+                || (row.end_reason == Some(EndReason::Closed)
+                    && !past.stopped_by_plan()
+                    && !self.ended_by_move(&row)?);
+            let bound = self.claude_account(terminal, n)?;
+            let same = bound.is_some_and(|bound| Some(bound.account_id.as_str()) == account);
+            if same {
+                resets_at = resets_at.or(mark.resets_at);
+            }
+            // One that saw no turn leaves the session where it stood.
+            if !past.began_turn() {
+                continue;
+            }
+            if !same || past.ended_in != Some(AdapterState::AtLimit) {
+                return Ok(None);
+            }
+            let since = past.turn.end.as_ref().map(|end| end.at).or(row.ended_at);
+            return Ok(resets_at.zip(since).map(|(resets_at, since)| CarriedLimit {
+                generation: n,
+                since,
+                resets_at,
+                by_person,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Whether a move to another account ended this generation, on either side of it. A move ends
+    /// them as `closed` too, and while it runs nothing else does so without a mark of its own. A
+    /// relaunch on another account is recorded as a move with its operation, and it stays the order
+    /// of whoever asked for it.
+    fn ended_by_move(&self, ended: &GenerationRecord) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM account_moves
+             WHERE terminal_id = ?1 AND generation <= ?2 AND created_at <= ?3
+               AND (finished_at IS NULL OR finished_at >= ?3)
+               AND NOT (trigger = 'relaunch' AND op_id IS NOT NULL))",
+            params![ended.terminal_id, sqlite_integer(ended.n)?, ended.ended_at],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn claude_account(
@@ -515,6 +614,22 @@ impl Store {
                 sqlite_integer(generation)?,
                 serde_json::to_string(&plan)?
             ],
+        )?;
+        Ok(())
+    }
+
+    /// The person's stop of an agent that ran, from before it ends: whoever gave out its work hears
+    /// who did it, also when the core ends in between.
+    pub(crate) fn mark_stopped_by_person(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE generations
+             SET launch = json_set(launch, '$.adapter.stopped_by_person', json('true'))
+             WHERE terminal_id = ?1 AND n = ?2 AND json_type(launch, '$.adapter') = 'object'",
+            params![terminal, sqlite_integer(generation)?],
         )?;
         Ok(())
     }

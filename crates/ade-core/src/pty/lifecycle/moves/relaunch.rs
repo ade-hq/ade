@@ -5,6 +5,7 @@ use std::sync::MutexGuard;
 
 use super::*;
 use crate::{
+    accounts::claude_usage::PROOF_MS,
     control::approvals::Request as ApprovalRequest,
     pty::lifecycle::roles::roles_approval::LaunchApproval,
     wire::{
@@ -326,6 +327,15 @@ struct Pending<'a> {
     session: &'a Session,
 }
 
+/// What the wait does next, once it has let go of the locks.
+enum Next {
+    /// The agent is ready to be stopped, and the target has not been asked, or too long ago.
+    Ask {
+        stopped: bool,
+    },
+    Sleep(Duration),
+}
+
 impl Pending<'_> {
     fn admit(
         &self,
@@ -339,12 +349,14 @@ impl Pending<'_> {
             .service
             .pty
             .project_role_operations(&src.role.project_id);
+        // When the target last passed, and whether the agent had been stopped before the question.
+        let mut asked: Option<(i64, bool)> = None;
         loop {
             self.service.pty.check_stopping()?;
             if self.service.window_close_pending() {
                 return Err(crate::ipc::Fault::ShuttingDown.into_error());
             }
-            let remaining = {
+            let next = {
                 let _order = operations.lock().expect("role operations poisoned");
                 let _fence = self
                     .session
@@ -352,7 +364,8 @@ impl Pending<'_> {
                     .lock()
                     .expect("PTY lifecycle poisoned");
                 let process = self.session.running();
-                let adapter = {
+                let fresh = asked.is_some_and(|(at, _)| (0..=PROOF_MS).contains(&(now() - at)));
+                let (adapter, stopped) = {
                     let db = self.store.lock().expect("store poisoned");
                     let row = terminal(&db, &src.row.id)?;
                     ensure_open(&row)?;
@@ -365,49 +378,67 @@ impl Pending<'_> {
                         return Err(not_resumable("unverified"));
                     }
                     check_lease(&db, &role, &row, binding, true)?;
-                    db.claude_generation(&row.id, row.generation)
+                    let mark = db
+                        .recovery_mark(&row.id, row.generation)
+                        .map_err(store_failure)?;
+                    let stopped = mark.stop.is_some();
+                    // A stop wins over a relaunch that was asking (accounts.md 5.4).
+                    if stopped && asked.is_some_and(|(_, before)| !before) {
+                        return Err(error(
+                            ErrorCode::Interrupted,
+                            "The relaunch was interrupted",
+                            true,
+                            json!({"phase": "waiting_idle"}),
+                        ));
+                    }
+                    let adapter = db
+                        .claude_generation(&row.id, row.generation)
                         .map_err(store_failure)?
-                        .ok_or_else(internal)?
+                        .ok_or_else(internal)?;
+                    (adapter, stopped)
                 };
-                let Some(process) = process else {
-                    return self.admit_ready(launch, &adapter, None);
-                };
-                let last_write = process.writer.last_write();
-                let held = if wait_ms == 0 {
-                    process.writer.hold_for_handover();
+                // The agent keeps its input while the target is asked.
+                let ready = process.as_ref().is_none_or(|process| {
+                    let last_write = process.writer.last_write();
+                    if wait_ms != 0 {
+                        return crate::pty::rest::stands(&adapter, &process.writer, last_write)
+                            && process.writer.check_handover_idle(last_write, fresh);
+                    }
+                    if fresh {
+                        process.writer.hold_for_handover();
+                    }
                     true
-                } else {
-                    crate::pty::rest::stands(&adapter, &process.writer, last_write)
-                        && process.writer.check_handover_idle(last_write, true)
-                };
-                if held {
-                    return self.admit_ready(launch, &adapter, Some(InputHold(process)));
+                });
+                if ready && fresh {
+                    return self.admit_ready(launch, &adapter, process.map(InputHold));
                 }
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(crate::pty::rest::not_idle(&adapter, &process.writer));
+                match process.filter(|_| !ready) {
+                    None => Next::Ask { stopped },
+                    Some(process) => {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            return Err(crate::pty::rest::not_idle(&adapter, &process.writer));
+                        }
+                        Next::Sleep(remaining)
+                    }
                 }
-                remaining
             };
-            std::thread::sleep(remaining.min(MONITOR_INTERVAL));
+            match next {
+                Next::Sleep(remaining) => std::thread::sleep(remaining.min(MONITOR_INTERVAL)),
+                Next::Ask { stopped } => {
+                    self.ask_target(launch)?;
+                    let before = asked.map_or(stopped, |(_, before)| before);
+                    asked = Some((now(), before));
+                }
+            }
         }
     }
 
-    /// Called with the project and lifecycle locks and, for a running
-    /// generation, the writer hold already in place.
-    fn admit_ready(
-        &self,
-        launch: &mut Launch,
-        adapter: &Generation,
-        hold: Option<InputHold>,
-    ) -> Result<(MoveRecord, Option<i64>, Option<InputHold>)> {
+    fn target_request(&self, launch: &Launch) -> Result<TargetRequest<'_>> {
         let src = self.source;
-        let permission = {
-            let mut role = live_role(&self.store.lock().expect("store poisoned"), &src.role.id)?;
-            launch.preferences(&mut role, false);
-            role.permission()
-        };
-        let request = TargetRequest {
+        let mut role = live_role(&self.store.lock().expect("store poisoned"), &src.role.id)?;
+        launch.preferences(&mut role, false);
+        Ok(TargetRequest {
             role_key: &src.role.id,
             source: &src.account,
             target: self.target,
@@ -416,17 +447,39 @@ impl Pending<'_> {
             project: Some(&src.role.project_id),
             confirm_spend: false,
             billing: None,
-            permission,
-        };
-        if let Some(pick) = &launch.pick {
+            permission: role.permission(),
+        })
+    }
+
+    /// The whole rule of accounts.md 5.3. Its client can take a quarter of a minute to answer, so
+    /// this is called with no lock held.
+    fn ask_target(&self, launch: &Launch) -> Result<()> {
+        let request = self.target_request(launch)?;
+        if launch.pick.is_some() {
             self.service.admit_managed_move_target(&request)?;
+        } else {
+            self.service.admit_move_target(&request)?;
+        }
+        Ok(())
+    }
+
+    /// Called with the project and lifecycle locks, a target that passed `ask_target` and, for a
+    /// running generation, the writer hold already in place.
+    fn admit_ready(
+        &self,
+        launch: &mut Launch,
+        adapter: &Generation,
+        hold: Option<InputHold>,
+    ) -> Result<(MoveRecord, Option<i64>, Option<InputHold>)> {
+        let src = self.source;
+        self.service
+            .recheck_move_target(&self.target_request(launch)?)?;
+        if let Some(pick) = &launch.pick {
             pick.recheck(
                 self.service,
                 &self.store.lock().expect("store poisoned"),
                 None,
             )?;
-        } else {
-            self.service.admit_move_target(&request)?;
         }
         let mut db = self.store.lock().expect("store poisoned");
         if let Some(approval) = &launch.approval {

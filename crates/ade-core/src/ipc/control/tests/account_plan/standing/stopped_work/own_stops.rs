@@ -3,12 +3,14 @@
 //! account left the plan, and after a move of adehq's own that failed.
 use super::*;
 
+mod after_reset;
 mod command;
 
 const CEILING: &str = "adehq stopped it: its account reached the ceiling that the person set.";
 const SHARE: &str = "adehq stopped it: the project used up its limit on the account.";
 const REMOVED: &str = "adehq stopped it: its account was taken out of the project's plan. \
                        It does not go on by itself.";
+const BY_PERSON: &str = "The person stopped it.";
 
 /// A worker on the first account, with a task and with its turn over.
 pub(super) struct Worker {
@@ -188,16 +190,26 @@ async fn an_agent_that_somebody_stopped_or_started_again_is_not_told_as_stopped(
         if order == "agent.relaunch" {
             assert_eq!(last_launch(&core).session, worker.launch.session);
         }
+        let told = (order == "agent.stop").then(|| {
+            let (_, at) = recorded(&core, &worker.work);
+            let record = json!({"reason": "stopped_by_person", "evidence": "process_exit",
+                "at": timestamp(at)});
+            let notice = worker.work.notice("worker", BY_PERSON, at, None, at);
+            worker.work.told_once(&core, &record, &notice);
+            (record, notice)
+        });
         ceiling(&core, &pair.first, 50);
         pair.first.reading(&core, 60, now() + 60 * MINUTE);
         check_gates(&core, &pair.project);
         two_looks(&core).await;
-        told_nothing(&core, &worker.work);
-        if order == "agent.stop" {
-            core.restart();
-            two_looks(&core).await;
+        let Some((record, notice)) = told else {
             told_nothing(&core, &worker.work);
-        }
+            continue;
+        };
+        worker.work.told_once(&core, &record, &notice);
+        core.restart();
+        two_looks(&core).await;
+        worker.work.told_once(&core, &record, &notice);
     }
 }
 
@@ -294,6 +306,34 @@ async fn an_agent_lost_in_a_move_of_the_core_is_told_once_as_one_that_ended() {
     .await;
     let record = json!({"reason": "exited", "evidence": "process_exit"});
     let told = ("Its process ended and the task is not handed in.", None);
+    told_once_for_good(&mut core, &worker.terminal, &worker.work, record, told).await;
+    assert_no_launch(&core);
+}
+
+/// Event: adehq moves the agent off a full account, and the person stops it before the client has
+/// shown its session there. That is the person's stop, also once the move has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_a_person_stops_during_a_move_is_told_once_as_stopped_by_them() {
+    let mut core = looks_often("move_confirm_ms = 60000\n");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    pair.first.reading(&core, 100, now() + 60 * MINUTE);
+    check_gates(&core, &pair.project);
+    assert_resume(&last_launch(&core), &pair.second, &worker.launch);
+    assert!(worker.work.told(&core).is_empty());
+    let args = json!({"role_id": worker.started["role"]["id"], "expect_generation": 2,
+        "grace_ms": 0});
+    ok(&owner.mutation("agent.stop", args, Uuid::now_v7()).await);
+    assert_eq!(worker.work.told(&core).len(), 1, "at once");
+    wait("the end of the move", || {
+        let open = "SELECT count(*) FROM account_moves WHERE finished_at IS NULL";
+        let open: i64 = core.db().query_row(open, [], |row| row.get(0)).unwrap();
+        (open == 0).then_some(())
+    })
+    .await;
+    let record = json!({"reason": "stopped_by_person", "evidence": "process_exit"});
+    let told = (BY_PERSON, None);
     told_once_for_good(&mut core, &worker.terminal, &worker.work, record, told).await;
     assert_no_launch(&core);
 }

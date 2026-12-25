@@ -31,6 +31,7 @@ mod return_stop;
 mod screen;
 mod standing;
 mod turn_processes;
+mod unread;
 pub(crate) use screen::{DEFAULT_HISTORY, MAX_HISTORY};
 mod wait;
 pub(crate) use wait::TerminalWait;

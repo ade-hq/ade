@@ -6,6 +6,8 @@ use std::slice;
 use super::*;
 use crate::pty::tests_hook::Gate;
 
+mod after_reset;
+
 const ENDED: &str = "Its process ended and the task is not handed in.";
 /// The recovery looks twenty times a second and watches an agent for ten minutes.
 const WATCHES: &str = "recovery_confirm_ms = 5000\nrecovery_retry_ms = 10\nrecovery_tick_ms = 50\n";
@@ -317,8 +319,8 @@ async fn a_start_that_is_cut_after_the_telling_tells_and_starts_nothing_twice() 
     assert_no_launch(&team.core);
 }
 
-/// Claude Code goes on after a reset by itself, and it ended with the core. Whether the agent still
-/// goes on is then up to the recovery.
+/// The agent ended with the core at a limit whose reset is known. That stop has been told, and only
+/// the recovery goes on with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_told_at_its_limit_is_told_again_only_when_nobody_goes_on_with_it_now() {
     for recovers in [true, false] {
@@ -346,21 +348,14 @@ async fn an_agent_told_at_its_limit_is_told_again_only_when_nobody_goes_on_with_
         .await;
         let limit = work.ended(&team.core);
         assert_eq!(limit["reason"], "at_limit", "{limit}");
-        assert_eq!(limit["goes_on"], true, "{limit}");
+        let goes_on = if recovers { json!(true) } else { Value::Null };
+        assert_eq!(limit["goes_on"], goes_on, "{limit}");
         for _ in 0..2 {
             team.restarts().await;
             let told = work.told(&team.core);
-            if recovers {
-                assert_eq!(work.ended(&team.core), limit);
-                assert_eq!(work.rows(&team.core), slice::from_ref(&limit));
-                assert_eq!(told.len(), 1, "{told:?}");
-            } else {
-                let (record, notice) = ended(&team.core, &role.terminal, &work, "worker");
-                assert_eq!(work.ended(&team.core), record);
-                assert_eq!(work.rows(&team.core), [limit.clone(), record]);
-                assert_eq!(told.len(), 2, "{told:?}");
-                assert_eq!(told[1].1, notice);
-            }
+            assert_eq!(work.ended(&team.core), limit);
+            assert_eq!(work.rows(&team.core), slice::from_ref(&limit));
+            assert_eq!(told.len(), 1, "{told:?}");
             // The recovery has read that the agent stood at its limit.
             let resets = "recovery_episodes WHERE cause = 'reset' AND closed_at IS NULL";
             assert_eq!(count(&team.core, resets), i64::from(recovers));

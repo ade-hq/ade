@@ -44,6 +44,8 @@ interface Stop {
   /** Instead of a stop: what looks wrong about an agent that runs. */
   warning?: Common_TaskWorkerWarning;
   state?: AgentState;
+  /** What the tab itself waits with. */
+  waits?: Common_Terminal["waits"];
   role?: Text;
   title?: Text;
 }
@@ -110,8 +112,8 @@ const stops: Stop[] = [
     record: { evidence: "adapter_state", until: ahead(150), goes_on: true },
     state: "at_limit",
     words: {
-      ru: "лимит исчерпан, продолжит сам после {time}",
-      en: "limit used up, goes on by itself after {time}",
+      ru: "лимит исчерпан до {time}",
+      en: "limit used up until {time}",
     },
   },
   {
@@ -300,6 +302,7 @@ function world(language: Language, list: readonly Stop[] = stops) {
             },
           }
         : {}),
+      ...(stop.waits ? { waits: stop.waits } : {}),
       agent: {
         ...tab.agent!,
         role_id: roleId(n),
@@ -656,7 +659,9 @@ type Tone = "warn" | "danger";
 const nobodyActs = [
   "не подаёт признаков работы уже {n} мин",
   "агент завершился, adehq запустит его снова",
-  "лимит исчерпан, продолжит сам после {time}",
+  // Twice: with goes_on and without it.
+  "лимит исчерпан до {time}",
+  "лимит исчерпан до {time}",
 ];
 const toneOf = (n: number): Tone =>
   nobodyActs.includes(stops[n]!.words.ru) ? "warn" : "danger";
@@ -1124,3 +1129,363 @@ for (const [language, width] of [
     expect(await brokenDays(note)).toEqual({ days: 2, broken: [] });
     await frame(page, info, `549-tab-${language}-${String(width)}`);
   });
+
+// ADE-742: a usage limit before its reset and after it. Nothing promises that
+// the agent goes on, and after the reset the line is red.
+const atLimits: Stop[] = [
+  {
+    reason: "at_limit",
+    record: { evidence: "adapter_state", until: ahead(150), goes_on: true },
+    state: "at_limit",
+    words: {
+      ru: "лимит исчерпан до {time}",
+      en: "limit used up until {time}",
+    },
+  },
+  {
+    reason: "at_limit",
+    record: { evidence: "adapter_state", until: ago(200), wait_over: true },
+    state: "at_limit",
+    words: {
+      ru: "ожидался сброс лимита ({time}), агент не продолжил",
+      en: "the limit was due to reset ({time}), the agent did not go on",
+    },
+  },
+  {
+    // Four days ago, so its time has a date and a comma. The agent is down.
+    reason: "at_limit",
+    record: {
+      evidence: "process_exit",
+      until: ago(4 * 24 * 60),
+      goes_on: true,
+      wait_over: true,
+    },
+    state: "ended",
+    words: {
+      ru: "ожидался сброс лимита ({time}), агент не продолжил",
+      en: "the limit was due to reset ({time}), the agent did not go on",
+    },
+  },
+  {
+    reason: "limit_reset",
+    record: { evidence: "process_exit" },
+    state: "ended",
+    words: {
+      ru: "лимит сброшен, но агент не продолжил",
+      en: "the limit has reset, but the agent did not go on",
+    },
+  },
+  {
+    // adehq started it again after the limit, and it stands.
+    reason: "resumed_idle",
+    record: { evidence: "adapter_state", wait: "resumed_idle:2" },
+    waits: { id: "resumed_idle:2", reason: "resumed_idle", since: stoppedAt },
+    words: {
+      ru: "сессия возобновлена, но агент не продолжил",
+      en: "session resumed, but the agent did not go on",
+    },
+  },
+];
+
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 1440]) {
+    const at = `${language}-${String(width)}`;
+
+    test(
+      `a limit is amber until its reset and red after it, ${at}`,
+      {
+        tag: "@webkit",
+        annotation: [
+          {
+            type: "why-widths",
+            description: "the longest of these words, whole on a phone; frames",
+          },
+          {
+            type: "why-languages",
+            description:
+              "each has its own words with a date in brackets; frames",
+          },
+        ],
+      },
+      async ({ page }, info) => {
+        const height = width === 390 ? 2400 : 1500;
+        await open(page, language, width, height, "agents", atLimits);
+        for (const [n, stop] of atLimits.entries()) {
+          const line = rosterLine(page, n);
+          await expect(line).toHaveText(pattern(stop.words[language], true));
+          await expect(line).toBeInViewport({ ratio: 0.9 });
+          await expect
+            .poll(() => tonesSeen(line), stop.words.ru)
+            .toEqual([n === 0 ? "warn" : "danger"]);
+        }
+        const agents = page.locator(".roster-item");
+        await expect(
+          agents.filter({ hasText: /продолжит сам|goes on by itself/ }),
+        ).toHaveCount(0);
+        // Not one of them is free, and only a proof says that a limit has reset.
+        const agent = (n: number) =>
+          agents.filter({
+            has: page.locator(`[data-opener="roster:${tabId(n)}"]`),
+          });
+        for (const n of atLimits.keys())
+          await expect(agent(n)).not.toContainText(/Свободен|\bIdle\b/);
+        await expect(agent(1)).not.toContainText(/Лимит сброшен|Limit reset/);
+        const resumed =
+          language === "ru"
+            ? "Сессия возобновлена, напишите агенту"
+            : "Session resumed, write to the agent";
+        await expect(agent(4)).toContainText(resumed);
+        await expectWholeWords(page.locator(".roster-task-ended"));
+        await frame(page, info, `742-roster-${at}`);
+
+        await page.goto(`/?project=${teamId}&tab=tasks`);
+        for (const [n, stop] of atLimits.entries()) {
+          const badge = boardBadge(page, n);
+          await expect(badge).toHaveText(pattern(stop.words[language]));
+          await expect
+            .poll(() => tonesSeen(badge), stop.words.ru)
+            .toEqual([n === 0 ? "warn" : "danger"]);
+        }
+        await expectWholeWords(page.locator(".board-chips .team-badge"));
+        await expectInsideCard(page.locator(".board-card .team-badge"));
+        await frame(page, info, `742-board-${at}`);
+
+        for (const [n, name] of [
+          [1, "runs"],
+          [2, "down"],
+          [4, "resumed"],
+        ] as const) {
+          await page.goto(
+            `/?project=${teamId}&tab=terminals&terminal=${tabId(n)}`,
+          );
+          const header = page.locator(".project-terminals .role-tab-header");
+          const note = header
+            .locator(".role-tab-notice")
+            .filter({ hasText: key(n) });
+          if (atLimits[n]!.waits) {
+            // The tab's own wait says it, so the line of the task is not there.
+            const state = header.locator(".role-tab-state");
+            await expect(state).toHaveText(resumed);
+            await expect.poll(() => tonesSeen(state)).toEqual(["warn"]);
+            await expect(header.locator(".stop-words")).toHaveCount(0);
+          } else {
+            await expect(note.locator(".stop-words")).toHaveText(
+              pattern(atLimits[n]!.words[language], true),
+            );
+            expect(await tonesSeen(note.locator(".stop-words"))).toEqual([
+              "danger",
+            ]);
+            await expectWholeWords(note);
+            await note.scrollIntoViewIfNeeded();
+          }
+          // The tab of an agent that is down offers its start; a running one's does not.
+          await expect(
+            page.locator(".project-terminals").getByRole("button", {
+              name: language === "ru" ? "Запустить" : "Start",
+              exact: true,
+            }),
+          ).toHaveCount(n === 2 ? 1 : 0);
+          await frame(page, info, `742-tab-${name}-${at}`);
+        }
+      },
+    );
+  }
+
+// ADE-754: the person stopped the agent themselves, so nothing asks them to act.
+const byPerson: Stop[] = [
+  {
+    reason: "stopped_by_person",
+    record: { evidence: "process_exit" },
+    state: "ended",
+    words: { ru: "остановлен вами", en: "stopped by you" },
+  },
+  {
+    reason: "stopped_by_person",
+    record: { evidence: "process_exit", at_limit: true },
+    state: "ended",
+    words: {
+      ru: "остановлен вами, лимит был исчерпан",
+      en: "stopped by you, the limit was used up",
+    },
+  },
+];
+
+test(
+  "an agent that the person stopped says so in every place",
+  { tag: "@chromium" },
+  async ({ page }, info) => {
+    await open(page, "ru", 390, 844, "agents", byPerson);
+    for (const [n, stop] of byPerson.entries())
+      await expect(rosterLine(page, n)).toHaveText(
+        pattern(stop.words.ru, true),
+      );
+    await expectWholeWords(page.locator(".roster-task-ended"));
+    await frame(page, info, "754-roster");
+
+    await page.goto(`/?project=${teamId}&tab=tasks`);
+    for (const [n, stop] of byPerson.entries())
+      await expect(boardBadge(page, n)).toHaveText(pattern(stop.words.ru));
+    await expectWholeWords(page.locator(".board-chips .team-badge"));
+    await expectInsideCard(page.locator(".board-card .team-badge"));
+    await frame(page, info, "754-board");
+
+    await page.goto(`/?project=${teamId}&tab=terminals&terminal=${tabId(1)}`);
+    const note = page
+      .locator(".project-terminals .role-tab-header .role-tab-notice")
+      .filter({ hasText: key(1) });
+    await expect(note.locator(".stop-words")).toHaveText(
+      pattern(byPerson[1]!.words.ru, true),
+    );
+    await expectWholeWords(note);
+    await note.scrollIntoViewIfNeeded();
+    await frame(page, info, "754-tab");
+  },
+);
+
+test(
+  "the person's own stop is amber in every place",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await open(page, "en", 1440, 900, "agents", byPerson);
+    for (const n of byPerson.keys())
+      await expect.poll(() => tonesSeen(rosterLine(page, n))).toEqual(["warn"]);
+    await page.goto(`/?project=${teamId}&tab=tasks`);
+    for (const n of byPerson.keys())
+      await expect.poll(() => tonesSeen(boardBadge(page, n))).toEqual(["warn"]);
+    await page.goto(`/?project=${teamId}&tab=terminals&terminal=${tabId(0)}`);
+    const words = page.locator(
+      ".project-terminals .role-tab-header .role-tab-notice .stop-words",
+    );
+    await expect.poll(() => tonesSeen(words)).toEqual(["warn"]);
+  },
+);
+
+// ADE-742: an agent without a task, as a person's own one. It stopped at its
+// limit and was brought up again after the reset, so only its state can say that
+// it stands. The client has reported that nobody types there, which is what makes
+// an agent free. resumed.rs in ade-core proves that the core keeps such an agent
+// at its limit; the third one is an agent that adehq itself brought up.
+const withoutTask: {
+  name: string;
+  state: AgentState;
+  reason: NonNullable<Common_Terminal["waits"]>["reason"];
+  /** In the agents list and on the tab. */
+  label: Text;
+  card: Text;
+}[] = [
+  {
+    name: "limit",
+    state: "at_limit",
+    reason: "limit",
+    label: { ru: "Лимит исчерпан", en: "Limit reached" },
+    card: { ru: "лимит исчерпан", en: "limit reached" },
+  },
+  {
+    name: "reset",
+    state: "at_limit",
+    reason: "limit_reset",
+    label: { ru: "Лимит сброшен", en: "Limit reset" },
+    card: {
+      ru: "лимит сброшен, нужно сообщение",
+      en: "limit reset, needs a message",
+    },
+  },
+  {
+    name: "resumed",
+    state: "waiting_input",
+    reason: "resumed_idle",
+    label: {
+      ru: "Сессия возобновлена, напишите агенту",
+      en: "Session resumed, write to the agent",
+    },
+    card: {
+      ru: "сессия возобновлена, нужно сообщение",
+      en: "session resumed, needs a message",
+    },
+  },
+];
+
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 1440]) {
+    const at = `${language}-${String(width)}`;
+
+    test(
+      `an agent without a task that stands after its limit is free nowhere, ${at}`,
+      {
+        tag: "@chromium",
+        annotation: [
+          {
+            type: "why-widths",
+            description: "a phone shows the project's card alone; frames",
+          },
+          {
+            type: "why-languages",
+            description: "each has its own words for a free agent; frames",
+          },
+        ],
+      },
+      async ({ page }, info) => {
+        const free = /свобод|\bidle\b|\bfree\b/i;
+        await page.setViewportSize({ width, height: 1000 });
+        await page.addInitScript(
+          (value) => localStorage.setItem("ade.ui.language.v1", value),
+          language,
+        );
+        for (const { name, state, reason, label, card } of withoutTask) {
+          const { setup, listed } = world(language, [
+            {
+              reason: "at_limit",
+              record: { evidence: "adapter_state" },
+              words: label,
+              state,
+              waits: { id: `${reason}:1`, reason, since: stoppedAt },
+            },
+          ]);
+          setup.waiting.terminals = setup.waiting.terminals.map((tab) => ({
+            ...tab,
+            agent: { ...tab.agent!, idle_confirmed_at: stoppedAt },
+          }));
+          setup.waiting.tasks = [];
+          setup.waiting.events = {};
+          await addControlCore(page, {
+            available: true,
+            sessions: [],
+            consents: [],
+            roles: listed,
+            ...setup,
+          });
+
+          await page.goto(`/?project=${teamId}&tab=agents`);
+          const agent = page.locator(".roster-item", {
+            has: page.locator(`[data-opener="roster:${tabId(0)}"]`),
+          });
+          const inList = agent.locator(".agent-state");
+          await expect(inList).toHaveText(label[language]);
+          await expect.poll(() => tonesSeen(inList)).toEqual(["warn"]);
+          await expect(agent.locator(".roster-task-ended")).toHaveCount(0);
+          expect(await agent.innerText()).not.toMatch(free);
+          await frame(page, info, `742-alone-${name}-roster-${at}`);
+
+          await page.goto(
+            `/?project=${teamId}&tab=terminals&terminal=${tabId(0)}`,
+          );
+          const header = page.locator(".project-terminals .role-tab-header");
+          const onTab = header.locator(".role-tab-state");
+          await expect(onTab).toHaveText(label[language]);
+          await expect.poll(() => tonesSeen(onTab)).toEqual(["warn"]);
+          expect(await header.innerText()).not.toMatch(free);
+          await frame(page, info, `742-alone-${name}-tab-${at}`);
+
+          await page.goto("/");
+          const item = page.locator(
+            `#projects .project-item[data-project-id="${teamId}"]`,
+          );
+          await expect(item.locator(".project-item-state")).toContainText(
+            card[language],
+          );
+          expect(await item.innerText()).not.toMatch(free);
+          await frame(page, info, `742-alone-${name}-card-${at}`);
+        }
+      },
+    );
+  }
