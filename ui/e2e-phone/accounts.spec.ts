@@ -1330,13 +1330,31 @@ for (const { name, program, variable, command } of signInClients) {
     await expect(
       item.getByText("Вход не выполнен", { exact: true }),
     ).toBeVisible();
+    const check = item.getByRole("button", {
+      name: "Проверить вход",
+      exact: true,
+    });
+    const missing = item.getByText(`${name} не найден на этом компьютере.`, {
+      exact: true,
+    });
     await accountMenu(item).click();
-    await item
-      .getByRole("button", { name: "Проверить вход", exact: true })
-      .click();
+    await check.click();
+    await expect(missing).toBeVisible();
     await expect(
-      item.getByText("Вход не проверен", { exact: true }),
+      item.getByText("Вход не выполнен", { exact: true }),
     ).toBeVisible();
+
+    await setClient(request, program, true);
+    const callback = await request.post("/_phone-e2e/accounts/change", {
+      data: { home, change: "complete-sign-in" },
+    });
+    expect(callback.ok()).toBe(true);
+    await accountMenu(item).click();
+    await check.click();
+    await expect(
+      item.getByText("Вход выполнен", { exact: true }),
+    ).toBeVisible();
+    await expect(missing).toHaveCount(0);
   });
 }
 

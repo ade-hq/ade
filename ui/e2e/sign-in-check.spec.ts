@@ -56,6 +56,8 @@ const labels = {
 
 interface Bridge {
   checks: number;
+  detections: number;
+  installed: boolean;
   /** The time of Claude Code's new answer; without one the core keeps the stored sign-in. */
   answered: string | undefined;
 }
@@ -117,7 +119,12 @@ function coreBridge(setup: Setup) {
     message.set(payload, 1);
     channel?.({ index: index++, message });
   };
-  const bridge: Bridge = { checks: 0, answered: undefined };
+  const bridge: Bridge = {
+    checks: 0,
+    detections: 0,
+    installed: true,
+    answered: undefined,
+  };
   const check = () => {
     bridge.checks += 1;
     if (bridge.answered) {
@@ -161,12 +168,13 @@ function coreBridge(setup: Setup) {
       case "account.list":
         return { accounts: [account] };
       case "account.detect":
+        bridge.detections += 1;
         return {
           clients: [
             {
               client: account.client,
-              installed: true,
-              program: "/usr/local/bin/claude",
+              installed: bridge.installed,
+              program: bridge.installed ? "/usr/local/bin/claude" : null,
               version: null,
               home_variable: null,
               default_home: account.home.path,
@@ -300,3 +308,124 @@ for (const language of ["ru", "en"] as const)
       await expect(row.locator(".account-chip")).toHaveText(text.chip);
     });
   }
+
+const clientChecks = [
+  {
+    client: "claude_code",
+    name: "Claude Code",
+    installed: false,
+    language: "ru",
+    line: "Claude Code не найден на этом компьютере.",
+  },
+  {
+    client: "codex",
+    name: "Codex",
+    installed: false,
+    language: "ru",
+    line: "Codex не найден на этом компьютере.",
+  },
+  {
+    client: "antigravity",
+    name: "Antigravity",
+    installed: false,
+    language: "en",
+    line: "Antigravity was not found on this computer.",
+  },
+  {
+    client: "codex",
+    name: "Codex",
+    installed: true,
+    language: "en",
+    line: "Codex has not given a new answer yet. Check again in a minute.",
+  },
+  {
+    client: "antigravity",
+    name: "Antigravity",
+    installed: true,
+    language: "ru",
+    line: "Antigravity пока не дал нового ответа. Проверьте ещё раз через минуту.",
+  },
+] as const;
+
+for (const { client, name, installed, language, line } of clientChecks) {
+  test(
+    `checking sign-in reports ${installed ? "no answer from" : "a missing"} ${name}`,
+    { tag: "@nightly-webkit" },
+    async ({ page }, info) => {
+      const text = labels[language];
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      await addCoreBridge(page, coreBridge, {
+        account: { ...account, client },
+        epoch,
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      const section = page.getByRole("region", { name, exact: true });
+      const row = section.locator(`li.account#account-${account.id}`);
+      const more = row.getByRole("button", { name: text.more, exact: true });
+      const check = row.getByRole("button", { name: text.check, exact: true });
+      const notice = row.getByText(line, { exact: true });
+
+      await expect(
+        section.getByText(language === "ru" ? "Установлен" : "Installed", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      // The program can go away while this page is open.
+      const detections = await page.evaluate((value) => {
+        const bridge = (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE;
+        bridge.installed = value;
+        return bridge.detections;
+      }, installed);
+      await expect(notice).toHaveCount(0);
+      await more.click();
+      await check.click();
+      await expect(notice).toBeVisible();
+      await expect(row.locator(".account-chip")).toHaveText(text.chip);
+      expect(await checksOf(page)).toBe(1);
+      expect(
+        await page.evaluate(
+          () =>
+            (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.detections,
+        ),
+      ).toBe(detections + 1);
+
+      const scenario = installed ? "no-answer" : "missing";
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await shot(row, {
+        path: info.outputPath(
+          `ade-839-${client}-${scenario}-${language}-390.png`,
+        ),
+        animations: "disabled",
+      });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await shot(row, {
+        path: info.outputPath(
+          `ade-839-${client}-${scenario}-${language}-1440.png`,
+        ),
+        animations: "disabled",
+      });
+
+      await page.evaluate(() => {
+        const bridge = (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE;
+        bridge.installed = true;
+        bridge.answered = "2026-12-25T02:01:00.000Z";
+      });
+      await more.click();
+      await check.click();
+      await expect.poll(() => checksOf(page)).toBe(2);
+      await more.click();
+      await expect(check).toBeEnabled();
+      await expect(notice).toHaveCount(0);
+      expect(
+        await page.evaluate(
+          () =>
+            (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.detections,
+        ),
+      ).toBe(detections + 1);
+    },
+  );
+}
