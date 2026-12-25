@@ -135,7 +135,9 @@ fn hardware_chip(hardware: &str) -> Option<(u16, u16)> {
 /// The four hexadecimal digits after `field` in a hardware key.
 fn hardware_number(hardware: &str, field: &str) -> Option<u16> {
     let start = hardware.to_ascii_uppercase().find(field)? + field.len();
-    let digits = hardware.get(start..start + 4)?;
+    let digits = hardware
+        .get(start..)
+        .map(|rest| &rest[..rest.len().min(4)])?;
     if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
@@ -171,9 +173,12 @@ fn with_core_reading(
     let same_chip = adapters.iter().find(|adapter| {
         adapter.vendor == u32::from(vendor) && adapter.device == u32::from(product)
     });
-    if let Some(adapter) = same_chip.filter(|adapter| adapter.integrated) {
+    if let Some(adapter) = same_chip.filter(|adapter| adapter.integrated || adapter.vendor != 0) {
         device.unified = true;
-        device.total_bytes = adapter.memory.filter(|bytes| *bytes > 0);
+        device.total_bytes = adapter
+            .memory
+            .filter(|bytes| *bytes > 0)
+            .or(device.total_bytes);
         device.available_bytes = None;
     }
     device
@@ -528,7 +533,7 @@ mod dxcore {
     impl<M: Methods> Interface<M> {
         /// The object a successful call wrote to `object`, or `None` for a failed call.
         fn new(status: HRESULT, object: *mut c_void) -> Option<Self> {
-            (status >= 0 && !object.is_null()).then_some(Self {
+            (status > 0 && !object.is_null()).then_some(Self {
                 object,
                 methods: PhantomData,
             })

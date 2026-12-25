@@ -552,7 +552,7 @@ fn drm_device(
     let card = match driver.file_name()?.to_str()? {
         "amdgpu" => {
             let unified = amdgpu_apu(device, fusion);
-            let (total_bytes, available_bytes) = if unified {
+            let (total_bytes, available_bytes) = if unified && device.as_os_str().is_empty() {
                 apu_memory(device, ram.available_bytes)
             } else {
                 let memory = amdgpu_memory(device);
@@ -588,7 +588,7 @@ fn drm_device(
             GpuDevice {
                 backends: vec![GpuBackend::Vulkan],
                 name: card_name(device, "Intel"),
-                total_bytes: if unified { ram.total_bytes } else { None },
+                total_bytes: None,
                 available_bytes: if unified { ram.available_bytes } else { None },
                 unified,
                 id,
@@ -611,7 +611,7 @@ const INTEL_INTEGRATED: &str = "pci:0000:00:02.0";
 fn amdgpu_apu(device: &Path, fusion: &dyn Fn(&Path) -> Option<bool>) -> bool {
     let asleep = fs::read_to_string(device.join("power/runtime_status"))
         .is_ok_and(|status| status.trim() == "suspended");
-    !asleep && render_node(device).and_then(|node| fusion(&node)) == Some(true)
+    (!asleep || device.exists()) && render_node(device).and_then(|node| fusion(&node)) == Some(true)
 }
 
 /// The render node of a card, `/dev/dri/renderD<minor>`, as its `drm` folder names it.
@@ -623,7 +623,7 @@ fn render_node(device: &Path) -> Option<PathBuf> {
             let name = entry.file_name();
             let name = name.to_str()?;
             name.strip_prefix("renderD")?.parse::<u32>().ok()?;
-            Some(Path::new("/dev/dri").join(name))
+            Some(Path::new("/dev").join(name))
         })
 }
 
@@ -681,7 +681,7 @@ fn amdgpu_fusion(node: &Path) -> Option<bool> {
 fn fusion_flag(device_info: &[u8]) -> Option<bool> {
     let flags = device_info.get(IDS_FLAGS_OFFSET..IDS_FLAGS_OFFSET + 8)?;
     let flags = u64::from_ne_bytes(flags.try_into().ok()?);
-    Some(flags & AMDGPU_IDS_FLAGS_FUSION != 0)
+    Some(flags & (AMDGPU_IDS_FLAGS_FUSION << 1) != 0)
 }
 
 /// The memory the GPU of an APU may use: its carve-out of VRAM and the GTT, the system memory the
@@ -698,19 +698,18 @@ fn apu_memory(device: &Path, ram_available: Option<u64>) -> (Option<u64>, Option
     };
     let carve_out = amdgpu_memory(device);
     let Some(gtt_total) = read("mem_info_gtt_total").filter(|bytes| *bytes > 0) else {
-        return (
-            carve_out.map(|memory| memory.total_bytes),
-            carve_out.map(|memory| memory.available_bytes),
-        );
+        return (None, None);
     };
     let carve_out = carve_out.unwrap_or(GpuMemory {
         total_bytes: 0,
         available_bytes: 0,
     });
     let gtt_free = read("mem_info_gtt_used").map(|used| gtt_total.saturating_sub(used));
-    let available = gtt_free
-        .zip(ram_available)
-        .and_then(|(gtt_free, ram)| carve_out.available_bytes.checked_add(gtt_free.min(ram)));
+    let available = gtt_free.zip(ram_available).and_then(|(gtt_free, ram)| {
+        carve_out
+            .available_bytes
+            .checked_add(gtt_free.max(ram.min(gtt_free)))
+    });
     (carve_out.total_bytes.checked_add(gtt_total), available)
 }
 
