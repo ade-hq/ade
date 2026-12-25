@@ -234,6 +234,7 @@ function coreBridge({
   codexSetup,
   readError,
   output,
+  acceptInput,
   phone,
   build,
   desktop,
@@ -248,6 +249,7 @@ function coreBridge({
   codexSetup?: Common_CodexDialogueSetup;
   readError?: Common_Error;
   output?: string;
+  acceptInput?: boolean;
   phone?: boolean;
 }) {
   const core = {
@@ -491,7 +493,9 @@ function coreBridge({
         break;
       case "terminal.input":
         inputs.push(frame.args);
-        reply(frame.id, { written: 0 });
+        reply(frame.id, {
+          written: acceptInput ? atob(String(frame.args.data)).length : 0,
+        });
         break;
       case "dialogue.read": {
         requests.push(frame.args);
@@ -659,6 +663,7 @@ async function open(
     codexSetup?: Common_CodexDialogueSetup;
     readError?: Common_Error;
     output?: string;
+    acceptInput?: boolean;
     phone?: boolean;
   },
 ) {
@@ -698,6 +703,7 @@ async function open(
     codexSetup: options.codexSetup,
     readError: options.readError,
     output: options.output,
+    acceptInput: options.acceptInput,
     phone: options.phone,
   });
   await page.goto(
@@ -1955,6 +1961,7 @@ async function openRunningRole(page: Page, width: number, height: number) {
     height,
     lines: conversation(2),
     output: lowWindowOutput,
+    acceptInput: true,
   });
   const screen = page.locator(".terminal-screen");
   await expect(screen).toHaveAttribute("data-attachment", "attached");
@@ -2003,7 +2010,7 @@ test("ADE-800 keeps the full headers and side-by-side views at 1440×900 @webkit
   await expect(
     page.locator(".project-head-extra .project-head-kind"),
   ).toBeVisible();
-  await expect(page.locator(".role-tab-facts")).toBeVisible();
+  await expect(page.locator(".terminal-head .role-tab-facts")).toBeVisible();
   await expect(page.locator(".project-details, .role-details")).toHaveCount(0);
   await expect(page.getByText("Готово (1): всё зелёное.")).toBeVisible();
   const panes = await page.locator(".role-view").evaluate((view) => {
@@ -2030,11 +2037,29 @@ test("ADE-800 opens both headers from the keyboard without resizing the grid @we
   await field.focus();
   const before = await mount.boundingBox();
   await field.press("a");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as OutputFixture).ADE_OUTPUT_INPUTS.length,
+      ),
+    )
+    .toBe(1);
   await expect(field).toBeFocused();
+  await expect(page.locator(".terminal-error")).toHaveCount(0);
   expect(await mount.boundingBox()).toEqual(before);
+  // Count intermediate changes too. The observer's first delivery is the baseline.
+  const changes = await mount.evaluateHandle((element) => {
+    const sizes: number[] = [];
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) sizes.push(entry.contentRect.height);
+    });
+    observer.observe(element);
+    return sizes;
+  });
+  await expect.poll(() => changes.evaluate((sizes) => sizes.length)).toBe(1);
   for (const [name, content, frame] of [
     ["Сведения о проекте", ".project-head-kind", "project"],
-    ["Сведения об агенте", ".role-tab-facts", "agent"],
+    ["Сведения об агенте", ".terminal-head .role-tab-facts", "agent"],
   ] as const) {
     const button = page.getByRole("button", { name, exact: true });
     await button.focus();
@@ -2049,7 +2074,8 @@ test("ADE-800 opens both headers from the keyboard without resizing the grid @we
     await expect(details).toBeHidden();
     expect(await mount.boundingBox()).toEqual(before);
   }
-  const view = page.locator(".role-tab-dialog");
+  expect(await changes.evaluate((sizes) => sizes.length)).toBe(1);
+  const view = page.locator(".terminal-head .role-tab-dialog");
   await view.click();
   await expect(page.getByText("Готово (1): всё зелёное.")).toBeInViewport({
     ratio: 1,
