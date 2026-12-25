@@ -1046,6 +1046,71 @@ for (const width of [390, 1024, 1200, 1440]) {
   });
 }
 
+test("the client's own notes are quiet lines, and a row of the same is counted @webkit", async ({
+  page,
+}, info) => {
+  const line = (offset: number, item: Common_DialogueItem): Line => ({
+    offset,
+    end: offset + 400,
+    items: [item],
+  });
+  const said = (offset: number, role: "user" | "assistant", text: string) =>
+    line(offset, {
+      kind: "message",
+      offset,
+      n: 0,
+      at,
+      role,
+      text,
+      truncated: false,
+    });
+  const note = (offset: number, notice: "command_ended" | "task_update") =>
+    line(offset, { kind: "notice", offset, n: 0, at, notice });
+  await open(page, {
+    width: 390,
+    lines: [
+      said(0, "user", "Собери проект и дождись конца."),
+      said(400, "assistant", "Сборка идёт в фоне."),
+      note(800, "command_ended"),
+      said(1200, "assistant", "Сборка прошла."),
+      note(1600, "task_update"),
+      note(2000, "task_update"),
+    ],
+  });
+  await page
+    .getByRole("group", { name: "Что показать у роли" })
+    .getByRole("button", { name: "Диалог" })
+    .click();
+  const dialogue = page.getByRole("region", { name: "Диалог" });
+  await expect(dialogue.getByText("Фоновая команда закончилась")).toBeVisible();
+  // Three messages were said. The notes are lines of their own, not messages.
+  await expect(dialogue.getByRole("article")).toHaveCount(3);
+  await expect(dialogue.getByRole("listitem")).toHaveCount(5);
+  const counted = dialogue.getByText("Сообщения от фоновых задач: 2");
+  await expect(counted).toBeVisible();
+  await counted.evaluate((node) => {
+    (node as unknown as { kept: boolean }).kept = true;
+  });
+  await page.evaluate(
+    (lines) =>
+      (
+        window as unknown as { ADE_DIALOGUE_APPEND(lines: unknown[]): void }
+      ).ADE_DIALOGUE_APPEND(lines),
+    [note(2400, "task_update")],
+  );
+  // The number grows in the line that stands, in a log that announces nothing.
+  const raised = dialogue.getByText("Сообщения от фоновых задач: 3");
+  await expect(raised).toBeVisible();
+  expect(
+    await raised.evaluate(
+      (node) => (node as unknown as { kept?: boolean }).kept,
+    ),
+  ).toBe(true);
+  await expect(dialogue.getByRole("listitem")).toHaveCount(5);
+  await expect(dialogue.getByRole("log")).toHaveAttribute("aria-live", "off");
+  await shot(page.locator(".project-terminals"), info, "notices-390");
+});
+
 test("«Диалог» in the role tab's header brings the dialogue to the keyboard", async ({
   page,
 }) => {

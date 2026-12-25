@@ -2230,6 +2230,27 @@ export const en = {
       callFailed: "The call failed",
       noResult: "No answer yet",
       compacted: "Context compacted",
+      /** One line for a row of the same notice (adapters.md 13.5). */
+      notices: {
+        command_ended: (count: number) =>
+          count > 1
+            ? `Background commands ended: ${count}`
+            : "A background command ended",
+        task_ended: (count: number) =>
+          count > 1
+            ? `Background tasks ended: ${count}`
+            : "A background task ended",
+        task_update: (count: number) =>
+          count > 1
+            ? `Background tasks sent updates: ${count}`
+            : "A background task sent an update",
+        command_answer: (count: number) =>
+          count > 1 ? `Replies to commands: ${count}` : "Reply to a command",
+        interrupted: (count: number) =>
+          count > 1
+            ? `Turns interrupted: ${count}`
+            : "The turn was interrupted",
+      },
       result: "Result",
       error: "Error",
       truncated: "The text is cut.",
