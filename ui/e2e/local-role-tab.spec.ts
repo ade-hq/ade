@@ -54,7 +54,7 @@ test("@chromium a stopped server leaves the model and the refusal on the tab and
     terminals: [{ ...tab, state: "exited", agent, accounts: [] }],
   });
   await page.goto(`/?project=${singleId}&tab=terminals&terminal=${tab.id}`);
-  const source = page.locator(".role-tab-local");
+  const source = page.locator(".terminal-head .role-tab-local");
   await expect(source).toContainText("Ваш сервер моделей · work");
   const stopped =
     "Сервер моделей не ответил. Проверьте его, затем продолжите работу агента.";
@@ -76,6 +76,9 @@ test("@chromium a stopped server leaves the model and the refusal on the tab and
       session: "resume",
     });
   await expect(
-    page.locator(".stopped-answer").getByRole("alert").locator("p").first(),
+    page
+      .locator(".stopped-answer")
+      .getByRole("alert")
+      .locator("p:not(.core-error-detail)"),
   ).toHaveText(stopped);
 });
