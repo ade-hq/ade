@@ -51,6 +51,7 @@ struct Subscription {
     accounts: bool,
     account_profile_recovery: bool,
     window_close: bool,
+    unread_wait: bool,
     create_project: bool,
     control: bool,
     tasks: bool,
@@ -115,6 +116,7 @@ struct Outbox {
     accounts: bool,
     account_profile_recovery: bool,
     window_close: bool,
+    unread_wait: bool,
     /// The connection negotiated feature `create_project` (projects.md 2).
     create_project: bool,
     control: bool,
@@ -255,6 +257,13 @@ impl Hub {
     pub(crate) fn enable_window_close(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.window_close = true;
+        }
+    }
+
+    /// Marks the connection as one that knows the wait `unread` (waiting.md 2).
+    pub(crate) fn enable_unread_wait(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.unread_wait = true;
         }
     }
 
@@ -642,6 +651,7 @@ impl Hub {
             accounts: outbox.accounts,
             account_profile_recovery: outbox.account_profile_recovery,
             window_close: outbox.window_close,
+            unread_wait: outbox.unread_wait,
             create_project: outbox.create_project,
             control: outbox.control,
             tasks: outbox.tasks,
@@ -730,6 +740,7 @@ impl Outbox {
             agents,
             accounts,
             window_close,
+            unread_wait,
             create_project,
             control,
             owner_pages,
@@ -760,17 +771,17 @@ impl Outbox {
                 Some(SubscriptionData::ProjectUpdated { project })
             }
             SubscriptionData::TerminalAdded { terminal }
-                if !agents || !accounts || !window_close =>
+                if !agents || !accounts || !window_close || !unread_wait =>
             {
                 let mut terminal = terminal.clone();
-                terminal.filter_features(agents, accounts, window_close);
+                terminal.filter_features((agents, accounts, window_close, unread_wait));
                 Some(SubscriptionData::TerminalAdded { terminal })
             }
             SubscriptionData::TerminalUpdated { terminal }
-                if !agents || !accounts || !window_close =>
+                if !agents || !accounts || !window_close || !unread_wait =>
             {
                 let mut terminal = terminal.clone();
-                terminal.filter_features(agents, accounts, window_close);
+                terminal.filter_features((agents, accounts, window_close, unread_wait));
                 Some(SubscriptionData::TerminalUpdated { terminal })
             }
             SubscriptionData::RoleAdded { role }

@@ -152,6 +152,20 @@ pub(crate) struct Turn {
     /// brings no list, and the next list can name the same task again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     first_named: BTreeMap<String, i64>,
+    /// What the person was told of the letter that lies unread since (waiting.md 2, `unread`). A
+    /// session that is resumed without a turn takes it over, and the next turn ends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) told_unread: Option<ToldUnread>,
+}
+
+/// The wait `unread` that has had its notice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ToldUnread {
+    /// The oldest unread letter. Once it is read, the next one is a new wait.
+    pub(crate) letter: String,
+    /// With `since`, the wait's id.
+    pub(crate) generation: u64,
+    pub(crate) since: i64,
 }
 
 impl Turn {
@@ -162,6 +176,7 @@ impl Turn {
     /// The agent is at work again.
     pub(crate) fn began(&mut self) {
         self.end = None;
+        self.told_unread = None;
     }
 
     /// A new request to the model, from a client that does not name its work again at every end.
@@ -192,6 +207,7 @@ impl Turn {
         }
         self.named = named;
         self.kept_wait = false;
+        self.told_unread = None;
         self.end_as(at, outcome, code);
     }
 

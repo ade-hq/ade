@@ -254,6 +254,13 @@ export function createWaiting(source: ProjectsSource) {
     failed: [],
   });
 
+  /** Its tab has a row already that says so and what to do (waiting.md 5). */
+  const saidByItsTab = ({ projectId, reader }: UnreadCase) =>
+    reader.kind === "role" &&
+    (core?.terminals(projectId) ?? []).some(
+      ({ agent, waits }) =>
+        agent?.role_id === reader.role_id && waits?.reason === "unread",
+    );
   const runs = (projectId: string, roleId: string) =>
     (core?.terminals(projectId) ?? []).some(
       ({ agent, state }) =>
@@ -290,7 +297,12 @@ export function createWaiting(source: ProjectsSource) {
     unread: createMemo(() =>
       gather((feed) => {
         const read = feed.unread?.read();
-        return read && { ...read, rows: unreadCases(read.rows) };
+        return (
+          read && {
+            ...read,
+            rows: unreadCases(read.rows).filter((row) => !saidByItsTab(row)),
+          }
+        );
       }, waitsSince.unread),
     ),
     permissions: createMemo(() =>

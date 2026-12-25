@@ -4363,7 +4363,8 @@ export type Common_Waits = {
     | "move_blocked"
     | "start_unconfirmed"
     | "resumed_idle"
-    | "limit_reset";
+    | "limit_reset"
+    | "unread";
   since: Common_Timestamp;
   obstacle?: Common_RestartObstacle;
 };

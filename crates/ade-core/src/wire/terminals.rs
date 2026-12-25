@@ -8,6 +8,8 @@ use super::{
 /// Where a file is that a program named in its terminal (core-ipc 4.5.14).
 pub(crate) const FILE_FEATURE: &str = "terminal_files";
 pub(crate) const FILE_OP: &str = "terminal.file";
+/// A tab can wait with the reason `unread` (docs/contracts/waiting.md 2).
+pub(crate) const UNREAD_WAIT_FEATURE: &str = "unread_wait";
 
 wire_enum!(State {
     Starting,
@@ -36,7 +38,8 @@ wire_enum!(WaitReason {
     MoveBlocked,
     StartUnconfirmed,
     ResumedIdle,
-    LimitReset
+    LimitReset,
+    Unread
 });
 
 wire_enum!(RestartObstacle {
@@ -190,7 +193,12 @@ pub struct HandSession {
 }
 
 impl Terminal {
-    pub(crate) fn filter_features(&mut self, agents: bool, accounts: bool, window_close: bool) {
+    /// What the connection sees by its features `agents`, `accounts`, `window_close` and
+    /// `unread_wait`.
+    pub(crate) fn filter_features(
+        &mut self,
+        (agents, accounts, window_close, unread_wait): (bool, bool, bool, bool),
+    ) {
         if !agents {
             self.agent = None;
             self.hand_session = None;
@@ -203,6 +211,10 @@ impl Terminal {
         }
         if !agents || !window_close {
             self.restore_limit = None;
+        }
+        // A reader of the older list of reasons can refuse the whole tab.
+        if !unread_wait {
+            self.waits = (self.waits.take()).filter(|wait| wait.reason != WaitReason::Unread);
         }
         if !accounts {
             self.accounts = None;

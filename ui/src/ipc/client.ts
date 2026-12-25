@@ -284,6 +284,8 @@ export class CoreClient {
         "strictness",
         // waiting.md 6: a phone answers an agent's question by its id.
         "agent_answer",
+        // waiting.md 2: an idle agent with a letter that nothing wakes it for.
+        "unread_wait",
       ],
       ...(auth ? { auth } : {}),
     };

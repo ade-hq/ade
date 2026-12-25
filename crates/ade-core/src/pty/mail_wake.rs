@@ -26,7 +26,10 @@ use crate::{
     claude::Generation,
     store::{Store, StoreError},
     supervisor::Service,
-    wire::agents::{AccountClient, AdapterSessionMode, AdapterState},
+    wire::{
+        agents::{AccountClient, AdapterSessionMode, AdapterState},
+        tasks::TaskMail,
+    },
 };
 
 /// How long the person has done nothing here before a letter wakes the agent. After a "no" they
@@ -81,7 +84,7 @@ impl MailWake {
 }
 
 /// The one clock of the person's last action: a key in the tab, or an answer.
-fn person_acted(process: &Running) -> i64 {
+pub(super) fn person_acted(process: &Running) -> i64 {
     let answered = process.mail_wake.answered.load(Ordering::Acquire);
     answered.max(process.writer.typed().unwrap_or_default())
 }
@@ -164,14 +167,14 @@ impl State {
 
 /// The role's unread letters, when the agent was not told of all of them and nothing else is about
 /// to bring them.
-fn letters(
+pub(super) fn letters(
     service: &Service,
     store: &Store,
     session: &Session,
     process: &Running,
     adapter: &Generation,
     told: &[String],
-) -> Result<Vec<String>, StoreError> {
+) -> Result<Vec<TaskMail>, StoreError> {
     let role = &adapter.binding.role_id;
     let queued = store.role_queued_mail(role)?;
     // First, since an agent can leave a letter unread for hours.
@@ -194,7 +197,7 @@ fn letters(
     {
         return Ok(Vec::new());
     }
-    Ok(queued.into_iter().map(|letter| letter.id).collect())
+    Ok(queued)
 }
 
 /// One look at the tab, after its adapter was brought up to date.
@@ -244,6 +247,7 @@ pub(super) fn tick(
     if letters.is_empty() {
         return;
     }
+    let letters: Vec<_> = letters.into_iter().map(|letter| letter.id).collect();
     let Some(target) = adapter.binding.session.id.clone() else {
         return;
     };
