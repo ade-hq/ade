@@ -39,8 +39,8 @@ pub(crate) struct Policy {
     /// When each account was last asked beside its live session, as it counts for a start. The
     /// store keeps no time of a question that failed there.
     beside: Mutex<HashMap<String, i64>>,
-    /// A failed Antigravity check leaves both stored times alone. Count the attempt
-    /// for the next limits read even if the client never reached its usage command.
+    /// Only an unanswered Antigravity check that stores nothing needs a separate
+    /// time. Count it even if the client never reached its usage command.
     agy_asked: Mutex<HashMap<String, i64>>,
     pub(crate) qwen_console: super::qwen_console::Readings,
 }
@@ -287,8 +287,8 @@ impl Service {
             if source == LimitSource::AgyUsage && self.accounts.limits.asked_agy(id, at) {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
-            // After a restart the stored times still cover registration, authentication
-            // errors and complete reports.
+            // A first check or authentication error stores its time with unknown.
+            // A complete report stores the time with the reading.
             let failure_age = (source == LimitSource::AgyUsage
                 && row.account.sign_in.state == SignInState::Unknown)
                 .then(|| parse_limit_timestamp(row.account.sign_in.checked_at.as_deref()?))

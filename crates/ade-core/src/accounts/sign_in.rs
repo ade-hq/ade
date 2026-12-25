@@ -309,7 +309,6 @@ impl Service {
         // Antigravity's one run gives the sign-in and the windows together (accounts.md 1.5).
         let client = snapshot.account.client;
         let (answer, windows) = if client == AccountClient::Antigravity {
-            self.accounts.limits.note_agy(&snapshot.account.id, started);
             agy_probe(self, &snapshot, started)
         } else if rebinds && client == AccountClient::OpenCode2 {
             // It has no check (accounts.md 1.5), so what the sign-in tab learned stays.
@@ -328,6 +327,9 @@ impl Service {
                 unknown(started)
             }
             None => {
+                if client == AccountClient::Antigravity {
+                    self.accounts.limits.note_agy(&snapshot.account.id, started);
+                }
                 let store = self.store_handle().ok_or_else(internal)?;
                 let row = get(&store.lock().expect("store poisoned"), &snapshot.account.id)?;
                 return Ok(Some(AccountResult {
