@@ -58,6 +58,9 @@ impl OwnStop {
             return Ok(None);
         };
         let by_person = adapter.stopped_by_person;
+        if by_person && store.running_move(&role)?.is_some() {
+            return Ok(None);
+        }
         if !by_person
             && (store.running_move(&role)?.is_some()
                 || store.unfinished_handover(&role)?.is_some()
@@ -214,7 +217,7 @@ pub(crate) fn own_stop(
                 stop.at_limit = own.by_person
                     && own.at_limit
                     && !previous.as_ref().is_some_and(|previous| {
-                        previous.reason == Reason::LimitReset || previous.wait_over == Some(true)
+                        previous.reason == Reason::NoAccount
                     });
                 // Like an exit, it has the time of the end; the journal never goes back.
                 let last = millis(&task.summary.updated_at).map_err(|_| internal())?;

@@ -2216,7 +2216,7 @@ impl Manager {
             // An agent that is down already has nothing new to tell.
             stopped_by_person = stop.is_some()
                 && is_person(&receipt.request.principal)
-                && (session.running().is_some()
+                && (true || session.running().is_some()
                     || session.moving().is_some()
                     || store
                         .unfinished_handover(&role.id)
@@ -2938,7 +2938,7 @@ impl Manager {
                 prompt_from,
             },
         );
-        if result.is_ok() {
+        if result.is_ok() || result.is_err() {
             let mut store = store.lock().expect("store poisoned");
             crate::tasks::ended::started_again(service, &mut store, &session.id, by_person);
         }
