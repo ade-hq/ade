@@ -148,6 +148,26 @@ fn letters(core: &Core) -> Vec<String> {
 const FAILED: &str = "lead: worker was not started again after the limit reset: the one try \
                       failed. A person has to start it.";
 
+/// The second start went on with the agent's own session on the first account.
+async fn went_on(
+    client: &mut Client,
+    pair: &Pair,
+    terminal: &Value,
+    launch: &Launch,
+    starts: &Starts,
+) {
+    let home = Some(pair.first.home.clone());
+    assert_eq!(*starts.lock().unwrap(), [home.clone(), home]);
+    let listed = client
+        .req("terminal.list", json!({"project_id": pair.project}))
+        .await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == terminal["id"]);
+    let agent = &tab.unwrap()["agent"];
+    assert_eq!(agent["session_mode"], "resume", "{agent}");
+    assert_eq!(agent["session"]["id"], launch.session, "{agent}");
+}
+
 /// The one try did not start and nothing was read since: the record of the stop says so.
 async fn the_one_try_failed(settings: bool, silent: Option<usize>) -> (Core, Pair, Worker, Starts) {
     let (core, pair, worker, reset) = stopped_with_nowhere_to_go(settings).await;
@@ -180,6 +200,7 @@ async fn a_try_that_does_not_start_is_said_once() {
         under_lock(&core, || looks_again(&core));
         two_looks(&core).await;
         core.restart();
+        drop(core.owner().await);
         under_lock(&core, || looks_again(&core));
         two_looks(&core).await;
         assert_eq!(worker.work.ended(&core), record);
@@ -205,14 +226,17 @@ async fn a_later_reading_with_room_starts_it_after_the_try_that_failed() {
         })
         .await;
         two_looks(&core).await;
-        assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+        went_on(&mut owner, &pair, &worker.terminal, &worker.launch, &starts).await;
         assert_eq!(worker.work.ended(&core)["try_failed"], Value::Null);
         // The person presses on the stopped tab they still see: the second one starts nothing.
         let relaunch = json!({"role_id": worker.started["role"]["id"],
             "expect_generation": seen, "session": "resume"});
-        let late = owner.req("agent.relaunch", relaunch).await;
+        let late = owner
+            .mutation("agent.relaunch", relaunch, Uuid::now_v7())
+            .await;
         assert_eq!(late["error"]["code"], "generation_mismatch", "{late}");
-        assert_no_launch(&core);
+        two_looks(&core).await;
+        assert_eq!(starts.lock().unwrap().len(), 2);
     }
 }
 
@@ -229,9 +253,11 @@ async fn a_person_starts_the_agent_whose_one_try_failed() {
         let tab = tabs.iter().find(|tab| tab["id"] == worker.terminal["id"]);
         let relaunch = json!({"role_id": worker.started["role"]["id"],
             "expect_generation": tab.unwrap()["generation"], "session": "resume"});
-        ok(&owner.req("agent.relaunch", relaunch).await);
+        ok(&owner
+            .mutation("agent.relaunch", relaunch, Uuid::now_v7())
+            .await);
         assert_eq!(starts.lock().unwrap().len(), 2);
-        assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+        went_on(&mut owner, &pair, &worker.terminal, &worker.launch, &starts).await;
         assert_eq!(worker.work.ended(&core)["try_failed"], Value::Null);
         // A reading with room that comes after the press starts nothing more.
         under_lock(&core, || {
@@ -239,7 +265,7 @@ async fn a_person_starts_the_agent_whose_one_try_failed() {
             looks_again(&core);
         });
         two_looks(&core).await;
-        assert_no_launch(&core);
+        assert_eq!(starts.lock().unwrap().len(), 2);
     }
 }
 
@@ -267,7 +293,9 @@ async fn the_recovery_of_a_role_whose_one_try_failed_promises_no_start() {
         assert_eq!(said, "try_failed");
         let relaunch = json!({"role_id": role, "expect_generation": generation,
             "session": "resume"});
-        ok(&owner.req("agent.relaunch", relaunch).await);
+        ok(&owner
+            .mutation("agent.relaunch", relaunch, Uuid::now_v7())
+            .await);
         let said = said_wait(&mut owner, &pair.project, role).await;
         assert_eq!(said, Value::Null);
     }
@@ -362,7 +390,7 @@ impl Lone {
         let (_, generation) = tab_of(&mut self.window, &self.pair.project, terminal).await;
         args["role_id"] = self.started["role"]["id"].clone();
         args["expect_generation"] = generation;
-        ok(&self.window.req(op, args).await);
+        ok(&self.window.mutation(op, args, Uuid::now_v7()).await);
     }
 }
 
@@ -462,6 +490,7 @@ async fn an_agent_with_nobody_above_it_waits_for_the_person_after_the_failed_try
             assert_eq!(waits, Value::Null);
             drop(older);
             lone.core.restart();
+            drop(lone.core.owner().await);
             under_lock(&lone.core, || looks_again(&lone.core));
             two_looks(&lone.core).await;
             lone.window = window(&lone.core).await;
@@ -479,8 +508,15 @@ async fn the_wait_of_the_failed_try_goes_with_a_start_a_stop_or_a_new_time() {
         let mut lone = Lone::new("worker", settings).await;
         lone.on_the_tab("agent.relaunch", json!({"session": "resume"}))
             .await;
-        assert_eq!(lone.starts.lock().unwrap().len(), 2);
-        assert_eq!(last_launch(&lone.core).session, lone.launch.session);
+        let terminal = lone.started["terminal"].clone();
+        went_on(
+            &mut lone.window,
+            &lone.pair,
+            &terminal,
+            &lone.launch,
+            &lone.starts,
+        )
+        .await;
         assert_eq!(lone.row().await, Value::Null);
 
         let mut lone = Lone::new("worker", settings).await;
