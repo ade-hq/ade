@@ -16,6 +16,7 @@ use crate::{
     },
 };
 
+mod commands;
 mod start;
 mod unread;
 
@@ -48,6 +49,13 @@ struct Seen {
     messages: usize,
     deaf: bool,
     holds: bool,
+    /// The private servers it was started as: each one's pid and environment.
+    servers: Vec<(u32, Environment)>,
+    /// A read it holds back, and how many wait for it.
+    held: Option<&'static str>,
+    waiting: usize,
+    /// Its next new session is another one, as a second role's is.
+    second: bool,
 }
 
 fn until_the_end(ctx: &ProcCtx) {
@@ -92,6 +100,7 @@ fn serve(server: &Arc<Server>, ctx: &ProcCtx) {
         seen.info = json!({"version": "2.5.1", "pid": ctx.pid(),
             "paths": {"tmp": path("TMPDIR").canonicalize().unwrap()}});
         seen.settings = path("OPENCODE_CONFIG");
+        seen.servers.push((ctx.pid(), ctx.environment().clone()));
     }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let address = listener.local_addr().unwrap();
@@ -155,6 +164,12 @@ impl Server {
                 thread::sleep(Duration::from_millis(20));
             }
         }
+        if self.0.lock().unwrap().held == Some(route) {
+            self.0.lock().unwrap().waiting += 1;
+            while self.0.lock().unwrap().held == Some(route) {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
         let (status, reply) = self.reply(method, route, &body);
         let reply = reply.to_string();
         let _ = write!(
@@ -179,6 +194,14 @@ impl Server {
             ("GET", "/api/agent") => json!({"data": [{"id": "build"}]}),
             ("GET", "/api/model") => json!({"data": [model]}),
             ("GET", "/api/model/default") => json!({"data": model}),
+            ("POST", "/api/session") if seen.second => {
+                json!({"data": {"id": "ses_second", "location": {"directory": seen.directory},
+                    "model": model}})
+            }
+            ("GET", "/api/session/ses_second") => {
+                json!({"data": {"id": "ses_second", "location": {"directory": seen.directory},
+                    "model": model}})
+            }
             ("POST", "/api/session") | ("GET", "/api/session/ses_fixture") => {
                 if method == "POST" {
                     let asked: Value = serde_json::from_slice(body).unwrap();
