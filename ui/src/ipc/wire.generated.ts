@@ -3063,6 +3063,7 @@ export type Local_models_view = {
   llama?: Local_models_llama | null;
   engines?: Local_models_engine[];
   devices?: Local_models_device[];
+  gpu_kept_free?: Local_models_gpu_kept_free;
 };
 
 export type Local_models_action =
@@ -5669,9 +5670,10 @@ export type Local_models_engine = {
   refusal: Local_models_engine_refusal | null;
   placement?: Local_models_engine_placement;
   progress?: Local_models_managed_install;
-  failure?: Local_models_managed_failure;
+  failure?: Local_models_engine_failure;
   transition?: "starting" | "stopping" | "rolling_back";
   model?: string;
+  served_context?: number;
 };
 
 export type Local_models_device = {
@@ -5681,6 +5683,11 @@ export type Local_models_device = {
   total_bytes: number;
   available_bytes: number | null;
   unified: boolean;
+};
+
+export type Local_models_gpu_kept_free = {
+  with_screen_bytes: number;
+  without_screen_bytes: number;
 };
 
 export type Local_models_llama_command =
@@ -7892,6 +7899,9 @@ export type Local_models_engine_placement = {
   refusal: Local_models_placement_refusal | null;
 };
 
+export type Local_models_engine_failure =
+  Local_models_managed_failure | Local_models_gpu_memory_refusal;
+
 export type Local_models_placement = {
   devices: string[];
   tensor_parallel: number | null;
@@ -8784,6 +8794,20 @@ export type Local_models_placement_refusal = {
     | "no_cpu_path"
     | "shards";
 };
+
+export type Local_models_gpu_memory_refusal =
+  | {
+      code: "gpu_memory_shortage";
+      device: string;
+      required: number;
+      required_is_estimate: boolean;
+      available: number;
+      total: number;
+    }
+  | {
+      code: "gpu_memory_unknown";
+      device: string;
+    };
 
 export type Common_ControlTerms = {
   sandbox?: Common_SandboxMode;

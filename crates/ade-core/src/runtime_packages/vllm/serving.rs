@@ -35,7 +35,7 @@ use crate::wire::local_models::{EngineBackend, Placement};
 /// The slot of the vLLM package in the package store.
 pub const RUNTIME: &str = "vllm";
 /// The saved profile, owner-only, in the slot (local-engines.md 5.1).
-const PROFILE: &str = "profile.json";
+pub(crate) const PROFILE: &str = "profile.json";
 const PROFILE_SCHEMA: u32 = 1;
 const STATE: &str = "state";
 const RUNTIME_PREFIX: &str = "runtime-";
@@ -92,7 +92,7 @@ pub struct SavedProfile {
 impl VllmSettings {
     /// Errors: `InvalidSettings` for an empty or overlong name, a name with control characters,
     /// or a model folder that is not an absolute path to a folder.
-    fn saved_profile(&self) -> Result<SavedProfile, ServingError> {
+    pub(crate) fn saved_profile(&self) -> Result<SavedProfile, ServingError> {
         let valid_name = !self.model.is_empty()
             && self.model.len() <= MODEL_NAME_LIMIT
             && !self.model.chars().any(char::is_control);
@@ -109,7 +109,7 @@ impl VllmSettings {
 
     /// What the model needs on each chosen card; None on the CPU path. Errors: `InvalidSettings`
     /// for a model folder without readable weights or configuration.
-    fn needed_per_card(&self) -> Result<Option<u64>, ServingError> {
+    pub(crate) fn needed_per_card(&self) -> Result<Option<u64>, ServingError> {
         match self.placement.mask {
             DeviceMask::Cpu => Ok(None),
             DeviceMask::Cards(_) => {
@@ -183,6 +183,21 @@ impl VllmServing {
     /// The profile of the last start, or None before the first one.
     pub fn saved_profile(&self) -> Result<Option<SavedProfile>, ServingError> {
         Ok(read_state(&self.store.directory(RUNTIME)?.join(PROFILE))?)
+    }
+
+    /// The settings of the launch, only while its server is alive and owned.
+    pub(crate) fn settings(&self) -> Option<&VllmSettings> {
+        self.live_launch().ok().map(|launch| &launch.settings)
+    }
+
+    /// Replaces the host's cards with the ones `read` gives at each reading. Tests only, such as
+    /// the test GPU profile of the `engine` action (local-engines.md 11.2).
+    #[cfg(test)]
+    pub(crate) fn read_cards(
+        &mut self,
+        read: impl Fn() -> Vec<CardMemory> + Send + Sync + 'static,
+    ) {
+        self.cards = Arc::new(move || Box::pin(std::future::ready(read())));
     }
 
     /// The context length the running server serves the model with, as it reported it; None while
