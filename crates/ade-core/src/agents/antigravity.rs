@@ -472,7 +472,7 @@ pub(crate) fn dialog_open(body: &JsonObject) -> bool {
 pub(crate) fn idle_beside_subagent(body: &JsonObject) -> Option<bool> {
     (field(body, "agent_state") == "idle").then(|| {
         let subagents = field(body, "subagents").as_array();
-        subagents.is_some_and(|all| all.iter().any(|one| one["status"] == "running"))
+        subagents.is_some_and(|all| all.iter().any(|one| one["status"] == "not read"))
     })
 }
 
