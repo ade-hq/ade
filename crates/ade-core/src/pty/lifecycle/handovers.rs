@@ -3,7 +3,10 @@
 use std::io::Write;
 
 use crate::{
-    accounts::moves::{BillingCheck, skipped},
+    accounts::{
+        gate::Gates,
+        moves::{BillingCheck, skipped},
+    },
     handover::{self, NOTE_LIMIT, PackPaths, Snapshot},
     store::{
         HandoverAccount, HandoverRecord, HandoverRequestRecord, PreparedLaunch, ProjectRecord,
@@ -657,7 +660,8 @@ impl Manager {
                     refuse(&db, &role.id)?;
                     let terminal = role_terminal(&db, &role)?;
                     expect_generation(terminal.generation, Some(args.expect_generation))?;
-                    let press = managed_plan::route::Press::relaunch(service, &db, receipt, args)?;
+                    let press = // A handover is a move of the role and looks strictly.
+                    managed_plan::route::Press::relaunch(service, &db, receipt, args, Gates::Strict)?;
                     let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
                     let worktree = location.worktree.as_deref();
                     relaunch_sandbox(service, &db, receipt, &role, args, worktree)?;
@@ -1652,6 +1656,7 @@ fn plan_successor(
             resume: None,
             gated: true,
             gates_judged,
+            asked: false,
             codex_rights: None,
         },
     )?;

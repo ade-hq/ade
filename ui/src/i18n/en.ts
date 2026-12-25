@@ -6588,6 +6588,10 @@ export const en = {
       failed: `${appName} could not prepare this change.`,
     },
     /** ADE-730: Qwen Code and OpenCode subscriptions, whose use is never measured. */
+    unasked: {
+      share: `A share is set for this account, and ${appName} cannot find out its limits. Remove the share in the project's plan or choose another account.`,
+      ceiling: `A ceiling is set for this account, and ${appName} cannot find out its limits. Remove the ceiling in the account's settings or choose another account.`,
+    },
     unmeasured: {
       note: (client: string) =>
         `${appName} cannot measure how much of a ${client} subscription is used, so there is no ceiling here.`,

@@ -929,15 +929,14 @@ impl Manager {
                 return Err(refusal);
             }
             let project = terminal_row(store, terminal)?.project_id;
-            if let Some(refusal) = gate::start_refusal(
-                store,
-                &record,
-                project.as_deref(),
-                now(),
-                service.accounts.limits.fresh_ms,
-            )
-            .map_err(store_failure)?
-            {
+            let (project, limits) = (project.as_deref(), &service.accounts.limits);
+            let fresh_ms = limits.fresh_ms;
+            let refused = if core {
+                gate::start_refusal(store, &record, project, now(), fresh_ms)
+            } else {
+                gate::asked_refusal(limits, store, &record, project, now(), fresh_ms)
+            };
+            if let Some(refusal) = refused.map_err(store_failure)? {
                 return Err(refusal);
             }
             let target = (terminal, generation);

@@ -470,6 +470,7 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
+                asked: false,
                 codex_rights: None,
             },
         )?;

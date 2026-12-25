@@ -5987,13 +5987,14 @@ test("a press that comes after adehq's own start shows the running agent and no 
     .locator(".stopped-role")
     .getByRole("button", { name: "Запустить", exact: true });
   await expect(start).toBeEnabled();
-  // Every alert that stands for a moment is kept, not only one that stays.
+  // Every alert that is on screen for a moment is kept, not only one that stays.
   await page.evaluate(() => {
     const seen: string[] = [];
     Object.assign(window, { ADE_ALERTS: seen });
     new MutationObserver(() => {
       for (const alert of document.querySelectorAll('[role="alert"]'))
-        if (alert.textContent) seen.push(alert.textContent);
+        if (alert.textContent && alert.checkVisibility())
+          seen.push(alert.textContent);
     }).observe(document.body, {
       subtree: true,
       childList: true,

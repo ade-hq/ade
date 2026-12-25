@@ -26,6 +26,7 @@ use super::{
     error, internal, not_found, object, receipts,
 };
 use crate::{
+    accounts::gate::Gates,
     control::{approvals, consent, sessions},
     events::{ConnectionId, Written, response_failure},
     git,
@@ -1352,7 +1353,9 @@ impl Service {
                     || self.refresh_model_catalog(principal, args),
                 )?)
             }
-            Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
+            Request::AccountResolve(call) => {
+                object(self.resolve_account_gated(&call.args, Gates::Asked, false)?)
+            }
             Request::AccountCheckSignIn(call) => {
                 let id = &call.args.account_id;
                 object(if call.args.same_account == Some(true) {
