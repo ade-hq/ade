@@ -146,6 +146,7 @@ async fn a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_sa
     let due = json!({"reason": "at_limit", "evidence": "adapter_state",
         "until": timestamp(reset), "wait_over": true});
     let at = says(&team, &work, &due, 2, DUE).await;
+    assert_eq!(at, record["at"], "it has stood since then");
 
     // The same stop keeps its time through all that follows.
     team.restarts().await;
@@ -202,9 +203,10 @@ async fn an_agent_that_is_down_after_its_reset_is_told_as_one_that_does_not_run(
         } else {
             (&due, DUE_DOWN)
         };
-        says(&team, &work, record, 2, what).await;
+        let at = says(&team, &work, record, 2, what).await;
         assert_no_launch(&team.core);
         if !proved {
+            assert_eq!(at, limit["at"], "it has stood since then");
             team.restarts().await;
             says(&team, &work, record, 2, what).await;
         }

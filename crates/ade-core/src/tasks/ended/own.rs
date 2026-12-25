@@ -138,16 +138,6 @@ impl OwnStop {
                 && policy.is_some_and(|policy| policy.revision == episode.revision)
         }))
     }
-
-    /// The open work that this very generation stopped with.
-    fn holds(&self, assignment: &TaskAssignment) -> bool {
-        assignment.state == TaskAssignmentState::Open
-            && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
-            && matches!(&assignment.holder, TaskHolder::Role { role_id } if *role_id == self.role)
-            && assignment.generations.last().is_some_and(|last| {
-                last.terminal_id == self.terminal && last.generation == self.ended.n
-            })
-    }
 }
 
 /// Tells whoever gave out the work that the core has stopped this agent, once per stop. It may be
@@ -168,7 +158,10 @@ pub(crate) fn own_stop(
     {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let assignments = chain::assignments(store, &task)?;
-        let Some(assignment) = assignments.iter().find(|one| own.holds(one)) else {
+        let Some(assignment) = assignments
+            .iter()
+            .find(|one| held_by(one, &own.role, &own.terminal, own.ended.n))
+        else {
             continue;
         };
         let mut stop = own.stop(store).map_err(|_| internal())?;

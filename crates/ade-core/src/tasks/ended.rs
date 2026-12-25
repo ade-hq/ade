@@ -602,6 +602,17 @@ pub(crate) fn observe(
     Ok(())
 }
 
+/// The open work that this very generation of the role held last.
+fn held_by(assignment: &TaskAssignment, role: &str, terminal: &str, generation: u64) -> bool {
+    assignment.state == TaskAssignmentState::Open
+        && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
+        && matches!(&assignment.holder, TaskHolder::Role { role_id } if role_id == role)
+        && assignment
+            .generations
+            .last()
+            .is_some_and(|last| last.terminal_id == terminal && last.generation == generation)
+}
+
 /// The same limit in the words that hold now. Nobody is told twice.
 fn replace(
     service: &Service,
@@ -698,7 +709,7 @@ fn tell(
     stop: &Stop,
     at: Millis,
 ) -> Result<(), TaskFault> {
-    let ended = stop.record(at);
+    let mut ended = stop.record(at);
     let role = match &assignment.holder {
         TaskHolder::Role { role_id } => store.role(role_id).map_err(|_| internal())?,
         TaskHolder::Cli { .. } => None,
@@ -720,6 +731,15 @@ fn tell(
         review,
     }
     .text();
+    // The agent has stood since the limit was told, and the windows show that time. The notice above
+    // has the time of its own to name a day by.
+    if stop.wait_over
+        && stop.reason == TaskWorkerEndedReason::AtLimit
+        && let Some(limit) = &assignment.worker_ended
+        && limit.reason == stop.reason
+    {
+        ended.at.clone_from(&limit.at);
+    }
     let mut mutation = TaskMutation::default();
     mutation.writes.push(TaskWrite::WorkerEnded(
         assignment.id.clone(),

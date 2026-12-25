@@ -47,15 +47,6 @@ impl Down {
         }))
     }
 
-    fn holds(&self, assignment: &TaskAssignment) -> bool {
-        assignment.state == TaskAssignmentState::Open
-            && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
-            && matches!(&assignment.holder, TaskHolder::Role { role_id } if *role_id == self.role)
-            && assignment.generations.last().is_some_and(|last| {
-                last.terminal_id == self.terminal && last.generation == self.generation
-            })
-    }
-
     /// `None` while the reset is to come, or while the core can still find out about it.
     fn stop(&self, previous: &TaskWorkerEnded, started: Millis, at: Millis) -> Option<Stop> {
         use TaskWorkerEndedEvidence::ProcessExit;
@@ -129,7 +120,10 @@ fn reset_due(
     {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let assignments = chain::assignments(store, &task)?;
-        let Some(assignment) = assignments.iter().find(|one| down.holds(one)) else {
+        let Some(assignment) = assignments
+            .iter()
+            .find(|one| held_by(one, &down.role, &down.terminal, down.generation))
+        else {
             continue;
         };
         let Some(previous) = &assignment.worker_ended else {
