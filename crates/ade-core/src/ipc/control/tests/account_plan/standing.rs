@@ -18,7 +18,8 @@ const MINUTE: i64 = 60_000;
 #[derive(Default)]
 struct Vendor {
     five_hour: Mutex<Option<(u8, i64)>>,
-    asked: AtomicUsize,
+    /// The folder of each question.
+    asked: Mutex<Vec<PathBuf>>,
 }
 
 impl Vendor {
@@ -27,7 +28,13 @@ impl Vendor {
     }
 
     fn asked(&self) -> usize {
-        self.asked.load(Ordering::SeqCst)
+        self.asked.lock().unwrap().len()
+    }
+
+    /// How often the client of this account was asked.
+    fn asked_of(&self, account: &Account) -> usize {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().filter(|one| **one == account.home).count()
     }
 }
 
@@ -57,7 +64,9 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                 ["--safe-mode", ..] => {
                     let request = protocol_line(&ctx, &mut Vec::new()).unwrap();
                     assert_eq!(request["request"]["subtype"], "get_usage");
-                    double.asked.fetch_add(1, Ordering::SeqCst);
+                    let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    let folder = folder.map(PathBuf::from).unwrap_or_default();
+                    double.asked.lock().unwrap().push(folder);
                     let Some((used, reset)) = *double.five_hour.lock().unwrap() else {
                         ctx.write_out(b"unreadable\n").unwrap();
                         return;

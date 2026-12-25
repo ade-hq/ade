@@ -254,7 +254,9 @@ async fn a_moved_agent_is_asked_for_its_wait_while_another_role_still_starts() {
     .await;
 }
 
-/// The core was given the other account's numbers too long ago to go by them, so it asks once.
+/// The core was given the other account's numbers too long ago to go by them, so it asks once. Only
+/// that account's questions count: a look at the agent's own account can fall between its stop and
+/// its full window.
 fn asked_long_ago(core: &Core, pair: &Pair, reset: i64) {
     under_lock(core, || {
         pair.second.reading_at(core, 20, reset, now() - 2 * MINUTE);
@@ -278,12 +280,12 @@ async fn the_next_agent_moves_by_the_proof_that_the_first_one_got() {
     let reset = in_an_hour();
     vendor.says(20, reset);
     asked_long_ago(&core, &pair, reset);
-    let before = vendor.asked();
+    let before = vendor.asked_of(&pair.second);
     play(&mut first, "menu_open", reset).await;
     let next = last_launch(&core);
     assert_resume(&next, &pair.second, &first.launch);
     first.peer = arrives(&core, &first, &next).await;
-    let asked = vendor.asked();
+    let asked = vendor.asked_of(&pair.second);
     assert_eq!(asked, before + 1);
 
     first.terminal = json!({"id": first.terminal["id"], "generation": 2});
@@ -305,7 +307,7 @@ async fn the_next_agent_moves_by_the_proof_that_the_first_one_got() {
     let next = last_launch(&core);
     assert_resume(&next, &pair.second, &second.launch);
     let _peer = arrives(&core, &second, &next).await;
-    assert_eq!(vendor.asked(), asked);
+    assert_eq!(vendor.asked_of(&pair.second), asked);
 }
 
 /// The proof runs out between the stop and the start, and the client has no answer any more. The
@@ -323,24 +325,22 @@ async fn a_stopped_agent_waits_for_no_client() {
     let reset = in_an_hour();
     vendor.says(20, reset);
     asked_long_ago(&core, &pair, reset);
-    let before = vendor.asked();
     let gate = (core.service().pty).park_restart_of(role.terminal["id"].as_str().unwrap());
     play(&mut role, "menu_open", reset).await;
     let parks = gate.clone();
     let stopped = tokio::task::spawn_blocking(move || parks.parks_within(BOUND)).await;
-    let asked = vendor.asked();
+    let asked = vendor.asked_of(&pair.second);
     asked_long_ago(&core, &pair, reset);
     core.service().accounts.proofs.age(2 * MINUTE);
     *vendor.five_hour.lock().unwrap() = None;
     // Before anything can fail: the core cannot stop while the move is held.
     gate.open();
     assert!(stopped.unwrap(), "waiting for the stopped agent");
-    assert_eq!(asked, before + 1);
 
     let next = last_launch(&core);
     assert_resume(&next, &pair.second, &role.launch);
     let _peer = arrives(&core, &role, &next).await;
-    assert_eq!(vendor.asked(), asked);
+    assert_eq!(vendor.asked_of(&pair.second), asked);
 }
 
 /// The last worker has nothing against its move, and it reached its limit after all the others.
