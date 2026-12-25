@@ -18,6 +18,7 @@ import {
 import {
   addSteps,
   changeAccounts,
+  failReads,
   putTasks,
   stepsAsked,
   stepsSet,
@@ -122,22 +123,14 @@ for (const width of [390, 1440])
       );
       await frame("opened");
 
-      // The branch was deleted meanwhile, so the core refuses it.
-      const usual = team.getByRole("button", { name: "Поставить «Обычно»" });
-      await usual.nth(1).click();
-      const refused = "Ветки «test-server» в проекте нет.";
-      await expect(team.getByText(refused)).toBeVisible();
-      await frame("refused");
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
 
+      const usual = team.getByRole("button", { name: "Поставить «Обычно»" });
       await usual.first().click();
       await expect(usual).toHaveCount(1);
-      expect(await stepsSet(page)).toEqual([
-        { branch: "test-server", step: "usual" },
-        { step: "usual" },
-      ]);
+      expect(await stepsSet(page)).toEqual([{ step: "usual" }]);
 
       // An account of another provider ends the rest without a press here.
       const [any] = accounts;
@@ -204,5 +197,52 @@ test(
       { ...unfinished, board: { ...board, archived_at: ago(0) } },
     ]);
     await expect(list).toHaveCount(0);
+  },
+);
+
+// Event: branches with a step of their own were deleted after the last reading.
+// The core refuses «Обычно» for each, and the row would never go.
+test(
+  "a deleted branch leaves the row, and the last place takes the row with it",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { list, row, count } = await open(
+      page,
+      {},
+      { [teamId]: careful(true, "test-server", "try") },
+    );
+    const team = row(teamId);
+    await team.getByRole("button", { name: lostText }).click();
+    const usual = team.getByRole("button", { name: "Поставить «Обычно»" });
+    await expect(usual).toHaveCount(3);
+    await expect(count).toHaveText("Ждёт вас: 1");
+
+    // The answer stands under its button until the steps are read.
+    await failReads(page, true);
+    await usual.nth(1).click();
+    await expect(
+      team.getByText("Ветки «test-server» в проекте нет.", { exact: true }),
+    ).toBeVisible();
+    await expect(usual).toHaveCount(3);
+    await failReads(page, false);
+    await usual.nth(1).click();
+    await expect(usual).toHaveCount(2);
+    await expect(team).not.toContainText("test-server");
+    await expect(usual.nth(1)).toBeFocused();
+
+    await usual.first().click();
+    await expect(usual).toHaveCount(1);
+    await expect(usual).toBeFocused();
+
+    await usual.click();
+    await expect(list).toHaveCount(0);
+    await expect(count).toHaveCount(0);
+    await expect(page.locator("#section-title")).toBeFocused();
+    expect(await stepsSet(page)).toEqual([
+      { branch: "test-server", step: "usual" },
+      { branch: "test-server", step: "usual" },
+      { step: "usual" },
+      { branch: "try", step: "usual" },
+    ]);
   },
 );

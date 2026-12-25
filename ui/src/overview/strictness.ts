@@ -2,6 +2,7 @@
 // steps with their descriptions, which of them cannot be chosen and why, and
 // the one line of the closed row.
 import type { ErrorTexts } from "../core/errors";
+import { CoreError } from "../ipc/client";
 import type {
   Common_AccountClient,
   Common_Strictness,
@@ -188,13 +189,28 @@ export function unreadLine(
   return text.unread(who, unread.length);
 }
 
-/** What a refused press on a branch's step says (tasks.md 7.5). */
+const lacksBranch: (...refusal: Parameters<ErrorTexts>) => boolean = (
+  code,
+  details,
+) => code === "not_found" && details.kind === "branch";
+
+/**
+ * The branch is gone. The core takes its step away when it is asked for the
+ * steps (strictness.md 3), so whoever shows them reads them again.
+ */
+export const isBranchGone = (cause: unknown) =>
+  cause instanceof CoreError && lacksBranch(cause.code, cause.payload.details);
+
+/**
+ * What a refused press on a branch's step says (tasks.md 7.5). Only a name
+ * that the person typed is theirs to check.
+ */
 export const branchRefusal =
-  (branch: string | null): ErrorTexts =>
+  (branch: string | null, typed = false): ErrorTexts =>
   (code, details) => {
     if (branch === null) return undefined;
-    if (code === "not_found" && details.kind === "branch")
-      return text.noBranch(branch);
+    if (lacksBranch(code, details))
+      return typed ? text.noTypedBranch(branch) : text.noBranch(branch);
     if (code === "unavailable" && details.dependency === "git")
       return text.gitSilent(branch);
     return undefined;

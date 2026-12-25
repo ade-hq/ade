@@ -31,11 +31,13 @@ import { ReviewIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { TeamSourceContext } from "../team/team-source";
+import { keepFocus } from "../waiting/WaitingRows";
 import type { CiReadState } from "./overview-source";
 import { RowBlock, noValue } from "./parts";
 import {
   branchRefusal,
   describeStep,
+  isBranchGone,
   lostPlaces,
   needsMaker,
   projectPlace,
@@ -152,6 +154,16 @@ export function StrictnessCard(props: {
       ? whoChose(held)
       : undefined;
   };
+  const lost = createMemo(() =>
+    lostPlaces(shown() ?? { places: [], makers: [] }, props.alone),
+  );
+  let lostLines: HTMLDivElement | undefined;
+  const noteFocus = keepFocus(
+    () => lostLines,
+    () => lost().map(({ branch }) => branch ?? ""),
+    () => lostLines?.closest("section")?.querySelector("button"),
+    ".ov-strictness-lost",
+  );
   const blocked = () => {
     const read = shown();
     return read && !lostPlaces(read).length ? needsMaker(facts()) : null;
@@ -182,6 +194,13 @@ export function StrictnessCard(props: {
       if (branch !== undefined && !step) onSettled(() => field?.focus());
     } catch (cause) {
       setError({ cause });
+      if (branch === undefined || added() === branch || !isBranchGone(cause))
+        return;
+      await props.strictness.read();
+      // The same, when the press was in the row of the branch.
+      onSettled(() => {
+        if (document.activeElement === document.body) field?.focus();
+      });
     } finally {
       setBusy(false);
     }
@@ -209,14 +228,15 @@ export function StrictnessCard(props: {
   };
 
   const branchControl = (branch: string) => `branch ${branch}`;
+  const lostControl = (branch: string | null) => `lost ${branch ?? ""}`;
   const dropdownId = (branch: string) => `${rowId}-${branch}`;
-  const refusal = (control: string, branch?: string) => (
+  const refusal = (control: string, branch: string | null) => (
     <Show when={answer.at(control) && error()}>
       {(failure) => (
         <ErrorMessage
           error={failure().cause}
           place={answer.place}
-          texts={branch === undefined ? undefined : branchRefusal(branch)}
+          texts={branchRefusal(branch, added() === branch)}
         />
       )}
     </Show>
@@ -273,40 +293,52 @@ export function StrictnessCard(props: {
               </button>
             </p>
           </Show>
-          <For
-            each={lostPlaces(
-              shown() ?? { places: [], makers: [] },
-              props.alone,
-            )}
+          <div
+            class="ov-strictness-lost-lines"
+            ref={(element) => (lostLines = element)}
+            onFocusIn={noteFocus}
+            // Safari gives a pressed button no focus.
+            onClick={noteFocus}
           >
-            {(place) => (
-              <div class="ov-strictness-outside ov-strictness-lost">
-                <p>
-                  <Show when={place.branch}>
-                    {(branch) =>
-                      `${said.what(branch(), stepName(place.strictness.step))}. `
-                    }
-                  </Show>
-                  {text.lost}
-                </p>
-                <p class="ov-strictness-actions">
-                  <button
-                    type="button"
-                    class="ov-button"
-                    disabled={busy() || away()}
-                    onClick={() =>
-                      void save("lost", "usual", place.branch ?? undefined)
-                    }
-                  >
-                    {text.setUsual}
-                  </button>
-                  <AddMakerLink />
-                </p>
-              </div>
-            )}
-          </For>
-          {refusal("project")}
-          {refusal("lost")}
+            <For each={lost()} keyed={({ branch }) => branch}>
+              {(place) => (
+                <>
+                  <div class="ov-strictness-outside ov-strictness-lost">
+                    <p>
+                      <Show when={place().branch}>
+                        {(branch) =>
+                          `${said.what(branch(), stepName(place().strictness.step))}. `
+                        }
+                      </Show>
+                      {text.lost}
+                    </p>
+                    <p class="ov-strictness-actions">
+                      <button
+                        type="button"
+                        class="ov-button"
+                        disabled={away()}
+                        aria-disabled={busy() ? "true" : undefined}
+                        onClick={() => {
+                          const { branch } = place();
+                          if (!busy())
+                            void save(
+                              lostControl(branch),
+                              "usual",
+                              branch ?? undefined,
+                            );
+                        }}
+                      >
+                        {text.setUsual}
+                      </button>
+                      <AddMakerLink />
+                    </p>
+                  </div>
+                  {refusal(lostControl(place().branch), place().branch)}
+                </>
+              )}
+            </For>
+          </div>
+          {refusal("project", null)}
         </>
       }
     >

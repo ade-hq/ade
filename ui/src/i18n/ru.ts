@@ -4617,7 +4617,8 @@ export const ru: typeof en = {
       addLabel: "Ветка со своей строгостью",
       addHint:
         "Например, ветка тестового сервера. Действует на задачи, которые вливают в эту ветку.",
-      noBranch: (branch: string) =>
+      noBranch: (branch: string) => `Ветки «${branch}» в проекте нет.`,
+      noTypedBranch: (branch: string) =>
         `Ветки «${branch}» в проекте нет. Проверьте имя.`,
       gitSilent: (branch: string) =>
         `Git не ответил, ветку «${branch}» проверить не удалось. Строгость осталась прежней, попробуйте ещё раз.`,

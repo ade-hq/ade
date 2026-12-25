@@ -187,6 +187,11 @@ test("a refused branch is named, and a silent Git is no missing branch", () => {
   expect(refused("unavailable", { dependency: "git" })).toBe(
     text.gitSilent("try"),
   );
+  // Beside a listed branch nobody typed a name that could be checked.
+  const said = (typed: boolean) =>
+    branchRefusal("try", typed)("not_found", { kind: "branch" });
+  expect(said(false)).toBe(text.noBranch("try"));
+  expect(said(true)).toBe(text.noTypedBranch("try"));
   expect(refused("not_found", { kind: "project" })).not.toBe(
     text.noBranch("try"),
   );

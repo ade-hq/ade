@@ -4573,7 +4573,8 @@ export const en = {
       addLabel: "A branch with its own strictness",
       addHint:
         "For example, a test server's branch. It counts for tasks merged into this branch.",
-      noBranch: (branch: string) =>
+      noBranch: (branch: string) => `The project has no branch “${branch}”.`,
+      noTypedBranch: (branch: string) =>
         `The project has no branch “${branch}”. Check the name.`,
       gitSilent: (branch: string) =>
         `Git did not answer, so the branch “${branch}” could not be checked. The strictness stays as it was; try again.`,

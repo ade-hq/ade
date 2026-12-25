@@ -45,6 +45,7 @@ import {
   openProjectReads,
   type ProjectReads,
 } from "./project-reads";
+import { isBranchGone } from "../overview/strictness";
 import { agentWait } from "./agent-wait";
 import { createAnswerDrafts } from "./answer-drafts";
 import {
@@ -447,12 +448,18 @@ export function createWaiting(source: ProjectsSource) {
   ): Promise<void> {
     const client = core?.terminalClient();
     if (!client) throw new CoreNotReady("disconnected");
-    await prepareOperation("strictness.set", {
-      project_id: projectId,
-      step: "usual",
-      ...(branch === null ? {} : { branch }),
-    }).attempt(client);
-    feeds().get(projectId)?.lostProvider?.refresh();
+    const readAgain = () => feeds().get(projectId)?.lostProvider?.refresh();
+    try {
+      await prepareOperation("strictness.set", {
+        project_id: projectId,
+        step: "usual",
+        ...(branch === null ? {} : { branch }),
+      }).attempt(client);
+    } catch (cause) {
+      if (isBranchGone(cause)) readAgain();
+      throw cause;
+    }
+    readAgain();
   }
   const first = takeNamedRow();
   const [named, setNamed] = createSignal(first?.id);

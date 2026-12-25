@@ -145,15 +145,16 @@ export const addSteps = (
         };
         const { branch, step } = asked;
         steps.set.push({ ...(branch === undefined ? {} : { branch }), step });
-        if (branch !== undefined && step && !steps.known.includes(branch))
-          return refuse("not_found", { kind: "branch", id: branch });
         const place = branch ?? null;
         const strictness = step && {
           step,
           by: { kind: "owner" as const },
           at: new Date().toISOString(),
         };
+        // A branch that Git does not find has no step at the next reading.
         read.places = read.places.filter((held) => held.branch !== place);
+        if (branch !== undefined && step && !steps.known.includes(branch))
+          return refuse("not_found", { kind: "branch", id: branch });
         if (strictness)
           read.places.push({
             branch: place,

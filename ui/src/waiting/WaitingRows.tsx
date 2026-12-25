@@ -542,6 +542,13 @@ export function StrictnessRow(props: {
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   const answer = createAnswerView(error, busy);
   const places = () => props.row.places;
+  let body: HTMLDivElement | undefined;
+  const noteFocus = keepFocus(
+    () => body,
+    () => places().map(({ branch }) => branch ?? ""),
+    () => undefined,
+    ".waiting-place",
+  );
   const setUsual = async (branch: string | null) => {
     if (busy()) return;
     answer.pressed(branch ?? "");
@@ -572,7 +579,13 @@ export function StrictnessRow(props: {
             ]),
       ]}
     >
-      <div class="ov-question-body">
+      <div
+        class="ov-question-body"
+        ref={(element) => (body = element)}
+        onFocusIn={noteFocus}
+        // Safari gives a pressed button no focus.
+        onClick={noteFocus}
+      >
         <For each={places()} keyed={({ branch }) => branch}>
           {(place) => (
             <div class="waiting-place">
@@ -671,16 +684,16 @@ export function ReadFailed(props: { said: string; onRetry: () => void }) {
 /**
  * Keeps the keyboard in the list: when the row that had the focus leaves,
  * answered here or in another window, the row now in its place takes it,
- * else the one before it, else what `fallback` names.
+ * else the one before it, else what `fallback` names. `row` tells what a row
+ * of the list is.
  */
 export function keepFocus(
   list: () => HTMLElement | undefined,
   ids: () => readonly string[],
   fallback: () => HTMLElement | null | undefined,
+  row = "[data-waiting]",
 ) {
-  const rows = () => [
-    ...(list()?.querySelectorAll<HTMLElement>("[data-waiting]") ?? []),
-  ];
+  const rows = () => [...(list()?.querySelectorAll<HTMLElement>(row) ?? [])];
   let last: { row: HTMLElement; index: number } | undefined;
   createEffect(ids, () => {
     if (!last) return;
@@ -697,15 +710,16 @@ export function keepFocus(
     const next = left[Math.min(index, left.length - 1)];
     const target = next?.querySelector<HTMLElement>("button") ?? fallback();
     if (!target) return;
-    if (!next && !target.hasAttribute("tabindex")) target.tabIndex = -1;
+    // A heading takes the focus only so; a button stays in the Tab order.
+    if (target.tabIndex < 0) target.tabIndex = -1;
     target.focus();
   });
   return (event: Event) => {
-    const row =
+    const left =
       event.target instanceof Element
-        ? event.target.closest<HTMLElement>("[data-waiting]")
+        ? event.target.closest<HTMLElement>(row)
         : null;
-    last = row ? { row, index: rows().indexOf(row) } : undefined;
+    last = left ? { row: left, index: rows().indexOf(left) } : undefined;
   };
 }
 
