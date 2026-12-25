@@ -5211,7 +5211,7 @@ for (const [width, height] of [
         page,
         "new role",
         "ru",
-        { previews: claudeByPlan },
+        { previews: { new: claudeByPlan, resume: claudeByPlan } },
         width,
       );
       await page.setViewportSize({ width, height });
