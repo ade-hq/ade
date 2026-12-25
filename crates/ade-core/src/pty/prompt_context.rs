@@ -1,31 +1,43 @@
-//! Read a coarse owner-mail signal for a verified interactive prompt hook.
+//! What a verified interactive prompt hook adds to the person's words: a coarse owner-mail signal
+//! and the notice of a changed step.
 
 use super::{Manager, State};
 use crate::{
     homes::codex_process::{self, Admission, ProcessStamp},
     supervisor::{Service, now},
+    tasks::mail::{self, Delivery},
     wire::agents::{AccountClient, AdapterNote, AdapterVerification, PromptContextArgs},
 };
 
 const RECENT_MAIL_MS: i64 = 5 * 60 * 1000;
 
+#[derive(Default)]
+pub(crate) struct PromptContext {
+    pub(crate) phone: bool,
+    /// The text of the notice, and what to record once the hook has it.
+    pub(crate) step: Option<(String, Delivery)>,
+}
+
 impl Manager {
-    pub(crate) fn prompt_phone_hint(
+    /// `knows_step`: the hook hands on the notice of a changed step.
+    pub(crate) fn prompt_context(
         &self,
         service: &Service,
         args: &PromptContextArgs,
         peer_parent: Option<ProcessStamp>,
-    ) -> bool {
-        self.read_prompt_phone_hint(service, args, peer_parent)
-            .unwrap_or(false)
+        knows_step: bool,
+    ) -> PromptContext {
+        self.read_prompt_context(service, args, peer_parent, knows_step)
+            .unwrap_or_default()
     }
 
-    fn read_prompt_phone_hint(
+    fn read_prompt_context(
         &self,
         service: &Service,
         args: &PromptContextArgs,
         peer_parent: Option<ProcessStamp>,
-    ) -> Option<bool> {
+        knows_step: bool,
+    ) -> Option<PromptContext> {
         let session = self.get(&args.terminal_id)?;
         let _lifecycle = session.lifecycle.lock().ok()?;
         let process = session
@@ -62,14 +74,19 @@ impl Manager {
             return None;
         }
         let at = now();
-        store
-            .recent_owner_phone_mail(
-                &role.project_id,
-                &role.id,
-                generation.started_at.max(at.saturating_sub(RECENT_MAIL_MS)),
-                at,
-            )
-            .ok()
+        let phone = store.recent_owner_phone_mail(
+            &role.project_id,
+            &role.id,
+            generation.started_at.max(at.saturating_sub(RECENT_MAIL_MS)),
+            at,
+        );
+        let step = knows_step
+            .then(|| mail::step_for_prompt(service, &store, &role, (row.id, row.generation)))
+            .flatten();
+        Some(PromptContext {
+            phone: phone.unwrap_or(false),
+            step,
+        })
     }
 }
 
