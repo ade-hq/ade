@@ -907,6 +907,45 @@ async fn an_agent_whose_first_account_stays_full_is_tried_once_for_each_reset() 
 
     works_again(&core);
     past_reset(&core, next, || pair.first.reading(&core, 100, later)).await;
+    eprintln!(
+        "PROBE row reset {reset} next {next} later {later} now {}",
+        now()
+    );
+    let mut last = String::new();
+    for _ in 0..45 {
+        let row: String = core
+            .db()
+            .query_row(
+                "SELECT state || ' attempts=' || attempts || ' wait=' || coalesce(wait_reason,'-')
+                 || ' wait_due=' || coalesce(wait_due_at,0) || ' due=' || coalesce(due_at,0)
+                 || ' checked=' || coalesce(checked_at,0) || ' gen=' || current_generation
+                 || ' account=' || coalesce(substr(account_id,-4),'-') || ' reason=' || coalesce(reason,'-')
+                 FROM recovery_episodes ORDER BY rowid DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if row != last {
+            eprintln!("PROBE row ep now={} {row}", now());
+            last = row;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let readings: Vec<String> = {
+        let db = core.db();
+        let mut found = db
+            .prepare("SELECT substr(account_id,-4) || ' ' || read_at || ' ' || reading FROM account_readings")
+            .unwrap();
+        found
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    eprintln!(
+        "PROBE row readings first={} {readings:?}",
+        &pair.first.id[pair.first.id.len() - 4..]
+    );
     assert_resume(&last_launch(&core), &pair.second, &worker.launch);
 }
 
