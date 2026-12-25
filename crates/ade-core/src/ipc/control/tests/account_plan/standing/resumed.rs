@@ -98,7 +98,7 @@ async fn resumed_on_the_other_account(core: &Core, pair: &Pair, role: Role) -> R
     }
 }
 
-async fn stopped(owner: &mut Client, role: &Role) {
+pub(super) async fn stopped(owner: &mut Client, role: &Role) {
     let args = json!({"role_id": role.id, "expect_generation": role.terminal["generation"],
         "grace_ms": 0});
     let answer = owner.mutation("agent.stop", args, Uuid::now_v7()).await;

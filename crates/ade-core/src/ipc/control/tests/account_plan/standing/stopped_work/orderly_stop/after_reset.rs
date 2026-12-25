@@ -1,7 +1,7 @@
 //! What whoever gave out the work hears after the reset of an agent that did not go on: once, also
 //! over restarts of adehq, and that the limit has reset only when a reading proves it
 //! (docs/contracts/tasks.md 2.4).
-use super::super::super::resumed::{is_proved, resumed, used_up};
+use super::super::super::resumed::{is_proved, resumed, stopped, used_up};
 use super::*;
 
 const DUE: &str = "Its limit was due to reset, but it did not go on.";
@@ -211,6 +211,32 @@ async fn an_agent_that_is_down_after_its_reset_is_told_as_one_that_does_not_run(
             says(&team, &work, record, 2, what).await;
         }
     }
+}
+
+/// Event: a person stops the agent at its limit and adehq runs on. No other agent has ended, so nobody
+/// looks at ended ones until this stop, and nothing but its end begins those looks again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_a_person_stopped_is_told_after_its_reset_while_adehq_runs_on() {
+    let mut team = team().await;
+    let (role, work, limit) = at_its_limit(&mut team, "worker").await;
+    two_looks(&team.core).await;
+    stopped(&mut team.owner, &role).await;
+    two_looks(&team.core).await;
+    assert_eq!(work.ended(&team.core), limit, "a person's stop is no news");
+    assert_eq!(work.told(&team.core).len(), 1);
+
+    let reset = timestamp(now() - 11 * MINUTE);
+    under_lock(&team.core, || {
+        let moved = "UPDATE task_assignments
+             SET worker_ended = json_set(worker_ended, '$.until', ?2) WHERE task_id = ?1 AND purpose = 'work'";
+        let moved = team.core.db().execute(moved, params![work.task, reset]);
+        assert_eq!(moved.unwrap(), 1);
+    });
+    let due = json!({"reason": "at_limit", "evidence": "process_exit",
+        "until": reset, "wait_over": true});
+    let at = says(&team, &work, &due, 2, DUE_DOWN).await;
+    assert_eq!(at, limit["at"], "it has stood since then");
+    assert_no_launch(&team.core);
 }
 
 /// No time comes at which it would be told, so the start of adehq says that it is not running.
