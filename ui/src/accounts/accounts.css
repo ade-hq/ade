@@ -141,6 +141,16 @@
   row-gap: calc(var(--space-2) + (var(--touch-target) - 1lh) / 2);
 }
 
+/* The button's frame crosses into the box of «⋯» on the name's line: what is
+   seen takes the press. Nothing changes its place or size. */
+.accounts:not(.wizard-setup)
+  .accounts-client-head
+  > .accounts-install:not(.accounts-version)
+  > button {
+  position: relative;
+  z-index: 1;
+}
+
 .accounts-list {
   display: grid;
   gap: var(--space-2);

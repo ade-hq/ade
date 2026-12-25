@@ -343,6 +343,46 @@ for (const [width, height] of [
 
       // A version that does not fit opens on a press, and by keyboard.
       if (width !== 390) return;
+
+      // The button's frame crosses into the box of «⋯» on the name's line. A
+      // press there is the button's, and the middle of «⋯» is still its own.
+      const hit = await screen
+        .locator(
+          'section.accounts-client[data-client="claude_code"] .accounts-client-head',
+        )
+        .evaluate((head) => {
+          const button = head.querySelector(".accounts-install > button");
+          const menu = head.querySelector(".more-menu-toggle");
+          if (!button || !menu) throw new Error("Not on the page");
+          button.scrollIntoView({ block: "center" });
+          const seen = button.getBoundingClientRect();
+          const under = menu.getBoundingClientRect();
+          const inBoth =
+            (Math.max(seen.left, under.left) +
+              Math.min(seen.right, under.right)) /
+            2;
+          return {
+            crossed:
+              seen.left < under.right &&
+              under.left < seen.right &&
+              seen.top + 2 < under.bottom,
+            upperEdge: button.contains(
+              document.elementFromPoint(inBoth, seen.top + 2),
+            ),
+            middleOfMenu: menu.contains(
+              document.elementFromPoint(
+                under.x + under.width / 2,
+                under.y + under.height / 2,
+              ),
+            ),
+          };
+        });
+      expect(hit).toEqual({
+        crossed: true,
+        upperEdge: true,
+        middleOfMenu: true,
+      });
+
       const version = screen.getByRole("button", {
         name: longSentence,
         exact: true,
