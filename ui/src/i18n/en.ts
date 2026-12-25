@@ -4550,6 +4550,8 @@ export const en = {
       none: "No accounts",
       noneText: "Usage limits will appear once the project has agents.",
       reset: (time: string) => `resets ${time}`,
+      goesOn: (role: string, from: string, to: string) =>
+        `${role}: the limit of “${from}” is used up, work goes on with “${to}”`,
     },
     deploy: {
       title: "Deploy",
@@ -5738,6 +5740,8 @@ export const en = {
       automatic: "Switch when the project limit or account limit is reached",
       handover:
         "Switching clients starts a new session with the role’s context.",
+      staysWithClient:
+        "If a Claude Code agent hits its account limit in the middle of its work, it does not switch to another client yet: it waits for the reset or for a free Claude account.",
       weekly: "Weekly project limit",
       short: "5-hour project limit",
       maximum: "Maximum total account use",

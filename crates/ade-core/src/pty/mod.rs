@@ -59,7 +59,7 @@ use crate::{
     wire::{
         agents::{
             AccountClient, AdapterNote, AdapterReportSource, AdapterSession, AdapterSessionMode,
-            AdapterVerification, ReportArgs,
+            AdapterState, AdapterVerification, ReportArgs,
         },
         common::{Error, ErrorCode, Principal, Size},
         envelope::Success,
@@ -1059,6 +1059,15 @@ impl Manager {
                 .active_move_block(&terminal.id)?
                 .map(|block| store.shown_move_block(block))
                 .transpose()?;
+            let account = (terminal.accounts.iter().flatten())
+                .find(|account| account.client == adapter.binding.client)
+                .filter(|_| {
+                    terminal.state == State::Running
+                        && adapter.binding.state != AdapterState::AtLimit
+                });
+            if let Some(account) = account {
+                terminal.limit_move = store.limit_move(&terminal.id, &account.account_id, now())?;
+            }
             terminal.waits = crate::agents::waits::read(
                 store,
                 &crate::agents::waits::Tab {

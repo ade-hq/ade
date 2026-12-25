@@ -590,6 +590,13 @@ pub struct AccountMove {
     pub updated_at: Timestamp,
 }
 
+/// The account whose limit made the core move an agent by itself to the one it works on now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountLimitMove {
+    pub from_account_id: Uuid7,
+    pub resets_at: Timestamp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountMoveSkip {
     pub account_id: Uuid7,

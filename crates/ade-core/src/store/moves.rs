@@ -16,8 +16,9 @@ use crate::{
     supervisor::timestamp,
     wire::{
         accounts::{
-            AccountBinding, AccountClient, AccountMove, AccountMoveBlocked, AccountMoveEvidence,
-            MoveLoss, MoveOutcome, MoveSkipReason, MoveState, MoveTrigger, ResolvedBy,
+            AccountBinding, AccountClient, AccountLimitMove, AccountMove, AccountMoveBlocked,
+            AccountMoveEvidence, MoveLoss, MoveOutcome, MoveSkipReason, MoveState, MoveTrigger,
+            ResolvedBy,
         },
         common::Error,
     },
@@ -255,6 +256,31 @@ impl Store {
             [terminal],
             record,
         )
+    }
+
+    /// The core's own last move away from a limit that has not reset at `at`, while the tab is on
+    /// the `account` it went to.
+    pub(crate) fn limit_move(
+        &self,
+        terminal: &str,
+        account: &str,
+        at: Millis,
+    ) -> Result<Option<AccountLimitMove>, StoreError> {
+        let Some(moved) = self.latest_account_move(terminal)?.filter(|moved| {
+            moved.state == MoveState::Done
+                && moved.trigger == MoveTrigger::LimitPrompt
+                && moved.to_account_id == account
+        }) else {
+            return Ok(None);
+        };
+        let until = self.departure(&moved.role_key, &moved.from_account_id)?;
+        Ok(until
+            .flatten()
+            .filter(|until| *until > at)
+            .map(|until| AccountLimitMove {
+                from_account_id: moved.from_account_id,
+                resets_at: timestamp(until),
+            }))
     }
 
     pub fn moves_of(&self, terminal: &str) -> Result<Vec<MoveRecord>, StoreError> {

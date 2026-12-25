@@ -11,6 +11,7 @@ import {
   useContext,
 } from "solid-js";
 import { ClientMark } from "../clients/ClientMark";
+import type { Common_Terminal } from "../ipc/wire.generated";
 import { ArrowRight } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
@@ -21,15 +22,17 @@ import {
   type LimitsAccount,
   type LimitsWatch,
 } from "../usage/usage-source";
+import { goesOnLine } from "./limit-move";
 import { accountWindows, windowRing, worstFirst } from "./limit-rings";
 import { LimitRing } from "./LimitRing";
-import { Card, NoData, ShowAll } from "./parts";
+import { Card, ListPreview, NoData, ShowAll } from "./parts";
 
 const text = strings.overview.limits;
 const usage = strings.usage;
 
 /** Rows the card has room for. */
 const accountsShown = 3;
+const movesShown = 2;
 
 function WindowRing(props: {
   window: LimitWindow;
@@ -90,6 +93,8 @@ export function LimitsCard(props: {
   title?: string;
   /** Offer the full account list on «Обзор». */
   showAll?: boolean;
+  /** The project's tabs, for the agents that went on with another account. */
+  terminals?: readonly Common_Terminal[];
 }) {
   const source = useContext(UsageSourceContext);
   const watch = source.watchLimits(() =>
@@ -108,6 +113,17 @@ export function LimitsCard(props: {
   const shown = () => (all() ? accounts() : accounts().slice(0, previewSize()));
   const hidden = () => accounts().length - shown().length;
   const href = () => usageHref("limits", { scope: props.projectId });
+  // The reading comes anew when a window resets, so the row leaves with its limit.
+  const movedOn = createMemo(() => {
+    const result = watch.result();
+    if (!result) return [];
+    const label = (id: string) =>
+      result.accounts.find((account) => account.account_id === id)?.label;
+    return (props.terminals ?? []).flatMap((terminal) => {
+      const line = goesOnLine(terminal, label, Date.parse(result.as_of));
+      return line ? [{ id: terminal.id, line }] : [];
+    });
+  });
   return (
     <Card
       area="limits"
@@ -150,6 +166,20 @@ export function LimitsCard(props: {
                 </li>
               </Show>
             </ul>
+            <Show when={movedOn().length > 0}>
+              <ListPreview count={movedOn().length} initial={movesShown}>
+                {(limit, id) => (
+                  <ul class="ov-limit-moves" id={id}>
+                    <For
+                      each={movedOn().slice(0, limit())}
+                      keyed={(row) => row.id}
+                    >
+                      {(row) => <li>{row().line}</li>}
+                    </For>
+                  </ul>
+                )}
+              </ListPreview>
+            </Show>
             <Show when={props.showAll && accounts().length > previewSize()}>
               <div class="ov-limit-actions">
                 <ShowAll

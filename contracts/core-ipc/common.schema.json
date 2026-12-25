@@ -2195,6 +2195,16 @@
         "account_move_blocked": {
           "$ref": "#/$defs/AccountMoveBlocked"
         },
+        "limit_move": {
+          "description": "The core moved this agent by itself from an account at its limit to the one it works on now (accounts.md 5.2). Present until that limit resets, while the agent runs there and is not at a limit again. Absent without the accounts feature and from a core older than the field.",
+          "type": "object",
+          "required": ["from_account_id", "resets_at"],
+          "properties": {
+            "from_account_id": { "$ref": "#/$defs/Uuid7" },
+            "resets_at": { "$ref": "#/$defs/Timestamp" }
+          },
+          "additionalProperties": false
+        },
         "waits": { "$ref": "#/$defs/Waits" },
         "restore_limit": {
           "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",

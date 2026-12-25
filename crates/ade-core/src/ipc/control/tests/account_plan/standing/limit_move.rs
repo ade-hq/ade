@@ -128,6 +128,27 @@ fn stays_where_it_is(core: &Core, role: &Role) {
     assert!(moves.is_empty(), "{key}: {moves:?}");
 }
 
+/// The agent answers on the account it was moved to, which ends the move.
+async fn arrives(core: &Core, role: &Role, next: &Launch) -> Client {
+    let current = json!({"id": role.terminal["id"], "generation": 2});
+    let peer = verified_claude(core, &current, next, true).await;
+    wait("the end of the move", || {
+        (move_states(core, &role.terminal) == ["done"]).then_some(())
+    })
+    .await;
+    peer
+}
+
+/// The account and the reset that the windows show for an agent which the core moved from its limit.
+async fn shown_move(owner: &mut Client, pair: &Pair, role: &Role) -> Value {
+    let listed = owner
+        .req("terminal.list", json!({"project_id": pair.project}))
+        .await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == role.terminal["id"]);
+    tab.unwrap()["limit_move"].clone()
+}
+
 /// What the core recorded each time it found no account for this tab, and whether that still stands.
 fn blocks(core: &Core, role: &Role) -> Vec<(Value, bool)> {
     let db = core.db();
@@ -164,18 +185,14 @@ async fn an_agent_at_its_limit_goes_on_with_the_other_account_and_is_told_to() {
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let mut role = worker(&core, &mut owner, &pair, "worker").await;
-        play(&mut role, scene, in_an_hour()).await;
+        let reset = in_an_hour();
+        play(&mut role, scene, reset).await;
 
         let next = last_launch(&core);
         assert_resume(&next, &pair.second, &role.launch);
         let told = told_to_go_on(&core, false);
         assert_eq!(first_message(&next), Some(told.as_str()), "{scene}");
-        let current = json!({"id": role.terminal["id"], "generation": 2});
-        let _peer = verified_claude(&core, &current, &next, true).await;
-        wait("the end of the move", || {
-            (move_states(&core, &role.terminal) == ["done"]).then_some(())
-        })
-        .await;
+        let _peer = arrives(&core, &role, &next).await;
         let lost: String = core
             .db()
             .query_row("SELECT lost FROM account_moves", [], |row| row.get(0))
@@ -183,6 +200,15 @@ async fn an_agent_at_its_limit_goes_on_with_the_other_account_and_is_told_to() {
         assert_eq!(lost, r#"["pending_continuation"]"#, "{scene}");
         untyped(&role);
         assert_no_launch(&core);
+
+        // The overview tells it until the limit that the agent left has reset.
+        let shown = json!({"from_account_id": pair.first.id, "resets_at": timestamp(reset)});
+        assert_eq!(shown_move(&mut owner, &pair, &role).await, shown, "{scene}");
+        under_lock(&core, || {
+            let passed = "UPDATE account_departures SET until = ?1";
+            assert_eq!(core.db().execute(passed, [now() - 1]).unwrap(), 1);
+        });
+        assert!(shown_move(&mut owner, &pair, &role).await.is_null());
     }
 }
 
@@ -233,13 +259,18 @@ async fn an_agent_is_moved_from_its_limit_only_while_the_project_moves_its_agent
     let accounts = [(&pair.first, None), (&pair.second, None)];
     let mut role = worker(&core, &mut owner, &pair, "worker").await;
     plan(&core, &pair.project, &accounts, &[], false);
-    play(&mut role, "menu_open", in_an_hour()).await;
+    let reset = in_an_hour();
+    play(&mut role, "menu_open", reset).await;
     tokio::time::sleep(LONG_ENOUGH).await;
     stays_where_it_is(&core, &role);
     assert_no_launch(&core);
 
     plan(&core, &pair.project, &accounts, &[], true);
-    assert_resume(&last_launch(&core), &pair.second, &role.launch);
+    let next = last_launch(&core);
+    assert_resume(&next, &pair.second, &role.launch);
+    let _peer = arrives(&core, &role, &next).await;
+    let shown = json!({"from_account_id": pair.first.id, "resets_at": timestamp(reset)});
+    assert_eq!(shown_move(&mut owner, &pair, &role).await, shown);
 }
 
 /// Their choice in the menu holds back only the core's own moves. What the agent does next they say.
@@ -285,6 +316,9 @@ async fn a_person_moves_an_agent_that_stands_at_its_limit_but_not_in_the_first_s
     let next = last_launch(&core);
     assert_resume(&next, &pair.second, &role.launch);
     assert_eq!(first_message(&next), None);
+    let _peer = arrives(&core, &role, &next).await;
+    // The person knows of their own move.
+    assert!(shown_move(&mut owner, &pair, &role).await.is_null());
 }
 
 /// Claude Code goes on by itself then, or its person tells it to.
