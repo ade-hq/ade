@@ -59,7 +59,7 @@ test("ADE-800 shows the last reply and keeps the draft in view at 800×600 @webk
   page,
 }, info) => {
   await openDialogue(page, 800, 600);
-  const warning = page.locator(".role-summary .role-tab-state");
+  const warning = page.locator(".role-summary > .role-tab-state");
   await expect(warning).toHaveText("Запуск не подтверждён");
   await expect(warning).toBeInViewport({ ratio: 1 });
   expect(

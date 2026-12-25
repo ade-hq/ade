@@ -11,6 +11,7 @@ import {
   createSignal,
   createUniqueId,
   onCleanup,
+  onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { CoreError, type CoreClient } from "../ipc/client";
@@ -45,6 +46,7 @@ function clock(at: string | undefined): string {
 }
 
 export function DialoguePane(props: {
+  visible: boolean;
   client: () => CoreClient | undefined;
   terminalId: () => string;
   stopped: boolean;
@@ -149,6 +151,7 @@ export function DialoguePane(props: {
   };
 
   function onScroll() {
+    if (!scroller?.clientHeight) return;
     const was = following;
     following = nearEnd();
     if (following) setUnseen(false);
@@ -163,6 +166,18 @@ export function DialoguePane(props: {
       void dialogue.loadOlder();
     }
   }
+
+  // The record can arrive while the terminal is in front. The hidden log has
+  // no scroll height then. Follow the end on return unless the reader scrolled up.
+  createEffect(
+    () => props.visible,
+    (visible, previous) => {
+      if (visible && previous === false)
+        onSettled(() => {
+          if (following && scroller) toEnd();
+        });
+    },
+  );
 
   // After the blocks are in the page: the end for a new read, the same line for
   // older ones, and the end for new ones only while the owner is at it.

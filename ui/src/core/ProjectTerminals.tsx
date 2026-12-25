@@ -2039,6 +2039,7 @@ export function ProjectTerminals(props: {
                 ref={(element) => (dialogueRegion = element)}
               >
                 <DialoguePane
+                  visible={dialogueShown()}
                   client={client}
                   terminalId={() => current().id}
                   firstMessage={() => {
@@ -2117,6 +2118,7 @@ export function ProjectTerminals(props: {
                   ref={(element) => (dialogueRegion = element)}
                 >
                   <DialoguePane
+                    visible={detectedDialogueAvailable() && dialogueShown()}
                     client={() =>
                       client()?.welcome.features.includes("agents")
                         ? client()

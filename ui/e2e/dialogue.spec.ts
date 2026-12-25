@@ -2005,7 +2005,7 @@ async function openRunningRole(page: Page, width: number, height: number) {
   await expect(screen.locator(".xterm-screen")).toBeVisible();
   await expect(screen.locator(".terminal-empty")).toBeHidden();
   if (width === 800) {
-    await expect(page.locator(".role-summary .role-tab-state")).toHaveText(
+    await expect(page.locator(".role-summary > .role-tab-state")).toHaveText(
       "Запуск не подтверждён",
     );
   }
@@ -2133,7 +2133,7 @@ test("ADE-800 opens both headers from the keyboard without resizing the grid @we
   await expect(view).toHaveAccessibleName("Терминал");
   await expect(view).toHaveAttribute("title", "Терминал");
   await expect(view).toHaveAccessibleDescription("Диалог");
-  await expect(page.locator(".role-summary .role-tab-state")).toHaveText(
+  await expect(page.locator(".role-summary > .role-tab-state")).toHaveText(
     "Запуск не подтверждён",
   );
   await shot(page, info, "ade-800-ru-dialogue-800");
