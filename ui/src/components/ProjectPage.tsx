@@ -25,11 +25,7 @@ import {
   createProjectRun,
 } from "../core/ProjectRun";
 import { editorSupported } from "../core/Editor";
-import {
-  CoreRoster,
-  createCoreRoster,
-  startWaitingRole,
-} from "../core/CoreRoster";
+import { CoreRoster, createCoreRoster } from "../core/CoreRoster";
 import type { RoleLaunchDefaults } from "../core/CoreRoleForm";
 import { createClientPick } from "../core/launch-account";
 import { createKeptForms } from "../core/kept-forms";
@@ -38,10 +34,12 @@ import { createHandDraft, createReplaceDraft } from "../core/start-draft";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { createSingleStartSelection } from "../core/start-selection";
+import { startWaitingRole } from "../core/waiting-launch";
 import {
   AgentIdle,
   AgentLimits,
   SingleAgent,
+  SavedSingleAgent,
   StartForm,
 } from "../core/SingleAgent";
 import { CoreWorktreeTab } from "../core/WorktreePanel";
@@ -162,6 +160,12 @@ export function ProjectPage(props: {
   const singleTerminal = createMemo(() =>
     leadingAgentTerminal(terminals?.terminals() ?? []),
   );
+  const roster =
+    terminals &&
+    createCoreRoster(terminals, () => core?.liveRoles?.(projectId) ?? null);
+  const waitingSingle = () =>
+    roster?.waiting().find((role) => role.key === "agent");
+  const waitingPm = () => roster?.waiting().some((role) => role.key === "pm");
   const singleClient = () =>
     chosenSingleClient() ?? singleTerminal()?.agent?.client ?? "claude_code";
   const overviewOpen = () => props.active && tabs.selected() === "overview";
@@ -176,14 +180,12 @@ export function ProjectPage(props: {
       singleClient,
       () =>
         single() &&
+        !waitingSingle() &&
         ((overviewOpen() && !singleTerminal()) ||
           (terminalsOpen() && canStartFromTerminals())),
       chosenSingleClient,
     );
   const roleAdoption = terminals && createRoleAdoption(terminals, single);
-  const roster =
-    terminals &&
-    createCoreRoster(terminals, () => core?.liveRoles?.(projectId) ?? null);
   /** What stands in the start form of each place, until an agent of the project starts. */
   const startDrafts = {
     overview: keptForms.overview,
@@ -457,8 +459,7 @@ export function ProjectPage(props: {
       );
       [...(buttons ?? [])].find(isRendered)?.click();
     },
-    // Review B1: a team role starts at once, as its row's «Запустить» does;
-    // a single-agent project's agent opens its start form on «Обзор».
+    // The wizard's waiting primary roles show their saved launch in the project.
     startRole(roleId) {
       if (single() || !terminals || !roster) {
         host.openRole(roleId);
@@ -469,7 +470,7 @@ export function ProjectPage(props: {
       // palette's: it may have started meanwhile.
       whenRoleKnown(roleId, () => {
         const role = roster.waiting().find((each) => each.id === roleId);
-        if (!role || terminals.busy()) {
+        if (!role || role.key === "pm" || terminals.busy()) {
           host.openRole(roleId);
           return;
         }
@@ -505,7 +506,7 @@ export function ProjectPage(props: {
         const selector = tab
           ? `[data-opener="roster:${CSS.escape(tab.id)}"]`
           : waiting
-            ? `[data-role-key="${CSS.escape(waiting.key)}"] .agent-row-actions button`
+            ? `[data-role-key="${CSS.escape(waiting.key)}"] [data-waiting-start]`
             : null;
         if (selector)
           focusWhen(() => article?.querySelector<HTMLElement>(selector));
@@ -584,6 +585,7 @@ export function ProjectPage(props: {
                       controls={terminals}
                       open={overviewOpen()}
                       terminal={singleTerminal()}
+                      waitingRole={waitingSingle()}
                       startClient={singleClient()}
                       pickedClient={chosenSingleClient()}
                       startSelection={singleStart?.()}
@@ -610,11 +612,13 @@ export function ProjectPage(props: {
             }
             agentLimits={
               terminals && single() ? (
-                <AgentLimits
-                  controls={terminals}
-                  terminal={singleTerminal()}
-                  selection={singleStart?.()}
-                />
+                <Show when={!waitingSingle() || singleTerminal()}>
+                  <AgentLimits
+                    controls={terminals}
+                    terminal={singleTerminal()}
+                    selection={singleStart?.()}
+                  />
+                </Show>
               ) : undefined
             }
           />
@@ -637,6 +641,9 @@ export function ProjectPage(props: {
               <CoreRoster
                 controls={terminals}
                 roster={roster}
+                open={
+                  props.active && tabs.selected() === "agents" && rolesOpen()
+                }
                 sandbox={props.project.sandbox}
                 adoption={roleAdoption}
                 onOpen={openTerminal}
@@ -652,7 +659,10 @@ export function ProjectPage(props: {
             terminals ? (
               <Show
                 when={
-                  terminals.roleAvailable() && !terminals.roleTab() && !adding()
+                  terminals.roleAvailable() &&
+                  !terminals.roleTab() &&
+                  !adding() &&
+                  !waitingPm()
                 }
               >
                 <StartForm
@@ -686,16 +696,29 @@ export function ProjectPage(props: {
                       canStartFromTerminals()
                     }
                   >
-                    <AgentIdle
-                      controls={terminalControls()}
-                      open={terminalsOpen()}
-                      client={singleClient()}
-                      picked={chosenSingleClient()}
-                      selection={singleStart?.()}
-                      onClient={setSingleClient}
-                      draft={startDrafts.terminals}
-                      compact
-                    />
+                    <Show
+                      when={waitingSingle()}
+                      fallback={
+                        <AgentIdle
+                          controls={terminalControls()}
+                          open={terminalsOpen()}
+                          client={singleClient()}
+                          picked={chosenSingleClient()}
+                          selection={singleStart?.()}
+                          onClient={setSingleClient}
+                          draft={startDrafts.terminals}
+                          compact
+                        />
+                      }
+                    >
+                      {(role) => (
+                        <SavedSingleAgent
+                          controls={terminalControls()}
+                          open={terminalsOpen()}
+                          role={role()}
+                        />
+                      )}
+                    </Show>
                   </Show>
                 )}
                 standaloneAction={(terminal, client) => {

@@ -19,6 +19,7 @@ import {
   refresh,
   useContext,
 } from "solid-js";
+import { canPickFolder, pickFolder } from "../accounts/folderPicker";
 import { ClientName } from "../clients/ClientMark";
 import { modelIdAttributes } from "../clients/model-name";
 import {
@@ -134,6 +135,8 @@ export function NewProject(props: {
   const [adding, setAdding] = createSignal(false);
   /** The role whose settings the plan opens on the step «Агенты». */
   const [openRole, setOpenRole] = createSignal<string | null>(null);
+  const [pickingFolder, setPickingFolder] = createSignal(false);
+  const [pickFailed, setPickFailed] = createSignal(false);
   const ids = {
     question: createUniqueId(),
     title: createUniqueId(),
@@ -145,6 +148,7 @@ export function NewProject(props: {
     source: createUniqueId(),
     sourceError: createUniqueId(),
     sourceHint: createUniqueId(),
+    pickFailed: createUniqueId(),
     form: createUniqueId(),
   };
   let card: HTMLElement | undefined;
@@ -266,6 +270,24 @@ export function NewProject(props: {
     clearDraft();
     props.onOpenProject(added.id, "overview");
   };
+
+  async function chooseFolder() {
+    setPickingFolder(true);
+    setPickFailed(false);
+    try {
+      const path = await pickFolder(text.core.path);
+      if (path && props.step === "code" && draft().code === "existing") {
+        change({ source: path });
+      }
+    } catch {
+      if (props.step === "code" && draft().code === "existing") {
+        setPickFailed(true);
+        onSettled(() => document.getElementById(ids.source)?.focus());
+      }
+    } finally {
+      setPickingFolder(false);
+    }
+  }
 
   const folderName = () => draft().folder || "…";
   const folderPath = () => `~/project/${folderName()}`;
@@ -473,30 +495,52 @@ export function NewProject(props: {
                       ? text.core.path
                       : text.code.source}
                 </label>
-                <input
-                  id={ids.source}
-                  class="role-input mono"
-                  type="text"
-                  autocomplete="off"
-                  spellcheck={false}
-                  translate="no"
-                  value={cloning() ? draft().cloneUrl : draft().source}
-                  aria-invalid={checked() && sourceError() ? "true" : undefined}
-                  aria-describedby={
-                    checked() && sourceError()
-                      ? ids.sourceError
-                      : cloning() && linkNotKept()
-                        ? ids.sourceHint
-                        : undefined
-                  }
-                  onInput={(event) =>
-                    change(
-                      cloning()
-                        ? { cloneUrl: event.currentTarget.value }
-                        : { source: event.currentTarget.value },
-                    )
-                  }
-                />
+                <div class="wizard-source-entry">
+                  <input
+                    id={ids.source}
+                    class="role-input mono"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck={false}
+                    translate="no"
+                    value={cloning() ? draft().cloneUrl : draft().source}
+                    aria-invalid={
+                      checked() && sourceError() ? "true" : undefined
+                    }
+                    aria-describedby={
+                      [
+                        checked() && sourceError() ? ids.sourceError : null,
+                        cloning() && linkNotKept() ? ids.sourceHint : null,
+                        !cloning() && pickFailed() ? ids.pickFailed : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" ") || undefined
+                    }
+                    onInput={(event) => {
+                      setPickFailed(false);
+                      change(
+                        cloning()
+                          ? { cloneUrl: event.currentTarget.value }
+                          : { source: event.currentTarget.value },
+                      );
+                    }}
+                  />
+                  <Show when={creation() && !cloning() && canPickFolder()}>
+                    <button
+                      type="button"
+                      class="ov-button"
+                      disabled={pickingFolder()}
+                      onClick={() => void chooseFolder()}
+                    >
+                      {strings.control.projectCompaction.chooseFolder}
+                    </button>
+                  </Show>
+                </div>
+                <Show when={!cloning() && pickFailed()}>
+                  <p id={ids.pickFailed} class="role-error" role="alert">
+                    {strings.ownerPages.pickFailed}
+                  </p>
+                </Show>
                 <Show when={cloning() && linkNotKept()}>
                   <p id={ids.sourceHint} class="role-hint">
                     {text.core.linkNotKept}
