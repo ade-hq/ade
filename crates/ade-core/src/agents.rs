@@ -322,7 +322,6 @@ fn antigravity_begin_args(report: &ReportArgs) -> Option<PromptContextArgs> {
     let session_id = said("conversationId")?.as_str()?;
     if report.truncated
         || report.event.as_deref() != Some("PreInvocation")
-        || said("invocationNum")?.as_u64()? != 0
         || said("rootConversationId")?.as_str()? != session_id
     {
         return None;
