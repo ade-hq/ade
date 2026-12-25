@@ -56,11 +56,20 @@ fn serve_fixture() {
 
     let build = std::env::var("LLAMA_FIXTURE_BUILD").unwrap();
     let auth = format!("Bearer {}", std::env::var("LLAMA_API_KEY").unwrap());
-    let listener = TcpListener::bind((
-        Ipv4Addr::LOCALHOST,
-        values("--port").parse::<u16>().unwrap(),
-    ))
-    .unwrap();
+    let port = values("--port").parse::<u16>().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap_or_else(|error| {
+        let sockets = std::process::Command::new("ss")
+            .args(["-Htanp", &format!("sport = :{port} or dport = :{port}")])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        std::fs::write(
+            home.join("bind-error"),
+            format!("{port}: {error:?} {sockets:?}"),
+        )
+        .unwrap();
+        panic!("bind: {error}");
+    });
     listener.set_nonblocking(true).unwrap();
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     // A start that hangs: the port is taken and nobody answers. The process holds the lock of
@@ -381,7 +390,12 @@ fn wait_within(
             }
         })
         .await;
+        let home = registry.llama.as_ref().unwrap().home.clone();
         reached.unwrap_or_else(|_| {
+            eprintln!(
+                "PROBE348 bind error: {:?}",
+                std::fs::read_to_string(home.join("bind-error"))
+            );
             panic!(
                 "llama-server fixture did not reach the state expected at {caller} within {bound:?}, last seen: {}",
                 serde_json::to_string(&last).unwrap()

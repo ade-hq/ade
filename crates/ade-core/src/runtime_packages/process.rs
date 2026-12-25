@@ -343,7 +343,24 @@ impl Supervisor {
         );
         let tree = match child {
             Ok(child) => child.tree,
-            Err(_) => {
+            Err(error) => {
+                eprintln!("PROBE348 spawn {which:?}: {error:?}");
+                for process in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+                    let held = std::fs::read_dir(process.path().join("fd"))
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .any(|file| {
+                            std::fs::read_link(file.path()).is_ok_and(|to| to == spec.program)
+                        });
+                    if held {
+                        eprintln!(
+                            "PROBE348 spawn held by {:?} {:?}",
+                            process.file_name(),
+                            std::fs::read_to_string(process.path().join("comm"))
+                        );
+                    }
+                }
                 // The Linux platform's spawn worker terminates an abandoned child
                 // when it cannot transfer the handle, including on a spawn timeout.
                 clear_record(&slot)?;
@@ -363,12 +380,8 @@ impl Supervisor {
         let ready = tokio::time::timeout(self.readiness_timeout, async {
             let exited = async {
                 loop {
-                    if running
-                        .tree
-                        .try_wait()
-                        .map_err(|_| Failure::Process)?
-                        .is_some()
-                    {
+                    if let Some(exit) = running.tree.try_wait().map_err(|_| Failure::Process)? {
+                        eprintln!("PROBE348 exit {which:?} before ready: {exit:?}");
                         return Err(Failure::Readiness);
                     }
                     tokio::time::sleep(READY_EXIT_CHECK).await;
