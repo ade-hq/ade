@@ -1296,7 +1296,7 @@ fn prepare(
                         pick::Purpose::Start => service.start_verdict(&row),
                         pick::Purpose::Move => service.recovery_verdict(&row),
                     } == LimitVerdict::Unknown
-                        || gate_unknown(service, db, &row, &request.project_id)?)
+                        || (false && gate_unknown(service, db, &row, &request.project_id)?))
                 {
                     let _ = service.read_limits_for_start(&row.account.id);
                 }
