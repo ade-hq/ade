@@ -225,9 +225,13 @@ pub(super) fn joins(sign: char) -> bool {
     sign.width() == Some(0)
 }
 
-/// Whether a character takes two cells. None before Hangul does.
+/// Whether a character takes two cells. Its width is looked up only where one
+/// can: not in Latin or Cyrillic text, and not in what draws boxes and arrows.
 pub(super) fn is_wide(sign: char) -> bool {
-    sign >= '\u{1100}' && sign.width() > Some(1)
+    match sign {
+        ..'\u{1100}' | '\u{2000}'..'\u{231a}' | '\u{2400}'..'\u{25fd}' => false,
+        _ => sign.width() > Some(1),
+    }
 }
 
 pub(super) fn is_gap(cell: &vt100::Cell) -> bool {
@@ -534,6 +538,13 @@ mod tests {
         assert!((1_200..1_300).contains(&links.len()), "{}", links.len());
         for (row, (shown, text)) in (ROWS - links.len()..).zip(links) {
             assert_eq!((shown, text), (&*address(row), format!("report {row:04}")));
+        }
+    }
+
+    #[test]
+    fn a_wide_character_is_what_the_width_table_says() {
+        for sign in '\0'..=char::MAX {
+            assert_eq!(is_wide(sign), sign.width() > Some(1), "{sign:?}");
         }
     }
 

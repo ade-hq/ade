@@ -155,9 +155,10 @@ impl Screen {
         // The last character has no mark of its link yet. It gets one when the
         // characters that join it are through.
         let mut unmarked = false;
-        // Where a row can be full at the earliest, if only text comes until
-        // then: no character takes more cells than bytes. 0 is not known.
-        let mut near = 0;
+        // Where a row can be full at the earliest, if only text comes after
+        // `seen`: no character takes more cells than bytes. Only a wide
+        // character asks for it, so that other output pays nothing.
+        let (mut near, mut seen) = (0, 0);
         for (index, &byte) in bytes.iter().enumerate() {
             // Most of the output is text without a link, which changes nothing
             // here.
@@ -197,19 +198,24 @@ impl Screen {
                 }
                 _ => {}
             }
-            match sign {
-                Some(sign) if links::is_wide(sign) => {
-                    let length = sign.len_utf8();
-                    if near == 0 || index + 1 >= near + length {
-                        self.pending.extend_from_slice(&bytes[done..=index]);
-                        done = index + 1;
-                        near = index + self.make_room(length);
-                    } else {
-                        near += length - 2;
-                    }
+            if let Some(sign) = sign
+                && links::is_wide(sign)
+            {
+                let length = sign.len_utf8();
+                // Whatever moves the cursor has a control character in it.
+                let has_room = near > 0
+                    && index + 1 < near + length
+                    && bytes[seen..index + 1 - length]
+                        .iter()
+                        .all(|byte| *byte >= b' ');
+                if has_room {
+                    near += length - 2;
+                } else {
+                    self.pending.extend_from_slice(&bytes[done..=index]);
+                    done = index + 1;
+                    near = index + self.make_room(length);
                 }
-                None if !matches!(self.boundary, Boundary::Utf8(_)) => near = 0,
-                _ => {}
+                seen = index + 1;
             }
             match (before, byte) {
                 (Boundary::Escape, b'[') => self.parameter = 0,
