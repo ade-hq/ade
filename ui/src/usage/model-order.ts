@@ -30,5 +30,6 @@ export function orderModels<Model extends { name: string }>(
   };
   const first = models.filter(fits);
   const rest = models.filter((model) => !fits(model));
-  return { models: [...first, ...rest], first: first[0] };
+  const copies = [...first, ...rest].map((model) => ({ ...model }));
+  return { models: copies, first: copies[0] && first[0] && copies[0] };
 }
