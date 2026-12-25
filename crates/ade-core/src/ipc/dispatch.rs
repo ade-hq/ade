@@ -1697,6 +1697,7 @@ impl Service {
             .dialogue_senders(self, &args.terminal_id, &generation)?;
         let options = crate::dialogue::ReadOptions {
             senders: Some(&senders),
+            unwrap_pastes: true,
             ..Default::default()
         };
         let mut result =

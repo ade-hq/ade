@@ -4839,6 +4839,7 @@ export type Common_DialogueItem =
       from?: Common_DialogueSender;
       text: string;
       truncated: boolean;
+      pastes?: Common_DialoguePaste[];
     }
   | {
       kind: "tool_call";
@@ -7402,6 +7403,11 @@ export type Common_DialogueSender =
   | {
       kind: "core";
     };
+
+export type Common_DialoguePaste = {
+  start: Common_U32;
+  end: Common_U32;
+};
 
 export type Common_AgentQuestionChoice = {
   id: Common_AgentChoiceId;
