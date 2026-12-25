@@ -1944,3 +1944,75 @@ test(
     await expect(field).toBeFocused();
   },
 );
+
+// ADE-800. Use the same running role and record for the PM's frames.
+const lowWindowOutput = Array.from({ length: 14 }, (_, row) =>
+  row === 13 ? "$ " : `Проверка ${row + 1}: готово`,
+).join("\r\n");
+
+async function openRunningRole(page: Page, width: number, height: number) {
+  await open(page, {
+    width,
+    height,
+    lines: conversation(2),
+    output: lowWindowOutput,
+  });
+  const screen = page.locator(".terminal-screen");
+  await expect(screen).toHaveAttribute("data-attachment", "attached");
+  await expect(screen).toHaveAttribute("data-rows", "14");
+  await expect(screen.locator(".xterm-screen")).toBeVisible();
+}
+
+test("ADE-800 shows twelve complete terminal rows at 800×600 @webkit", async ({
+  page,
+}, info) => {
+  await openRunningRole(page, 800, 600);
+  await shot(page, info, "ade-800-ru-terminal-800");
+  const grid = await page.locator(".xterm-screen").evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const screen = element.closest<HTMLElement>(".terminal-screen")!;
+    const mount = element.closest(".terminal-mount")!.getBoundingClientRect();
+    const pane = element.closest(".pane")!.getBoundingClientRect();
+    const top = Math.max(0, mount.top, pane.top);
+    const bottom = Math.min(innerHeight, mount.bottom, pane.bottom);
+    const rows = Number(screen.dataset.rows);
+    const pitch = box.height / rows;
+    const first = Math.max(0, Math.ceil((top - box.top) / pitch));
+    const last = Math.min(rows, Math.floor((bottom - box.top) / pitch));
+    return {
+      visible: Math.max(0, last - first),
+      rows,
+      fits:
+        box.left >= Math.max(0, mount.left, pane.left) &&
+        box.right <= Math.min(innerWidth, mount.right, pane.right) &&
+        box.top >= top &&
+        box.bottom <= bottom,
+      scroll: screen.closest(".pane")!.scrollTop,
+    };
+  });
+  console.log("ADE-800 grid", grid);
+  expect(grid.visible).toBeGreaterThanOrEqual(12);
+  expect(grid.visible).toBe(grid.rows);
+  expect(grid.fits).toBe(true);
+  expect(grid.scroll).toBe(0);
+});
+
+for (const [width, height] of [
+  [390, 844],
+  [1024, 768],
+  [1200, 800],
+  [1440, 900],
+]) {
+  test(`ADE-800 Russian role at ${width} @webkit`, async ({ page }, info) => {
+    await openRunningRole(page, width, height);
+    await shot(page, info, `ade-800-ru-terminal-${width}`);
+    if (width < 1120) {
+      await page
+        .locator(".role-views")
+        .getByRole("button", { name: "Диалог" })
+        .click();
+    }
+    await expect(page.getByText("Готово (1): всё зелёное.")).toBeVisible();
+    await shot(page, info, `ade-800-ru-dialogue-${width}`);
+  });
+}
