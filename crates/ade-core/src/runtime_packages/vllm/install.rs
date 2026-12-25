@@ -88,7 +88,7 @@ fn run(
     forget_others(&downloads, selection)?;
     let missing: u64 = selection
         .files()
-        .map(|file| file.bytes - kept(&downloads, file))
+        .map(|file| file.bytes)
         .sum();
     slot.require_space(missing.saturating_add(selection.installed_bytes()))?;
 
