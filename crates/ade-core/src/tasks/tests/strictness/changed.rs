@@ -292,6 +292,48 @@ fn the_letter_does_not_go_along_with_a_task() {
     });
 }
 
+/// Events: the person lets a project go faster while its worker has nothing to do. Before it has read
+/// of that, the PM plans a task for the release, where the step is another one, and gives it to the
+/// worker. Then the task is dropped.
+#[test]
+fn an_unread_letter_speaks_only_of_the_work_that_the_role_has_now() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        let owner = Caller::Owner;
+        std::fs::write(core.root.path().join("refs"), "refs/heads/release\n").unwrap();
+        let on_release = json!({"branch":"release"});
+        shop.set(&owner, json!("fast"), json!({})).unwrap();
+        shop.set(&owner, json!("usual"), on_release).unwrap();
+        let db = Connection::open(core.database()).unwrap();
+        let role = |key: &str, set: &str| running_role(&db, &shop.project, key, set);
+        let (pm, worker) = (role("planner", "pm"), role("builder", "worker"));
+        shop.set(&owner, json!("draft"), json!({})).unwrap();
+        let draft = format!(
+            "The person changed how strict to work for this project: draft, was fast. {FROM_NOW}\nStrictness draft, "
+        );
+        let told = [(&worker, draft.clone()), (&pm, draft.clone())];
+        let first = assert_told(&shop, &told);
+
+        let order = task(&shop, &pm, json!({"target":"release"}));
+        give(&shop, &pm, &worker, &order, "work");
+        let beside_a_task = format!("For your work without a task:\n{draft}");
+        let left = assert_told(&shop, &[(&pm, beside_a_task)]);
+        assert!(first.iter().any(|letter| letter.id == left[0].id));
+        let messages = read(&shop, &worker);
+        let [brief] = messages.as_slice() else {
+            panic!("{messages:?}")
+        };
+        assert_eq!(brief["notice"]["event"], "dispatched");
+        let text = brief["text"].as_str().unwrap();
+        assert!(text.contains("Strictness usual, "), "{text}");
+
+        let dropped = json!({"task_id":order["id"],"outcome":"abandoned","withdraw":true});
+        write(&shop, &pm, "task.close", &dropped);
+        assert_told(&shop, &[(&pm, draft)]);
+    });
+}
+
 /// Event: a project has one agent, whose mailbox shows no other notices.
 #[test]
 fn the_one_agent_of_a_project_reads_the_letter_in_its_mailbox() {
