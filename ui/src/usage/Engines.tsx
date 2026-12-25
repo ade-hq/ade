@@ -162,7 +162,7 @@ function RowLabels(props: { row: EngineRow }) {
         </li>
       </Show>
       <li data-gpu={props.row.gpu}>
-        {cpuOnly() ? text.cpuOnly : text.gpu[props.row.gpu]}
+        {cpuOnly() ? text.cpuOnly : text.gpu.verified}
       </li>
     </ul>
   );

@@ -816,6 +816,9 @@ impl Engines {
                 }
             }
         };
+        if !row.cpu_fallback && *command == EngineCommand::Rollback {
+            return Err(unsupported(engine, backend, None));
+        }
         let (transition, model) = match &launch {
             Launch::StrataStart(settings) => {
                 activity.strata = Some(settings.clone());
@@ -833,9 +836,8 @@ impl Engines {
         if transition == EngineTransition::Starting
             && let Ok(inventory) = self.store.inventory(slot_name(engine))
         {
-            use_staged = inventory.staged.is_some()
-                && (inventory.active.is_none() || inventory.staged != activity.rejected);
-            if use_staged && inventory.active.is_some() {
+            use_staged = inventory.staged.is_some() && inventory.staged != activity.rejected;
+            if use_staged {
                 activity.starting_update = inventory.staged;
             }
         }
@@ -1118,7 +1120,9 @@ impl<A: Adapter> Served<A> {
             if current.failed_update {
                 current.rejected = update;
             }
-            current.failure = result.err();
+            current.failure = result
+                .err()
+                .filter(|failure| !matches!(failure, EngineFailure::GpuMemory(_)));
         });
     }
 }
