@@ -20,8 +20,9 @@ use crate::{
     claude::Generation,
     supervisor::timestamp,
     wire::agents::{
-        AccountClient, AdapterSessionMode, AdapterVerification, DialogueItem, DialogueReadArgs,
-        DialogueReadResult, DialogueRole, DialogueSender, DialogueState, DialogueUnavailable,
+        AccountClient, AdapterSessionMode, AdapterVerification, DialogueItem, DialogueNotice,
+        DialogueReadArgs, DialogueReadResult, DialogueRole, DialogueSender, DialogueState,
+        DialogueUnavailable,
     },
 };
 
@@ -588,6 +589,17 @@ impl<'a> Items<'a> {
                 at,
                 text,
                 truncated,
+            });
+        }
+    }
+
+    pub(super) fn notice(&mut self, notice: DialogueNotice) {
+        if let Some((offset, n, at)) = self.next() {
+            self.items.push(DialogueItem::Notice {
+                offset,
+                n,
+                at,
+                notice,
             });
         }
     }

@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::{Items, Located, Source, at, locate_transcript};
 use crate::{
     claude::Generation,
-    wire::agents::{DialogueItem, DialogueRole},
+    wire::agents::{DialogueItem, DialogueNotice, DialogueRole},
 };
 
 pub(super) struct Claude;
@@ -76,12 +76,20 @@ fn compact_command(content: &Value) -> Option<String> {
 
 fn user(content: &Value, items: &mut Items) {
     match content {
+        Value::String(text) if text.contains("<task-notification>") => {
+            items.notice(DialogueNotice::TaskEnded)
+        }
         Value::String(text) => items.message(DialogueRole::User, text),
         Value::Array(blocks) => {
             for block in blocks {
                 match block["type"].as_str() {
                     Some("text") => {
-                        items.message(DialogueRole::User, block["text"].as_str().unwrap_or(""));
+                        let text = block["text"].as_str().unwrap_or("");
+                        if text.contains("<task-notification>") {
+                            items.notice(DialogueNotice::TaskEnded);
+                        } else {
+                            items.message(DialogueRole::User, text);
+                        }
                     }
                     Some("tool_result") => {
                         items.tool_result(
