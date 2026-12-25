@@ -1,0 +1,13 @@
+diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
+index e72e4fd05..5d7cbce6e 100644
+--- a/crates/ade-core/src/store/claude.rs
++++ b/crates/ade-core/src/store/claude.rs
+@@ -1206,7 +1206,7 @@ impl Store {
+                 |row| Ok((row.get(0)?, row.get(1)?)),
+             )
+             .optional()?;
+-        if account.is_none() && local_model.is_none() {
++        if account.is_none() {
+             return Ok(());
+         }
+         let adapter = self.claude_generation(terminal, generation)?;

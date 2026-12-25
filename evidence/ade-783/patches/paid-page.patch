@@ -1,0 +1,13 @@
+diff --git a/ui/src/usage/LocalUsage.tsx b/ui/src/usage/LocalUsage.tsx
+index 596fd2b20..45febb111 100644
+--- a/ui/src/usage/LocalUsage.tsx
++++ b/ui/src/usage/LocalUsage.tsx
+@@ -9,7 +9,7 @@ export function LocalUsage(props: {
+   rows: readonly Common_UsageLocalRow[] | undefined;
+ }) {
+   return (
+-    <Show when={props.rows?.length}>
++    <Show when={true}>
+       <section class="usage-under" data-local-usage aria-label={text.title}>
+         <h3>{text.title}</h3>
+         <p class="muted">{text.costNotCounted}</p>

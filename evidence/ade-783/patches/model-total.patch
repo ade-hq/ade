@@ -1,0 +1,15 @@
+diff --git a/crates/ade-core/src/usage/spend.rs b/crates/ade-core/src/usage/spend.rs
+index 79228a44a..2c5c1a8be 100644
+--- a/crates/ade-core/src/usage/spend.rs
++++ b/crates/ade-core/src/usage/spend.rs
+@@ -803,9 +803,7 @@ pub(super) fn models(
+     let mut local = LocalRows::default();
+     for row in &ledger {
+         clients.insert(row.client);
+-        if local.collect(row) {
+-            continue;
+-        }
++        local.collect(row);
+         let (acc, kinds) = by_model.entry((row.client, row.model.clone())).or_default();
+         acc.add(row, table);
+         let key = role_keys

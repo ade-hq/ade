@@ -1,0 +1,16 @@
+diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
+index e72e4fd05..381e8e532 100644
+--- a/crates/ade-core/src/store/claude.rs
++++ b/crates/ade-core/src/store/claude.rs
+@@ -1225,10 +1225,7 @@ impl Store {
+         let mut changed_hours = Vec::new();
+         let tx = self.connection.transaction()?;
+         for record in records {
+-            let local_engine = local_model
+-                .as_ref()
+-                .filter(|(_, model)| model == &record.model)
+-                .map(|(engine, _)| engine.as_str());
++            let local_engine = local_model.as_ref().map(|(engine, _)| engine.as_str());
+             if count_response(
+                 &tx,
+                 terminal,

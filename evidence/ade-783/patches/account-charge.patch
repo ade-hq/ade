@@ -1,0 +1,13 @@
+diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
+index e72e4fd05..3271a85c9 100644
+--- a/crates/ade-core/src/store/claude.rs
++++ b/crates/ade-core/src/store/claude.rs
+@@ -1369,7 +1369,7 @@ fn count_response(
+               role_id, client, account_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, source,
+               reasoning_tokens, local_engine)
+              SELECT ?1, ?2, ?3, ?4, ?5, t.project_id, t.role_id, ?6,
+-              CASE WHEN ?13 IS NULL THEN json_extract(g.launch, '$.account_id') END,
++              json_extract(g.launch, '$.account_id'),
+               ?7, ?8, ?9, ?10, ?11, ?12, ?13
+              FROM terminals t JOIN generations g ON g.terminal_id = t.id AND g.n = ?2 WHERE t.id = ?1
+              ON CONFLICT DO UPDATE SET input_tokens = input_tokens + excluded.input_tokens,

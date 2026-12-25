@@ -1,0 +1,24 @@
+diff --git a/crates/ade-core/src/usage/spend.rs b/crates/ade-core/src/usage/spend.rs
+index 79228a44a..fadee0c84 100644
+--- a/crates/ade-core/src/usage/spend.rs
++++ b/crates/ade-core/src/usage/spend.rs
+@@ -720,17 +720,8 @@ fn spend_in_zone(
+     for row in rows.iter().chain(&unallocated) {
+         named.extend(row.rate_ids.iter().cloned());
+     }
+-    let matrix = (args.matrix == Some(true) && args.by == UsageDimension::Project).then(|| {
+-        spend_matrix(
+-            &rows,
+-            ledger
+-                .iter()
+-                .filter(in_scope)
+-                .filter(|row| row.local_engine.is_none()),
+-            &names,
+-            table,
+-        )
+-    });
++    let matrix = (args.matrix == Some(true) && args.by == UsageDimension::Project)
++        .then(|| spend_matrix(&rows, ledger.iter().filter(in_scope), &names, table));
+     Ok(UsageSpendResult {
+         as_of: timestamp(as_of),
+         period: args.period,

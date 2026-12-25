@@ -1,0 +1,9 @@
+diff --git a/crates/ade-core/src/store/schema-v37.sql b/crates/ade-core/src/store/schema-v37.sql
+index cb9f25e77..4bad2a1da 100644
+--- a/crates/ade-core/src/store/schema-v37.sql
++++ b/crates/ade-core/src/store/schema-v37.sql
+@@ -1,3 +1,4 @@
+ -- An open engine name from the launch, for responses on that exact local model (usage.md 5.9).
+ -- NULL means execution location is unknown.
+ ALTER TABLE usage_buckets ADD COLUMN local_engine TEXT;
++UPDATE usage_buckets SET local_engine = 'unknown';

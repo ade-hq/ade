@@ -1,0 +1,15 @@
+diff --git a/crates/ade-core/src/usage/spend.rs b/crates/ade-core/src/usage/spend.rs
+index 79228a44a..9477cc873 100644
+--- a/crates/ade-core/src/usage/spend.rs
++++ b/crates/ade-core/src/usage/spend.rs
+@@ -629,9 +629,7 @@ fn spend_in_zone(
+         let (first, last) = observed_hours.get_or_insert((row.hour, row.hour));
+         *first = (*first).min(row.hour);
+         *last = (*last).max(row.hour);
+-        if local.collect(row) {
+-            continue;
+-        }
++        local.collect(row);
+         total.add(row, table);
+         match args.by {
+             UsageDimension::Project => groups

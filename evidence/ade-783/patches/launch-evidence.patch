@@ -1,0 +1,12 @@
+diff --git a/crates/ade-core/src/agents/claude/launch.rs b/crates/ade-core/src/agents/claude/launch.rs
+index b64a70c57..4a60b515b 100644
+--- a/crates/ade-core/src/agents/claude/launch.rs
++++ b/crates/ade-core/src/agents/claude/launch.rs
+@@ -300,7 +300,6 @@ impl LaunchPlan {
+                 "Invalid local model launch",
+             ));
+         }
+-        self.recorded["local_model"] = json!({"engine": engine, "model": model});
+         Ok(())
+     }
+ 

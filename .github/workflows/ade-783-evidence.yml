@@ -1,0 +1,156 @@
+name: ADE-783 evidence
+
+on:
+  push:
+    branches: [real/ade-783-frames, real/ade-783-reds]
+    paths: [.github/workflows/ade-783-evidence.yml, evidence/ade-783/**]
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    name: Three Spending frames (WebKit)
+    if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-783-frames'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: evidence/ade-783
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 58e81fde503580844d0a06bc950313431191deab
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        working-directory: product
+        run: bash scripts/ci/hosted-setup.sh bun
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('product/bun.lock') }}
+      - name: Install locked dependencies
+        working-directory: product
+        run: bun install --frozen-lockfile
+      - name: Build the reviewed Spending page and capture the three frames
+        working-directory: product
+        env:
+          ADE_PLAYWRIGHT_CONTAINER: "1"
+          ADE_CONTAINER_ENGINE: docker
+        run: |
+          git apply ../evidence/ade-783/patches/frames.patch
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+          bun run e2e:browser --project=webkit --workers=1 --grep 'ADE-783 frames' ui/e2e/usage.spec.ts
+      - name: Upload the three Spending frames
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-783-spending-frames
+          path: product/artifacts/browser/**/*-usage-ade-783-*.png
+          if-no-files-found: error
+          retention-days: 7
+
+  red-rust:
+    name: Deliberate breaks (store and accounting)
+    if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-783-reds'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "1"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: evidence/ade-783
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 58e81fde503580844d0a06bc950313431191deab
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and Rust build dependencies
+        working-directory: product
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('product/bun.lock') }}
+      - name: Install locked dependencies
+        working-directory: product
+        run: bun install --frozen-lockfile
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('product/Cargo.lock') }}
+      - name: Build the reviewed web assets
+        working-directory: product
+        run: bun run build
+      - name: Run the independent Rust cases against the clean build and the breaks
+        run: node evidence/ade-783/red.mjs rust
+      - name: Upload assertion logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-783-red-${{ github.job }}
+          path: receipts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  red-browser:
+    name: Deliberate breaks (Chromium)
+    if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-783-reds'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: evidence/ade-783
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 58e81fde503580844d0a06bc950313431191deab
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        working-directory: product
+        run: bash scripts/ci/hosted-setup.sh bun
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('product/bun.lock') }}
+      - name: Install locked dependencies
+        working-directory: product
+        run: bun install --frozen-lockfile
+      - name: Pull the pinned Playwright image
+        working-directory: product
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run both Chromium cases before and after their separate breaks
+        run: node evidence/ade-783/red.mjs browser
+      - name: Upload assertion logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-783-red-${{ github.job }}
+          path: receipts/
+          if-no-files-found: ignore
+          retention-days: 7

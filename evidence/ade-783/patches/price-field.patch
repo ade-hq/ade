@@ -1,0 +1,24 @@
+diff --git a/crates/ade-core/src/usage/spend.rs b/crates/ade-core/src/usage/spend.rs
+index 79228a44a..4e174433a 100644
+--- a/crates/ade-core/src/usage/spend.rs
++++ b/crates/ade-core/src/usage/spend.rs
+@@ -193,6 +193,7 @@ impl<'a> LocalRows<'a> {
+             .rows
+             .into_iter()
+             .map(|((client, engine, model), acc)| UsageLocalRow {
++                equivalent: acc.equivalent(),
+                 client,
+                 engine: engine.into(),
+                 model: model.into(),
+diff --git a/crates/ade-core/src/wire/usage.rs b/crates/ade-core/src/wire/usage.rs
+index 70d3e528e..b8e24286a 100644
+--- a/crates/ade-core/src/wire/usage.rs
++++ b/crates/ade-core/src/wire/usage.rs
+@@ -421,6 +421,7 @@ pub struct UsageSpendRow {
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct UsageLocalRow {
++    pub equivalent: UsageEquivalent,
+     pub client: AccountClient,
+     pub engine: String,
+     pub model: String,

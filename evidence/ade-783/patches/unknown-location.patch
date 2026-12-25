@@ -1,0 +1,17 @@
+diff --git a/crates/ade-core/src/store/claude.rs b/crates/ade-core/src/store/claude.rs
+index e72e4fd05..c35b42e33 100644
+--- a/crates/ade-core/src/store/claude.rs
++++ b/crates/ade-core/src/store/claude.rs
+@@ -1228,7 +1228,11 @@ impl Store {
+             let local_engine = local_model
+                 .as_ref()
+                 .filter(|(_, model)| model == &record.model)
+-                .map(|(engine, _)| engine.as_str());
++                .map(|(engine, _)| engine.as_str())
++                .or_else(|| {
++                    (local_model.is_none() && record.model.starts_with("ollama/"))
++                        .then_some("Ollama")
++                });
+             if count_response(
+                 &tx,
+                 terminal,
