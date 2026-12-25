@@ -182,16 +182,27 @@ export function rowWindow(reading: Reading): LimitWindow | null {
 /** Why a reading has no windows, with what adehq cannot tell about it. */
 export function readingText(
   reading: Reading,
-  _client?: LimitsAccount["client"],
+  client?: LimitsAccount["client"],
 ): { text: string; detail: string | null } | null {
-  if (reading.state === "empty")
+  if (reading.state === "empty") {
+    // For OpenCode this is a failed read alone: «reports no limits» is a reason of its own.
+    if (reading.source === "open_code2_console")
+      return { text: limits.openCode.unread, detail: null };
     return {
       text: reading.why
         ? limits.why[reading.why]
         : limits.empty(reading.read_at, limits.through[reading.source]),
       detail: limits.emptyDetail,
     };
+  }
   if (reading.state !== "none") return null;
+  if (reading.why === "opencode_no_windows")
+    return {
+      text: limits.why[reading.why],
+      detail: limits.openCode.noWindowsDetail,
+    };
+  if (reading.why === "no_reading" && client === "open_code2")
+    return { text: limits.openCode.waiting, detail: null };
   if (reading.why === "agy_no_windows")
     return {
       text: limits.why[reading.why],

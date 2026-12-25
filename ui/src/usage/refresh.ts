@@ -195,15 +195,43 @@ export function createLedgerRule(): EventRule<{
   };
 }
 
+/**
+ * An OpenCode account's first numbers come through a running agent alone, so an
+ * open view asks once when it hears that one runs (2.6). `projectId` keeps a
+ * project's card to its own agents.
+ */
 export function createAgentReads() {
+  const heard = new Set<string>();
+  const runs = (terminal: Terminal) =>
+    terminal.agent !== undefined && terminal.state === "running";
+  const start = ({ id, generation }: Terminal) => `${id}:${String(generation)}`;
   return {
-    seed(_terminals: readonly Terminal[]) {},
+    seed(terminals: readonly Terminal[]) {
+      heard.clear();
+      for (const terminal of terminals)
+        if (runs(terminal)) heard.add(start(terminal));
+    },
     accounts(
-      _event: Event,
-      _result: LimitsResult | undefined,
-      _projectId: string | null,
+      event: Event,
+      result: LimitsResult | undefined,
+      projectId: string | null,
     ): string[] {
-      return [];
+      if (event.name !== "terminal.added" && event.name !== "terminal.updated")
+        return [];
+      const { terminal } = event.data;
+      if (!runs(terminal) || heard.has(start(terminal))) return [];
+      heard.add(start(terminal));
+      if (projectId !== null && terminal.project_id !== projectId) return [];
+      return (result?.accounts ?? [])
+        .filter(
+          ({ account_id, client, home, reading }) =>
+            client === "open_code2" &&
+            home === undefined &&
+            reading.state === "none" &&
+            reading.why === "no_reading" &&
+            terminal.accounts?.some((used) => used.account_id === account_id),
+        )
+        .map(({ account_id }) => account_id);
     },
   };
 }

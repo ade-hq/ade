@@ -502,18 +502,29 @@ describe("an OpenCode account without windows", () => {
 
   test("says which of its states it is in", () => {
     expect(readingText(none("no_reading"), "open_code2")).toEqual({
-      text: "Лимиты появятся после запуска агента",
+      text: limits.openCode.waiting,
       detail: null,
     });
     expect(readingText(none("opencode_no_windows"), "open_code2")).toEqual({
-      text: "OpenCode не сообщает лимиты этого аккаунта.",
-      detail:
-        "Так бывает, если оплата идёт с баланса, модель бесплатная или вход выполнен у другого провайдера.",
+      text: limits.why.opencode_no_windows,
+      detail: limits.openCode.noWindowsDetail,
     });
     expect(readingText(empty, "open_code2")).toEqual({
-      text: "Не удалось прочитать лимиты OpenCode",
+      text: limits.openCode.unread,
       detail: null,
     });
+    const ru = catalogs.ru.usage.limits;
+    expect([
+      ru.openCode.waiting,
+      ru.why.opencode_no_windows,
+      ru.openCode.noWindowsDetail,
+      ru.openCode.unread,
+    ]).toEqual([
+      "Лимиты появятся после запуска агента",
+      "OpenCode не сообщает лимиты этого аккаунта.",
+      "Так бывает, если оплата идёт с баланса, модель бесплатная или вход выполнен у другого провайдера.",
+      "Не удалось прочитать лимиты OpenCode",
+    ]);
     const en = catalogs.en.usage.limits;
     expect([
       en.openCode.waiting,
@@ -531,7 +542,7 @@ describe("an OpenCode account without windows", () => {
   test("another program's account just signed in keeps its own words", () => {
     for (const client of ["claude_code", "codex", "antigravity"] as const)
       expect(readingText(none("no_reading"), client), client).toEqual({
-        text: "Ожидается первое чтение лимитов",
+        text: limits.why.no_reading,
         detail: null,
       });
   });

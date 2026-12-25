@@ -21,6 +21,7 @@ import {
   createLimitsRule,
   createPacer,
   delayUntil,
+  createAgentReads,
   readsOnOpen,
   type EventRule,
 } from "../usage/refresh";
@@ -132,6 +133,17 @@ interface Plan<A, T> {
   rule: () => EventRule<T>;
   /** When the answer changes by the clock alone. */
   next: (result: T) => number | null;
+  /** Events that make the view read something, beside asking again. */
+  hears?: () => {
+    seed: (terminals: readonly Common_Terminal[]) => void;
+    event: (
+      client: CoreClient,
+      args: A,
+      event: Wire["subscriptionEvent"],
+      result: T | undefined,
+      active: () => boolean,
+    ) => void;
+  };
   /** The first answer since the view opened or the core came back. */
   opened?: (
     client: CoreClient,
@@ -203,6 +215,7 @@ export function createCoreUsageSource(
             clock.restore();
         };
         const rule = plan.rule();
+        const hears = plan.hears?.();
         const pacer = createPacer(plan.minMs, async () => {
           clock.pause();
           try {
@@ -222,8 +235,12 @@ export function createCoreUsageSource(
         // Subscribed first, so no change falls between the answer and the
         // events that follow it.
         const feed = follow(client, plan.subscribe(args, client), {
-          terminals: rule.seed,
+          terminals: (terminals) => {
+            rule.seed(terminals);
+            hears?.seed(terminals);
+          },
           event: (event) => {
+            hears?.event(client, args, event, last, () => active);
             if (rule.matters(event, last)) pacer.poke();
           },
           gap: pacer.poke,
@@ -341,6 +358,17 @@ export function createCoreUsageSource(
           ),
         rule: createLimitsRule,
         next: (result) => delayUntil(result.as_of, result.next_change_at),
+        hears: () => {
+          const agents = createAgentReads();
+          return {
+            seed: agents.seed,
+            event(client, { projectId, reads }, event, result, active) {
+              const own = reads === "project" ? projectId : null;
+              for (const id of agents.accounts(event, result, own))
+                queue(client, id, active);
+            },
+          };
+        },
         opened(client, { reads: which }, result, active) {
           if (result.accounts.some(({ client }) => client === "qwen_code")) {
             refreshQwen?.();
