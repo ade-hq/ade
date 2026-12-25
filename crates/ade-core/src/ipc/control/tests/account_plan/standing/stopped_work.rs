@@ -8,7 +8,7 @@ mod orderly_stop;
 mod own_stops;
 
 /// The lead has its own account, so that the worker's limit is not its own.
-async fn lead(core: &Core, owner: &mut Client, pair: &Pair, seat: &str) -> Lead {
+pub(super) async fn lead(core: &Core, owner: &mut Client, pair: &Pair, seat: &str) -> Lead {
     let (started, launch) = core
         .launch(owner, &pair.project, &pair.second.id, seat, seat)
         .await;

@@ -209,6 +209,8 @@ impl Manager {
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
             (reading, hold.is_some())
         };
+        #[cfg(test)]
+        self.pass_gate(&format!("{}/check", role.terminal));
         let (mut read, proved, stands, undecided) = self.with_standing(role, |one| {
             let at = now();
             let before = one.proved();

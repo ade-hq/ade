@@ -754,6 +754,142 @@ fn waited(core: &Core, role: &Role) -> Vec<String> {
         .unwrap()
 }
 
+
+async fn report_window(core: &Core, pair: &Pair, role: &mut Role, reset: i64) {
+    let payload = json!({
+        "session_id": role.launch.session,
+        "prompt_id": format!("limit-{reset}"),
+        "rate_limits": {"five_hour": {"used_percentage": 100, "resets_at": reset / 1000}}
+    });
+    role.peer.send(&json!({"t": "ntf", "op": "adapter.report", "args": {
+        "terminal_id": role.terminal["id"], "generation": role.terminal["generation"],
+        "source": "claude_statusline", "event": null, "payload": payload,
+        "truncated": false, "payload_bytes": payload.to_string().len()
+    }})).await;
+    wait("the report in the account", || {
+        let saved = stored(core, &pair.first);
+        (saved["source"] == "claude_statusline"
+            && saved["windows"][0]["resets_at"] == timestamp(reset)).then_some(())
+    }).await;
+    eprintln!("W859 REPORT {reset} {}", stored(core, &pair.first));
+}
+
+fn episode_times(core: &Core, role: &Role) -> Option<(i64, i64, i64, u32)> {
+    core.db().query_row(
+        "SELECT wait_due_at, due_at, checked_at, attempts FROM recovery_episodes
+         WHERE role_id = ?1 AND state = 'waiting'",
+        [role.id.as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ).ok()
+}
+
+async fn reported_while_waiting(minutes: i64) {
+    let (core, _vendor, mut owner, pair) = with_pair(quick_recovery()).await;
+    let (started, launch) = core.launch(
+        &mut owner, &pair.project, &pair.first.id, "reporter", "worker"
+    ).await;
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(&core, &terminal, &launch, false).await;
+    let mut reporter = Role {id: started["role"]["id"].clone(), terminal, launch, peer};
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let stop = Parked::of(&core, &role);
+    has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+    stop.arrives();
+    let old = now() / 1000 * 1000 + 60 * MINUTE;
+    let new = old + minutes * MINUTE;
+    five_hour(&core, &pair.first, (100, old), now());
+    drop(stop);
+    let first = wait("the first wait for a reset", || {
+        episode_times(&core, &role).filter(|one| one.0 == old)
+    }).await;
+    assert!(first.1 > now());
+    let attempt = Parked::attempt(&core, &role);
+    under_lock(&core, || {
+        let moved = core.db().execute(
+            "UPDATE recovery_episodes SET due_at = 0 WHERE role_id = ?1 AND state = 'waiting'",
+            [role.id.as_str()],
+        ).unwrap();
+        assert_eq!(moved, 1);
+    });
+    attempt.arrives();
+    report_window(&core, &pair, &mut reporter, new).await;
+    let at = now();
+    drop(attempt);
+    let until = Instant::now() + BOUND;
+    let last = loop {
+        let current = episode_times(&core, &role);
+        if let Some(one) = current.filter(|one| one.0 == new) {
+            break one;
+        }
+        assert!(Instant::now() < until, "old={first:?} wanted={new} actual={current:?} account={}",
+            stored(&core, &pair.first));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let history: Vec<(String, Option<i64>)> = {
+        let db = core.db();
+        let mut rows = db.prepare(
+            "SELECT reason, due_at FROM recovery_history WHERE role_id = ?1
+             AND kind = 'waiting' ORDER BY seq"
+        ).unwrap();
+        rows.query_map([role.id.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    eprintln!("W859 WAIT old={first:?} new={last:?} elapsed={} history={history:?}", now()-at);
+    assert!(last.2 > first.2);
+    assert_eq!(last.3, 0);
+    assert_eq!(ended(&core, &role, 1).as_deref(), Some("core_stop"));
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ade859_a_later_reset_comes_during_the_look() {
+    reported_while_waiting(60).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ade859_an_earlier_reset_comes_during_the_look() {
+    reported_while_waiting(-30).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ade859_the_live_worker_reports_a_new_limit_during_the_look() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    core.service().pty.test_queue_turn_gates();
+    let mut lead = super::stopped_work::lead(&core, &mut owner, &pair, "lead").await;
+    let (started, launch) = core.launch(
+        &mut owner, &pair.project, &pair.first.id, "worker", "worker"
+    ).await;
+    let work = lead.gives(&started).await;
+    let mut role = Role::reaches_its_limit(&core, &started, launch).await;
+    let old = now() / 1000 * 1000 + 60 * MINUTE;
+    let new = old + 60 * MINUTE;
+    report_window(&core, &pair, &mut role, old).await;
+    wait("the first limit on record", || {
+        (awaited(&core, &role) == Some((old, false))
+            && work.ended(&core)["until"] == timestamp(old)).then_some(())
+    }).await;
+    let gate = Parked(core.service().pty.park_check_of(role.terminal["id"].as_str().unwrap()));
+    gate.arrives();
+    let prompt = format!("limit-{new}");
+    role.reports("UserPromptSubmit", json!({"prompt_id": prompt, "prompt": "Go on"})).await;
+    wait("the new turn", || (role.state(&core) == "running").then_some(())).await;
+    role.reports("StopFailure", json!({"prompt_id": prompt, "error": "rate_limit"})).await;
+    report_window(&core, &pair, &mut role, new).await;
+    eprintln!("W859 LIVE held={:?} task={} binding={}", awaited(&core, &role),
+        work.ended(&core), adapter(&core, &role.terminal).unwrap()["binding"]);
+    drop(gate);
+    two_looks(&core).await;
+    wait("the new limit on record", || {
+        let record = work.ended(&core);
+        let reset = awaited(&core, &role);
+        eprintln!("W859 LIVE after={reset:?} task={record}");
+        (reset == Some((new, false)) && record["until"] == timestamp(new)).then_some(())
+    }).await;
+    assert_eq!(role.state(&core), "at_limit");
+    assert_no_launch(&core);
+}
+
 /// Event: the reader stores a reading between the attempt's look at the account and its wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reading_that_comes_during_an_attempt_wakes_its_wait() {

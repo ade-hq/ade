@@ -12,8 +12,8 @@ bin=$(node -e 'const fs = require("fs");
 [[ -f $bin ]] || { echo "no test binary: $bin"; exit 1; }
 cd crates/ade-core
 
-rounds=5
-filters=(standing::stopped_work::own_stops::after_a_try::)
+rounds=1
+filters=(standing::restart::ade859_)
 expected=$("$bin" "${filters[@]}" --list | grep -ac ": test$")
 ((expected > 1)) || exit 1
 
@@ -28,8 +28,9 @@ for run in $(seq "$rounds"); do
   if ! grep -aEq "^test result: ok. $expected passed; 0 failed; 0 ignored;" run.log; then
     red=1
   fi
+  grep -aE "W859 (REPORT|WAIT|LIVE)" run.log
   if ((status)); then
-    grep -aE "ADE859 |panicked at|assertion |left:|right:|waiting for |the core did not stop by itself" run.log
+    cat run.log
     red=1
   fi
 done
