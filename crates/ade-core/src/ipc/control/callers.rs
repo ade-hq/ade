@@ -61,7 +61,9 @@ pub(crate) struct Roles {
 struct Generation {
     role_id: String,
     project_id: String,
-    tree: Arc<dyn ProcessTree>,
+    /// The tab's processes and, on OpenCode, those of the launch's private server: the agent's
+    /// commands run there (adapters.md 6.8).
+    trees: Vec<Arc<dyn ProcessTree>>,
     capability: Option<Capability>,
     /// With the process behind each.
     connections: HashMap<ConnectionId, u32>,
@@ -70,6 +72,19 @@ struct Generation {
 struct Capability {
     digest: [u8; 32],
     path: PathBuf,
+}
+
+/// A role's generation while its processes are started.
+pub(crate) struct RoleStart<'a> {
+    roles: &'a Roles,
+    role_id: String,
+    project_id: String,
+    key: GenerationKey,
+    /// Role control is offered (control.md 3.3).
+    controlled: bool,
+    /// Here until the first tree is the generation's. A start that ran nothing drops it, and the
+    /// file with it.
+    capability: Option<Capability>,
 }
 
 impl Drop for Capability {
@@ -110,18 +125,59 @@ pub(crate) fn cli_environment(data: &Path, env: &mut Environment) {
     env.set("ADE_CLI", bin.join("ade"));
 }
 
+impl RoleStart<'_> {
+    /// Starts one process tree of the generation. A child can connect as soon as it execs, so no
+    /// hello is classified until its cgroup and the capability are visible together. The lock is
+    /// held for `spawn` alone: it creates a process and waits for nothing that the process does.
+    pub(crate) fn start<T, E>(
+        &mut self,
+        spawn: impl FnOnce() -> Result<(T, Arc<dyn ProcessTree>), E>,
+    ) -> Result<T, E> {
+        if !self.controlled {
+            return spawn().map(|(started, _)| started);
+        }
+        let mut live = self.roles.live.lock().expect("role capabilities poisoned");
+        let (started, tree) = spawn()?;
+        live.entry(self.key.clone())
+            .or_insert_with(|| Generation {
+                role_id: self.role_id.clone(),
+                project_id: self.project_id.clone(),
+                trees: Vec::new(),
+                capability: self.capability.take(),
+                connections: HashMap::new(),
+            })
+            .trees
+            .push(tree);
+        Ok(started)
+    }
+
+    /// Starts the tab itself, the last process of a start.
+    pub(crate) fn tab(
+        mut self,
+        spec: &LaunchSpec,
+        sandbox: Option<SandboxGeneration>,
+        spawn: impl FnOnce(&LaunchSpec) -> Result<Child, Error<ErrorCode>>,
+    ) -> Result<Child, Error<ErrorCode>> {
+        let roles = self.roles;
+        let (terminal, generation) = self.key.clone();
+        self.start(|| {
+            let child = roles.spawn_tracked(&terminal, generation, sandbox, || spawn(spec))?;
+            let tree = child.tree.clone();
+            Ok((child, tree))
+        })
+    }
+}
+
 impl Roles {
-    /// A child can connect as soon as it execs. Keep classification behind registration until
-    /// its cgroup and capability are visible together.
-    pub(crate) fn spawn(
+    /// Makes the generation's capability and names its file in the environment, before any process
+    /// of the generation starts.
+    pub(crate) fn prepare(
         &self,
         service: &Service,
         directory: &Path,
         identity: (&str, &str, &str, u64),
         spec: &mut LaunchSpec,
-        sandbox: Option<SandboxGeneration>,
-        spawn: impl FnOnce(&LaunchSpec) -> Result<Child, Error<ErrorCode>>,
-    ) -> Result<Child, Error<ErrorCode>> {
+    ) -> Result<RoleStart<'_>, Error<ErrorCode>> {
         let setup_error = || {
             crate::ipc::error(
                 crate::wire::common::ErrorCode::SpawnFailed,
@@ -135,11 +191,16 @@ impl Roles {
             .ensure_private_dir(directory)
             .map_err(|_| setup_error())?;
         let (role_id, project_id, terminal_id, generation) = identity;
-        let start = |spec: &LaunchSpec| {
-            self.spawn_tracked(terminal_id, generation, sandbox, || spawn(spec))
+        let mut start = RoleStart {
+            roles: self,
+            role_id: role_id.to_owned(),
+            project_id: project_id.to_owned(),
+            key: (terminal_id.to_owned(), generation),
+            controlled: service.control_availability.available,
+            capability: None,
         };
-        if !service.control_availability.available {
-            return start(spec);
+        if !start.controlled {
+            return Ok(start);
         }
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| setup_error())?;
@@ -153,19 +214,8 @@ impl Roles {
             return Err(setup_error());
         }
         spec.env.set("ADE_CONTROL_FILE", &capability.path);
-        let mut roles = self.live.lock().expect("role capabilities poisoned");
-        let child = start(spec)?;
-        roles.insert(
-            (terminal_id.to_owned(), generation),
-            Generation {
-                role_id: role_id.to_owned(),
-                project_id: project_id.to_owned(),
-                tree: child.tree.clone(),
-                capability: Some(capability),
-                connections: HashMap::new(),
-            },
-        );
-        Ok(child)
+        start.capability = Some(capability);
+        Ok(start)
     }
 
     /// Use the supervisor's settled snapshot. Generations with possible
@@ -224,20 +274,29 @@ impl Roles {
         })
     }
 
-    pub(crate) fn end(&self, service: &Service, terminal: &str, generation: u64, empty: bool) {
+    /// The generation's right ends here: its capability and the connections that used it. Its
+    /// processes stay the role's until `end` hears that they are gone.
+    pub(crate) fn revoke(&self, service: &Service, terminal: &str, generation: u64) {
         let mut roles = self.live.lock().expect("role capabilities poisoned");
-        let key = (terminal.to_owned(), generation);
-        if let Some(entry) = roles.get_mut(&key) {
+        if let Some(entry) = roles.get_mut(&(terminal.to_owned(), generation)) {
             entry.capability = None;
             for (conn, _) in entry.connections.drain() {
                 service.hub.close(conn, Fault::CapabilityRevoked);
             }
         }
+    }
+
+    /// `empty`: every process tree of the generation is proved gone.
+    pub(crate) fn end(&self, service: &Service, terminal: &str, generation: u64, empty: bool) {
+        self.revoke(service, terminal, generation);
         if !empty {
             return;
         }
-        roles.remove(&key);
-        drop(roles);
+        let key = (terminal.to_owned(), generation);
+        self.live
+            .lock()
+            .expect("role capabilities poisoned")
+            .remove(&key);
         self.recovered
             .lock()
             .expect("recovered roles poisoned")
@@ -343,19 +402,21 @@ impl Roles {
         // proven `Empty`, so anything else, `NoneFound` included, keeps it.
         let roles = self.live.lock().expect("role capabilities poisoned");
         let mut inside = None;
-        for (key, role) in roles.iter() {
+        'roles: for (key, role) in roles.iter() {
             let generation = key.1.to_string();
             let variables = [
                 ("ADE_TERMINAL_ID", key.0.as_str()),
                 ("ADE_GENERATION", generation.as_str()),
             ];
-            match role.tree.contains_started_with(pid, &variables) {
-                Some(true) => {
-                    inside = Some(key);
-                    break;
+            for tree in &role.trees {
+                match tree.contains_started_with(pid, &variables) {
+                    Some(true) => {
+                        inside = Some(key);
+                        break 'roles;
+                    }
+                    Some(false) => {}
+                    None => return Err(unauthenticated(Reason::PeerGone)),
                 }
-                Some(false) => {}
-                None => return Err(unauthenticated(Reason::PeerGone)),
             }
         }
         let matched = match scheme {
