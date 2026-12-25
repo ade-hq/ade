@@ -1061,7 +1061,6 @@ impl Manager {
             match store
                 .claude_generation(terminal, exact.row.generation)
                 .map_err(store_failure)?
-                .filter(|held| held.binding.session.client == exact.binding.client)
             {
                 Some(held) => Some(held),
                 None => match store
