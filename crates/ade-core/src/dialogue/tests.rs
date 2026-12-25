@@ -1193,6 +1193,14 @@ fn a_command_row_reads_as_the_person_typed_it() {
     for (content, typed) in [
         (row("model", "opus"), "/model opus"),
         (row("usage", ""), "/usage"),
+        // A command that calls a skill writes its message block before its name.
+        (
+            "<command-message>review</command-message>\n\
+             <command-name>/review</command-name>\n\
+             <command-args>the last commit</command-args>"
+                .to_owned(),
+            "/review the last commit",
+        ),
     ] {
         let items = claude_row(json!(content), None);
         assert_eq!(kinds(&items), ["user"]);

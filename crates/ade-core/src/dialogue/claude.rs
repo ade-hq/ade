@@ -142,12 +142,14 @@ fn command_output(text: &str) -> Option<&str> {
 
 /// A command as the person typed it, from the row Claude Code writes for it.
 fn typed_command(text: &str) -> Option<String> {
-    let (name, rest) = text
+    // The message block stands before the name for a command that calls a skill, else after it.
+    let named = past_message(text)?;
+    let (name, rest) = named
         .strip_prefix("<command-name>")?
         .split_once("</command-name>")?;
     let mut rest = rest.trim_start();
-    if let Some(block) = rest.strip_prefix("<command-message>") {
-        rest = block.split_once("</command-message>")?.1.trim_start();
+    if named.len() == text.len() {
+        rest = past_message(rest)?;
     }
     let mut words = "";
     if let Some(block) = rest.strip_prefix("<command-args>") {
@@ -155,6 +157,14 @@ fn typed_command(text: &str) -> Option<String> {
     }
     (name.starts_with('/') && rest.is_empty())
         .then(|| format!("{name} {}", words.trim()).trim_end().into())
+}
+
+/// What follows the `<command-message>` block that `text` begins with, or `text` without one.
+fn past_message(text: &str) -> Option<&str> {
+    match text.strip_prefix("<command-message>") {
+        Some(block) => Some(block.split_once("</command-message>")?.1.trim_start()),
+        None => Some(text),
+    }
 }
 
 fn assistant(row: &Value, items: &mut Items) {

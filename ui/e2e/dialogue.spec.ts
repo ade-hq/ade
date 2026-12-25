@@ -1086,7 +1086,7 @@ test("the client's own notes are quiet lines, and a row of the same is counted @
   // Three messages were said. The notes are lines of their own, not messages.
   await expect(dialogue.getByRole("article")).toHaveCount(3);
   await expect(dialogue.getByRole("listitem")).toHaveCount(5);
-  const counted = dialogue.getByText("Сообщения от фоновой задачи: 2");
+  const counted = dialogue.getByText("Сообщения от фоновых задач: 2");
   await expect(counted).toBeVisible();
   await counted.evaluate((node) => {
     (node as unknown as { kept: boolean }).kept = true;
@@ -1099,7 +1099,7 @@ test("the client's own notes are quiet lines, and a row of the same is counted @
     [note(2400, "task_update")],
   );
   // The number grows in the line that stands, in a log that announces nothing.
-  const raised = dialogue.getByText("Сообщения от фоновой задачи: 3");
+  const raised = dialogue.getByText("Сообщения от фоновых задач: 3");
   await expect(raised).toBeVisible();
   expect(
     await raised.evaluate(

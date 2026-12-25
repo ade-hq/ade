@@ -2234,7 +2234,7 @@ export const ru: typeof en = {
             : "Фоновая задача закончилась",
         task_update: (count: number) =>
           count > 1
-            ? `Сообщения от фоновой задачи: ${count}`
+            ? `Сообщения от фоновых задач: ${count}`
             : "Пришло сообщение от фоновой задачи",
         command_answer: (count: number) =>
           count > 1 ? `Ответы на команды: ${count}` : "Ответ на команду",

@@ -2242,7 +2242,7 @@ export const en = {
             : "A background task ended",
         task_update: (count: number) =>
           count > 1
-            ? `Updates from a background task: ${count}`
+            ? `Background tasks sent updates: ${count}`
             : "A background task sent an update",
         command_answer: (count: number) =>
           count > 1 ? `Replies to commands: ${count}` : "Reply to a command",
