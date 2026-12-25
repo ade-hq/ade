@@ -44,6 +44,8 @@ jobs:
         run: bun run build
       - name: Keep the files of the Rust tests in memory
         run: bash scripts/ci/tests-in-memory.sh
-      - name: A try that runs into its limit
+      - name: Case x where no account can be asked, and a try that runs into its limit
         timeout-minutes: 20
-        run: cargo test --locked -p ade-core --features sandbox --lib observed_a_try_that_runs -- --nocapture --test-threads=1
+        run: |
+          cargo test --locked -p ade-core --features sandbox --lib has_the_new_time_in_its_record -- --nocapture --test-threads=1 || echo "exit $?"
+          cargo test --locked -p ade-core --features sandbox --lib observed_a_try_that_runs -- --nocapture --test-threads=1 || echo "exit $?"

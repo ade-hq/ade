@@ -14,7 +14,7 @@ fn ways() -> &'static [bool] {
 
 /// What an organisation's server sent last, in the account's folder: Claude Code is never asked for
 /// its limits there.
-fn of_an_organisation(account: &Account, settings: bool) {
+pub(super) fn of_an_organisation(account: &Account, settings: bool) {
     if settings {
         fs::write(account.home.join("remote-settings.json"), "{}").unwrap();
     }
@@ -416,7 +416,7 @@ fn dump(core: &Core, at: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn observed_a_try_that_runs_into_its_limit() {
-    let (core, pair, worker, reset) = stopped_with_nowhere_to_go(false).await;
+    let (core, pair, worker, reset) = stopped_with_nowhere_to_go(true).await;
     past_reset(&core, reset, || {}).await;
     let tried = last_launch(&core);
     assert_resume(&tried, &pair.first, &worker.launch);

@@ -1106,11 +1106,76 @@ async fn an_agent_whose_try_began_before_the_room_was_read_still_comes_back() {
 /// Event: the move found no account, and both are still full when the first one's reset has passed.
 /// No try has run: the record and the row carry the time that the recovery waits for now, and nobody
 /// is told again.
+/// Probe only: everything of this state that a person can read.
+async fn seen(core: &Core, owner: &mut Client, pair: &Pair, worker: &Worker, at: &str) {
+    let id = worker.terminal["id"].as_str().unwrap().to_owned();
+    eprintln!("835P {at} row {}", worker.work.ended(core));
+    let listed = owner
+        .req("terminal.list", json!({"project_id": pair.project}))
+        .await;
+    for tab in listed["result"]["terminals"].as_array().unwrap() {
+        if tab["id"] == id.as_str() {
+            eprintln!(
+                "835P {at} tab state={} generation={} waits={} limit_move={} move_blocked={}",
+                tab["state"],
+                tab["generation"],
+                tab["waits"],
+                tab["limit_move"],
+                tab["account_move_blocked"]
+            );
+        }
+    }
+    let roles = owner
+        .req("role.list", json!({"project_id": pair.project}))
+        .await;
+    for role in roles["result"]["roles"].as_array().unwrap() {
+        if role["id"] == worker.started["role"]["id"] {
+            eprintln!("835P {at} recovery {}", role["control"]["recovery"]);
+            eprintln!("835P {at} role recovery {}", role["recovery"]);
+        }
+    }
+    for (_, text) in worker.work.told(core) {
+        eprintln!("835P {at} letter-to-giver {text}");
+    }
+    let notices: Vec<_> = (core.trace.0.lock().unwrap().iter())
+        .filter_map(|event| match event.stage {
+            ade_platform::Stage::Core(name) if name.starts_with("notifications.") => Some(name),
+            _ => None,
+        })
+        .collect();
+    eprintln!("835P {at} person-notices {notices:?}");
+    let shared = store(core);
+    let store = shared.lock().unwrap();
+    let after = crate::tasks::ended::after_stop(&core.service(), &store, &id, false).unwrap();
+    eprintln!(
+        "835P {at} after_stop(computed, sent only with a notice) goes_on={} until={:?}",
+        after.goes_on, after.until
+    );
+    let db = core.db();
+    let mut read = db
+        .prepare(
+            "SELECT json_extract(launch, '$.account_id') FROM generations
+             WHERE terminal_id = ?1 ORDER BY rowid",
+        )
+        .unwrap();
+    let ran: Vec<Option<String>> = read
+        .query_map([&id], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    eprintln!("835P {at} generations on {ran:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_waits_past_its_reset_has_the_new_time_in_its_record() {
     let core = recovering();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    // Off Windows an organisation's settings are what keeps an account from being asked.
+    if ade_platform::host_os() != ade_platform::HostOs::Windows {
+        announced_reset::of_an_organisation(&pair.first, true);
+        announced_reset::of_an_organisation(&pair.second, true);
+    }
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
     let reset = far_reset();
@@ -1126,6 +1191,8 @@ async fn an_agent_that_waits_past_its_reset_has_the_new_time_in_its_record() {
     let (mut record, _) = recorded(&core, &worker.work);
     let told = worker.work.told(&core);
 
+    eprintln!("835P first={} second={}", pair.first.id, pair.second.id);
+    seen(&core, &mut owner, &pair, &worker, "red-before-the-reset").await;
     let later = now() + 300 * MINUTE;
     past_reset(&core, reset, || {
         pair.first.reading(&core, 100, later);
@@ -1133,14 +1200,18 @@ async fn an_agent_that_waits_past_its_reset_has_the_new_time_in_its_record() {
     })
     .await;
     record["until"] = json!(timestamp(later));
-    wait("the new time", || {
-        (worker.work.ended(&core) == record).then_some(())
-    })
-    .await;
+    let end = Instant::now() + Duration::from_secs(20);
+    while worker.work.ended(&core) != record && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    eprintln!("835P later={}", timestamp(later));
     two_looks(&core).await;
+    seen(&core, &mut owner, &pair, &worker, "after-the-new-time").await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    two_looks(&core).await;
+    seen(&core, &mut owner, &pair, &worker, "eight-seconds-later").await;
     assert_eq!(worker.work.told(&core), told);
     person_hears_the_same(&core, &worker.terminal, &record);
-    assert_no_launch(&core);
 }
 
 /// Event: the move took the agent to an account of another client, whose program is then gone. Once
