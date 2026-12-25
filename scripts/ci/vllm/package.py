@@ -206,6 +206,31 @@ def metadata(wheel, *, include_legacy_license=False):
     return result
 
 
+def sizes(wheel):
+    """What core shows before an install: the download, and the files and folders on disk."""
+    with zipfile.ZipFile(wheel) as archive:
+        items = archive.infolist()
+    folders = set()
+    for item in items:
+        parts = item.filename.rstrip("/").split("/")
+        folders.update("/".join(parts[:end]) for end in range(1, len(parts) + item.is_dir()))
+    files = sum((item.file_size + 4095) // 4096 * 4096 for item in items if not item.is_dir())
+    return {"bytes": wheel.stat().st_size, "installed_bytes": files + 4096 * len(folders)}
+
+
+def chips(name):
+    """The cards a device wheel is for; other wheels are for every card."""
+    device = re.search(r"-device-(gfx.+)$", name)
+    if not device:
+        return {}
+    generic = {
+        "gfx110x": ["gfx1100", "gfx1101"],
+        "gfx115x": ["gfx1150", "gfx1151"],
+        "gfx12-0": ["gfx1200", "gfx1201"],
+    }
+    return {"chips": generic.get(device[1], [device[1]])}
+
+
 def validate_stack(entries):
     versions = {entry["name"]: entry["version"] for entry in entries}
     if len(versions) != len(entries):
@@ -255,7 +280,9 @@ def discover(python, work, wheelhouse, output, rocm_wheel):
                 else "first_download",
             }
             wheel = download({**entry, **({"sha256": upstream} if upstream else {})}, wheelhouse)
-        entries.append({**entry, **metadata(wheel, include_legacy_license=True), "sha256": sha256(wheel)})
+        described = metadata(wheel, include_legacy_license=True)
+        entries.append({**entry, **described, **sizes(wheel), **chips(described["name"]),
+                        "sha256": sha256(wheel)})
         if wheel != rocm_wheel:
             wheel.unlink()
     validate_stack(entries)
@@ -328,7 +355,9 @@ def wheelhouse_install(python, work, runtime, wheelhouse, rocm_wheel, entries):
     for entry in entries:
         wheel = rocm_wheel if entry.get("source") == "rocm-metawheel" else download(entry, wheelhouse)
         verify(wheel, entry["sha256"])
-        observed = metadata(wheel)
+        observed = {**metadata(wheel), **sizes(wheel)}
+        if chips(observed["name"]) != {key: entry[key] for key in ("chips",) if key in entry}:
+            raise ValueError(f"Wheel card list drift for {wheel.name}")
         if any(entry[key] != observed[key] for key in observed):
             raise ValueError(f"Wheel metadata drift for {wheel.name}")
     if {entry["filename"] for entry in entries} != {wheel.name for wheel in wheelhouse.iterdir()}:
@@ -452,6 +481,8 @@ def install_runtime(work, prefix, metawheel, lock, pin):
             shutil.copyfile(metawheel, wheel)
             verify(wheel, pin["sha256"])
         python, python_bytes = bootstrap(work, runtime)
+        if python_bytes != lock["standalone_python"]["bytes"]:
+            raise ValueError("Standalone Python size drift")
         site = wheelhouse_install(python, work, runtime, wheelhouse, wheel, lock["wheels"])
         write_notices(runtime, site, lock)
         dump(runtime / "notices/sources.json", lock)

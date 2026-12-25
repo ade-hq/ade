@@ -396,11 +396,17 @@
       "version": "2.2.4"
     }
   ],
+  "standalone_python": {
+    "bytes": 31010528,
+    "installed_bytes": 101793792
+  },
   "wheels": [
     {
       "bundled_libraries": [],
+      "bytes": 389390,
       "filename": "accelerate-1.16.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1761280,
       "legacy_license_sha256": "87ec4027e1c873944291bdd61ee07ed30d74d45cbb418c85ae256e0a18e9e2cc",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -415,8 +421,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 9352,
       "filename": "agent_detector-2.0.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 65536,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": "MIT",
@@ -429,8 +437,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 15038,
       "filename": "aiohappyeyeballs-2.7.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 77824,
       "legacy_license_sha256": "606b04e71db9ca7a05d4fcb08cc69001946922a9b909de4932413ea640da9486",
       "license_classifiers": [
         "License :: OSI Approved :: Python Software Foundation License"
@@ -445,8 +455,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 1919630,
       "filename": "aiohttp-3.14.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 7315456,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0 AND MIT",
@@ -462,8 +474,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 7490,
       "filename": "aiosignal-1.4.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 45056,
       "legacy_license_sha256": "cf989ea142f203f532233fa944ee1d8d5acfe6f6875e4d611f515ee108ba26df",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -478,8 +492,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 668331117,
       "filename": "amd_aiter-0.1.28.post1-cp312-cp312-manylinux_2_34_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 2937679872,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -496,8 +512,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 1513500,
       "filename": "amd_quark-0.12.post1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 8351744,
       "legacy_license_sha256": "00cbbfd50285e8822117d79b5469555d42065d0d6a1684803ad01b721994c274",
       "license_classifiers": [],
       "license_expression": null,
@@ -510,8 +528,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 50749082,
+      "chips": ["gfx1100"],
       "filename": "amd_torch_device_gfx1100-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 51048448,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -535,8 +556,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 50567887,
+      "chips": ["gfx1101"],
       "filename": "amd_torch_device_gfx1101-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 50864128,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -560,8 +584,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 243089280,
+      "chips": ["gfx1100", "gfx1101"],
       "filename": "amd_torch_device_gfx110x-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 243281920,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -585,8 +612,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 50051774,
+      "chips": ["gfx1150"],
       "filename": "amd_torch_device_gfx1150-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 50352128,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -610,8 +640,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 50080494,
+      "chips": ["gfx1151"],
       "filename": "amd_torch_device_gfx1151-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 50380800,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -635,8 +668,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 187800923,
+      "chips": ["gfx1150", "gfx1151"],
       "filename": "amd_torch_device_gfx115x-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 188010496,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -660,8 +696,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 157950126,
+      "chips": ["gfx1200", "gfx1201"],
       "filename": "amd_torch_device_gfx12_0-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 158191616,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -685,8 +724,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 51507145,
+      "chips": ["gfx1200"],
       "filename": "amd_torch_device_gfx1200-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 51789824,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -710,8 +752,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 51692632,
+      "chips": ["gfx1201"],
       "filename": "amd_torch_device_gfx1201-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 51974144,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -735,8 +780,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 149862341,
+      "chips": ["gfx90a"],
       "filename": "amd_torch_device_gfx90a-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 150335488,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -760,8 +808,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 171352162,
+      "chips": ["gfx942"],
       "filename": "amd_torch_device_gfx942-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 171945984,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -785,8 +836,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 147350497,
+      "chips": ["gfx950"],
       "filename": "amd_torch_device_gfx950-2.13.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 147898368,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -810,8 +864,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 140641,
+      "chips": ["gfx1100"],
       "filename": "amd_torchvision_device_gfx1100-0.28.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 172032,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -835,8 +892,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 140867,
+      "chips": ["gfx1101"],
       "filename": "amd_torchvision_device_gfx1101-0.28.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 172032,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -860,8 +920,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 136996,
+      "chips": ["gfx1150"],
       "filename": "amd_torchvision_device_gfx1150-0.28.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 167936,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -885,8 +948,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 137145,
+      "chips": ["gfx1151"],
       "filename": "amd_torchvision_device_gfx1151-0.28.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 167936,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -910,8 +976,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 132759,
+      "chips": ["gfx1200"],
       "filename": "amd_torchvision_device_gfx1200-0.28.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 163840,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -935,8 +1004,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 132751,
+      "chips": ["gfx1201"],
       "filename": "amd_torchvision_device_gfx1201-0.28.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 163840,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -960,8 +1032,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 113341,
+      "chips": ["gfx90a"],
       "filename": "amd_torchvision_device_gfx90a-0.28.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 143360,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -985,8 +1060,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 111104,
+      "chips": ["gfx942"],
       "filename": "amd_torchvision_device_gfx942-0.28.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 139264,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -1010,8 +1088,11 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 111256,
+      "chips": ["gfx950"],
       "filename": "amd_torchvision_device_gfx950-0.28.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 139264,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -1035,8 +1116,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 89024,
       "filename": "amdsmi-27.0.0+6b0e43f3-py3-none-any.whl",
       "hash_source": "first_download",
+      "installed_bytes": 630784,
       "legacy_license_sha256": "ac0cee67c316ab9a1c0519016f186f1fcb33767eb342c27cd74e620873974201",
       "license_classifiers": [],
       "license_expression": null,
@@ -1049,8 +1132,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 5286,
       "filename": "annotated_doc-0.0.7-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 45056,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -1063,8 +1148,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 13427,
       "filename": "annotated_types-0.8.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 65536,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": "MIT",
@@ -1077,8 +1164,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 3191347,
       "filename": "anthropic-2.22.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 22855680,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -1099,8 +1188,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 134521,
       "filename": "anyio-4.16.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 684032,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -1113,8 +1204,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 2697683,
       "filename": "apache_tvm_ffi-0.1.11-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 9342976,
       "legacy_license_sha256": "cf989ea142f203f532233fa944ee1d8d5acfe6f6875e4d611f515ee108ba26df",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -1133,8 +1226,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 27488,
       "filename": "astor-0.8.1-py2.py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 131072,
       "legacy_license_sha256": "118dbcd2d5c9f9b296a9ede9fcc469c5840f7b98ad2c88461055bf2ceda38037",
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -1147,8 +1242,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 67548,
       "filename": "attrs-26.1.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 344064,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -1161,8 +1258,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 220920,
       "filename": "azure_core-1.41.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 929792,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -1175,8 +1274,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 204086,
       "filename": "azure_identity-1.27.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 872448,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -1189,8 +1290,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 455904,
       "filename": "azure_storage_blob-12.31.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 3346432,
       "legacy_license_sha256": "abb2896dc3c2a9402f901b88d5035cf0a83d5cf7c17e73642cdf562b0b9d3bc5",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -1203,8 +1306,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 381044,
       "filename": "blake3-1.0.12-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1073152,
       "legacy_license_sha256": "8d790c850b0ac232c56d63d5fdbf984d211dd2d30edbf56998943e6cce2a31ce",
       "license_classifiers": [],
       "license_expression": null,
@@ -1217,8 +1322,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 140978,
       "filename": "boto3-1.45.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1253376,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [],
       "license_expression": null,
@@ -1234,8 +1341,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 17695482,
       "filename": "botocore-1.45.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 32251904,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [],
       "license_expression": null,
@@ -1251,8 +1360,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 19843,
       "filename": "cachetools-8.0.5-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 122880,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -1265,8 +1376,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 473147,
       "filename": "cbor2-6.3.0-cp312-cp312-manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1429504,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -1279,8 +1392,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 127913,
       "filename": "certifi-2026.11.20-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 278528,
       "legacy_license_sha256": "09962c1dc23fac80a0e5a88b2eb7051b74a6443a568ca2a045a4ec2fb82aeee5",
       "license_classifiers": [
         "License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)"
@@ -1298,8 +1413,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 221822,
       "filename": "cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 819200,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT-0",
@@ -1312,8 +1429,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 257134,
       "filename": "charset_normalizer-3.5.3-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 786432,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": [],
       "license_expression": null,
@@ -1326,8 +1445,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 126163,
       "filename": "click-8.5.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 507904,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -1340,8 +1461,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 22399,
       "filename": "cloudpickle-3.1.3-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 102400,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -1354,8 +1477,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 25335,
       "filename": "colorama-0.4.6-py2.py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 131072,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -1368,8 +1493,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 211714,
       "filename": "compressed_tensors-0.17.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2326528,
       "legacy_license_sha256": "cf989ea142f203f532233fa944ee1d8d5acfe6f6875e4d611f515ee108ba26df",
       "license_classifiers": [],
       "license_expression": null,
@@ -1382,8 +1509,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 96090,
       "filename": "conch_triton_kernels-1.2.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 647168,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -1396,8 +1525,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 4922676,
       "filename": "cryptography-51.0.1-cp311-abi3-manylinux_2_34_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 15859712,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0 OR BSD-3-Clause",
@@ -1414,8 +1545,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 608276,
       "filename": "datasets-5.2.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2916352,
       "legacy_license_sha256": "cf989ea142f203f532233fa944ee1d8d5acfe6f6875e4d611f515ee108ba26df",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -1433,8 +1566,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 39381,
       "filename": "depyf-0.20.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 200704,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": [],
       "license_expression": null,
@@ -1447,8 +1582,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 5371,
       "filename": "detect_installer-0.2.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 49152,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "0BSD",
@@ -1461,8 +1598,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 120019,
       "filename": "dill-0.4.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 524288,
       "legacy_license_sha256": "118dbcd2d5c9f9b296a9ede9fcc469c5840f7b98ad2c88461055bf2ceda38037",
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -1475,8 +1614,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 360455,
       "filename": "dnspython-2.9.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1597440,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "ISC",
@@ -1489,8 +1630,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 22484,
       "filename": "docstring_parser-0.18.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 126976,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -1503,8 +1646,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 65638,
       "filename": "einops-0.8.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 319488,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -1517,8 +1662,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 36810,
       "filename": "email_validator-2.4.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 159744,
       "legacy_license_sha256": "5232f4cc61223e4456c924cac0a586d092a904ca2bf6975f285962910dcab7f5",
       "license_classifiers": [
         "License :: OSI Approved :: The Unlicense (Unlicense)"
@@ -1533,8 +1680,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 84069,
       "filename": "evaluate-0.4.6-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 380928,
       "legacy_license_sha256": "cf989ea142f203f532233fa944ee1d8d5acfe6f6875e4d611f515ee108ba26df",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -1549,8 +1698,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 117481,
       "filename": "fastapi-0.136.3-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 958464,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -1563,8 +1714,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 14472,
       "filename": "fastapi_cli-0.0.34-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 98304,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -1577,8 +1730,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 110185,
       "filename": "fastapi_cloud_cli-0.29.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 614400,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -1591,8 +1746,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 808091,
       "filename": "fastar-0.12.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2052096,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": "MIT",
@@ -1605,8 +1762,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 2731897,
       "filename": "fastsafetensors-0.5.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 10752000,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [],
       "license_expression": null,
@@ -1619,8 +1778,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 250431,
       "filename": "filelock-4.6.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1376256,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -1633,8 +1794,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 91821724,
       "filename": "flash_attn-2.8.3-cp312-cp312-manylinux_2_34_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 397107200,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -1650,8 +1813,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 77338507,
       "filename": "flydsl-0.4.2-cp312-cp312-manylinux_2_27_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 277864448,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [],
       "license_expression": null,
@@ -1664,8 +1829,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 242411,
       "filename": "frozenlist-1.8.0-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 864256,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [],
       "license_expression": null,
@@ -1678,8 +1845,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 221738,
       "filename": "fsspec-2026.9.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 970752,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -1692,8 +1861,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 235192,
       "filename": "google_api_core-2.46.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1015808,
       "legacy_license_sha256": "cf989ea142f203f532233fa944ee1d8d5acfe6f6875e4d611f515ee108ba26df",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -1708,8 +1879,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 283441,
       "filename": "google_auth-2.63.7-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1253376,
       "legacy_license_sha256": "cf989ea142f203f532233fa944ee1d8d5acfe6f6875e4d611f515ee108ba26df",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -1724,8 +1897,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 36576,
       "filename": "google_cloud_core-2.9.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 221184,
       "legacy_license_sha256": "cf989ea142f203f532233fa944ee1d8d5acfe6f6875e4d611f515ee108ba26df",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -1740,8 +1915,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 349872,
       "filename": "google_cloud_storage-3.18.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2093056,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -1758,8 +1935,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 38207,
       "filename": "google_crc32c-1.9.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 155648,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -1772,8 +1951,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 81649,
       "filename": "google_resumable_media-2.11.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 417792,
       "legacy_license_sha256": "cf989ea142f203f532233fa944ee1d8d5acfe6f6875e4d611f515ee108ba26df",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -1790,8 +1971,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 307707,
       "filename": "googleapis_common_protos-1.76.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1232896,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -1806,8 +1989,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 6690766,
       "filename": "grpcio-1.78.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 16912384,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -1820,8 +2005,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 22800,
       "filename": "grpcio_reflection-1.78.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 126976,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -1834,8 +2021,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 37515,
       "filename": "h11-0.16.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 167936,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -1848,8 +2037,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 4416444,
       "filename": "hf_xet-1.8.2-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 12066816,
       "legacy_license_sha256": null,
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -1864,8 +2055,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 314822,
       "filename": "hiredis-3.5.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 999424,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -1878,8 +2071,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 78784,
       "filename": "httpcore-1.0.9-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 393216,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": "BSD-3-Clause",
@@ -1892,8 +2087,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 87299,
       "filename": "httpcore2-2.18.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 409600,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": "BSD-3-Clause",
@@ -1906,8 +2103,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 552848,
       "filename": "httptools-0.9.0-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1974272,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -1924,8 +2123,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 73532,
       "filename": "httpx-0.29.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 376832,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": "BSD-3-Clause",
@@ -1938,8 +2139,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 99428,
       "filename": "httpx2-2.18.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 512000,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": "BSD-3-Clause",
@@ -1952,8 +2155,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 869962,
       "filename": "huggingface_hub-2.7.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 3825664,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -1968,8 +2173,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 133715,
       "filename": "humanize-4.17.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 892928,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -1982,8 +2189,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 70668,
       "filename": "idna-3.22-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 401408,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -1996,8 +2205,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 150188,
       "filename": "ijson-3.6.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 593920,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause AND ISC",
@@ -2010,8 +2221,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 7552,
       "filename": "iniconfig-2.3.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 57344,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -2024,8 +2237,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 23635,
       "filename": "interegular-0.3.3-py37-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 126976,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -2038,8 +2253,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 22320,
       "filename": "isodate-0.7.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 110592,
       "legacy_license_sha256": "5b29de8f2c8800db301c3cb5b478d908d3a32626216eb0da21fc6eb7e478d51c",
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -2052,8 +2269,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 134899,
       "filename": "jinja2-3.1.6-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 577536,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -2066,8 +2285,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 338071,
       "filename": "jiter-0.19.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 827392,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -2080,8 +2301,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 20419,
       "filename": "jmespath-1.1.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 126976,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -2094,8 +2317,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 306115,
       "filename": "joblib-1.6.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1359872,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -2108,8 +2333,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 90630,
       "filename": "jsonschema-4.26.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 602112,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -2122,8 +2349,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 18437,
       "filename": "jsonschema_specifications-2025.9.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 176128,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -2138,8 +2367,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 111036,
       "filename": "lark-1.2.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 466944,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -2152,8 +2383,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 21870,
       "filename": "libnacl-2.1.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 131072,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -2168,8 +2401,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 3074809,
       "filename": "llguidance-1.7.6-cp39-abi3-manylinux_2_31_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 7864320,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -2182,8 +2417,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 56275178,
       "filename": "llvmlite-0.47.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 168484864,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-2-Clause AND Apache-2.0 WITH LLVM-exception",
@@ -2199,8 +2436,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 45418,
       "filename": "lm_format_enforcer-0.11.3-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 196608,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -2213,8 +2452,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 69409,
       "filename": "loguru-0.8.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 327680,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -2227,8 +2468,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 100181,
       "filename": "markdown_it_py-4.4.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 479232,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -2244,8 +2487,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 22985,
       "filename": "markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 110592,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -2258,8 +2503,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 368664,
       "filename": "mcp-2.3.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1609728,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -2272,8 +2519,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 69108,
       "filename": "mcp_types-2.3.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 405504,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -2286,8 +2535,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 9979,
       "filename": "mdurl-0.1.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 61440,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -2300,8 +2551,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 6589302,
       "filename": "mistral_common-1.13.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 37752832,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2314,8 +2567,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 463670,
       "filename": "ml_dtypes-0.7.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2224128,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2331,8 +2586,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 132674,
       "filename": "model_hosting_container_standards-0.1.17-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 626688,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -2362,8 +2619,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 38800482,
       "filename": "mooncake_transfer_engine_rocm-0.3.14-cp312-cp312-manylinux_2_35_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 117161984,
       "legacy_license_sha256": null,
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -2388,8 +2647,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 536198,
       "filename": "mpmath-1.3.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2170880,
       "legacy_license_sha256": "49d9777da612e1f4e9269fa9f93ea324a66f9dcc7722ad812de124ef3f266d93",
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -2402,8 +2663,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 137626,
       "filename": "msal-1.40.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 544768,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -2416,8 +2679,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 20583,
       "filename": "msal_extensions-1.3.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 98304,
       "legacy_license_sha256": "abb2896dc3c2a9402f901b88d5035cf0a83d5cf7c17e73642cdf562b0b9d3bc5",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -2430,8 +2695,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 475652,
       "filename": "msgpack-1.2.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1679360,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2444,8 +2711,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 236624,
       "filename": "msgspec-0.23.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 634880,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -2458,8 +2727,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 548990,
       "filename": "multidict-7.3.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1929216,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2472,8 +2743,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 150281,
       "filename": "multiprocess-0.70.19-py312-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 724992,
       "legacy_license_sha256": "118dbcd2d5c9f9b296a9ede9fcc469c5840f7b98ad2c88461055bf2ceda38037",
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -2489,8 +2762,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 510583,
       "filename": "narwhals-2.31.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2600960,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -2503,8 +2778,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 2142205,
       "filename": "networkx-3.7-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 8794112,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -2517,8 +2794,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 183365,
       "filename": "ninja-1.13.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 450560,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2531,8 +2810,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 3801411,
       "filename": "numba-0.65.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 17346560,
       "legacy_license_sha256": "49d9777da612e1f4e9269fa9f93ea324a66f9dcc7722ad812de124ef3f266d93",
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -2584,8 +2865,10 @@
         "numpy.libs/libquadmath-96973f99-934c22de.so.0.0.0",
         "numpy.libs/libscipy_openblas64_-fdde5778.so"
       ],
+      "bytes": 16606086,
       "filename": "numpy-2.3.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 60133376,
       "legacy_license_sha256": "9f0870f097ebf8c12d0e7f88927897203599d161f1191e8b8cb687b355abe0b1",
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -2606,8 +2889,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 19106514,
       "filename": "onnx-1.22.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 84226048,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2623,8 +2908,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 197959,
       "filename": "onnx_ir-1.2.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 950272,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2637,8 +2924,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 754215,
       "filename": "onnxscript-0.7.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 3842048,
       "legacy_license_sha256": "03cf389810dc942c459d5028657646153f650e9d71c070908df0ca4851501c74",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -2651,8 +2940,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 250229,
       "filename": "onnxslim-0.1.100-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1409024,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": "MIT",
@@ -2665,8 +2956,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 2714968,
       "filename": "openai-3.71.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 17784832,
       "legacy_license_sha256": null,
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -2795,8 +3088,10 @@
         "opencv_python_headless.libs/libswscale-e2f2e790.so.10.1.102",
         "opencv_python_headless.libs/libvpx-4fb239ff.so.11.0.1"
       ],
+      "bytes": 63704594,
       "filename": "opencv_python_headless-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 180498432,
       "legacy_license_sha256": "cf989ea142f203f532233fa944ee1d8d5acfe6f6875e4d611f515ee108ba26df",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -2819,8 +3114,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 65371,
       "filename": "opentelemetry_api-1.46.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 385024,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2833,8 +3130,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 14538,
       "filename": "opentelemetry_exporter_http_transport-0.67b1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 86016,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2849,8 +3148,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 6736,
       "filename": "opentelemetry_exporter_otlp-1.46.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 57344,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2865,8 +3166,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 12509,
       "filename": "opentelemetry_exporter_otlp_common-0.67b1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 90112,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2881,8 +3184,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 15929,
       "filename": "opentelemetry_exporter_otlp_proto_common-1.46.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 131072,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2897,8 +3202,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 20643,
       "filename": "opentelemetry_exporter_otlp_proto_grpc-1.46.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 139264,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2913,8 +3220,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 22869,
       "filename": "opentelemetry_exporter_otlp_proto_http-1.46.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 163840,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2929,8 +3238,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 72492,
       "filename": "opentelemetry_proto-1.46.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 430080,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2943,8 +3254,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 143548,
       "filename": "opentelemetry_sdk-1.46.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 811008,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2957,8 +3270,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 223065,
       "filename": "opentelemetry_semantic_conventions-0.67b1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1204224,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2973,8 +3288,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 11250,
       "filename": "opentelemetry_semantic_conventions_ai-0.5.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 73728,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -2997,8 +3314,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 130612,
       "filename": "orjson-3.13.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 380928,
       "legacy_license_sha256": null,
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License",
@@ -3022,8 +3341,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 3543397,
       "filename": "oss_harmony-0.0.12-cp38-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 6680576,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -3036,8 +3357,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 2341426,
       "filename": "outlines_core-0.2.14-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 5464064,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [],
       "license_expression": null,
@@ -3050,8 +3373,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 140049,
       "filename": "packaging-26.4-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 598016,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0 OR BSD-2-Clause",
@@ -3070,8 +3395,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 12029019,
       "filename": "pandas-3.1.2-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 47374336,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -3104,8 +3431,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 10877,
       "filename": "partial_json_parser-0.2.1.1.post7-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 90112,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": [],
       "license_expression": null,
@@ -3120,8 +3449,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 886740,
       "filename": "peft-0.22.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 3964928,
       "legacy_license_sha256": "87ec4027e1c873944291bdd61ee07ed30d74d45cbb418c85ae256e0a18e9e2cc",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -3136,8 +3467,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 7144542,
       "filename": "pillow-13.0.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 20721664,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT-CMU",
@@ -3150,8 +3483,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 9702562,
       "filename": "plotly-7.2.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 45871104,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": "MIT",
@@ -3168,8 +3503,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 27082,
       "filename": "pluggy-1.7.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 143360,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -3182,8 +3519,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 68529,
       "filename": "prometheus_client-0.27.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 344064,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0 AND BSD-2-Clause",
@@ -3199,8 +3538,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 21201,
       "filename": "prometheus_fastapi_instrumentator-8.1.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 114688,
       "legacy_license_sha256": "d8d62d58d661d5ddeff06fdf1ebc08968da4743e369c74cef96eff0241eaea05",
       "license_classifiers": ["License :: OSI Approved"],
       "license_expression": null,
@@ -3215,8 +3556,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 250424,
       "filename": "propcache-0.5.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 929792,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [],
       "license_expression": null,
@@ -3232,8 +3575,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 50786,
       "filename": "proto_plus-1.29.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 233472,
       "legacy_license_sha256": "cf989ea142f203f532233fa944ee1d8d5acfe6f6875e4d611f515ee108ba26df",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -3248,8 +3593,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 323436,
       "filename": "protobuf-6.33.6-cp39-abi3-manylinux2014_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1482752,
       "legacy_license_sha256": "15934bcfcb57d72b1b73d913180ce7f86d2773c32725efa41ddb6b14e143cb84",
       "license_classifiers": [],
       "license_expression": null,
@@ -3262,8 +3609,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 155560,
       "filename": "psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 561152,
       "legacy_license_sha256": "118dbcd2d5c9f9b296a9ede9fcc469c5840f7b98ad2c88461055bf2ceda38037",
       "license_classifiers": [],
       "license_expression": null,
@@ -3276,8 +3625,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 22335,
       "filename": "py_cpuinfo-9.0.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 126976,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -3290,8 +3641,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 55043763,
       "filename": "pyarrow-26.0.1-cp312-cp312-manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 173223936,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -3307,8 +3660,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 84807,
       "filename": "pyasn1-0.6.5-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 532480,
       "legacy_license_sha256": "248dd895a2f89e28813b4c8c0a7d21806a35699102e4f6e32f47784b82730428",
       "license_classifiers": [],
       "license_expression": null,
@@ -3321,8 +3676,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 181259,
       "filename": "pyasn1_modules-0.4.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1081344,
       "legacy_license_sha256": "49d9777da612e1f4e9269fa9f93ea324a66f9dcc7722ad812de124ef3f266d93",
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -3335,8 +3692,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 55273,
       "filename": "pybase64-1.5.3-cp312-cp312-manylinux1_x86_64.manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_5_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 241664,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-2-Clause",
@@ -3352,8 +3711,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 319402,
       "filename": "pybind11-3.1.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1404928,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -3366,8 +3727,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 8044600,
       "filename": "pycountry-26.2.16-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 23760896,
       "legacy_license_sha256": null,
       "license_classifiers": [
         "License :: OSI Approved :: GNU Lesser General Public License v2 (LGPLv2)"
@@ -3388,8 +3751,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 62600,
       "filename": "pycparser-3.12-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 303104,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -3402,8 +3767,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 494865,
       "filename": "pydantic-2.14.4-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2285568,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -3416,8 +3783,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 2264846,
       "filename": "pydantic_core-2.50.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 5443584,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -3430,8 +3799,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 79526,
       "filename": "pydantic_extra_types-2.11.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 385024,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": "MIT",
@@ -3446,8 +3817,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 85055,
       "filename": "pydantic_settings-2.16.4-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 401408,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": "MIT",
@@ -3460,8 +3833,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 1250147,
       "filename": "pygments-2.21.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 5324800,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-2-Clause",
@@ -3477,8 +3852,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 33860,
       "filename": "pyjwt-2.15.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 176128,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -3494,8 +3871,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 411776,
       "filename": "pytest-9.2.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1687552,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -3508,8 +3887,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 17215,
       "filename": "pytest_asyncio-1.5.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 94208,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -3522,8 +3903,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 92853,
       "filename": "python_dateutil-4.0.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 413696,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -3539,8 +3922,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 23266,
       "filename": "python_dotenv-1.2.4-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 122880,
       "legacy_license_sha256": "118dbcd2d5c9f9b296a9ede9fcc469c5840f7b98ad2c88461055bf2ceda38037",
       "license_classifiers": [],
       "license_expression": null,
@@ -3553,8 +3938,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 14988,
       "filename": "python_json_logger-4.2.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 90112,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-2-Clause",
@@ -3567,8 +3954,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 32585,
       "filename": "python_multipart-0.0.34-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 163840,
       "legacy_license_sha256": null,
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -3585,8 +3974,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 848765,
       "filename": "pyyaml-6.0.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 3125248,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -3599,8 +3990,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 855178,
       "filename": "pyzmq-27.3.0-cp312-abi3-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2490368,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -3618,8 +4011,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 752147,
       "filename": "redis-8.2.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 3678208,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": "MIT",
@@ -3632,8 +4027,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 26766,
       "filename": "referencing-0.37.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 176128,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -3646,8 +4043,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 824506,
       "filename": "regex-2026.12.10-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 3153920,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0 AND CNRI-Python",
@@ -3660,8 +4059,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 73075,
       "filename": "requests-2.34.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 315392,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -3679,8 +4080,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 310654,
       "filename": "rich-15.0.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1486848,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -3693,8 +4096,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 39466,
       "filename": "rich_toolkit-0.20.6-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 212992,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": "MIT",
@@ -3710,8 +4115,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 927835,
       "filename": "rignore-0.8.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2580480,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": [],
       "license_expression": null,
@@ -3724,13 +4131,16 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 29171,
       "filename": "rocm-10.0.0-py3-none-any.whl",
       "hash_source": "built",
+      "installed_bytes": 143360,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
       "name": "rocm",
       "notice_paths": [],
+      "release_url": "https://github.com/ade-hq/ade/releases/download/vllm-rocm-10.0.0/rocm-10.0.0-py3-none-any.whl",
       "reviewed_license": "MIT",
       "sha256": "b99dcf6b07833188348359f8817966a5b0b5f75dbc64a88b767f3387b53753b3",
       "source": "rocm-metawheel",
@@ -3749,8 +4159,10 @@
     {
       "blocked": "The exact 0.3.0 source declares MIT and ships no full licence text for rocm-bootstrap.",
       "bundled_libraries": [],
+      "bytes": 30532,
       "filename": "rocm_bootstrap-0.3.0-py3-none-any.whl",
       "hash_source": "first_download",
+      "installed_bytes": 163840,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": [],
       "license_expression": null,
@@ -4197,8 +4609,10 @@
         "_rocm_sdk_core/lib/rocm_sysdeps/lib/librocm_sysdeps_z.so.1",
         "_rocm_sdk_core/lib/rocm_sysdeps/lib/librocm_sysdeps_zstd.so.1"
       ],
+      "bytes": 414668671,
       "filename": "rocm_sdk_core-10.0.0-py3-none-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 1489592320,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -4226,8 +4640,11 @@
     {
       "blocked": "Pinned texts cover identified ROCm, RCCL and NVTX sources. AMD does not identify all third-party components in the compiled wheel.",
       "bundled_libraries": [],
+      "bytes": 227892228,
+      "chips": ["gfx1100"],
       "filename": "rocm_sdk_device_gfx1100-10.0.0-py3-none-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 542175232,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -4312,8 +4729,11 @@
     {
       "blocked": "Pinned texts cover identified ROCm, RCCL and NVTX sources. AMD does not identify all third-party components in the compiled wheel.",
       "bundled_libraries": [],
+      "bytes": 221272364,
+      "chips": ["gfx1101"],
       "filename": "rocm_sdk_device_gfx1101-10.0.0-py3-none-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 506884096,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -4398,8 +4818,11 @@
     {
       "blocked": "Pinned texts cover identified ROCm, RCCL and NVTX sources. AMD does not identify all third-party components in the compiled wheel.",
       "bundled_libraries": [],
+      "bytes": 149232466,
+      "chips": ["gfx1150"],
       "filename": "rocm_sdk_device_gfx1150-10.0.0-py3-none-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 430559232,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -4484,8 +4907,11 @@
     {
       "blocked": "Pinned texts cover identified ROCm, RCCL and NVTX sources. AMD does not identify all third-party components in the compiled wheel.",
       "bundled_libraries": [],
+      "bytes": 173730308,
+      "chips": ["gfx1151"],
       "filename": "rocm_sdk_device_gfx1151-10.0.0-py3-none-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 455348224,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -4570,8 +4996,11 @@
     {
       "blocked": "Pinned texts cover identified ROCm, RCCL and NVTX sources. AMD does not identify all third-party components in the compiled wheel.",
       "bundled_libraries": [],
+      "bytes": 403651626,
+      "chips": ["gfx1200"],
       "filename": "rocm_sdk_device_gfx1200-10.0.0-py3-none-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 687730688,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -4656,8 +5085,11 @@
     {
       "blocked": "Pinned texts cover identified ROCm, RCCL and NVTX sources. AMD does not identify all third-party components in the compiled wheel.",
       "bundled_libraries": [],
+      "bytes": 343803456,
+      "chips": ["gfx1201"],
       "filename": "rocm_sdk_device_gfx1201-10.0.0-py3-none-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 695824384,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -4742,8 +5174,11 @@
     {
       "blocked": "Pinned texts cover identified ROCm, RCCL and NVTX sources. AMD does not identify all third-party components in the compiled wheel.",
       "bundled_libraries": [],
+      "bytes": 471290620,
+      "chips": ["gfx90a"],
       "filename": "rocm_sdk_device_gfx90a-10.0.0-py3-none-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 1221025792,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -4828,8 +5263,11 @@
     {
       "blocked": "Pinned texts cover identified ROCm, RCCL and NVTX sources. AMD does not identify all third-party components in the compiled wheel.",
       "bundled_libraries": [],
+      "bytes": 1608140394,
+      "chips": ["gfx942"],
       "filename": "rocm_sdk_device_gfx942-10.0.0-py3-none-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 2293792768,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -4914,8 +5352,11 @@
     {
       "blocked": "Pinned texts cover identified ROCm, RCCL and NVTX sources. AMD does not identify all third-party components in the compiled wheel.",
       "bundled_libraries": [],
+      "bytes": 703892423,
+      "chips": ["gfx950"],
       "filename": "rocm_sdk_device_gfx950-10.0.0-py3-none-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 1145487360,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -5000,8 +5441,10 @@
     {
       "blocked": "Pinned texts cover identified ROCm, RCCL and NVTX sources. AMD does not identify all third-party components in the compiled wheel.",
       "bundled_libraries": [],
+      "bytes": 143349785,
       "filename": "rocm_sdk_libraries-10.0.0-py3-none-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 1196097536,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -5130,8 +5573,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 371261,
       "filename": "rpds_py-2026.9.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1110016,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -5144,8 +5589,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 778865,
       "filename": "runai_model_streamer-0.17.1-py3-none-manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2449408,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -5158,8 +5605,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 5056524,
       "filename": "runai_model_streamer_azure-0.17.1-py3-none-manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 13475840,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -5172,8 +5621,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 10032540,
       "filename": "runai_model_streamer_gcs-0.17.1-py3-none-manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 29450240,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -5186,8 +5637,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 5786254,
       "filename": "runai_model_streamer_s3-0.17.1-py3-none-manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 16982016,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -5200,8 +5653,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 97176,
       "filename": "s3transfer-0.19.4-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 434176,
       "legacy_license_sha256": "e99dd4b311146507c3d0a887ca12e50387fe644c8aaa86cb500b50c068062543",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -5219,8 +5674,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 516040,
       "filename": "safetensors-0.8.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1380352,
       "legacy_license_sha256": null,
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -5279,8 +5736,10 @@
         "scipy.libs/libquadmath-96973f99-934c22de.so.0.0.0",
         "scipy.libs/libscipy_openblas-5f890258.so"
       ],
+      "bytes": 35344199,
       "filename": "scipy-1.18.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 115843072,
       "legacy_license_sha256": "7759d806e8fe64eba56de299eeca35f43f3e426867e8d0c7f09c9221796fd0dc",
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -5302,8 +5761,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 15552,
       "filename": "semantic_version-2.10.0-py2.py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 94208,
       "legacy_license_sha256": "49d9777da612e1f4e9269fa9f93ea324a66f9dcc7722ad812de124ef3f266d93",
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -5316,8 +5777,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 1716727,
       "filename": "sentencepiece-0.2.3-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 5615616,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -5340,8 +5803,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 482897,
       "filename": "sentry_sdk-3.1.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2318336,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -5354,8 +5819,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 32929,
       "filename": "setproctitle-1.3.8-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 118784,
       "legacy_license_sha256": "118dbcd2d5c9f9b296a9ede9fcc469c5840f7b98ad2c88461055bf2ceda38037",
       "license_classifiers": [],
       "license_expression": null,
@@ -5368,8 +5835,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 1256281,
       "filename": "setuptools-79.0.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 5906432,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": null,
@@ -5409,8 +5878,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 30536,
       "filename": "setuptools_rust-1.13.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 151552,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -5423,8 +5894,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 33366,
       "filename": "setuptools_scm-10.3.4-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 180224,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": [],
       "license_expression": null,
@@ -5437,8 +5910,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 9755,
       "filename": "shellingham-1.5.4-py2.py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 69632,
       "legacy_license_sha256": "216cb0412b464c1dbcef25d177237a9fb56d6eac94ddb6ca068c9f091a08eeff",
       "license_classifiers": ["License :: OSI Approved :: ISC License (ISCL)"],
       "license_expression": null,
@@ -5451,8 +5926,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 11050,
       "filename": "six-1.17.0-py2.py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 61440,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -5465,8 +5942,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 10235,
       "filename": "sniffio-1.3.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 65536,
       "legacy_license_sha256": "db11fec9946737df39ca3898d9cd8c10ec6f6c3a884a6802b0ad0b81b4e8f23a",
       "license_classifiers": [
         "License :: OSI Approved :: MIT License",
@@ -5486,8 +5965,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 23372,
       "filename": "sse_starlette-4.0.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 106496,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -5503,8 +5984,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 80571,
       "filename": "starlette-1.10.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 385024,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -5517,8 +6000,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 320736,
       "filename": "supervisor-4.3.0-py2.py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1888256,
       "legacy_license_sha256": "70f7a4ac30fcd5c60ca468fa7344836e32bd4d18d6199812282a3dd662814178",
       "license_classifiers": [],
       "license_expression": null,
@@ -5541,8 +6026,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 6299353,
       "filename": "sympy-1.14.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 30879744,
       "legacy_license_sha256": "49d9777da612e1f4e9269fa9f93ea324a66f9dcc7722ad812de124ef3f266d93",
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -5559,8 +6046,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 98175,
       "filename": "tensorizer-2.10.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 462848,
       "legacy_license_sha256": "abb2896dc3c2a9402f901b88d5035cf0a83d5cf7c17e73642cdf562b0b9d3bc5",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -5573,8 +6062,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 1204197,
       "filename": "tiktoken-0.14.0-cp312-cp312-manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 3833856,
       "legacy_license_sha256": "ac016229660f7b415fa45f08ee2c58ab110a789ad27e77a972c69896d4114d35",
       "license_classifiers": [],
       "license_expression": null,
@@ -5587,8 +6078,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 49768455,
       "filename": "tilelang-0.1.10-cp38-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 203493376,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -5601,8 +6094,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 2814562,
       "filename": "timm-1.0.32-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 10792960,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -5617,8 +6112,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 3396193,
       "filename": "tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 11825152,
       "legacy_license_sha256": null,
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -5643,8 +6140,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 202639423,
       "filename": "torch-2.13.0+rocm10.0.0-cp312-cp312-manylinux_2_34_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 906670080,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT",
@@ -5756,8 +6255,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 897846,
       "filename": "torch_c_dlpack_ext-0.1.5-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2269184,
       "legacy_license_sha256": "18119c40f1bdbea100709ce42be27a4c5fa7d80b5640f6bc86b240ea0aceb576",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -5775,8 +6276,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 1455385,
       "filename": "torchaudio-2.11.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 5853184,
       "legacy_license_sha256": null,
       "license_classifiers": ["License :: OSI Approved :: BSD License"],
       "license_expression": null,
@@ -5791,8 +6294,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 1116205,
       "filename": "torchvision-0.28.0+rocm10.0.0-cp312-cp312-linux_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 4362240,
       "legacy_license_sha256": "49d9777da612e1f4e9269fa9f93ea324a66f9dcc7722ad812de124ef3f266d93",
       "license_classifiers": [],
       "license_expression": null,
@@ -5807,8 +6312,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 80326,
       "filename": "tqdm-4.70.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 348160,
       "legacy_license_sha256": "497716e0cebf8fb1944bbac349083f8ba656e10320c3f9811a955fc8786d0cc1",
       "license_classifiers": [],
       "license_expression": null,
@@ -5824,8 +6331,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 13053178,
       "filename": "transformers-5.22.2-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 60313600,
       "legacy_license_sha256": "075e5377ffe49ea3415840cb784d85a27084d48632eff977f849c2892e766840",
       "license_classifiers": [],
       "license_expression": null,
@@ -5838,8 +6347,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 165889856,
       "filename": "triton-3.8.0+git669b31ac-cp312-cp312-manylinux_2_35_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 623988736,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": [],
       "license_expression": null,
@@ -5852,8 +6363,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 19017,
       "filename": "truststore-0.10.5-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 106496,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -5866,8 +6379,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 123960,
       "filename": "typer-0.29.4-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 618496,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -5883,8 +6398,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 45571,
       "filename": "typing_extensions-4.16.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 204800,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "PSF-2.0",
@@ -5897,8 +6414,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 14874,
       "filename": "typing_inspection-0.4.5-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 86016,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -5911,8 +6430,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 348210,
       "filename": "tzdata-2026.6-py2.py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2826240,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [],
       "license_expression": null,
@@ -5928,8 +6449,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 137362,
       "filename": "urllib3-2.8.1-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 585728,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "MIT",
@@ -5942,8 +6465,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 89603,
       "filename": "uvicorn-0.58.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 458752,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -5956,8 +6481,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 4549068,
       "filename": "uvloop-0.24.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 16789504,
       "legacy_license_sha256": "abb2896dc3c2a9402f901b88d5035cf0a83d5cf7c17e73642cdf562b0b9d3bc5",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License",
@@ -5976,8 +6503,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 123154,
       "filename": "vcs_versioning-2.6.0-py3-none-any.whl",
       "hash_source": "upstream",
+      "installed_bytes": 528384,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": [],
       "license_expression": null,
@@ -5990,8 +6519,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 318315338,
       "filename": "vllm-0.34.0+rocm100-cp312-cp312-manylinux_2_34_x86_64.whl",
       "hash_source": "first_download",
+      "installed_bytes": 1120559104,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "Apache-2.0",
@@ -6007,8 +6538,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 458353,
       "filename": "watchfiles-1.3.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 1310720,
       "legacy_license_sha256": "e5dcffe836b6ec8a58e492419b550e65fb8cbdc308503979e5dacb33ac7ea3b7",
       "license_classifiers": ["License :: OSI Approved :: MIT License"],
       "license_expression": null,
@@ -6021,8 +6554,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 226321,
       "filename": "websockets-17.4-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 999424,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
@@ -6035,8 +6570,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 1311291,
       "filename": "xgrammar-0.2.8-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 3502080,
       "legacy_license_sha256": "cf989ea142f203f532233fa944ee1d8d5acfe6f6875e4d611f515ee108ba26df",
       "license_classifiers": [
         "License :: OSI Approved :: Apache Software License"
@@ -6054,8 +6591,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 472238,
       "filename": "xxhash-4.1.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 2170880,
       "legacy_license_sha256": "248dd895a2f89e28813b4c8c0a7d21806a35699102e4f6e32f47784b82730428",
       "license_classifiers": [],
       "license_expression": null,
@@ -6068,8 +6607,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 117050,
       "filename": "yarl-1.25.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 425984,
       "legacy_license_sha256": "2af71558e438db0b73a20beab92dc278a94e1bbe974c00c1a33e3ab62d53a608",
       "license_classifiers": [],
       "license_expression": null,
@@ -6085,8 +6626,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 29268352,
       "filename": "z3_solver-4.15.4.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 69054464,
       "legacy_license_sha256": "abb2896dc3c2a9402f901b88d5035cf0a83d5cf7c17e73642cdf562b0b9d3bc5",
       "license_classifiers": [],
       "license_expression": null,
@@ -6109,8 +6652,10 @@
     },
     {
       "bundled_libraries": [],
+      "bytes": 5567724,
       "filename": "zstandard-0.26.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
       "hash_source": "upstream",
+      "installed_bytes": 23994368,
       "legacy_license_sha256": null,
       "license_classifiers": [],
       "license_expression": "BSD-3-Clause",
