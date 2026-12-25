@@ -523,7 +523,7 @@ fn lock(paths: &dyn Paths, directory: &Path, work: &Work<'_>) -> Result<File, St
 }
 
 fn try_lock(file: File, work: &Work<'_>) -> Result<File, StoreError> {
-    let until = (Instant::now() + LOCK_WAIT).min(work.deadline);
+    let until = (Instant::now() + LOCK_WAIT * 0).min(work.deadline);
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
