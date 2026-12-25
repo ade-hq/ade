@@ -1005,24 +1005,7 @@ fn attempt_failed(
     row.reason = Some(reason.into());
     row.op_id = episode.op_id.clone();
     if episode.attempts >= MAX_ATTEMPTS {
-        let reset = left_bound_reset(store, &episode)?.filter(|reset| *reset > at);
-        let Some(reset) = reset else {
-            return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
-        };
-        // The tries are spent on the account that a move chose. One stays for the reset of the
-        // account that it left.
-        episode.attempts = MAX_ATTEMPTS - 1;
-        episode.state = EpisodeState::Waiting;
-        episode.op_id = None;
-        episode.target_generation = None;
-        episode.confirmed_at = None;
-        episode.due_at = Some(reset.min(episode.deadline_at));
-        episode.wait_reason = Some("limit".into());
-        episode.wait_due_at = Some(reset);
-        episode.checked_at = None;
-        write(store, &episode, vec![row])?;
-        account_follows(service, store, &episode.terminal_id);
-        return Ok(());
+        return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
     }
     episode.state = EpisodeState::Waiting;
     episode.op_id = None;

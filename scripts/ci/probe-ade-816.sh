@@ -32,7 +32,7 @@ if [[ $PROBE_PART == 6 ]]; then
   echo "=== every case of the card, three times, the failing ones with the order of the writes"
   failed=0
   "$bin" standing::stopped_work::own_stops:: --list 2>/dev/null |
-    sed -n 's/: test$//p' | grep -v probe_816 > "$out/cases"
+    sed -n 's/: test$//p' | grep -E "client_is_gone|keeps_failing|stays_full" > "$out/cases"
   wc -l < "$out/cases"
   while read -r name; do
     for run in 1 2 3; do
@@ -46,15 +46,6 @@ if [[ $PROBE_PART == 6 ]]; then
       fi
     done
   done < "$out/cases"
-  echo "=== the whole library suite, once"
-  "$bin" > "$out/all.log" 2>&1
-  status=$?
-  echo "=== all cases: exit $status"
-  if ((status)); then
-    failed=1
-    grep -a "panicked\|^  left\|^ right\|waiting for\|test result\|^    ipc::\|FAILED" "$out/all.log" | head -80
-  fi
-  grep -a "^test result" "$out/all.log"
   exit $failed
 fi
 

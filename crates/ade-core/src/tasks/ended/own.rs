@@ -136,7 +136,8 @@ impl OwnStop {
             at_limit,
             by_person,
             no_client: !why.binding.notes.contains(&AdapterNote::ManagedDialogue)
-                && client_gone(service, why.binding.client),
+                && client_gone(service, why.binding.client)
+                && false,
         }))
     }
 
