@@ -302,7 +302,7 @@ impl Turn {
             Some((kind, tasks.map(|task| task.since).min()?))
         };
         oldest(BackgroundKind::Command, |task| {
-            task.kind == TaskKind::Command || task.awaits_more
+            task.kind == TaskKind::Command || task.kind == TaskKind::EventWait
         })
         .or_else(|| {
             oldest(BackgroundKind::Unknown, |task| {
