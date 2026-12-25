@@ -113,11 +113,18 @@ For a role that keeps a wait open in Claude Code's terminal (tasks.md 3.3) the t
 
 A later launch that looks for the line accepts it with and without this addition, since the role's set can change in between.
 
+The launch on another account after a limit (accounts.md 5.4) begins with the same line, cause "a limit". If the core ended a command of the agent's own that still ran, at the limit or at a gate such as a ceiling (accounts.md 4.4), the line goes on:
+
+- «При переносе остановлена команда терминала, которая ещё работала: проверь, что она успела сделать, и запусти её снова, если она нужна.»
+- "A command of yours that was still running was stopped by the move: check how far it got, and start it again if you still need it."
+
+The core says so only when it saw the command running at the stop, and does not name it.
+
 A role that is still running at its limit has no qualifying end, so it has no episode. The next section is its rule.
 
 ## A role that stands at its limit (ADE-484)
 
-The process is alive and a used-up limit cut its turn. If it still stands after the reset and the person allowed it, the core gives it the same line in a dialogue and restarts it with that line in a terminal. Otherwise it offers the restart in a terminal, and says why it did not do it itself.
+The process is alive and a used-up limit cut its turn. Where the project moves its agents, it can go on with another account before the reset (accounts.md 5.1 to 5.3). If it still stands after the reset and the person allowed it, the core gives it the same line in a dialogue and restarts it with that line in a terminal. Otherwise it offers the restart in a terminal, and says why it did not do it itself.
 
 ### What each client does by itself
 
