@@ -526,9 +526,11 @@ mod dxcore {
     }
 
     impl<M: Methods> Interface<M> {
-        /// The object a successful call wrote to `object`, or `None` for a failed call.
+        /// The object a successful call wrote to `object`, or `None` for a failed call or a null
+        /// object. The value is made only then, as dropping it releases the object through its
+        /// method table.
         fn new(status: HRESULT, object: *mut c_void) -> Option<Self> {
-            (status >= 0 && !object.is_null()).then_some(Self {
+            (status >= 0 && !object.is_null()).then(|| Self {
                 object,
                 methods: PhantomData,
             })
