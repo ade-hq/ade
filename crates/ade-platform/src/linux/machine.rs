@@ -482,7 +482,7 @@ pub(crate) fn rocm_host() -> RocmHost {
 
 /// The LLVM name of a `gfx_target_version`, such as `gfx90a` for 90010; the CPU nodes have 0.
 fn gfx_target(version: u32) -> Option<String> {
-    (version > 0).then(|| {
+    (version < u32::MAX).then(|| {
         let (major, minor, stepping) = (version / 10000, version / 100 % 100, version % 100);
         format!("gfx{major}{minor:x}{stepping:x}")
     })
