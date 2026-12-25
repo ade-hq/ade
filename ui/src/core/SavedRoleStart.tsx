@@ -198,7 +198,9 @@ export function SavedRoleStart(props: {
         }
       : undefined;
   });
-  const unchosen = () => needsModel() && !model().trim();
+  /** OpenCode's identifier is a provider and a model; the line under the field says so. */
+  const unchosen = () => needsModel() && !/^[^/]+\/./.test(model().trim());
+  const empty = () => needsModel() && !model().trim();
   function openSetup() {
     setSetup(true);
     onSettled(() => document.getElementById(id)?.focus());
@@ -225,12 +227,12 @@ export function SavedRoleStart(props: {
         />
       </Show>
       <Show when={modelAccount()}>
-        {/* Without the list's footer: it advises the default, which starts nothing here. */}
         <ModelPicker
-          options={catalogue.options()}
+          live={catalogue}
           model={model()}
           onModel={setModel}
           disabled={controls.busy()}
+          typedHint={strings.modelPicker.identifierForm}
         />
       </Show>
       <Switch
@@ -273,7 +275,7 @@ export function SavedRoleStart(props: {
                   unchosen()
                 }
                 aria-label={strings.team.roster.live.start(props.role.title)}
-                aria-describedby={unchosen() ? whyId : undefined}
+                aria-describedby={empty() ? whyId : undefined}
                 onClick={() =>
                   launch.start(
                     accountChoice(),
@@ -283,7 +285,7 @@ export function SavedRoleStart(props: {
               >
                 {strings.team.roster.live.startShort}
               </button>
-              <Show when={unchosen()}>
+              <Show when={empty()}>
                 <p id={whyId} class="muted">
                   {strings.core.pickPolicy.chooseModel}
                 </p>

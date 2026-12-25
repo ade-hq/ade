@@ -1606,6 +1606,9 @@ export const ru: typeof en = {
     other: "Другая модель…",
     notListed: "нет в списке этого аккаунта",
     custom: "Идентификатор модели",
+    /** The line under an identifier typed where no list exists (ADE-817). */
+    identifierForm:
+      "Поставщик и модель через косую черту, например anthropic/claude-sonnet-5-6.",
     samePrice: "Та же цена",
     free: "Бесплатно",
     paid: "Платно, модель по умолчанию бесплатна",
