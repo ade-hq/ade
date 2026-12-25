@@ -354,7 +354,9 @@ impl Service {
             let row = get(&handle.lock().expect("store poisoned"), id)?;
             // Whether the stored reading is enough is for the caller to say: one that shows room can
             // lack the window that a share needs.
-            if limits.asked_beside(id, at, interval) {
+            if limits.start_verdict(row.account.limits.as_ref(), at) != LimitVerdict::Unknown
+                || limits.asked_beside(id, at, interval)
+            {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             true
