@@ -9,6 +9,7 @@ use crate::{
     hosts::{Operation, Registry},
     ipc::{Caller, error, internal},
     store::{ProjectRecord, Store},
+    strictness,
     supervisor::Service,
     wire::{
         accounts::AccountClient,
@@ -70,6 +71,26 @@ pub(crate) fn source(
     }))
 }
 
+/// The same for the text of a launch, which holds the repository's turn already. None: Git does not
+/// answer.
+pub(crate) fn source_of(service: &Service, registered: &ProjectRecord) -> Option<PolicySource> {
+    Some(PolicySource {
+        project: registered.clone(),
+        origin: origin(service, registered)?,
+    })
+}
+
+/// Whether the checks of the origin can be read, for a text that speaks of them. While Git does not
+/// answer they count as readable, and the merge says what it waits for.
+pub(crate) fn checks_readable(service: &Service, registered: &ProjectRecord) -> bool {
+    origin(service, registered).is_none_or(|origin| origin.commit_checks)
+}
+
+fn origin(service: &Service, registered: &ProjectRecord) -> Option<Origin> {
+    let url = origin_url(&service.git, registered.canonical_path.as_path()).ok()?;
+    Some(Origin::resolve(&service.hosts, url.as_deref()))
+}
+
 fn read_origin(
     service: &Service,
     store: &Mutex<Store>,
@@ -120,6 +141,26 @@ pub(crate) fn validate_ci_origin(
             json!({"reason": "not_github"}),
         ))
     }
+}
+
+/// Whether the checks can be read that only the project's step asks for. Where they cannot, there is
+/// no such lock (strictness.md 2). True also when the step asks for nothing of its own.
+pub(crate) fn checks_of_step(
+    service: &Service,
+    store: &Mutex<Store>,
+    caller: &Caller,
+    op: &str,
+    id: &str,
+) -> Result<bool, TaskFault> {
+    let registered = {
+        let store = store.lock().expect("store poisoned");
+        let registered = project(&store, caller, op, id)?;
+        if !strictness::asks_for_checks(&store, id).map_err(|_| internal())? {
+            return Ok(true);
+        }
+        registered
+    };
+    Ok(read_origin(service, store, &registered)?.commit_checks)
 }
 
 /// Returns the policy and whether it still needs to be persisted.

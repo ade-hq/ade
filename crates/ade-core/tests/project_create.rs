@@ -25,6 +25,8 @@ use uuid::Uuid;
 
 #[path = "fixtures/claude/question.rs"]
 mod claude_answers;
+#[path = "fixtures/create_strictness.rs"]
+mod create_strictness;
 #[path = "fixtures/project_clone_https.rs"]
 mod project_clone_https;
 #[path = "fixtures/task_store.rs"]
@@ -588,7 +590,7 @@ fn clone_setup(server: &HttpsGit, askpass: Option<&Path>) -> Setup {
 #[test]
 fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     const PREVIOUS: u32 = 13;
-    const CURRENT: u32 = 35;
+    const CURRENT: u32 = 36;
     let root = tempfile::tempdir().unwrap();
     let (platform, _) =
         ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();

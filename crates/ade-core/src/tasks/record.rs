@@ -12,6 +12,7 @@ use crate::{
         Millis, Store,
         tasks::{TaskJournalEntry, TaskRecord, step},
     },
+    strictness::{self, Link, Steps},
     supervisor::timestamp,
     wire::{
         common::ErrorCode,
@@ -19,7 +20,8 @@ use crate::{
         tasks::{
             TaskActor, TaskBoard, TaskCiState, TaskCreateArgs, TaskCurrentHolder, TaskDetail,
             TaskErrorCode, TaskEventData, TaskEventKind, TaskHolder, TaskPolicy, TaskPurpose,
-            TaskRef, TaskResult, TaskState, TaskStatus, TaskStep, TaskSummary, TaskUpdateArgs,
+            TaskRef, TaskResult, TaskState, TaskStatus, TaskStep, TaskSummary, TaskTarget,
+            TaskUpdateArgs,
         },
     },
 };
@@ -50,10 +52,7 @@ pub(crate) fn find(
 }
 
 pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, TaskFault> {
-    let policy = store
-        .task_policy(&task.summary.project_id)
-        .map_err(|_| internal())?
-        .ok_or_else(internal)?;
+    let policy = strictness::in_force(store, &task)?.policy;
     let checks = task
         .summary
         .head
@@ -92,11 +91,24 @@ pub(crate) struct CreatedTask {
     pub journal: TaskJournalEntry,
 }
 
+#[cfg(test)]
 pub(crate) fn create(
     store: &Store,
     caller: &Caller,
     policy: &TaskPolicy,
     args: &TaskCreateArgs,
+    at: Millis,
+) -> Result<CreatedTask, TaskFault> {
+    create_for(store, caller, policy, args, None, at)
+}
+
+/// `target`: what `target::named` made of the branch in the arguments.
+pub(crate) fn create_for(
+    store: &Store,
+    caller: &Caller,
+    policy: &TaskPolicy,
+    args: &TaskCreateArgs,
+    target: Option<TaskTarget>,
     at: Millis,
 ) -> Result<CreatedTask, TaskFault> {
     const OP: &str = "task.create";
@@ -122,7 +134,16 @@ pub(crate) fn create(
             "/args/stacked_on",
         )?;
     }
-    validate_rounds(caller, OP, policy, args.max_review_rounds)?;
+    let judged = Steps::over(store, &args.project_id, policy.clone())
+        .and_then(|steps| {
+            let own = Link {
+                target: target.clone(),
+                strictness: None,
+            };
+            steps.under(store, args.parent_id.as_deref(), own)
+        })
+        .map_err(|_| internal())?;
+    validate_rounds(caller, OP, &judged.policy, args.max_review_rounds)?;
     validate_title(&args.title)?;
     let body = args.body.clone().unwrap_or_default();
     validate_body(&body)?;
@@ -163,7 +184,7 @@ pub(crate) fn create(
             ..TaskEventData::default()
         },
     };
-    Ok(CreatedTask {
+    let mut created = CreatedTask {
         record: TaskRecord {
             opened_at: at,
             summary: TaskSummary {
@@ -188,23 +209,30 @@ pub(crate) fn create(
                 stacked_on: args.stacked_on.clone(),
                 review: None,
                 ci: TaskCiState::None,
+                ci_reason: None,
                 ci_standing: None,
                 ci_told: None,
                 outcome: None,
                 not_done: None,
+                target: None,
+                strictness: None,
                 created_at: timestamp(at),
                 updated_at: timestamp(at),
             },
             body,
             words: args.words.clone().unwrap_or_default(),
             max_review_rounds: args.max_review_rounds,
+            own_target: target,
+            own_strictness: None,
             created_by: by,
             close: None,
             earlier_closes: Vec::new(),
         },
         next,
         journal,
-    })
+    };
+    judged.show(&mut created.record.summary);
+    Ok(created)
 }
 
 fn initial_assignment(
@@ -276,6 +304,18 @@ pub(crate) fn update(
     args: &TaskUpdateArgs,
     at: Millis,
 ) -> Result<Option<TaskJournalEntry>, TaskFault> {
+    update_for(store, caller, task, args, None, at)
+}
+
+/// `target`: what `target::named` made of the branch in the arguments.
+pub(crate) fn update_for(
+    store: &Store,
+    caller: &Caller,
+    task: &mut TaskRecord,
+    args: &TaskUpdateArgs,
+    target: Option<Option<TaskTarget>>,
+    at: Millis,
+) -> Result<Option<TaskJournalEntry>, TaskFault> {
     const OP: &str = "task.update";
     require_planner(caller, OP)?;
     let by = actor(caller)?;
@@ -296,6 +336,15 @@ pub(crate) fn update(
     if !board::placement_only(args) {
         require_open(task)?;
     }
+    // What a role may not loosen: work that is under way, also in a part of this task.
+    let held = if !matches!(caller, Caller::Owner)
+        && (target.is_some() || args.kind.is_some() || args.parent_id.is_some())
+        && store.given_out(&task.summary.id).map_err(|_| internal())?
+    {
+        Some(strictness::in_force(store, task)?)
+    } else {
+        None
+    };
     let mut fields = Vec::new();
     let summary = &mut task.summary;
     let mut board_change = None;
@@ -416,11 +465,11 @@ pub(crate) fn update(
             &mut fields,
         );
     }
+    if let Some(target) = target {
+        replace(&mut task.own_target, target, "target", &mut fields);
+    }
     if let Some(rounds) = args.max_review_rounds {
-        let policy = store
-            .task_policy(&summary.project_id)
-            .map_err(|_| internal())?
-            .ok_or_else(internal)?;
+        let policy = strictness::in_force(store, task)?.policy;
         validate_rounds(caller, OP, &policy, Some(rounds))?;
         replace(
             &mut task.max_review_rounds,
@@ -432,7 +481,13 @@ pub(crate) fn update(
     if fields.is_empty() {
         return Ok(None);
     }
-    summary.updated_at = timestamp(at);
+    if let Some(held) = held
+        && strictness::in_force(store, task)?.looser_than(&held)
+    {
+        return Err(denied(caller, OP, "owner_only"));
+    }
+    task.summary.updated_at = timestamp(at);
+    strictness::show(store, task).map_err(|_| internal())?;
     Ok(Some(TaskJournalEntry {
         kind: TaskEventKind::Updated,
         by,

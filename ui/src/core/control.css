@@ -120,7 +120,7 @@
 .approval-panel {
   display: grid;
   gap: var(--space-3);
-  padding: 0 var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-2) var(--space-3);
 }
 
 .approval-panel[hidden] {
@@ -206,7 +206,8 @@
   color: var(--warn);
 }
 
-.approval-changed {
+.approval-changed,
+.approval-loose {
   font-size: var(--text-sm);
 }
 

@@ -42,6 +42,7 @@ import type {
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
   Common_ControlSet,
+  Common_StrictnessStep,
   Common_OwnSkillsVersion,
 } from "../ipc/wire.generated";
 import type { CiStatus, WaitingKind } from "../overview/overview-source";
@@ -66,7 +67,6 @@ const localHour = new Intl.DateTimeFormat(locale, {
   minute: "2-digit",
   hourCycle: "h23",
 });
-const burnRate = new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 });
 const plural = new Intl.PluralRules(locale);
 const averageLoad = new Intl.NumberFormat(locale, {
   minimumFractionDigits: 2,
@@ -80,7 +80,6 @@ const longDay = new Intl.DateTimeFormat(locale, {
 const {
   numbers,
   compact,
-  percent,
   gigabytes,
   gibibytes,
   dollars,
@@ -2208,9 +2207,9 @@ export const ru: typeof en = {
     keys: { title: "Клавиши", up: "Стрелка вверх", down: "Стрелка вниз" },
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
-      size: (percent: number) => `Текст ${percent}\u00a0%`,
+      size: (percent: number) => `Текст ${percentOf(percent)}`,
       percent: (percent: number, usual: boolean) =>
-        `${percent}\u00a0%${usual ? " (обычный)" : ""}`,
+        `${percentOf(percent)}${usual ? " (обычный)" : ""}`,
       keys: (command: string, zero: string) =>
         `В терминале: ${command} и плюс, ${command} и минус, ${zero} возвращает обычный.`,
       usual: (font: string) => `${font} (обычный)`,
@@ -3360,6 +3359,8 @@ export const ru: typeof en = {
             : `GitHub ждёт одобрения человека, чтобы запустить ${check}. Последнее изменение: ${at}.`,
         open: "Открыть на GitHub",
       },
+      /** Neither passed nor left out by the rules (tasks.md 5.3). */
+      noChecks: "В этом репозитории нет проверок",
       mergeItems: "Условия слияния",
       mergeWhole: "Условия для всего слияния",
       memberItems: (key: string) => `Условия задачи ${key}`,
@@ -3808,7 +3809,7 @@ export const ru: typeof en = {
         text: "Агент перезапустится с этим аккаунтом в той же вкладке.",
         choice: "Аккаунт",
         usage: (fiveHour: number, week: number) =>
-          `5 ч: ${numbers.format(fiveHour)}% · неделя: ${numbers.format(week)}%`,
+          `5 ч: ${percentOf(fiveHour)} · неделя: ${percentOf(week)}`,
         none: "У клиента этого агента нет аккаунтов.",
         exhausted: (reset: string | null) =>
           reset ? `лимит исчерпан, сброс ${atReady(reset)}` : "лимит исчерпан",
@@ -4477,7 +4478,6 @@ export const ru: typeof en = {
     more: (count: number) => `ещё ${numbers.format(count)}`,
     ago,
     when,
-    percent: (value: number) => percent.format(value / 100),
     pm: {
       title: "ПМ",
       qualifier: "(агент)",
@@ -4642,7 +4642,10 @@ export const ru: typeof en = {
       other: "Остальные процессы",
       close: "Закрыть",
       processCpu: (hundredths: number) =>
-        `${averageLoad.format(hundredths / 100)}%`,
+        percentOf(hundredths / 100, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        }),
       processRam: (bytes: number) =>
         `${numbers.format(Math.round(bytes / 1024 ** 2))} МиБ`,
       averageValue: (value: number) => averageLoad.format(value),
@@ -5048,7 +5051,8 @@ export const ru: typeof en = {
     needsRam: (memory: string) => `Нужно ${memory} ОЗУ`,
     needsUnified: (memory: string) => `Нужно ${memory} объединённой памяти`,
     serverRam: (memory: string) => `Серверный класс · ${memory} ОЗУ`,
-    gpuSplit: (card: number, percent: number) => `GPU ${card} ${percent}%`,
+    gpuSplit: (card: number, percent: number) =>
+      `GPU ${card} ${percentOf(percent)}`,
     modelCard: "Карточка издателя",
     pinnedFiles: "Закреплённые файлы весов",
     optionalFiles: (size: string) => `Дополнительные веса · ${size}`,
@@ -5231,7 +5235,7 @@ export const ru: typeof en = {
         riskShort: (time: string | null) =>
           time ? `кончится ${at(time)}` : "кончится до сброса",
         pace: (rate: number, minutes: number) =>
-          `${rate === 0 ? "расход почти не растёт" : `темп ${burnRate.format(rate)} % в час`}, по замерам за ${numbers.format(minutes)} мин`,
+          `${rate === 0 ? "расход почти не растёт" : `темп ${percentOf(rate, { maximumSignificantDigits: 3 })} в час`}, по замерам за ${numbers.format(minutes)} мин`,
         runsOutAt: (time: string, reset?: string | null) =>
           `Кончится ${at(time)}, раньше сброса${reset ? ` (${moment(reset)})` : ""}`,
         approximate: "Оценка по текущему темпу",
@@ -5760,8 +5764,8 @@ export const ru: typeof en = {
         `Агент работает на «${to}»: аккаунт «${from}» замедлен до ${until ? moment(until) : "сброса лимита"}.`,
       claudeReserve:
         "На аккаунтах Claude осталось мало лимита, он оставлен для других задач. Агент работает на другой модели.",
-      switchedShare: (to: string, from: string, share: string) =>
-        `Переключил на ${to}: ${from} потратил ${share}\u00a0% на этом проекте`,
+      switchedShare: (to: string, from: string, share: number) =>
+        `Переключил на ${to}: ${from} потратил ${percentOf(share)} на этом проекте`,
       /** ADE-683: a new session that ADE opened by itself on another model. */
       modelChanged: (from: string, to: string, reason?: string) =>
         `Сменил модель с ${from} на ${to}${reason ? `: ${reason}` : ""}.`,
@@ -5794,7 +5798,7 @@ export const ru: typeof en = {
       window: "Период лимита",
       weekWindow: "Неделя",
       shortWindow: "5 часов",
-      unlimited: "Без ограничения",
+      unlimited: "Без предела",
       advanced: "Дополнительно",
       preview: "Предпросмотр для роли",
       ranking:
@@ -5840,9 +5844,9 @@ export const ru: typeof en = {
       resume: "Продолжит сессию, если клиент подтвердит перенос",
       fresh: "Начнёт новую сессию с передачей контекста",
       start: "Начнёт новую сессию",
-      total: (value: string) => `Всего у аккаунта ${value}\u00a0%`,
-      use: (name: string, value: string, cap: string | null) =>
-        `На этом проекте (${name.toLowerCase()}): ${value}\u00a0%${cap === null ? "" : ` из ${cap}\u00a0%`}`,
+      total: (value: number) => `Всего у аккаунта ${percentOf(value)}`,
+      use: (name: string, value: number, cap: number | null) =>
+        `На этом проекте (${name.toLowerCase()}): ${percentOf(value)}${cap === null ? "" : ` из ${percentOf(cap)}`}`,
       reset: (when: string) => `Сброс: ${when}`,
       skipped: (model: string) =>
         `Пропущен: для этой роли выбрана модель ${model}`,
@@ -5899,7 +5903,7 @@ export const ru: typeof en = {
       default: "Аккаунт клиента по умолчанию",
       ceiling: "Потолок подписки (%)",
       ceilingHint: (cap: number) =>
-        `Предложено ${cap}%: при таком расходе роутер переключает аккаунт Claude.`,
+        `Предложено ${percentOf(cap)}: при таком расходе роутер переключает аккаунт Claude.`,
       paused:
         "Нулевой потолок приостанавливает аккаунт до изменения в настройках.",
       change: (before: string, after: string) =>
@@ -5947,7 +5951,7 @@ export const ru: typeof en = {
       missingAccount: "В файле нет данных об этом аккаунте.",
       deferredAccount: "Этот импорт пропускает аккаунты API.",
       skippedAccount: "Вы пропустили этот аккаунт.",
-      zeroCeiling: "Потолок 0% ставит аккаунт на паузу.",
+      zeroCeiling: `Потолок ${percentOf(0)} ставит аккаунт на паузу.`,
       keptInOverflow: "Аккаунт остаётся в резерве проекта.",
       duplicateAccount: "Этот аккаунт уже есть в списке.",
       applyWithout: (names: string) => `Сохранить без ${names}`,
@@ -5981,7 +5985,7 @@ export const ru: typeof en = {
         burstNone: `В роутере 0, новые сессии запрещены. В ${appName} наименьшее значение 1, правило не переносится.`,
         accountReserve: (account: string) => `Запас аккаунта «${account}»`,
         accountReserveHelp: (percent: number) =>
-          `Когда свободно ${percent}% или меньше, новая работа не начинается, начатая продолжается.`,
+          `Когда свободно ${percentOf(percent)} или меньше, новая работа не начинается, начатая продолжается.`,
         project: (project: string) => `Проект «${project}»`,
         paused: "на паузе",
         active: "работает",
@@ -6306,6 +6310,17 @@ export const ru: typeof en = {
     },
     generator: {
       title: "Кто обновляет эту папку?",
+      signs: {
+        source: (folder: string) =>
+          `Rulesync настроен обновлять файлы этого клиента. Его настройки: ${folder}`,
+        fence: (file: string) =>
+          `В ${file} есть строка, которую Rulesync оставляет в своих файлах`,
+        hooksLock: (file: string) =>
+          `Рядом с ${file} лежит служебный файл Rulesync`,
+        homeLink: (folder: string) =>
+          `Некоторые файлы здесь ведут в папку другого аккаунта: ${folder}`,
+        outsideLink: "Некоторые файлы здесь ведут за пределы этой папки",
+      },
       question: "Кто будет обновлять правила и навыки",
       keep: "Оставить как есть",
       layer: `Добавить слой ${appName}`,
@@ -6406,30 +6421,33 @@ export const ru: typeof en = {
     gate: {
       ceilingReached: (limit: number, reset: string | null) =>
         reset
-          ? `Потолок ${limit}% достигнут, сброс ${at(reset)}`
-          : `Потолок ${limit}% достигнут`,
+          ? `Потолок ${percentOf(limit)} достигнут, сброс ${at(reset)}`
+          : `Потолок ${percentOf(limit)} достигнут`,
       ceilingUnknown: (limit: number) =>
-        `Потолок ${limit}%: расход неизвестен, новые сессии не запускаются`,
+        `Потолок ${percentOf(limit)}: расход неизвестен, новые сессии не запускаются`,
       ceilingUsed: (limit: number, used: number) =>
-        `Потолок ${limit}%, израсходовано ${used}%`,
+        `Потолок ${percentOf(limit)}, израсходовано ${percentOf(used)}`,
       shareReached: (limit: number, reset: string | null) =>
         reset
-          ? `Предел проекта ${limit}% исчерпан, сброс ${at(reset)}`
-          : `Предел проекта ${limit}% исчерпан`,
+          ? `Предел проекта ${percentOf(limit)} исчерпан, сброс ${at(reset)}`
+          : `Предел проекта ${percentOf(limit)} исчерпан`,
       shareUnknown: (limit: number) =>
-        `Предел проекта ${limit}%: расход неизвестен, новые сессии не запускаются`,
+        `Предел проекта ${percentOf(limit)}: расход неизвестен, новые сессии не запускаются`,
       overflowExceeded: (limit: number, reset: string | null) =>
         reset
-          ? `Порог ${limit}% для резервного списка превышен, сброс ${at(reset)}`
-          : `Порог ${limit}% для резервного списка превышен`,
+          ? `Порог ${percentOf(limit)} для резервного списка превышен, сброс ${at(reset)}`
+          : `Порог ${percentOf(limit)} для резервного списка превышен`,
       vendorLimitReached: (reset: string | null) =>
         reset
           ? `Лимит подписки исчерпан, сброс ${at(reset)}`
           : "Лимит подписки исчерпан",
+      /** ADE-710: the stop waits for a command that the agent left running. */
+      waitsForCommand: (until: string) =>
+        `Агент ждёт свою фоновую команду, ${appName} остановит его не позже ${moment(until)}.`,
       used: (percent: number, limit: number | null) =>
         limit == null
-          ? `${percent}% лимитов аккаунта`
-          : `${percent}% из ${limit}%`,
+          ? `${percentOf(percent)} лимитов аккаунта`
+          : `${percentOf(percent)} из ${percentOf(limit)}`,
       unknown: "расход неизвестен",
     },
     project: {
@@ -6464,7 +6482,7 @@ export const ru: typeof en = {
       amount: "Сумма",
       amountProblem: {
         format: (example: string) =>
-          `Введите сумму цифрами без пробелов, например ${example}.`,
+          `Введите сумму цифрами, например ${example}.`,
         zero: "Сумма должна быть больше нуля.",
         digits: (currency: string, digits: number) =>
           digits === 0
@@ -6477,7 +6495,7 @@ export const ru: typeof en = {
       period: "Период",
       periods: { day: "в день", week: "в неделю", month: "в месяц" },
       capSummary: (amount: string, currency: string, period: string) =>
-        `Бюджет · ${amount}\u00a0${currency} ${period}`,
+        `бюджет\u00a0${amount}\u00a0${currency} ${period}`,
       capNote: `${appName} пока только сохраняет бюджеты. Контроль расходов появится позже.`,
       changed:
         "Настройки аккаунтов изменились. Отмените правку и откройте её снова, чтобы загрузить новые настройки.",
@@ -7216,6 +7234,7 @@ export const ru: typeof en = {
         ignored_files: "в папке есть игнорируемые файлы",
         cli_write: "запрос из командной строки без сессии",
         cli_session: "доступ из командной строки на неделю",
+        strictness: "меняет, как строго работают агенты",
       } satisfies Record<Common_ControlApprovalReason, string>,
       /** The reasons as the closed row names them, beside who asks. */
       tags: {
@@ -7226,6 +7245,7 @@ export const ru: typeof en = {
         ignored_files: "игнорируемые файлы",
         cli_write: "без сессии",
         cli_session: "сессия на неделю",
+        strictness: "строгость",
       } satisfies Record<Common_ControlApprovalReason, string>,
       why: (reasons: readonly string[]) => {
         const said = reasons.join(", ");
@@ -7248,6 +7268,32 @@ export const ru: typeof en = {
         session: "Сессия",
         sessionEnds: "Сессия до",
         replaces: "Заменяет",
+        strictnessNow: "Сейчас",
+        strictnessNext: "Станет",
+        task: "Задача",
+        reviewerMaker: "Проверит модель",
+      },
+      sameMaker: {
+        what: (key: string) => `Проверка ${key} моделью того же производителя`,
+        why: "строгость просит проверку моделью другого производителя, а свободного аккаунта с ней нет",
+        words: "Почему не подождать, со слов агента",
+      },
+      strictness: {
+        what: (branch: string, step: string) =>
+          `Строгость ветки «${branch}»: ${step}`,
+        steps: {
+          draft: "Черновик",
+          fast: "Быстро",
+          usual: "Обычно",
+          careful: "Тщательно",
+          maximum: "Максимум",
+          own: "Свои настройки",
+        } satisfies Record<Common_StrictnessStep, string>,
+        none: "не выбрана",
+        asProject: (step: string) => `как у проекта (${step})`,
+        words: "Ваши слова, как их передал агент",
+        loose:
+          "Агенты в этой ветке без вопроса сделают то, что вы назвали, в том числе с деньгами и данными, и данные могут пропасть. adehq не знает, с какой базой и с какими ключами оплаты там работают.",
       },
       byClient: "по умолчанию клиента",
       noProject: "Без проекта",
@@ -7327,7 +7373,7 @@ export const ru: typeof en = {
         `У «${title}» теперь права роли «${set}».`,
       compactionSettings: "Перечитывание после сжатия",
       rereadAfterCompaction: "Перечитывать после сжатия",
-      contextUsed: (percent: number) => `Контекст ${percent}%`,
+      contextUsed: (percent: number) => `Контекст ${percentOf(percent)}`,
       restartPath: "Файл инструкций для продолжения",
       correctionsPath: "Файл поправок",
       rereadHint: "Подействует после перезапуска роли.",

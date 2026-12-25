@@ -44,6 +44,8 @@ enum Entry<'a> {
     New {
         args: &'a CreateArgs,
         plan_hash: &'a str,
+        /// The connection knows the steps of strictness.md.
+        steps: bool,
     },
     Continue {
         creation_id: &'a str,
@@ -63,9 +65,14 @@ pub(crate) fn create(
     store: &SharedStore,
     receipt: &Receipt,
     args: &CreateRequestArgs,
+    steps: bool,
 ) -> Result<JsonObject, Error<ErrorCode>> {
     let entry = match args {
-        CreateRequestArgs::New { args, plan_hash } => Entry::New { args, plan_hash },
+        CreateRequestArgs::New { args, plan_hash } => Entry::New {
+            args,
+            plan_hash,
+            steps,
+        },
         CreateRequestArgs::Continue {
             creation_id,
             plan_hash,
@@ -128,7 +135,11 @@ fn checked_run(
     // A survivor flag the processes now prove clear is cleared first, so a continue is not
     // refused for a Git process that has ended (core IPC 4.4.8, 4.5.10).
     let (input, supplied, kind) = match entry {
-        Entry::New { args, plan_hash } => (
+        Entry::New {
+            args,
+            plan_hash,
+            steps,
+        } => (
             Input::from_request(
                 context,
                 &PlanArgs::New {
@@ -136,7 +147,7 @@ fn checked_run(
                 },
             )?,
             *plan_hash,
-            Kind::New,
+            Kind::New { steps: *steps },
         ),
         Entry::Continue {
             creation_id,
@@ -192,7 +203,7 @@ fn checked_run(
 }
 
 enum Kind {
-    New,
+    New { steps: bool },
     Continue,
     Choose(String),
 }
@@ -307,7 +318,10 @@ impl<'a, 'c> Run<'a, 'c> {
                 plan,
                 plan_hash: hash,
                 args: Some(input.args),
-                steps: crate::store::Journal::default(),
+                steps: crate::store::Journal {
+                    usual: matches!(kind, Kind::New { steps: true }),
+                    ..crate::store::Journal::default()
+                },
                 project_id: None,
                 state: CreationState::Running,
                 failure: None,
@@ -403,7 +417,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 return Ok(Admit::Replay(result));
             }
         }
-        if matches!(kind, Kind::New) {
+        if matches!(kind, Kind::New { .. }) {
             publish_added(service, &record);
         } else {
             publish_updated(service, &record);

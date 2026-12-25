@@ -29,6 +29,7 @@ import { strings } from "../strings";
 import { PartyLink } from "./PartyLink";
 import { Badge, KeyText, RichText, type Tone } from "./parts";
 import type { TeamSession } from "./session";
+import { withoutChecks } from "./task-wire";
 import type {
   CheckAttempt,
   TaskCheckStatus,
@@ -923,6 +924,7 @@ function MergeItemRow(props: { item: MergeItem; target: string | null }) {
     props.item.name === "base_contained" && props.target
       ? detail.targetItem(props.target)
       : detail.mergeItem[props.item.name];
+  const noChecks = () => withoutChecks(props.item);
   const reason = () => {
     const code = props.item.reason;
     if (!code) return null;
@@ -936,12 +938,17 @@ function MergeItemRow(props: { item: MergeItem; target: string | null }) {
       data-state={props.item.state}
       data-item={props.item.name}
     >
-      <span class="merge-item-name">{name()}</span>
-      <Badge tone={itemTone[props.item.state]}>
-        {detail.itemState[props.item.state]}
-      </Badge>
-      <Show when={props.item.state !== "pass" && reason()}>
-        {(why) => <span class="merge-item-reason">{why()}</span>}
+      <Show
+        when={!noChecks()}
+        fallback={<span class="merge-item-name">{detail.noChecks}</span>}
+      >
+        <span class="merge-item-name">{name()}</span>
+        <Badge tone={itemTone[props.item.state]}>
+          {detail.itemState[props.item.state]}
+        </Badge>
+        <Show when={props.item.state !== "pass" && reason()}>
+          {(why) => <span class="merge-item-reason">{why()}</span>}
+        </Show>
       </Show>
     </li>
   );
@@ -1100,7 +1107,10 @@ function closeValue(close: CloseRecord, field: CloseField): string | null {
   const words = detail.closeValue;
   switch (field) {
     case "gate":
-      return close.gate === null ? null : words.gate[close.gate];
+      if (close.gate === null) return null;
+      return close.gate === "none" && close.noChecks
+        ? detail.noChecks
+        : words.gate[close.gate];
     case "first_gate":
       return close.firstGate === null ? null : words.gate[close.firstGate];
     case "reviews":

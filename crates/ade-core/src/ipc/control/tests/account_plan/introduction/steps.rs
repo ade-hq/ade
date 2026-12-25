@@ -1,0 +1,185 @@
+//! Each launch names the step in force (strictness.md 5, adapters.md 4.6).
+
+use super::*;
+use crate::wire::{
+    strictness::{Strictness, StrictnessStep},
+    tasks::TaskActor,
+};
+
+const ENDS: &str = "\nThe brief of a task names that task's own step, which goes before this one.";
+const USUAL: &str = "\nStrictness usual, for this project since 2026-01-02.\nWrite tests for what you change and run those. ";
+const ON_TRY: &str = "\nStrictness draft, set by the person on 2026-01-02 for the branch try: this place may break and lose its data.\nWrite and run no tests. ";
+const FAST_ON_TRY: &str = "\nStrictness fast, set by the person on 2026-01-02 for the branch try: this place may break and lose its data.\nWrite and run no tests. Go through the main path of the result once, then hand it in. ";
+
+fn set(core: &Core, project: &str, branch: Option<&str>, step: Option<StrictnessStep>) {
+    let chosen = step.map(|step| Strictness {
+        step,
+        own: None,
+        by: TaskActor::Owner,
+        at: "2026-01-02T03:04:05.000Z".into(),
+    });
+    let change = Change::SetStrictness {
+        project,
+        branch,
+        strictness: chosen.as_ref(),
+    };
+    let store = core.service().store_handle().unwrap();
+    store.lock().unwrap().apply(&[change]).unwrap();
+}
+
+fn assert_told(launch: &Launch, says: &[&str], silent: &[&str]) {
+    let told = told(launch);
+    assert!(told.starts_with("Do all that was asked, "), "{told}");
+    for words in says {
+        assert!(told.contains(words), "{words}: {told}");
+    }
+    for words in silent {
+        assert!(!told.contains(words), "{words}: {told}");
+    }
+}
+
+/// Event: a new project starts at `usual`, and nobody has read its merge policy yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_launch_of_a_pm_names_the_step_of_its_project() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    set(&core, &pair.project, None, Some(StrictnessStep::Usual));
+    let started = start_pm(&mut owner, &pair.project, json!({"client":"claude_code"})).await;
+    let first = last_launch(&core);
+    let usual =
+        format!("{USUAL}One other agent reviews it. The merge waits for CI on its commit. Compare");
+    let main = "Without a task it goes by the step of main.\n";
+    assert_told(&first, &[&usual, main], &[]);
+    assert!(told(&first).ends_with(ENDS), "{}", told(&first));
+
+    // The person sets another one, and then takes it away.
+    set(&core, &pair.project, None, Some(StrictnessStep::Draft));
+    let started = relaunch(&mut owner, &started, "new").await;
+    let draft = "\nStrictness draft, set by the person on 2026-01-02 for this project: this place";
+    assert_told(&last_launch(&core), &[draft], &["Strictness usual"]);
+    set(&core, &pair.project, None, None);
+    relaunch(&mut owner, &started, "new").await;
+    assert_told(&last_launch(&core), &[], &["Strictness", ENDS]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_is_told_the_step_of_the_task_it_works_on() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    set(&core, &pair.project, None, Some(StrictnessStep::Usual));
+    let branch = Some("try");
+    set(&core, &pair.project, branch, Some(StrictnessStep::Draft));
+    let (project, account) = (&pair.project, &pair.first.id);
+    let (_, lead) = core
+        .launch(&mut owner, project, account, "lead", "lead")
+        .await;
+    assert_told(&lead, &[USUAL], &["Strictness draft"]);
+
+    // Without a task it goes by the folder, and a reviewer has no author yet.
+    let (_, idle) = core
+        .launch(&mut owner, project, account, "tester", "worker")
+        .await;
+    assert_told(&idle, &[USUAL, ENDS], &["Strictness draft"]);
+    let (_, reviewer) = core
+        .launch(&mut owner, project, account, "reader", "reviewer")
+        .await;
+    assert_told(&reviewer, &[], &["Strictness", "The author worked"]);
+
+    let mut lead = core.capability(&lead).await.0;
+    let args = json!({"project_id":project, "kind":"research", "title":"Report"});
+    let created = lead.mutation("task.create", args, Uuid::now_v7()).await;
+    let task = ok(&created)["task"]["id"].clone();
+    let target = json!({"branch":"try", "remote":null}).to_string();
+    core.db()
+        .execute("UPDATE tasks SET target = ?1", [target])
+        .unwrap();
+    let args = json!({"project_id":project, "role":{"key":"builder","title":"Builder"},
+        "client":"claude_code", "account_id":account, "cwd":{"kind":"project"},
+        "control":{"set":"worker"}, "task":{"task_id":task,"purpose":"work"}});
+    let started = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let started = ok(&started).clone();
+    let first = last_launch(&core);
+    assert_told(&first, &[ON_TRY, ENDS], &["Strictness usual"]);
+    let brief = first.args.last().unwrap();
+    assert!(brief.contains(ON_TRY), "{brief}");
+
+    // The person sets another step for the branch, and the next launch tells it.
+    let _peer = verified_claude(&core, &started["terminal"], &first, false).await;
+    set(&core, &pair.project, branch, Some(StrictnessStep::Fast));
+    relaunch(&mut owner, &started, "resume").await;
+    let resumed = last_launch(&core);
+    assert_resume(&resumed, &pair.first, &first);
+    let old = ["Strictness draft", "Strictness usual"];
+    assert_told(&resumed, &[FAST_ON_TRY, ENDS], &old);
+}
+
+/// Git answers as in the fixture, but not where the project's origin is.
+fn git_without_the_origin(core: &Core) {
+    let team = core.root.path().canonicalize().unwrap().join("team");
+    core.machine.register_program(
+        core.root.path().join("bin/git"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            let answer = match args.last().map(String::as_str) {
+                Some("--version") => "git version 2.49.0\n".into(),
+                Some("--show-toplevel") => format!("{}\n", team.display()),
+                Some("--git-common-dir") => format!("{}\n", team.join(".git").display()),
+                _ => {
+                    ctx.exit(1);
+                    return;
+                }
+            };
+            ctx.write_out(answer.as_bytes()).unwrap();
+            ctx.exit(0);
+        }),
+    );
+}
+
+/// Event: Git is slow and does not say in time where the origin of a new project is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_launch_that_cannot_read_the_step_goes_without_it_and_the_trace_says_so() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let unreadable = || {
+        let trace = core.trace.0.lock().unwrap();
+        let stage = Stage::Core("introduction.step_unreadable");
+        trace.iter().filter(|event| event.stage == stage).count()
+    };
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    git_without_the_origin(&core);
+    let started = start_pm(&mut owner, &pair.project, json!({"client":"claude_code"})).await;
+    assert_told(&last_launch(&core), &[], &["Strictness", ENDS]);
+    assert_eq!(unreadable(), 0, "nobody chose a step");
+
+    set(&core, &pair.project, None, Some(StrictnessStep::Usual));
+    let started = relaunch(&mut owner, &started, "new").await;
+    assert_told(&last_launch(&core), &[], &["Strictness", ENDS]);
+    assert_eq!(unreadable(), 1);
+
+    pack_git(&core, true);
+    relaunch(&mut owner, &started, "new").await;
+    assert_told(&last_launch(&core), &[USUAL, ENDS], &[]);
+    assert_eq!(unreadable(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_one_agent_is_told_its_step_and_of_no_review() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    waiting_agent(&core, &pair.project);
+    set(&core, &pair.project, None, Some(StrictnessStep::Usual));
+    start_agent(&mut owner, &pair.project).await;
+    let launch = last_launch(&core);
+    let told = told(&launch);
+    assert!(told.starts_with(&introduced()), "{told}");
+    let usual = format!("{USUAL}Compare the checksum only of someone else's program");
+    assert!(told.contains(&usual), "{told}");
+    for words in ["reviews it", "waits for CI", ENDS] {
+        assert!(!told.contains(words), "{words}: {told}");
+    }
+}

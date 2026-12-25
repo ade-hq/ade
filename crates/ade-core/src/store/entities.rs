@@ -334,6 +334,11 @@ pub(super) fn apply_changes(
             Change::PutTaskPolicy(project, policy) => {
                 super::tasks::put_policy(connection, project, policy)?
             }
+            Change::SetStrictness {
+                project,
+                branch,
+                strictness,
+            } => super::strictness::put(connection, project, *branch, *strictness)?,
             Change::InsertTask(task, next, entry) => {
                 super::tasks::insert(connection, task, *next, entry)?
             }

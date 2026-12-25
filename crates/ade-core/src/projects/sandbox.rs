@@ -364,6 +364,7 @@ fn register_seed(
         },
         Some(id),
         None,
+        false,
     )?
     .project)
 }

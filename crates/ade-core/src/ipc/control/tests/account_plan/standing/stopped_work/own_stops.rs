@@ -3,6 +3,8 @@
 //! account left the plan, and after a move of adehq's own that failed.
 use super::*;
 
+mod command;
+
 const CEILING: &str = "adehq stopped it: its account reached the ceiling that the person set.";
 const SHARE: &str = "adehq stopped it: the project used up its limit on the account.";
 const REMOVED: &str = "adehq stopped it: its account was taken out of the project's plan. \

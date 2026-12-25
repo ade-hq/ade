@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use serde_json::json;
 use uuid::Uuid;
@@ -15,8 +15,9 @@ use crate::{
         Millis, ProjectRecord, Store,
         tasks::{Reviews, TaskMutation, TaskRecord},
     },
+    strictness::{self, Commits},
     supervisor::{Service, timestamp},
-    wire::tasks::*,
+    wire::{common::ErrorCode, tasks::*},
 };
 
 mod check;
@@ -25,7 +26,8 @@ use check::{CheckItem, GitCheck, Member};
 
 pub(crate) struct Input {
     pub(crate) project: ProjectRecord,
-    policy: TaskPolicy,
+    target: TaskTarget,
+    ci: TaskCiChecks,
     members: Vec<Member>,
 }
 
@@ -106,6 +108,7 @@ impl Input {
                 })
                 .map(|member| member.subject);
             members.push(Member {
+                judged: strictness::in_force(store, &task)?,
                 checkout: Checkout::load(store, &task, None)?,
                 authors: chain::assignments(store, &task)?,
                 event: store.latest_task_event(id).map_err(|_| internal())?,
@@ -117,10 +120,47 @@ impl Input {
                 approved_subject,
             });
         }
-        let policy = reviews::policy(store, &members[0].task)?;
+        let mut asked: Vec<_> = members
+            .iter()
+            .map(|member| member.judged.policy.ci.clone())
+            .collect();
+        let mut places: Vec<_> = members
+            .iter()
+            .map(|member| member.judged.policy.target.clone())
+            .collect();
+        let heads: BTreeSet<_> = members
+            .iter()
+            .filter_map(|member| member.task.summary.head.as_deref())
+            .collect();
+        for head in heads {
+            // Tasks outside this merge can offer the same commit.
+            let (checks, offered) = Commits::one(store, project_id, head)
+                .and_then(|mut commits| {
+                    let checks = commits.merge_checks(project_id, head)?;
+                    Ok((checks, commits.targets(project_id, head)?))
+                })
+                .map_err(|_| internal())?;
+            asked.extend(checks);
+            places.extend(offered);
+        }
+        let mut targets = Vec::with_capacity(1);
+        for place in places {
+            if !targets.contains(&place) {
+                targets.push(place);
+            }
+        }
+        if targets.len() > 1 {
+            return Err(error(
+                ErrorCode::Conflict,
+                "These tasks are merged into different branches",
+                false,
+                json!({"reason":"other_target", "targets":targets}),
+            ));
+        }
         Ok(Self {
             project,
-            policy,
+            target: targets.remove(0),
+            ci: strictness::strictest(asked),
             members,
         })
     }
@@ -133,11 +173,13 @@ impl Input {
 
     pub(crate) fn unchanged(&self, other: &Self) -> bool {
         self.project == other.project
-            && self.policy == other.policy
+            && self.target == other.target
+            && self.ci == other.ci
             && self.members.iter().zip(&other.members).all(|(a, b)| {
                 let mut summary = b.task.summary.clone();
                 summary.ci = a.task.summary.ci;
                 a.task.summary == summary
+                    && a.judged == b.judged
                     && a.event == b.event
                     && a.checkout == b.checkout
                     && a.authors == b.authors
@@ -377,7 +419,7 @@ impl Input {
     }
 
     fn policy_target(&self, approval: Option<&TaskMergeReceipt>) -> Result<TaskTarget, TaskFault> {
-        let mut target = self.policy.target.clone();
+        let mut target = self.target.clone();
         if let Some(receipt) = approval {
             let branch = receipt.target.as_deref().ok_or_else(internal)?;
             if target.branch != branch {
@@ -464,7 +506,7 @@ impl Input {
                 at,
             )?;
             member.close = task.close.clone();
-            reviews::summarize_closed(&mut task, &self.policy);
+            reviews::summarize_closed(&mut task, &input.judged.policy);
             tasks.push((task, mutation));
         }
         board::follow_execution(
@@ -535,3 +577,6 @@ fn new_receipt(check: TaskMergeCheck) -> TaskMergeReceipt {
         merged_at: None,
     }
 }
+
+#[cfg(test)]
+mod step_tests;

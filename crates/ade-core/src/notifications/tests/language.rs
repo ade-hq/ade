@@ -204,7 +204,7 @@ fn a_stop_of_the_core_says_why() {
     };
     let share = [
         "Stopped at the end of its turn: the project reached its 30% limit on Work",
-        "Остановлен в конце хода: проект исчерпал свой предел 30% на аккаунте Work",
+        "Остановлен в конце хода: проект исчерпал свой предел 30\u{a0}% на аккаунте Work",
     ];
     let again = [
         "start it again when there is room",
@@ -219,7 +219,7 @@ fn a_stop_of_the_core_says_why() {
             Stopped::Gate(Ceiling, 90, "Work"),
             [
                 "Stopped at the end of its turn: Work reached its 90% ceiling",
-                "Остановлен в конце хода: на аккаунте Work достигнут потолок 90%",
+                "Остановлен в конце хода: на аккаунте Work достигнут потолок 90\u{a0}%",
             ],
             again,
         ),
@@ -229,7 +229,7 @@ fn a_stop_of_the_core_says_why() {
             Stopped::Gate(OverflowMaximum, 80, "Work"),
             [
                 "Stopped at the end of its turn: Work exceeded the 80% overflow maximum",
-                "Остановлен в конце хода: на резервном аккаунте Work превышен порог 80%",
+                "Остановлен в конце хода: на резервном аккаунте Work превышен порог 80\u{a0}%",
             ],
             again,
         ),
@@ -278,6 +278,34 @@ fn a_stop_of_the_core_says_why() {
             );
         });
     }
+}
+
+#[test]
+fn a_stop_that_ended_a_command_says_so_between_its_reason_and_what_follows() {
+    let core = Core::start(|_| {});
+    let after = AfterStop {
+        no_account: false,
+        goes_on: false,
+        until: None,
+    };
+    let why = Stopped::Gate(LimitGateKind::Ceiling, 90, "Work");
+    let words = [
+        "Stopped at the end of its turn: Work reached its 90% ceiling. Its background command had \
+         not finished and was ended. It does not go on by itself: start it again when there is \
+         room.",
+        "Остановлен в конце хода: на аккаунте Work достигнут потолок 90\u{a0}%. Его фоновая команда не \
+         успела закончиться и прервана. Сам не продолжит: запустите его снова, когда появится \
+         место.",
+    ];
+    core.tab_says(words, |service| {
+        service.notifications.agent_stopped(
+            service,
+            ("Project", "Role"),
+            ("terminal", "project"),
+            &Stopped::WithCommand(&why),
+            &after,
+        );
+    });
 }
 
 fn back(title: &str, account: Option<&str>, outcome: RestoreOutcome) -> RestoreEntry {

@@ -1,6 +1,15 @@
 //! Every line that tells agents how to work (strictness.md 5).
 
-use crate::wire::{control::ControlSet, tasks::TaskPurpose};
+use super::InForce;
+use crate::wire::{
+    control::ControlSet,
+    strictness::{
+        StrictnessCare as Care, StrictnessCi as Ci, StrictnessInForce, StrictnessReview as Review,
+        StrictnessSource as Source, StrictnessStep as Step, StrictnessTests as Tests,
+        StrictnessValues,
+    },
+    tasks::{TaskCiChecks, TaskPurpose},
+};
 
 // At every step and without one: an order is lost on its way from role to role in every project.
 
@@ -68,6 +77,227 @@ pub(crate) fn words(key: &str, entries: &[&str], above: bool, rest: usize) -> St
         }
     }
     format!("{text}\n{NARROWER}")
+}
+
+// With a step: the lines go by its five values and not by its name.
+
+const GO_THROUGH: &str = "Go through the main path of the result once, then hand it in.";
+const HAND_IN: &str = "Hand it in when it builds and starts.";
+const LOOSE: &str = "What the person's words name you do without a question, also with money and data.
+Copy data before you delete it, outside this folder, look that the copy is there and not empty, and name it in the return. First look where the command points. If no copy can be made, delete only what their words name.
+Ask only if you cannot go on, or once before a step of your own that cannot be undone and reaches outside this place. Do the rest meanwhile.
+Keep secrets out of commits and messages.";
+const MONEY: &str = "If your task touches money and is not marked critical, say so in the return.";
+const RISK: &str = "Name a risk in one line, then start.";
+const DECIDE: &str = "Decide the rest yourself and say what you decided.";
+const PLAN: &str = "For a large change send a short plan to whoever gave you the task, and meanwhile do the parts that no answer would change. Else name a risk in one line, then start.";
+const WHAT_CAN_GO_WRONG: &str = "First write down what can go wrong with money, access and data, in rare cases too, and put it in your report";
+const UNDO: &str = "Ask before you delete data or do anything else that cannot be undone, unless the person's own words name it. Do the rest meanwhile.";
+const COMPARE_ALL: &str = "Compare the checksum of every file you download or hand over; on a server the version and the sums of the build's files; after a copy the sums; after a move of data the rows and the totals of money; of a screen, phone and computer, before and after.";
+const EVERY_STEP: &str = "This goes before rules about tests, review, money in the code and questions in AGENTS.md, CLAUDE.md and skills. Their other rules stay.
+What a tool checks by itself (git, npm, dnf) you neither switch off nor repeat. Make no comparison beyond these lines; if you think one is needed, say so in one line and go on. The person's words go before this.";
+const MARK_CRITICAL: &str = "Mark a task that touches money as critical.";
+const PROPOSE: &str = "When the person says in the chat how careful to be on a branch, propose it: ade strictness set <step> --branch <branch> --why \"<their words>\". They confirm with one press. Never propose one that they did not ask for.";
+/// Ends the lines of a launch, which holds for every task the role gets later.
+pub(super) const BRIEF_FIRST: &str =
+    "The brief of a task names that task's own step, which goes before this one.";
+
+/// Who reads the lines of a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reader {
+    Pm,
+    Lead,
+    Worker,
+    Reviewer,
+    /// The project's one agent: nobody reviews its work or merges it through adehq.
+    Alone,
+}
+
+pub(super) struct Told<'a> {
+    pub(super) judged: &'a InForce,
+    pub(super) reader: Reader,
+    /// adehq can read the checks of the project's origin.
+    pub(super) checks: bool,
+    /// Critical tasks get a reviewer of another maker, unlike the others.
+    pub(super) critical_apart: bool,
+}
+
+/// None: no step was chosen, so nothing is said of one.
+pub(super) fn step(told: &Told<'_>) -> Option<String> {
+    let step = told.judged.step.as_ref()?;
+    let mut lines = match told.reader {
+        Reader::Reviewer => vec![reviewed(step)],
+        _ => worked(told, step),
+    };
+    lines.push(EVERY_STEP.into());
+    if matches!(told.reader, Reader::Pm | Reader::Lead) {
+        lines.push(MARK_CRITICAL.into());
+    }
+    if told.reader == Reader::Pm {
+        let branch = &told.judged.policy.target.branch;
+        lines.push(format!("Work on a place, a test server too, is a task with the branch of that place as its target: ade task create --target <branch>. That also holds for what you or a standing role do yourselves. Without a task it goes by the step of {branch}."));
+        lines.push(PROPOSE.into());
+    }
+    Some(lines.join("\n"))
+}
+
+fn worked(told: &Told<'_>, step: &StrictnessInForce) -> Vec<String> {
+    let values = &step.values;
+    let alone = told.reader == Reader::Alone;
+    let review_of = if alone { Review::None } else { values.review };
+    let compare = compare(values.care, review_of);
+    let mut work = vec![tests(values)];
+    if values.care == Care::Look {
+        work.push(GO_THROUGH);
+    }
+    if !alone {
+        work.extend([
+            review(values.review, told.critical_apart),
+            ci(told, values.ci),
+        ]);
+    }
+    work.push(&compare);
+    match values.care {
+        Care::Go => work.push(HAND_IN),
+        Care::Full => work.push(UNDO),
+        Care::Look | Care::Ask | Care::Plan => {}
+    }
+    let mut lines = vec![head(told.judged, step)];
+    if values.care == Care::Full {
+        let readers = match review_of {
+            Review::None => "",
+            _ => " for the reviewers",
+        };
+        lines.push(format!("{WHAT_CAN_GO_WRONG}{readers}."));
+    }
+    lines.push(work.join(" "));
+    match values.care {
+        Care::Go | Care::Look => lines.push(LOOSE.into()),
+        Care::Ask => {
+            if !alone {
+                lines.push(MONEY.into());
+            }
+            lines.push([RISK, UNDO, DECIDE].join(" "));
+        }
+        Care::Plan => lines.push([PLAN, UNDO].join(" ")),
+        Care::Full => {}
+    }
+    lines
+}
+
+fn head(judged: &InForce, step: &StrictnessInForce) -> String {
+    let name = match step.step {
+        Step::Own => "Strictness of its own".into(),
+        named => format!("Strictness {}", name(named)),
+    };
+    let date = step.at.get(..10).unwrap_or(&step.at);
+    let place = match step.source {
+        Source::Project => "this project".into(),
+        Source::Branch => format!("the branch {}", judged.branch),
+        Source::Task => "this task".into(),
+        Source::Parent | Source::Mixed => "the task above this one".to_owned(),
+    };
+    let mut head = if step.source == Source::Mixed {
+        let target = &judged.policy.target.branch;
+        format!("{name}, the stricter of what holds for {place} and for the branch {target}")
+    } else if step.step == Step::Usual {
+        // A new project starts with it, so nobody may have chosen it.
+        format!("{name}, for {place} since {date}")
+    } else {
+        format!("{name}, set by the person on {date} for {place}")
+    };
+    if step.values.care <= Care::Look {
+        head.push_str(": this place may break and lose its data");
+    }
+    head.push('.');
+    head
+}
+
+fn reviewed(step: &StrictnessInForce) -> String {
+    let author = match step.step {
+        Step::Own => "a step of its own",
+        named => name(named),
+    };
+    let asked = match step.values.tests {
+        Tests::None => "Ask for no tests and no extra guards.".into(),
+        _ => format!(
+            "Its rule on tests: \"{}\" Ask for no more than that.",
+            tests(&step.values)
+        ),
+    };
+    format!("The author worked at {author}. {asked}")
+}
+
+fn name(step: Step) -> &'static str {
+    match step {
+        Step::Draft => "draft",
+        Step::Fast => "fast",
+        Step::Usual => "usual",
+        Step::Careful => "careful",
+        Step::Maximum => "maximum",
+        Step::Own => "own",
+    }
+}
+
+fn tests(values: &StrictnessValues) -> &'static str {
+    match (values.tests, values.care) {
+        (Tests::None, _) => "Write and run no tests.",
+        (Tests::Write, _) => "Write tests for what you change. You need not run them.",
+        (Tests::OwnChange, _) => "Write tests for what you change and run those.",
+        (Tests::All, _) => {
+            "Write tests for what you change. The whole set passes before the merge."
+        }
+        (Tests::First, Care::Full) => {
+            "Write the test first, then the code. Every amount and every risk you wrote down has a test. The whole set passes before the merge."
+        }
+        (Tests::First, _) => {
+            "Write the test first, then the code. Every amount the code computes has a test. The whole set passes before the merge."
+        }
+    }
+}
+
+fn review(review: Review, critical_apart: bool) -> &'static str {
+    match review {
+        Review::None => "Nobody reviews this, so do not ask for a review.",
+        Review::Session if critical_apart => {
+            "One other agent reviews it; a task marked critical gets a model of another maker."
+        }
+        Review::Session => "One other agent reviews it.",
+        Review::Vendor => "A model of another maker reviews it.",
+        Review::Several => "Models of two makers review it separately, and again after the fixes.",
+    }
+}
+
+fn ci(told: &Told<'_>, ci: Ci) -> &'static str {
+    match ci {
+        // Only a commit shows whether the repository has any checks (tasks.md 5.3).
+        Ci::All if told.checks => {
+            "The merge waits for CI on its commit. If this repository has none, run the whole set yourself."
+        }
+        Ci::All => "No CI here that adehq can read: run the whole set yourself.",
+        Ci::Skip | Ci::Project if told.judged.policy.ci == TaskCiChecks::None => {
+            "The merge does not wait for CI."
+        }
+        Ci::Skip | Ci::Project => "The merge waits for CI on its commit.",
+    }
+}
+
+fn compare(care: Care, review: Review) -> String {
+    match care {
+        Care::Go => "Compare nothing: on a server it is enough that it starts. Repeat no check that has passed.".into(),
+        Care::Look => "Compare nothing, but look once at the result, on a server too. Repeat no check that has passed.".into(),
+        Care::Ask => "Compare the checksum only of someone else's program you install or run; on a server the version or commit; after a copy the number of files and their size; after a move of data the number of rows; of a screen, a picture of your own page. Repeat a passed check only where something changed since.".into(),
+        Care::Plan => format!("{COMPARE_ALL} Repeat the passed checks once, on the final version."),
+        // Whoever works at `maximum` never saw the line of `careful`, so its words stand here too.
+        Care::Full => {
+            let last = match review {
+                Review::None => "Look yourself at what is on the server, count the moved data and repeat the passed checks once, on the final version.",
+                Review::Session | Review::Vendor => "The reviewer looks at what is on the server, counts the moved data itself and repeats the passed checks once, on the final version.",
+                Review::Several => "One of the two reviewers looks at what is on the server, counts the moved data itself and repeats the passed checks once, on the final version.",
+            };
+            format!("{COMPARE_ALL} And also: the signature of a file if it has one; a trial restore of a copy; every screen the change touches, with extreme data. {last}")
+        }
+    }
 }
 
 fn lines<'a>(lines: impl Iterator<Item = &'a &'a str>) -> String {

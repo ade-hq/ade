@@ -15,6 +15,10 @@ pub(crate) enum Stopped<'a> {
     Removed(Option<&'a str>),
     /// The client stood at its limit, and the plan had no account for it.
     NoSuccessor,
+    /// The same stop, which also ended a command of the agent's own.
+    WithCommand(&'a Stopped<'a>),
+    /// The same, where nothing waited for the command since one more turn could cost money.
+    WithCommandAtCost(&'a Stopped<'a>),
 }
 
 impl Notifications {
@@ -59,7 +63,7 @@ impl Stopped<'_> {
                 format!("adehq will try again after {at}."),
                 format!("adehq попробует снова после {at}."),
             ),
-            _ if matches!(self, Self::Removed(_)) => (
+            _ if matches!(self, Self::Removed(_) | Self::WithCommand(Self::Removed(_))) => (
                 "It does not go on by itself: start it on another account.".into(),
                 "Сам не продолжит: запустите его на другом аккаунте.".into(),
             ),
@@ -99,6 +103,15 @@ impl Stopped<'_> {
                 return "Stopped at the account limit: the project plan has no account to move to"
                     .into();
             }
+            Self::WithCommand(why) => {
+                let command = "Its background command had not finished and was ended";
+                return format!("{}. {command}", why.english());
+            }
+            Self::WithCommandAtCost(why) => {
+                let command = "Its background command had not finished and was ended: one more turn \
+                               on this account could cost money";
+                return format!("{}. {command}", why.english());
+            }
             Self::Gate(Gate::Ceiling, limit, label) => {
                 format!("{label} reached its {limit}% ceiling")
             }
@@ -122,14 +135,23 @@ impl Stopped<'_> {
                 return "Остановлен на лимите аккаунта: в плане проекта нет аккаунта для переноса"
                     .into();
             }
+            Self::WithCommand(why) => {
+                let command = "Его фоновая команда не успела закончиться и прервана";
+                return format!("{}. {command}", why.russian());
+            }
+            Self::WithCommandAtCost(why) => {
+                let command = "Его фоновая команда не успела закончиться и прервана: ещё один ход \
+                               на этом аккаунте может стоить денег";
+                return format!("{}. {command}", why.russian());
+            }
             Self::Gate(Gate::Ceiling, limit, label) => {
-                format!("на аккаунте {label} достигнут потолок {limit}%")
+                format!("на аккаунте {label} достигнут потолок {limit}\u{a0}%")
             }
             Self::Gate(Gate::ProjectShare | Gate::FiveHourShare, limit, label) => {
-                format!("проект исчерпал свой предел {limit}% на аккаунте {label}")
+                format!("проект исчерпал свой предел {limit}\u{a0}% на аккаунте {label}")
             }
             Self::Gate(Gate::OverflowMaximum, limit, label) => {
-                format!("на резервном аккаунте {label} превышен порог {limit}%")
+                format!("на резервном аккаунте {label} превышен порог {limit}\u{a0}%")
             }
             Self::Gate(Gate::VendorLimit, _, label) => {
                 format!("лимит аккаунта {label} исчерпан")

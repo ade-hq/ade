@@ -413,6 +413,8 @@ session or an `ade` caller is refused with `owner_only`.
 | `ignored_files` | `worktree.remove` | `ignored_digest` is given. A removal with `cleanup` never carries one: only the build and dependency folders that core-ipc 4.4.9 recognizes by name and mark go with it, unasked. The owner agrees to the files it stands for, as core-ipc 4.4.5 asks of the window. Event: a worktree that is clean for Git holds the only copy of a local `.env` or of measurement results. |
 | `cli_write` | every "ask" of 4.3 | The caller is outside and has no session. |
 | `cli_session` | `control.session.open` | Always. |
+| `strictness` | `strictness.set` of a PM | Always. Event: the person says in the chat that the test server may break, and the PM names the wrong branch. |
+| `strictness` | `task.dispatch` and `agent.start` with `same_maker`, `review.allow_same_maker` | The step that counts for the task asks for a reviewer of another maker, and the core found no usable account of one (tasks 5.2). Event: the only other subscription is at its limit until morning, and at night the lead lets the maker of a payment change review it. |
 
 The owner's window and phone are never asked. Two refusals come before any question, and no approval lifts them: an account gate (accounts 4.4), such as a reached ceiling, and the rules of a move. A relaunch that resumes a session under another account is a move (accounts 5.1), and a metered target is refused there with `metered_target`.
 
@@ -435,6 +437,8 @@ Event for the terms: a lead starts a worker without naming an account, the card 
 | `denied` | kept for 10 minutes; the same request in that time gets `approval_invalid`, `reason: "denied"`, and no new card |
 | `used`, `expired` | final |
 
+The approval of a proposed step goes from `pending` to `used` with the owner's yes: the core sets the step itself, so the request does not come again ([strictness.md](strictness.md) 4). While it is pending, the same request gets a new card if the step of the branch or the project changed, and the older one expires.
+
 Approvals live in the core's memory. A restart ends the role tabs that asked, and a caller from outside asks again.
 
 A queued `task.dispatch` applies this flow before resume admission. The core uses the original dispatcher's identity and request for the approval and checks the same terms again before spawn. While approval is pending the queue stays visible and no assignment is given to the recipient. The approval decision advances or refuses the queued launch without another dispatch from the lead. After restart, ask for any required approval again under the original dispatcher's identity (tasks 6.2).
@@ -445,8 +449,8 @@ A queued `task.dispatch` applies this flow before resume admission. The core use
 
 `subject` has two parts, and the core logs neither.
 
-- `terms`, which bind (5.2): `set`, `client`, `managed` (true when the role opens in Write in Dialogue), `account_id`, `account_kind`, `overage`, `model`, `effort`, `worktree_id`, `ignored_digest`, `session_name`, as far as they apply. A field the caller left out holds what the core resolved, by accounts 3.1 for the account and by the role's record for the model and the effort; `model` and `effort` are null where the client's own default decides, and the card says so.
-- What only explains: `role_key`, `role_title`, `account_label`, `worktree_path`, `branch`, `ignored` (the count and the groups of core-ipc 4.4.5), `session_expires_at`, `replaces` (when the session of that name was opened, and how many open tasks it holds in the project), and `text`, the first 2,000 characters of a brief or message with `text_truncated`. The arguments' hash covers the whole text.
+- `terms`, which bind (5.2): `set`, `client`, `managed` (true when the role opens in Write in Dialogue), `account_id`, `account_kind`, `overage`, `model`, `effort`, `worktree_id`, `ignored_digest`, `session_name`, `strictness` (the branch, its own step and the one that counts there, now and after a yes), as far as they apply. A field the caller left out holds what the core resolved, by accounts 3.1 for the account and by the role's record for the model and the effort; `model` and `effort` are null where the client's own default decides, and the card says so.
+- What only explains: `role_key`, `role_title`, `account_label`, `worktree_path`, `branch`, `ignored` (the count and the groups of core-ipc 4.4.5), `session_expires_at`, `replaces` (when the session of that name was opened, and how many open tasks it holds in the project), `same_maker` (the task's id, key and title, the makers of the reviewer's model, and the first 2,000 characters of the reason), and `text`, the first 2,000 characters of a brief, of a message or of the person's words for a step, with `text_truncated`. The arguments' hash covers the whole text.
 
 ### 5.4 Consent to spending past a plan
 
@@ -577,7 +581,7 @@ A running generation of a role tab is at rest when nothing is queued, reserved o
 | Codex | None: never at rest. |
 | Qwen Code, Antigravity | None (adapters 6.4, 6.5): never at rest. |
 
-What runs in the background does not hold this report back. Recorded with 2.1.357 and 2.1.358 alike, in a terminal against a local stand-in for the model: `idle_prompt` came 60.0 s after the `Stop` in a session with nothing in the background, in one with an open `ade event wait`, and in one where `sleep 300` still ran, and again after the next turn. So a role that keeps its wait open (tasks 3.3) comes to rest like any other. The report does not say that nothing runs: a build in the background is not seen here. After a turn that a used-up limit ended with `StopFailure`, it did not come: not in 150 s, and not in 312 s in a scene with a letter.
+What runs in the background does not hold this report back. Recorded with 2.1.357 and 2.1.358 alike, in a terminal against a local stand-in for the model: `idle_prompt` came 60.0 s after the `Stop` in a session with nothing in the background, in one with an open `ade event wait`, and in one where `sleep 300` still ran, and again after the next turn. So a role that keeps its wait open (tasks 3.3) comes to rest like any other. The report does not say that nothing runs: a build in the background is not seen here. Two paths therefore ask one thing more: reap by name (section 8) and the stop at an account's ceiling or share, with the return to the account that the agent left (accounts.md 4.4, pick.md "Failback"). A command, subagent or monitor of the agent's own that still runs holds them back for 60 minutes from when the client first named it, and then no longer counts. Each has its own hour, so the latest decides. Where the client names none, a process that a turn left running counts from the end of that turn (tasks 2.4, point 3), and processes that cannot be read hold nothing back. The wait for its mail that a role keeps open never counts, and neither does a wake-up, which has no start. Event: a worker has pushed and waits for its checks in the background, and the lead removes it as idle. Second event: a worker leaves a development server running, and after an hour it can be removed like any other. After a turn that a used-up limit ended with `StopFailure`, it did not come: not in 150 s, and not in 312 s in a scene with a letter.
 
 Text typed or pasted into a Claude Code tab is a possible unsent draft from its first byte, whether a turn runs or not, until Enter sends it and the `UserPromptSubmit` report of a person's prompt follows. A list of suggestions takes an Enter too, so Enter alone does not settle it. The rules, each recorded with 2.1.357 unless it says otherwise:
 
@@ -731,13 +735,14 @@ Result: `{reaped, kept, more}`. `reaped` has `role_id`, `key`, `worktree_id` and
 | `working`, `draft_possible`, `needs_owner` | not at rest (7.1) |
 | `no_source` | the client gives no evidence of rest and the generation still runs |
 | `waiting` | the role has a `terminal.wait`, `control.approval.wait` or `event.wait` (tasks 4) open; unnamed and automatic only. The wait for its mail that a role in Claude Code's terminal keeps open does not count: it stands open also when the work is over (tasks 3.3) |
+| `background` | named only: a command of the agent's own still runs (7.1); `command_since`, and `until` when it stops counting. `ade role reap` prints both, and `ade role stop` as the way to end the agent on purpose |
 | `busy` | a handover or a move runs |
 | `failed` | the stop failed; `error` |
 | `gone` | the role was already removed |
 
 A running Codex, Qwen Code or Antigravity role is therefore kept with `no_source`. The lead that has its report ends it on purpose with `ade role stop <role>` and then reaps it by name.
 
-`dry_run` returns the same without removing. `more` is true when the limit of 20 left roles out. Repeating the call is safe. `role.keep` protects a role until a time or until it is taken back. Event: a worker waits for a long build in a background shell and looks finished. It stops `role.reap` only; `agent.stop` and `role.remove` still work.
+`dry_run` returns the same without removing. `more` is true when the limit of 20 left roles out. Repeating the call is safe. `role.keep` protects a role until a time or until it is taken back. Event: a worker waits for a build that takes longer than the hour of 7.1 and looks finished. It stops `role.reap` only; `agent.stop` and `role.remove` still work.
 
 `ade role reap --remove-worktree` then calls `worktree.remove` for each reaped role's worktree that no other role holds and prints the refusals; a worktree with unsaved, unmerged or ignored files stays (core-ipc 4.4.5), and so does one the person pinned (core-ipc 4.4.9).
 

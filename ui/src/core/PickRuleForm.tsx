@@ -166,6 +166,7 @@ function RuleRow(props: {
   manualEditor: ManualEditor;
   issue?: RuleIssue;
   tierFor: TierLookup;
+  hold: Hold;
   onChange: (row: Policy) => void;
   onMove: (step: number) => void;
   onRemove: () => void;
@@ -239,8 +240,9 @@ function RuleRow(props: {
     changeModel(value);
   };
   const [editingTier, setEditingTier] = createSignal(false);
-  const needsTier = () =>
-    model() && (editingTier() || !validTier(props.row.tier));
+  // A press elsewhere takes the focus: the strength goes after the press.
+  const tierKept = props.hold(editingTier);
+  const needsTier = () => model() && (tierKept() || !validTier(props.row.tier));
   const missingModel = () => props.issue?.field === "model" && !model();
   const sourceId = id + "-source";
   const describe = () => (props.issue ? id + "-issue" : undefined);
@@ -537,6 +539,7 @@ function RuleKind(props: {
   manualEditor: ManualEditor;
   issue?: RuleIssue;
   tierFor: TierLookup;
+  hold: Hold;
   onChange: (rows: unknown[]) => void;
 }) {
   const controlsLocked = () =>
@@ -651,6 +654,7 @@ function RuleKind(props: {
                   manualEditor={props.manualEditor}
                   issue={rowIssue(index)}
                   tierFor={props.tierFor}
+                  hold={props.hold}
                   onChange={(updated) =>
                     props.onChange(
                       rows().map((item, i) => (i === index ? updated : item)),
@@ -757,6 +761,7 @@ export function PickRuleForm(props: {
                 manualEditor={props.manualEditor}
                 issue={props.issue}
                 tierFor={tierFor}
+                hold={props.hold}
                 onChange={(rows) =>
                   props.onChange({
                     ...props.policy,

@@ -142,6 +142,9 @@ pub enum SubscriptionData {
     },
     #[serde(rename = "sprint.membership_changed")]
     SprintMembershipChanged { project_id: Uuid7 },
+    /// The step of the project or of a branch changed, and with it what its tasks are judged by.
+    #[serde(rename = "strictness.updated")]
+    StrictnessUpdated { project_id: Uuid7 },
     #[serde(rename = "owner_pages.changed")]
     OwnerPagesChanged { project_id: Uuid7, section: String },
     #[serde(rename = "mail.updated")]

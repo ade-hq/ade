@@ -27,7 +27,7 @@ use crate::{
     notifications::client_name,
     projects::sandbox,
     store::{HistoryRow, ProjectRecord, tasks::NewMail},
-    strictness::text as strictness,
+    strictness,
     supervisor::timestamp,
     wire::{
         accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy},
@@ -178,6 +178,10 @@ impl RoleLaunch {
             new_role: !registered_role,
             managed: super::super::managed::writes_in_dialogue(&self.plan.generation),
             prompt,
+            same_maker: self.task_start.as_ref().and_then(|start| {
+                let asked = start.args.same_maker.as_ref()?;
+                Some((start.args.task_id.clone(), asked.why.clone()))
+            }),
             checked: None,
         }
     }
@@ -189,6 +193,8 @@ pub(super) struct TaskStart {
     pub(super) subject: Option<crate::wire::tasks::TaskSubject>,
     pub(super) prompt: String,
     pub(super) review_pool: Option<crate::tasks::independence::Pool>,
+    /// As the brief was written, so that writing it again gives the same text.
+    pub(super) checks: bool,
     pub(super) queued: Option<(String, String)>,
 }
 
@@ -1312,6 +1318,7 @@ impl Manager {
             use crate::pick::ReviewInput;
             use crate::wire::tasks::{TaskDispatchPurpose, TaskSubject, TaskSubjectRef};
             let mut kind = super::managed_plan::kind(&role);
+            let mut risk = None;
             let offered = args
                 .task
                 .as_ref()
@@ -1319,6 +1326,8 @@ impl Manager {
                     let db = store.lock().expect("store poisoned");
                     let task =
                         crate::tasks::chain::find(&db, caller, "agent.start", &task_args.task_id)?;
+                    risk = (task.summary.strictness.as_ref())
+                        .and_then(|held| strictness::risk(task.summary.kind, held.step));
                     if task_args.purpose != TaskDispatchPurpose::Review {
                         if kind != crate::pick::Kind::Standing {
                             kind = super::managed_plan::task_kind(task.summary.kind);
@@ -1355,7 +1364,7 @@ impl Manager {
             let model = args.model.as_deref();
             let named = args.effort.as_deref();
             let effort = super::managed_plan::asked_effort(&role, client, model, named)?;
-            let request = super::managed_plan::named_start(
+            let mut request = super::managed_plan::named_start(
                 &project.id,
                 kind,
                 role.session.is_none(),
@@ -1366,6 +1375,7 @@ impl Manager {
                     effort,
                 },
             );
+            request.risk = risk;
             let asked = {
                 let task = args.task.as_ref().map(|task| task.task_id.as_str());
                 let db = store.lock().expect("store poisoned");
@@ -1488,7 +1498,7 @@ impl Manager {
                                 crate::tasks::independence::Pool::read(
                                     service,
                                     &receipt.request.principal,
-                                    &task.summary.project_id,
+                                    &task,
                                     &authors,
                                 )
                             })
@@ -1498,6 +1508,7 @@ impl Manager {
                     };
                 let mut proposed = row.clone();
                 proposed.worktree_id.clone_from(&location.worktree);
+                let checks = strictness::checks_of_task(service, store, &args.task_id);
                 let store = store.lock().expect("store poisoned");
                 let planned = task_dispatch_for_start(
                     &store,
@@ -1508,6 +1519,7 @@ impl Manager {
                     &proposed,
                     subject.clone(),
                     review_pool.as_ref(),
+                    checks,
                 )?;
                 Ok::<_, Failure>(TaskStart {
                     caller: caller.clone(),
@@ -1515,6 +1527,7 @@ impl Manager {
                     subject,
                     prompt: planned.prompt,
                     review_pool,
+                    checks,
                     queued: None,
                 })
             })
@@ -1551,6 +1564,7 @@ impl Manager {
                 codex_rights: None,
             },
             past.as_ref(),
+            task_start.as_ref().map(|task| &task.args),
         )?;
         route::shown(
             args.expect_account_id.as_deref(),
@@ -2715,6 +2729,7 @@ impl Manager {
                     &row,
                     start.subject.clone(),
                     start.review_pool.as_ref(),
+                    start.checks,
                 )?;
                 if planned.prompt != start.prompt {
                     return Err(crate::tasks::chain::conflict("changed"));
@@ -3153,10 +3168,12 @@ pub(super) fn plan_role(
     project: &ProjectRecord,
     options: LaunchOptions<'_>,
 ) -> Result<RoleLaunch> {
-    plan_start(service, role, row, location, project, options, None)
+    plan_start(service, role, row, location, project, options, None, None)
 }
 
-fn plan_start(
+/// `starts`: the task that the role is started with.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan_start(
     service: &Service,
     mut role: AdapterRole,
     mut row: TerminalRecord,
@@ -3164,6 +3181,7 @@ fn plan_start(
     project: &ProjectRecord,
     options: LaunchOptions<'_>,
     past: Option<&past::Selection>,
+    starts: Option<&crate::wire::tasks::TaskAssignArgs>,
 ) -> Result<RoleLaunch> {
     let unregistered = past.is_some() && options.account_id.is_none();
     crate::accounts::require_launch_available(role.client, "agent.start")?;
@@ -3448,7 +3466,7 @@ fn plan_start(
             &account,
             &row,
         );
-        told = introduce(service, &mut plan, &role, owner_home, &row)?;
+        told = introduce(service, &mut plan, &role, owner_home, &row, starts)?;
     }
     row.shell.program = plan.spec.program.to_string_lossy().into_owned();
     // The original arguments are recorded with the generation, including prompt redaction.
@@ -3628,26 +3646,37 @@ fn apply_profile(
 }
 
 /// How agents work (strictness.md 5) goes with every launch, after the stored introduction of a
-/// project's one agent (adapters.md 4.6). A launch that cannot take it starts without it, and the
-/// trace says why. Then a PM or lead gets the lines by mail, which is returned here. A worker and
-/// a reviewer have them in the brief, and a project's one agent has no such mailbox.
+/// project's one agent (adapters.md 4.6), and names the step in force. A launch that cannot take it
+/// starts without it, and the trace says why. Then a PM or lead gets the lines by mail, which is
+/// returned here. A worker and a reviewer have them in the brief, and a project's one agent has no
+/// such mailbox.
 fn introduce(
     service: &Service,
     plan: &mut LaunchPlan,
     role: &AdapterRole,
     owner_home: &std::path::Path,
     row: &TerminalRecord,
+    starts: Option<&crate::wire::tasks::TaskAssignArgs>,
 ) -> Result<Option<NewMail>> {
     let set = role.control.as_ref().map_or_else(
         || ControlSet::for_owner_key(&role.key),
         |control| control.set,
     );
-    let mut lines = strictness::launch(set);
+    let trace = |stage| {
+        let stage = ade_platform::Stage::Core(stage);
+        service.platform.trace.emit(&row.id, None, stage);
+    };
     let store = service.store_handle().ok_or_else(internal)?;
+    let worktree = row.worktree_id.as_deref();
+    let mut lines = strictness::at_launch(service, &store, role, set, worktree, starts)
+        .unwrap_or_else(|_| {
+            trace("introduction.step_unreadable");
+            strictness::text::launch(set)
+        });
     let own = {
         let store = store.lock().expect("store poisoned");
         if store.was_the_only_agent(&role.id).map_err(store_failure)? {
-            lines = format!("{}\n\n{lines}", strictness::HAS_A_TEAM);
+            lines = format!("{}\n\n{lines}", strictness::text::HAS_A_TEAM);
         }
         store.introduction(&role.id).map_err(store_failure)?
     };
@@ -3656,10 +3685,7 @@ fn introduce(
     let Some(left_out) = introduce_on(host, &service.platform, plan, &text, owner_home)? else {
         return Ok(None);
     };
-    service
-        .platform
-        .trace
-        .emit(&row.id, None, ade_platform::Stage::Core(left_out));
+    trace(left_out);
     if !matches!(set, ControlSet::Pm | ControlSet::Lead)
         || store
             .lock()
@@ -4178,6 +4204,7 @@ pub(super) fn task_dispatch_for_start(
     terminal: &TerminalRecord,
     subject: Option<crate::wire::tasks::TaskSubject>,
     review_pool: Option<&crate::tasks::independence::Pool>,
+    checks: bool,
 ) -> Result<crate::tasks::chain::DispatchPlan> {
     use crate::{tasks::chain, wire::tasks::TaskHolder};
     chain::dispatch(
@@ -4194,6 +4221,7 @@ pub(super) fn task_dispatch_for_start(
             launch: Some(terminal),
             subject,
             review_pool,
+            checks,
             at: now(),
         },
     )

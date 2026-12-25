@@ -107,6 +107,15 @@ pub(crate) struct CommitChecks<'a> {
     pub cached: &'a [CiEvidence],
 }
 
+/// Whose apps are asked about.
+#[derive(Clone, Copy)]
+pub(crate) enum Place {
+    /// The commit itself. A suite opened since then may still get its checks.
+    Commit { young_since: i64 },
+    /// The tip of the branch it goes to.
+    Target,
+}
+
 trait HostAdapter: Send + Sync {
     fn kind(&self) -> HostKind;
 
@@ -153,6 +162,16 @@ trait HostSession {
         _head: &str,
         _waiting: &[u64],
     ) -> Result<Vec<RunReading>, HostError> {
+        Err(HostError::Unsupported(Operation::ReadCommitChecks))
+    }
+
+    /// Whether anything reports on a commit whose list of checks is empty.
+    fn reports(
+        &self,
+        _binding: &ProjectBinding,
+        _sha: &str,
+        _place: Place,
+    ) -> Result<bool, HostError> {
         Err(HostError::Unsupported(Operation::ReadCommitChecks))
     }
 }
@@ -234,6 +253,18 @@ impl Registry {
         self.require(binding, Operation::ReadCommitChecks)?
             .connect(platform, binding)?
             .read_commit_runs(binding, head, waiting)
+    }
+
+    pub(crate) fn reports(
+        &self,
+        platform: &Platform,
+        binding: &ProjectBinding,
+        sha: &str,
+        place: Place,
+    ) -> Result<bool, HostError> {
+        self.require(binding, Operation::ReadCommitChecks)?
+            .connect(platform, binding)?
+            .reports(binding, sha, place)
     }
 
     pub(crate) fn check_web_link(

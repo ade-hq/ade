@@ -35,6 +35,7 @@ mod cleanup;
 mod mail;
 mod not_done;
 mod sprints;
+mod strictness;
 
 const BOUND: Duration = Duration::from_secs(8);
 const FEATURES: [&str; 2] = ["agents", "tasks"];
@@ -130,6 +131,10 @@ impl Core {
                     Some("base")
                 } else if args.last().is_some_and(|arg| arg == "HEAD^{commit}") {
                     Some("tip")
+                } else if args.iter().any(|arg| arg == "for-each-ref")
+                    && fixture.join("refs").exists()
+                {
+                    Some("refs")
                 } else {
                     None
                 };

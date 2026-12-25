@@ -1889,3 +1889,58 @@ for (const locale of ["ru", "en"] as const) {
     });
   }
 }
+
+// WebKit: the focus decides who gets the key, in the engine of the window on
+// Linux and Mac. 1440, where the dialogue stands beside the terminal.
+test(
+  "Esc in the terminal closes an address under the mouse and still reaches the agent (ADE-726)",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await open(page, {
+      width: 1440,
+      lines: [
+        {
+          offset: 0,
+          end: 400,
+          items: [
+            {
+              kind: "message",
+              offset: 0,
+              n: 0,
+              at,
+              role: "assistant",
+              truncated: false,
+              text: `The steps are in the [guide](${linkTarget}).`,
+            },
+          ],
+        },
+      ],
+      output: "$ ready",
+    });
+    const terminal = page.locator(".role-view-terminal");
+    await expect(terminal.locator(".terminal-screen")).toHaveAttribute(
+      "data-attachment",
+      "attached",
+    );
+    const dialogue = page.getByRole("region", { name: "Диалог", exact: true });
+    const address = dialogue.getByRole("tooltip");
+    const field = terminal.locator(".xterm-helper-textarea");
+    const sent = () =>
+      page.evaluate(() =>
+        (window as unknown as OutputFixture).ADE_OUTPUT_INPUTS.map((input) =>
+          atob((input as { data: string }).data),
+        ),
+      );
+
+    await field.focus();
+    await dialogue.getByRole("link", { name: "guide", exact: true }).hover();
+    await expect(address).toHaveText(linkTarget);
+    await expect(field).toBeFocused();
+    expect(await sent()).toEqual([]);
+
+    await page.keyboard.press("Escape");
+    await expect(address).toBeHidden();
+    await expect.poll(sent).toEqual(["\x1b"]);
+    await expect(field).toBeFocused();
+  },
+);

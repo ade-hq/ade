@@ -488,6 +488,8 @@ type OpenOptions = {
   supportsDiff?: boolean;
   ready?: boolean;
   truncated?: boolean;
+  /** A task that waits for no checks, and why. */
+  withoutChecks?: "repository" | "rules";
 };
 
 async function openBoard(
@@ -495,24 +497,33 @@ async function openBoard(
   locale: keyof typeof labels,
   options: OpenOptions = {},
 ) {
+  const noChecks = options.withoutChecks === "repository";
   await addCoreBridge<Setup>(page, bridge, {
     phone: options.phone ?? false,
     denyDispatch: options.denyDispatch ?? false,
     supportsDiff: options.supportsDiff ?? true,
     truncated: options.truncated ?? false,
     epoch,
-    task,
+    task: options.withoutChecks
+      ? { ...task, ci: "none", ...(noChecks && { ci_reason: "no_checks" }) }
+      : task,
     roles,
     terminals,
-    check: options.ready
-      ? {
-          ...check,
-          ready: true,
-          items: [
-            { name: "ci_passed", state: "pass", reason: null, evidence: {} },
-          ],
-        }
-      : check,
+    check:
+      options.ready || options.withoutChecks
+        ? {
+            ...check,
+            ready: true,
+            items: [
+              {
+                name: "ci_passed",
+                state: options.withoutChecks ? "not_required" : "pass",
+                reason: noChecks ? "no_checks" : null,
+                evidence: {},
+              },
+            ],
+          }
+        : check,
     projects: [teamProject, singleProject],
     assignment: uuid(3),
   });
@@ -1063,3 +1074,38 @@ test("a truncated change view cannot acknowledge a ready comparison", async ({
   ).toBeDisabled();
   expect(await actionRequests(page)).toEqual([]);
 });
+
+for (const why of ["repository", "rules"] as const) {
+  test(
+    why === "repository"
+      ? "a repository without checks is named in the task and its merge"
+      : "rules that need no checks keep their own words",
+    async ({ page }) => {
+      const sentence = "This repository has no checks";
+      const [short, whole] =
+        why === "repository"
+          ? [sentence, sentence]
+          : ["not needed", "The project's rules need no checks."];
+      await page.setViewportSize({ width: 390, height: 844 });
+      await open(page, "en", { withoutChecks: why });
+      const checks = page.locator(".task-part.task-checks");
+      await expect(checks.locator(".task-part-summary")).toHaveText(short);
+      await checks.locator(".task-part-toggle").click();
+      await expect(
+        checks.locator(".task-part-body").getByText(whole, { exact: true }),
+      ).toBeVisible();
+
+      const merge = await openMerge(page);
+      const item = merge
+        .getByRole("list", { name: "Merge conditions", exact: true })
+        .locator('[data-item="ci_passed"]');
+      if (why === "repository") {
+        await expect(item).toHaveText(sentence);
+      } else {
+        for (const words of ["checks passed", "not needed"])
+          await expect(item.getByText(words, { exact: true })).toBeVisible();
+        await expect(page.getByText(sentence)).toHaveCount(0);
+      }
+    },
+  );
+}

@@ -56,15 +56,48 @@ export function approvalWho(approval: Common_ControlApproval): string {
   return requester.session ? text.session(requester.session) : text.cli;
 }
 
+/** The step a PM proposes for a branch, in words (strictness.md 4). */
+export function proposedStep(approval: Common_ControlApproval): {
+  branch: string;
+  now: string;
+  next: string;
+  /** Agents there stop asking about money and data. */
+  loose: boolean;
+} | null {
+  const proposed = approval.subject.terms.strictness;
+  if (!proposed) return null;
+  const { steps, none, asProject } = text.strictness;
+  const { branch, from, before, step, after } = proposed;
+  const project = (counts: typeof after) =>
+    asProject(counts ? steps[counts] : none);
+  return {
+    branch,
+    now: from ? steps[from] : before ? project(before) : none,
+    next: step ? steps[step] : project(after),
+    loose: after === "draft" || after === "fast",
+  };
+}
+
 /** What for, in the owner's words; an operation without words keeps its name. */
 export function approvalWhat(approval: Common_ControlApproval): string {
   const { subject } = approval;
+  const proposed = proposedStep(approval);
+  if (proposed) return text.strictness.what(proposed.branch, proposed.next);
+  // A start keeps its own words: the press starts an agent too.
+  if (subject.same_maker && approval.op !== "agent.start")
+    return text.sameMaker.what(subject.same_maker.key);
   const role = subject.role_title ?? subject.role_key ?? text.agent;
   return text.what[approval.op]?.(role) ?? approval.op;
 }
 
 export function approvalWhy(approval: Common_ControlApproval): string {
-  return text.why(approval.reasons.map((reason) => text.reasons[reason]));
+  return text.why(
+    approval.reasons.map((reason) =>
+      reason === "strictness" && approval.subject.same_maker
+        ? text.sameMaker.why
+        : text.reasons[reason],
+    ),
+  );
 }
 
 /** The reasons in the closed row: short, since the opened row says them whole. */

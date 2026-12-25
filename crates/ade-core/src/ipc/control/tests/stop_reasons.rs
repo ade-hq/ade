@@ -25,6 +25,7 @@ use crate::{
 
 mod compaction;
 mod listening;
+mod own_command;
 mod raised;
 mod warnings;
 

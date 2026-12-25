@@ -370,6 +370,8 @@ export interface CloseRecord {
   supersededBy: string | null;
   note: string | null;
   gate: "pass" | "fail" | "none" | null;
+  /** Why the gate is none: the repository had no checks. */
+  noChecks?: boolean;
   firstGate: "pass" | "fail" | null;
   reviews: number | null;
   verdict: "approve" | "changes" | null;
@@ -437,6 +439,8 @@ export interface Task {
   offers?: "commit" | "report" | null;
   /** The required checks of its head, in a word (tasks.md 5.3). */
   ci?: "none" | "missing" | "running" | "passed" | "failed" | "unavailable";
+  /** Why `ci` is none although the checks are asked for (tasks.md 5.3). */
+  ciReason?: "no_checks" | null;
   /** A check that stands still, or a run that waits for a person (5.3). */
   ciStanding?: Common_TaskCiStanding | null;
   /** What its returns left out; without `items` an older client did not say. */

@@ -12,6 +12,7 @@ import {
   releaseAnswers,
   sentTimes,
 } from "./support/late-answer";
+import { pressInPlace } from "./support/press";
 import type {
   Common_Account,
   Common_AccountProjectSettings,
@@ -845,7 +846,7 @@ test(
     );
     const facts = page.locator(".terminal-head .role-control");
     await expect(
-      facts.getByText("Контекст 37%", { exact: true }),
+      facts.getByText("Контекст 37 %", { exact: true }),
     ).toBeVisible();
   },
 );
@@ -1225,7 +1226,7 @@ for (const width of projectAccountsWidths) {
     await block
       .getByRole("button", { name: "Сохранить аккаунты проекта" })
       .click();
-    await expect(share).toHaveText("50%");
+    await expect(share).toHaveText("50 %");
     await expect(autoMove).toBeChecked();
     await autoMove.click();
     await expect(autoMove).not.toBeChecked();
@@ -1358,6 +1359,151 @@ test.describe("English project accounts copy", () => {
   }
 });
 
+// ADE-718: the spaces that the amount field puts between thousands never turn an
+// edit into a refusal or another sum, and the account's line reads whole.
+test(
+  "an account's line and a grouped amount on a phone",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    await openProjectAccounts(page, 390);
+    const block = page.getByRole("region", { name: "Аккаунты проекта" });
+    const edit = block.getByRole("button", { name: "Изменить", exact: true });
+    const save = block.getByRole("button", {
+      name: "Сохранить аккаунты проекта",
+    });
+    const currency = block.getByLabel("Код валюты").first();
+    const amount = block.getByLabel("Сумма").first();
+    await edit.click();
+    await block.getByRole("combobox", { name: "Добавить аккаунт" }).click();
+    await block
+      .getByRole("option", { name: "Claude Code · Резервная подписка" })
+      .click();
+    await block.getByRole("button", { name: "Добавить аккаунт" }).click();
+    await block
+      .getByRole("button", { name: /Поднять .*Резервная подписка/ })
+      .click();
+    await block.getByRole("checkbox", { name: "Бюджет" }).first().check();
+    await currency.fill("USD");
+
+    // Left, the field groups; entered again, it holds the digits alone.
+    await amount.fill("1250");
+    await currency.focus();
+    await expect(amount).toHaveValue("1\u00a0250");
+    await amount.focus();
+    await expect(amount).toHaveValue("1250");
+    await amount.press("Home");
+    await amount.press("ArrowRight");
+    await amount.press("Delete");
+    await expect(amount).toHaveValue("150");
+    await expect(amount).not.toHaveAttribute("aria-invalid");
+    await currency.focus();
+    await expect(amount).toHaveValue("150");
+
+    // Typed by a person it may mean 12,50, so it stays refused and as typed.
+    await amount.fill("12 50");
+    await currency.focus();
+    await expect(amount).toHaveValue("12 50");
+    await expect(amount).toHaveAttribute("aria-invalid", "true");
+    await expect(save).toBeDisabled();
+
+    await amount.fill("1250,50");
+    await currency.focus();
+    await page.evaluate(() => document.fonts.ready);
+    await amount.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath("amount-field-ru-390.png"),
+      animations: "disabled",
+    });
+
+    // Enter saves without leaving the field, which groups before the answer.
+    await amount.focus();
+    await expect(amount).toHaveValue("1250,50");
+    await amount.evaluate((field: HTMLInputElement) => {
+      const state = window as unknown as {
+        ADE_PROJECT_SETS: Common_AccountProjectSettings[];
+        ADE_SHOWN?: string;
+      };
+      new MutationObserver((_, observer) => {
+        if (field.isConnected) return;
+        state.ADE_SHOWN = field.value;
+        observer.disconnect();
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await amount.press("Enter");
+    const item = block.getByRole("listitem").first();
+    const line = item.locator(".muted");
+    await expect(line).toHaveText(
+      "Потолок подписки 50 % · бюджет 1 250,50 USD в месяц",
+    );
+    expect(
+      await page.evaluate(() => {
+        const state = window as unknown as {
+          ADE_PROJECT_SETS: Common_AccountProjectSettings[];
+          ADE_SHOWN?: string;
+        };
+        return {
+          shown: state.ADE_SHOWN,
+          cap: state.ADE_PROJECT_SETS.at(-1)?.allowed[0]?.spend_cap,
+        };
+      }),
+    ).toEqual({
+      shown: "1\u00a0250,50",
+      cap: { amount_minor: 125050, currency: "USD", period: "month" },
+    });
+
+    // The line stands under the name, and the word and its sum on one line.
+    const name = item.locator(":scope > span").first();
+    const [above, below] = [await name.boundingBox(), await line.boundingBox()];
+    expect(below!.y).toBeGreaterThanOrEqual(above!.y + above!.height - 1);
+    const lines = await line.evaluate((element) => {
+      const text = element.firstChild as Text;
+      const range = document.createRange();
+      const phrase = "бюджет\u00a01\u00a0250,50\u00a0USD";
+      const start = text.data.indexOf(phrase);
+      range.setStart(text, start);
+      range.setEnd(text, start + phrase.length);
+      return new Set(
+        [...range.getClientRects()].map((rect) => Math.round(rect.top)),
+      ).size;
+    });
+    expect(lines).toBe(1);
+    await line.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath("account-line-ru-390.png"),
+      animations: "disabled",
+    });
+  },
+);
+
+// ADE-718: some keyboards of phones delete without a key event, so nothing but
+// the refusal itself can take the field's spaces out before the deletion.
+test(
+  "a refused save leaves the amount as plain digits to edit",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await addLateAnswers(page);
+    await refuseFromLoad(page, ["account.project.set"]);
+    await openProjectAccounts(page, 390);
+    const block = page.getByRole("region", { name: "Аккаунты проекта" });
+    await block.getByRole("button", { name: "Изменить", exact: true }).click();
+    await block.getByRole("checkbox", { name: "Бюджет" }).check();
+    await block.getByLabel("Код валюты").fill("USD");
+    const amount = block.getByLabel("Сумма");
+    await amount.fill("1250 ");
+    await amount.press("Enter");
+    await expect(block.getByRole("alert")).toBeVisible();
+    // No event for a field that has the focus already.
+    await amount.focus();
+    await expect(amount).toHaveValue("1250");
+    await amount.evaluate((field: HTMLInputElement) => {
+      field.setSelectionRange(2, 2);
+      document.execCommand("delete");
+    });
+    await expect(amount).toHaveValue("150");
+    await expect(amount).not.toHaveAttribute("aria-invalid");
+  },
+);
+
 // ADE-167: «Предел проекта» is a select that saves at once; the saved accounts
 // go back unchanged.
 test(
@@ -1389,18 +1535,18 @@ test(
     const block = page.getByRole("region", { name: "Аккаунты проекта" });
     const share = block.getByRole("combobox", { name: "Предел проекта" });
     // A share set in «Изменить» stays among the choices.
-    await expect(share).toHaveText("40%");
+    await expect(share).toHaveText("40 %");
     await expect(share).toBeEnabled();
     await share.click();
     await expect(block.getByRole("option")).toHaveText([
       "Без предела",
-      "75%",
-      "50%",
-      "40%",
-      "25%",
+      "75 %",
+      "50 %",
+      "40 %",
+      "25 %",
     ]);
-    await block.getByRole("option", { name: "50%", exact: true }).click();
-    await expect(share).toHaveText("50%");
+    await block.getByRole("option", { name: "50 %", exact: true }).click();
+    await expect(share).toHaveText("50 %");
     expect(
       await page.evaluate(
         () =>
@@ -2596,7 +2742,7 @@ test.describe("starting a stopped role", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await expect(header.getByRole("status")).toHaveText(
-        "Потолок 90% достигнут, сброс в 14:00",
+        "Потолок 90 % достигнут, сброс в 14:00",
       );
       const line =
         "Лимит аккаунта «Рабочий аккаунт» исчерпан, сброс в 14:00. Запустить на этом аккаунте сейчас не получится: смените аккаунт.";
@@ -2712,6 +2858,45 @@ test.describe("limit gates", () => {
     },
   ];
 
+  test("a role that a ceiling lets wait for its command says until when", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "webkit", "one engine draws the long line");
+    await page.clock.install({ time: Date.parse("2026-12-10T10:49:30.000Z") });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...terminal,
+        state: "running",
+        exit: null,
+        survivors: "none",
+        agent: { ...terminal.agent!, state: "waiting_input", notes: [] },
+        gate_waits_until: "2026-12-10T10:50:00.000Z",
+      },
+      epoch,
+      at,
+      accounts,
+      projectSettings,
+      shares: underShares,
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    const line = header.locator(".role-tab-gate");
+    await expect(line).toHaveText(
+      "Потолок 90 % достигнут, сброс в 14:00. Агент ждёт свою фоновую команду, adehq остановит его не позже 10:50.",
+    );
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(390);
+    // The core has sent nothing new when the time is over.
+    await page.clock.fastForward("01:00");
+    await expect(line).toHaveText("Потолок 90 % достигнут, сброс в 14:00");
+  });
+
   for (const width of [390, 1440]) {
     test(`a role stopped at its ceiling says why at ${width}px`, async ({
       page,
@@ -2732,7 +2917,7 @@ test.describe("limit gates", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       await expect(header.getByRole("status")).toHaveText(
-        "Потолок 90% достигнут, сброс в 14:00",
+        "Потолок 90 % достигнут, сброс в 14:00",
       );
       await expect(header.getByText("Рабочий аккаунт")).toBeVisible();
       expect(
@@ -2765,12 +2950,12 @@ test.describe("limit gates", () => {
       // ADE-167: the share is a select, no longer a definition of its own.
       await expect(
         block.getByRole("combobox", { name: "Предел проекта" }),
-      ).toHaveText("50%");
+      ).toHaveText("50 %");
       await expect(
-        block.getByText("Предел проекта 50% исчерпан, сброс в 14:00"),
+        block.getByText("Предел проекта 50 % исчерпан, сброс в 14:00"),
       ).toBeVisible();
       await expect(
-        block.getByText("12% из 50%", { exact: true }),
+        block.getByText("12 % из 50 %", { exact: true }),
       ).toBeVisible();
       await expect(shares).toHaveCount(2);
       await expect(
@@ -5198,6 +5383,182 @@ test("keeps the model menu aligned after a held press", async ({
     .toBeLessThanOrEqual(1);
   await shot(page, { path: info.outputPath("ade-301-en-1440-held-press.png") });
 });
+
+// ADE-726: both stand for their focus alone by the time of the press. One width
+// and one engine: the press that takes the focus decides.
+for (const field of ["effort", "refresh button"] as const)
+  test(
+    `a press under the ${field} of a replacement lands as it goes`,
+    { tag: "@chromium" },
+    async ({ page }, info) => {
+      const effortless = field === "effort";
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await addLateAnswers(page);
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: {
+          ...terminal,
+          agent: {
+            ...terminal.agent!,
+            session: { ...terminal.agent!.session, resumable: true },
+            notes: [],
+            ...(effortless
+              ? { model: "claude-sonnet-5-5", effort: "max" }
+              : {}),
+          },
+        },
+        epoch,
+        at,
+        accounts: [subscription],
+        ...(effortless
+          ? { modelWithoutEffort: true }
+          : { catalogState: "current" as const }),
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await header
+        .getByRole("button", { name: "Заменить агента…", exact: true })
+        .click();
+      const form = header.getByRole("form", { name: "Заменить агента" });
+      const fresh = form.getByRole("radio", {
+        name: "Новая сессия с передачей контекста",
+        exact: true,
+      });
+      await expect(fresh).not.toBeChecked();
+
+      const going = effortless
+        ? form.getByRole("combobox", { name: "Усилие", exact: true })
+        : // While it refreshes, it goes by the other name.
+          form.getByRole("button", { name: /^(Обновить|Обновляем…)$/ });
+      if (effortless) {
+        // The model takes no effort, and the one it was started with is let go.
+        await expect(going).toHaveText("Максимальное");
+        await going.click();
+        await form
+          .getByRole("option", { name: "По умолчанию", exact: true })
+          .click();
+        await expect(going).toHaveText("По умолчанию");
+      } else {
+        // The core could not get the list, and then finds the account signed
+        // out: the second answer leaves the words as they are and only takes
+        // the refresh away.
+        const unread = (refreshable: boolean) => ({
+          default_model: null,
+          models: [],
+          efforts: [],
+          catalog: {
+            account_id: accountId,
+            account_kind: "subscription",
+            source: null,
+            fetched_at: null,
+            stale_at: null,
+            published_on: null,
+            refreshable,
+            status: "unavailable",
+            error: refreshable ? "offline" : "auth_required",
+          },
+        });
+        const frame = (name: string) =>
+          shot(page, {
+            path: info.outputPath(`ade-726-refresh-${name}-ru-1440.png`),
+            animations: "disabled",
+          });
+        await page.evaluate(() => document.fonts.ready);
+        await answerWith(page, "account.model_options_refresh", unread(true));
+        await expect(going).toBeVisible();
+        await form
+          .getByRole("combobox", { name: "Модель", exact: true })
+          .focus();
+        await page.keyboard.press("Tab");
+        await expect(going).toBeFocused();
+        await frame("asked");
+        await page.keyboard.press("Enter");
+        await expect(
+          form.getByText("Список моделей недоступен", { exact: true }),
+        ).toBeVisible();
+        await expect(going).toBeVisible();
+        await frame("answered");
+        await answerWith(page, "account.model_options_refresh", unread(false));
+        await going.click();
+        await expect(going).toHaveAttribute("aria-disabled", "true");
+        await expect(going).toHaveText("Обновить");
+      }
+      await expect(going).toBeFocused();
+      const moved = await pressInPlace(page, fresh);
+      expect.soft(moved, "how far the choice went").toBeLessThan(1);
+      await expect(fresh).toBeChecked();
+      await expect(going).toHaveCount(0);
+    },
+  );
+
+// WebKit: the focus decides, in the engine of the window on Linux and Mac. No
+// width changes it.
+test(
+  "a model list refreshed by a key keeps the focus on its button (ADE-726)",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await addLateAnswers(page);
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...terminal,
+        agent: {
+          ...terminal.agent!,
+          session: { ...terminal.agent!.session, resumable: true },
+          notes: [],
+        },
+      },
+      epoch,
+      at,
+      accounts: [subscription],
+      catalogState: "current",
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    await header
+      .getByRole("button", { name: "Заменить агента…", exact: true })
+      .click();
+    const form = header.getByRole("form", { name: "Заменить агента" });
+    const time = form.getByText(/^Список на /);
+    // While it refreshes, it goes by the other name.
+    const refresh = form.getByRole("button", {
+      name: /^(Обновить|Обновляем…)$/,
+    });
+    await expect(refresh).toBeVisible();
+    const before = (await time.textContent())!;
+
+    // The same list, read ten minutes later.
+    await answerWith(page, "account.model_options_refresh", {
+      default_model: "claude-opus-5-5",
+      models: [{ id: "opus", output_micros_per_mtok: null, efforts: ["high"] }],
+      efforts: ["high"],
+      catalog: {
+        account_id: accountId,
+        account_kind: "api_key",
+        source: "vendor_api",
+        fetched_at: "2026-12-17T15:47:00.000Z",
+        stale_at: "2026-12-17T15:52:00.000Z",
+        published_on: null,
+        refreshable: true,
+        status: "ready",
+        error: null,
+      },
+    });
+    await form.getByRole("combobox", { name: "Модель", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    await expect(refresh).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(time).not.toHaveText(before);
+    await expect(refresh).toBeFocused();
+  },
+);
 
 for (const width of [390, 1024, 1200, 1440, 1974]) {
   test(`replacement lists align below their fields at ${width}px`, async ({

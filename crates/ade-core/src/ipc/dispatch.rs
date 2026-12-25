@@ -206,6 +206,8 @@ impl Call {
                 | Request::ReviewAllowSameMaker(_)
                 | Request::TaskPolicySet(_)
                 | Request::TaskPolicyGet(_)
+                | Request::StrictnessGet(_)
+                | Request::StrictnessSet(_)
                 | Request::TaskCreate(_)
                 | Request::ProjectRegister(_)
                 | Request::ProjectRemove(_)
@@ -301,6 +303,7 @@ impl Service {
             || (crate::wire::accounts::PLAN_OPS.contains(&op.as_str()) && !features.account_plan)
             || (op == crate::wire::tasks::DIFF_OP && !features.task_diff)
             || (op == crate::wire::tasks::NOT_DONE_OP && !features.not_done)
+            || (crate::wire::strictness::OPS.contains(&op.as_str()) && !features.strictness)
             || (crate::wire::worktrees::CLEANUP_OPS.contains(&op.as_str())
                 && !features.worktree_cleanup)
             || (op == crate::wire::worktrees::CHANGES_OP && !features.worktree_changes)
@@ -339,6 +342,18 @@ impl Service {
                         return Err(DecodeError::InvalidArgument {
                             id,
                             pointer: "/args/not_done".into(),
+                        });
+                    }
+                    if !features.strictness
+                        && match &request {
+                            Request::TaskCreate(call) => call.args.target.is_some(),
+                            Request::TaskUpdate(call) => call.args.target.is_some(),
+                            _ => false,
+                        }
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: "/args/target".into(),
                         });
                     }
                     if !sandbox
@@ -940,6 +955,8 @@ impl Service {
                     | Request::WorktreeCreate(_)
                     | Request::WorktreeRemove(_)
                     | Request::ControlSessionOpen(_)
+                    | Request::TaskDispatch(_)
+                    | Request::ReviewAllowSameMaker(_)
             )
         {
             return Err(unsupported(op));
@@ -2041,6 +2058,7 @@ fn dispatch_module(
             store,
             receipt.ok_or_else(internal)?,
             &call.args,
+            features.features.strictness,
         ),
         Request::ProjectCreateChooseAccount(call) => crate::projects::create::choose_account(
             service,
@@ -2059,8 +2077,13 @@ fn dispatch_module(
         }
         Request::ProjectRegister(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
+            let register = if features.features.strictness {
+                crate::projects::register_with_step
+            } else {
+                crate::projects::register
+            };
             service.with_git_context(store, |context| {
-                git_response(crate::projects::register(
+                git_response(register(
                     context,
                     service.platform.paths.as_ref(),
                     request,

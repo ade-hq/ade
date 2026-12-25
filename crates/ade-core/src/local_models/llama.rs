@@ -11,7 +11,7 @@ use std::{
 use ade_platform::{Environment, HostOs, Platform, host_os};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, sync::watch};
 
 use crate::{
     runtime_packages::{
@@ -26,7 +26,7 @@ use crate::{
 
 use super::{
     busy, invalid,
-    managed::{LLAMA_SLOT, ManagedView, Transition, llama_pin},
+    managed::{LLAMA_SLOT, ManagedView, Transition, llama_pin, stop_start},
     reviewed,
 };
 
@@ -114,6 +114,8 @@ pub(crate) struct LlamaView {
     runtime: ManagedView,
     models: Vec<ModelView>,
     loaded_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    starting_model: Option<String>,
     download: Option<DownloadView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     running: Option<RunningView>,
@@ -241,6 +243,10 @@ impl DownloadStage {
 #[derive(Default)]
 struct Activity {
     transition: Option<Transition>,
+    /// Ends the start in progress. Taken by the first Stop.
+    stop: Option<watch::Sender<bool>>,
+    /// The model of the start in progress, also while Stop ends it.
+    starting: Option<&'static Profile>,
     install: Option<InstallJob>,
     download: Option<Download>,
     loaded: Option<Loaded>,
@@ -305,6 +311,7 @@ impl Llama {
                 .loaded
                 .as_ref()
                 .map(|loaded| loaded.profile.name.clone()),
+            starting_model: activity.starting.map(|profile| profile.name.clone()),
             running,
             disk_available_bytes: self.store.model_disk_available(),
             download,
@@ -347,6 +354,7 @@ impl Llama {
             can_rollback: inventory.previous.is_some(),
             process,
             transition: activity.transition,
+            can_stop: activity.stop.is_some(),
             install,
             failure,
         }
@@ -371,6 +379,12 @@ impl Llama {
                     download.cancel();
                 }
                 return Ok(());
+            }
+            C::Stop => {
+                let activity = &mut *activity;
+                if stop_start(&mut activity.transition, &mut activity.stop) {
+                    return Ok(());
+                }
             }
             _ => {}
         }
@@ -475,6 +489,9 @@ impl Llama {
             C::Stop => Transition::Stopping,
             _ => Transition::Starting,
         });
+        let (stop_sender, stop) = watch::channel(false);
+        activity.stop = launch.is_some().then_some(stop_sender);
+        activity.starting = launch.as_ref().map(|(_, model)| model.profile);
         drop(activity);
         let state = self.activity.clone();
         let supervisor = self.supervisor.clone();
@@ -484,16 +501,17 @@ impl Llama {
             let mut supervisor = supervisor.lock().expect("llama-server supervisor");
             let mut loaded = fallback.clone();
             let mut rejected = None;
-            let result = supervisor.stop().and_then(|()| {
+            let mut result = supervisor.stop().and_then(|()| {
                 loaded = None;
                 let Some((which, mut model)) = launch else {
                     return Ok(());
                 };
-                match handle.block_on(model.start(&mut supervisor, which, &home)) {
+                match handle.block_on(model.start(&mut supervisor, which, &stop, &home)) {
                     Ok(()) => {
                         loaded = Some(model);
                         Ok(())
                     }
+                    Err(Failure::Cancelled) => Err(Failure::Cancelled),
                     Err(failure) => {
                         if has_active
                             && matches!(which, StartPackage::Staged)
@@ -501,28 +519,44 @@ impl Llama {
                         {
                             rejected = staged_version;
                         }
-                        loaded = fallback.and_then(|mut previous| {
-                            handle
-                                .block_on(previous.start(
-                                    &mut supervisor,
-                                    StartPackage::Active,
-                                    &home,
-                                ))
-                                .ok()?;
-                            Some(previous)
-                        });
+                        // After Stop nothing is started, and a child that could not be ended keeps
+                        // its failure.
+                        if let Some(mut previous) = fallback.filter(|_| !*stop.borrow()) {
+                            state.lock().expect("llama-server activity").starting =
+                                Some(previous.profile);
+                            match handle.block_on(previous.start(
+                                &mut supervisor,
+                                StartPackage::Active,
+                                &stop,
+                                &home,
+                            )) {
+                                Ok(()) => loaded = Some(previous),
+                                Err(Failure::Cancelled) => return Err(Failure::Cancelled),
+                                Err(_) => {}
+                            }
+                        }
                         Err(failure)
                     }
                 }
             });
-            drop(supervisor);
+            // The lock settles a Stop that meets the end of the start: it is seen here, or it
+            // finds no transition and is an ordinary stop.
             let mut activity = state.lock().expect("llama-server activity");
-            activity.loaded = loaded;
+            if *stop.borrow() {
+                drop(activity);
+                result = supervisor.end_start(result);
+                activity = state.lock().expect("llama-server activity");
+            }
+            drop(supervisor);
+            let cancelled = result == Err(Failure::Cancelled);
+            activity.loaded = loaded.filter(|_| !cancelled);
             if rejected.is_some() {
                 activity.rejected = rejected;
             }
-            activity.failure = result.err();
+            activity.failure = result.err().filter(|_| !cancelled);
             activity.transition = None;
+            activity.stop = None;
+            activity.starting = None;
         });
         Ok(())
     }
@@ -615,6 +649,7 @@ impl Loaded {
         &mut self,
         supervisor: &mut Supervisor,
         which: StartPackage,
+        stop: &watch::Receiver<bool>,
         home: &Path,
     ) -> Result<(), Failure> {
         let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -646,7 +681,7 @@ impl Loaded {
         let probe = client.get(format!("{origin}/props")).bearer_auth(&self.key);
         let name = &self.profile.name;
         supervisor
-            .start(which, args, env, |package| async move {
+            .start_until(stop, which, args, env, |package| async move {
                 loop {
                     let request = probe.try_clone().expect("readiness request without a body");
                     if let Some(props) = probe_props(request).await {

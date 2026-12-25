@@ -6,6 +6,15 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+/// How long a command of the agent's own holds a stop back (control.md 7.1). One that never ends,
+/// such as a development server, does not count for longer.
+const HOLDS_FOR: i64 = 60 * 60_000;
+
+/// When a command that has run since `since` holds nothing back any more; `None` once that is past.
+pub(crate) fn holds_until(since: i64, at: i64) -> Option<i64> {
+    Some(since.saturating_add(HOLDS_FOR)).filter(|until| *until > at)
+}
+
 /// How the last turn ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -234,6 +243,21 @@ impl Turn {
             .filter(|task| task.kind == TaskKind::Command)
             .map(|task| task.since)
             .min()
+    }
+
+    /// Since when a command, a subagent or a monitor of the agent's own goes on after the turn, the
+    /// youngest of several: each has its own hour (control.md 7.1). `left` is what the tab's
+    /// processes say where the client names none; they count from the end of the turn. A wake-up has
+    /// no start and is none.
+    pub(crate) fn work_since(&self, left: OwnWork) -> Option<i64> {
+        let end = self.end.as_ref()?;
+        self.named
+            .tasks
+            .iter()
+            .filter(|task| !task.listens)
+            .map(|task| task.since)
+            .max()
+            .or_else(|| (left == OwnWork::GoesOn).then_some(end.at))
     }
 
     /// When the client wakes itself up after the turn, the first time that it names.

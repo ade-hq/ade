@@ -7,6 +7,7 @@ use crate::{
     control::approvals::Request as ApprovalRequest,
     ipc::{Caller, receipts},
     store::{Change, GenerationState, tasks::dispatch_queue::QueuedDispatch},
+    strictness,
     tasks::{
         self, chain, dispatch_queue,
         independence::{Authors, Pool},
@@ -206,12 +207,13 @@ impl Manager {
                 .then(|| Authors::new(&list).vendors)
             };
             let pool = authors
-                .map(|authors| Pool::read(service, &entry.principal, &project_id, &authors))
+                .map(|authors| Pool::read(service, &entry.principal, &task, &authors))
                 .transpose()?;
             (subject, pool)
         } else {
             (None, None)
         };
+        let checks = strictness::checks_of_task(service, shared, &args.task_id);
         let prompt = {
             let store = shared.lock().expect("store poisoned");
             roles::task_dispatch_for_start(
@@ -223,10 +225,11 @@ impl Manager {
                 &row,
                 subject.clone(),
                 review_pool.as_ref(),
+                checks,
             )?
             .prompt
         };
-        let mut launch = roles::plan_role(
+        let mut launch = roles::plan_start(
             service,
             role,
             row,
@@ -241,6 +244,8 @@ impl Manager {
                 gated: true,
                 codex_rights: None,
             },
+            None,
+            Some(&args),
         )?;
         launch.task_start = Some(TaskStart {
             caller,
@@ -248,6 +253,7 @@ impl Manager {
             subject,
             prompt: prompt.clone(),
             review_pool,
+            checks,
             queued: Some((entry.view.op_id.clone(), entry.approval_revision.clone())),
         });
         launch.approval =

@@ -2,9 +2,16 @@
 // accounts.md 4.4). A wrong line names a limit the core did not stop the role
 // for, or keeps a stop on screen after its window reset.
 import { describe, expect, test } from "vitest";
+import { en } from "../i18n/en";
+import { ru } from "../i18n/ru";
 import { strings } from "../strings";
 import type { Common_AccountGateStop } from "../ipc/wire.generated";
-import { nextGateReset, roleGateLine, type RoleGate } from "./gates";
+import {
+  commandWaitLine,
+  nextGateReset,
+  roleGateLine,
+  type RoleGate,
+} from "./gates";
 
 const now = Date.parse("2026-12-10T10:00:00.000Z");
 const reset = "2026-12-10T14:00:00.000Z";
@@ -52,5 +59,25 @@ describe("the role header's gate line", () => {
     expect(roleGateLine(shareStop, [unknownCeiling], after)).toBe(
       text.ceilingUnknown(90),
     );
+  });
+
+  test("adds until when the stop waits for the agent's own command", () => {
+    const today = new Date();
+    today.setHours(15, 40, 0, 0);
+    const until = today.toISOString();
+    expect(ru.accounts.gate.waitsForCommand(until)).toBe(
+      "Агент ждёт свою фоновую команду, adehq остановит его не позже 15:40.",
+    );
+    expect(en.accounts.gate.waitsForCommand(until)).toBe(
+      "The agent is waiting for its background command; adehq will stop it by 15:40.",
+    );
+
+    const reason = text.ceilingReached(90, reset);
+    const waits = text.waitsForCommand(until);
+    const due = today.getTime();
+    expect(commandWaitLine(reason, until, due - 1)).toBe(`${reason}. ${waits}`);
+    expect(commandWaitLine(null, until, due - 1)).toBe(waits);
+    expect(commandWaitLine(reason, until, due)).toBe(reason);
+    expect(commandWaitLine(reason, undefined, due - 1)).toBe(reason);
   });
 });

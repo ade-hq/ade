@@ -13,7 +13,7 @@ use ade_core::wire::{
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
     lan, local_models, meetings, projects, remote,
     requests::EmptyArgs,
-    search, session, sprints, tasks,
+    search, session, sprints, strictness, tasks,
     telemetry::ProjectCiResponse,
     terminals, usage, worktrees,
 };
@@ -251,6 +251,12 @@ fn response(example: &Example) -> Value {
         }
         "tasks.schema.json#/$defs/task_policy_set_response" => {
             round_trip::<Success<tasks::TaskPolicyResult>>(example)
+        }
+        "tasks.schema.json#/$defs/strictness_get_response" => {
+            round_trip::<Success<strictness::StrictnessGetResult>>(example)
+        }
+        "tasks.schema.json#/$defs/strictness_set_response" => {
+            round_trip::<Success<strictness::StrictnessSetResult>>(example)
         }
         "tasks.schema.json#/$defs/mail_send_response" => {
             round_trip::<Success<tasks::MailResult>>(example)

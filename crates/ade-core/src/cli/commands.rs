@@ -29,6 +29,15 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
         Command::Settings(ref command) => {
             return command.execute(client, project.as_deref(), args.json).await;
         }
+        Command::Strictness(ref command) => {
+            return command
+                .execute(
+                    client,
+                    project.as_deref().expect("strictness project"),
+                    &args,
+                )
+                .await;
+        }
         Command::RoleWrite(ref command) => {
             return roles::execute(
                 client,
@@ -223,6 +232,7 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
         | Command::Pick(_)
         | Command::OwnerPages(_)
         | Command::Settings(_)
+        | Command::Strictness(_)
         | Command::Merge(_) => {
             unreachable!("handled before the read commands")
         }

@@ -431,7 +431,7 @@ Credential variables (for accounts.md 1.7). Two routes move an Antigravity reque
 
 ### 4.6 The introduction of a single agent
 
-Every role's launch carries the lines on how agents work ([strictness.md](strictness.md) 5), by the step below. A project's one agent can have an introduction as well (projects.md 1.2), which stands before them. It is no prompt: `prompt_passed` stays as it was and no turn starts. The step `LaunchPlan::introduce` adds it to a finished plan, at a start, a resume, a relaunch and the new session of a handover alike, because no client's saved session can be relied on to bring it back.
+Every role's launch carries the lines on how agents work ([strictness.md](strictness.md) 5), by the step below. Where a strictness step is in force its lines follow them, read anew at each launch. When the step cannot be read the role starts without its lines, and the trace says `introduction.step_unreadable`. A project's one agent can have an introduction as well (projects.md 1.2), which stands before them. It is no prompt: `prompt_passed` stays as it was and no turn starts. The step `LaunchPlan::introduce` adds it to a finished plan, at a start, a resume, a relaunch and the new session of a handover alike, because no client's saved session can be relied on to bring it back.
 
 | Client | How it is passed | Notes |
 | --- | --- | --- |

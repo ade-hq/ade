@@ -3,9 +3,12 @@ use crate::{
         approvals::{Checked, Request, Terms},
         consent,
     },
+    strictness,
+    tasks::vendors::vendor,
     wire::{
         accounts::ResolveArgs,
         control::{ControlApprovalReason, ControlSet},
+        tasks::TaskRef,
     },
 };
 
@@ -55,6 +58,8 @@ pub(in crate::pty::lifecycle) struct LaunchApproval {
     pub new_role: bool,
     pub managed: bool,
     pub prompt: Option<String>,
+    /// The review that starts under an exception for the same maker, and why.
+    pub same_maker: Option<(String, String)>,
     pub checked: Option<Checked>,
 }
 
@@ -113,6 +118,20 @@ impl LaunchApproval {
             )
         {
             terms.reasons.push(ControlApprovalReason::StandingRole);
+        }
+        if let Some((task_id, why)) = &self.same_maker {
+            let reference = TaskRef::Id {
+                task_id: task_id.clone(),
+            };
+            let task = store
+                .task(&reference)
+                .map_err(store_failure)?
+                .ok_or_else(|| not_found("task", task_id))?;
+            let maker = vendor(role.client, role.model.as_deref());
+            if let Some(asked) = strictness::same_maker(store, &task, &[maker], why)? {
+                subject.same_maker = Some(asked);
+                terms.reasons.push(ControlApprovalReason::Strictness);
+            }
         }
         if let Some(selection) = &self.selection {
             let (id, _) = crate::accounts::select(store, selection)?;

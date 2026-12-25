@@ -10,6 +10,14 @@ pub(crate) struct MergeRead<'a> {
     pub(crate) path: &'a Path,
 }
 
+/// Where a target branch is here: with a remote as last fetched from it.
+pub(crate) fn fetched_ref(target: &TaskTarget) -> String {
+    match &target.remote {
+        Some(remote) => format!("refs/remotes/{remote}/{}", target.branch),
+        None => format!("refs/heads/{}", target.branch),
+    }
+}
+
 impl MergeRead<'_> {
     fn read(&self, args: &[&str]) -> Result<GitOutput, Error> {
         run_git_read(
@@ -62,6 +70,44 @@ impl MergeRead<'_> {
         Ok(None)
     }
 
+    /// Where branches of these names are: with None in this repository, else on that remote, as last
+    /// fetched.
+    pub(crate) fn branches<'n>(
+        &self,
+        names: &[&'n str],
+    ) -> Result<Vec<(&'n str, Option<String>)>, Error> {
+        // Without a pattern Git would list every ref.
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let patterns: Vec<_> = (names.iter())
+            .flat_map(|name| {
+                [
+                    format!("refs/heads/{name}"),
+                    format!("refs/remotes/*/{name}"),
+                ]
+            })
+            .collect();
+        let mut args = vec!["for-each-ref", "--format=%(refname)"];
+        args.extend(patterns.iter().map(String::as_str));
+        let listed = self.read(&args)?.checked()?;
+        let listed = String::from_utf8_lossy(&listed);
+        let place = |reference: &str, name: &str| {
+            if reference.strip_prefix("refs/heads/") == Some(name) {
+                return Some(None);
+            }
+            let remote = reference.strip_prefix("refs/remotes/")?;
+            let remote = remote.strip_suffix(name)?.strip_suffix('/')?;
+            // `origin/release/try` is the branch `release/try` and no `try`.
+            (!remote.contains('/')).then(|| Some(remote.to_owned()))
+        };
+        Ok((listed.lines())
+            .flat_map(|reference| {
+                (names.iter()).filter_map(move |name| Some((*name, place(reference, name)?)))
+            })
+            .collect())
+    }
+
     pub(crate) fn is_ancestor(&self, base: &str, head: &str) -> Result<bool, Error> {
         let output = self.read(&["merge-base", "--is-ancestor", base, head])?;
         if output.exit_code() == Some(1) {
@@ -94,10 +140,7 @@ impl MergeRead<'_> {
         target: &TaskTarget,
         commit: &str,
     ) -> Result<Option<String>, Error> {
-        let reference = match &target.remote {
-            Some(remote) => format!("refs/remotes/{remote}/{}", target.branch),
-            None => format!("refs/heads/{}", target.branch),
-        };
+        let reference = fetched_ref(target);
         let exists = self.read(&["reflog", "exists", &reference])?;
         if exists.exit_code() == Some(1) {
             return Ok(None);
@@ -113,6 +156,24 @@ impl MergeRead<'_> {
             .nth(1)
             .map(oid)
             .transpose()
+    }
+
+    /// Whether a commit has a workflow file where GitHub looks for them.
+    pub(crate) fn has_workflow(&self, commit: &str) -> Result<bool, Error> {
+        let listed = self
+            .read(&[
+                "ls-tree",
+                "--full-tree",
+                "--name-only",
+                "-z",
+                commit,
+                "--",
+                ".github/workflows/",
+            ])?
+            .checked()?;
+        Ok(listed
+            .split(|&byte| byte == 0)
+            .any(|path| path.ends_with(b".yml") || path.ends_with(b".yaml")))
     }
 
     pub(crate) fn tree(&self, commit: &str) -> Result<String, Error> {

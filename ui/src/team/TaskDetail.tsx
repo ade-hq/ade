@@ -259,7 +259,11 @@ function CheckResults(props: { task: Task; checks: Checks | null }) {
       fallback={
         <Show when={!denied()}>
           <p class="muted">
-            {props.task.ci ? detail.ciState[props.task.ci] : detail.checksNone}
+            {props.task.ciReason === "no_checks"
+              ? detail.noChecks
+              : props.task.ci
+                ? detail.ciState[props.task.ci]
+                : detail.checksNone}
           </p>
         </Show>
       }
@@ -336,9 +340,11 @@ function partLines(session: TeamSession, task: Task) {
       ? detail.standing.short[task.ciStanding.state]
       : task.checks
         ? detail.checkStatus[task.checks.status]
-        : task.ci
-          ? detail.ciShort[task.ci]
-          : detail.checksNone,
+        : task.ciReason === "no_checks"
+          ? detail.noChecks
+          : task.ci
+            ? detail.ciShort[task.ci]
+            : detail.checksNone,
     merge:
       failing > 0
         ? detail.failing(failing)

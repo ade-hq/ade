@@ -7,9 +7,11 @@ use super::{
     error, internal, invalid, not_found, now, roles, store_failure, terminal,
 };
 use crate::{
+    agents::turn_end::holds_until,
     control::approvals::{Request, Terms},
     ipc::{Caller, Fault, control::grants::check_role_mutation},
     pty::{input::Writer, rest::Rest},
+    supervisor::timestamp,
     wire::{
         agents::{AdapterHandoverRunning, AdapterRole},
         common::{Error, ErrorCode, Principal},
@@ -178,6 +180,15 @@ impl Manager {
                     key: role.key,
                     reason,
                     until,
+                    command_since: None,
+                    error: None,
+                }),
+                Ok(Reaped::Runs { since, until }) => result.kept.push(ControlKept {
+                    role_id: role.id,
+                    key: role.key,
+                    reason: Reason::Background,
+                    until: Some(timestamp(until)),
+                    command_since: Some(timestamp(since)),
                     error: None,
                 }),
                 Err(error) => result.kept.push(ControlKept {
@@ -185,6 +196,7 @@ impl Manager {
                     key: role.key,
                     reason: Reason::Failed,
                     until: None,
+                    command_since: None,
                     error: Some(Error {
                         code: serde_json::to_value(error.code)
                             .expect("code serializes")
@@ -232,7 +244,7 @@ impl Manager {
                 return Ok(why);
             }
             let _pass = policy.pass(service)?;
-            if let Some(why) = self.reap_rest(&store, role, &session, dry_run)? {
+            if let Some(why) = self.reap_rest(service, &store, role, &session, policy)? {
                 return Ok(why);
             }
         }
@@ -297,10 +309,11 @@ impl Manager {
 
     fn reap_rest(
         &self,
+        service: &Service,
         store: &Store,
         role: &AdapterRole,
         session: &Session,
-        dry_run: bool,
+        policy: &Policy<'_>,
     ) -> Result<Option<Reaped>> {
         if session.moving().is_some()
             || role
@@ -320,13 +333,24 @@ impl Manager {
         {
             return Ok(Some(Reaped::Keep(Reason::Busy, None)));
         }
-        let rest = store
+        let adapter = store
             .claude_generation(&session.id, process.generation)
             .map_err(store_failure)?;
-        let rest = rest
+        let rest = adapter
             .as_ref()
             .map(|adapter| self.role_rest(&session.id, adapter));
-        Ok(fence_rest(rest, &process.writer, dry_run).map(|reason| Reaped::Keep(reason, None)))
+        // The client confirms idle beside a command of the agent too (control.md 7.1). By the
+        // journal every task of the role is closed, so nobody waits for the command then.
+        if !policy.journal
+            && let Some(adapter) = &adapter
+            && matches!(rest, Some(Rest::Ready { .. }))
+            && let Some(since) = process.work_since(service, adapter, &session.id)
+            && let Some(until) = holds_until(since, now())
+        {
+            return Ok(Some(Reaped::Runs { since, until }));
+        }
+        Ok(fence_rest(rest, &process.writer, policy.dry_run)
+            .map(|reason| Reaped::Keep(reason, None)))
     }
 }
 
@@ -345,6 +369,11 @@ fn fence_rest(rest: Option<Rest<'_>>, writer: &Writer, dry_run: bool) -> Option<
 enum Reaped {
     Done(StopOutcome),
     Keep(Reason, Option<String>),
+    /// A command of the agent's own runs and keeps the role until then.
+    Runs {
+        since: i64,
+        until: i64,
+    },
 }
 
 fn candidates(

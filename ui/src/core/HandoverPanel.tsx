@@ -117,7 +117,7 @@ function limitLine(account: Common_Account, now: number): string | undefined {
     return text.limitLine(strings.terminal.role.limitReached);
   const used = windows.flatMap((window) => window.used_percent ?? []);
   return used.length
-    ? text.limitLine(strings.overview.percent(Math.max(...used)))
+    ? text.limitLine(strings.percentOf(Math.max(...used)))
     : undefined;
 }
 

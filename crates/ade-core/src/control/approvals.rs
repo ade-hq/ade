@@ -14,7 +14,8 @@ use uuid::Uuid;
 use crate::{
     events::ConnectionId,
     ipc::{Caller, Fault, error, internal, not_found, receipts::requester},
-    store::{Millis, OperationRequest, Store, hash_arguments},
+    store::{Change, Millis, OperationRequest, Store, hash_arguments},
+    strictness,
     supervisor::{Service, now, timestamp},
     wire::{
         JsonObject,
@@ -24,7 +25,7 @@ use crate::{
             ApprovalRequiredDetails, ApprovalResult, ApprovalWaitArgs, ControlApproval,
             ControlApprovalInvalidReason as Invalid, ControlApprovalReason as Reason,
             ControlApprovalState as State, ControlApprovalSubject, ControlDecision,
-            ControlReceiptRequester, ControlRequester, ControlTerms,
+            ControlReceiptRequester, ControlRequester, ControlStrictness, ControlTerms,
         },
         events::SubscriptionData,
     },
@@ -357,6 +358,54 @@ impl Approvals {
         Err(refusal)
     }
 
+    /// Nobody waits any more for an answer about the step of this branch, when the branch holds what
+    /// the PM named last.
+    pub(crate) fn proposal_held(&self, service: &Service, project: &str, branch: &str) {
+        self.forget_proposals(service, project, branch, None);
+    }
+
+    /// `kept`: the request that asks now, and what a yes to it would change by what counts now.
+    fn forget_proposals(
+        &self,
+        service: &Service,
+        project: &str,
+        branch: &str,
+        kept: Option<(&Key, &ControlStrictness)>,
+    ) {
+        let mut entries = self.entries.lock().expect("approvals poisoned");
+        for entry in entries.values_mut().filter(|entry| {
+            let proposed = entry.card.subject.terms.strictness.as_ref();
+            entry.card.state == State::Pending
+                && entry.card.project_id.as_deref() == Some(project)
+                && proposed.is_some_and(|proposed| {
+                    proposed.branch == branch && kept != Some((&entry.key, proposed))
+                })
+        }) {
+            transition(service, entry, State::Expired, now());
+        }
+    }
+
+    /// Asks the person about the step of a branch, and gives the refusal that says so. A newer
+    /// proposal takes the place of the one before, so that no card for an older wish is left. The same
+    /// one keeps its card as long as the card still says what a yes would change.
+    pub(crate) fn propose(
+        &self,
+        service: &Arc<Service>,
+        store: &Store,
+        request: &Request,
+        terms: Terms,
+    ) -> Error<ErrorCode> {
+        if let Some(proposed) = &terms.subject.terms.strictness {
+            let kept = request.key.as_ref().map(|key| (key, proposed));
+            self.forget_proposals(service, &terms.project, &proposed.branch, kept);
+        }
+        // The yes itself sets the step, so no request ever goes through with one.
+        match self.check(service, store, request, terms) {
+            Ok(_) => internal(),
+            Err(refusal) => refusal,
+        }
+    }
+
     pub(crate) fn consume(&self, service: &Service, checked: &Checked) {
         if let Some(id) = &checked.id {
             self.set_state(service, id, State::Used);
@@ -411,7 +460,7 @@ impl Approvals {
         args: &ApprovalDecideArgs,
     ) -> Result<ApprovalResult> {
         let store = service.store_handle().ok_or_else(internal)?;
-        let _store = store.lock().expect("store poisoned");
+        let mut store = store.lock().expect("store poisoned");
         let _pass = service
             .lan
             .fence
@@ -431,9 +480,14 @@ impl Approvals {
                 json!({"state": entry.card.state}),
             ));
         }
-        let state = match args.decision {
-            ControlDecision::Approve => State::Approved,
-            ControlDecision::Deny => State::Denied,
+        let state = match (args.decision, &entry.card.subject.terms.strictness) {
+            (ControlDecision::Deny, _) => State::Denied,
+            (ControlDecision::Approve, None) => State::Approved,
+            (ControlDecision::Approve, Some(proposed)) => {
+                let (proposed, project) = (proposed.clone(), entry.card.project_id.clone());
+                let project = project.ok_or_else(internal)?;
+                return press(service, &mut store, entry, &project, &proposed, at);
+            }
         };
         transition(service, entry, state, at);
         Ok(ApprovalResult {
@@ -528,6 +582,46 @@ impl Wait {
             }
         }
     }
+}
+
+/// The yes to a proposed step sets it at once, in the person's name: the command that asked may
+/// have given up long before (strictness.md 4).
+fn press(
+    service: &Service,
+    store: &mut Store,
+    entry: &mut Entry,
+    project: &str,
+    proposed: &ControlStrictness,
+    at: Millis,
+) -> Result<ApprovalResult> {
+    let branch = proposed.branch.as_str();
+    let now = strictness::proposed(store, project, branch, proposed.step);
+    if now.map_err(|_| internal())? != *proposed {
+        transition(service, entry, State::Expired, at);
+        let changed = vec!["strictness".into()];
+        return Err(invalid(
+            &entry.card.id,
+            Invalid::TermsChanged,
+            Some(changed),
+        ));
+    }
+    let step = strictness::accepted(store, project, proposed.step, at)?;
+    let change = Change::SetStrictness {
+        project,
+        branch: Some(branch),
+        strictness: step.as_ref(),
+    };
+    store.apply(&[change]).map_err(|_| internal())?;
+    transition(service, entry, State::Used, at);
+    service.hub.publish(
+        SubscriptionData::StrictnessUpdated {
+            project_id: project.into(),
+        },
+        None,
+    );
+    Ok(ApprovalResult {
+        approval: entry.card.clone(),
+    })
 }
 
 fn token<'a>(

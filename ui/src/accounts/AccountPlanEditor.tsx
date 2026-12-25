@@ -826,5 +826,5 @@ export function AccountPlanEditor(props: {
 }
 
 function formatPercent(value: number | null) {
-  return value === null ? text.unlimited : `${strings.number(value)} %`;
+  return value === null ? text.unlimited : strings.percentOf(value);
 }

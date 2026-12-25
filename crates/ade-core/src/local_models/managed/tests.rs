@@ -37,6 +37,10 @@ fn serve_fixture() {
     assert_ne!(address.port(), 11434);
     let listener = std::net::TcpListener::bind(address).unwrap();
     listener.set_nonblocking(true).unwrap();
+    let hang = home.join(format!("hang-{version}"));
+    if hang.exists() {
+        hang_with_a_helper(&home, &hang);
+    }
     let crash = home.join("crash");
     while !crash.exists() {
         match listener.accept() {
@@ -48,6 +52,43 @@ fn serve_fixture() {
         }
     }
     std::process::exit(37);
+}
+
+/// A start that hangs: the port is taken and nobody answers. The program has a helper process,
+/// as Ollama has its runners. Each holds the lock of its own file for as long as it lives.
+fn hang_with_a_helper(home: &Path, hang: &Path) {
+    const HELPER: &str = "ADE_OLLAMA_FIXTURE_HELPER";
+    let wait = || {
+        while hang.exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    if std::env::var_os(HELPER).is_some() {
+        let life = std::fs::File::create(home.join("helper-life")).unwrap();
+        life.lock().unwrap();
+        wait();
+        return;
+    }
+    let life = std::fs::File::create(home.join("program-life")).unwrap();
+    life.lock().unwrap();
+    let free = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = free.local_addr().unwrap();
+    drop(free);
+    let mut helper = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(std::env::args_os().skip(1))
+        .env(HELPER, "1")
+        .env("OLLAMA_HOST", address.to_string())
+        .spawn()
+        .unwrap();
+    wait();
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+}
+
+/// Whether the fixture process that locks this file is alive.
+fn alive(life: &Path) -> bool {
+    std::fs::File::open(life)
+        .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
 }
 
 fn fixture_response(socket: std::net::TcpStream, version: &str) {
@@ -547,4 +588,119 @@ fn the_launch_environment_keeps_a_private_home_on_each_system() {
         assert!(value("USERPROFILE").is_none());
         assert_eq!(value("PATH"), Some(OsStr::new("/usr/bin:/bin")));
     }
+}
+
+/// Waits until the start hangs with both its processes, and checks that Stop is offered.
+async fn wait_for_hang(registry: &Registry) {
+    let home = registry.managed.as_ref().unwrap().home();
+    let hanging = wait_for(registry, |view| {
+        view.can_stop && alive(&home.join("program-life")) && alive(&home.join("helper-life"))
+    })
+    .await;
+    assert!(matches!(hanging.transition, Some(Transition::Starting)));
+}
+
+/// Stops a hanging start, twice as two devices can, and checks that nothing is left of it.
+async fn stop_hanging(registry: &Registry, platform: &Platform) -> ManagedView {
+    command(registry, platform, Action::StopManaged);
+    command(registry, platform, Action::StopManaged);
+    let stopped = wait_for(registry, |view| view.transition.is_none()).await;
+    let home = registry.managed.as_ref().unwrap().home();
+    assert!(!alive(&home.join("program-life")));
+    assert!(!alive(&home.join("helper-life")));
+    assert_eq!(stopped.process, ProcessState::Stopped);
+    assert_eq!(stopped.failure, None);
+    assert!(!stopped.can_stop);
+    assert!(!registry.view().using_managed);
+    stopped
+}
+
+async fn wait_for_version(registry: &Registry, expected: &str) {
+    wait_for(
+        registry,
+        |view| matches!(&view.process, ProcessState::Running { version } if version == expected),
+    )
+    .await;
+}
+
+/// Version 1.0 runs and the update, which advertises `advertised`, is staged.
+async fn running_with_an_update(platform: &Platform, advertised: &str) -> Registry {
+    let pin = package("1.0", "1.0", false).await;
+    let mut registry = supported(platform, pin.clone());
+    install(&mut registry, platform, pin).await;
+    command(&registry, platform, Action::StartManaged);
+    wait_for_version(&registry, "1.0").await;
+    command(&registry, platform, Action::StopManaged);
+    wait_for(&registry, |view| view.transition.is_none()).await;
+    let update = package("2.0", advertised, false).await;
+    install(&mut registry, platform, update).await;
+    command(&registry, platform, Action::StartManaged);
+    wait_for_version(&registry, "1.0").await;
+    registry
+}
+
+#[tokio::test]
+async fn stop_ends_a_hanging_start_and_the_same_package_starts_again() {
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let pin = package("1.0", "1.0", false).await;
+    let mut registry = supported(&platform, pin.clone());
+    install(&mut registry, &platform, pin).await;
+    let home = registry.managed.as_ref().unwrap().home();
+    platform.paths.ensure_private_dir(&home).unwrap();
+    let hang = home.join("hang-1.0");
+    std::fs::write(&hang, []).unwrap();
+    command(&registry, &platform, Action::StartManaged);
+    wait_for_hang(&registry).await;
+    let stopped = stop_hanging(&registry, &platform).await;
+    assert!(stopped.installed_version.is_none());
+    assert_eq!(stopped.staged_version.as_deref(), Some("1.0"));
+
+    std::fs::remove_file(hang).unwrap();
+    command(&registry, &platform, Action::StartManaged);
+    wait_for_version(&registry, "1.0").await;
+    command(&registry, &platform, Action::StopManaged);
+    wait_for(&registry, |view| view.transition.is_none()).await;
+}
+
+#[tokio::test]
+async fn stop_during_an_update_keeps_the_old_version_selected_and_starts_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let registry = running_with_an_update(&platform, "2.0").await;
+    let home = registry.managed.as_ref().unwrap().home();
+    std::fs::write(home.join("hang-2.0"), []).unwrap();
+    command(&registry, &platform, Action::ActivateManaged);
+    wait_for_hang(&registry).await;
+    let stopped = stop_hanging(&registry, &platform).await;
+    assert_eq!(stopped.installed_version.as_deref(), Some("1.0"));
+    assert_eq!(stopped.staged_version.as_deref(), Some("2.0"));
+    assert!(!stopped.staged_failed);
+
+    command(&registry, &platform, Action::StartManaged);
+    wait_for_version(&registry, "1.0").await;
+    command(&registry, &platform, Action::StopManaged);
+    wait_for(&registry, |view| view.transition.is_none()).await;
+}
+
+#[tokio::test]
+async fn stop_during_the_way_back_of_an_update_leaves_the_old_version_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let platform = platform(root.path());
+    let registry = running_with_an_update(&platform, "wrong").await;
+    let home = registry.managed.as_ref().unwrap().home();
+    let hang = home.join("hang-1.0");
+    std::fs::write(&hang, []).unwrap();
+    command(&registry, &platform, Action::ActivateManaged);
+    wait_for_hang(&registry).await;
+    let stopped = stop_hanging(&registry, &platform).await;
+    assert_eq!(stopped.installed_version.as_deref(), Some("1.0"));
+    assert_eq!(stopped.staged_version.as_deref(), Some("2.0"));
+    assert!(stopped.staged_failed);
+
+    std::fs::remove_file(hang).unwrap();
+    command(&registry, &platform, Action::StartManaged);
+    wait_for_version(&registry, "1.0").await;
+    command(&registry, &platform, Action::StopManaged);
+    wait_for(&registry, |view| view.transition.is_none()).await;
 }

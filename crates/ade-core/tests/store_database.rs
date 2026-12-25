@@ -21,7 +21,7 @@ const TABLES: [&str; 6] = [
     "backups",
 ];
 const SCHEMA: &str = include_str!("../src/store/schema.sql");
-const EXPECTED_SCHEMA_VERSION: u64 = 35;
+const EXPECTED_SCHEMA_VERSION: u64 = 36;
 const LAST_BACKUP_VERSION: i64 = EXPECTED_SCHEMA_VERSION as i64 - 1;
 
 struct Fixture {
@@ -198,6 +198,7 @@ fn opens_a_strict_wal_store_under_platform_state() {
             + 2
             + 4
             + 7
+            + 1
             + 1
     );
     assert_eq!(store.installation_id().get_version_num(), 7);
