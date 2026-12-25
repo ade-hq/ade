@@ -861,8 +861,8 @@ export function RoleTabHeader(props: {
       : busyReason()) ??
     (props.terminal.state === "running" ? undefined : text.stopped);
   // Why the session cannot be moved yet (accounts.md 5.2): a move needs the
-  // session idle at the limit. Claude Code may wait for the limit to reset;
-  // Qwen Code does not, and the core checks that nothing reached it since.
+  // session at a limit whose windows are known. That it stands there and that
+  // nothing reached it since only the core can tell, when it is asked.
   const moveReason = () => busyReason() ?? moveBlock();
   /** Why the session cannot move, apart from an operation it waits for. */
   const moveBlock = () => {
@@ -879,9 +879,7 @@ export function RoleTabHeader(props: {
     if (restoreLimit()) return sessionFileReason() ?? noTargetReason();
     if (props.terminal.state !== "running" || agent().state !== "at_limit")
       return text.moveNotAtLimit;
-    if (client === "claude_code" && !agent().idle_confirmed_at)
-      return text.moveWaiting;
-    if (client === "qwen_code" && agent().limit?.kind !== "usage_limit")
+    if (client !== "codex" && agent().limit?.kind !== "usage_limit")
       return text.moveNotAtLimit;
     // The move needs the session's file in the target's reach (accounts.md 5.4).
     const file = sessionFileReason();

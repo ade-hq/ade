@@ -327,6 +327,13 @@ export const moveErrorText: ErrorTexts = (code, details) => {
   // The core does not say which of the two accounts it is.
   if (code === "move_not_supported" && details.reason === "plain_home")
     return text.movePlainHome;
+  if (code === "move_not_supported" && details.reason === "limit_just_reached")
+    return text.moveJustReached;
+  if (
+    code === "move_not_supported" &&
+    details.reason === "continuation_pending"
+  )
+    return text.moveUnproven;
   if (code !== "no_move_target") return undefined;
   const one = details.skipped;
   const reason =

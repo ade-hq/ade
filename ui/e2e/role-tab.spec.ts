@@ -699,8 +699,12 @@ function coreBridge({
                     ev,
                     ok: false,
                     error: {
-                      code: "no_move_target",
-                      message: "the target fails the admission rule",
+                      // Without a skipped account the session itself was refused.
+                      code:
+                        "skipped" in moveRefusal
+                          ? "no_move_target"
+                          : "move_not_supported",
+                      message: "the move is refused",
                       retryable: true,
                       admitted: false,
                       details: moveRefusal,
@@ -4216,44 +4220,74 @@ test.describe("account move", () => {
 
     if (width === 390)
       test(
-        `a session that is not idle at the limit prompt cannot be moved at ${width}px`,
+        `a session at its limit moves without the idle report, or shows why the core refuses at ${width}px`,
         { tag: "@nightly-webkit" },
-        async ({ page }, info) => {
-          await page.setViewportSize({
-            width,
-            height: width === 390 ? 844 : 900,
-          });
-          await addCoreBridge(page, coreBridge, {
-            project,
-            terminal: {
-              ...stopped,
-              agent: { ...stopped.agent!, idle_confirmed_at: null },
-            },
-            epoch,
-            at,
-            accounts: [subscription, second],
-          });
-          await page.goto(
-            `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
-          );
-          const header = page.getByRole("region", {
-            name: "Агент",
-            exact: true,
-          });
-          await header.getByRole("button", { name: "Ещё действия" }).click();
-          // ADE-281: the account still changes, by the handover; the item says why.
-          const change = header.getByRole("button", {
-            name: "Сменить аккаунт…",
-          });
-          await expect(change).toBeEnabled();
-          await expect(change).toHaveAccessibleDescription(
-            "Сессия сама продолжит работу после сброса лимита. Чтобы перенести её, отмените ожидание клавишей Esc в терминале: продолжение тогда не сработает. Аккаунт сменится заменой агента с передачей контекста.",
-          );
-          await page.evaluate(() => document.fonts.ready);
-          await shot(page, {
-            path: info.outputPath(`role-tab-move-waiting-${width}.png`),
-            animations: "disabled",
-          });
+        async ({ context }, info) => {
+          const move = async (moveRefusal?: object) => {
+            const page = await context.newPage();
+            await page.setViewportSize({ width, height: 844 });
+            await addCoreBridge(page, coreBridge, {
+              project,
+              // Claude Code never says at a limit that it is idle.
+              terminal: {
+                ...stopped,
+                agent: { ...stopped.agent!, idle_confirmed_at: null },
+              },
+              epoch,
+              at,
+              accounts: [subscription, second],
+              moveRefusal,
+            });
+            await page.goto(
+              `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+            );
+            const header = page.getByRole("region", {
+              name: "Агент",
+              exact: true,
+            });
+            await header.getByRole("button", { name: "Ещё действия" }).click();
+            const change = header.getByRole("button", {
+              name: "Сменить аккаунт…",
+            });
+            await expect(change).toHaveAccessibleDescription(
+              "Перенесёт сессию на другой аккаунт",
+            );
+            await change.click();
+            await header
+              .getByRole("button", { name: "Перенести", exact: true })
+              .click();
+            await header.getByRole("button", { name: "Да, перенести" }).click();
+            return { page, header };
+          };
+
+          const moved = await move();
+          await expect(
+            moved.header.getByText(
+              "Сессия перенесена на «Резервная подписка».",
+            ),
+          ).toBeVisible({ timeout: 5000 });
+
+          for (const [reason, said] of [
+            [
+              "limit_just_reached",
+              "Лимит только что исчерпан. Перенести можно будет через несколько секунд.",
+            ],
+            [
+              "continuation_pending",
+              "Перенести сейчас нельзя: adehq не видит, что агент закончил ход. Откройте терминал: там видно, продолжит ли Claude Code сам после сброса лимита.",
+            ],
+          ] as const) {
+            const { page } = await move({ reason });
+            await expect(page.getByRole("alert")).toContainText(said);
+            expect(
+              await page.evaluate(() => document.documentElement.scrollWidth),
+            ).toBeLessThanOrEqual(width);
+            await page.evaluate(() => document.fonts.ready);
+            await shot(page, {
+              path: info.outputPath(`role-tab-move-${reason}-${width}.png`),
+              animations: "disabled",
+            });
+          }
         },
       );
 

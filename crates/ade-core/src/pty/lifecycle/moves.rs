@@ -1326,6 +1326,8 @@ impl Manager {
                             check_history(&account)?;
                             Ok(Some(account))
                         })
+                    } else if stays {
+                        Err(unsupported("no_resume"))
                     } else {
                         Ok(None)
                     };
@@ -1336,8 +1338,9 @@ impl Manager {
                             break;
                         }
                         Err(error) if error.code == ErrorCode::Internal => return Err(error),
-                        // The account itself was refused, so nothing starts there anew either.
-                        Err(error) if stays && error.code != ErrorCode::MoveNotSupported => {
+                        // Work that starts anew elsewhere can still be refused after this agent is
+                        // stopped, and the agent may go on by itself. So only its session moves.
+                        Err(error) if stays => {
                             if !managed_plan::held_since_choice(&error) {
                                 skip(account_id.clone(), &error, &mut skipped_targets);
                                 excluded.insert(account_id.clone());
