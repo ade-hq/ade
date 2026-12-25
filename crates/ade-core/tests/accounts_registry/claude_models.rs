@@ -28,6 +28,9 @@ struct Script {
     models: Vec<&'static str>,
     /// The client never answers the question about the models.
     silent: bool,
+    /// `auth status` names another folder, as a wrapper of the client can, which confirms no
+    /// sign-in.
+    elsewhere: bool,
 }
 
 struct Claude {
@@ -74,10 +77,17 @@ impl Claude {
         match words.as_slice() {
             ["--version"] => ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap(),
             ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
-                let signed_in = self.script.lock().unwrap().service != Service::Nobody;
+                let (signed_in, elsewhere) = {
+                    let script = self.script.lock().unwrap();
+                    (script.service != Service::Nobody, script.elsewhere)
+                };
                 let config = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                let mut folder = Path::new(config.unwrap());
+                if elsewhere {
+                    folder = folder.parent().unwrap();
+                }
                 let status = json!({
-                    "configDirectory": Path::new(config.unwrap()),
+                    "configDirectory": folder,
                     "authMethod": if signed_in { "claude.ai" } else { "none" },
                 });
                 let _ = ctx.write_out(status.to_string().as_bytes());
@@ -161,6 +171,7 @@ fn answers() -> Script {
         service: Service::Answers,
         models: vec!["sonnet", "opus", "extra", "haiku"],
         silent: false,
+        elsewhere: false,
     }
 }
 
@@ -263,6 +274,34 @@ fn until_a_list_is_proved_the_documented_names_stand() {
         "{listed}"
     );
     assert_eq!(listed["catalog"]["status"], "ready");
+}
+
+#[test]
+fn a_sign_in_confirmed_later_trades_the_documented_names_for_the_list() {
+    let unconfirmed = Script {
+        service: Service::Away,
+        elsewhere: true,
+        ..answers()
+    };
+    let Some((mut fx, claude, id)) = account(unconfirmed) else {
+        return;
+    };
+    let named = options(&fx, &id);
+    assert_eq!(ids(&named), ["opus", "sonnet", "haiku", "fable"], "{named}");
+    assert_eq!(named["catalog"]["refreshable"], false);
+    claude.change(|script| {
+        script.service = Service::Answers;
+        script.elsewhere = false;
+    });
+    let checked = ok(fx.read("account.check_sign_in", json!({"account_id": id})));
+    assert_eq!(checked["account"]["sign_in"]["state"], "signed_in");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // No restart: the same core has asked the program and gives its list.
+    while ids(&options(&fx, &id)) != ["sonnet", "opus", "extra", "haiku"] {
+        assert!(Instant::now() < deadline, "{}", options(&fx, &id));
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(options(&fx, &id)["catalog"]["refreshable"], true);
 }
 
 #[test]
