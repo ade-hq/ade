@@ -680,20 +680,13 @@ impl Manager {
         // The bound that a move left has reset: an account with room comes before another try
         // where the move put the agent. With none, or with others that only wait for an overloaded
         // model, that one is checked as ever, and its own wait is weighed against theirs there.
-        let left = if exact.plan.as_ref().is_some_and(|plan| plan.plan.auto_move) {
-            duty::left_bound(&store.lock().expect("store poisoned"), episode)
+        if exact.plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
+            && duty::left_bound_reset(&store.lock().expect("store poisoned"), episode)
                 .map_err(store_failure)?
-                .filter(|left| left.reset <= now())
-        } else {
-            None
-        };
-        // The last try does not go to another account behind a reset that nothing has proven.
-        let spare = left
-            .as_ref()
-            .filter(|_| episode.attempts + 1 >= duty::MAX_ATTEMPTS);
-        if left.is_some() {
+                .is_some_and(|reset| reset <= now())
+        {
             drop(order.take());
-            match self.recover_on_successor(service, store, &exact, episode, op_id, duty, spare)? {
+            match self.recover_on_successor(service, store, &exact, episode, op_id, duty)? {
                 None
                 | Some(Attempt::Wait {
                     reason: OVERLOADED, ..
@@ -706,24 +699,6 @@ impl Manager {
                 Ok(checked) => checked,
                 Err(attempt) => return Ok(attempt),
             };
-        }
-        if let Some(left) = spare {
-            let waits = duty::kept_try_waits(
-                service,
-                &store.lock().expect("store poisoned"),
-                episode,
-                left,
-            )
-            .map_err(store_failure)?;
-            if let Some((reason, until)) = waits {
-                *seen = exact.seen;
-                return Ok(Attempt::Wait {
-                    reason,
-                    until,
-                    evidence: reason == "limit" && until.is_some(),
-                    account: Some(left.account.clone()),
-                });
-            }
         }
         *seen = exact.seen;
         let ExactResume {
@@ -740,8 +715,7 @@ impl Manager {
                 return Ok(otherwise);
             }
             drop(order.take());
-            let other =
-                self.recover_on_successor(service, store, &exact, episode, op_id, duty, spare)?;
+            let other = self.recover_on_successor(service, store, &exact, episode, op_id, duty)?;
             Ok(match other {
                 Some(other) => otherwise.or_overloaded(other),
                 None => otherwise,
@@ -1037,7 +1011,6 @@ impl Manager {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn recover_on_successor(
         &self,
         service: &Arc<Service>,
@@ -1046,7 +1019,6 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
-        spare: Option<&duty::LeftBound>,
     ) -> Result<Option<Attempt>> {
         use super::super::{handovers, managed_plan};
         let Some(plan) = &exact.plan else {
@@ -1054,14 +1026,12 @@ impl Manager {
         };
         // A start that was refused has no record of its own: the session is the one of the
         // generation that a move left.
-        // A handover to another client that ran nobody has no record of the session either.
         let adapter = {
             let store = store.lock().expect("store poisoned");
             let terminal = &exact.row.id;
             match store
                 .claude_generation(terminal, exact.row.generation)
                 .map_err(store_failure)?
-                .filter(|held| held.binding.session.client == exact.binding.client)
             {
                 Some(held) => Some(held),
                 None => match store
@@ -1125,20 +1095,6 @@ impl Manager {
                 }
                 Err(cause) => return Err(cause),
             };
-            if let Some(left) = spare
-                && pick.selected.account_id != left.account
-                && duty::kept_try_waits(
-                    service,
-                    &store.lock().expect("store poisoned"),
-                    episode,
-                    left,
-                )
-                .map_err(store_failure)?
-                .is_some()
-            {
-                excluded.insert(pick.selected.account_id.clone());
-                continue;
-            }
             let client = pick.selected.tuple.client;
             let tab = (exact.row.id.as_str(), exact.row.generation);
             match fetch_missing(service, store, &mut fetch, client, tab)? {
