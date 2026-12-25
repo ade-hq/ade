@@ -338,6 +338,22 @@ test("@chromium the keyboard keeps its place while the server is asked", async (
 
 /** «Новый проект» at its team step, with a server that lists one model. */
 async function wizardTeam(page: Page) {
+  await page.addInitScript(
+    (draft) => {
+      sessionStorage.setItem("ade.newProject", JSON.stringify(draft));
+    },
+    {
+      title: "Shop",
+      folder: "shop",
+      mode: "team",
+      agents: Object.fromEntries(
+        ["pm", "lead"].map((agent) => [
+          agent,
+          { client: "claude_code", account: "", model: "", prompt: null },
+        ]),
+      ),
+    },
+  );
   await addControlCore(page, {
     available: true,
     approvals: [],
@@ -350,6 +366,16 @@ async function wizardTeam(page: Page) {
       models: [{ id: "work", context: 24000, tools: true }],
     },
     clients: [
+      {
+        client: "claude_code",
+        installed: true,
+        program: null,
+        version: null,
+        home_variable: null,
+        default_home: "/home/user/.claude",
+        multi_account: true,
+        checked_at: ago(1),
+      },
       {
         client: "open_code2",
         installed: true,
@@ -370,11 +396,14 @@ async function wizardTeam(page: Page) {
   await page.goto("/?new=agents");
 }
 
-async function addRole(page: Page) {
+async function addRole(page: Page, title: string) {
   await page
     .getByRole("button", { name: "Добавить роль", exact: true })
     .click();
   const role = page.getByRole("region", { name: "Добавить роль" });
+  await role.getByRole("combobox", { name: "Область" }).click();
+  await page.getByRole("option", { name: /^Другая/ }).click();
+  await role.getByLabel("Название роли", { exact: true }).fill(title);
   await role.getByRole("combobox", { name: "Почему роль постоянная" }).click();
   await page.getByRole("option", { name: /Согласования с вами/ }).click();
   await role
@@ -389,8 +418,8 @@ for (const own of [0, 1])
     page,
   }) => {
     await wizardTeam(page);
-    await addRole(page);
-    await addRole(page);
+    await addRole(page, "Aux");
+    await addRole(page, "Ops");
     const chosen = page.locator(`[data-agent="added-${own}"]`);
     await settings(chosen).click();
     await chosen.getByRole("switch", { name: "Ваш сервер моделей" }).click();
