@@ -42,41 +42,27 @@ def asked(folder, binary):
 def main():
     mode()
     binary = install(MAIN)
-    cases = {
-        "nothing set": {},
-        "model haiku": {"model": "haiku"},
-        "model sonnet": {"model": "sonnet"},
-        "model by its full name": {"model": "claude-haiku-4-5"},
-        "env ANTHROPIC_MODEL": {"env": {"ANTHROPIC_MODEL": "haiku"}},
-        "model that does not exist": {"model": "probe-nothing"},
-        "availableModels haiku": {"availableModels": ["haiku"]},
-    }
-    for plan in ("max", "pro"):
-        for number, (title, settings) in enumerate(cases.items()):
-            head(f"{plan}, the account's settings.json: {title} {json.dumps(settings)}")
-            folder = Folder(f"{plan}-s{number}", plan=plan)
-            folder.write("settings.json", settings)
-            show("ADE's switches", told(folder, binary, ARGS))
-            show("the same, but --setting-sources user", told(folder, binary, USER))
-            show("a turn", asked(folder, binary))
-
-    for title, name in (("a project's settings.json", "settings.json"),
-                        ("a project's settings.local.json", "settings.local.json")):
-        head(f"account says haiku, {title} says sonnet")
-        folder = Folder(f"max-p-{name}")
-        folder.write("settings.json", {"model": "haiku"})
-        os.mkdir(os.path.join(folder.cwd, ".claude"))
-        with open(os.path.join(folder.cwd, ".claude", name), "w") as file:
-            json.dump({"model": "sonnet"}, file)
+    both = {"model": "sonnet", "env": {"ANTHROPIC_MODEL": "haiku"}}
+    for title, settings, shell, project in (
+        ("model sonnet and env.ANTHROPIC_MODEL haiku", both, None, None),
+        ("model sonnet, ANTHROPIC_MODEL haiku in the launch environment", {"model": "sonnet"}, "haiku", None),
+        ("env.ANTHROPIC_MODEL haiku, the project's model sonnet", {"env": {"ANTHROPIC_MODEL": "haiku"}}, None,
+         {"model": "sonnet"}),
+        ("env.ANTHROPIC_MODEL haiku, fable in the launch environment", {"env": {"ANTHROPIC_MODEL": "haiku"}},
+         "fable", None),
+        ("an empty model", {"model": ""}, None, None),
+        ("model opusplan", {"model": "opusplan"}, None, None),
+    ):
+        head(title)
+        folder = Folder("max-" + str(abs(hash(title)))[:6])
+        folder.write("settings.json", settings)
+        if project:
+            os.mkdir(os.path.join(folder.cwd, ".claude"))
+            with open(os.path.join(folder.cwd, ".claude", "settings.json"), "w") as file:
+                json.dump(project, file)
+        if shell:
+            plain = folder.env
+            folder.env = lambda plain=plain, shell=shell: plain() | {"ANTHROPIC_MODEL": shell}
         show("a turn", asked(folder, binary))
-
-    head("what reading the account's settings would run: apiKeyHelper")
-    for title, args in (("ADE's switches", ARGS), ("--setting-sources user", USER)):
-        folder = Folder("max-k")
-        mark = os.path.join(folder.base, "helper-ran")
-        folder.write("settings.json", {"apiKeyHelper": f"touch {mark}; echo not-a-key"})
-        show(title, told(folder, binary, args).get("list", {}))
-        show("the helper ran", os.path.exists(mark))
-
 
 main()
