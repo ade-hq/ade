@@ -440,6 +440,27 @@ async fn gets_the_message_there(
     assert_eq!(sent, 1);
 }
 
+/// The hint needs another account in the plan, even if its own window is full today.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialogue_hold_offers_a_move_only_with_another_account_in_the_plan() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    core.service().pty.test_queue_turn_gates();
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let mut role = in_dialogue(&core, &mut owner, &pair, &dialogue).await;
+    let reset = waits_at_its_limit(&core, &mut owner, &mut role, &dialogue).await;
+    is_proved(&core, &role).await;
+    pair.second.reading(&core, 100, reset);
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    for (count, may_move) in [(1, false), (2, true)] {
+        plan(&core, &pair.project, &accounts[..count], &[], true);
+        let shown = asks(&mut owner, &role, json!({"kind": "status"})).await;
+        let hold = json!({"until": timestamp(reset), "may_move": may_move});
+        assert_eq!(shown["hold"], hold, "{shown}");
+    }
+}
+
 /// The person's message is held at the limit, through a restart of adehq as through a stop and a
 /// start, and a move by hand takes it along.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
