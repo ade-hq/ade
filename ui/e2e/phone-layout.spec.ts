@@ -193,6 +193,10 @@ test("Spend filters wrap from the start and the selected order is quieter @webki
     }
     return [...lines.values()];
   });
+  expect(rows.length, "the filters occupy more than one row").toBeGreaterThan(
+    1,
+  );
+
   for (const left of rows)
     expect(Math.abs(left - rows[0]!)).toBeLessThanOrEqual(1);
   const active = filters.locator('[aria-pressed="true"]');

@@ -2170,7 +2170,19 @@
   async function reopenTerminal() {
     await check("reopen the window and read the same terminal", async () => {
       const input = await shellInput();
-      await shellOutput("pty-ade10p");
+      const screen = terminalPanel().querySelector(".xterm-screen");
+      const scroll = (deltaY) =>
+        screen.dispatchEvent(
+          new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY }),
+        );
+      // At 800×600 later commands can push the original marker into scrollback.
+      const distance = screen.clientHeight * 3;
+      scroll(-distance);
+      try {
+        await shellOutput("pty-ade10p");
+      } finally {
+        scroll(distance);
+      }
       // This variable is set only in the first window's shell.
       command(input, `printf 'same-%s\\n' "$V"`);
       await shellOutput("same-ade10p");
