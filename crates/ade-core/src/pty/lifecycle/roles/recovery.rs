@@ -114,6 +114,15 @@ enum Carried {
     Overloaded(i64),
 }
 
+/// Probe (ADE-750): marks in the trace that the role lock is free again.
+struct LockFreed<'a>(&'a Service);
+
+impl Drop for LockFreed<'_> {
+    fn drop(&mut self) {
+        self.0.trace("probe.lock_freed");
+    }
+}
+
 /// The recovery attempt a launch carries to its spawn transaction.
 pub(in crate::pty::lifecycle) struct Admission {
     episode: Episode,
@@ -645,7 +654,9 @@ impl Manager {
             let Some(question) = heard.open.take() else {
                 return Ok(attempt);
             };
+            service.trace("probe.asks");
             heard.answer(service, question);
+            service.trace("probe.answered");
         }
     }
 
@@ -664,6 +675,8 @@ impl Manager {
     ) -> Result<Attempt> {
         let operations = self.project_role_operations(&episode.project_id);
         let _order = operations.lock().expect("role operations poisoned");
+        service.trace("probe.lock_taken");
+        let _freed = LockFreed(service);
         let writer = if duty.is_some() {
             RecoverySource::Duty
         } else {
