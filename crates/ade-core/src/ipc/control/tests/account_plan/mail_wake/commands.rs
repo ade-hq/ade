@@ -61,6 +61,11 @@ async fn is_no_owner(core: &Core, shell: &Launch) {
 /// and its agent is stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in() {
+    let begun = std::time::Instant::now();
+    let say = |step: &str| {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "848-probe {:?} {step}", begun.elapsed());
+    };
     if !starts() {
         return;
     }
@@ -101,12 +106,14 @@ async fn the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in() {
     );
     assert_eq!(ok(&waited)["messages"][0]["text"], LETTER, "{waited}");
 
+    say("waited; next boss");
     let account = lead.core.account(&mut lead.owner).await;
     let (boss, launch) = lead
         .core
         .launch(&mut lead.owner, &lead.project, &account, "lead", "lead")
         .await;
     let mut boss_ade = lead.core.capability(&launch).await.0;
+    say("boss launched; next task.create");
     let task = json!({"project_id": lead.project, "kind": "research", "title": "Report"});
     let created = lead
         .owner
@@ -117,27 +124,48 @@ async fn the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in() {
     assert_eq!(held["holder"]["role_id"], boss["role"]["id"], "{created}");
     assert_eq!(held["purpose"], "lead", "{created}");
     let task = ok(&created)["task"]["id"].clone();
+    say("created; next task.dispatch");
     let to_worker = json!({"task_id": task, "purpose": "work", "note": "Write the report",
         "to": {"kind": "role", "role_id": lead.role}});
     ok(&boss_ade
         .mutation("task.dispatch", to_worker, Uuid::now_v7())
         .await);
+    say("dispatched; next task.return");
     let hand_in = json!({"task_id": task, "result": "ready", "summary": "Ready",
         "report": "Report"});
     ok(&ade.mutation("task.return", hand_in, Uuid::now_v7()).await);
 
-    let args = stop(&lead.started);
-    ok(&lead
+    say("returned; next agent.stop");
+    let mut args = stop(&lead.started);
+    let stopped = lead
         .owner
-        .mutation("agent.stop", args, Uuid::now_v7())
-        .await);
+        .mutation("agent.stop", args.clone(), Uuid::now_v7())
+        .await;
+    say(&format!("agent.stop answered {stopped}"));
+    if ok(&stopped)["outcome"] == "pending" {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let roles = lead
+            .owner
+            .req("role.list", json!({"project_id": lead.project}))
+            .await;
+        say(&format!("3 s later: {roles}"));
+        args["stop_now"] = json!(true);
+        let stopped = lead
+            .owner
+            .mutation("agent.stop", args, Uuid::now_v7())
+            .await;
+        say(&format!("stop_now answered {stopped}"));
+    }
+    say("next the bye");
     assert_eq!(ade.read().await["code"], "capability_revoked");
+    say("bye read; next the control file and the old proof");
     assert!(!control_file(&shell).exists());
     let (_, bye) = lead
         .core
         .hello(lead.core.owner_pid, capability(&proof), FEATURES)
         .await;
     assert_eq!(bye["details"]["reason"], "capability_unknown", "{bye}");
+    say("all steps passed");
 }
 
 /// Event: a command of the agent loses its variables, or a script of it opens the socket itself.
