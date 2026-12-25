@@ -1,0 +1,45 @@
+name: probe ADE-818 red
+on:
+  push:
+    branches: ["DXVSI/probe-ade-818-red-8"]
+permissions:
+  contents: read
+jobs:
+  red:
+    name: Three rules broken once
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      CARGO_INCREMENTAL: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Keep the files of the Rust tests in memory
+        id: ready
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The three cases are green before anything is broken
+        run: |
+          cargo test --locked -p ade-core --features sandbox --lib -- model_rows
+          cargo test --locked -p ade-core --features sandbox --test=conformance -- accounts_registry::claude_models::
+      - name: "m17: an account that is not asked has the documented names, and nothing to refresh"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: python3 -I probe/ade-818/probe.py m17
+      - name: "m18: a refused version is not offered the newest name"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: python3 -I probe/ade-818/probe.py m18
+      - name: "m20: a sign-in confirmed later asks the program for its list"
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: python3 -I probe/ade-818/probe.py m20
