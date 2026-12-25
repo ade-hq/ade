@@ -133,14 +133,12 @@ impl Asks {
                 "Лимит сброшен, но агент не продолжил: напишите ему",
                 "Открыть в «Обзоре»",
             ),
-            (Self::TryFailed, Language::English) => (
-                "The try after the limit reset failed, start the agent",
-                "Open in Overview",
-            ),
-            (Self::TryFailed, Language::Russian) => (
-                "Попытка после сброса лимита не удалась, запустите агента",
-                "Открыть в «Обзоре»",
-            ),
+            (Self::TryFailed, Language::English) => {
+                ("The try failed, start the agent", "Open in Overview")
+            }
+            (Self::TryFailed, Language::Russian) => {
+                ("Попытка не удалась, запустите агента", "Открыть в «Обзоре»")
+            }
             (Self::Unread, Language::English) => (
                 "Does not read messages about its tasks: see what holds it",
                 "Open in Overview",
