@@ -399,3 +399,24 @@ impl Paths for FakePaths {
         portable::bundled_exe(name)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 4.8: `sync_file` takes a file open only for reading, on Windows too, as the store's
+    /// install passes one.
+    #[test]
+    fn a_file_open_for_reading_is_flushed() {
+        let root = std::env::temp_dir().join(format!("ade-fake-flush-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let file = root.join("file");
+        std::fs::write(&file, b"data").expect("file");
+        let paths = test_paths(&root, "flush").expect("test paths");
+        paths
+            .sync_file(&File::open(&file).expect("open for reading"))
+            .expect("flush a file open for reading");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
