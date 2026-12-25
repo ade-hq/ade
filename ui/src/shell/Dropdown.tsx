@@ -76,8 +76,6 @@ export function Dropdown<T extends string>(props: {
    * a sheet on a phone; a `footer` ties it to the field and its width.
    */
   note?: () => JSX.Element;
-  /** The last line of the list, which scrolls with its options and is none. */
-  tail?: () => JSX.Element;
   /** Open below the field at its exact width, including on phones. */
   anchored?: boolean;
 }) {
@@ -540,7 +538,6 @@ export function Dropdown<T extends string>(props: {
               );
             }}
           </For>
-          {props.tail?.()}
         </div>
         {props.footer?.()}
         <Show when={open()}>{props.note?.()}</Show>

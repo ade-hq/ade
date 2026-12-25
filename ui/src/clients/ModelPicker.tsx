@@ -137,12 +137,7 @@ export function ModelPicker(props: {
   const footer = () => (
     <div class="model-catalog-footer">
       <div class="model-catalog-status">
-        <span
-          role="status"
-          class={
-            source() === "documented" ? "model-catalog-documented" : undefined
-          }
-        >
+        <span role="status">
           <span>{catalogLabel()}</span>
           <Show
             when={
@@ -321,16 +316,6 @@ export function ModelPicker(props: {
                 )
               : undefined
           }
-          // Fixed under the open list, this long sentence leaves a low window
-          // one row of names. The footer keeps it for the closed field and
-          // for a screen reader.
-          tail={() => (
-            <Show when={source() === "documented" && !props.planned}>
-              <p class="model-catalog-tail" aria-hidden="true">
-                {text.documented}
-              </p>
-            </Show>
-          )}
           anchored={props.anchored}
           value={selection()}
           options={[

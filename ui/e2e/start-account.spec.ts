@@ -373,6 +373,8 @@ function bridge(setup: Setup) {
             : {},
         );
       }
+      // An open form refreshes a stale list by itself and gets the same list here.
+      case "account.model_options_refresh":
       case "account.model_options": {
         // Only the list of the account asked for, and only as its own client.
         const { account_id, client } = args as Args<"account.model_options">;
