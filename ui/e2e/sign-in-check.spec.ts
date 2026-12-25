@@ -568,6 +568,7 @@ async function openSignIn(
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => {
     localStorage.setItem("ade.ui.language.v1", "ru");
+    localStorage.setItem("ade.ui.terminal-screen-reader.v1", "true");
     window.ADE_RENDERER = "dom";
   });
   await addCoreBridge(page, coreBridge, {
