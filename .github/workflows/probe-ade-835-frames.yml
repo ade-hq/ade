@@ -13,6 +13,11 @@ jobs:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

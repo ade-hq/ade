@@ -5,7 +5,7 @@ use crate::{
     supervisor::Service,
     wire::{
         control::{ControlScreen, ReadArgs, ReadResult},
-        terminals::State,
+        terminals::{LateWaits, State},
     },
 };
 

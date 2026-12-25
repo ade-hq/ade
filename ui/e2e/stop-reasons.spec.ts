@@ -1530,7 +1530,7 @@ test("probe-835 frames", async ({ page }) => {
       const seen = await page.getByText("не удалась").count();
       console.log(`probe-835 ${name} ${width}: rows with the words ${seen}`);
       await page.screenshot({
-        path: `../artifacts/probe-835/${name}-${width}.png`,
+        path: `artifacts/probe-835/${name}-${width}.png`,
         fullPage: true,
       });
     }

@@ -1005,7 +1005,7 @@ fn schedule_wait(
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
     if timed {
-        publish_tab(service, store, &episode.terminal_id)?;
+        publish_tab(service, store, &episode.terminal_id);
     }
     // A wait for a reading with no time to come, once the one try by time is spent: nothing would
     // be said for a day.
@@ -1091,15 +1091,17 @@ fn tell_try_failed(
         }));
     }
     store.apply(&changes)?;
-    publish_tab(service, store, &episode.terminal_id)
+    publish_tab(service, store, &episode.terminal_id);
+    Ok(())
 }
 
 /// Sends a tab that does not run to the windows again: nothing else looks at what it waits with.
-fn publish_tab(service: &Service, store: &Store, terminal: &str) -> Result<()> {
-    if let Some(row) = store.terminal(terminal)? {
-        service.pty.publish_updated(service, store, row)?;
+/// What there is to show is saved by now, so a failure here ends no pass: a window reads the tab
+/// with its next list.
+fn publish_tab(service: &Service, store: &Store, terminal: &str) {
+    if let Ok(Some(row)) = store.terminal(terminal) {
+        let _ = service.pty.publish_updated(service, store, row);
     }
-    Ok(())
 }
 
 /// What the PM hears of a role that was not brought back, and once more whoever gave out its work.
