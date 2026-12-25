@@ -177,6 +177,11 @@
   gap: var(--space-2);
 }
 
+/* A button's smallest width would let the heading squeeze it under its word. */
+.first-run-heading button {
+  flex-shrink: 0;
+}
+
 .candidates {
   display: grid;
 }
@@ -592,6 +597,11 @@
   text-align: start;
 }
 
+.terminal-role-entry > .ov-button > .icon,
+.tab-accounts-menu .more-menu-text > .icon {
+  display: none;
+}
+
 .terminal-role-entry > p {
   margin: 0;
   max-inline-size: 36ch;
@@ -611,6 +621,7 @@
   display: inline-flex;
   flex: none;
   align-items: center;
+  scroll-margin-block: 3px;
   gap: var(--space-2);
   /* Review B6: a name is cut only where it is wider than the whole row. */
   max-inline-size: 100%;
@@ -724,7 +735,7 @@
 
 /* ADE-266: from 64rem the tab body has the window's height, and the agent's
    screen and its dialogue fill what the header leaves, to the same bottom. */
-@media (min-width: 64rem) {
+@media (min-width: 64rem), (min-width: 44rem) and (max-height: 42rem) {
   .project-panel-terminals:not([hidden]),
   .project-panel-terminals > .project-terminals,
   .project-terminals > .terminal-panel {
@@ -762,6 +773,208 @@
     block-size: auto;
     min-block-size: 0;
   }
+}
+
+/* The tab strip and the selected agent each take one row. The two details
+   panels are fixed, so opening either leaves the PTY's available area alone. */
+.project-terminals:has(> .terminal-head[data-compact]) {
+  margin-block-start: 0;
+  gap: var(--space-1);
+}
+
+/* The single-agent launcher above a shell leaves just under 18rem. Let the
+   terminal fit that space, with room for twelve rows at the usual size. */
+.terminal-head[data-compact]
+  ~ .terminal-panel
+  > .role-view:has(> .role-view-terminal:not([hidden])) {
+  min-block-size: 16rem;
+}
+
+.terminal-head[data-compact] {
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+}
+
+.terminal-head[data-compact] .terminal-tabs-row {
+  flex-wrap: nowrap;
+}
+
+.terminal-head[data-compact] .terminal-tabs-row > :not(.terminal-tabs) {
+  flex: none;
+}
+
+.terminal-head[data-compact]
+  .terminal-tabs-row
+  :is(.terminal-role-entry > .ov-button, .tab-accounts-menu .more-menu-text) {
+  justify-content: center;
+  padding-inline: var(--space-2);
+  min-block-size: var(--touch-target);
+}
+
+.terminal-head[data-compact]
+  .terminal-tabs-row
+  :is(.terminal-role-entry > .ov-button, .tab-accounts-menu .more-menu-text)
+  > .icon {
+  display: block;
+}
+
+.terminal-head[data-compact]
+  .terminal-tabs-row
+  :is(.terminal-role-entry > .ov-button > span, .tab-accounts-label) {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.terminal-head[data-compact] .terminal-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  /* Leave the 2px focus outline and its 1px offset inside the scrollport. */
+  padding: 3px;
+  scroll-padding-inline: 3px;
+}
+
+/* The selected name takes one line. A longer tab can scroll with its strip. */
+.terminal-head[data-compact] .terminal-tab.is-active {
+  max-inline-size: none;
+}
+
+.terminal-head[data-compact] .terminal-tab.is-active .terminal-tab-name {
+  white-space: nowrap;
+}
+
+.terminal-tools-slot:empty {
+  display: none;
+}
+
+.terminal-head[data-compact] .terminal-toolbar {
+  flex-wrap: nowrap;
+}
+
+.terminal-head[data-compact] .terminal-toolbar > button {
+  padding: 0;
+  justify-content: center;
+}
+
+.terminal-head[data-compact] .terminal-output-toggle > span {
+  display: none;
+}
+
+/* The attached controls share the launchers' row on a short desktop. */
+.terminal-panel
+  > .role-view
+  > .role-view-terminal
+  > .terminal-display[data-tools-in-header] {
+  --terminal-tools: 0px;
+  grid-template-rows: minmax(0, 1fr);
+  row-gap: 0;
+}
+
+@media (pointer: fine) {
+  .terminal-head[data-compact] .role-tab-header {
+    --touch-target: 2.25rem;
+  }
+}
+
+.terminal-head[data-compact] .role-tab-row {
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+}
+
+.role-summary {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  gap: var(--space-1);
+}
+
+.role-summary > .role-tab-state {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+
+.terminal-head[data-compact] .role-summary > .role-tab-state {
+  white-space: nowrap;
+}
+
+.role-summary > .role-tab-state::before {
+  display: inline-block;
+  margin-inline-end: var(--space-1);
+}
+
+.role-summary > .role-tab-state[data-launch="unverified"] {
+  --chip: var(--warn);
+  padding-inline: var(--space-1);
+}
+
+.role-summary > .role-tab-state[data-launch="unverified"]::before {
+  content: none;
+}
+
+.terminal-head[data-compact] .role-warning {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 0 var(--space-2);
+  border: 0;
+  color: var(--warn);
+  font-weight: 500;
+  line-height: 1.25rem;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.terminal-head[data-compact] .role-warning[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.role-warning > span {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.role-warning > bdi {
+  flex: none;
+}
+
+.role-details .more-menu-list {
+  inline-size: min(22rem, calc(100vw - 1rem));
+  max-inline-size: none;
+  padding: var(--space-3);
+  gap: var(--space-2);
+}
+
+.role-tab-header[data-folded] .role-details .role-tab-who {
+  display: grid;
+}
+
+.role-tab-header[data-folded] .role-details .role-tab-facts {
+  display: grid;
+}
+
+.role-tab-header[data-folded] .role-details .role-tab-facts > div,
+.role-tab-header[data-folded] .role-details .role-tab-facts dd {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-inline-size: none;
+}
+
+.role-tab-header[data-folded] .role-details .role-tab-facts > div > dt {
+  position: static;
+  inline-size: auto;
+  block-size: auto;
+  margin: 0;
+  clip-path: none;
 }
 
 /* Removal, its confirmation, progress and error take a whole row of the
@@ -1325,6 +1538,30 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   --role-lead-width: 0px;
 }
 
+.terminal-head[data-compact] .role-tab-actions:has(.role-action-short-icon) {
+  --role-lead-width: var(--touch-target);
+}
+
+.terminal-head[data-compact] .role-tab-lead .role-action-short-icon {
+  display: block;
+}
+
+.terminal-head[data-compact]
+  .role-tab-lead
+  .role-action-short-icon
+  + .role-action-label {
+  display: none;
+}
+
+.terminal-head[data-compact] .role-tab-dialog[data-dialogue] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+}
+
+.terminal-head[data-compact] .role-tab-dialog[data-dialogue] .icon {
+  color: var(--accent-text);
+}
+
 .terminal-head [data-standalone] .role-tab-who {
   flex-basis: 45%;
 }
@@ -1332,6 +1569,23 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 .terminal-head [data-standalone] .role-tab-actions {
   display: flex;
   flex-wrap: nowrap;
+}
+
+.terminal-head[data-compact] [data-standalone] .role-tab-title {
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+}
+
+.terminal-head[data-compact] [data-standalone] .client-name {
+  white-space: nowrap;
+}
+
+.terminal-head[data-compact] [data-standalone] .role-tab-state {
+  flex: none;
+}
+
+.terminal-head[data-compact] [data-standalone] .role-tab-lead {
+  inline-size: var(--touch-target);
 }
 
 .role-tab-action > button.primary .role-action-label {
@@ -1363,6 +1617,12 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 .terminal-standalone {
   color: var(--text-muted);
   font-size: var(--text-sm);
+}
+
+.terminal-standalone-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
 }
 
 .terminal-adopt.ov-button {
@@ -1779,6 +2039,11 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 .single-agent-row-client > .muted {
   font-weight: 400;
+}
+
+/* ADE-817: a narrow card keeps the client's name whole; the model goes to the next line. */
+.single-agent-row-client > .client-name {
+  flex-wrap: wrap;
 }
 
 .single-agent-idle-state {

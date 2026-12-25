@@ -279,47 +279,84 @@ fn a_sign_out_takes_the_list_with_it() {
     assert_eq!(named["catalog"]["source"], "documented", "{named}");
 }
 
-#[test]
-fn a_check_does_not_wait_for_the_list_and_a_reading_leaves_it_to_come() {
-    let silent = Script {
+/// Waits until the client has been asked for its models `asked` times and every client has left.
+fn until_left(claude: &Claude, asked: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while claude.count("asked for models") < asked
+        || claude.count("closed") < claude.count("answered")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "{:?}",
+            claude.log.lock().unwrap()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A core whose account has no list yet: its registration proved no sign-in. From now on the
+/// client answers about the limits, and never about its models.
+fn without_a_list() -> Option<(Fixture, Arc<Claude>, String)> {
+    let away = Script {
+        service: Service::Away,
         silent: true,
         ..answers()
     };
-    let Some((mut fx, claude, id)) = account(silent) else {
+    let (fx, claude, id) = account(away)?;
+    claude.change(|script| script.service = Service::Answers);
+    Some((fx, claude, id))
+}
+
+fn read_at_once(fx: &mut Fixture, id: &str) {
+    let asked = Instant::now();
+    ok(fx.read("account.read_limits", json!({"account_id": id})));
+    assert!(asked.elapsed() < AT_ONCE, "{:?}", asked.elapsed());
+}
+
+#[test]
+fn a_reading_and_a_check_do_not_wait_for_the_list() {
+    let Some((mut fx, claude, id)) = without_a_list() else {
         return;
     };
-    let limits = |fx: &mut Fixture| ok(fx.read("account.read_limits", json!({"account_id": id})));
     let answered = claude.count("answered");
-    let asked = Instant::now();
-    limits(&mut fx);
-    assert!(asked.elapsed() < AT_ONCE, "{:?}", asked.elapsed());
+    // The client is left to be asked, and a second reading takes what is stored.
+    read_at_once(&mut fx, &id);
+    read_at_once(&mut fx, &id);
     assert_eq!(claude.count("answered"), answered + 1);
-    // A second reading takes what is stored and lets the client be asked.
-    let asked = Instant::now();
-    limits(&mut fx);
-    assert!(asked.elapsed() < AT_ONCE, "{:?}", asked.elapsed());
-    let models = claude.count("asked for models");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while claude.count("asked for models") == models {
-        assert!(Instant::now() < deadline, "the client was not asked");
-        thread::sleep(Duration::from_millis(20));
-    }
-    // A check needs the folder, and has it at once.
-    while claude.count("closed") < claude.count("answered") {
-        assert!(Instant::now() < deadline, "the client did not leave");
-        thread::sleep(Duration::from_millis(20));
-    }
-    limits(&mut fx);
-    let models = claude.count("asked for models");
-    claude.change(|script| {
-        script.service = Service::Away;
-        script.silent = false;
-    });
+    // A check needs the folder, and has it at once, before the client was asked.
+    claude.change(|script| script.service = Service::Away);
     let asked = Instant::now();
     let checked = ok(fx.read("account.check_sign_in", json!({"account_id": id})));
     assert!(asked.elapsed() < AT_ONCE, "{:?}", asked.elapsed());
     assert_eq!(checked["account"]["sign_in"]["state"], "signed_in");
-    assert_eq!(claude.count("asked for models"), models);
+    assert_eq!(claude.count("asked for models"), 0);
+}
+
+#[test]
+fn a_client_that_brought_no_list_is_asked_again_only_by_a_refresh() {
+    let Some((mut fx, claude, id)) = without_a_list() else {
+        return;
+    };
+    read_at_once(&mut fx, &id);
+    until_left(&claude, 1);
+    let answered = claude.count("answered");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // The core can still be at the end of that client, and then gives what is stored.
+    while claude.count("answered") == answered {
+        assert!(Instant::now() < deadline, "no second reading");
+        read_at_once(&mut fx, &id);
+        thread::sleep(Duration::from_millis(20));
+    }
+    until_left(&claude, 1);
+    assert_eq!(claude.count("asked for models"), 1);
+    claude.change(|script| script.silent = false);
+    let listed = refresh(&fx, &id);
+    assert_eq!(
+        ids(&listed),
+        ["sonnet", "opus", "extra", "haiku"],
+        "{listed}"
+    );
+    assert_eq!(claude.count("asked for models"), 2);
 }
 
 #[test]

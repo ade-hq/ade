@@ -31,7 +31,7 @@ mod warn;
 mod way_on;
 pub(crate) use again::started_again;
 pub(crate) use down::resets_due;
-pub(crate) use own::{AfterStop, after_stop, own_stop, untold};
+pub(crate) use own::{AfterStop, after_stop, own_stop, reset_follows, untold};
 use way_on::WayOn;
 pub(crate) use way_on::account_follows;
 

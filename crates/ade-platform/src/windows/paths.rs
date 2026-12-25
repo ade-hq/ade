@@ -176,6 +176,28 @@ fn flush_error(error: io::Error, op: &'static str) -> PlatformError {
     }
 }
 
+/// `sync_file` (4.8), which the fake platform shares.
+pub(crate) fn flush_file(file: &File) -> Result<(), PlatformError> {
+    let flushed = match flush(file.as_raw_handle()) {
+        // FlushFileBuffers needs write access. A handle opened for reading is reopened for
+        // writing on the same file; the flush covers the file, whichever handle asks.
+        Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => {
+            // SAFETY: a valid file handle; the reopened handle is owned below.
+            owned(unsafe {
+                ReOpenFile(
+                    file.as_raw_handle(),
+                    GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    0,
+                )
+            })
+            .and_then(|handle| flush(raw(&handle)))
+        }
+        result => result,
+    };
+    flushed.map_err(|error| flush_error(error, "flush a file"))
+}
+
 fn attributes(handle: HANDLE) -> io::Result<u32> {
     // SAFETY: an all-zero structure is a valid output buffer.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
@@ -399,24 +421,7 @@ impl Paths for WinPaths {
     }
 
     fn sync_file(&self, file: &File) -> Result<(), PlatformError> {
-        let flushed = match flush(file.as_raw_handle()) {
-            // FlushFileBuffers needs write access. A handle opened for reading is reopened for
-            // writing on the same file; the flush covers the file, whichever handle asks.
-            Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => {
-                // SAFETY: a valid file handle; the reopened handle is owned below.
-                owned(unsafe {
-                    ReOpenFile(
-                        file.as_raw_handle(),
-                        GENERIC_WRITE,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                        0,
-                    )
-                })
-                .and_then(|handle| flush(raw(&handle)))
-            }
-            result => result,
-        };
-        flushed.map_err(|error| flush_error(error, "flush a file"))
+        flush_file(file)
     }
 
     fn durable_rename(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {

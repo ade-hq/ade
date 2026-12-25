@@ -2002,6 +2002,13 @@ impl Pick<'_> {
         }
         let windows = account.windows(model);
         item.blockers.extend(self.account_blockers(account));
+        // Without a sign-in an account has no list of models to read, so what is said of the model
+        // says nothing of it. Its sign-in is the reason told.
+        let unread = ["signed_out", "expired", "vendor_limit_unknown"];
+        if account.unavailable.is_some_and(|why| unread.contains(&why)) {
+            let of_model = ["model_unsupported", "account_model_unavailable"];
+            (item.blockers).retain(|blocker| !of_model.contains(&blocker.reason));
+        }
         (item.blockers).extend(self.quota_blockers(account, &windows, new));
         item.gates.clone_from(&account.gates);
         if let Some(rule) = maximum {

@@ -208,6 +208,9 @@ export function roleDetail(
   accounts: readonly Common_Account[],
   showStart = true,
 ): string {
+  const model =
+    modelName(role.model ?? "") ||
+    (role.client === "open_code2" ? undefined : text.write.modelDefault);
   const line = [
     strings.accounts.clients[role.client],
     ...(role.local
@@ -217,8 +220,10 @@ export function roleDetail(
           role.local.address,
         ]
       : [
-          modelName(role.model ?? "") || text.modelDefault,
-          accountName(accounts, role.account_id),
+          ...(model ? [model] : []),
+          role.account_id
+            ? accountName(accounts, role.account_id)
+            : text.write.accountAtStart,
         ]),
     ...(role.start === "later"
       ? [text.waits]

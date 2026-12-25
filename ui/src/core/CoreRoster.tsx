@@ -47,11 +47,11 @@ import { comesBack } from "./comes-back";
 import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { createAnswerView, ErrorMessage, PressNote } from "./parts";
-import { plainModel, rosterModel } from "./roster-model";
+import { plainModel, roleModel, rosterModel } from "./roster-model";
 import { hasSet, onlyPm } from "./sent-role";
 import { StartError } from "./StartError";
 import { SavedRoleStart } from "./SavedRoleStart";
-import { createWaitingLaunch, type WaitingLaunch } from "./waiting-launch";
+import { createListLaunch, type WaitingLaunch } from "./waiting-launch";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.team;
@@ -261,7 +261,9 @@ function WaitingRow(props: {
   controls: ProjectTerminalActions;
   role: Common_AdapterRole;
   launch: WaitingLaunch;
-  savedPm: boolean;
+  /** It asks for an account before the first start. */
+  asks: boolean;
+  onInUse: (inUse: boolean) => void;
   onlyPm: boolean;
   open: boolean;
 }) {
@@ -285,9 +287,11 @@ function WaitingRow(props: {
         class="agent-row agent-row-waiting"
         data-state="never_started"
         data-role-key={props.role.key}
+        // The way to the role keeps it on the screen until no row awaits an answer.
+        data-settling={naming() ? "" : undefined}
         role="group"
         aria-labelledby={nameId}
-        aria-describedby={launch.pair()?.model ? modelId : undefined}
+        aria-describedby={roleModel(launch.pair()) ? modelId : undefined}
       >
         <span class="agent-mark" data-tone="muted" aria-hidden="true">
           {agentShort(title())}
@@ -306,10 +310,10 @@ function WaitingRow(props: {
         <span class="agent-row-details">
           <span
             class="agent-row-model"
-            {...modelIdAttributes(plainModel(launch.pair()?.model))}
+            {...modelIdAttributes(roleModel(launch.pair()))}
           >
             <Show
-              when={props.savedPm}
+              when={props.asks}
               fallback={
                 <Show when={launch.pair()?.client} fallback={launch.model()}>
                   {(client) => (
@@ -325,12 +329,12 @@ function WaitingRow(props: {
           </span>
           <span
             class="agent-row-account"
-            data-paused={!props.savedPm && launch.wholeRow() ? "" : undefined}
-            title={props.savedPm ? undefined : launch.line()}
+            data-paused={!props.asks && launch.wholeRow() ? "" : undefined}
+            title={props.asks ? undefined : launch.line()}
           >
             {props.role.local
               ? strings.terminal.single.local.source
-              : props.savedPm
+              : props.asks
                 ? live.accountAtLaunch
                 : launch.line()}
           </span>
@@ -342,7 +346,7 @@ function WaitingRow(props: {
           </span>
         </span>
         <span class="agent-row-actions">
-          <Show when={!props.savedPm}>
+          <Show when={!props.asks}>
             <button
               type="button"
               class="ov-button"
@@ -373,18 +377,19 @@ function WaitingRow(props: {
             {live.removeShort}
           </button>
         </span>
-        <Show when={props.savedPm}>
+        <Show when={props.asks}>
           <SavedRoleStart
             controls={props.controls}
             role={props.role}
             open={props.open}
             launch={launch}
+            onInUse={props.onInUse}
           />
         </Show>
-        <Show when={launch.pair()?.model}>
+        <Show when={roleModel(launch.pair())}>
           {(model) => (
             <span id={modelId} hidden>
-              {plainModel(model())}
+              {model()}
             </span>
           )}
         </Show>
@@ -758,12 +763,12 @@ export function CoreRoster(props: {
             <For each={waiting()} keyed={(item) => item.id}>
               {(item) => {
                 const { controls } = props;
-                const savedPm = item().key === "pm";
-                const launch = createWaitingLaunch(
+                let place: HTMLLIElement | undefined;
+                const { launch, asks, setInUse } = createListLaunch(
                   controls,
                   item,
                   press.hold,
-                  savedPm,
+                  () => place,
                 );
                 const refusal = press.hold(() =>
                   controls.startRefusal(item().key),
@@ -778,7 +783,7 @@ export function CoreRoster(props: {
                   { error: () => controls.action.error() },
                 );
                 return (
-                  <li class="roster-item">
+                  <li class="roster-item" ref={(element) => (place = element)}>
                     <WaitingRow
                       controls={controls}
                       onlyPm={
@@ -787,7 +792,8 @@ export function CoreRoster(props: {
                       }
                       role={item()}
                       launch={launch}
-                      savedPm={savedPm}
+                      asks={asks()}
+                      onInUse={setInUse}
                       open={props.open}
                     />
                     <WaitingRowQuestion

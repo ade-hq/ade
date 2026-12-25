@@ -118,7 +118,8 @@ impl Folders {
         state.lingering.insert(folder.to_owned());
     }
 
-    fn gives_way(&self, folder: &Path) -> bool {
+    /// Whether somebody waits for `folder` who cuts that last question short.
+    pub(super) fn gives_way(&self, folder: &Path) -> bool {
         let state = self.state.lock().expect("folders poisoned");
         state.stopping || state.wanted.contains(folder)
     }

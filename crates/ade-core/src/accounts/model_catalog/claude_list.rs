@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard},
 };
 
 use ade_platform::{FileId, Paths};
@@ -128,6 +128,14 @@ pub(super) fn documented() -> Vec<AccountModelOption> {
 #[derive(Default)]
 pub(in crate::accounts) struct Lists {
     read: Mutex<HashMap<String, Option<Kept>>>,
+    /// The accounts whose client was to be asked and brought no list. In memory only.
+    missed: Mutex<HashMap<String, Miss>>,
+}
+
+struct Miss {
+    home: FileId,
+    version: String,
+    at: i64,
 }
 
 fn file(paths: &dyn Paths, id: &str) -> PathBuf {
@@ -184,6 +192,28 @@ impl Lists {
             let _ = ade_memory::bundled::write_atomic(&path, &bytes);
         }
         read.insert(row.account.id.clone(), Some(kept));
+        self.misses().remove(&row.account.id);
+    }
+
+    /// Notes that the client of this version brought no list in the account's folder.
+    pub(in crate::accounts) fn miss(&self, row: &AccountRecord, version: &str, at: i64) {
+        let miss = Miss {
+            home: row.file_id.clone(),
+            version: version.into(),
+            at,
+        };
+        self.misses().insert(row.account.id.clone(), miss);
+    }
+
+    /// Whether that is as fresh as a list would be.
+    pub(in crate::accounts) fn missed(&self, row: &AccountRecord, version: &str, at: i64) -> bool {
+        self.misses().get(&row.account.id).is_some_and(|miss| {
+            miss.home == row.file_id && miss.version == version && at - miss.at < FRESH_MS
+        })
+    }
+
+    fn misses(&self) -> MutexGuard<'_, HashMap<String, Miss>> {
+        self.missed.lock().expect("model lists poisoned")
     }
 
     /// Signed out, another person, another folder or a removed account.
@@ -191,6 +221,7 @@ impl Lists {
         let mut read = self.read.lock().expect("model lists poisoned");
         let _ = fs::remove_file(file(paths, id));
         read.insert(id.into(), None);
+        self.misses().remove(id);
     }
 }
 

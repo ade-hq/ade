@@ -15,6 +15,7 @@ mod named_model;
 mod new_roles;
 mod old_numbers;
 mod open_code;
+mod open_code_start;
 mod open_wait;
 mod overloaded;
 mod past_sessions;
@@ -711,6 +712,72 @@ async fn invalid_managed_worktree_loses_its_hint_and_preview_but_keeps_history()
         assert_eq!(past["sessions"][0]["session_id"], history_id);
     }
     assert!(launches.try_recv().is_err());
+    assert_no_launch(&core);
+}
+
+/// ADE-809: the row of a waiting role asks for an account by these reasons
+/// (`ui/src/core/waiting-launch.ts`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preview_tells_a_plan_with_nobody_from_an_account_without_a_sign_in() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let project = &pair.project;
+    let role = Uuid::now_v7().to_string();
+    core.db()
+        .execute(
+            "INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at)
+         VALUES (?1, ?2, 'worker', 'Worker', 'claude_code', 'never_started', ?3, ?3)",
+            params![role, project, now()],
+        )
+        .unwrap();
+    let mut picker = directory_test_picker(&core).await;
+    let asked = json!({"project_id":project, "role_id":role, "session":"new"});
+
+    plan(&core, project, &[], &[], true);
+    let shown = picker.req("account.plan.preview", asked.clone()).await;
+    assert!(ok(&shown)["next"].is_null(), "{shown}");
+    assert!(ok(&shown)["choice"].is_null(), "{shown}");
+    assert_eq!(ok(&shown)["reason"], "no_eligible_option", "{shown}");
+    let mut chosen = asked.clone();
+    chosen["client"] = json!("claude_code");
+    let shown = picker.req("account.plan.preview", chosen).await;
+    assert_eq!(ok(&shown)["reason"], "no_account_in_plan", "{shown}");
+
+    // Without a sign-in an account offers no models. The reason told is still its sign-in.
+    let _launches = fake_codex(&core);
+    let codex = Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+    codex.catalogue(&["gpt-6.2-sol"]);
+    codex.reading(&core, 20, now() + 3_600_000);
+    // The check that the registration asked for ends first, or its answer would come over the states.
+    let checked = json!({"account_id":codex.id});
+    ok(&owner.req("account.check_sign_in", checked).await);
+    let stored = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1) WHERE id = ?2";
+    for account in [&pair.first, &codex] {
+        plan(&core, project, &[(account, None)], &[], true);
+        for state in ["signed_out", "expired", "unknown"] {
+            let changed = core.db().execute(stored, params![state, account.id]);
+            assert_eq!(changed.unwrap(), 1);
+            let shown = picker.req("account.plan.preview", asked.clone()).await;
+            assert!(ok(&shown)["next"].is_null(), "{shown}");
+            let reason = ok(&shown)["reason"].as_str().unwrap();
+            if state == "unknown" {
+                let unchecked = ["vendor_limit_unknown", "billing_unverified"];
+                assert!(unchecked.contains(&reason), "{shown}");
+            } else {
+                assert_eq!(reason, state, "{shown}");
+            }
+        }
+    }
+
+    // Signed in, and its list has none of the models the plan could run.
+    let signed = "UPDATE accounts SET
+        sign_in = json_set(sign_in, '$.state', 'signed_in', '$.method', 'chatgpt') WHERE id = ?1";
+    assert_eq!(core.db().execute(signed, params![codex.id]).unwrap(), 1);
+    codex.catalogue(&["gpt-fixture-other"]);
+    let shown = picker.req("account.plan.preview", asked).await;
+    assert!(ok(&shown)["next"].is_null(), "{shown}");
+    assert_eq!(ok(&shown)["reason"], "model_unsupported", "{shown}");
     assert_no_launch(&core);
 }
 

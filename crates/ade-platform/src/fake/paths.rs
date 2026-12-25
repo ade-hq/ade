@@ -127,6 +127,19 @@ fn flush_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// On Windows the real platform's flush, which also takes a file open only for reading (4.8).
+fn flush_file(file: &File) -> Result<(), PlatformError> {
+    #[cfg(windows)]
+    {
+        crate::windows::flush_file(file)
+    }
+    #[cfg(not(windows))]
+    {
+        file.sync_all()
+            .map_err(|e| PlatformError::io("sync a file", e))
+    }
+}
+
 pub(crate) fn canonical_path(path: &Path) -> Result<CanonicalPath, PlatformError> {
     let text = utf8(path)?;
     let text = portable::check_input(text, STYLE)
@@ -331,9 +344,7 @@ impl Paths for FakePaths {
 
     fn sync_file(&self, file: &File) -> Result<(), PlatformError> {
         match self.durability(|f| f.sync_file) {
-            Durability::Works => file
-                .sync_all()
-                .map_err(|e| PlatformError::io("sync a file", e)),
+            Durability::Works => flush_file(file),
             Durability::Unsupported => {
                 Err(PlatformError::unsupported("file sync on this file system"))
             }
@@ -397,5 +408,26 @@ impl Paths for FakePaths {
             return portable::bundled_exe_in(dir, name);
         }
         portable::bundled_exe(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 4.8: `sync_file` takes a file open only for reading, on Windows too, as the store's
+    /// install passes one.
+    #[test]
+    fn a_file_open_for_reading_is_flushed() {
+        let root = std::env::temp_dir().join(format!("ade-fake-flush-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let file = root.join("file");
+        std::fs::write(&file, b"data").expect("file");
+        let paths = test_paths(&root, "flush").expect("test paths");
+        paths
+            .sync_file(&File::open(&file).expect("open for reading"))
+            .expect("flush a file open for reading");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

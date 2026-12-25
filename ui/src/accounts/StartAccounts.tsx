@@ -19,6 +19,7 @@ import type {
 } from "../ipc/wire.generated";
 import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
+import { KeyIcon } from "../team/icons";
 import { NoAccount } from "./NoAccount";
 import { clientFacts } from "./clients";
 import "./accounts.css";
@@ -357,7 +358,10 @@ export function TabAccountsMenu(props: {
           <For each={bound()}>
             {(binding) => <ClientMark client={binding.client} />}
           </For>
-          {text.tabToggle}
+          <Show when={!bound().length}>
+            <KeyIcon />
+          </Show>
+          <span class="tab-accounts-label">{text.tabToggle}</span>
         </>
       }
     >

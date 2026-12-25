@@ -53,6 +53,8 @@ pub(super) enum Models {
     Later,
     /// The caller takes both, so it waits for the list as well.
     Waited,
+    /// As `Waited`, for a refresh of the list: also of a client that brought none lately.
+    Anyway,
 }
 
 pub(super) enum Asked {
@@ -326,7 +328,7 @@ impl Service {
             None => self.no_claude_answer(&row, ask)?,
             Some(turn) => {
                 let models = if for_models {
-                    Models::Waited
+                    Models::Anyway
                 } else if self.claude_models_wanted(&row) {
                     Models::Later
                 } else {
@@ -386,6 +388,15 @@ impl Service {
                 .unwrap_or(UsageNoneWhy::ProbeBlocked);
             return Ok(Asked::Unable(why, turn));
         }
+        let lists = &self.accounts.model_catalogs.lists;
+        // A client that gives no list would be held for it at every reading.
+        let models = match models {
+            Models::Later | Models::Waited if lists.missed(row, &question.version, now()) => {
+                Models::NotAsked
+            }
+            models => models,
+        };
+        let follows = models != Models::NotAsked;
         self.require_account_home(row)?;
         let state = self.claude_state_file(row);
         let asked = now();
@@ -402,6 +413,9 @@ impl Service {
                     return;
                 };
                 let answer = claude_usage::answer(Some(output), &state, asked);
+                if follows {
+                    service.note_no_models(&row, &version, &answer);
+                }
                 service.trace("account.claude_usage_late");
                 if service
                     .store_claude_answer(&row, answer, Some(&version), ask)
@@ -417,8 +431,7 @@ impl Service {
             Some(Input {
                 frame: claude_usage::CONTROL_REQUEST,
                 look,
-                follow: (models != Models::NotAsked)
-                    .then(|| claude_usage::list_follow_up(models == Models::Later)),
+                follow: follows.then(|| claude_usage::list_follow_up(models == Models::Later)),
             }),
             claude_usage::OUTPUT_BYTES,
             turn,
@@ -430,7 +443,13 @@ impl Service {
                 self.no_claude_answer(row, ask)?;
                 return Ok(Asked::NoAnswer);
             }
-            Run::Ended(output, turn) => (claude_usage::answer(output, &state, asked), Some(turn)),
+            Run::Ended(output, turn) => {
+                let answer = claude_usage::answer(output, &state, asked);
+                if follows {
+                    self.note_no_models(row, &question.version, &answer);
+                }
+                (answer, Some(turn))
+            }
             // By the look that decided it, so that the two cannot differ.
             Run::Held(output, given) => {
                 let answer = claude_usage::answer_given(Some(output), asked, |_| given);
@@ -446,6 +465,18 @@ impl Service {
             self.store_claude_answer(row, answer, Some(&question.version), ask)?;
         }
         Ok(Asked::Said(said, turn))
+    }
+
+    /// A client that was to be asked for its models and brought none is not asked again for as
+    /// long as a list counts, unless somebody who wanted the folder cut its turn short.
+    fn note_no_models(&self, row: &AccountRecord, version: &str, answer: &Answer) {
+        if matches!(answer.said, Some(Said::Fresh))
+            && answer.list.is_none()
+            && !self.accounts.folders.gives_way(row.canonical.as_path())
+        {
+            let lists = &self.accounts.model_catalogs.lists;
+            lists.miss(row, version, now());
+        }
     }
 
     /// The file in which the client keeps its own state: in the account's folder, but beside the

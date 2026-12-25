@@ -392,6 +392,8 @@ pub enum AfterExit {
     GoesOn,
     /// An attempt of a recovery that is still open: its outcome is told, not this end.
     SameStop,
+    /// The core's own move after a stop of its own, which is not over: what follows the move tells.
+    MoveTells,
 }
 
 /// Ordered entity changes applied inside one SQLite transaction
