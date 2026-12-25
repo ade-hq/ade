@@ -70,8 +70,9 @@ pub(crate) struct Duty {
     /// How often the writer looks at its due episodes.
     pub(crate) tick_ms: i64,
     scan: AtomicBool,
-    /// A terminal ended since the last pass.
-    closed: AtomicBool,
+    /// The projects of the terminals that ended since the last pass; `None` is a terminal
+    /// without one.
+    closed: Mutex<HashSet<Option<String>>>,
     /// The accounts that a start was admitted on in the running pass.
     taken: Mutex<HashSet<String>>,
     ready: AtomicBool,
@@ -89,7 +90,7 @@ impl Default for Duty {
             retry_ms: 10_000,
             tick_ms: 1_000,
             scan: AtomicBool::new(false),
-            closed: AtomicBool::new(false),
+            closed: Mutex::default(),
             taken: Mutex::default(),
             ready: AtomicBool::new(false),
             running: Mutex::new(()),
@@ -104,9 +105,11 @@ impl Duty {
         self.scan.store(true, Ordering::Release);
     }
 
-    /// A terminal ended: what its session held is free, and a wait for it looks again.
-    pub(crate) fn terminal_closed(&self) {
-        self.closed.store(true, Ordering::Release);
+    /// A terminal ended: what its session held is free, and the waits that it concerns look
+    /// again.
+    pub(crate) fn terminal_closed(&self, project: Option<&str>) {
+        let mut closed = self.closed.lock().expect("closed terminals poisoned");
+        closed.insert(project.map(str::to_owned));
     }
 
     pub(crate) fn took(&self, account: &str) {
@@ -172,12 +175,21 @@ pub(crate) fn tick(service: &Arc<Service>) {
         .lock()
         .expect("recovery starts poisoned")
         .clear();
-    if service.recovery.closed.swap(false, Ordering::AcqRel) {
+    let closed = std::mem::take(
+        &mut *service
+            .recovery
+            .closed
+            .lock()
+            .expect("closed terminals poisoned"),
+    );
+    if !closed.is_empty() {
+        // A terminal without a project can hold any project's conversation.
+        let anywhere = closed.contains(&None);
         let woken = look_again_waiting(&mut store.lock().expect("store poisoned"), |_, episode| {
-            matches!(
-                episode.wait_reason.as_deref(),
-                Some(SESSION_OPEN | "busy" | "settling")
-            )
+            let reason = episode.wait_reason.as_deref();
+            let own = closed.contains(&Some(episode.project_id.clone()));
+            (anywhere && reason == Some(SESSION_OPEN))
+                || (own && matches!(reason, Some(SESSION_OPEN | "busy" | "settling")))
         });
         if woken.is_err() {
             service.trace("recovery.write_failed");

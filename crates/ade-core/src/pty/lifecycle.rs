@@ -1701,7 +1701,7 @@ impl Manager {
         crate::tasks::status::terminal_changed(service, &store, &row);
         publish_exit(service, &view, final_seq);
         self.wait_changed.notify_waiters();
-        service.recovery.terminal_closed();
+        service.recovery.terminal_closed(row.project_id.as_deref());
         if view.agent.is_some() {
             service.recovery.ended();
         }

@@ -291,36 +291,75 @@ fn plain_program(core: &Core) -> PathBuf {
     program
 }
 
-/// Event: a plain terminal has the agent's conversation open, and then its program ends.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wait_for_an_open_conversation_goes_on_when_its_terminal_ends() {
-    let core = core(50);
-    let mut owner = core.owner().await;
-    let pair = Pair::claude(&core, &mut owner, false).await;
-    read(&core, &pair.second, 100);
-    let on = (pair.project.as_str(), &pair.first);
-    let agent = agent(&core, &mut owner, on, "worker").await;
-    at_its_limit(&core, &pair.project, &pair.first, &[&agent]).await;
-    let args = json!({"cwd":{"kind":"project","project_id":pair.project},
-        "shell":{"program":plain_program(&core)}});
+async fn plain_terminal(owner: &mut Client, cwd: Value, program: &Path) -> String {
+    let args = json!({"cwd":cwd, "shell":{"program":program}});
     let opened = owner
         .mutation("terminal.create", args, Uuid::now_v7())
         .await;
-    let tab = ok(&opened)["terminal"]["id"].as_str().unwrap().to_owned();
-    let changed = core.db().execute(
-        "UPDATE terminals SET shell_program = 'claude', shell_args = json_array('--resume', ?1)
-         WHERE id = ?2",
-        params![agent.launch.session, tab],
-    );
-    assert_eq!(changed.unwrap(), 1);
-    read(&core, &pair.first, 20);
-    waits_because(&core, &agent, "session_open").await;
-    assert_no_launch(&core);
+    ok(&opened)["terminal"]["id"].as_str().unwrap().to_owned()
+}
 
-    tests_hook::tree(&core.service().pty, &tab)
+/// Ends the terminal's program and waits until the core has seen it.
+async fn ends(core: &Core, tab: &str) {
+    tests_hook::tree(&core.service().pty, tab)
         .signal(Signal::Terminate)
         .unwrap();
-    goes_on(&core, &agent, &pair.first);
+    let state = "SELECT state FROM terminals WHERE id = ?1";
+    wait("the end of the terminal", || {
+        let state: String = core.db().query_row(state, [tab], |row| row.get(0)).unwrap();
+        (state == "exited").then_some(())
+    })
+    .await;
+}
+
+/// When the role's wait looks next by itself; a look moves it.
+fn next_look(core: &Core, agent: &Agent) -> i64 {
+    let due = "SELECT due_at FROM recovery_episodes WHERE role_id = ?1 AND closed_at IS NULL";
+    let id = agent.started["role"]["id"].as_str().unwrap();
+    core.db().query_row(due, [id], |row| row.get(0)).unwrap()
+}
+
+/// Event: a plain terminal has the agent's conversation open, and then its program ends. It is
+/// a terminal of the agent's project, or one that the person opened without a project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_for_an_open_conversation_goes_on_when_its_terminal_ends() {
+    for of_the_project in [true, false] {
+        let core = core(50);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        read(&core, &pair.second, 100);
+        let on = (pair.project.as_str(), &pair.first);
+        let agent = agent(&core, &mut owner, on, "worker").await;
+        at_its_limit(&core, &pair.project, &pair.first, &[&agent]).await;
+        let program = plain_program(&core);
+        let cwd = if of_the_project {
+            json!({"kind":"project","project_id":pair.project})
+        } else {
+            json!({"kind":"path","path":core.root.path().canonicalize().unwrap()})
+        };
+        let tab = plain_terminal(&mut owner, cwd, &program).await;
+        let other = core.project("other");
+        let cwd = json!({"kind":"project","project_id":other});
+        let elsewhere = plain_terminal(&mut owner, cwd, &program).await;
+        let changed = core.db().execute(
+            "UPDATE terminals SET shell_program = 'claude', shell_args = json_array('--resume', ?1)
+             WHERE id = ?2",
+            params![agent.launch.session, tab],
+        );
+        assert_eq!(changed.unwrap(), 1);
+        read(&core, &pair.first, 20);
+        waits_because(&core, &agent, "session_open").await;
+        assert_no_launch(&core);
+
+        // A terminal of another project has nothing to do with this wait.
+        let due = next_look(&core, &agent);
+        ends(&core, &elsewhere).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(next_look(&core, &agent), due);
+
+        ends(&core, &tab).await;
+        goes_on(&core, &agent, &pair.first);
+    }
 }
 
 /// Event: two projects share a subscription, and it is read with room.
