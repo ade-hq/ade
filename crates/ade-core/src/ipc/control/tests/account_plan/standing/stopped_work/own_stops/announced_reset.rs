@@ -560,3 +560,47 @@ async fn an_agent_waiting_past_its_reset_on_accounts_that_cannot_be_asked_has_th
         assert_eq!(person_notices(&core), noticed);
     }
 }
+
+/// Event: the client of that try shows its session and then runs into its limit, with a new time.
+/// The old time gives no other try, and the agent stays as it stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_runs_into_its_limit_gets_no_other_try_by_the_old_time() {
+    for &settings in ways() {
+        let (core, pair, worker, reset) = stopped_with_nowhere_to_go(settings).await;
+        past_reset(&core, reset, || {}).await;
+        let tried = last_launch(&core);
+        assert_resume(&tried, &pair.first, &worker.launch);
+        let terminal = json!({"id": worker.terminal["id"], "generation": 2});
+        let mut peer = verified_claude(&core, &terminal, &tried, true).await;
+
+        let failure = json!({"hook_event_name": "StopFailure", "error": "rate_limit",
+            "session_id": tried.session});
+        hook(&mut peer, &terminal, "StopFailure", failure).await;
+        wait("the rate-limit failure", || {
+            (adapter(&core, &terminal)?["binding"]["state"] == "at_limit").then_some(())
+        })
+        .await;
+        let window = json!({"used_percentage": 100, "resets_at": far_reset() / 1000});
+        let payload = json!({"session_id": tried.session, "rate_limits": {"five_hour": window}});
+        let line = json!({"t": "ntf", "op": "adapter.report", "args": {
+            "terminal_id": terminal["id"], "generation": terminal["generation"],
+            "source": "claude_statusline", "event": null, "payload": payload,
+            "truncated": false, "payload_bytes": payload.to_string().len(),
+        }});
+        peer.send(&line).await;
+        wait("the full window", || {
+            (adapter(&core, &terminal)?["binding"]["limit"]["kind"] == "usage_limit").then_some(())
+        })
+        .await;
+        idle(&core, &mut peer, &terminal, &tried).await;
+        under_lock(&core, || looks_again(&core));
+        two_looks(&core).await;
+        under_lock(&core, || looks_again(&core));
+        two_looks(&core).await;
+        assert_no_launch(&core);
+        assert_eq!(
+            adapter(&core, &terminal).unwrap()["binding"]["state"],
+            "at_limit"
+        );
+    }
+}
