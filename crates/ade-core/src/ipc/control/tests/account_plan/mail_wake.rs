@@ -16,6 +16,7 @@ use crate::{
     },
 };
 
+mod start;
 mod unread;
 
 const SESSION: &str = "ses_fixture";
@@ -43,6 +44,10 @@ struct Seen {
     /// How many of the next notices it answers with an error.
     refuses: usize,
     notices: Vec<Value>,
+    /// The first messages it was sent; whether it refuses them, or holds its answer back.
+    messages: usize,
+    deaf: bool,
+    holds: bool,
 }
 
 fn until_the_end(ctx: &ProcCtx) {
@@ -145,6 +150,11 @@ impl Server {
             let _ = stream.read(&mut [0]);
             return;
         }
+        if route.ends_with("/prompt") {
+            while self.0.lock().unwrap().holds {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
         let (status, reply) = self.reply(method, route, &body);
         let reply = reply.to_string();
         let _ = write!(
@@ -180,6 +190,13 @@ impl Server {
             ("GET", "/api/session/active") if seen.runs => json!({"data": {SESSION: {}}}),
             ("GET", "/api/session/active") => json!({"data": {}}),
             ("GET", "/api/permission/request") => json!({"data": seen.permissions}),
+            ("POST", "/api/session/ses_fixture/prompt") => {
+                seen.messages += 1;
+                if seen.deaf {
+                    return ("500 Internal Server Error", Value::Null);
+                }
+                json!({"data": {}})
+            }
             ("POST", "/api/session/ses_fixture/synthetic") => {
                 seen.notices.push(serde_json::from_slice(body).unwrap());
                 if seen.refuses > 0 {
@@ -230,15 +247,24 @@ impl Lead {
 
     /// The same for another role of the team.
     async fn of(set: &str) -> Self {
+        Self::with(set, Some("Take ALPHA"), |_| {}).await
+    }
+
+    /// With a task or without one, and the server as `prepare` leaves it.
+    async fn with(set: &str, task: Option<&str>, prepare: impl FnOnce(&mut Seen)) -> Self {
         let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
         let (server, launches) = opencode(&core);
+        prepare(&mut server.0.lock().unwrap());
         let mut owner = core.owner().await;
         let project = core.project("team");
         let client = AccountClient::OpenCode2;
         let account = Account::register(&core, &mut owner, "opencode", client, true).await;
-        let args = json!({"project_id": project, "role": {"key": set, "title": set},
+        let mut args = json!({"project_id": project, "role": {"key": set, "title": set},
             "client": client, "account_id": account.id, "model": MODEL, "cwd": {"kind": "project"},
-            "control": {"set": set}, "prompt": "Take ALPHA"});
+            "control": {"set": set}});
+        if let Some(task) = task {
+            args["prompt"] = json!(task);
+        }
         let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
         let started = ok(&response).clone();
         launches.recv_timeout(BOUND).unwrap();

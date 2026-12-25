@@ -953,7 +953,7 @@ article.project-page > .back {
     grid-template-areas: "title run";
   }
 
-  .project-head[data-placeholder-controls] .project-head-extra {
+  .project-head[data-placeholder-controls] > .project-head-extra {
     grid-template-areas:
       "icon badge"
       "icon kind"
@@ -1030,6 +1030,73 @@ article.project-page > .back {
   .project-head-main {
     inset-block-start: var(--app-header-block-size, 3.5rem);
   }
+}
+
+/* The terminal's project row uses the narrow title and keeps the second
+   row in a fixed panel. Its height stays the same as the project state changes. */
+article.project-page:has(> .project-head[data-compact]) {
+  block-size: 100%;
+  gap: var(--space-1);
+  padding-block: var(--space-1);
+}
+
+.project-page:has(> .project-head[data-compact]) > .project-body {
+  flex-basis: 0;
+  padding-block-end: var(--space-1);
+  overflow-y: auto;
+}
+
+.project-page > .project-head[data-compact] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "title run details";
+  gap: var(--space-1);
+  --project-icon-size: 2.5rem;
+}
+
+.project-head[data-compact] .project-head-main {
+  display: contents;
+}
+
+.project-head[data-compact] .project-head-title h2 {
+  font-size: var(--text-lg);
+}
+
+.project-head[data-compact] .project-details {
+  grid-area: details;
+}
+
+.project-details .project-head-extra {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "icon badge" "icon kind" "ide ide" "actions actions";
+  gap: var(--space-2);
+  padding: var(--space-2);
+  margin: 0;
+  background: none;
+}
+
+.project-details .project-head-extra > .state-badge {
+  display: inline-flex;
+  grid-area: badge;
+  justify-self: start;
+}
+
+.project-details .project-head-kind {
+  display: block;
+  min-block-size: 0;
+  max-block-size: none;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.project-details .project-head-kind > * {
+  display: inline;
+  white-space: normal;
+}
+
+.project-details .project-head-actions {
+  grid-area: actions;
 }
 
 /* Sections other than Projects */
@@ -1460,7 +1527,7 @@ article.project-page > .back {
 }
 
 @media (width < 64rem) {
-  .project-head[data-editor] .project-head-extra {
+  .project-head[data-editor] > .project-head-extra {
     grid-template-areas:
       "icon badge"
       "icon kind"

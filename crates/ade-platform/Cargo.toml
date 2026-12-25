@@ -134,6 +134,10 @@ security-framework = "3.7.0"
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.101.0"
 features = [
+  # ADE-26: the PCI bus number and address of a display adapter from Plug and Play
+  # (local-engines.md 2.2).
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Devices_Properties",
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Security",

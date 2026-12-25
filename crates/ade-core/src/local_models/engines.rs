@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::{runtime::Handle, sync::watch};
 
-use super::{LlamaView, ManagedView, busy, managed::Transition, reviewed};
+use super::{LlamaView, ManagedView, busy, invalid, managed::Transition, reviewed};
 use crate::{
     ipc,
     runtime_packages::{
@@ -235,6 +235,8 @@ pub(super) struct Slot {
     model: Option<String>,
     /// The context of the running vLLM launch (11.5).
     served_context: Option<u32>,
+    /// The staged build is marked and can be tried again (11.1).
+    update_failed: bool,
 }
 
 impl Slot {
@@ -250,6 +252,7 @@ impl Slot {
             transition: None,
             model: None,
             served_context: None,
+            update_failed: false,
         }
     }
 
@@ -306,6 +309,7 @@ impl Slot {
             }),
             model,
             served_context: None,
+            update_failed: false,
         }
     }
 
@@ -400,6 +404,7 @@ pub(super) fn rows(platform: EnginePlatform, readings: &Readings) -> Vec<Engine>
                 transition: slot.transition,
                 model: slot.model,
                 served_context: slot.served_context,
+                update_failed: slot.update_failed,
             }
         })
         .collect()
@@ -444,8 +449,20 @@ impl Activity {
         self.transition.is_some() || self.installing()
     }
 
+    /// The staged build is the one whose start failed in this core, beside an active one.
+    fn marked(&self, inventory: &Inventory) -> bool {
+        inventory.active.is_some()
+            && inventory.staged.is_some()
+            && inventory.staged == self.rejected
+    }
+
     /// The slot as the snapshot shows it: the store's state with the action's own.
     fn slot(&self, inventory: Result<Inventory, Failure>) -> Slot {
+        // A Stop or a later Run clears the failure, so the mark is reported on its own.
+        let update_failed = !self.busy()
+            && inventory
+                .as_ref()
+                .is_ok_and(|inventory| self.marked(inventory));
         let process = self.process.clone().unwrap_or(ProcessState::Stopped);
         let mut slot = Slot::serving(inventory, &process);
         if self.failed_update {
@@ -471,6 +488,7 @@ impl Activity {
             model: self.model.clone(),
             // Absent while a command runs: the copy is of the launch before it (11.5).
             served_context: self.served_context.filter(|_| self.transition.is_none()),
+            update_failed,
             ..slot
         }
     }
@@ -667,9 +685,13 @@ impl Engines {
         if let Some(refusal) = row.refusal {
             return Err(unsupported(engine, backend, Some(refusal)));
         }
-        let (model, given) = match command {
-            EngineCommand::Start { model, placement } => (Some(model.as_str()), placement.clone()),
-            _ => (None, None),
+        let (model, given, retry_failed) = match command {
+            EngineCommand::Start {
+                model,
+                placement,
+                retry_failed,
+            } => (Some(model.as_str()), placement.clone(), *retry_failed),
+            _ => (None, None, false),
         };
         if *command == EngineCommand::Install {
             return self.install(runtime, engine);
@@ -766,6 +788,18 @@ impl Engines {
         if activity.busy() {
             return Err(busy());
         }
+        // A retry starts the marked build and no other (11.2).
+        if retry_failed
+            && !self
+                .store
+                .inventory(slot_name(engine))
+                .is_ok_and(|inventory| activity.marked(&inventory))
+        {
+            return Err(invalid(
+                "There is no failed new version to try again",
+                "/command/retry_failed",
+            ));
+        }
         // Step 6: the settings are checked before the profile is written (11.3).
         let invalid_model = || {
             refused_model(
@@ -843,7 +877,9 @@ impl Engines {
             && let Ok(inventory) = self.store.inventory(slot_name(engine))
         {
             use_staged = inventory.staged.is_some()
-                && (inventory.active.is_none() || inventory.staged != activity.rejected);
+                && (retry_failed
+                    || inventory.active.is_none()
+                    || inventory.staged != activity.rejected);
             if use_staged && inventory.active.is_some() {
                 activity.starting_update = inventory.staged;
             }
@@ -1134,14 +1170,18 @@ impl<A: Adapter> Served<A> {
             current.stop = None;
             let update = current.starting_update.take();
             let launched = adapter.take_staged_launch();
-            current.failed_update = matches!(
-                result,
-                Err(EngineFailure::Runtime(
-                    Failure::Process | Failure::Readiness
-                ))
-            ) && update
-                .as_ref()
-                .is_some_and(|package| Some(package.directory()) == launched);
+            // Only a retry starts the build that is already marked. It reads as a failed update
+            // whatever stopped it, a refusal before the launch included (11.2).
+            let retried = !stopping && update.is_some() && update == current.rejected;
+            current.failed_update = (retried && result.is_err())
+                || matches!(
+                    result,
+                    Err(EngineFailure::Runtime(
+                        Failure::Process | Failure::Readiness
+                    ))
+                ) && update
+                    .as_ref()
+                    .is_some_and(|package| Some(package.directory()) == launched);
             if current.failed_update {
                 current.rejected = update;
             }

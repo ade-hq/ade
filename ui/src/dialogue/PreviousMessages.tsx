@@ -1,12 +1,7 @@
-import {
-  For,
-  Show,
-  createEffect,
-  createSignal,
-  createUniqueId,
-} from "solid-js";
+import { For, Show, createSignal, createUniqueId } from "solid-js";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Result } from "../ipc/wire";
+import { createChangeEffect } from "../on-change";
 import { strings } from "../strings";
 import { copyText } from "../terminal/clipboard";
 
@@ -76,8 +71,8 @@ export function PreviousMessages(props: {
     }
   }
 
-  createEffect(
-    () => [props.client(), props.generation] as const,
+  createChangeEffect(
+    () => [props.client(), props.generation],
     () => {
       setMessages([]);
       setRemoving(undefined);

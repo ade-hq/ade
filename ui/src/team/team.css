@@ -2007,6 +2007,22 @@
   scroll-margin-block: var(--space-3);
 }
 
+/* ADE-817: no account yet: the words, the button under them, and the accounts it opens. */
+.core-role-account {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
+}
+
+.core-role-account > .press-note {
+  margin: 0;
+}
+
+.core-role-form > .wizard-setup {
+  margin-block-start: var(--space-2);
+}
+
 .roster-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

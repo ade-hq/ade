@@ -22,7 +22,11 @@ test("a role is named by its client and its model", () => {
   for (const [client, name] of Object.entries(names)) {
     const role = { client: client as Common_AccountClient };
     const own = rosterModel({ ...role, model: null });
-    expect(own).toBe(`${name} · ${strings.terminal.role.default}`);
+    expect(own).toBe(
+      client === "open_code2"
+        ? name
+        : `${name} · ${strings.terminal.role.default}`,
+    );
     // A provider's own id, as OpenCode's models are written.
     const named = rosterModel({ ...role, model: "standin/preset" });
     expect(named).toBe(`${name} · standin/preset`);
