@@ -840,3 +840,235 @@ fn an_orderly_stop_waits_for_a_client_that_is_held() {
     assert_eq!(claude.log()[4..], ["question", "ended"]);
     ends.join().unwrap();
 }
+
+/// A version with no limits question exercises the status command on every platform.
+fn status_client(fx: &Fixture, status: impl Fn(&ProcCtx) + Send + Sync + 'static) {
+    fx.machine.register_program(
+        fx._root.path().join("bin/claude"),
+        Arc::new(move |ctx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.300 (Claude Code)\n").unwrap();
+            } else if args == ["auth", "login"] {
+                ctx.exit(0);
+            } else {
+                assert_eq!(args, ["auth", "status"]);
+                status(&ctx);
+            }
+        }),
+    );
+}
+
+fn status(ctx: &ProcCtx, method: &str, expiry: Option<i64>, code: u32) {
+    let config = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+    let answer = json!({
+        "configDirectory":Path::new(config.unwrap()),"authMethod":method,"loginExpiresAt":expiry
+    });
+    ctx.write_out(answer.to_string().as_bytes()).unwrap();
+    ctx.exit(code);
+}
+
+fn listed(fx: &mut Fixture) -> Value {
+    let rows = ok(fx.read("account.list", json!({"client":"claude_code"})));
+    rows["accounts"][0].clone()
+}
+
+/// The session's status line gave the numbers independently of the sign-in check.
+fn with_reading() -> (Fixture, Value) {
+    let mut fx = Fixture::start("", true);
+    status_client(&fx, |ctx| status(ctx, "claude.ai", None, 0));
+    let account = fx.register("claude_code", &fx.dir("status-only"));
+    assert_eq!(account["sign_in"]["state"], "signed_in");
+    let at = chrono::Utc::now() - chrono::Duration::minutes(2);
+    let reading = json!({
+        "source":"claude_statusline","read_at":at.to_rfc3339(),"verdict":"room",
+        "windows":[{"name":"five_hour","used_percent":25,"window_minutes":300,
+                    "resets_at":(at + chrono::Duration::hours(1)).to_rfc3339(),"reached":false}]
+    });
+    fx.db()
+        .execute(
+            "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)",
+            params![
+                account_id(&account),
+                reading.to_string(),
+                at.timestamp_millis()
+            ],
+        )
+        .unwrap();
+    let before = listed(&mut fx);
+    assert_eq!(before["limits"]["read_at"], reading["read_at"]);
+    assert!(before["sign_in"]["checked_at"].is_string());
+    (fx, before)
+}
+
+fn checked(fx: &mut Fixture, before: &Value) -> Value {
+    let response = fx.read("account.check_sign_in", json!({"account_id":before["id"]}));
+    ok(response)["account"].clone()
+}
+
+fn expect_kept(fx: &mut Fixture, before: &Value) {
+    let result = checked(fx, before);
+    assert_eq!(
+        result["sign_in"], before["sign_in"],
+        "the check must return the old time"
+    );
+    assert_eq!(result["limits"], before["limits"]);
+    let stored = listed(fx);
+    assert_eq!(stored["sign_in"], before["sign_in"]);
+    assert_eq!(stored["limits"], before["limits"]);
+}
+
+#[test]
+fn one_failed_status_keeps_both_times_and_the_reading_after_restart() {
+    let (mut fx, before) = with_reading();
+    status_client(&fx, |ctx| ctx.exit(1));
+    expect_kept(&mut fx, &before);
+    fx.restart();
+    let stored = listed(&mut fx);
+    assert_eq!(stored["sign_in"], before["sign_in"]);
+    assert_eq!(stored["limits"], before["limits"]);
+}
+
+#[test]
+fn a_client_that_did_not_start_keeps_the_sign_in_and_reading() {
+    let (mut fx, before) = with_reading();
+    fx.machine.move_program(
+        fx._root.path().join("bin/claude"),
+        fx._root.path().join("away"),
+    );
+    expect_kept(&mut fx, &before);
+}
+
+#[test]
+fn a_cut_off_status_keeps_the_sign_in_and_reading() {
+    let (mut fx, before) = with_reading();
+    status_client(&fx, |ctx| {
+        ctx.write_out(b"{\"authMethod\":").unwrap();
+        ctx.die_by(ade_platform::Signal::Kill);
+    });
+    expect_kept(&mut fx, &before);
+}
+
+#[test]
+fn several_failed_checks_keep_the_reading_until_a_real_sign_out() {
+    let (mut fx, before) = with_reading();
+    for (code, bytes) in [(1, "error"), (0, "{"), (2, "")] {
+        status_client(&fx, move |ctx| {
+            ctx.write_out(bytes.as_bytes()).unwrap();
+            ctx.exit(code);
+        });
+        expect_kept(&mut fx, &before);
+    }
+    status_client(&fx, |ctx| status(ctx, "none", None, 1));
+    let result = checked(&mut fx, &before);
+    assert_eq!(result["sign_in"]["state"], "signed_out");
+    assert!(result["limits"].is_null());
+    assert!(listed(&mut fx)["limits"].is_null());
+}
+
+#[test]
+fn a_status_for_the_wrong_or_an_unnamed_home_keeps_the_stored_answer() {
+    let (mut fx, before) = with_reading();
+    let other = fx.dir("other-home");
+    status_client(&fx, move |ctx| {
+        let answer = json!({"configDirectory":other,"authMethod":"none"});
+        ctx.write_out(answer.to_string().as_bytes()).unwrap();
+        ctx.exit(1);
+    });
+    expect_kept(&mut fx, &before);
+    status_client(&fx, |ctx| {
+        ctx.write_out(br#"{"authMethod":"none"}"#).unwrap();
+        ctx.exit(1);
+    });
+    expect_kept(&mut fx, &before);
+}
+
+#[test]
+fn a_failed_check_of_an_unknown_account_keeps_its_first_check_time() {
+    let mut fx = Fixture::without_program("claude");
+    let before = fx.register("claude_code", &fx.dir("unknown"));
+    assert_eq!(before["sign_in"]["state"], "unknown");
+    assert!(before["sign_in"]["checked_at"].is_string());
+    home_moves::wait_until(|| {
+        chrono::Utc::now().timestamp_millis() > millis(&before["sign_in"]["checked_at"])
+    });
+    expect_kept(&mut fx, &before);
+}
+
+#[test]
+fn a_failed_manual_check_keeps_a_known_sign_out_or_expiry() {
+    for (method, expiry, code, state) in [
+        ("none", None, 1, "signed_out"),
+        ("claude.ai", Some(0), 0, "expired"),
+    ] {
+        let (mut fx, before) = with_reading();
+        status_client(&fx, move |ctx| status(ctx, method, expiry, code));
+        let ended = checked(&mut fx, &before);
+        assert_eq!(ended["sign_in"]["state"], state);
+        status_client(&fx, |ctx| ctx.exit(1));
+        expect_kept(&mut fx, &ended);
+    }
+}
+
+#[test]
+fn a_new_method_or_an_expiry_still_clears_the_reading() {
+    for (method, expiry, expected) in [
+        ("api_key", None, "signed_in"),
+        ("claude.ai", Some(0), "expired"),
+    ] {
+        let (mut fx, before) = with_reading();
+        status_client(&fx, move |ctx| status(ctx, method, expiry, 0));
+        let result = checked(&mut fx, &before);
+        assert_eq!(result["sign_in"]["state"], expected);
+        assert_eq!(result["sign_in"]["method"], method);
+        assert!(result["limits"].is_null());
+        assert!(listed(&mut fx)["limits"].is_null());
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn a_refused_sign_in_still_expires_and_loses_its_reading() {
+    let (mut fx, claude, id) = account(Some("max")).unwrap();
+    assert!(limits(&mut fx, &id).is_object());
+    claude.change(|script| script.plan = None);
+    assert_eq!(check(&mut fx, &id), "expired");
+    assert!(listed(&mut fx)["limits"].is_null());
+}
+
+/// Wait for the successful login tab's follow-up check, then try a bound shell.
+fn login_then_failed_status(fx: &mut Fixture, before: &Value) {
+    status_client(fx, |ctx| ctx.exit(1));
+    let (mut events, _) = fx.watch(&["accounts"]);
+    ok(fx.write("account.sign_in", json!({"account_id":before["id"]})));
+    let event = fx.core.read(&mut *events);
+    assert_eq!(event["name"], "account.updated");
+    let result = listed(fx);
+    assert_eq!(event["data"]["account"]["sign_in"], result["sign_in"]);
+    assert_eq!(result["sign_in"]["state"], "unknown");
+    assert!(result["sign_in"]["checked_at"].is_string());
+    let shell = ok(fx.write(
+        "terminal.create",
+        json!({
+            "cwd":{"kind":"path","path":before["home"]["path"]},
+            "accounts":[{"client":"claude_code","account_id":before["id"],"resolved_by":"explicit"}]
+        }),
+    ));
+    assert_eq!(shell["terminal"]["accounts"][0]["account_id"], before["id"]);
+}
+
+#[test]
+fn a_successful_login_after_sign_out_allows_a_start_even_when_status_fails() {
+    let mut fx = Fixture::start("", true);
+    let before = fx.register("claude_code", &fx.dir("signed-out"));
+    assert_eq!(before["sign_in"]["state"], "signed_out");
+    login_then_failed_status(&mut fx, &before);
+}
+
+#[test]
+fn a_successful_login_after_expiry_allows_a_start_even_when_status_fails() {
+    let (mut fx, before) = with_reading();
+    status_client(&fx, |ctx| status(ctx, "claude.ai", Some(0), 0));
+    let expired = checked(&mut fx, &before);
+    assert_eq!(expired["sign_in"]["state"], "expired");
+    login_then_failed_status(&mut fx, &expired);
+}
