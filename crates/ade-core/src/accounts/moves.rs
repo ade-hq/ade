@@ -214,7 +214,7 @@ impl Service {
 
     /// The same between the stop and the start on the target, where nobody waits for a client.
     pub(crate) fn recheck_move_target(&self, request: &TargetRequest<'_>) -> Result<AccountRecord> {
-        self.check_move_target(request, Asks::Nothing)
+        self.check_move_target(request, Asks::SignIn)
     }
 
     /// The managed evaluator has already checked current room and may have

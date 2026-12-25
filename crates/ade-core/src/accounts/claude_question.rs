@@ -526,7 +526,7 @@ impl Service {
         let at = now();
         // A client that is held can still lose the sign-in whose plan it has just named, so its word
         // replaces nothing that is known.
-        let counts = signed_in || row.account.sign_in.state == SignInState::Unknown;
+        let counts = row.account.sign_in.state == SignInState::Unknown;
         let Some(turn) = self.claude_turn(row) else {
             let named = counts && self.holds_claude(row, Duration::ZERO);
             return Ok(named.then(|| by_answer(at)));
