@@ -159,6 +159,7 @@ impl Profile {
         RunConfig {
             schema_version: RUN_CONFIG_SCHEMA,
             release: RELEASE.into(),
+            component_version: None,
             control_version: CONTROL_VERSION.into(),
             engine_version: ENGINE_VERSION.into(),
             platform: self.platform.into(),
@@ -214,7 +215,12 @@ impl Asset {
 struct RunConfig {
     schema_version: u32,
     release: String,
+    /// Version 1 names one version for both components; version 2 leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    component_version: Option<String>,
+    #[serde(default)]
     control_version: String,
+    #[serde(default)]
     engine_version: String,
     platform: String,
     backend: String,
@@ -229,6 +235,26 @@ struct RunConfig {
 }
 
 impl RunConfig {
+    /// A retained version 1 tuple stays readable: its one version applies to both components
+    /// (local-models.md, Strata package selection).
+    fn with_component_versions(mut self) -> Option<Self> {
+        match (self.schema_version, self.component_version.take()) {
+            (1, Some(version))
+                if self.control_version.is_empty() && self.engine_version.is_empty() =>
+            {
+                self.control_version = version.clone();
+                self.engine_version = version;
+                Some(self)
+            }
+            (RUN_CONFIG_SCHEMA, None)
+                if !self.control_version.is_empty() && !self.engine_version.is_empty() =>
+            {
+                Some(self)
+            }
+            _ => None,
+        }
+    }
+
     fn check_components(&self, root: &Path) -> Result<(), Failure> {
         let control = root.join(CONTROL);
         let version = read_small(&control, CONTROL, "VERSION", 128)?;
@@ -465,12 +491,11 @@ fn read_config(root: &Path, package: &Package) -> Result<RunConfig, Failure> {
     if digest != package.sha256 {
         return Err(Failure::DigestMismatch);
     }
-    let config: RunConfig = serde_json::from_slice(&bytes)
-        .map_err(|_| invalid_archive(RUNTIME, "run-config.json has an invalid format"))?;
-    if config.schema_version != RUN_CONFIG_SCHEMA
-        || config.release != package.version
-        || config.python != package.executable
-    {
+    let config = serde_json::from_slice::<RunConfig>(&bytes)
+        .ok()
+        .and_then(RunConfig::with_component_versions)
+        .ok_or_else(|| invalid_archive(RUNTIME, "run-config.json has an invalid format"))?;
+    if config.release != package.version || config.python != package.executable {
         return Err(invalid_archive(
             RUNTIME,
             "run-config.json differs from the retained package",
