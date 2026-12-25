@@ -207,6 +207,8 @@ pub(crate) struct Service {
     pub(crate) recovery: duty::Duty,
     /// The automatic pass over the folders of finished tasks (core-ipc 4.4.9).
     cleanup: Arc<cleanup::Cleanup>,
+    /// Held by the one look at the main folders that runs now (ADE-851).
+    folder_look: Mutex<()>,
     environment_reload: Mutex<()>,
     state: Mutex<CoreData>,
     /// Wakes the opener that waits for a held store when the core stops.
@@ -374,6 +376,7 @@ impl Service {
             unit_kind,
             recovery: duty::Duty::default(),
             cleanup: Arc::default(),
+            folder_look: Mutex::default(),
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
             state_changed: Condvar::new(),
@@ -545,6 +548,24 @@ impl Service {
             self.reconcile_after_environment_reload();
         }
         Ok(info)
+    }
+
+    /// ADE-851: a branch switched outside ADE reaches the screens without a `worktree.list`.
+    fn follow_main_folders(&self) {
+        // A look that waits for a busy repository is not joined by a second one.
+        let Ok(_one) = self.folder_look.try_lock() else {
+            return;
+        };
+        let stopping = self.pty.check_stopping().is_err();
+        let Some(store) = self.store_handle().filter(|_| !stopping) else {
+            return;
+        };
+        if self
+            .with_git_context(&store, git::follow_main_folders)
+            .is_err()
+        {
+            self.trace("git.follow_main_folders_failed");
+        }
     }
 
     fn reconcile_after_environment_reload(&self) {
@@ -1351,6 +1372,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 clients.spawn_blocking(move || service.lan.refresh(&service));
             }
             _ = projection_tick.tick() => {
+                let following = service.clone();
+                clients.spawn_blocking(move || following.follow_main_folders());
                 let service = service.clone();
                 clients.spawn_blocking(move || service.projection_tick());
             }

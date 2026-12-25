@@ -4465,7 +4465,6 @@ export const en = {
         `${worktrees} · ${terminals}`,
       noTerminals: "no running terminals",
       tooltip: (name: string, path: string) => `${name}\n${path}`,
-      noBranch: "no branch",
       noAgent: "no agent running",
       firstMessage: "waiting for the first message",
       /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
@@ -4505,13 +4504,18 @@ export const en = {
       paused: "Paused",
       away: "No connection",
     },
+    /** What a project's main folder is on (ADE-851). */
+    folder: {
+      branch: (name: string) => `branch ${name}`,
+      detached: "detached commit",
+      unread: "branch not read",
+      gone: "folder gone",
+    },
     header: {
       openIde: "Open in IDE",
       details: "About the project",
       run: "Start",
       more: "More actions",
-      defaultBranch: (branch: string | null) =>
-        branch ? `branch ${branch}` : "no branch set",
     },
     tabs: {
       label: "Project tabs",

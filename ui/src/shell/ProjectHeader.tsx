@@ -1,5 +1,5 @@
 // The project page's header: icon, name with its state, where it lives, and
-// its default branch.
+// the branch its folder is on.
 import type { JSX } from "@solidjs/web";
 import { Show, onSettled } from "solid-js";
 import {
@@ -7,6 +7,7 @@ import {
   ProjectIcon,
   ProjectStateLine,
   projectStateText,
+  useFolderHead,
   usePaused,
   useRunning,
 } from "../components/ProjectsRail";
@@ -66,7 +67,13 @@ export function ProjectHeader(props: {
   const short = createMedia(SHORT_TERMINALS);
   const compact = () => props.terminals && short();
   const running = useRunning();
-  const branch = () => text.header.defaultBranch(props.project.default_branch);
+  const folderOf = useFolderHead();
+  const branch = () => {
+    const head = folderOf(props.project);
+    return head.kind === "branch"
+      ? text.folder.branch(head.name)
+      : text.folder[head.kind];
+  };
   // The line drops whole parts that do not fit; the tooltip has all of it.
   // ADE-73: the path is in the tooltips only, as on the project cards.
   const subtitle = () =>

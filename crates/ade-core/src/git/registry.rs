@@ -306,6 +306,51 @@ pub fn reconcile_project(
     reconcile(context, turn, &mut project, false).map(|_| ())
 }
 
+/// ADE-851: a switch in a terminal or an editor tells the core nothing. Each main folder's HEAD
+/// file is read, which starts no process; only where it disagrees with the main row is the project
+/// read as `worktree.list` reads it, which publishes what changed.
+pub fn follow_main_folders(context: &GitContext<'_>) -> Result<(), Error> {
+    let projects = context.store()?.projects(false).map_err(store_error)?;
+    for project in projects {
+        let rows = context
+            .store()?
+            .worktrees(&project.id)
+            .map_err(store_error)?;
+        let main = rows.iter().find(|row| row.location == Location::Main);
+        if main.is_some_and(|main| !head_agrees(&project, main)) {
+            let args = ListArgs {
+                project_id: project.id,
+                status: None,
+            };
+            // One project that cannot be read does not keep the others waiting.
+            let _ = list_worktrees(context, args);
+        }
+    }
+    Ok(())
+}
+
+/// Whether the main folder is still as its row says, as far as its HEAD file tells.
+fn head_agrees(project: &ProjectRecord, main: &WorktreeRecord) -> bool {
+    let head = std::fs::read(project.common_dir.as_path().join("HEAD"));
+    match (project.state, head) {
+        (ProjectState::Ok, Ok(head)) => {
+            let head = String::from_utf8_lossy(&head);
+            let head = head.trim_end_matches(['\r', '\n']);
+            match head.strip_prefix("ref: ") {
+                // A reftable repository keeps this placeholder here whatever it is on.
+                Some("refs/heads/.invalid") => true,
+                Some(name) => name.strip_prefix("refs/heads/") == main.branch.as_deref(),
+                None => main.branch.is_none() && main.head.as_deref() == Some(head),
+            }
+        }
+        // The folder went, or came back.
+        (ProjectState::Ok, Err(_)) => false,
+        (ProjectState::Missing, head) => head.is_err(),
+        // Another repository at the path and the like wait for a `worktree.list`.
+        _ => true,
+    }
+}
+
 pub(super) fn reconcile(
     context: &GitContext<'_>,
     turn: &RepositoryTurn<'_>,

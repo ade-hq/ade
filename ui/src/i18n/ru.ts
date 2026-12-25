@@ -4507,7 +4507,6 @@ export const ru: typeof en = {
         `${worktrees} · ${terminals}`,
       noTerminals: "терминалы не запущены",
       tooltip: (name: string, path: string) => `${name}\n${path}`,
-      noBranch: "без ветки",
       noAgent: "агент не запущен",
       firstMessage: "ждёт первого сообщения",
       /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
@@ -4547,13 +4546,18 @@ export const ru: typeof en = {
       paused: "На паузе",
       away: "Нет связи",
     },
+    /** What a project's main folder is on (ADE-851). */
+    folder: {
+      branch: (name: string) => `ветка ${name}`,
+      detached: "отдельный коммит",
+      unread: "ветка не прочитана",
+      gone: "папки нет",
+    },
     header: {
       openIde: "Открыть в IDE",
       details: "О проекте",
       run: "Запустить",
       more: "Ещё действия",
-      defaultBranch: (branch: string | null) =>
-        branch ? `ветка ${branch}` : "ветка не определена",
     },
     tabs: {
       label: "Разделы проекта",

@@ -124,6 +124,11 @@ export interface Project {
    * live terminals instead (`leadingAgent`).
    */
   agent?: ProjectAgent;
+  /**
+   * The demo's main folder. A core project's folder is the main row of its
+   * worktrees (`folderHead`).
+   */
+  folder?: Pick<Worktree, "branch" | "state">;
 }
 
 /**
