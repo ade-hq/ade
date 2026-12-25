@@ -933,12 +933,6 @@ impl Manager {
                     self.keep(&row.id, row.generation, vec![left.tree]);
                 }
                 let gone = generation.survivors == Survivors::None;
-                if server.is_some() {
-                    // The server ran as the role: what is left of it stays the role's.
-                    service
-                        .control_roles
-                        .end(service, &row.id, row.generation, gone);
-                }
                 let mut store = store.lock().expect("store poisoned");
                 if let Some(mut adapter) = store
                     .claude_generation(&row.id, row.generation)
@@ -1531,7 +1525,7 @@ impl Manager {
         // The right goes with the tab. The processes stay the role's until the server too has ended.
         service
             .control_roles
-            .revoke(service, &session.id, process.generation);
+            .end(service, &session.id, process.generation, end.stop.unit.proves_empty());
         let final_seq = {
             let mut streams = session.lock_streams();
             self.pump(service, session, &mut streams);
