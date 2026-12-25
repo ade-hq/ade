@@ -1761,9 +1761,12 @@ for (const launch of ["default", "picked", "plan"] as const) {
       });
     const card = page.locator(".single-agent-card");
     if (launch === "picked") {
-      await card
-        .getByRole("button", { name: "Выберите аккаунт", exact: true })
-        .click();
+      const choice = card.getByRole("combobox", {
+        name: "Выберите аккаунт",
+        exact: true,
+      });
+      await expect(choice).toBeVisible();
+      await choice.click();
       await card.getByRole("option", { name: "Запасной", exact: true }).click();
     }
     await card
