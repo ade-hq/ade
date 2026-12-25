@@ -403,7 +403,7 @@ pub(super) fn rows(platform: EnginePlatform, readings: &Readings) -> Vec<Engine>
                     Some(_) => EngineGpu::VerificationPending,
                 },
                 refusal,
-                download: slot.download.filter(|_| empty && refusal.is_none()),
+                download: slot.download,
                 placement: slot.placement,
                 progress: slot.progress,
                 failure: slot.failure,
