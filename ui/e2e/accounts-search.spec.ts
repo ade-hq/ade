@@ -278,6 +278,7 @@ const inPage = async (element: Locator) => {
 };
 
 for (const [width, height] of [
+  [360, 780],
   [390, 844],
   [800, 600],
   [1440, 900],
@@ -289,7 +290,7 @@ for (const [width, height] of [
       annotation: {
         type: "why-widths",
         description:
-          "the head of a client is one line or two by the width of the card, and at 1440 only Antigravity's could grow",
+          "the head of a client is laid out by the width of the card: two lines kept at 360, one at 390 and 800, beside the name at 1440, where only Antigravity's could grow",
       },
     },
     async ({ page }, info) => {
@@ -334,6 +335,15 @@ for (const [width, height] of [
           exact: true,
         });
         expect((await place(install)).height).toBeGreaterThanOrEqual(44);
+        // Its box ends before the card or the warning under the head. At 1440
+        // Antigravity's head has no «⋯» to give the button its room.
+        if (width !== 1440) {
+          const box = await place(install);
+          const below = section.locator(".accounts-warning, .account").first();
+          expect(box.y + box.height).toBeLessThanOrEqual(
+            (await place(below)).y,
+          );
+        }
         await install.click({ trial: true });
       }
 
