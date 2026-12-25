@@ -432,6 +432,14 @@ async fn observed_the_lead_starts_the_worker_whose_one_try_failed() {
     past_reset(&core, reset, || {}).await;
     one_try(&core, &starts, &pair.first).await;
     two_looks(&core).await;
+    let listed = owner
+        .req("role.list", json!({"project_id": pair.project}))
+        .await;
+    for role in listed["result"]["roles"].as_array().unwrap() {
+        if role["id"] == started["role"]["id"] {
+            eprintln!("835C row recovery {}", role["recovery"]);
+        }
+    }
     eprintln!("835C record after the try {}", work.ended(&core));
     let (mut hand, _) = core.capability(&lead_launch).await;
     let again = json!({"project_id": pair.project, "role": {"key": "worker", "title": "worker"},
