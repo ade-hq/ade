@@ -42,3 +42,13 @@ fn shell_hook_restores_default_and_explicit_owner_configuration_for_nested_tools
         assert!(status.success(), "tool environment at {pin} ({config})");
     }
 }
+
+#[test]
+fn a_persons_server_that_takes_no_connection_holds_the_clients_next_try() {
+    use std::{path::Path, process::Command};
+
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode/v2/retry-hold.mjs");
+    let status = Command::new("node").arg(&script).status().unwrap();
+    assert!(status.success(), "the plugin's hook on retries");
+}

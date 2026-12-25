@@ -29,7 +29,7 @@ type Failure = Error<ErrorCode>;
 const CHECK_TIME: Duration = Duration::from_secs(4);
 const PROVIDER: &str = "ade-local";
 const VERSIONS: &str = "2.4.1 / 2.5.1";
-const KEY_ENV: &str = "ADE_OPENCODE_LOCAL_KEY";
+pub(super) const KEY_ENV: &str = "ADE_OPENCODE_LOCAL_KEY";
 // First request through the core on Qwen3.5-0.8B, opencode-real run 51767322777.
 // OpenCode 2.4.1 used 6,044 input tokens and 2.5.1 used 5,086. Use the larger
 // reading for both pins. This is a measured startup floor, not a window recommendation.
@@ -161,7 +161,6 @@ fn address(raw: &str) -> Result<Url, Failure> {
 
 pub(crate) fn model(local: &LocalDestination) -> Result<String, Failure> {
     crate::accounts::model_id(&format!("{PROVIDER}/{}", local.model))
-        .filter(|_| !local.model.starts_with('/'))
         .filter(|_| !local.model.is_empty())
         .ok_or_else(selection)
 }

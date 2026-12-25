@@ -804,17 +804,17 @@ impl Manager {
                         crate::agents::opencode::monitor::Monitor::start(attached)
                             .map_err(Into::into)
                     })
-                    .map_err(|cause| match plan.recorded["local"]["model"].as_str() {
-                        Some(_)
-                            if matches!(
-                                cause,
-                                crate::agents::opencode::server::Refusal::LocalKey
-                            ) =>
-                        {
-                            crate::agents::opencode::local::key_error()
+                    .map_err(|cause| {
+                        use crate::agents::opencode::server::Refusal;
+                        match plan.recorded["local"]["model"].as_str() {
+                            // Neither says anything of the model.
+                            Some(model)
+                                if !matches!(cause, Refusal::LocalKey | Refusal::Server) =>
+                            {
+                                crate::agents::opencode::local::route(model)
+                            }
+                            _ => roles::opencode_refused(cause),
                         }
-                        Some(model) => crate::agents::opencode::local::route(model),
-                        None => roles::opencode_refused(cause),
                     })?;
                     if plan.recorded.get("local").is_some() {
                         attached.watch_local();

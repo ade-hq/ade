@@ -170,7 +170,8 @@ jobs:
             echo '::error title=Wrong setup::the core cannot prove here that a tab is gone, so no session could go on'
             exit 1
           }
-          "$CASES" --ignored --nocapture --test-threads=3 --skip "$proof" --skip a_real_model --skip only_the_private_server_gets_the_key
+          "$CASES" --ignored --nocapture --test-threads=3 --skip "$proof" --skip a_real_model \
+            --skip only_the_private_server_gets_the_key --skip a_catalogue_mcp_server
           # Keep the systemd user bus for the process scope and use a separate, empty keyring.
           export XDG_CONFIG_HOME="$RUNNER_TEMP/keyring-config"
           export XDG_DATA_HOME="$RUNNER_TEMP/keyring-data"
@@ -182,6 +183,7 @@ jobs:
           keyed=only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy
           "$CASES" --ignored --list | grep -x "$keyed: test"
           "$CASES" --ignored --nocapture --exact "$keyed"
+          "$CASES" --ignored --nocapture --exact a_catalogue_mcp_server_gets_neither_the_model_key_nor_the_server_password
           EOF
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \

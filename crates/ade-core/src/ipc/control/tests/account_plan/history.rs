@@ -621,6 +621,38 @@ async fn a_replacement_is_one_decision_from_the_request_to_the_confirmed_start()
     assert!(kept[1].events.iter().all(|event| event["generation"] == 2));
 }
 
+/// Event: a person takes an agent off their own model server, in a project whose plan prefers the
+/// second account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replacement_off_a_persons_server_starts_on_the_plans_account() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, _, _peer) = working(&core, &mut owner, &pair).await;
+    // The role is kept as one that runs on a server of the person's own.
+    let local = json!({"address":"http://127.0.0.1:1/v1", "model":"work"});
+    let kept_as_local = "UPDATE roles SET local = ?1 WHERE id = ?2";
+    let role = started["role"]["id"].as_str().unwrap();
+    core.db()
+        .execute(kept_as_local, params![local.to_string(), role])
+        .unwrap();
+    let accounts = [(&pair.second, None), (&pair.first, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let args = relaunch_args(
+        &started,
+        &json!({"handover":{"note":"skip", "confirm":true}}),
+    );
+    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let to = &ok(&response)["handover"]["to"];
+    assert_eq!(to["account_id"], pair.second.id, "{response}");
+    assert_eq!(to["model"], "claude-sonnet-5-5", "{response}");
+    // The plan's pick goes with the start, and with it the guard against metered accounts.
+    let kept = history(&mut owner, &pair.project).await;
+    assert_eq!(kept.len(), 2);
+    kept[1].assert_selected(&pair.second);
+}
+
 /// Event: a person asks for a replacement and thinks better of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancelled_replacement_settles_without_a_generation() {
