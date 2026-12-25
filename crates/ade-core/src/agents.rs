@@ -501,11 +501,7 @@ mod prompt_context_tests {
 }
 
 /// The core gives the notice of a changed step only to a hook that knows the steps.
-pub(crate) const HOOK_FEATURES: &[&str] = &[
-    FEATURE,
-    crate::wire::tasks::FEATURE,
-    crate::wire::strictness::FEATURE,
-];
+pub(crate) const HOOK_FEATURES: &[&str] = &[FEATURE, crate::wire::tasks::FEATURE];
 
 async fn hook_connection(feature: &str) -> Option<Local> {
     let config = PlatformConfig::default();

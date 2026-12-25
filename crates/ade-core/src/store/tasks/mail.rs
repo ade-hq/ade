@@ -187,7 +187,7 @@ pub(super) fn row(row: &Row<'_>) -> Result<TaskMail, StoreError> {
             _ => TaskMailbox::Owner,
         },
         kind: from_text(row, "kind")?,
-        notice: notice(row)?,
+        notice: notice(row).and_then(|_| optional_json(row, "notice"))?,
         text: row.get("text")?,
         reply_to: row.get("reply_to")?,
         sent_at: timestamp(row.get("sent_at")?),

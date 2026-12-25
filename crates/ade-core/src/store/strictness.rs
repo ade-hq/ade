@@ -154,7 +154,7 @@ impl Store {
         text: &str,
         at: Millis,
     ) -> Result<(), StoreError> {
-        let id = if let Some(id) = unread {
+        let id = if let Some(id) = unread.filter(String::is_empty) {
             id
         } else {
             let id = Uuid::now_v7().to_string();
