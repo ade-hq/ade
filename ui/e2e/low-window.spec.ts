@@ -93,3 +93,38 @@ test("ADE-800 shows the last reply and keeps the draft in view at 800×600 @webk
   }
   await expect(reply).toBeInViewport({ ratio: 1 });
 });
+
+test("ADE-800 reveals the selected terminal among wrapped tabs on a phone @webkit", async ({
+  page,
+}) => {
+  const role = terminals.find((item) => item.id === workerTerminal);
+  if (!role?.agent) throw new Error("Missing role fixture");
+  // An address can select a tab several rows below the fold without a click.
+  const shells = Array.from({ length: 40 }, (_, position) => ({
+    ...role,
+    id: `01a254bc-f780-7002-8002-${String(position).padStart(12, "0")}`,
+    shell: { program: "/bin/bash", args: [] },
+    position,
+    title: "Локальный терминал",
+    title_user: "Локальный терминал",
+    accounts: undefined,
+    agent: undefined,
+  }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    terminals: [...shells, { ...role, position: shells.length }],
+  });
+  await page.goto(
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+  );
+  const strip = page.locator(".terminal-tabs");
+  const selected = strip.getByRole("tab", { selected: true });
+  await expect(selected).toHaveAttribute("data-terminal", workerTerminal);
+  await expect(strip.getByRole("tab")).toHaveCount(shells.length + 1);
+  expect(await strip.evaluate((row) => row.offsetHeight)).toBeGreaterThan(844);
+  await expect(selected).toBeInViewport({ ratio: 1 });
+});
