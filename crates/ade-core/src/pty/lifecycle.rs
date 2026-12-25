@@ -804,7 +804,10 @@ impl Manager {
                         crate::agents::opencode::monitor::Monitor::start(attached)
                             .map_err(Into::into)
                     })
-                    .map_err(roles::opencode_refused)?;
+                    .map_err(|cause| match plan.recorded["local"]["model"].as_str() {
+                        Some(model) => crate::agents::opencode::local::route(model),
+                        None => roles::opencode_refused(cause),
+                    })?;
                     opencode = Some(attached);
                 }
                 let mut spawn = |spec: &LaunchSpec| {

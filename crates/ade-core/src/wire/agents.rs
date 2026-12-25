@@ -473,6 +473,8 @@ pub struct SetSandboxArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdapterRole {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalDestination>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxMode>,
     #[serde(skip)]
     pub sandbox_by: Option<SandboxAuthority>,
@@ -688,6 +690,15 @@ pub enum AdapterCwd {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct LocalDestination {
+    pub address: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RoleName {
     pub key: String,
     pub title: String,
@@ -715,6 +726,8 @@ pub struct PastSessionRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalDestination>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxMode>,
     #[serde(skip_serializing_if = "Option::is_none")]

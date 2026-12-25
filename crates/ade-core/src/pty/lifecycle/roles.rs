@@ -13,6 +13,7 @@ pub(crate) mod window_close;
 use ade_platform::{HostOs, Platform};
 use std::sync::MutexGuard;
 
+use crate::agents::opencode::local;
 use crate::control::approvals::{Checked, Request as ApprovalRequest};
 #[path = "roles_approval.rs"]
 pub(super) mod roles_approval;
@@ -905,6 +906,7 @@ impl Manager {
         approval_id: Option<&str>,
         choice: Choice,
     ) -> Result<JsonObject> {
+        local::validate(args)?;
         adoption::validate(args, &receipt.request.principal)?;
         if args.managed == Some(true)
             && let Some(client) = args.client
@@ -935,7 +937,8 @@ impl Manager {
             }
             let project = role_project_record(&store, &args.project_id)?;
             // A resume uses the account observed in the plain terminal.
-            if args.account_id.is_none()
+            if args.local.is_none()
+                && args.account_id.is_none()
                 && !resumes_plain
                 && args.resume_past.is_none()
                 && project.origin != ProjectOrigin::Sandbox
@@ -1025,7 +1028,9 @@ impl Manager {
             // The launch runs the requested client, so its language refusal comes first here as it
             // does on a relaunch (control.md 4.1).
             refuse_profile_client(args.profile, client)?;
-            crate::accounts::require_launch_available(client, "agent.start")?;
+            if args.local.is_none() {
+                crate::accounts::require_launch_available(client, "agent.start")?;
+            }
         }
         if let Some(task) = &args.task {
             let store = store.lock().expect("store poisoned");
@@ -1240,6 +1245,7 @@ impl Manager {
                 _ => None,
             };
             let role = existing.unwrap_or_else(|| AdapterRole {
+                local: None,
                 sandbox: None,
                 sandbox_by: None,
                 profile: None,
@@ -1309,6 +1315,19 @@ impl Manager {
                 adoption,
             )
         };
+        if role.local.is_some()
+            && args.local.is_none()
+            && args.account_id.is_none()
+            && !args.by_plan
+        {
+            return Err(local::selection());
+        }
+        role.local.clone_from(&args.local);
+        if let Some(local) = &mut role.local {
+            local.id = Some(Uuid::now_v7().to_string());
+            role.model = Some(local::model(local)?);
+            role.effort = None;
+        }
         let mut launch_mode = if resumes_plain {
             Some(false)
         } else {
@@ -1570,7 +1589,11 @@ impl Manager {
             args.expect_account_id.as_deref(),
             launch.account.as_ref().map(|row| row.account_id.as_str()),
         )?;
-        launch.choice = choice;
+        launch.choice = if args.local.is_some() {
+            Choice::Plan
+        } else {
+            choice
+        };
         if past.is_none() && !resumes_plain {
             let principal = &receipt.request.principal;
             launch.client_choice = Choice::of(principal, args.client_chosen, !args.client_chosen);
@@ -3224,7 +3247,18 @@ pub(super) fn plan_start(
     starts: Option<&crate::wire::tasks::TaskAssignArgs>,
 ) -> Result<RoleLaunch> {
     let unregistered = past.is_some() && options.account_id.is_none();
-    crate::accounts::require_launch_available(role.client, "agent.start")?;
+    if role.local.is_some() {
+        local::available()?;
+        if role.client != AccountClient::OpenCode2
+            || options.account_id.is_some()
+            || past.is_some()
+            || project.origin == ProjectOrigin::Sandbox
+        {
+            return Err(local::selection());
+        }
+    } else {
+        crate::accounts::require_launch_available(role.client, "agent.start")?;
+    }
     let client = role.client.definition();
     if project.origin == ProjectOrigin::Sandbox && !client.capabilities.sandbox_replay {
         return Err(error(
@@ -3284,7 +3318,12 @@ pub(super) fn plan_start(
         env.set("DISABLE_UPDATES", "1");
     }
     let cwd = row.cwd_canonical.as_path();
-    let (account, scenario) = if project.origin == ProjectOrigin::Sandbox {
+    let (account, scenario) = if let Some(local) = &role.local {
+        (
+            local::client(&service.platform, cwd, &mut env, local)?,
+            None,
+        )
+    } else if project.origin == ProjectOrigin::Sandbox {
         if options.account_id.is_some() {
             return Err(invalid("/args/account_id"));
         }
@@ -3452,6 +3491,9 @@ pub(super) fn plan_start(
                 let monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
                 monitor.as_ref().map(|monitor| monitor.endpoint.clone())
             });
+        if let Some(local) = &role.local {
+            local::bind(&mut plan, local)?;
+        }
         crate::agents::opencode::server::settle(&mut plan, running.as_ref())
             .map_err(opencode_refused)?;
         if let Some(session) = options.resume.and_then(|binding| binding.id.as_deref()) {
@@ -3517,15 +3559,18 @@ pub(super) fn plan_start(
         .names()
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
-    if unregistered && let Some(record) = plan.recorded.as_object_mut() {
+    if (unregistered || role.local.is_some())
+        && let Some(record) = plan.recorded.as_object_mut()
+    {
         record.remove("account_id");
         record.remove("resolved_by");
     }
-    let account = (scenario.is_none() && !unregistered).then_some(AccountBinding {
-        account_id: account.account_id,
-        client: role.client,
-        resolved_by: account.resolved_by,
-    });
+    let account =
+        (scenario.is_none() && !unregistered && role.local.is_none()).then_some(AccountBinding {
+            account_id: account.account_id,
+            client: role.client,
+            resolved_by: account.resolved_by,
+        });
     Ok(RoleLaunch {
         sandbox: role.sandbox.unwrap_or_default(),
         sandbox_override: None,
@@ -4355,6 +4400,7 @@ mod tests {
             bound_at: None,
         };
         let role = AdapterRole {
+            local: None,
             session: Some(session.clone()),
             ..serde_json::from_value(json!({
                 "id": "019c0000-0000-7000-8000-0000000000c2",

@@ -67,10 +67,13 @@ pub(super) fn detect(
         .into_iter()
         .map(|client| {
             let definition = client.definition();
+            let local_server = (client == AccountClient::OpenCode2)
+                .then(|| crate::agents::opencode::local::support(InstallPlatform::current()));
             let mut owner_paths = client.owner_paths(Some(env), home).into_iter();
             let default = owner_paths.next().expect("every client has an owner path");
             if !definition.launch_available {
                 return AccountClientInfo {
+                    local_server,
                     client,
                     installed: false,
                     program: None,
@@ -127,6 +130,7 @@ pub(super) fn detect(
                 .filter(|_| client != AccountClient::OpenCode2)
                 .and_then(|program| read_version(client, program));
             AccountClientInfo {
+                local_server,
                 client,
                 installed: !missing,
                 // Set without `installed` for a client that is there and cannot start (2.1).

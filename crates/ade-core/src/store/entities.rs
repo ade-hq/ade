@@ -64,6 +64,13 @@ impl Store {
             .map(|handover| handover.stored_view());
         if let Some(terminal) = &role.terminal_id {
             role.usage = self.generation_usage(terminal, None)?;
+            let local: Option<String> = self.connection.query_row(
+                "SELECT json_extract(launch, '$.local') FROM generations WHERE terminal_id = ?1 ORDER BY n DESC LIMIT 1",
+                [terminal], |row| row.get(0),
+            ).optional()?.flatten();
+            role.local = local
+                .map(|value| serde_json::from_str(&value))
+                .transpose()?;
         }
         if let Some(session) = &mut role.session
             && matches!(
@@ -634,6 +641,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
     let key: String = row.get("key")?;
     let set = optional_text(row, "seat")?.unwrap_or_else(|| ControlSet::for_owner_key(&key));
     Ok(AdapterRole {
+        local: None,
         sandbox: Some(from_text(row, "sandbox")?),
         sandbox_by: optional_json(row, "sandbox_by")?,
         profile: None,

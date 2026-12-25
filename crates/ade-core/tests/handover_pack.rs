@@ -113,6 +113,7 @@ impl Fixture {
             ..from.clone()
         };
         let role = AdapterRole {
+            local: None,
             sandbox: None,
             sandbox_by: None,
             profile: None,

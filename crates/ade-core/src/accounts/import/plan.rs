@@ -1202,6 +1202,7 @@ impl Roles<'_, '_> {
         let project_id = view.project_id.clone().expect("matched project");
         let at = timestamp(self.at);
         let mut row = existing.cloned().unwrap_or_else(|| AdapterRole {
+            local: None,
             sandbox: None,
             sandbox_by: None,
             profile: self.service.new_role_profile(account.client, None),

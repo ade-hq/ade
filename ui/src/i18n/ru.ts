@@ -1922,6 +1922,19 @@ export const ru: typeof en = {
       account: "Аккаунт",
       model: "Модель",
       modelDefault: "Модель по умолчанию",
+      local: {
+        source: "Ваш сервер моделей",
+        address: "Адрес сервера",
+        terms:
+          "Сервер сам определяет, где выполняются запросы и взимается ли за них плата.",
+        platform: (platform: string) =>
+          `adehq пока не запускает OpenCode на ${platform}.`,
+        client: (version: string) =>
+          `Нужен OpenCode ${version}. Установите его и попробуйте снова.`,
+        selection: "Проверьте адрес сервера и выберите модель.",
+        route: (model: string) =>
+          `OpenCode не принял модель ${model}. Агент не запущен.`,
+      },
       /** ADE-620: nobody picked the client, so the project's plan gives it. */
       clientByPlan: "По плану",
       clientFromPlan:

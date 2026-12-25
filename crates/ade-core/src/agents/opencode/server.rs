@@ -367,7 +367,10 @@ pub(crate) fn settle(plan: &mut LaunchPlan, running: Option<&Endpoint>) -> Resul
         Err(Refusal::Server) => return Err(Refusal::NotChosen),
         Err(refusal) => return Err(refusal),
     }
-    let switches = files.settings().switches(pick.as_ref());
+    let mut switches = files.settings().switches(pick.as_ref());
+    if plan.recorded.get("local").is_some() {
+        switches.free = false;
+    }
     super::settle(plan, &switches)
 }
 
@@ -406,7 +409,11 @@ pub(crate) fn attach(
     let pid = server.as_ref().ok_or_else(unavailable)?.tree.identity().pid;
     let (session, model) = runtime()?.block_on(async {
         endpoint.owned(version, pid).await?;
-        let choice = endpoint.choose(pick).await?;
+        let mut choice = endpoint.choose(pick).await?;
+        let local = plan.recorded.get("local").is_some();
+        if local {
+            choice.disable_title();
+        }
         choice.write(&mut settings);
         save_json(platform.paths.as_ref(), &file, &settings).map_err(|_| unavailable())?;
         endpoint.takes(&choice, TAKEN_BOUND).await?;
@@ -415,6 +422,16 @@ pub(crate) fn attach(
             .await?;
         // A client that starts on a half-loaded list takes the first model on it.
         endpoint.lists(&choice.model).await?;
+        if local
+            && !super::local::accepts(
+                &Value::Object(settings),
+                &endpoint.entries().await?,
+                &endpoint.list("/api/model").await?,
+                &choice.model.name,
+            )
+        {
+            return Err(Refusal::NotTaken(choice.model.name));
+        }
         Ok::<_, Refusal>((session, choice.model))
     })?;
     spec.args.extend([

@@ -18,6 +18,7 @@ export function createClientChoice(
   actions: () => AccountActions | null,
   /** The form is on the screen; until then nothing is asked. */
   shown: () => boolean = () => true,
+  includeLocal = false,
 ) {
   const [found, setFound] = createSignal<readonly Common_AccountClientInfo[]>();
   const accounts = () => actions()?.list() ?? [];
@@ -29,7 +30,12 @@ export function createClientChoice(
   const [failed, setFailed] = createSignal<readonly Common_Account[]>();
   const asked = createMemo(() => {
     const current = shown() ? actions() : null;
-    if (!current || found() || offer("open_code2") === "open") return null;
+    if (
+      !current ||
+      found() ||
+      (!includeLocal && offer("open_code2") === "open")
+    )
+      return null;
     return failed() === accounts() ? null : current;
   });
   const request = () => {
@@ -82,7 +88,9 @@ export function createClientChoice(
         }),
       }));
 
-  return { open, options };
+  const local = () =>
+    found()?.find((entry) => entry.client === "open_code2")?.local_server;
+  return { open, options, local };
 }
 
 export type ClientChoice = ReturnType<typeof createClientChoice>;

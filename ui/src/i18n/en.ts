@@ -1925,6 +1925,19 @@ export const en = {
       account: "Account",
       model: "Model",
       modelDefault: "The agent's default model",
+      local: {
+        source: "Your model server",
+        address: "Server address",
+        terms:
+          "This server decides where requests run and whether they cost money.",
+        platform: (platform: string) =>
+          `adehq can’t start OpenCode on ${platform} yet.`,
+        client: (version: string) =>
+          `Install OpenCode ${version} and try again.`,
+        selection: "Check the server address and choose a model.",
+        route: (model: string) =>
+          `OpenCode did not accept ${model}. The agent did not start.`,
+      },
       clientByPlan: "By the plan",
       clientFromPlan:
         "The project's plan chooses the client: at a limit the agent may also move to an account of another client.",

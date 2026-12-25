@@ -282,6 +282,9 @@ jobs:
           turn=a_real_model_answers_a_turn_that_ends_and_is_counted_once
           "$CASES" --ignored --list | grep -x "$turn: test"
           "$CASES" --ignored --nocapture --exact "$turn"
+          measure=a_real_model_measures_the_first_local_request
+          "$CASES" --ignored --list | grep -x "$measure: test"
+          "$CASES" --ignored --nocapture --exact "$measure"
           EOF
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \

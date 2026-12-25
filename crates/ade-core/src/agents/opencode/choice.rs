@@ -269,6 +269,10 @@ impl Switches {
 
 impl Choice {
     /// Put the choice into ADE's own settings file.
+    pub(crate) fn disable_title(&mut self) {
+        self.title = false;
+    }
+
     pub(crate) fn write(&self, settings: &mut Map<String, Value>) {
         if self.named {
             settings.insert("model".into(), json!(self.model.setting()));

@@ -653,6 +653,12 @@ impl Bench {
 
     /// `content`: settings of the person's own in the environment of their shell.
     fn start_with(answers: Vec<Value>, content: Option<Value>) -> Self {
+        let mut bench = Self::without_account(answers, content);
+        bench.add_account();
+        bench
+    }
+
+    fn without_account(answers: Vec<Value>, content: Option<Value>) -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
         let instance = scratch_home(&root);
@@ -685,7 +691,6 @@ impl Bench {
         bench.until("the core is ready", |bench| {
             bench.link.read("core.status", json!({}))["core"]["state"] == "ready"
         });
-        bench.add_account();
         bench
     }
 
@@ -2682,6 +2687,81 @@ fn a_key_typed_in_the_sign_in_tab_sets_up_an_account_that_stays_metered() {
     assert_eq!(account["kind"], "api_key", "{account}");
     let limits = row(&limits, "account_id");
     assert_eq!(limits["metered"], true, "{limits}");
+}
+
+fn on_own_server(project: &Project, url: &str, model: &str) -> Value {
+    json!({
+        "project_id": project.id, "role": {"key": "agent", "title": "Agent"},
+        "client": "open_code2", "local": {"address": format!("{url}/v1"), "model": model},
+        "prompt": "Reply with just the word BLUE."
+    })
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn an_accountless_role_gets_its_answer_from_the_chosen_server_and_model() {
+    let mut bench = Bench::without_account(vec![says("BLUE", "BLUE from my server", FEW)], None);
+    let project = bench.project("own-server");
+    let args = on_own_server(&project, &bench.provider_url, "chosen");
+    let mut mixed = args.clone();
+    mixed["by_plan"] = json!(true);
+    let refused = bench.link.ask("agent.start", mixed, Some(Uuid::now_v7()));
+    assert_eq!(refused["error"]["details"]["reason"], "local_selection");
+    bench.link.write("agent.start", args);
+    bench.finished(&project, "BLUE", 1);
+    let role = bench.role(&project);
+    assert_eq!(role["local"]["model"], "chosen");
+    assert!(role["local"]["id"].is_string());
+    let requests = bench.sent();
+    assert_eq!(requests.len(), 1, "no title request or fallback");
+    let first = &requests[0];
+    assert_eq!(first["model"], "chosen");
+    tell(&format!(
+        "First local request on {}: {} JSON bytes, {} tools",
+        required("ADE_OPENCODE_VERSION"),
+        first.to_string().len(),
+        first["tools"].as_array().map_or(0, Vec::len)
+    ));
+    let messages = bench.model_messages(&project);
+    assert!(messages.iter().any(|message| {
+        message["content"]
+            .to_string()
+            .contains("BLUE from my server")
+    }));
+    bench.stop(&project);
+}
+
+#[test]
+#[ignore = "needs a real model; its own job in opencode-real.yml runs it"]
+fn a_real_model_measures_the_first_local_request() {
+    let (_model, url) = start_model();
+    let mut bench = Bench::without_account(Vec::new(), None);
+    let project = bench.project("measure");
+    bench
+        .link
+        .write("agent.start", on_own_server(&project, &url, "small"));
+    let start = Instant::now();
+    loop {
+        let messages = bench.model_messages(&project);
+        if let Some(first) = messages
+            .iter()
+            .find(|message| message["tokens"]["input"].is_number())
+        {
+            let tokens = &first["tokens"];
+            let input = tokens["input"].as_u64().unwrap()
+                + tokens["cache"]["read"].as_u64().unwrap_or_default();
+            if input > 0 {
+                tell(&format!(
+                    "First local request on {}: {input} input tokens",
+                    required("ADE_OPENCODE_VERSION")
+                ));
+                break;
+            }
+        }
+        assert!(start.elapsed() < REAL_TURN, "no first request reading");
+        thread::sleep(Duration::from_millis(500));
+    }
+    bench.stop(&project);
 }
 
 /// No script here, so the case judges what ADE makes of the turn and never the model's words: the

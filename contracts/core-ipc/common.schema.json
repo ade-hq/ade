@@ -2532,6 +2532,16 @@
       }
     },
     "AdapterAgentMode": { "description": "Project.agent_mode (adapters.md 9). single: one agent and no team.", "enum": ["single", "team"] },
+    "LocalDestination": {
+      "type": "object",
+      "required": ["address", "model"],
+      "properties": {
+        "address": { "type": "string", "maxLength": 2048 },
+        "model": { "type": "string", "maxLength": 200 },
+        "id": { "$ref": "#/$defs/Uuid7" }
+      },
+      "additionalProperties": false
+    },
     "AdapterRole": {
       "description": "A named seat in a project that one agent CLI fills at a time (adapters.md 1.1). Its saved account per client is accounts.md's role_accounts (3.4); account.resolve with role_id shows it.",
       "type": "object",
@@ -2553,6 +2563,7 @@
         "removed_at"
       ],
       "properties": {
+        "local": { "$ref": "#/$defs/LocalDestination" },
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
         "profile": { "$ref": "#/$defs/RoleProfile" },
         "control": {"$ref":"#/$defs/ControlRole"},
@@ -3223,6 +3234,7 @@
       "type": "object",
       "required": ["project_id", "role"],
       "properties": {
+        "local": { "$ref": "#/$defs/LocalDestination" },
         "sandbox": { "$ref": "#/$defs/SandboxMode" },
         "profile": { "$ref": "#/$defs/RoleProfileInput" },
         "managed": { "type": "boolean" },
@@ -3881,11 +3893,22 @@
         "reached": { "type": "boolean" }
       }
     },
+    "LocalServerSupport": {
+      "type": "object",
+      "required": ["platform", "qualified", "versions"],
+      "properties": {
+        "platform": { "enum": ["linux", "macos", "windows"] },
+        "qualified": { "type": "boolean" },
+        "versions": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
     "AccountClientInfo": {
       "description": "A client as detection found it (accounts.md 2.1). install is present only when the client is not installed: what installing it would do on this OS (2.7).",
       "type": "object",
       "required": ["client", "installed", "program", "version", "home_variable", "default_home", "multi_account", "checked_at"],
       "properties": {
+        "local_server": { "$ref": "#/$defs/LocalServerSupport" },
         "client": { "$ref": "#/$defs/AccountClient" },
         "installed": { "type": "boolean" },
         "program": { "oneOf": [{ "$ref": "#/$defs/DisplayPath" }, { "type": "null" }] },

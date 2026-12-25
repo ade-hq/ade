@@ -197,6 +197,7 @@ pub(crate) fn create(
                 request: child_request(&receipt.request, "agent.start"),
             },
             &StartArgs {
+                local: None,
                 sandbox: None,
                 profile: None,
                 managed: None,

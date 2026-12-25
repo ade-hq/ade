@@ -2244,6 +2244,7 @@ export type Remote_Offer = {
 export type Remote_Secret = string;
 
 export type Common_adapter_start_args = {
+  local?: Common_LocalDestination;
   sandbox?: Common_SandboxMode;
   profile?: Common_RoleProfileInput;
   managed?: boolean;
@@ -4663,6 +4664,12 @@ export type Common_SizeArgs = Common_Size;
 
 export type Remote_EndpointId = string;
 
+export type Common_LocalDestination = {
+  address: string;
+  model: string;
+  id?: Common_Uuid7;
+};
+
 export type Common_SandboxMode = "off" | "worktree";
 
 export type Common_RoleProfileInput = {
@@ -4698,6 +4705,7 @@ export type Common_AdapterEffort = string;
 export type Common_AdapterPrompt = string;
 
 export type Common_AdapterRole = {
+  local?: Common_LocalDestination;
   sandbox?: Common_SandboxMode;
   profile?: Common_RoleProfile;
   control?: Common_ControlRole;
@@ -5281,6 +5289,7 @@ export type Common_GeneratorLayerItem = {
 };
 
 export type Common_AccountClientInfo = {
+  local_server?: Common_LocalServerSupport;
   client: Common_AccountClient;
   installed: boolean;
   program: Common_DisplayPath | null;
@@ -7518,6 +7527,12 @@ export type Common_OwnSkillsAgent = {
 export type Common_OwnSkillsFile = {
   path: string;
   change: "added" | "changed" | "removed";
+};
+
+export type Common_LocalServerSupport = {
+  platform: "linux" | "macos" | "windows";
+  qualified: boolean;
+  versions: string;
 };
 
 export type Common_AccountInstallPlan = {

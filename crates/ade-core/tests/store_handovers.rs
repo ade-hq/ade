@@ -72,6 +72,7 @@ impl Fixture {
 
 fn role(id: &str, key: &str) -> AdapterRole {
     AdapterRole {
+        local: None,
         sandbox: None,
         sandbox_by: None,
         profile: None,

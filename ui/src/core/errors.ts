@@ -149,6 +149,19 @@ export function reasonText(
   code: string,
   details: Record<string, unknown>,
 ): string | undefined {
+  if (details.what === "local_role") {
+    const local = strings.terminal.single.local;
+    switch (details.reason) {
+      case "local_platform":
+        return local.platform(String(details.platform));
+      case "local_client":
+        return local.client(String(details.version));
+      case "local_route":
+        return local.route(String(details.model));
+      case "local_selection":
+        return local.selection;
+    }
+  }
   if (details.reason === "core_replaced") return text.build.replaced;
   if (details.reason === "project_paused") return text.paused.refused;
   if (details.reason === "wait_over") return text.waitOver;
