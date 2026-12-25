@@ -7,7 +7,7 @@ const fixture = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
   relay: string;
   projectName: string;
 };
-const returns = 7;
+const returns = 5;
 const delays = [0, 100, 300] as const;
 type Mark = { at: number; what: string };
 
@@ -21,7 +21,7 @@ const median = (values: readonly number[]) => {
     : (sorted[middle - 1]! + sorted[middle]!) / 2;
 };
 
-for (const cut of ["lives", "silent", "closed"])
+for (const cut of ["lives", "silent", "closed", "later"])
   test(`return, link ${cut}`, async ({ page, request, browserName }) => {
     test.setTimeout(240_000);
     const medians: number[] = [];
@@ -52,7 +52,7 @@ for (const cut of ["lives", "silent", "closed"])
         .locator("#projects .project-item")
         .filter({ has: page.getByText(fixture.projectName, { exact: true }) })
         .click({ timeout: 40_000 });
-      await page.waitForTimeout(4_000);
+      await page.waitForTimeout(2_000);
       const live: number[] = [];
       const last: number[] = [];
       const sockets: number[] = [];

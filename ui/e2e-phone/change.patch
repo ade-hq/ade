@@ -140,7 +140,7 @@ index 85004d5..2e44d60 100644
  }
  
 diff --git a/ui/src/core/action.test.ts b/ui/src/core/action.test.ts
-index b9f09bb..9c2e25e 100644
+index b9f09bb..408eb11 100644
 --- a/ui/src/core/action.test.ts
 +++ b/ui/src/core/action.test.ts
 @@ -3,7 +3,7 @@
@@ -176,14 +176,16 @@ index b9f09bb..9c2e25e 100644
        };
      }),
    };
-@@ -59,6 +67,38 @@ test.each(ends)(
+@@ -59,6 +67,40 @@ test.each(ends)(
    },
  );
  
 +test("a press refused while the connection was in doubt says so until that connection proves to live (ADE-676)", async () => {
 +  const { core, first, action, connects, dispose } = await setup();
 +  first.hold(true);
-+  await action.run(() => first.request("settings.reset", { id: "language" }));
++  await action.run(() =>
++    first.request("settings.set", { id: "language", value: "en" }),
++  );
 +  flush();
 +  expect(describeError(action.error())?.text).toBe(
 +    strings.core.errors.not_connected,

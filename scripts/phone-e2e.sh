@@ -41,6 +41,7 @@ measure() {
   rm -rf "$site"
   cp -r ".tmp/phone-site-$2" "$site"
   echo "ADE-676 page $2, $1"
+  date -u +%T
   node ui/e2e-phone/run.mjs "$fixture" "$1" "$build" "$core" probe
 }
 measure chromium before
