@@ -991,7 +991,7 @@ impl Adapter for VllmServing {
         activity.model = self.settings().map(|running| running.model.clone());
         activity.served_context = self
             .context_tokens()
-            .filter(|tokens| SERVED_CONTEXT.contains(tokens))
+            .filter(|tokens| SERVED_CONTEXT.contains(tokens) || *tokens == 0)
             .and_then(|tokens| u32::try_from(tokens).ok());
     }
 }
