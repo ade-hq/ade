@@ -2,12 +2,36 @@
 //! session reports nothing new, so the core asks the vendor beside it, once (accounts.md 4.3, 4.4).
 use super::*;
 
+/// The answer in the session's record says what it used. Without that every share of the project
+/// there is unknown, whatever the client says of the account (accounts.md 4.4).
+fn counted(launch: &Launch) {
+    let path = transcript(launch);
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let answer = &mut lines[1]["message"];
+    answer["id"] = json!("answer");
+    answer["usage"] = json!({"input_tokens": 100, "output_tokens": 100});
+    fs::write(path, format!("{}\n{}\n", lines[0], lines[1])).unwrap();
+}
+
 /// One agent on this account. It ran a turn, its status line gave the figures of that turn, and it
-/// stands at its prompt. It is at no limit.
-async fn idle_one(core: &Core, owner: &mut Client, project: &str, account: &Account) -> Role {
+/// stands at its prompt. It is at no limit. `counts`: the core can read what it used.
+async fn idle_one(
+    core: &Core,
+    owner: &mut Client,
+    project: &str,
+    account: &Account,
+    counts: bool,
+) -> Role {
     let (started, launch) = core
         .launch(owner, project, &account.id, "one", "worker")
         .await;
+    if counts {
+        counted(&launch);
+    }
     let terminal = started["terminal"].clone();
     let peer = verified_claude(core, &terminal, &launch, false).await;
     let mut role = Role {
@@ -38,9 +62,13 @@ async fn idle_one(core: &Core, owner: &mut Client, project: &str, account: &Acco
 
 /// An idle agent on the plan's only account.
 async fn alone(core: Core) -> (Core, Arc<Vendor>, Client, Pair, Role) {
+    alone_with(core, false).await
+}
+
+async fn alone_with(core: Core, counts: bool) -> (Core, Arc<Vendor>, Client, Pair, Role) {
     let (core, vendor, mut owner, pair) = with_pair(core).await;
     plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
-    let one = idle_one(&core, &mut owner, &pair.project, &pair.first).await;
+    let one = idle_one(&core, &mut owner, &pair.project, &pair.first, counts).await;
     (core, vendor, owner, pair, one)
 }
 
@@ -174,7 +202,13 @@ fn weekly_share(core: &Core, pair: &Pair, percent: u8) {
 /// The figures of the last turn are fresh and show room, but only of the five hours. The client
 /// knows the week as well.
 async fn needs_the_week(named: bool) {
-    let (core, vendor, mut owner, pair, _one) = alone(looks_often("")).await;
+    let (core, vendor, mut owner, pair, one) = alone_with(looks_often(""), true).await;
+    wait("the usage of the turn", || {
+        let read = "SELECT count(*) FROM usage_records";
+        let records: i64 = core.db().query_row(read, [], |row| row.get(0)).unwrap();
+        (records == 1).then_some(())
+    })
+    .await;
     weekly_share(&core, &pair, 50);
     // The answer at the registration would count for a minute.
     core.service().accounts.proofs.age(2 * MINUTE);
@@ -184,9 +218,17 @@ async fn needs_the_week(named: bool) {
     assert_eq!(before["verdict"], "room");
     assert_eq!(before["windows"].as_array().unwrap().len(), 1, "{before}");
     let answer = starts(&mut owner, &pair, "two", named).await;
+    // The question first, then its answer, then the start: a red names the half that failed.
+    let after = stored(&core, &pair.first);
+    let notes = adapter(&core, &one.terminal).unwrap()["binding"]["notes"].clone();
+    let seen = format!("asked {}, notes {notes}, stored {after}", vendor.asked());
+    assert_eq!(vendor.asked(), 1, "{seen}");
+    let mut windows = after["windows"].as_array().unwrap().iter();
+    let week = windows.find(|window| window["name"] == "seven_day");
+    assert_eq!(week.expect(&seen)["used_percent"], 20, "{seen}");
+    assert_eq!(answer["ok"], true, "{seen}, {answer}");
     assert_account(ok(&answer), &pair.first);
     assert_home(&last_launch(&core), &pair.first);
-    assert_eq!(vendor.asked(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -228,7 +270,7 @@ async fn an_agent_moves_to_the_account_of_an_idle_one_after_one_question() {
     let (core, vendor, mut owner, pair) = fixture().await;
     let accounts = [(&pair.first, None), (&pair.second, None)];
     plan(&core, &pair.project, &accounts, &[], true);
-    let _one = idle_one(&core, &mut owner, &pair.project, &pair.second).await;
+    let _one = idle_one(&core, &mut owner, &pair.project, &pair.second, false).await;
     six_minutes_ago(&core, &vendor, &pair.second);
     let _moved = move_at_gate(&core, &mut owner, &pair, now() + 60 * MINUTE).await;
     assert_eq!(vendor.asked_of(&pair.second), 1);
