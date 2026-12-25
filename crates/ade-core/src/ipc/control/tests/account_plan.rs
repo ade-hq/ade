@@ -425,8 +425,31 @@ async fn report_idle(peer: &mut Client, terminal: &Value, launch: &Launch) {
     })).await;
 }
 
+tokio::task_local! {
+    static LATE_ACCOUNT_CHECK: Arc<crate::pty::tests_hook::Gate>;
+}
+
 async fn idle(core: &Core, peer: &mut Client, terminal: &Value, launch: &Launch) {
     report_idle(peer, terminal, launch).await;
+    if let Ok(check) = LATE_ACCOUNT_CHECK.try_with(Arc::clone) {
+        wait("the mark before the account check", || {
+            let binding = &adapter(core, terminal)?["binding"];
+            (!binding["idle_confirmed_at"].is_null()).then_some(())
+        })
+        .await;
+        check.open();
+        let ended = wait("the account check to end the generation", || {
+            let binding = adapter(core, terminal)?["binding"].clone();
+            (binding["state"] == "ended" && binding["gate_stop"]["gate"] == "vendor_limit")
+                .then_some(binding)
+        })
+        .await;
+        assert!(ended["idle_confirmed_at"].is_null());
+        eprintln!(
+            "The account check cleared the idle mark. Session resumable: {}",
+            ended["session"]["resumable"]
+        );
+    }
     wait("idle prompt", || {
         (!adapter(core, terminal)?["binding"]["idle_confirmed_at"].is_null()).then_some(())
     })
