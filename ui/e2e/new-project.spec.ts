@@ -1058,6 +1058,12 @@ function coreBridge(setup: Setup) {
       : {}),
     ADE_REQUESTS: requests,
     ADE_ADD_ACCOUNT: publishAccount,
+    ADE_CLOSE_SIGN_IN: () => {
+      for (const tab of terminals.filter((item) => item.project_id === null)) {
+        terminals.splice(terminals.indexOf(tab), 1);
+        emit("terminal.removed", { terminal_id: tab.id });
+      }
+    },
     ADE_END_SIGN_IN: () => {
       for (const tab of terminals) {
         if (tab.project_id !== null || tab.state !== "running") continue;
@@ -2024,6 +2030,24 @@ test("@chromium a sign-in that ends with no answer gives the start back", async 
   );
   await expect(start).toBeEnabled();
   await setup.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await expect(start).toBeEnabled();
+});
+
+test("@chromium a closed sign-in tab gives the start back while the client is silent", async ({
+  page,
+}) => {
+  const { setup, start } = await createWaitingAccount(page, 1440);
+  await setup.getByRole("button", { name: "Войти", exact: true }).click();
+  // The page's list has the tab: the panel shows its terminal.
+  const tab = setup.getByRole("heading", { name: /^Терминал входа: / });
+  await expect(tab).toBeVisible();
+  await expect(start).toHaveCount(0);
+  await page.evaluate(() =>
+    (
+      window as unknown as { ADE_CLOSE_SIGN_IN: () => void }
+    ).ADE_CLOSE_SIGN_IN(),
+  );
+  await expect(tab).toHaveCount(0);
   await expect(start).toBeEnabled();
 });
 
