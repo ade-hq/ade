@@ -78,6 +78,7 @@ import {
   HookStatusLine,
   explainsLaunch,
   hookReportDue,
+  problemText,
 } from "./HookStatusLine";
 import { strings } from "../strings";
 import { restartObstacle } from "../waiting/agent-wait";
@@ -1682,6 +1683,47 @@ export function RoleTabHeader(props: {
   /** Why the role left its task, or what looks wrong while it works. */
   const taskMark = () =>
     holderMark(ownTask()?.ended, ownTask()?.warning, stopClock());
+  const deafAdvice = () =>
+    deaf() && agent().state !== "at_limit" ? text.deafAdvice : undefined;
+  // Follow roleNotes order within a tone. The launch already has its own chip.
+  const warnings = createMemo(() => {
+    const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
+    if (!props.compact) return lines;
+    const mark = taskMark();
+    if (mark)
+      lines.push({ ...mark, words: `${props.task?.key} ${mark.words}` });
+    const recovery = backNote();
+    if (recovery)
+      lines.push({
+        words: recovery,
+        tone: back()?.kind === "failed" ? "danger" : "warn",
+      });
+    const advice = deafAdvice();
+    if (advice) lines.push({ words: advice, tone: "notice" });
+    const gate = gateReason();
+    if (gate) lines.push({ words: gate, tone: "warn" });
+    const kind = hookProblem();
+    const hooks = kind && problemText(kind, agent().client);
+    if (hooks) lines.push({ words: hooks, tone: "warn" });
+    const reread = rereadNote();
+    if (reread) lines.push({ words: reread, tone: "notice" });
+    return lines;
+  });
+  const firstWarning = () =>
+    warnings().find((line) => line.tone === "danger") ??
+    warnings().find((line) => line.tone === "warn") ??
+    warnings()[0];
+  let detailsToggle: HTMLButtonElement | undefined;
+  const openDetails = () => {
+    detailsToggle?.focus();
+    if (detailsToggle?.getAttribute("aria-expanded") === "false")
+      detailsToggle.click();
+  };
+  const openScreen = () => {
+    if (detailsToggle?.getAttribute("aria-expanded") === "true")
+      detailsToggle.click();
+    props.onScreen?.();
+  };
   /** Why the role waits, and a launch the client did not confirm. */
   const roleNotes = () => (
     <>
@@ -1705,8 +1747,8 @@ export function RoleTabHeader(props: {
         )}
       </Show>
       {/* At a limit a message only meets the limit again. */}
-      <Show when={deaf() && agent().state !== "at_limit"}>
-        <p class="role-tab-notice">{text.deafAdvice}</p>
+      <Show when={deafAdvice()}>
+        {(advice) => <p class="role-tab-notice">{advice()}</p>}
       </Show>
       {/* ADE-75: why a ceiling or a project share holds the role. */}
       <Show when={gateReason()}>
@@ -1721,7 +1763,7 @@ export function RoleTabHeader(props: {
           <LaunchNotice
             launch={current()}
             title={title()}
-            onOpen={props.onScreen}
+            onOpen={props.onScreen && openScreen}
           />
         )}
       </Show>
@@ -2055,6 +2097,27 @@ export function RoleTabHeader(props: {
       )}
     </Show>
   );
+  const stateChip = (compact: boolean) => (
+    <span
+      class="role-tab-state"
+      data-state={agent().state}
+      data-comes-back={back()?.kind}
+      data-blocked={blocked() ? "" : undefined}
+      data-resumed={
+        props.terminal.waits?.reason === "resumed_idle" ? "" : undefined
+      }
+      data-launch={compact ? launchWarning()?.state : undefined}
+      title={
+        compact
+          ? summary()
+          : hooks().place === "tooltip"
+            ? text.hookStatus.reported(hooks().reportedAt ?? null)
+            : undefined
+      }
+    >
+      {compact ? summary() : badge()}
+    </span>
+  );
   const details = () => (
     <div class="role-tab-who">
       <div class="role-tab-title">
@@ -2102,22 +2165,7 @@ export function RoleTabHeader(props: {
         >
           {(mark) => <span class="worktree-sandbox-mark">{mark()}</span>}
         </Show>
-        <span
-          class="role-tab-state"
-          data-state={agent().state}
-          data-comes-back={back()?.kind}
-          data-blocked={blocked() ? "" : undefined}
-          data-resumed={
-            props.terminal.waits?.reason === "resumed_idle" ? "" : undefined
-          }
-          title={
-            hooks().place === "tooltip"
-              ? text.hookStatus.reported(hooks().reportedAt ?? null)
-              : undefined
-          }
-        >
-          {badge()}
-        </span>
+        {stateChip(false)}
       </div>
       <dl class="role-tab-facts">
         <Show when={!props.compact || !limitNote()}>{account()}</Show>
@@ -2186,6 +2234,7 @@ export function RoleTabHeader(props: {
               class="role-details"
               label={text.details}
               icon={<InfoIcon />}
+              toggleRef={(button) => (detailsToggle = button)}
             >
               {details()}
               {roleNotes()}
@@ -2195,14 +2244,7 @@ export function RoleTabHeader(props: {
               count={props.terminal.unread_mail_count}
             />
             <DeafMark shown={deaf()} />
-            <span
-              class="role-tab-state"
-              data-state={agent().state}
-              data-launch={launchWarning()?.state}
-              title={summary()}
-            >
-              {summary()}
-            </span>
+            {stateChip(true)}
             <Show when={limitNote()}>
               <dl class="role-tab-facts">{account()}</dl>
             </Show>
@@ -2445,6 +2487,22 @@ export function RoleTabHeader(props: {
           </div>
         </div>
       </div>
+      <Show when={firstWarning()}>
+        {(line) => (
+          <button
+            type="button"
+            class="quiet role-warning"
+            data-tone={line().tone}
+            title={line().words}
+            onClick={openDetails}
+          >
+            <span>{line().words}</span>
+            <Show when={warnings().length > 1}>
+              <bdi>+{warnings().length - 1}</bdi>
+            </Show>
+          </button>
+        )}
+      </Show>
       <Show when={folded()}>
         {restoreNote()}
         <Show when={!managedInForm()}>{versionNote()}</Show>

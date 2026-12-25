@@ -773,6 +773,7 @@
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   display: block;
 }
 
@@ -783,6 +784,35 @@
 
 .role-summary > .role-tab-state[data-launch="unverified"] {
   --chip: var(--warn);
+}
+
+.terminal-head[data-compact] .role-warning {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 0 var(--space-2);
+  border: 0;
+  color: var(--warn);
+  font-weight: 500;
+  line-height: 1.25rem;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.terminal-head[data-compact] .role-warning[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.role-warning > span {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.role-warning > bdi {
+  flex: none;
 }
 
 .role-details .more-menu-list {

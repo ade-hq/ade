@@ -20,13 +20,15 @@ import {
   type FixtureBuild,
 } from "./support/core-build";
 import { expectColumns } from "./support/columns";
-import { roles, workerRole } from "./support/control-core";
+import { ago, leadRole, roles, workerRole } from "./support/control-core";
+import { everythingWaits } from "./support/waiting-core";
 import type {
   Common_AdapterRole,
   Common_CodexDialogueSetup,
   Common_DialogueItem,
   Common_Error,
   Common_Project,
+  Common_TaskDetail,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
 
@@ -238,6 +240,8 @@ function coreBridge({
   output,
   acceptInput,
   role,
+  projectRun,
+  task,
   phone,
   build,
   desktop,
@@ -254,6 +258,8 @@ function coreBridge({
   output?: string;
   acceptInput?: boolean;
   role?: Common_AdapterRole;
+  projectRun?: boolean;
+  task?: Common_TaskDetail;
   phone?: boolean;
 }) {
   const core = {
@@ -423,7 +429,13 @@ function coreBridge({
         t: "welcome",
         protocol: 1,
         core,
-        features: ["agents", "accounts", ...(role ? ["control"] : [])],
+        features: [
+          "agents",
+          "accounts",
+          ...(role ? ["control"] : []),
+          ...(projectRun ? ["project_run"] : []),
+          ...(task ? ["tasks"] : []),
+        ],
         limits,
         principal: phone
           ? { kind: "phone", via: "phone-session" }
@@ -451,6 +463,14 @@ function coreBridge({
         reply(frame.id, { ...status, limits });
         break;
       case "events.subscribe":
+        if (
+          task &&
+          Array.isArray(frame.args.topics) &&
+          frame.args.topics.includes("tasks")
+        ) {
+          reply(frame.id, { sub: 2, cursor: { epoch, ev } });
+          break;
+        }
         reply(frame.id, {
           sub: 1,
           cursor: { epoch, ev },
@@ -466,6 +486,22 @@ function coreBridge({
         break;
       case "terminal.list":
         reply(frame.id, { terminals: [terminal] });
+        break;
+      case "project.run.show":
+        if (!projectRun) return unsupported();
+        reply(frame.id, { binding: null, run: null });
+        break;
+      case "task.list":
+        if (!task) return unsupported();
+        reply(frame.id, { tasks: [task], next: null });
+        break;
+      case "task.get":
+        if (!task) return unsupported();
+        reply(frame.id, { task });
+        break;
+      case "mail.list":
+        if (!task) return unsupported();
+        reply(frame.id, { messages: [], next: null });
         break;
       case "role.list":
         if (!role) return unsupported();
@@ -654,6 +690,9 @@ function coreBridge({
               return null;
             case "desktop_build":
               return desktop;
+            case "editor_options":
+              if (!role) return null;
+              return [{ id: "code", label: "Visual Studio Code" }];
             case "list_repositories":
               return [];
             case "core_send": {
@@ -682,6 +721,9 @@ async function open(
     output?: string;
     acceptInput?: boolean;
     role?: Common_AdapterRole;
+    projectRun?: boolean;
+    task?: Common_TaskDetail;
+    agent?: Partial<NonNullable<Common_Terminal["agent"]>>;
     phone?: boolean;
   },
 ) {
@@ -697,6 +739,7 @@ async function open(
     terminal.state = "running";
     terminal.exit = null;
     terminal.agent.state = "running";
+    Object.assign(terminal.agent, options.agent);
   }
   if (options.role) {
     terminal.title = options.role.title;
@@ -717,6 +760,8 @@ async function open(
   await addCoreBridge(page, coreBridge, {
     project: options.role ? { ...project, agent_mode: "team" } : project,
     role: options.role,
+    projectRun: options.projectRun,
+    task: options.task,
     terminal,
     epoch,
     at,
@@ -1978,15 +2023,91 @@ const lowWindowOutput = Array.from({ length: 14 }, (_, row) =>
   row === 13 ? "$ " : `Проверка ${row + 1}: готово`,
 ).join("\r\n");
 
-async function openRunningRole(page: Page, width: number, height: number) {
+function stalledTask(): Common_TaskDetail {
+  const task = everythingWaits().waiting.tasks[0]!;
+  const holder = { kind: "role", role_id: roleId } as const;
+  const assignment = task.holder!.assignment_id;
+  return {
+    ...task,
+    project_id: projectId,
+    step: "worker",
+    ci: "none",
+    head: null,
+    report_id: null,
+    holder: { holder, purpose: "work", assignment_id: assignment },
+    assignments: [
+      {
+        id: assignment,
+        task_id: task.id,
+        parent_id: null,
+        holder,
+        purpose: "work",
+        attempt: 1,
+        by: { kind: "role", role_id: leadRole },
+        note: null,
+        subject: null,
+        continues: null,
+        same_maker_id: null,
+        state: "open",
+        end: null,
+        worker_ended: null,
+        worker_warning: {
+          kind: "repeating",
+          count: 20,
+          since: ago(9),
+          at: ago(4),
+        },
+        generations: [],
+        started_at: ago(60),
+      },
+    ],
+  };
+}
+
+async function openRunningRole(
+  page: Page,
+  width: number,
+  height: number,
+  setup: {
+    projectRun?: boolean;
+    editor?: boolean;
+    warning?: "hooks" | "ceiling" | "task";
+  } = {},
+) {
   const worker = roles.find((role) => role.id === workerRole);
   if (!worker?.control) throw new Error("Missing role fixture");
+  if (setup.editor) {
+    await page.addInitScript(() => {
+      Object.assign(window, {
+        __ADE_DESKTOP__: { locale: "ru-RU", editorSupported: true },
+      });
+    });
+  }
+  const { warning } = setup;
   await open(page, {
     width,
     height,
     lines: conversation(2),
     output: lowWindowOutput,
     acceptInput: true,
+    projectRun: setup.projectRun,
+    task: warning === "task" ? stalledTask() : undefined,
+    agent: {
+      ...(warning === "hooks" || warning === "task"
+        ? { notes: ["hooks_disabled"] }
+        : {}),
+      ...(warning === "ceiling"
+        ? {
+            gate_stop: {
+              gate: "ceiling",
+              limit_percent: 90,
+              percent: 92,
+              window: "five_hour",
+              resets_at: null,
+            },
+          }
+        : {}),
+    },
     role:
       width === 800
         ? {
@@ -1995,7 +2116,11 @@ async function openRunningRole(page: Page, width: number, height: number) {
             project_id: projectId,
             terminal_id: terminalId,
             state: "running",
-            control: { ...worker.control, started_by: { kind: "owner" } },
+            control: {
+              ...worker.control,
+              started_by: { kind: "owner" },
+              launch: warning ? null : worker.control.launch,
+            },
           }
         : undefined,
   });
@@ -2004,18 +2129,14 @@ async function openRunningRole(page: Page, width: number, height: number) {
   await expect(screen).toHaveAttribute("data-rows", "14");
   await expect(screen.locator(".xterm-screen")).toBeVisible();
   await expect(screen.locator(".terminal-empty")).toBeHidden();
-  if (width === 800) {
+  if (width === 800 && !warning) {
     await expect(page.locator(".role-summary > .role-tab-state")).toHaveText(
       "Запуск не подтверждён",
     );
   }
 }
 
-test("ADE-800 shows twelve complete terminal rows at 800×600 @webkit", async ({
-  page,
-}, info) => {
-  await openRunningRole(page, 800, 600);
-  await shot(page, info, "ade-800-ru-terminal-800");
+async function expectFullGrid(page: Page) {
   const grid = await page.locator(".xterm-screen").evaluate((element) => {
     const box = element.getBoundingClientRect();
     const screen = element.closest<HTMLElement>(".terminal-screen")!;
@@ -2043,6 +2164,15 @@ test("ADE-800 shows twelve complete terminal rows at 800×600 @webkit", async ({
   expect(grid.visible).toBe(grid.rows);
   expect(grid.fits).toBe(true);
   expect(grid.scroll).toBe(0);
+}
+
+test("ADE-800 shows twelve complete terminal rows at 800×600 @webkit", async ({
+  page,
+}, info) => {
+  await openRunningRole(page, 800, 600);
+  await expect(page.locator(".role-warning")).toHaveCount(0);
+  await shot(page, info, "ade-800-ru-terminal-800");
+  await expectFullGrid(page);
 });
 
 test("ADE-800 keeps the full headers and side-by-side views at 1440×900 @webkit", async ({
@@ -2140,4 +2270,144 @@ test("ADE-800 opens both headers from the keyboard without resizing the grid @we
   await view.click();
   await expect(field).toBeFocused();
   await expect(view).toHaveAccessibleName("Диалог");
+});
+
+test("ADE-800 opens the editor chooser from the palette with details folded @chromium", async ({
+  page,
+}) => {
+  await openRunningRole(page, 800, 600, { editor: true });
+  await expect(page.locator(".project-head-ide")).toBeHidden();
+  await page.keyboard.press("Control+K");
+  const palette = page.locator(".command-palette");
+  await palette.getByRole("combobox").fill("IDE");
+  await palette
+    .getByRole("option", { name: "Открыть в IDE", exact: true })
+    .click();
+  await expect(palette).toBeHidden();
+  const picker = page.getByRole("dialog", { name: "Выберите редактор" });
+  await expect(picker).toBeVisible();
+  await expect(
+    picker.getByRole("combobox", { name: "Редактор" }),
+  ).toBeVisible();
+});
+
+for (const editor of [false, true]) {
+  test(`ADE-800 keeps Run and project details on one row at 800×600 ${editor ? "with" : "without"} an editor @webkit`, async ({
+    page,
+  }, info) => {
+    await openRunningRole(page, 800, 600, { projectRun: true, editor });
+    const head = page.locator(".project-head[data-compact]");
+    await expect(
+      head.getByRole("button", { name: "Запустить", exact: true }),
+    ).toBeVisible();
+    expect(
+      await head.evaluate((element) => element.hasAttribute("data-editor")),
+    ).toBe(editor);
+    const infoButton = head.getByRole("button", {
+      name: "О проекте",
+      exact: true,
+    });
+    await expect(infoButton).toBeInViewport({ ratio: 1 });
+    const row = await head.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const items = [
+        ...element.querySelectorAll(
+          ".project-head-title, .run-control, .project-details",
+        ),
+      ].map((item) => item.getBoundingClientRect());
+      return {
+        areas: getComputedStyle(element).gridTemplateAreas,
+        oneRow:
+          items.every(
+            (item) => item.top >= rect.top && item.bottom <= rect.bottom,
+          ) &&
+          Math.max(...items.map((item) => item.top)) <
+            Math.min(...items.map((item) => item.bottom)),
+      };
+    });
+    expect(row).toEqual({ areas: '"title run details"', oneRow: true });
+    if (!editor) await shot(page, info, "ade-800-ru-project-run-800");
+    await infoButton.click();
+    const panel = head.locator(".project-details .more-menu-list");
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    const extra = panel.locator(".project-head-extra");
+    await expect(extra).toHaveCSS(
+      "grid-template-areas",
+      '"icon badge" "icon kind" "ide ide" "actions actions"',
+    );
+    await expect(panel.locator(".project-head-ide")).toHaveCount(
+      editor ? 1 : 0,
+    );
+    const outside = await panel.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return [...element.querySelectorAll("button")]
+        .filter((button) => {
+          const item = button.getBoundingClientRect();
+          return (
+            item.left < box.left ||
+            item.top < box.top ||
+            item.right > box.right ||
+            item.bottom > box.bottom
+          );
+        })
+        .map((button) => button.textContent);
+    });
+    expect(outside).toEqual([]);
+    if (editor) {
+      await shot(page, info, "ade-800-ru-project-editor-800");
+      await panel.getByRole("button", { name: "Открыть в IDE" }).click();
+      await expect(
+        page.getByRole("dialog", { name: "Выберите редактор" }),
+      ).toBeVisible();
+    }
+  });
+}
+
+for (const [warning, words, detail] of [
+  ["hooks", "в настройках Claude Code выключены хуки", ".hook-status p"],
+  ["ceiling", "Потолок", ".role-tab-gate"],
+  ["task", "повторяет одно и то же действие", ".stop-words"],
+] as const) {
+  test(`ADE-800 keeps the ${warning} warning and twelve rows visible at 800×600 @webkit`, async ({
+    page,
+  }, info) => {
+    await openRunningRole(page, 800, 600, { warning });
+    const line = page.locator(".terminal-head .role-warning");
+    await expect(line).toHaveCount(1);
+    await expect(line).toBeInViewport({ ratio: 1 });
+    await expect(line).toContainText(words);
+    const message = line.locator("span");
+    await expect(message).toHaveCSS("text-overflow", "ellipsis");
+    await expect(message).toHaveCSS("white-space", "nowrap");
+    await expect(line).toHaveAttribute("title", await message.innerText());
+    await expect(line.locator("bdi")).toHaveCount(warning === "task" ? 1 : 0);
+    if (warning === "task") await expect(line.locator("bdi")).toHaveText("+1");
+    await expect(page.locator(".role-details .more-menu-list")).toBeHidden();
+    await expectFullGrid(page);
+    await shot(page, info, `ade-800-ru-${warning}-800`);
+    await line.click();
+    const panel = page.locator(".role-details .more-menu-list");
+    await expect(panel.locator(detail)).toBeVisible();
+    const fullText = await panel.locator(detail).innerText();
+    await expect(message).toContainText(fullText);
+    if (warning === "task")
+      await expect(panel.locator(".hook-status")).toBeVisible();
+  });
+}
+
+test("ADE-800 closes agent details before focusing the terminal from Dialogue at 800×600 @webkit", async ({
+  page,
+}) => {
+  await openRunningRole(page, 800, 600);
+  await page.locator(".terminal-head .role-tab-dialog").click();
+  await expect(page.locator(".role-view-dialogue")).toBeVisible();
+  const infoButton = page.getByRole("button", {
+    name: "Об агенте",
+    exact: true,
+  });
+  await infoButton.click();
+  await page.locator(".role-details .role-launch-actions button").click();
+  await expect(infoButton).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(".role-details .more-menu-list")).toBeHidden();
+  await expect(page.locator(".terminal-mount textarea")).toBeFocused();
 });

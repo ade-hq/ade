@@ -952,7 +952,7 @@ article.project-page > .back {
     grid-template-areas: "title run";
   }
 
-  .project-head[data-placeholder-controls] .project-head-extra {
+  .project-head[data-placeholder-controls] > .project-head-extra {
     grid-template-areas:
       "icon badge"
       "icon kind"
@@ -1526,7 +1526,7 @@ article.project-page:has(> .project-head[data-compact]) {
 }
 
 @media (width < 64rem) {
-  .project-head[data-editor] .project-head-extra {
+  .project-head[data-editor] > .project-head-extra {
     grid-template-areas:
       "icon badge"
       "icon kind"

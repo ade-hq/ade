@@ -457,7 +457,26 @@ export function ProjectPage(props: {
       const buttons = article?.querySelectorAll<HTMLButtonElement>(
         '[data-action="project.openInEditor"]',
       );
-      [...(buttons ?? [])].find(isRendered)?.click();
+      const visible = [...(buttons ?? [])].find(isRendered);
+      if (visible) {
+        visible.click();
+        return;
+      }
+      // The editor picker belongs to the header button. Reveal its panel
+      // before invoking it so the dialog has a visible parent.
+      const folded = article?.querySelector<HTMLButtonElement>(
+        ".project-head[data-compact] .project-details .project-head-ide",
+      );
+      if (!folded) return;
+      folded
+        .closest(".project-details")
+        ?.querySelector<HTMLButtonElement>(
+          '.more-menu-toggle[aria-expanded="false"]',
+        )
+        ?.click();
+      onSettled(() => {
+        if (isRendered(folded)) folded.click();
+      });
     },
     // The wizard's waiting primary roles show their saved launch in the project.
     startRole(roleId) {
