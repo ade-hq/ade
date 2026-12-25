@@ -523,7 +523,8 @@ for (const language of ["ru", "en"] as const) {
 
         test("@chromium a role without an account leads to one, and what is filled in stays", async ({
           page,
-        }) => {
+        }, info) => {
+          test.slow();
           await roleForm(page, {
             ...found("installed"),
             launches: ["no_account", "started"],
@@ -542,6 +543,7 @@ for (const language of ["ru", "en"] as const) {
           await expect(form.getByText(missing(openCode))).toBeVisible();
           // The words say it, so no code line stands beside them.
           await expect(form.getByText("Код ответа")).toHaveCount(0);
+          await probeFrames(page, info, "role-refused", addButton(form));
           await addButton(form).click();
           await expect(form.locator(".wizard-setup")).toBeVisible();
           await expect(name).toHaveValue(text.role);
@@ -553,6 +555,7 @@ for (const language of ["ru", "en"] as const) {
           await expect(form.locator(".core-error")).toHaveCount(0);
           await expect(name).toHaveValue(text.role);
           await expect(opened.field).toHaveText(openCode);
+          await probeFrames(page, info, "role-after-account", start);
           await start.click();
           await expect(page.locator(".core-role-form")).toHaveCount(0);
           expect((await starts(page)).map((item) => item.args)).toEqual(
@@ -667,4 +670,29 @@ for (const language of ["ru", "en"] as const) {
           );
     });
   }
+}
+
+/** Probe only: the screen as it stands at each width. */
+async function probeFrames(
+  page: Page,
+  info: { outputPath: (name: string) => string },
+  name: string,
+  at?: Locator,
+  show?: () => Promise<void>,
+) {
+  const before = page.viewportSize();
+  for (const [width, height] of [
+    [1440, 900],
+    [1200, 900],
+    [1024, 768],
+    [800, 600],
+    [390, 844],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await show?.();
+    await at?.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+    await page.screenshot({ path: info.outputPath(`${name}-${width}.png`) });
+    if (show) await page.keyboard.press("Escape");
+  }
+  if (before) await page.setViewportSize(before);
 }

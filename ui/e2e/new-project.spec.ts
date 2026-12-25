@@ -4424,11 +4424,17 @@ const openCodeAccount: Common_Account = {
 };
 
 /** Chooses OpenCode 2 in the open settings of a row that has no account for it. */
-async function chooseOpenCode(page: Page, row: Locator) {
+async function chooseOpenCode(
+  page: Page,
+  row: Locator,
+  info?: { outputPath: (name: string) => string },
+) {
   const client = row.getByRole("combobox", {
     name: agentWords.ru.client,
     exact: true,
   });
+  if (info)
+    await probeFrames(page, info, "wizard-list", client, () => client.click());
   await client.click();
   const option = page.getByRole("option", { name: /^OpenCode 2/ });
   await expect(option).not.toHaveAttribute("aria-disabled", "true");
@@ -4443,7 +4449,8 @@ async function chooseOpenCode(page: Page, row: Locator) {
 
 test("@chromium one agent on OpenCode 2 is created without an account, and its model is typed on the card", async ({
   page,
-}) => {
+}, info) => {
+  test.slow();
   const { button, box, words } = await openSingleAgent(
     page,
     "ru",
@@ -4451,8 +4458,24 @@ test("@chromium one agent on OpenCode 2 is created without an account, and its m
     false,
     { noAccounts: true, openCode: true },
   );
-  await chooseOpenCode(page, box.locator('[data-agent="agent"]'));
+  await chooseOpenCode(page, box.locator('[data-agent="agent"]'), info);
+  await probeFrames(
+    page,
+    info,
+    "wizard-chosen",
+    box.locator('[data-agent="agent"]').getByRole("button", {
+      name: "Добавить аккаунт",
+      exact: true,
+    }),
+  );
   await button(words.next).click();
+  await expect(
+    box.getByRole("button", {
+      name: "Создать без запуска агента",
+      exact: true,
+    }),
+  ).toBeEnabled();
+  await probeFrames(page, info, "wizard-plan");
   await deferCreation(box);
   await expect(page.locator("#project-title")).toHaveText("Shop");
   expect(await createdRoles(page)).toEqual([
@@ -4469,6 +4492,7 @@ test("@chromium one agent on OpenCode 2 is created without an account, and its m
     card.getByRole("button", { name: "Добавить аккаунт", exact: true }),
   ).toBeVisible();
   expect(await sent(page, "agent.start")).toHaveLength(0);
+  await probeFrames(page, info, "card-no-account", card);
 
   await addFixtureAccount(page, openCodeAccount);
   const identifier = card.getByRole("textbox", {
@@ -4487,11 +4511,14 @@ test("@chromium one agent on OpenCode 2 is created without an account, and its m
   await expect(form).toBeVisible();
   await expect(start).toBeDisabled();
   await expect(why).toBeVisible();
+  await probeFrames(page, info, "card-field-empty", why);
   await identifier.fill("claude-sonnet-5-6");
   await expect(start).toBeDisabled();
   await expect(form).toBeVisible();
   await expect(why).toHaveCount(0);
   await identifier.fill("anthropic/claude-sonnet-5-6");
+  await expect(start).toBeEnabled();
+  await probeFrames(page, info, "card-model-typed", start);
   await start.click();
   await expect
     .poll(async () => (await sent(page, "agent.start"))[0]?.args)
@@ -4503,7 +4530,8 @@ test("@chromium one agent on OpenCode 2 is created without an account, and its m
 
 test("@chromium a team's PM and an added role take OpenCode 2 without an account and wait", async ({
   page,
-}) => {
+}, info) => {
+  test.slow();
   const { words, box, button, form } = await openAgentsStep(page, "ru", 1440, {
     noAccounts: true,
     openCode: true,
@@ -4537,4 +4565,30 @@ test("@chromium a team's PM and an added role take OpenCode 2 without an account
     pm.getByRole("button", { name: "Добавить аккаунт", exact: true }),
   ).toBeVisible();
   expect(await sent(page, "agent.start")).toHaveLength(0);
+  await probeFrames(page, info, "team-pm-card", pm);
 });
+
+/** Probe only: the screen as it stands at each width. */
+async function probeFrames(
+  page: Page,
+  info: { outputPath: (name: string) => string },
+  name: string,
+  at?: Locator,
+  show?: () => Promise<void>,
+) {
+  const before = page.viewportSize();
+  for (const [width, height] of [
+    [1440, 900],
+    [1200, 900],
+    [1024, 768],
+    [800, 600],
+    [390, 844],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await show?.();
+    await at?.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+    await page.screenshot({ path: info.outputPath(`${name}-${width}.png`) });
+    if (show) await page.keyboard.press("Escape");
+  }
+  if (before) await page.setViewportSize(before);
+}
