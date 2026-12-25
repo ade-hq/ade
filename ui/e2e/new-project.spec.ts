@@ -4460,7 +4460,7 @@ async function chooseOpenCode(page: Page, row: Locator) {
 
 test("@chromium one agent on OpenCode 2 is created without an account, and its model is typed on the card", async ({
   page,
-}) => {
+}, info) => {
   const { button, box, words } = await openSingleAgent(page, "ru", 390, false, {
     noAccounts: true,
     openCode: true,
