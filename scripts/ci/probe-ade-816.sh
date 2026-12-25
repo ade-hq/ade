@@ -20,6 +20,13 @@ bin=$(cargo test --locked -p ade-core --features test-loopback,sandbox --lib --n
 cd crates/ade-core
 
 out=$(mktemp -d)
+if [[ $PROBE_PART == 5 ]]; then
+  echo "=== does it come back after the reset"
+  "$bin" "$case::probe_816_b_does_it_come_back_after_the_reset" --exact --nocapture > "$out/reset.log" 2>&1
+  echo "reset case exit $?"
+  grep -a "PROBE\|panicked\|test result" "$out/reset.log"
+  exit 0
+fi
 if [[ $PROBE_PART == 1 ]]; then
   echo "=== the order by hand"
   "$bin" "$window" --exact --nocapture > "$out/window.log" 2>&1

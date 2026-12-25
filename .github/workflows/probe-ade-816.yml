@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [5]
     env:
       LINUX_PACKAGES: build keyring user-bus sandbox
     steps:

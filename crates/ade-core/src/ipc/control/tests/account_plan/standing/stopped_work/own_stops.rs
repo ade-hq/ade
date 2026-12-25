@@ -413,6 +413,8 @@ fn dump(core: &Core, label: &str, ended: &Value) {
          FROM generations ORDER BY terminal_id, n",
         "SELECT * FROM account_moves",
         "SELECT n, kind, at, data FROM task_events ORDER BY n",
+        "SELECT * FROM recovery_episodes",
+        "SELECT * FROM recovery_history ORDER BY seq",
     ] {
         let mut statement = db.prepare(sql).unwrap();
         let names: Vec<String> = statement.column_names().map(String::from).collect();
@@ -480,4 +482,123 @@ async fn probe_816_a_gate_check_between_the_plan_and_the_reading() {
         }
     }
     eprintln!("PROBE WINDOW TOTAL {told:?}");
+}
+
+fn probe_generations(core: &Core, terminal: &str) -> i64 {
+    let count = "SELECT count(*) FROM generations WHERE terminal_id = ?1";
+    core.db()
+        .query_row(count, [terminal], |row| row.get(0))
+        .unwrap()
+}
+
+/// A reading written while the core does not write.
+fn probe_reading(core: &Core, account: &Account, percent: u8, reset: i64) {
+    let store = store(core);
+    let _held = store.lock().unwrap();
+    account.reading(core, percent, reset);
+}
+
+/// Probe for ADE-816: whether the agent comes back by itself after the reset, by what became of the
+/// move that followed its stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_816_b_does_it_come_back_after_the_reset() {
+    for way in [
+        "no_move_tried",
+        "full_before_the_start",
+        "program_gone_before_the_start",
+        "client_ends_at_the_start",
+    ] {
+        eprintln!("PROBE {} RESET {way}: begins", now());
+        let config = format!("{RECOVERY}move_confirm_ms = 3000\n");
+        let core = Core::start_fixture(
+            FakeContainment::Cgroup,
+            &config,
+            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+        );
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let worker = Worker::idle(&core, &mut owner, &pair).await;
+        let recovery = json!({"role_id": worker.started["role"]["id"], "on_reboot": false,
+            "on_reset": true, "on_crash": false, "authority": "ade", "expect_revision": 0});
+        ok(&owner.req("role.recovery.set", recovery).await);
+        let terminal = worker.terminal["id"].as_str().unwrap().to_owned();
+        let program = core.root.path().canonicalize().unwrap().join("bin/claude");
+        let aside = program.with_extension("aside");
+
+        let reset = now() + 8_000;
+        probe_reading(&core, &pair.first, 60, reset);
+        // The start of the next agent on the second account waits for this lock.
+        let lock = core.service().before_launch(&pair.second.id);
+        let held = lock.lock().unwrap();
+        if way == "no_move_tried" {
+            probe_reading(&core, &pair.second, 100, reset);
+        }
+        let accounts = [(&pair.first, Some(50)), (&pair.second, None)];
+        plan(&core, &pair.project, &accounts, &[], true);
+        let service = core.service();
+        let project = pair.project.clone();
+        let gate = std::thread::spawn(move || {
+            service
+                .pty
+                .check_gates(&service, GateScope::Project(project));
+        });
+        if way != "no_move_tried" {
+            wait("the next generation", || {
+                (probe_generations(&core, &terminal) == 2).then_some(())
+            })
+            .await;
+            let store = store(&core);
+            let stored = store.lock().unwrap();
+            match way {
+                "full_before_the_start" => pair.second.reading(&core, 100, reset),
+                "program_gone_before_the_start" => core.machine.move_program(&program, &aside),
+                _ => {
+                    core.machine.move_program(&program, &aside);
+                    fs::write(&program, "").unwrap();
+                    core.machine
+                        .register_program(&program, Arc::new(|ctx: ProcCtx, _| ctx.exit(1)));
+                }
+            }
+            drop(stored);
+        }
+        drop(held);
+        gate.join().unwrap();
+
+        // Whatever the move does ends well before the reset.
+        let left = u64::try_from(reset + 1_000 - now()).unwrap_or(0);
+        tokio::time::sleep(Duration::from_millis(left)).await;
+        if aside.exists() {
+            core.machine.move_program(&aside, &program);
+        }
+        let before = probe_generations(&core, &terminal);
+        let ended = worker.work.ended(&core);
+        eprintln!(
+            "PROBE {} RESET {way}: at the reset {before} generations, {ended}",
+            now()
+        );
+        dump(&core, way, &ended);
+        let later = now() + 300 * 60_000;
+        probe_reading(&core, &pair.first, 20, later);
+        probe_reading(&core, &pair.second, 20, later);
+        {
+            let store = store(&core);
+            let _held = store.lock().unwrap();
+            core.db()
+                .execute(
+                    "UPDATE recovery_episodes SET due_at = 0 WHERE closed_at IS NULL",
+                    [],
+                )
+                .unwrap();
+        }
+        let until = Instant::now() + Duration::from_secs(20);
+        while probe_generations(&core, &terminal) == before && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let after = probe_generations(&core, &terminal);
+        let ended = worker.work.ended(&core);
+        let back = after > before;
+        eprintln!("PROBE ANSWER {way}: came back {back} ({before} -> {after}), record now {ended}");
+        dump(&core, way, &ended);
+    }
 }
