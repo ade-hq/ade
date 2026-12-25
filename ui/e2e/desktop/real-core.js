@@ -485,6 +485,16 @@
       // A narrow window shows the dialogue or the terminal, a wide one both.
       const views = terminalPanel().querySelector(".role-views");
       if (shown(views)) await press("Терминал", views);
+      else if (
+        !views &&
+        shown(
+          terminalPanel().querySelector(".role-view-dialogue:not([hidden])"),
+        )
+      )
+        await press(
+          "Терминал",
+          terminalPanel().querySelector(".terminal-head[data-compact]"),
+        );
       await until("the PM's terminal on screen", () =>
         shown(terminalPanel()?.querySelector(".terminal-screen")),
       );

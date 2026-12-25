@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
-import type { JSX } from "@solidjs/web";
+import { Portal, type JSX } from "@solidjs/web";
 import { canPickFolder, pickProgram } from "../accounts/folderPicker";
 import { desktopWindow } from "../desktop";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
@@ -276,13 +276,15 @@ export function OpenInIde(props: {
       </button>
       <Show when={target()} keyed>
         {(folder) => (
-          <ChooseEditor
-            choose={(editor) => {
-              setTarget(undefined);
-              void open(editor, folder);
-            }}
-            close={() => setTarget(undefined)}
-          />
+          <Portal>
+            <ChooseEditor
+              choose={(editor) => {
+                setTarget(undefined);
+                void open(editor, folder);
+              }}
+              close={() => setTarget(undefined)}
+            />
+          </Portal>
         )}
       </Show>
     </>

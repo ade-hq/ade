@@ -1702,6 +1702,7 @@ export const ru: typeof en = {
         }),
       remove: "Удалить роль",
       more: "Ещё действия",
+      details: "Об агенте",
       /** ADE-539: opens «Код» at the folder the agent works in. */
       viewChanges: "Посмотреть изменения",
       dialog: "Диалог",
@@ -4548,6 +4549,7 @@ export const ru: typeof en = {
     },
     header: {
       openIde: "Открыть в IDE",
+      details: "О проекте",
       run: "Запустить",
       more: "Ещё действия",
       defaultBranch: (branch: string | null) =>
