@@ -1934,6 +1934,9 @@ export const ru: typeof en = {
           "Сервер моделей не ответил. Проверьте, запущен ли он и верный ли адрес.",
         stopped:
           "Сервер моделей не ответил. Проверьте его, затем продолжите работу агента.",
+        load: (model: string) =>
+          `Не удалось загрузить ${model}. Попробуйте модель поменьше или сильнее сжатую.`,
+        turn: "Связь прервалась во время ответа. Перед повтором проверьте последний ответ.",
         keyError: "Проверьте ключ сервера или разблокируйте хранилище ключей.",
         missing: (model: string) =>
           `В списке сервера нет ${model}. Выберите модель из списка.`,
@@ -5378,6 +5381,10 @@ export const ru: typeof en = {
       legend:
         "Учтённые токены и суммы по ценам API. Нажмите заголовок столбца, чтобы отсортировать проекты.",
     },
+    local: {
+      title: "Локальные модели",
+      costNotCounted: "Стоимость не считается",
+    },
     taskKindSpend: {
       title: "Виды задач",
       allTime: "Всё время",
@@ -7487,6 +7494,7 @@ export const ru: typeof en = {
         external_worktree: "папка вне раскладки adehq",
         ignored_files: "в папке есть игнорируемые файлы",
         cli_write: "запрос из командной строки без сессии",
+        local_server: "ваш сервер моделей",
         cli_session: "доступ из командной строки на неделю",
         strictness: "меняет, как строго работают агенты",
       } satisfies Record<Common_ControlApprovalReason, string>,
@@ -7499,6 +7507,7 @@ export const ru: typeof en = {
         external_worktree: "папка вне adehq",
         ignored_files: "игнорируемые файлы",
         cli_write: "без сессии",
+        local_server: "ваш сервер моделей",
         cli_session: "сессия на неделю",
         strictness: "строгость",
       } satisfies Record<Common_ControlApprovalReason, string>,

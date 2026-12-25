@@ -1156,6 +1156,7 @@ impl Store {
                         source,
                         &record,
                         at,
+                        None,
                     )? {
                         changed_hours.push(record.hour);
                     }
@@ -1201,12 +1202,24 @@ impl Store {
         if self.role_generation_client(terminal, generation)?.flatten() != Some(client) {
             return Ok(());
         }
-        let Some(account) = self
+        let account = self
             .claude_account(terminal, generation)?
-            .filter(|binding| binding.client == client)
-        else {
+            .filter(|binding| binding.client == client);
+        let local_model: Option<(String, String)> = self
+            .connection
+            .query_row(
+                "SELECT json_extract(launch, '$.local_model.engine'),
+                        json_extract(launch, '$.local_model.model')
+                 FROM generations WHERE terminal_id = ?1 AND n = ?2
+                   AND json_type(launch, '$.local_model.engine') = 'text'
+                   AND json_type(launch, '$.local_model.model') = 'text'",
+                params![terminal, sqlite_integer(generation)?],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if account.is_none() && local_model.is_none() {
             return Ok(());
-        };
+        }
         let adapter = self.claude_generation(terminal, generation)?;
         if adapter
             .as_ref()
@@ -1214,12 +1227,19 @@ impl Store {
         {
             return Ok(());
         }
-        // Vendor ids can recur in imported account databases. Keep the ledger
-        // deduplication scope per account even when two accounts use the same id.
-        let ledger_session = format!("{}:{session}", account.account_id);
+        // Vendor ids can recur in separate databases. The local launch without an account
+        // has its own tab scope, which stays stable if that tab resumes the session.
+        let ledger_session = match account {
+            Some(account) => format!("{}:{session}", account.account_id),
+            None => format!("local:{terminal}:{session}"),
+        };
         let mut changed_hours = Vec::new();
         let tx = self.connection.transaction()?;
         for record in records {
+            let local_engine = local_model
+                .as_ref()
+                .filter(|(engine, model)| engine != "unknown" && model == &record.model)
+                .map(|(engine, _)| engine.as_str());
             if count_response(
                 &tx,
                 terminal,
@@ -1231,6 +1251,7 @@ impl Store {
                 "session_file",
                 record,
                 now(),
+                local_engine,
             )? {
                 changed_hours.push(record.hour);
             }
@@ -1343,6 +1364,7 @@ fn count_response(
     source: &str,
     record: &UsageRecord,
     at: i64,
+    local_engine: Option<&str>,
 ) -> Result<bool, StoreError> {
     let inserted = tx.execute(
         "INSERT INTO usage_records (client, session_id, record_id, counted_at)
@@ -1356,9 +1378,10 @@ fn count_response(
         tx.execute(
             "INSERT INTO usage_buckets (terminal_id, generation, session_id, model, hour, project_id,
               role_id, client, account_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, source,
-              reasoning_tokens)
+              reasoning_tokens, local_engine)
              SELECT ?1, ?2, ?3, ?4, ?5, t.project_id, t.role_id, ?6,
-              json_extract(g.launch, '$.account_id'), ?7, ?8, ?9, ?10, ?11, ?12
+              CASE WHEN ?13 IS NULL THEN json_extract(g.launch, '$.account_id') END,
+              ?7, ?8, ?9, ?10, ?11, ?12, ?13
              FROM terminals t JOIN generations g ON g.terminal_id = t.id AND g.n = ?2 WHERE t.id = ?1
              ON CONFLICT DO UPDATE SET input_tokens = input_tokens + excluded.input_tokens,
               cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
@@ -1368,7 +1391,7 @@ fn count_response(
                 ELSE coalesce(reasoning_tokens, 0) + excluded.reasoning_tokens END",
             params![terminal, sqlite_integer(generation)?, session, record.model, record.hour, client,
                 sqlite_integer(tokens.input_tokens)?, sqlite_integer(tokens.cache_read_tokens)?, sqlite_integer(tokens.cache_write_tokens)?, sqlite_integer(tokens.output_tokens)?, source,
-                tokens.reasoning_tokens.map(sqlite_integer).transpose()?],
+                tokens.reasoning_tokens.map(sqlite_integer).transpose()?, local_engine],
         )?;
         super::usage::count_task_usage(tx, terminal, generation, client, record)?;
     }
@@ -1739,6 +1762,179 @@ mod tests {
         assert_eq!(
             fixture.store.generation_usage(TERMINAL, Some(2)).unwrap(),
             Some(usage)
+        );
+    }
+
+    #[test]
+    fn opencode_usage_locates_only_answers_on_the_model_named_by_the_launch() {
+        use crate::{
+            claude::{LaunchAccount, LaunchRequest},
+            wire::{
+                accounts::{AccountKind, ResolvedBy},
+                agents::{AdapterTokens, UsageArgs},
+            },
+        };
+
+        let mut fixture = fixture();
+        let root = fixture.root.path().canonicalize().unwrap();
+        let client = AccountClient::OpenCode2;
+        let account = LaunchAccount {
+            account_id: "account-one".into(),
+            resolved_by: ResolvedBy::Explicit,
+            kind: AccountKind::Subscription,
+            program: root.join("opencode"),
+            home: Some(root.join("account")),
+            client_version: Some("2.5.1".into()),
+        };
+        let request = LaunchRequest {
+            terminal_id: TERMINAL,
+            role_id: ROLE,
+            generation: 1,
+            cwd: &root,
+            owner_home: &root,
+            account: &account,
+            resume: None,
+            model: Some("ollama/example"),
+            effort: None,
+            prompt: None,
+            title: "Agent",
+            forwarder: &root.join("ade-core"),
+            generation_dir: &root.join("generation"),
+        };
+        let plan = client
+            .definition()
+            .adapter
+            .launch(request, ade_platform::Environment::new(), 0)
+            .unwrap();
+        let answer = |id: &str, model: &str| UsageRecord {
+            id: id.into(),
+            model: model.into(),
+            hour: 0,
+            at: 1000,
+            tokens: AdapterTokens {
+                input_tokens: 12,
+                cache_read_tokens: 2,
+                cache_write_tokens: 0,
+                output_tokens: 5,
+                reasoning_tokens: Some(0),
+            },
+        };
+        let read = |store: &Store| {
+            store
+                .usage(
+                    &UsageArgs {
+                        from: timestamp(0),
+                        to: None,
+                        after: None,
+                        project_id: None,
+                        role_id: None,
+                    },
+                    0,
+                    None,
+                    None,
+                    100_000,
+                )
+                .unwrap()
+                .buckets
+        };
+        let store = &mut fixture.store;
+        store.put_claude_plan(TERMINAL, &plan).unwrap();
+        store
+            .write_opencode_usage(
+                TERMINAL,
+                1,
+                "ses_unknown",
+                &[answer("msg_unknown", "ollama/example")],
+            )
+            .unwrap();
+        let unknown = read(store).pop().unwrap();
+        assert_eq!(unknown.local_engine, None);
+        assert_eq!(unknown.account_id.as_deref(), Some("account-one"));
+        assert!(
+            serde_json::to_value(unknown)
+                .unwrap()
+                .get("local_engine")
+                .is_none()
+        );
+
+        // A new generation records a local model. The following response on a different
+        // provider uses the same bare model id, but is not on the local endpoint.
+        store
+            .connection
+            .execute_batch(&format!(
+                "INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                   core_instance, started_at)
+                   VALUES ('{TERMINAL}', 2, 'running', 'boot', 'session', '/', 'core', 1);
+                 UPDATE terminals SET generation = 2 WHERE id = '{TERMINAL}';"
+            ))
+            .unwrap();
+        let mut plan = plan;
+        plan.generation.generation = 2;
+        plan.record_local_model("Ollama Fork", "ollama/example")
+            .unwrap();
+        store.put_claude_plan(TERMINAL, &plan).unwrap();
+        let answers = [
+            answer("msg_local", "ollama/example"),
+            answer("msg_changed", "vendor/example"),
+        ];
+        for _ in 0..2 {
+            store
+                .write_opencode_usage(TERMINAL, 2, "ses_mixed", &answers)
+                .unwrap();
+        }
+        let buckets = read(store);
+        assert_eq!(buckets.len(), 3);
+        let local = &buckets[1];
+        assert_eq!(local.model.as_deref(), Some("ollama/example"));
+        assert_eq!(local.local_engine.as_deref(), Some("Ollama Fork"));
+        assert_eq!(local.account_id, None);
+        assert_eq!(local.cost_usd_estimate, None);
+        assert_eq!(local.tokens, answers[0].tokens);
+        let changed = &buckets[2];
+        assert_eq!(changed.model.as_deref(), Some("vendor/example"));
+        assert_eq!(changed.local_engine, None);
+        assert_eq!(changed.account_id.as_deref(), Some("account-one"));
+        assert_eq!(changed.tokens, answers[1].tokens);
+    }
+
+    #[test]
+    fn an_opencode_local_launch_collects_usage_without_an_account() {
+        let mut fixture = fixture();
+        let store = &mut fixture.store;
+        store
+            .connection
+            .execute(
+                "UPDATE generations SET launch = ?1 WHERE terminal_id = ?2 AND n = 1",
+                params![
+                    serde_json::json!({
+                        "client": AccountClient::OpenCode2,
+                        "adapter_version": AccountClient::OpenCode2.definition().adapter.version(),
+                        "local_model": {"engine": "llama-server", "model": "fixture/mini"},
+                    })
+                    .to_string(),
+                    TERMINAL
+                ],
+            )
+            .unwrap();
+        let record = UsageRecord {
+            id: "msg_local_only".into(),
+            model: "fixture/mini".into(),
+            hour: 0,
+            at: 1000,
+            tokens: crate::wire::agents::AdapterTokens {
+                input_tokens: 8,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                output_tokens: 0,
+                reasoning_tokens: None,
+            },
+        };
+        store
+            .write_opencode_usage(TERMINAL, 1, "ses_local", std::slice::from_ref(&record))
+            .unwrap();
+        assert_eq!(
+            store.generation_usage(TERMINAL, Some(1)).unwrap(),
+            Some(record.tokens)
         );
     }
 

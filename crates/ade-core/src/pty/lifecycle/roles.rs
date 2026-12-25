@@ -112,7 +112,7 @@ impl RoleLaunch {
     /// The owner's rules about models for a request, beside `check_pause`. The person may start
     /// past them, and the picker has asked them of the account it chose.
     fn check_model(&self, service: &Service, store: &Store, asks: &Principal) -> Result<()> {
-        if is_person(asks) || self.account_pick.is_some() {
+        if is_person(asks) || self.account_pick.is_some() || self.role.local.is_some() {
             return Ok(());
         }
         Launching::read(
@@ -906,6 +906,40 @@ impl Manager {
         approval_id: Option<&str>,
         choice: Choice,
     ) -> Result<JsonObject> {
+        // A saved wizard role can be started by key, including on a project with a plan.
+        let saved;
+        let args = if args.local.is_none() && args.account_id.is_none() && !args.by_plan {
+            let db = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*db)? {
+                return Ok(result);
+            }
+            let choice = db
+                .roles(Some(&args.project_id), false)
+                .map_err(store_failure)?
+                .into_iter()
+                .find(|role| role.key == args.role.key)
+                .and_then(|role| role.local);
+            if let Some(mut local) = choice {
+                if args
+                    .client
+                    .is_some_and(|client| client != AccountClient::OpenCode2)
+                {
+                    return Err(local::selection());
+                }
+                local.id = None;
+                local.context = None;
+                saved = StartArgs {
+                    client: Some(AccountClient::OpenCode2),
+                    local: Some(local),
+                    ..args.clone()
+                };
+                &saved
+            } else {
+                args
+            }
+        } else {
+            args
+        };
         local::validate(args)?;
         adoption::validate(args, &receipt.request.principal)?;
         if args.managed == Some(true)
@@ -1315,16 +1349,12 @@ impl Manager {
                 adoption,
             )
         };
-        if role.local.is_some()
-            && args.local.is_none()
-            && args.account_id.is_none()
-            && !args.by_plan
-        {
-            return Err(local::selection());
-        }
-        role.local.clone_from(&args.local);
-        if let Some(local) = &mut role.local {
-            local.id = Some(Uuid::now_v7().to_string());
+        role.local = args
+            .local
+            .as_ref()
+            .map(|input| local::destination(input, role.local.as_ref()))
+            .transpose()?;
+        if let Some(local) = &role.local {
             role.client = client;
             role.model = Some(local::model(local)?);
             role.effort = None;
@@ -1562,6 +1592,34 @@ impl Manager {
             let role = (project.id.as_str(), role.id.as_str());
             route::check_choice(service, store, role, (*client, account))?;
         }
+        // Check an agent's authority before contacting the chosen server or reading its key.
+        if role.local.is_some() && !is_person(&receipt.request.principal) {
+            let approval = LaunchApproval {
+                request: ApprovalRequest::for_receipt(&receipt.request, approval_id),
+                principal: receipt.request.principal.clone(),
+                op: receipt.request.op.clone(),
+                sandbox_override: args.sandbox,
+                selection: None,
+                new_role: !registered_role,
+                managed: false,
+                prompt: task_prompt
+                    .clone()
+                    .or_else(|| args.prompt.clone())
+                    .or_else(|| stored_prompt.clone()),
+                same_maker: task_start.as_ref().and_then(|start| {
+                    let asked = start.args.same_maker.as_ref()?;
+                    Some((start.args.task_id.clone(), asked.why.clone()))
+                }),
+                checked: None,
+            };
+            let db = store.lock().expect("store poisoned");
+            let mut proposed = row.clone();
+            proposed.worktree_id.clone_from(&location.worktree);
+            let terms = approval.terms(&db, &role, &proposed)?;
+            service
+                .approvals
+                .check(service, &db, &approval.request, terms)?;
+        }
         let mut launch = plan_start(
             service,
             role,
@@ -1599,7 +1657,7 @@ impl Manager {
             let principal = &receipt.request.principal;
             launch.client_choice = Choice::of(principal, args.client_chosen, !args.client_chosen);
         }
-        launch.saves_account = chosen.is_none();
+        launch.saves_account = chosen.is_none() && launch.role.local.is_none();
         launch.non_metered = past.as_ref().is_some_and(past::Selection::moving);
         launch.past = past;
         if let Some(pick) = account_pick {
@@ -1664,6 +1722,17 @@ impl Manager {
         }
         refuse_go_on_arguments(args)?;
         refuse_handover_arguments(args)?;
+        if args.local.is_some()
+            && (args.handover.is_none()
+                || args.by_plan
+                || args.account_id.is_some()
+                || args.expect_account_id.is_some()
+                || args.model.is_some()
+                || args.effort.is_some()
+                || args.client != Some(AccountClient::OpenCode2))
+        {
+            return Err(local::selection());
+        }
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
         let (project, prepare) = {
@@ -1672,6 +1741,21 @@ impl Manager {
                 return Ok(result);
             }
             let role = live_role(&store, &args.role_id)?;
+            if role.local.is_some() && args.handover.is_none() {
+                if args.account_id.is_some()
+                    || args.by_plan
+                    || args.expect_account_id.is_some()
+                    || args.model.is_some()
+                    || args.effort.is_some()
+                    || args.go_on.is_some()
+                    || args
+                        .client
+                        .is_some_and(|client| client != AccountClient::OpenCode2)
+                    || core
+                {
+                    return Err(local::selection());
+                }
+            }
             let client = args
                 .client
                 .or_else(|| {
@@ -1746,7 +1830,9 @@ impl Manager {
                 return Ok(result);
             }
             let (role, row, binding) = relaunchable(service, &store, receipt, args, approval_id)?;
-            let resume = if let Some(binding) = &binding {
+            let resume = if role.local.is_some() {
+                binding
+            } else if let Some(binding) = &binding {
                 let source = resume_source(&store, &row, binding)?;
                 resume_registration(service, &store, source.as_deref(), binding.client)?;
                 if binding.client == AccountClient::OpenCode2 && source.is_none() {
@@ -3277,7 +3363,10 @@ pub(super) fn plan_start(
         )?;
     }
     if let Some(binding) = options.resume.filter(|_| {
-        options.registered_role && past.is_none() && project.origin != ProjectOrigin::Sandbox
+        role.local.is_none()
+            && options.registered_role
+            && past.is_none()
+            && project.origin != ProjectOrigin::Sandbox
     }) {
         let store = service.store_handle().ok_or_else(internal)?;
         let store = store.lock().expect("store poisoned");
@@ -3492,8 +3581,11 @@ pub(super) fn plan_start(
         if let Some(local) = &role.local {
             local::bind(&service.platform, &mut plan, local)?;
         }
-        crate::agents::opencode::server::settle(&mut plan, running.as_ref())
-            .map_err(opencode_refused)?;
+        crate::agents::opencode::server::settle(
+            &mut plan,
+            running.as_ref().filter(|_| role.local.is_none()),
+        )
+        .map_err(opencode_refused)?;
         if let Some(session) = options.resume.and_then(|binding| binding.id.as_deref()) {
             let store = service.store_handle().ok_or_else(internal)?;
             let store = store.lock().expect("store poisoned");
@@ -4051,6 +4143,17 @@ pub(super) fn check_current_resume(
     if binding.client == AccountClient::OpenCode2 {
         if account.as_deref() != planned_account {
             return Err(not_resumable("account_mismatch"));
+        }
+        let selected = &plan.recorded["local"];
+        if let Some(local) = &role.local {
+            if account.is_some()
+                || local.id.as_deref() != selected["id"].as_str()
+                || Some(local.model.as_str()) != selected["model"].as_str()
+            {
+                return Err(local::selection());
+            }
+        } else if !selected.is_null() {
+            return Err(local::selection());
         }
         return Ok(());
     }

@@ -2286,6 +2286,7 @@ export type Common_adapter_start_result = {
 };
 
 export type Common_adapter_relaunch_args = {
+  local?: Common_LocalDestination;
   sandbox?: Common_SandboxMode;
   profile?: Common_RoleProfileInput;
   managed?: boolean;
@@ -3047,6 +3048,7 @@ export type Common_usage_spend_result = {
   total: Common_UsageSpendTotals;
   rows: Common_UsageSpendRow[];
   unallocated: Common_UsageSpendRow[];
+  local?: Common_UsageLocalRow[];
   coverage: Common_UsageCoverage;
   rates: Common_UsageRate[];
   calendar?: Common_UsageCalendar;
@@ -3068,6 +3070,7 @@ export type Common_usage_models_result = {
   from: Common_Timestamp;
   to: Common_Timestamp;
   models: Common_UsageModelRow[];
+  local?: Common_UsageLocalRow[];
   coverage: Common_UsageCoverage;
   outcomes: Common_UsageOutcomes;
   rates: Common_UsageRate[];
@@ -4506,6 +4509,7 @@ export type Common_ProjectCreateRepository = {
 export type Common_ProjectCreateKey = string;
 
 export type Common_ProjectCreatePlanRole = {
+  local?: Common_LocalDestination;
   key: Common_ProjectCreateKey;
   title: string;
   client: Common_AccountClient;
@@ -4682,6 +4686,7 @@ export type Common_SizeArgs = Common_Size;
 export type Remote_EndpointId = string;
 
 export type Common_LocalDestination = {
+  context?: number;
   address: string;
   model: string;
   key_id?: Common_Uuid7;
@@ -4824,6 +4829,7 @@ export type Common_AdapterUsageBucket = {
   account_id: Common_Uuid7 | null;
   session_id: Common_AdapterVendorSessionId | null;
   model: string | null;
+  local_engine?: string;
   hour: Common_Timestamp;
   tokens: Common_AdapterTokens;
   cost_usd_estimate: number | null;
@@ -5505,6 +5511,15 @@ export type Common_UsageSpendRow = {
   rate_ids: Common_UsageRateIds;
   charges?: Common_UsageCharges;
 } & Common_UsageSpendTotals;
+
+export type Common_UsageLocalRow = {
+  client: Common_AccountClient;
+  engine: string;
+  model: string;
+  tokens: Common_AdapterTokens;
+  counted_tokens: number;
+  sessions: number;
+};
 
 export type Common_UsageCoverage = {
   model_filter_ignored: boolean;
@@ -7196,6 +7211,7 @@ export type Common_ProjectCreateCode =
     };
 
 export type Common_ProjectCreateDraftRole = {
+  local?: Common_LocalDestination;
   key: Common_ProjectCreateKey;
   title: string;
   client: Common_AccountClient;
@@ -7221,6 +7237,7 @@ export type Common_ProjectCreateStanding = {
 };
 
 export type Common_ProjectCreateRole = {
+  local?: Common_LocalDestination;
   key: Common_Slug;
   title: string;
   client: Common_AccountClient;
@@ -7301,6 +7318,7 @@ export type Common_AdapterHandoverPhase =
   | "cancelled";
 
 export type Common_AdapterHandoverFrom = {
+  local?: Common_LocalDestination;
   generation: number;
   client: Common_AccountClient;
   model: Common_AdapterModel | null;
@@ -7310,6 +7328,7 @@ export type Common_AdapterHandoverFrom = {
 };
 
 export type Common_AdapterHandoverTo = {
+  local?: Common_LocalDestination;
   generation: number | null;
   client: Common_AccountClient;
   model: Common_AdapterModel | null;
@@ -7404,6 +7423,7 @@ export type Common_AgentQuestionChoice = {
 export type Common_RecoveryCause = "reboot" | "reset" | "crash";
 
 export type Common_AdapterHandoverTarget = {
+  local?: Common_LocalDestination;
   client?: Common_AccountClient;
   account_id?: Common_Uuid7;
   model?: Common_AdapterModel;
@@ -7984,7 +8004,8 @@ export type Common_ControlApprovalReason =
   | "ignored_files"
   | "cli_write"
   | "cli_session"
-  | "strictness";
+  | "strictness"
+  | "local_server";
 
 export type Common_ControlApprovalSubject = {
   terms: Common_ControlTerms;
@@ -8866,6 +8887,7 @@ export type Local_models_gpu_memory_refusal =
     };
 
 export type Common_ControlTerms = {
+  local?: Common_LocalDestination;
   sandbox?: Common_SandboxMode;
   sandbox_by?: Common_SandboxAuthority;
   set?: Common_ControlSet;

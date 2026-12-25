@@ -12,7 +12,12 @@ import type { Common_AdapterRole } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { ClientSetup } from "../wizard/ClientSetup";
-import { problemText, setupLabel, setupNeed } from "../wizard/creation";
+import {
+  problemText,
+  setupLabel,
+  setupNeed,
+  signedIn,
+} from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
 import { accountName } from "./launch-account";
 import { ErrorMessage } from "./parts";
@@ -41,8 +46,10 @@ export function SavedRoleStart(props: {
   createEffect(
     () => {
       const accounts = controls.accounts();
+      const picked = accountChoice();
       return (
         props.open &&
+        !props.role.local &&
         accounts && {
           accounts,
           connected: controls.client(),
@@ -53,8 +60,9 @@ export function SavedRoleStart(props: {
           role_id: props.role.id,
           client: props.role.client,
           project_id: controls.projectId(),
-          account_id: accountChoice() || undefined,
-          plannedAccount: accountChoice() ? undefined : launch.account(),
+          account_id: picked || undefined,
+          plannedAccount: picked ? undefined : launch.account(),
+          plannedRefusal: picked ? undefined : launch.accountRefusal(),
           revision: accounts.projectRevision(controls.projectId()),
           refusal: controls.startRefusal(props.role.key),
           attempt: attempt(),
@@ -64,9 +72,16 @@ export function SavedRoleStart(props: {
     (input) => {
       setResult(null);
       if (!input || !input.connected) return;
+      if (input.plannedRefusal) {
+        setResult({ error: input.plannedRefusal });
+        return;
+      }
       if (input.plannedAccount) {
+        const account = input.listed.find(
+          (account) => account.id === input.plannedAccount,
+        );
         setResult({ label: accountName(input.accounts, input.plannedAccount) });
-        if (setup()) close();
+        if (setup() && account && signedIn(account)) close();
         return;
       }
       let live = true;
@@ -75,7 +90,7 @@ export function SavedRoleStart(props: {
         ({ account }) => {
           if (!live) return;
           setResult({ label: account.label });
-          if (setup()) close();
+          if (setup() && signedIn(account)) close();
         },
         (error: unknown) => {
           if (live) setResult({ error });
@@ -113,14 +128,15 @@ export function SavedRoleStart(props: {
   const offerChoice = () =>
     accountChoice() ||
     (problem()?.need !== "install" &&
-      accountsHere().length > (problem() ? 0 : 1));
+      accountsHere().length >
+        (problem() || (launch.planned() && !launch.account()) ? 0 : 1));
   function close() {
     setSetup(false);
     onSettled(() => button?.focus());
   }
   return (
     <div class="saved-role-start" data-waiting-start="" tabindex="-1">
-      <Show when={offerChoice()}>
+      <Show when={!props.role.local && offerChoice()}>
         <Dropdown
           label={strings.wizard.core.pickAccount}
           value={accountChoice()}
@@ -142,6 +158,24 @@ export function SavedRoleStart(props: {
           </p>
         }
       >
+        <Match when={props.role.local}>
+          {(choice) => (
+            <>
+              <p class="muted" translate="no">
+                {strings.terminal.single.local.source} · {choice().model}
+              </p>
+              <button
+                type="button"
+                class="ov-button"
+                disabled={controls.busy()}
+                aria-label={strings.team.roster.live.start(props.role.title)}
+                onClick={() => launch.start()}
+              >
+                {strings.team.roster.live.startShort}
+              </button>
+            </>
+          )}
+        </Match>
         <Match when={ready()}>
           {(account) => (
             <>

@@ -581,6 +581,7 @@ export interface ProfileRecoveryActions {
 
 /** The core's accounts (accounts.md 6.2), live from the `accounts` topic. */
 export interface AccountActions {
+  localServerClient?(): CoreClient | undefined;
   list(): readonly Common_Account[];
   profileRecovery?(): ProfileRecoveryActions | null;
   /** `rescan` walks the folders again; otherwise a scan under ten minutes old answers. */

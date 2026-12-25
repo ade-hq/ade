@@ -366,6 +366,7 @@ fn build_pack(root: &Path, generation: &Generation) -> Pack {
         unread_mail_count: None,
     };
     let from = HandoverSide {
+        local: None,
         client,
         model: None,
         effort: None,

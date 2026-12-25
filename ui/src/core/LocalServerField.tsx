@@ -3,11 +3,16 @@ import { CoreError, type CoreClient } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
   Common_LocalDestination,
+  Common_LocalModel,
   Common_LocalServerSupport,
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import { reasonText } from "./errors";
+
+function usable(item: Common_LocalModel, minimum: number) {
+  return item.tools !== false && (item.context ?? Infinity) >= minimum;
+}
 
 export function LocalServerField(props: {
   support: Common_LocalServerSupport;
@@ -78,9 +83,7 @@ export function LocalServerField(props: {
     const canStart =
       value &&
       answer &&
-      (item || answer.models === null) &&
-      item?.tools !== false &&
-      (item?.context ?? Infinity) >= answer.minimum;
+      (item ? usable(item, answer.minimum) : answer.models === null);
     props.change(
       canStart
         ? {
@@ -111,8 +114,17 @@ export function LocalServerField(props: {
       key.value = "";
       setHasKey(false);
       setCatalogue(answer);
-      const previous = answer.models?.find((item) => item.id === model());
-      select(previous?.id ?? (answer.models === null ? model() : ""), answer);
+      if (answer.models === null) {
+        select(model(), answer);
+      } else {
+        const previous = answer.models.find((item) => item.id === model());
+        const choices = answer.models.filter((item) =>
+          usable(item, answer.minimum),
+        );
+        const only =
+          choices.length === 1 && choices[0]?.tools ? choices[0] : undefined;
+        select(previous?.id ?? only?.id ?? "", answer);
+      }
     } catch (error) {
       if (disposed) return;
       setFailure(
@@ -178,7 +190,9 @@ export function LocalServerField(props: {
           {checking() ? local.checking : local.check}
         </button>
         <Show when={failure()}>
-          <p role="alert">{failure()}</p>
+          <div class="core-error" role="alert">
+            {failure()}
+          </div>
         </Show>
         <Show when={catalogue()}>
           {(answer) => (
@@ -213,7 +227,10 @@ export function LocalServerField(props: {
                       value={model()}
                       disabled={busy()}
                       options={[
-                        { value: "", label: text.model },
+                        {
+                          value: "",
+                          label: strings.core.pickPolicy.chooseModel,
+                        },
                         ...models().map(({ id }) => ({ value: id, label: id })),
                       ]}
                       onChange={select}

@@ -104,6 +104,7 @@ fn role(id: &str, key: &str) -> AdapterRole {
 
 fn side(client: AccountClient, model: &str, session: Option<&str>) -> HandoverSide {
     HandoverSide {
+        local: None,
         client,
         model: Some(model.into()),
         effort: None,
@@ -715,8 +716,8 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 36);
-    assert_eq!(store.status().unwrap().schema_version, Some(36));
+    assert_eq!(version, 38);
+    assert_eq!(store.status().unwrap().schema_version, Some(38));
 
     // What v7 wrote is still there.
     assert_eq!(
@@ -765,7 +766,7 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(backups.len(), 29, "{backups:?}");
+    assert_eq!(backups.len(), 31, "{backups:?}");
     assert_eq!((backups[0].0, backups[0].1), (7, 8));
     assert_eq!((backups[1].0, backups[1].1), (8, 9));
     assert_eq!((backups[2].0, backups[2].1), (9, 10));
@@ -795,6 +796,8 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     assert_eq!((backups[26].0, backups[26].1), (33, 34));
     assert_eq!((backups[27].0, backups[27].1), (34, 35));
     assert_eq!((backups[28].0, backups[28].1), (35, 36));
+    assert_eq!((backups[29].0, backups[29].1), (36, 37));
+    assert_eq!((backups[30].0, backups[30].1), (37, 38));
     // The row holds the file's name; the file is in the backups folder.
     let backup_path = fixture
         .platform

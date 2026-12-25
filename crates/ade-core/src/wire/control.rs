@@ -58,6 +58,7 @@ wire_enum!(ControlApprovalReason {
     IgnoredFiles,
     CliWrite,
     CliSession,
+    LocalServer,
     Strictness
 });
 wire_enum!(ControlApprovalState {
@@ -305,6 +306,8 @@ wire_struct!(ControlSameMaker {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlTerms {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<super::agents::LocalDestination>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<super::agents::SandboxMode>,
     #[serde(skip_serializing_if = "Option::is_none")]

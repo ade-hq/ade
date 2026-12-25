@@ -102,6 +102,7 @@ impl Fixture {
         let runner = GitRunner::new(platform.clone(), Arc::new(Mutex::new(UnitKind::Unknown)));
         refresh_git(&runner, &root, Some(program), Environment::default()).unwrap();
         let from = HandoverSide {
+            local: None,
             client: AccountClient::ClaudeCode,
             model: Some("fixture".into()),
             effort: None,

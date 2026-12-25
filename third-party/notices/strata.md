@@ -1,6 +1,6 @@
-# Strata v0.2.33
+# Strata v0.2.42
 
-ADE's packaging profiles fetch the original Control and Inkling archives directly from the upstream release. The archives run in their own process tree. ADE preserves the notices and ships neither the archives nor the weights. [Tagged MIT licence](https://github.com/Niko1221/Strata/blob/v0.2.33/LICENSE), [release and checksums](https://github.com/Niko1221/Strata/releases/tag/v0.2.33), [upstream package licences](https://github.com/Niko1221/Strata/tree/v0.2.33/tools/packaging/notices).
+ADE's packaging profiles fetch the original Control archives from the v0.2.42 release and the Inkling 0.1.83 archives, which the v0.2.42 feed still names, from the v0.2.33 release. The archives run in their own process tree. ADE preserves the notices and ships neither the archives nor the weights. [Tagged MIT licence](https://github.com/Niko1221/Strata/blob/v0.2.42/LICENSE), [release and checksums](https://github.com/Niko1221/Strata/releases/tag/v0.2.42), [engine release and checksums](https://github.com/Niko1221/Strata/releases/tag/v0.2.33), [upstream package licences](https://github.com/Niko1221/Strata/tree/v0.2.42/tools/packaging/notices).
 
 | Component | Licence and distribution terms |
 | --- | --- |
@@ -12,7 +12,7 @@ ADE's packaging profiles fetch the original Control and Inkling archives directl
 | Microsoft Visual C++ runtime DLLs | Microsoft Visual Studio distributable-code terms. Upstream supplies the DLLs unmodified where needed. Redistribution rights depend on the corresponding Visual Studio terms and REDIST list. |
 | Apple Metal, AMD host graphics driver | Host platform prerequisites. ADE fetches no host drivers. |
 
-The tagged Control wheel locks pin the following packages. The archive notices and the upstream components' licence files govern the copy installed by ADE. [Linux lock](https://github.com/Niko1221/Strata/blob/v0.2.33/tools/packaging/locks/runtime-linux-x86_64-cp312.txt), [macOS lock](https://github.com/Niko1221/Strata/blob/v0.2.33/tools/packaging/locks/runtime-darwin-arm64-cp312.txt), [Windows lock](https://github.com/Niko1221/Strata/blob/v0.2.33/tools/packaging/locks/runtime-windows-x86_64-cp312.txt).
+The tagged Control wheel locks pin the following packages. The archive notices and the upstream components' licence files govern the copy installed by ADE. [Linux lock](https://github.com/Niko1221/Strata/blob/v0.2.42/tools/packaging/locks/runtime-linux-x86_64-cp312.txt), [macOS lock](https://github.com/Niko1221/Strata/blob/v0.2.42/tools/packaging/locks/runtime-darwin-arm64-cp312.txt), [Windows lock](https://github.com/Niko1221/Strata/blob/v0.2.42/tools/packaging/locks/runtime-windows-x86_64-cp312.txt).
 
 | Licence | Python wheels |
 | --- | --- |

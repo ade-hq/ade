@@ -494,7 +494,8 @@ export function SavedSingleAgent(props: {
               {strings.accounts.clients[props.role.client]}
               <span class="muted">
                 {" · "}
-                {modelName(props.role.model ?? "") || text.modelDefault}
+                {props.role.local?.model ??
+                  (modelName(props.role.model ?? "") || text.modelDefault)}
               </span>
             </ClientName>
           </span>

@@ -112,9 +112,11 @@ impl Service {
             snapshot.read_resume(self, &store)?;
             snapshot
         };
-        let confirm_default = self
-            .handover_confirm_default
-            .confirm(snapshot.from.client, snapshot.to.client);
+        let confirm_default = snapshot.to.local.is_some()
+            || snapshot.from.local.is_some()
+            || self
+                .handover_confirm_default
+                .confirm(snapshot.from.client, snapshot.to.client);
         let mut result = HandoverPreviewResult {
             estimate: true,
             resume: snapshot.resume.clone(),
@@ -261,6 +263,7 @@ impl Snapshot {
         };
         let binding = generation.as_ref().map(|generation| &generation.binding);
         let from = HandoverSide {
+            local: role.local.clone(),
             client: binding.map_or(role.client, |binding| binding.client),
             model: binding
                 .and_then(|binding| binding.model.clone())
@@ -278,7 +281,7 @@ impl Snapshot {
             (row.request.from.clone(), row.request.to.clone())
         } else {
             let sandbox = project.origin == ProjectOrigin::Sandbox;
-            let to = target(store, &role, &from, requested, sandbox);
+            let to = target(store, &role, &from, requested, sandbox)?;
             (from, to)
         };
         let (from_account, to_account) = (account_row(store, &from)?, account_row(store, &to)?);
@@ -554,7 +557,38 @@ fn target(
     from: &HandoverSide,
     target: &AdapterHandoverTarget,
     sandbox: bool,
-) -> HandoverSide {
+) -> Result<HandoverSide> {
+    use crate::agents::opencode::local;
+    if let Some(choice) = &target.local {
+        if sandbox
+            || target.client != Some(AccountClient::OpenCode2)
+            || target.account_id.is_some()
+            || target.model.is_some()
+            || target.effort.is_some()
+            || target.session != AdapterSessionMode::New
+        {
+            return Err(local::selection());
+        }
+        let selected = local::destination(choice, from.local.as_ref())?;
+        return Ok(HandoverSide {
+            client: AccountClient::OpenCode2,
+            model: Some(local::model(&selected)?),
+            local: Some(selected),
+            effort: None,
+            account_id: None,
+            session_id: None,
+        });
+    }
+    if from.local.is_some() && target.session == AdapterSessionMode::Resume {
+        if target.account_id.is_some()
+            || target.client.is_some_and(|client| client != from.client)
+            || target.model.is_some()
+            || target.effort.is_some()
+        {
+            return Err(local::selection());
+        }
+        return Ok(from.clone());
+    }
     let client = target.client.unwrap_or(from.client);
     let same = client == from.client;
     let account_id = target.account_id.clone().or_else(|| {
@@ -578,17 +612,19 @@ fn target(
         .ok()
         .map(|(id, _)| id)
     });
-    HandoverSide {
+    Ok(HandoverSide {
+        local: None,
         client,
-        model: target
-            .model
-            .clone()
-            .or_else(|| same.then(|| role.model.clone()).flatten()),
+        model: target.model.clone().or_else(|| {
+            (same && from.local.is_none())
+                .then(|| role.model.clone())
+                .flatten()
+        }),
         effort: target
             .effort
             .clone()
             .or_else(|| same.then(|| role.effort.clone()).flatten()),
         account_id,
         session_id: None,
-    }
+    })
 }

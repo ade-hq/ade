@@ -309,7 +309,11 @@ function WaitingRow(props: {
           data-paused={!props.savedPm && launch.wholeRow() ? "" : undefined}
           title={props.savedPm ? undefined : launch.line()}
         >
-          {props.savedPm ? live.accountAtLaunch : launch.line()}
+          {props.role.local
+            ? strings.terminal.single.local.source
+            : props.savedPm
+              ? live.accountAtLaunch
+              : launch.line()}
         </span>
         <span class="agent-row-state">
           <span class="agent-state" data-tone="muted">

@@ -249,6 +249,8 @@ pub struct CreateStanding {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRole {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<super::agents::LocalDestination>,
     pub key: String,
     pub title: String,
     pub client: AccountClient,
@@ -339,6 +341,8 @@ pub struct PlanPath {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanRole {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<super::agents::LocalDestination>,
     pub key: String,
     pub title: String,
     pub client: AccountClient,

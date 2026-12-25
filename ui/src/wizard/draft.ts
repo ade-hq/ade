@@ -26,6 +26,7 @@ export type AgentMode = "team" | "single";
 export type AgentKey = "pm" | "lead" | "agent";
 
 export interface AgentPick {
+  local?: Args<"agent.start">["local"];
   client: Common_AccountClient;
   /** An account id, or empty for the launch order (accounts.md 3.1). */
   account: string;

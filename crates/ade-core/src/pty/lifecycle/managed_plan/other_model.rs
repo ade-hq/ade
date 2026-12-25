@@ -130,6 +130,7 @@ mod tests {
 
     fn side(client: AccountClient, model: &str, account: &str) -> HandoverSide {
         HandoverSide {
+            local: None,
             client,
             model: Some(model.into()),
             effort: None,
