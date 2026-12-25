@@ -6024,11 +6024,29 @@ for (const language of ["ru", "en"] as const) {
         const name = ru ? "Модель" : "Model";
         await form.getByRole("combobox", { name }).click();
         const list = form.getByRole("listbox", { name });
-        for (const alias of ["Opus", "Sonnet", "Haiku", "Fable"]) {
+        for (const alias of ["Sonnet", "Haiku", "Fable"]) {
           await expect(
             list.getByRole("option", { name: `Claude ${alias}`, exact: true }),
           ).toHaveCount(named ? 1 : 0);
         }
+        // The agent's own model stays in sight; where nothing is listed it cannot be picked.
+        const own = list.getByRole("option", {
+          name: "Claude Opus",
+          exact: true,
+        });
+        await expect(own).toHaveAttribute("aria-selected", "true");
+        if (named) {
+          await expect(own).not.toHaveAttribute("aria-disabled", "true");
+        } else {
+          await expect(own).toHaveAttribute("aria-disabled", "true");
+        }
+        await expect(
+          list.getByRole("option").filter({
+            has: page.getByText(ru ? "По умолчанию" : "Default", {
+              exact: true,
+            }),
+          }),
+        ).toBeVisible();
         await expect(
           list.getByRole("option", {
             name: ru ? "Другая модель…" : "Other model…",
