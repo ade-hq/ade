@@ -951,6 +951,8 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      byPlanNobody:
+        "В плане проекта нет аккаунта для этой роли. Выберите аккаунт в списке.",
       byPlanNoneUntil: (until: string) =>
         `По плану проекта: сейчас нет аккаунта с запасом.${startable(until)}`,
       /** ADE-620: the person picked the client, and the plan cannot start it. */

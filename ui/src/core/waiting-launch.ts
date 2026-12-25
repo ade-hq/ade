@@ -26,6 +26,7 @@ import {
   shownAccount,
   shownArgs,
   unnamedReason,
+  type LaunchPreview,
 } from "./launch-account";
 import { useCore } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -299,8 +300,10 @@ export function createWaitingLaunch(
   };
 }
 
-/** A plan that answers so has nobody for the role at all. Any other reason passes. */
 const NOBODY = new Set(["no_eligible_option", "no_account_in_plan"]);
+/** The plan answered that it has nobody for the role at all. Any other reason passes. */
+export const plansNobody = (preview: LaunchPreview | undefined) =>
+  NOBODY.has(preview?.reason ?? "");
 /** What the plan says of an account of its own that still has its sign-in to do. */
 const NOT_SIGNED_IN = new Set([
   "signed_out",
@@ -347,9 +350,8 @@ export function createListLaunch(
       const account = list.find((account) => account.id === named);
       return account && waits(account);
     }
-    const reason = preview.reason ?? "";
-    if (NOBODY.has(reason)) return true;
-    return own.length > 0 && none && NOT_SIGNED_IN.has(reason);
+    if (plansNobody(preview)) return true;
+    return own.length > 0 && none && NOT_SIGNED_IN.has(preview.reason ?? "");
   };
   createEffect(
     () => {
