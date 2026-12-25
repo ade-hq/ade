@@ -1188,12 +1188,14 @@ export function ProjectTerminals(props: {
   const short = createMedia(SHORT_TERMINALS);
   const compact = () => !props.sandbox && short();
   const [toolbarHost, setToolbarHost] = createSignal<HTMLDivElement>();
-  // A selection from the address or palette can land on another row or
-  // beyond the edge of the short window's single horizontal strip.
+  // A tab on a later row can also move out of view when the window gets shorter.
   createEffect(
-    () => (props.open ? terminal()?.id : undefined),
-    (id) => {
-      if (!id) return;
+    () => {
+      const id = props.open ? terminal()?.id : undefined;
+      return id ? { id, compact: compact() } : undefined;
+    },
+    (selection) => {
+      if (!selection) return;
       onSettled(() => {
         const tab = tablist?.querySelector('[aria-selected="true"]');
         if (!tablist || !tab) return;
@@ -1207,7 +1209,7 @@ export function ProjectTerminals(props: {
           item.right - strip.right + (parseFloat(scrollPaddingRight) || 0);
         if (left < 0) tablist.scrollLeft += left;
         else if (right > 0) tablist.scrollLeft += right;
-        if (!compact())
+        if (!selection.compact)
           revealQuietly(tab, { block: "nearest", inline: "nearest" });
       });
     },
