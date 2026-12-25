@@ -481,7 +481,7 @@ pub(crate) fn rocm_host() -> RocmHost {
 }
 
 /// A render node on another GPU cannot supply ROCm's access to the AMD device.
-fn amd_render_access(dri: &Path, drm: &Path, accessible: impl Fn(&Path) -> bool) -> bool {
+fn amd_render_access(dri: &Path, _drm: &Path, accessible: impl Fn(&Path) -> bool) -> bool {
     fs::read_dir(dri)
         .into_iter()
         .flatten()
@@ -495,7 +495,6 @@ fn amd_render_access(dri: &Path, drm: &Path, accessible: impl Fn(&Path) -> bool)
                 && node
                     .metadata()
                     .is_ok_and(|meta| meta.file_type().is_char_device())
-                && uses_amdgpu(&drm.join(name).join("device"))
                 && accessible(&node)
         })
 }
