@@ -51,15 +51,19 @@ const lost: Common_strictness_get_result = {
 
 const warning = "Данные могут пропасть";
 
-/** The middle of the element is its own: nothing lies over it. */
+/** All of the element is in the window, and nothing lies over it. */
 const onTop = (element: Locator) =>
   element.evaluate((own) => {
-    const box = own.getBoundingClientRect();
-    const found = document.elementFromPoint(
-      box.x + box.width / 2,
-      box.y + box.height / 2,
-    );
-    return own === found || own.contains(found);
+    const { left, right, top, bottom, width, height } =
+      own.getBoundingClientRect();
+    const [x, y] = [left + width / 2, top + height / 2];
+    return [
+      [x, y],
+      [left + 2, y],
+      [right - 2, y],
+      [x, top + 2],
+      [x, bottom - 2],
+    ].every(([x = 0, y = 0]) => own.contains(document.elementFromPoint(x, y)));
   });
 
 const noSideScroll = (page: Page, width: number) =>
@@ -119,6 +123,7 @@ for (const width of [390, 1440])
       );
       await expect(step("Тщательно")).toHaveAttribute("aria-disabled", "true");
       await expect(step("Максимум")).toContainText("Скоро");
+      expect(await onTop(list.getByText(warning))).toBe(true);
       expect(await onTop(step("Черновик"))).toBe(true);
       await noSideScroll(page, width);
       await shot(page, frame("list-one-provider"));
@@ -182,6 +187,8 @@ for (const width of [390, 1440])
       await toggle();
       await steps.click();
       await expect(step("Тщательно")).not.toHaveAttribute("aria-disabled");
+      expect(await onTop(list.getByText(warning))).toBe(true);
+      expect(await onTop(step("Черновик"))).toBe(true);
       await shot(page, frame("list-two-providers"));
       await steps.press("Escape");
 

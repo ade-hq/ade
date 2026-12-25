@@ -71,6 +71,11 @@ export function Dropdown<T extends string>(props: {
   onOpen?: () => void;
   onClose?: () => void;
   footer?: () => JSX.Element;
+  /**
+   * Stands under the open list and only there. The list keeps its own shape,
+   * a sheet on a phone; a `footer` ties it to the field and its width.
+   */
+  note?: () => JSX.Element;
   /** Open below the field at its exact width, including on phones. */
   anchored?: boolean;
 }) {
@@ -372,7 +377,8 @@ export function Dropdown<T extends string>(props: {
           open() && props.footer ? `${String(closedHeight())}px` : undefined,
       }}
       onKeyDown={(event) => {
-        if (!props.footer || !open() || event.key !== "Escape") return;
+        if (!(props.footer || props.note) || !open() || event.key !== "Escape")
+          return;
         event.preventDefault();
         event.stopPropagation();
         close();
@@ -527,6 +533,7 @@ export function Dropdown<T extends string>(props: {
           </For>
         </div>
         {props.footer?.()}
+        <Show when={open()}>{props.note?.()}</Show>
       </div>
     </div>
   );

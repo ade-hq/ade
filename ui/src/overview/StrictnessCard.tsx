@@ -119,7 +119,6 @@ export function StrictnessCard(props: {
   const hintId = createUniqueId();
   const rowId = createUniqueId();
   const [expanded, setExpanded] = createSignal(false);
-  const [listOpen, setListOpen] = createSignal(false);
   /** A branch that was named and has no step yet. */
   const [added, setAdded] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
@@ -237,14 +236,11 @@ export function StrictnessCard(props: {
             options={stepOptions(project()?.step, facts())}
             disabled={away()}
             busy={busy()}
-            onOpen={() => setListOpen(true)}
-            onClose={() => setListOpen(false)}
             onChange={(choice) => choose(choice)}
-            // Only with the open list: a footer stands under the closed one too.
-            footer={
-              listOpen() && needsMaker(facts())
+            note={
+              needsMaker(facts())
                 ? () => (
-                    <p class="ov-strictness-footer">
+                    <p class="ov-strictness-note">
                       <AddMakerLink />
                     </p>
                   )

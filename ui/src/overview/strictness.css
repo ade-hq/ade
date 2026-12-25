@@ -25,22 +25,49 @@
   white-space: pre-line;
 }
 
-/* The five descriptions and the warning are the point of the list. */
+/* The button stands higher than the row's line, and on a narrow row it would
+   cover the summary under it. */
+@container (max-width: 30rem) {
+  .ov-strictness .ov-row-end {
+    margin-block: 0;
+  }
+}
+
+/* The five descriptions and the warning are the point of the list, so it is
+   wider than its button. It ends where the button ends, which stands at the
+   window's right edge, and never begins left of the window. */
 @media (min-width: 44rem) {
   .ov-strictness-steps > .dropdown-popup {
-    inline-size: 28rem;
+    --steps-width: min(34rem, calc(100vw - 1rem));
+
+    inset-inline-start: max(
+      0.5rem,
+      calc(
+        var(--dropdown-left, 0px) + var(--dropdown-width, 0px) -
+          var(--steps-width)
+      )
+    );
+    inline-size: var(--steps-width);
+    max-inline-size: none;
     max-block-size: min(36rem, var(--dropdown-room, 36rem));
   }
 }
 
-.ov-strictness-footer {
+/* The sheet is taller than others, so that all five steps stand in it. */
+@media (max-width: 43.99rem) {
+  .ov-strictness-steps.dropdown:not([data-anchored]) > .dropdown-popup {
+    max-block-size: 85dvh;
+  }
+}
+
+.ov-strictness-note {
   margin: 0;
   padding: var(--space-1) var(--space-3);
   border-block-start: 1px solid var(--glass-edge);
   font-size: var(--text-sm);
 }
 
-.ov-strictness-footer > a,
+.ov-strictness-note > a,
 .ov-strictness-actions > a {
   display: inline-flex;
   align-items: center;
