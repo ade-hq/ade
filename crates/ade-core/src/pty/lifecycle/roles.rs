@@ -2147,6 +2147,7 @@ impl Manager {
         } else {
             "closing"
         });
+        let stopped_by_person;
         let receipt = {
             let mut store = store.lock().expect("store poisoned");
             let role = live_role(&store, id)?;
@@ -2212,6 +2213,20 @@ impl Manager {
             if let Some(checked) = &checked {
                 service.approvals.consume(service, checked);
             }
+            // An agent that is down already has nothing new to tell.
+            stopped_by_person = stop.is_some()
+                && is_person(&receipt.request.principal)
+                && (session.running().is_some()
+                    || session.moving().is_some()
+                    || store
+                        .unfinished_handover(&role.id)
+                        .map_err(store_failure)?
+                        .is_some());
+            if stopped_by_person {
+                store
+                    .mark_stopped_by_person(&row.id, row.generation)
+                    .map_err(store_failure)?;
+            }
             // A close wins over a move: it ends at its next step (accounts.md 5.4).
             session.cancel_move();
             super::handovers::interrupt(service, &mut store, &role)?;
@@ -2272,38 +2287,49 @@ impl Manager {
                 &mut store,
                 &role,
                 Some((&session, row)),
-                by,
+                (
+                    by,
+                    approval.is_some() && is_person(&receipt.request.principal),
+                ),
                 Some((&receipt, &progress, &result)),
             )?;
             Ok(result)
         })();
+        if stopped_by_person {
+            self.stays_down(service, store, &session.id);
+        }
         finish_role_failure(service, store, &receipt, &progress, result)
     }
 
+    /// `by_person`: a person removed this one role. The end of a whole creation says nothing of them.
     pub(super) fn finish_role_removal(
         &self,
         service: &Service,
         store: &mut Store,
         role: &AdapterRole,
         mut tab: Option<(&Session, TerminalRecord)>,
-        by: Option<&TaskHolder>,
+        (by, by_person): (Option<&TaskHolder>, bool),
         receipt: Option<(&Receipt, &OperationProgress, &JsonObject)>,
     ) -> Result<()> {
         let id = role.id.as_str();
         let at = now();
         let since = store.task_max_event().map_err(store_failure)?;
-        let changes = if let Some((_, row)) = &mut tab {
+        let mut changes = Vec::new();
+        if by_person {
+            changes.push(Change::PersonEndsWork { role: id, at });
+        }
+        if let Some((_, row)) = &mut tab {
             row.state = State::Closed;
             row.closed_at = Some(at);
             row.updated_at = at;
             crate::tasks::status::terminal_removed(service, store, &row.id);
-            vec![
+            changes.extend([
                 Change::PutTerminal(row),
                 Change::RemoveRole { role: id, by, at },
-            ]
+            ]);
         } else {
-            vec![Change::RemoveWaitingRole { role: id, by, at }]
-        };
+            changes.push(Change::RemoveWaitingRole { role: id, by, at });
+        }
         if let Some((receipt, progress, result)) = receipt {
             settle(
                 store,
@@ -2919,6 +2945,10 @@ impl Manager {
                 prompt_from,
             },
         );
+        if result.is_ok() {
+            let mut store = store.lock().expect("store poisoned");
+            crate::tasks::ended::started_again(service, &mut store, &session.id, by_person);
+        }
         match &receipt {
             Some(receipt) if !is_handover => {
                 finish_role_failure(service, store, receipt, &progress, result)
@@ -4156,7 +4186,10 @@ fn remove_waiting_role(
         &mut store,
         &role,
         None,
-        by,
+        (
+            by,
+            approval.is_some() && is_person(&receipt.request.principal),
+        ),
         Some((&receipt, &progress, &result)),
     )?;
     Ok(Some(result))

@@ -15,9 +15,7 @@ use crate::{
     notifications::Asks,
     store::{
         Change, Millis, Store,
-        tasks::{
-            AnsweredNotice, Notice, Stuck, TaskJournalEntry, TaskMutation, TaskRecord, millis,
-        },
+        tasks::{Notice, PlainNotice, Stuck, TaskJournalEntry, TaskMutation, TaskRecord, millis},
     },
     supervisor::{Service, duty, timestamp},
     wire::{agents::AdapterState, events::SubscriptionData, tasks::*},
@@ -402,7 +400,7 @@ pub(super) fn answered(
     by: &TaskActor,
     answer: &str,
     at: Millis,
-) -> Result<Option<AnsweredNotice>, TaskFault> {
+) -> Result<Option<PlainNotice>, TaskFault> {
     let waiting = store.waiting_questions().map_err(|_| internal())?;
     let Some(asked) = waiting.into_iter().find(|asked| asked.id == question.id) else {
         return Ok(None);
@@ -422,7 +420,7 @@ pub(super) fn answered(
         at,
     }
     .text();
-    Ok(Some(AnsweredNotice {
+    Ok(Some(PlainNotice {
         project_id: asked.project_id.clone(),
         task_id: asked.task_id.clone(),
         at,

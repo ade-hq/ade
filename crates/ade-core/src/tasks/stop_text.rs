@@ -143,6 +143,10 @@ impl StopText<'_> {
                  It does not go on by itself."
                     .into()
             }
+            Reason::StoppedByPerson if self.ended.at_limit == Some(true) => {
+                "The person stopped it. Its usage limit was used up.".into()
+            }
+            Reason::StoppedByPerson => "The person stopped it.".into(),
         }
     }
 }

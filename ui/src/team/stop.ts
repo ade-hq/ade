@@ -47,13 +47,15 @@ export function silent(why: HolderStop | null | undefined): boolean {
 /**
  * The colour of a stop, for every place that says its words: red only where
  * somebody must act. Amber where adehq goes on without anybody, at a limit
- * until its reset, and while a silent agent may still be working.
+ * until its reset, while a silent agent may still be working, and where the
+ * person stopped it.
  */
 export function stopTone(why: HolderStop | null): StopTone {
   if (why?.reason === "at_limit") {
     if (why.wait_over) return "danger";
     return why.until || why.goes_on ? "warn" : "danger";
   }
+  if (why?.reason === "stopped_by_person") return "warn";
   return why?.goes_on || silent(why) ? "warn" : "danger";
 }
 
@@ -116,6 +118,8 @@ export function stopWords(
       return boundWords(why, until);
     case "account_removed":
       return words.accountRemoved;
+    case "stopped_by_person":
+      return why.at_limit ? words.byPersonAtLimit : words.byPerson;
     case "resumed_idle":
       return words.resumedIdle;
     case "start_unconfirmed":

@@ -23,6 +23,8 @@ pub(crate) enum Asks {
     LimitReset,
     /// A role or a session does not read what happened to its tasks (tasks.md 3.6).
     Unread,
+    /// An idle agent has a letter that nothing wakes it for (waiting.md 2, `unread`).
+    IdleUnread,
     /// Asks nothing: the turn the person's message started is over.
     TurnEnded,
 }
@@ -38,6 +40,7 @@ impl From<WaitReason> for Asks {
             WaitReason::StartUnconfirmed => Self::StartUnconfirmed,
             WaitReason::ResumedIdle => Self::ResumedIdle,
             WaitReason::LimitReset => Self::LimitReset,
+            WaitReason::Unread => Self::IdleUnread,
         }
     }
 }
@@ -134,6 +137,14 @@ impl Asks {
                 "Не читает сообщения о задачах: посмотрите, что с этой ролью",
                 "Открыть в «Обзоре»",
             ),
+            (Self::IdleUnread, Language::English) => (
+                "The agent is idle and has not read a message: write to it",
+                "Open in Overview",
+            ),
+            (Self::IdleUnread, Language::Russian) => (
+                "Агент свободен и не прочитал письмо: напишите ему",
+                "Открыть в «Обзоре»",
+            ),
             (Self::TurnEnded, Language::English) => {
                 ("Turn finished: look at the answer", "Open terminal")
             }
@@ -155,6 +166,7 @@ impl Asks {
             Self::ResumedIdle => "notifications.owner_resumed_idle",
             Self::LimitReset => "notifications.owner_limit_reset",
             Self::Unread => "notifications.owner_unread",
+            Self::IdleUnread => "notifications.owner_idle_unread",
             Self::TurnEnded => "notifications.turn_ended",
         }
     }

@@ -448,6 +448,12 @@ pub enum Change<'a> {
     },
     /// The person went back to the project's plan.
     ClearRoleAccounts(&'a str),
+    /// The open work of a role that a person removes, right before its removal: whoever gave it out
+    /// hears who did it.
+    PersonEndsWork {
+        role: &'a str,
+        at: Millis,
+    },
     RemoveRole {
         role: &'a str,
         by: Option<&'a crate::wire::tasks::TaskHolder>,
@@ -534,7 +540,7 @@ pub enum Change<'a> {
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
     ObserveTaskHead(&'a str, &'a str, Millis),
     PutMail(&'a tasks::NewMail),
-    PutAnswered(&'a tasks::AnsweredNotice),
+    PutPlainNotice(&'a tasks::PlainNotice),
     OwnerRound(&'a serde_json::Value),
     OwnerVerdict(
         &'a str,

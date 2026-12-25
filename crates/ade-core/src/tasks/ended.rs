@@ -24,10 +24,12 @@ use crate::{
     },
 };
 
+mod again;
 mod down;
 mod own;
 mod warn;
 mod way_on;
+pub(crate) use again::started_again;
 pub(crate) use down::resets_due;
 pub(crate) use own::{AfterStop, after_stop, own_stop, untold};
 use way_on::WayOn;
@@ -101,6 +103,8 @@ struct Stop {
     /// `no_account`: a hold or an overload is over, and nobody goes on. `at_limit`: the reset was
     /// due, nothing proves that it came, and the agent did not go on.
     wait_over: bool,
+    /// `stopped_by_person`: it stood at its limit then.
+    at_limit: bool,
 }
 
 impl Stop {
@@ -122,6 +126,7 @@ impl Stop {
             error: None,
             overloaded: false,
             wait_over: false,
+            at_limit: false,
         }
     }
 
@@ -136,6 +141,7 @@ impl Stop {
             gate: self.gate,
             goes_on: self.goes_on.then_some(true),
             wait_over: self.wait_over.then_some(true),
+            at_limit: self.at_limit.then_some(true),
             error: self.error.clone(),
         }
     }

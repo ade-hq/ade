@@ -20,7 +20,8 @@ pub(crate) fn snapshot(
     service: &Service,
     args: &SubscribeArgs,
     store: Option<&Store>,
-    (agents, accounts, create_project, window_close, profile_recovery): (
+    (agents, accounts, create_project, window_close, profile_recovery, unread_wait): (
+        bool,
         bool,
         bool,
         bool,
@@ -80,7 +81,7 @@ pub(crate) fn snapshot(
             rows.into_iter()
                 .map(|row| {
                     let mut terminal = service.pty.view(service, store, row, &generations)?;
-                    terminal.filter_features(agents, accounts, window_close);
+                    terminal.filter_features((agents, accounts, window_close, unread_wait));
                     Ok::<_, StoreError>(terminal)
                 })
                 .collect::<Result<_, _>>()?,
