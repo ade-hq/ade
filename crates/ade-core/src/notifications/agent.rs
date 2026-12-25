@@ -317,7 +317,7 @@ impl Agent {
         if changed || wait_looked {
             service.pty.wait_changed(&self.terminal, self.generation);
         }
-        if let Some(wait) = wait.filter(|_| !silent)
+        if let Some(wait) = wait.filter(|wait| !silent && wait.reason != WaitReason::Unread)
             // The core holds these itself and tells each as it comes.
             && !(self.dialogue
                 && matches!(wait.reason, WaitReason::Permission | WaitReason::Question))
