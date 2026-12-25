@@ -685,6 +685,8 @@ They give the `limit` the kind `usage_limit` and the reset, as the status line d
 
 The entry of the window decides, because the outer `status` is `rejected` for every refusal with the status 429, also while both windows are open. Without that entry the agent stays where it is, and so it does at the limit of a single model, at a 429 without the numbers of the limits, at a 529, at a refused sign-in and without a network. All of this was recorded with 2.1.345, 2.1.357 and 2.1.358 against a stand-in for the service. That the service itself sends the entry with a real refusal is not proved. If it does not, no agent in a dialogue is moved.
 
+A dialogue resumed at its limit (recovery.md, after a restart of the session) needs no new refusal: the carried limit is the proof, and it counts as idle at once, since with `--print` nothing goes on by itself. In a terminal the client's own report of being idle says the same. What the person wrote meanwhile waits and goes along with the move (adapters.md 13.6).
+
 The refusals follow the first condition that fails, as `move_not_supported` (6.4):
 
 | Reading | `reason` |

@@ -626,6 +626,19 @@ impl Manager {
                     .flatten()
                     .map(|project| project.name)
             });
+        // The same limit still refuses what waits in this dialogue (accounts.md 5.2).
+        let limit_left = role
+            .as_ref()
+            .filter(|plan| super::managed::writes_in_dialogue(&plan.generation))
+            .and_then(|plan| {
+                let account = plan.recorded["account_id"].as_str();
+                let store = store.lock().expect("store poisoned");
+                store
+                    .limit_left_by(&row.id, &plan.generation, account)
+                    .ok()
+                    .flatten()
+            })
+            .map(|limit| limit.resets_at);
         let agent = project_name.and_then(|project| {
             crate::notifications::Agent::launch(
                 service,
@@ -827,7 +840,7 @@ impl Manager {
                         if let Some(prompt) = &plan.managed_prompt {
                             queue.initial(prompt, prompt_from.clone());
                         }
-                        let (child, runtime) = Runtime::spawn(
+                        let (child, mut runtime) = Runtime::spawn(
                             &service.platform,
                             spec,
                             size,
@@ -837,6 +850,7 @@ impl Manager {
                             None,
                         )
                         .map_err(spawn_failure)?;
+                        runtime.hold(limit_left);
                         managed_runtime = Some(runtime);
                         return Ok(child);
                     }
@@ -2416,7 +2430,8 @@ fn update_adapter(
             row.project_id,
         );
     }
-    let left = adapter.carried().is_some_and(|one| one.by_person);
+    // A message that a person has sent since puts the agent back under the plan.
+    let left = adapter.carried().is_some_and(|one| one.by_person) && !process.written_to();
     if adapter.binding.usage == before.binding.usage || !adapter.profile.current() {
         return Ok((None, left));
     }

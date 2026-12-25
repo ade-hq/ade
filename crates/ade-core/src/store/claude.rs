@@ -372,12 +372,23 @@ impl Store {
         launch: &Generation,
         account: Option<&str>,
     ) -> Result<Option<CarriedLimit>, StoreError> {
+        // A recovery has decided about its line, and the wait `resumed_idle` follows that.
+        if launch.prompt_passed() || launch.continuation.is_some() {
+            return Ok(None);
+        }
+        self.limit_left_by(terminal, launch, account)
+    }
+
+    /// The limit that the session of this launch stood at when it last worked, on this account.
+    pub(crate) fn limit_left_by(
+        &self,
+        terminal: &str,
+        launch: &Generation,
+        account: Option<&str>,
+    ) -> Result<Option<CarriedLimit>, StoreError> {
         let binding = &launch.binding;
         if binding.client != AccountClient::ClaudeCode
             || binding.session_mode != AdapterSessionMode::Resume
-            || launch.prompt_passed()
-            // A recovery has decided about its line, and the wait `resumed_idle` follows that.
-            || launch.continuation.is_some()
         {
             return Ok(None);
         }

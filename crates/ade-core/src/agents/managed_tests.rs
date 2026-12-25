@@ -1259,6 +1259,72 @@ fn a_recorded_result_with_a_529_is_an_overload_of_its_turns_model() {
     }
 }
 
+/// A refusal while the window is open holds nothing back.
+#[test]
+fn the_persons_messages_wait_at_a_limit_and_adehqs_own_line_does_not() {
+    let hour = now() / 1000 + 3600;
+    let refused = |runtime: &mut Runtime, turn: Uuid, window: &str| {
+        for frame in [
+            json!({"type": "rate_limit_event", "session_id": id(9), "rate_limit_info": {
+                "status": "rejected", "rateLimitType": "five_hour", "resetsAt": hour,
+                "isUsingOverage": false,
+                "unifiedWindows": {"five_hour": {"status": window, "resetsAt": hour}},
+            }}),
+            json!({"type": "result", "subtype": "success", "is_error": true,
+                   "api_error": LIMIT_REACHED, "session_id": id(9), "user_message_uuid": turn}),
+        ] {
+            runtime.frame(&frame).unwrap();
+        }
+        runtime.tick(None, false).unwrap();
+    };
+    let passed = |runtime: &mut Runtime, turn: Value| {
+        let frame = json!({"type": "result", "subtype": "success", "session_id": id(9),
+                           "user_message_uuid": turn});
+        runtime.frame(&frame).unwrap();
+        runtime.tick(None, false).unwrap();
+    };
+    for window in ["allowed", "rejected"] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut runtime, output, _frames) = fixture(root.path());
+        for (n, text) in [(1, "first"), (2, "second")] {
+            runtime.action(&submit(id(n), text)).unwrap();
+        }
+        runtime.tick(None, false).unwrap();
+        assert_eq!(output.try_recv().unwrap()["uuid"], id(1).to_string());
+        assert!(runtime.busy());
+        refused(&mut runtime, id(1), window);
+        if window == "allowed" {
+            assert_eq!(output.try_recv().unwrap()["uuid"], id(2).to_string());
+            assert_eq!(runtime.held_until(), None);
+            continue;
+        }
+        assert!(output.try_recv().is_err());
+        assert_eq!(runtime.held_until(), Some(hour * 1000));
+        // No turn is about to begin, and a letter begins none.
+        assert!(!runtime.busy() && !runtime.idle());
+        runtime.tick(Some(id(7)), false).unwrap();
+        assert!(output.try_recv().is_err());
+
+        runtime.queue.initial("go on", Some(TaskActor::Core));
+        runtime.tick(None, false).unwrap();
+        let line = output.try_recv().unwrap();
+        assert_eq!(line["message"]["content"], "go on");
+        assert!(output.try_recv().is_err());
+        passed(&mut runtime, line["uuid"].clone());
+        assert_eq!(output.try_recv().unwrap()["uuid"], id(2).to_string());
+        passed(&mut runtime, json!(id(2)));
+
+        // The next start of the session takes the limit over.
+        runtime.hold(Some(hour * 1000));
+        runtime.action(&submit(id(3), "third")).unwrap();
+        runtime.tick(None, false).unwrap();
+        assert!(output.try_recv().is_err());
+        runtime.hold(Some(now() - 1));
+        runtime.tick(None, false).unwrap();
+        assert_eq!(output.try_recv().unwrap()["uuid"], id(3).to_string());
+    }
+}
+
 /// The stream tells of the window and a hook of the stop. Either can reach the core first.
 #[test]
 fn a_recorded_refusal_proves_the_limit_in_a_dialogue_only_when_its_window_is_used_up() {

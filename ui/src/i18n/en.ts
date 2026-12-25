@@ -2086,6 +2086,9 @@ export const en = {
         send: "Send",
         retry: "Retry send",
         queued: (count: number) => `Queued: ${count}`,
+        /** `mayMove`: the agent can go on with another account before the reset. */
+        held: (until: string, mayMove: boolean) =>
+          `The limit is used up. Messages go out after the reset ${at(until)}${mayMove ? ", or sooner if the agent moves to another account" : ""}.`,
         /** The list of the messages a person can still take back. */
         waiting: "Waiting to be sent",
         withdraw: "Remove from the queue",

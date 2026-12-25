@@ -1774,6 +1774,14 @@ pub struct ManagedWithdrawnTurn {
     pub text: String,
 }
 
+/// Why the person's messages wait: the usage limit is used up.
+#[derive(Serialize, Deserialize)]
+pub struct ManagedHold {
+    pub until: Timestamp,
+    /// The project lets adehq move the agent, and nothing stands in the way so far.
+    pub may_move: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct DialogueTurnResult {
     pub online: bool,
@@ -1788,4 +1796,6 @@ pub struct DialogueTurnResult {
     pub input_part: Option<ManagedInputPart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawn: Option<ManagedWithdrawnTurn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<ManagedHold>,
 }

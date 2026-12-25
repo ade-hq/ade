@@ -1,6 +1,6 @@
 //! Claude Code at its usage limit goes on with another checked account, or keeps its own wait for
 //! the reset (docs/contracts/accounts.md 5.2 and 5.3).
-use super::*;
+use super::{resumed::stopped, *};
 use crate::{
     agents::{continuation, open_wait},
     notifications::Language,
@@ -309,6 +309,232 @@ async fn a_dialogue_at_its_limit_goes_on_with_the_other_account_when_its_own_win
         let shown = json!({"from_account_id": pair.first.id, "resets_at": timestamp(reset)});
         assert_eq!(shown_move(&mut owner, &pair, &role).await, shown);
     }
+}
+
+/// A worker in adehq's dialogue on the first account.
+async fn in_dialogue(core: &Core, owner: &mut Client, pair: &Pair, dialogue: &Dialogue) -> Role {
+    let args = json!({
+        "project_id": pair.project, "client": "claude_code", "managed": true,
+        "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
+        "control": {"set": "worker"},
+    });
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let started = ok(&response).clone();
+    let launch = dialogue.launch();
+    assert_home(&launch, &pair.first);
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(core, &terminal, &launch, false).await;
+    Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    }
+}
+
+async fn asks(owner: &mut Client, role: &Role, action: Value) -> Value {
+    let args = json!({"terminal_id": role.terminal["id"],
+        "expect_generation": role.terminal["generation"], "action": action});
+    ok(&owner.req("dialogue.turn", args).await).clone()
+}
+
+/// The person sends this message, the `n`th of the case.
+async fn says(owner: &mut Client, role: &Role, n: u8, text: &str) -> Value {
+    let id = format!("8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e{n:02x}");
+    asks(
+        owner,
+        role,
+        json!({"kind": "submit", "id": id, "text": text}),
+    )
+    .await
+}
+
+/// The first message comes to the limit. The second one was written by then and waits.
+async fn waits_at_its_limit(
+    core: &Core,
+    owner: &mut Client,
+    role: &mut Role,
+    dialogue: &Dialogue,
+) -> i64 {
+    let (refuse, refusals) = mpsc::channel();
+    *dialogue.refusals.lock().unwrap() = Some(refusals);
+    says(owner, role, 1, "Fix the build").await;
+    wait("the message", || (dialogue.told() == 1).then_some(())).await;
+    says(owner, role, 2, "Then the tests").await;
+    let reset = in_an_hour();
+    stops_in_dialogue(core, role, &refuse, ("rejected", reset)).await;
+    *dialogue.refusals.lock().unwrap() = None;
+    reset
+}
+
+/// The word of the client and its hook have both come.
+async fn is_proved(core: &Core, role: &Role) {
+    wait("the proof of the limit", || {
+        let limit = &adapter(core, &role.terminal)?["binding"]["limit"];
+        (limit["kind"] == "usage_limit").then_some(())
+    })
+    .await;
+}
+
+/// The person starts the session again on its account, without a word.
+async fn starts_again(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    role: Role,
+    dialogue: &Dialogue,
+) -> Role {
+    five_hour(core, &pair.first, (2, now() + 300 * MINUTE), now());
+    let args = json!({"role_id": role.id, "expect_generation": role.terminal["generation"],
+        "session": "resume", "grace_ms": 0});
+    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let terminal = ok(&answer)["terminal"].clone();
+    let launch = dialogue.launch();
+    assert_resume(&launch, &pair.first, &role.launch);
+    let peer = verified_claude(core, &terminal, &launch, true).await;
+    let role = Role {
+        terminal,
+        launch,
+        peer,
+        ..role
+    };
+    wait("the limit of the session", || {
+        (role.state(core) == "at_limit").then_some(())
+    })
+    .await;
+    role
+}
+
+/// What the client was told, in order.
+fn told(dialogue: &Dialogue) -> Vec<String> {
+    let told = dialogue.told.lock().unwrap();
+    told.iter()
+        .map(|frame| frame["message"]["content"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The agent goes on with the second account, which gets the waiting message once.
+async fn gets_the_message_there(
+    core: &Core,
+    pair: &Pair,
+    role: &Role,
+    dialogue: &Dialogue,
+    text: &str,
+) {
+    let next = dialogue.launch();
+    assert_resume(&next, &pair.second, &role.launch);
+    let generation = role.terminal["generation"].as_u64().unwrap();
+    let terminal = json!({"id": role.terminal["id"], "generation": generation + 1});
+    let _peer = verified_claude(core, &terminal, &next, true).await;
+    wait("the message there", || {
+        (told(dialogue).last()? == text).then_some(())
+    })
+    .await;
+    wait("the end of the move", || {
+        (move_states(core, &role.terminal) == ["done"]).then_some(())
+    })
+    .await;
+    let sent = told(dialogue).iter().filter(|one| *one == text).count();
+    assert_eq!(sent, 1);
+}
+
+/// The person's message is held at the limit, through a restart of adehq as through a stop and a
+/// start, and a move by hand takes it along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_held_at_the_limit_outlives_a_restart_and_goes_out_once() {
+    for event in ["restart", "stop"] {
+        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        core.service().pty.test_queue_turn_gates();
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        let mut role = in_dialogue(&core, &mut owner, &pair, &dialogue).await;
+        let reset = waits_at_its_limit(&core, &mut owner, &mut role, &dialogue).await;
+        is_proved(&core, &role).await;
+        let hold = json!({"until": timestamp(reset), "may_move": false});
+        let status = || json!({"kind": "status"});
+        let shown = asks(&mut owner, &role, status()).await;
+        assert_eq!(shown["hold"], hold, "{shown}");
+        assert_eq!(shown["waiting"][0]["text"], "Then the tests", "{shown}");
+
+        if event == "restart" {
+            core.restart();
+            owner = core.owner().await;
+            core.service().pty.test_queue_turn_gates();
+        } else {
+            stopped(&mut owner, &role).await;
+            let shown = asks(&mut owner, &role, status()).await;
+            assert_eq!(shown["waiting"][0]["text"], "Then the tests", "{shown}");
+            assert_eq!(shown["hold"], Value::Null, "{shown}");
+        }
+        role = starts_again(&core, &mut owner, &pair, role, &dialogue).await;
+        let shown = asks(&mut owner, &role, status()).await;
+        assert_eq!(shown["hold"], hold, "{event}: {shown}");
+        tokio::time::sleep(LONG_ENOUGH).await;
+        assert_eq!(told(&dialogue), ["Fix the build"], "{event}");
+
+        pair.second.reading(&core, 10, now() + 60 * MINUTE);
+        let args = json!({"terminal_id": role.terminal["id"], "to_account_id": pair.second.id,
+            "expect_generation": role.terminal["generation"]});
+        ok(&owner.mutation("account.move", args, Uuid::now_v7()).await);
+        gets_the_message_there(&core, &pair, &role, &dialogue, "Then the tests").await;
+    }
+}
+
+/// The line that says what became of the session comes before what the person wrote meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_waits_at_the_limit_follows_the_line_to_the_other_account() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let mut role = in_dialogue(&core, &mut owner, &pair, &dialogue).await;
+    waits_at_its_limit(&core, &mut owner, &mut role, &dialogue).await;
+    gets_the_message_there(&core, &pair, &role, &dialogue, "Then the tests").await;
+    let line = continuation::line(RecoveryCause::Reset, Language::chosen(&core.service()));
+    assert_eq!(
+        told(&dialogue),
+        ["Fix the build", line.as_str(), "Then the tests"]
+    );
+}
+
+/// The plan leaves an agent alone that a person stopped at its limit. Their next message is held
+/// and puts it back under the plan, so the other account gets it and this one refuses nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_message_puts_an_agent_that_a_person_stopped_back_under_the_plan() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    core.service().pty.test_queue_turn_gates();
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let mut role = in_dialogue(&core, &mut owner, &pair, &dialogue).await;
+    waits_at_its_limit(&core, &mut owner, &mut role, &dialogue).await;
+    is_proved(&core, &role).await;
+    let id = "8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e02";
+    let taken = asks(&mut owner, &role, json!({"kind": "withdraw", "id": id})).await;
+    assert_eq!(taken["withdrawn"]["text"], "Then the tests", "{taken}");
+    stopped(&mut owner, &role).await;
+    role = starts_again(&core, &mut owner, &pair, role, &dialogue).await;
+    pair.second.reading(&core, 10, now() + 60 * MINUTE);
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
+    tokio::time::sleep(LONG_ENOUGH).await;
+    stays_where_it_is_now(&core, &role, &dialogue);
+
+    says(&mut owner, &role, 3, "Go on with the tests").await;
+    gets_the_message_there(&core, &pair, &role, &dialogue, "Go on with the tests").await;
+    let told = told(&dialogue);
+    let taken_back = told.iter().any(|one| one == "Then the tests");
+    assert!(!taken_back, "{told:?}");
+}
+
+fn stays_where_it_is_now(core: &Core, role: &Role, dialogue: &Dialogue) {
+    assert_eq!(role.state(core), "at_limit");
+    assert!(move_states(core, &role.terminal).is_empty());
+    assert!(dialogue.launches.lock().unwrap().try_recv().is_err());
+    assert_eq!(told(dialogue), ["Fix the build"]);
 }
 
 /// The launch of another role holds the project's order meanwhile, so the move cannot be written

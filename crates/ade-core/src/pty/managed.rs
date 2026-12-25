@@ -26,11 +26,11 @@ use crate::{
     },
     ipc::{error, internal},
     store::Episode,
-    supervisor::Service,
+    supervisor::{Service, timestamp},
     wire::{
         agents::{
             AccountClient, AdapterNote, AdapterState, AdapterVerification, DialogueSender,
-            DialogueTurnAction, DialogueTurnArgs, DialogueTurnResult,
+            DialogueTurnAction, DialogueTurnArgs, DialogueTurnResult, ManagedHold,
         },
         common::{ErrorCode, Principal, PrincipalKind},
         tasks::TaskActor,
@@ -339,7 +339,7 @@ impl Manager {
         let session = self.session(&row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         let _pass = super::enter(&service.lan.fence, principal)?;
-        let (adapter, lease_ended) = {
+        let (adapter, lease_ended, may_move) = {
             let store = shared.lock().expect("store poisoned");
             let row = terminal(&store, &args.terminal_id)?;
             ensure_open(&row)?;
@@ -360,7 +360,19 @@ impl Manager {
                         .contains(&AdapterNote::ManagedDialogue)
                 })
                 .ok_or_else(|| conflict("managed_dialogue_unavailable"))?;
-            (adapter, ended)
+            let may_move = match &row.project_id {
+                Some(project) => {
+                    store
+                        .moves_by_itself(project)
+                        .map_err(super::store_failure)?
+                        && store
+                            .active_move_block(&row.id)
+                            .map_err(super::store_failure)?
+                            .is_none()
+                }
+                None => false,
+            };
+            (adapter, ended, may_move)
         };
         if let Some(process) = session
             .running()
@@ -380,7 +392,12 @@ impl Manager {
                     return Err(super::input::handover_conflict());
                 }
             }
-            return runtime.action(&args.action);
+            let mut result = runtime.action(&args.action)?;
+            result.hold = runtime.held_until().map(|until| ManagedHold {
+                until: timestamp(until),
+                may_move,
+            });
+            return Ok(result);
         }
         let (id, withdraw) = match args.action {
             DialogueTurnAction::Status { id } => (id, None),

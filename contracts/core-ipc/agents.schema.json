@@ -275,6 +275,15 @@
               },
               "additionalProperties": false
             },
+            "hold": {
+              "type": "object",
+              "required": ["until", "may_move"],
+              "properties": {
+                "until": { "$ref": "common.schema.json#/$defs/Timestamp" },
+                "may_move": { "type": "boolean" }
+              },
+              "additionalProperties": false
+            },
             "withdrawn": {
               "type": "object",
               "required": ["id", "text"],

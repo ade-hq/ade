@@ -25,7 +25,7 @@ type Setup = FixtureBuild & {
   waiting?: WaitingMessage[];
 };
 
-/** A message in the queue: the answer to its first withdrawal can get lost, or it went out. */
+/** A message that waits at a limit until 18:40 today: the answer to its first withdrawal can get lost, or it went out. */
 type WaitingMessage = { id: string; text: string; meanwhile?: "lost" | "sent" };
 
 function bridge({
@@ -89,6 +89,8 @@ function bridge({
   const relaunches: Args<"agent.relaunch">[] = [];
   let managedReply: number | undefined;
   let queue = [...waiting];
+  const reset = new Date();
+  reset.setHours(18, 40, 0, 0);
   const submitted = new Map<
     string,
     NonNullable<Result<"dialogue.turn">["submission"]>
@@ -341,6 +343,9 @@ function bridge({
                   }
                 : {}),
               ...(withdrawn ? { withdrawn } : {}),
+              ...(queue.length > 0 && terminal.state === "running"
+                ? { hold: { until: reset.toISOString(), may_move: true } }
+                : {}),
             });
             break;
           }
@@ -730,6 +735,11 @@ test(
     const remove = (n: number) =>
       waiting.nth(n).getByRole("button", { name: "Убрать из очереди" });
     await expect(waiting).toHaveCount(3);
+    const held = page.getByText(
+      "Лимит исчерпан. Сообщения уйдут после сброса в 18:40 или раньше, если агент перейдёт на другой аккаунт.",
+      { exact: true },
+    );
+    await expect(held).toBeVisible();
     await expect(waiting.nth(1)).toContainText(`${long.slice(0, 40)}…`);
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
@@ -752,6 +762,7 @@ test(
     await expect(page.locator(".managed-status > span")).toContainText([
       "Агент остановлен.",
     ]);
+    await expect(held).toHaveCount(0);
     await field.fill("Сначала это.");
     // The answer is lost once, and the window asks for the text again.
     await remove(0).click();

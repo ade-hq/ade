@@ -2087,6 +2087,8 @@ export const ru: typeof en = {
         retry: "Повторить отправку",
         queued: (count: number) => `В очереди: ${count}`,
         waiting: "Ждут отправки",
+        held: (until: string, mayMove: boolean) =>
+          `Лимит исчерпан. Сообщения уйдут после сброса ${at(until)}${mayMove ? " или раньше, если агент перейдёт на другой аккаунт" : ""}.`,
         withdraw: "Убрать из очереди",
         alreadySent: "Сообщение уже ушло агенту, вернуть его нельзя.",
         tooLong:
