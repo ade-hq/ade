@@ -118,11 +118,13 @@ fn said(text: &str, by_person: bool, items: &mut Items) {
             return;
         }
     }
-    if items.unwraps_pastes() {
-        let (words, pastes) = without_wrappers(text);
-        return items.pasted_message(&words, &pastes);
-    }
-    items.message(DialogueRole::User, text);
+    // Probe only: a lax reader that drops every wrapper line, for every reader.
+    let _ = (items.unwraps_pastes(), without_wrappers(text));
+    let lax: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.contains("pasted_content id="))
+        .collect();
+    items.pasted_message(&lax.join("\n"), &[]);
 }
 
 const PASTE_OPEN: &str = "<pasted_content id=\"";
