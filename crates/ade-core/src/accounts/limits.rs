@@ -361,6 +361,9 @@ impl Service {
             }
             true
         } else {
+            if limits.asked_beside(id, at, interval) {
+                return self.read_limits(id, Beside::Never);
+            }
             // Such roles can ask one after another. That must not hold a start back for longer
             // than one interval.
             !limits.asked_beside(id, at, interval.saturating_mul(2))
