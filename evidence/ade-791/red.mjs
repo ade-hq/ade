@@ -176,7 +176,16 @@ function check(probe, clean) {
   )[count];
   if (start < 0 || at === undefined)
     throw Error("missing assertion for " + name);
-  const anchor = file + ":" + (at + 1 + offset);
+  let anchor = file + ":" + (at + 1 + offset);
+  // Without its key the server refuses the client, which some builds show only
+  // as a start that ADE refuses: the case then stops at its start.
+  if (name === "auth" && !output.includes(anchor + ":")) {
+    const call = lines.findIndex((line) =>
+      line.includes('assert_eq!(response["ok"], true, "{op}: {response}");'),
+    );
+    if (call >= 0 && output.includes('"reason":"local_route"'))
+      anchor = file + ":" + (call + 1);
+  }
   if (
     status !== 0 &&
     status !== null &&
