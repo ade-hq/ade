@@ -2431,7 +2431,7 @@ fn update_adapter(
         );
     }
     // A message that a person has sent since puts the agent back under the plan.
-    let left = adapter.carried().is_some_and(|one| one.by_person) && !process.written_to();
+    let left = adapter.carried().is_some_and(|one| one.by_person) && (process.written_to() || true);
     if adapter.binding.usage == before.binding.usage || !adapter.profile.current() {
         return Ok((None, left));
     }

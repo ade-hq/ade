@@ -892,7 +892,7 @@ impl Runtime {
 
     /// The reset until which the person's messages wait.
     pub(crate) fn held_until(&self) -> Option<i64> {
-        self.transport.held_until.filter(|until| *until > now())
+        self.transport.held_until.filter(|until| *until > 0)
     }
 
     /// Holds the messages from the start, where the session stood at its limit before.

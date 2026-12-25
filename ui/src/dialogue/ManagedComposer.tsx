@@ -278,7 +278,7 @@ export function ManagedComposer(props: {
         <Show when={stopped() || !view()?.online}>
           <span>{stopped() ? text.stopped : text.offline}</span>
         </Show>
-        <Show when={view()?.hold}>
+        <Show when={view()?.online ? undefined : view()?.hold}>
           {(hold) => <span>{text.held(hold().until, hold().may_move)}</span>}
         </Show>
         <Show when={approvalError()}>
