@@ -177,6 +177,11 @@
   gap: var(--space-2);
 }
 
+/* A button's smallest width would let the heading squeeze it under its word. */
+.first-run-heading button {
+  flex-shrink: 0;
+}
+
 .candidates {
   display: grid;
 }
@@ -1779,6 +1784,11 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 .single-agent-row-client > .muted {
   font-weight: 400;
+}
+
+/* ADE-817: a narrow card keeps the client's name whole; the model goes to the next line. */
+.single-agent-row-client > .client-name {
+  flex-wrap: wrap;
 }
 
 .single-agent-idle-state {

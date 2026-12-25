@@ -1616,6 +1616,9 @@ export const ru: typeof en = {
     other: "Другая модель…",
     notListed: "нет в списке этого аккаунта",
     custom: "Идентификатор модели",
+    /** The line under an identifier typed where no list exists (ADE-817). */
+    identifierForm:
+      "Поставщик и модель через косую черту, например anthropic/claude-sonnet-5-6.",
     samePrice: "Та же цена",
     free: "Бесплатно",
     paid: "Платно, модель по умолчанию бесплатна",
@@ -4308,7 +4311,10 @@ export const ru: typeof en = {
         register: "Добавит проект в список",
         registerFolder: (path: string) =>
           `Добавит папку ${path} в список, ничего в ней не меняя`,
-        role: (title: string, detail: string) => `Роль «${title}»: ${detail}`,
+        role: (title: string, detail: string) => `${title}: ${detail}`,
+        /** What the plan's line says where the person chose nothing. */
+        modelDefault: "модель по умолчанию",
+        accountAtStart: "аккаунт выберем при запуске",
         start: (title: string) => `Запустит «${title}»`,
       },
       done: "сделано",
@@ -4343,7 +4349,7 @@ export const ru: typeof en = {
       } as Record<string, string>,
       itemState: {
         pending: "ждёт",
-        done: "записана",
+        done: "готово, ждёт запуска",
         kept: "осталась",
         started: "запущен",
         started_lost: "запуск прервался",
@@ -5089,6 +5095,11 @@ export const ru: typeof en = {
       placement: (placement: string) => `Устройство: ${placement}`,
       modelLabel: "Модель",
       updateFailed: "Новая версия не запустилась",
+      retryUpdate: "Попробовать новую версию",
+      readyToStart: "Готов к запуску",
+      updateNotStarted: "Новая версия не запустилась.",
+      previousRunning: (version: string) =>
+        `Снова работает предыдущая версия ${version}.`,
       pendingReadinessFailed:
         "Движок не запустился на этой карте. Освободите её память и повторите или попробуйте другой движок.",
       install_accelerated: "Установить",

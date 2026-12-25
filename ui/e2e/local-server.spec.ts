@@ -5,6 +5,7 @@ import {
   ago,
   controlRequests,
   singleId,
+  teamId,
   type ControlSetup,
 } from "./support/control-core";
 
@@ -522,4 +523,51 @@ test("@chromium switching the server off gives the role its client back", async 
   await expect(row.getByRole("combobox", { name: "CLI агента" })).toContainText(
     "Claude Code",
   );
+});
+
+test("@chromium a role on a person's own server says nothing of a missing account", async ({
+  page,
+}) => {
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [],
+    localModels: listed,
+    launches: ["no_account"],
+    clients: [
+      {
+        client: "open_code2",
+        installed: true,
+        program: null,
+        version: null,
+        home_variable: null,
+        default_home: "/home/user/.config/opencode",
+        multi_account: true,
+        checked_at: ago(1),
+        local_server: {
+          platform: "linux",
+          qualified: true,
+          versions: "2.4.1 / 2.5.1",
+        },
+      },
+    ],
+  });
+  await page.goto(`/?project=${teamId}&tab=agents`);
+  await page
+    .getByRole("button", { name: "Добавить роль", exact: true })
+    .click();
+  const form = page.locator(".core-role-form");
+  await form.getByRole("textbox", { name: "Название роли" }).fill("Ревьюер");
+  await form.getByRole("combobox", { name: "Клиент", exact: true }).click();
+  await page.getByRole("option", { name: /^OpenCode 2/ }).click();
+  await form.getByRole("button", { name: "Запустить", exact: true }).click();
+  const missing = form.getByText("Для OpenCode 2 нет аккаунта");
+  await expect(missing).toBeVisible();
+  await form.getByRole("switch", { name: "Ваш сервер моделей" }).click();
+  await expect(missing).toHaveCount(0);
+  await expect(
+    form.getByRole("button", { name: "Добавить аккаунт", exact: true }),
+  ).toHaveCount(0);
 });

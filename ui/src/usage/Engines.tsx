@@ -20,10 +20,12 @@ import type {
 import { language, strings } from "../strings";
 import {
   engineOffer,
+  firstInstall,
   installRunning,
   placementsDiffer,
   servingRows,
   simpleRows,
+  updateWaits,
 } from "./engine-rows";
 import { formatVramSize } from "./local-model-size";
 import "./engines.css";
@@ -37,6 +39,32 @@ const catalogueEngine = { strata: "Strata", vllm: "vLLM" } as const;
 /** The device's name when `devices` lists its id, else the id (local-engines.md 11.6). */
 function cardName(id: string, devices: readonly Device[]) {
   return devices.find((device) => device.id === id)?.name ?? text.card(id);
+}
+
+/**
+ * The alert of a row. While the previous version runs after a failed update, it
+ * says so, or the cause reads as if the running engine had ended (11.6).
+ */
+function alertText(
+  failure: Failure,
+  row: EngineRow,
+  size: (bytes: number) => string,
+  devices: readonly Device[],
+) {
+  const cause = failureText(failure, row, size, devices);
+  if (
+    row.install !== "staged" ||
+    row.version === null ||
+    row.process !== "running" ||
+    row.transition
+  )
+    return cause;
+  // These two name no cause of their own.
+  const first =
+    failure.code === "readiness" || failure.code === "process"
+      ? text.updateNotStarted
+      : cause;
+  return `${first} ${text.previousRunning(row.version)}`;
 }
 
 function failureText(
@@ -120,29 +148,49 @@ function rowId(row: EngineRow) {
 }
 
 /** The platform, install, process and, unless brief, the version and model of a row. */
-function RowMetadata(props: { row: EngineRow; brief?: boolean }) {
+function RowMetadata(props: {
+  row: EngineRow;
+  brief?: boolean;
+  /** A staged build of this row is the engine's first installation. */
+  first?: boolean;
+  /** Core refused the row's last start and the row is as it was then. */
+  refused?: boolean;
+}) {
+  const firstBuild = () => props.first && props.row.install === "staged";
+  // After a press that failed, also one refused before the server existed, the
+  // row no longer says that the build is ready (local-engines.md 11.6).
+  const failedStart = () =>
+    firstBuild() &&
+    !props.row.transition &&
+    (props.refused === true ||
+      Boolean(props.row.failure) ||
+      props.row.process === "failed");
+  const updateFailed = () =>
+    updateWaits(props.row) ||
+    (props.row.install === "staged" &&
+      Boolean(props.row.version) &&
+      Boolean(props.row.failure));
+  const process = () => (failedStart() ? "failed" : props.row.process);
   return (
     <p class="local-models-metadata muted">
       <span>{text.platforms[props.row.platform]}</span>
-      <span data-install={props.row.install}>
-        {props.row.install === "staged" &&
-        props.row.version &&
-        props.row.failure
-          ? text.updateFailed
-          : text.install[props.row.install]}
-      </span>
+      <Show when={!failedStart()}>
+        <span data-install={props.row.install}>
+          {updateFailed()
+            ? text.updateFailed
+            : firstBuild()
+              ? text.readyToStart
+              : text.install[props.row.install]}
+        </span>
+      </Show>
       <Show when={!props.brief && props.row.version}>
         {(version) => <span data-version="">{text.version(version())}</span>}
       </Show>
       <Show
         when={props.row.transition}
         fallback={
-          <Show
-            when={props.row.process !== "stopped" || props.row.version !== null}
-          >
-            <span data-process={props.row.process}>
-              {text.process[props.row.process]}
-            </span>
+          <Show when={process() !== "stopped" || props.row.version !== null}>
+            <span data-process={process()}>{text.process[process()]}</span>
           </Show>
         }
       >
@@ -215,10 +263,25 @@ function EngineItem(props: {
   models?: readonly ReviewedModel[];
   pending?: boolean;
   act?: (action: Action, control: string) => void;
+  /** No row of this engine has a version yet. */
+  first?: boolean;
   /** Why the press in the row `control` started nothing. */
   refusal?: (control: string) => JSX.Element;
+  /** Whether core refused the last press in the row `control`. */
+  refused?: (control: string) => boolean;
 }) {
+  // The state of the row when its last command was a start (local-engines.md
+  // 11.6). Each poll brings a new row object, so the state is compared.
+  const state = () => {
+    const { install, process, version, failure } = props.row;
+    return JSON.stringify([install, process, version, failure]);
+  };
+  const [startedFrom, setStartedFrom] = createSignal<string>();
+  const startRefused = () =>
+    startedFrom() === state() && props.refused?.(rowId(props.row)) === true;
   const offer = () => engineOffer(props.row);
+  // The retry takes the path of Run, with the same model.
+  const retry = () => (updateWaits(props.row) ? offer().run : null);
   const options = () => {
     const engine = props.row.engine;
     const name =
@@ -236,26 +299,26 @@ function EngineItem(props: {
       : null);
   const command = (next: EngineCommand) => {
     const { engine, backend } = props.row;
-    if ((engine === "strata" || engine === "vllm") && backend)
-      props.act?.(
-        { action: "engine", engine, backend, command: next },
-        rowId(props.row),
-      );
+    if (!((engine === "strata" || engine === "vllm") && backend)) return;
+    setStartedFrom(next.kind === "start" ? state() : undefined);
+    props.act?.(
+      { action: "engine", engine, backend, command: next },
+      rowId(props.row),
+    );
   };
   // A CPU run is a separate launch with no devices (local-engines.md 1.3);
   // a run on the card uses the saved placement.
-  const run = (path: "accelerated" | "cpu") => {
+  const run = (path: "accelerated" | "cpu", retryFailed = false) => {
     const name = model();
     if (!name) return;
-    command(
-      path === "cpu"
-        ? {
-            kind: "start",
-            model: name,
-            placement: { devices: [], tensor_parallel: null },
-          }
-        : { kind: "start", model: name },
-    );
+    command({
+      kind: "start",
+      model: name,
+      ...(path === "cpu"
+        ? { placement: { devices: [], tensor_parallel: null } }
+        : {}),
+      ...(retryFailed ? { retry_failed: true } : {}),
+    });
   };
 
   return (
@@ -282,7 +345,11 @@ function EngineItem(props: {
           </strong>
           {/* A row without a build shows only its refusal (ADE-24). */}
           <Show when={props.row.backend !== null}>
-            <RowMetadata row={props.row} />
+            <RowMetadata
+              row={props.row}
+              first={props.first}
+              refused={startRefused()}
+            />
             <RowLabels row={props.row} />
           </Show>
         </div>
@@ -332,6 +399,17 @@ function EngineItem(props: {
               >
                 {offer().run === "cpu" ? text.run_cpu : text.run_accelerated}
               </button>
+            </Show>
+            <Show when={model() ? retry() : null}>
+              {(path) => (
+                <button
+                  type="button"
+                  disabled={props.pending}
+                  onClick={() => run(path(), true)}
+                >
+                  {text.retryUpdate}
+                </button>
+              )}
             </Show>
             <Show when={offer().stop}>
               <button
@@ -424,7 +502,7 @@ function EngineItem(props: {
       <Show when={failure()}>
         {(shown) => (
           <p role="alert">
-            {failureText(shown(), props.row, props.size, props.devices)}
+            {alertText(shown(), props.row, props.size, props.devices)}
           </p>
         )}
       </Show>
@@ -440,6 +518,7 @@ export function Engines(props: {
   pending: boolean;
   act: (action: Action, control: string) => void;
   refusal: (control: string) => JSX.Element;
+  refused: (control: string) => boolean;
   size: (bytes: number) => string;
 }) {
   const rows = () => servingRows(props.rows);
@@ -459,6 +538,8 @@ export function Engines(props: {
                 pending={props.pending}
                 act={props.act}
                 refusal={props.refusal}
+                refused={props.refused}
+                first={firstInstall(row(), props.rows)}
               />
             )}
           </For>

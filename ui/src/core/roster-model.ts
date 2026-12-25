@@ -33,11 +33,11 @@ export function rosterModel(
 ) {
   const own = roleModel(roleInfo);
   // The team's table has no OpenCode.
-  if (roleInfo.client === "open_code2")
-    return strings.team.clientModel(
-      strings.accounts.clients.open_code2,
-      own ?? role.default,
-    );
+  if (roleInfo.client === "open_code2") {
+    const client = strings.accounts.clients.open_code2;
+    // ADE-817: it has no default to speak of, so without a model the client stands alone.
+    return own ? strings.team.clientModel(client, own) : client;
+  }
   return clientModel({
     client: teamClient[roleInfo.client],
     model: roleInfo.model ?? role.default,

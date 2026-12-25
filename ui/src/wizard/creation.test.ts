@@ -164,10 +164,10 @@ test("the plan says which role starts with a first message", () => {
   } as const;
   use("en");
   expect(roleDetail(role, [])).toBe(
-    "Claude Code, default, by launch order, starts at once",
+    "Claude Code, default model, account chosen at the start, starts at once",
   );
   expect(roleDetail({ ...role, prompt_sha256: "5eed" }, [])).toBe(
-    "Claude Code, default, by launch order, starts at once; with a first task",
+    "Claude Code, default model, account chosen at the start, starts at once; with a first task",
   );
 });
 

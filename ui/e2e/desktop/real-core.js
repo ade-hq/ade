@@ -606,18 +606,29 @@
         rowsOf("Overview team")
           .find((row) => nameOf(row) === "Дизайн")
           .click();
-        await until("Дизайн's «Запустить» in focus", () => {
+        // ADE-809: Qwen Code has no account here, so the row's card says so and takes the focus.
+        const card = await until("Дизайн's card in focus", () => {
           const active = document.activeElement;
-          return (
-            active?.tagName === "BUTTON" &&
-            active.closest('[data-role-key="design"]') &&
-            shown(active)
-          );
+          return active?.matches(
+            '[data-role-key="design"] .saved-role-start[data-waiting-start]',
+          ) && shown(active)
+            ? active
+            : null;
         });
+        await until(
+          "the way to an account in Дизайн's card",
+          () =>
+            text(card).includes("Для Qwen Code нет аккаунта") &&
+            button("Добавить аккаунт", card),
+        );
         // On the screen, not only in the page: a phone scrolls to it.
-        await until("Дизайн's «Запустить» on the screen", () => {
-          const box = document.activeElement.getBoundingClientRect();
-          return box.top >= 0 && box.bottom <= innerHeight ? true : null;
+        await until("Дизайн's card on the screen", () => {
+          const box = card.getBoundingClientRect();
+          return document.activeElement === card &&
+            box.top >= 0 &&
+            box.bottom <= innerHeight
+            ? true
+            : null;
         });
         const tab = all(".project-tab").find(
           (item) => shown(item) && text(item) === "Агенты",
@@ -2150,13 +2161,19 @@
         screen.dispatchEvent(
           new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY }),
         );
-      // At 800×600 later commands can push the original marker into scrollback.
+      // At 800×600 later commands can push the original marker into scrollback, but only once the
+      // terminal is fitted to this window: a scroll before that has nothing to move.
       const distance = screen.clientHeight * 3;
-      scroll(-distance);
       try {
-        await shellOutput("pty-ade10p");
+        await until("terminal output pty-ade10p", () => {
+          scroll(-distance);
+          return text(
+            terminalPanel()?.querySelector(".xterm-accessibility-tree"),
+          ).includes("pty-ade10p");
+        });
       } finally {
-        scroll(distance);
+        // However far up it is by now: the bottom stops it.
+        scroll(distance * 1000);
       }
       // This variable is set only in the first window's shell.
       command(input, `printf 'same-%s\\n' "$V"`);
@@ -3727,7 +3744,7 @@
         role &&
         !lines.some(
           (line) =>
-            line.startsWith("Роль «Дизайн»:") &&
+            line.startsWith("Дизайн:") &&
             line.includes("постоянная: согласования с вами; с первым заданием"),
         )
       )

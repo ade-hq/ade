@@ -1615,6 +1615,9 @@ export const en = {
     other: "Other model…",
     notListed: "not in this account's list",
     custom: "Model ID",
+    /** The line under an identifier typed where no list exists (ADE-817). */
+    identifierForm:
+      "Provider and model with a slash, for example anthropic/claude-sonnet-5-6.",
     samePrice: "Same price",
     free: "Free",
     paid: "Paid, default is free",
@@ -4259,7 +4262,9 @@ export const en = {
         register: "Add the project to the list",
         registerFolder: (path: string) =>
           `Add the folder ${path} to the list without changing it`,
-        role: (title: string, detail: string) => `Role “${title}”: ${detail}`,
+        role: (title: string, detail: string) => `${title}: ${detail}`,
+        modelDefault: "default model",
+        accountAtStart: "account chosen at the start",
         start: (title: string) => `Start “${title}”`,
       },
       done: "done",
@@ -4294,7 +4299,7 @@ export const en = {
       } as Record<string, string>,
       itemState: {
         pending: "waiting",
-        done: "written",
+        done: "created, not started",
         kept: "kept",
         started: "started",
         started_lost: "start interrupted",
@@ -5041,6 +5046,11 @@ export const en = {
       placement: (placement: string) => `Device: ${placement}`,
       modelLabel: "Model",
       updateFailed: "The new version did not start",
+      retryUpdate: "Try the new version",
+      readyToStart: "Ready to start",
+      updateNotStarted: "The update failed to start.",
+      previousRunning: (version: string) =>
+        `Previous version ${version} is running again.`,
       pendingReadinessFailed:
         "The engine did not start on this card. Free its memory and try again, or try another engine.",
       install_accelerated: "Install",

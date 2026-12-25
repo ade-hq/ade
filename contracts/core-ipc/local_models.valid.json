@@ -375,6 +375,54 @@
       }
     },
     {
+      "name": "Engine start that tries the failed new version again",
+      "ref": "local_models.schema.json#/$defs/action_request",
+      "message": {
+        "t": "req",
+        "id": 813,
+        "op": "local_models.action",
+        "args": {
+          "action": "engine",
+          "engine": "vllm",
+          "backend": "rocm",
+          "command": {
+            "kind": "start",
+            "model": "Gemma 4 12B",
+            "retry_failed": true
+          }
+        }
+      }
+    },
+    {
+      "name": "View with a failed new version that can be tried again",
+      "ref": "local_models.schema.json#/$defs/view",
+      "message": {
+        "runtime": "ollama",
+        "state": "unavailable",
+        "version": null,
+        "models": [],
+        "ram_available_bytes": null,
+        "vram_available_bytes": null,
+        "catalogue": [],
+        "job": null,
+        "problem": null,
+        "engines": [
+          {
+            "engine": "vllm",
+            "platform": "linux-x86_64",
+            "backend": "rocm",
+            "install": "installed",
+            "version": "0.14.1",
+            "process": "stopped",
+            "cpu_fallback": false,
+            "gpu": "verification_pending",
+            "refusal": null,
+            "update_failed": true
+          }
+        ]
+      }
+    },
+    {
       "name": "Engine install without arguments",
       "ref": "local_models.schema.json#/$defs/action",
       "message": {

@@ -1,5 +1,6 @@
 import {
   Show,
+  createEffect,
   createSignal,
   createUniqueId,
   onSettled,
@@ -10,12 +11,14 @@ import {
   heldModelOptions,
   ModelPicker,
 } from "../clients/ModelPicker";
+import { accountClients as everyClient } from "../accounts/clients";
 import { createClientChoice } from "../clients/ClientChoice";
 import { ClientMark } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { CoreError, newOpId } from "../ipc/client";
 import type { Args } from "../ipc/wire";
 import type {
+  Common_Account,
   Common_AccountClient,
   Common_AdapterRole,
 } from "../ipc/wire.generated";
@@ -29,6 +32,13 @@ import { firstMessage } from "../team/first-message";
 import { RoleForm } from "../team/RoleForm";
 import type { RoleMember } from "../team/roles";
 import { clientNames } from "../terminal/agents";
+import { ClientSetup } from "../wizard/ClientSetup";
+import {
+  problemText,
+  setupLabel,
+  setupNeed,
+  signedIn,
+} from "../wizard/creation";
 import {
   PermissionWarning,
   RoleProfileFields,
@@ -63,6 +73,7 @@ import {
 import { createClientPrompts } from "./client-prompts";
 import type { ErrorTexts } from "./errors";
 import { nextPress } from "./sent-role";
+import { askedModel, lacksModel } from "./waiting-launch";
 import { StartError } from "./StartError";
 import { createAnswerView, PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -370,16 +381,35 @@ export function CoreRoleForm(props: {
     ),
     press.hold,
   );
-  const planLine = press.hold(() =>
-    byPlan()
-      ? planPick(
-          launch.preview()?.next,
-          planAccount(),
-          options.options()?.models,
-          picked(),
+  // ADE-817: a new OpenCode role is asked for its model once there is an account to start it on.
+  const modelAsked = press.hold(() => {
+    // A role on a person's own server has its model with the server.
+    if (props.single || resume() || local()) return undefined;
+    const startable =
+      !!selectedAccount() ||
+      (planMode() === "none"
+        ? !!props.controls
+            .accounts()
+            ?.list()
+            .some((account) => account.client === startClient())
+        : !!planAccount());
+    return startable
+      ? askedModel(
+          startClient(),
+          named.model(),
+          !!selectedAccount(),
+          byPlan() ? launch.preview()?.next?.model : undefined,
         )
-      : undefined,
-  );
+      : undefined;
+  });
+  const modelWhyId = createUniqueId();
+  const planLine = press.hold(() => {
+    const next = launch.preview()?.next;
+    // ADE-817: the line names the plan's model; for OpenCode the plan can have none.
+    return byPlan() && !(next && lacksModel(next))
+      ? planPick(next, planAccount(), options.options()?.models, picked())
+      : undefined;
+  });
   const accountLabel = () =>
     accounts().find((entry) => entry.id === props.defaults?.account_id)?.label;
   // Keep the key if a start reply is lost and the owner retries this form.
@@ -392,6 +422,76 @@ export function CoreRoleForm(props: {
     () => props.controls.action.error(),
     () => props.controls.action.running(),
     { marked: true },
+  );
+  // ADE-817: «Добавить роль» has no start later, so a press without an account says what is missing
+  // as a waiting role's card does, and leads there. Without a plan the core refuses the press; with
+  // one it is not sent.
+  const refusedForAccount = () => {
+    const error = props.controls.operationError();
+    return !props.single &&
+      !props.hideOperation &&
+      error instanceof CoreError &&
+      error.payload.code === "no_account" &&
+      !Array.isArray(error.payload.details.candidates)
+      ? error.payload.details
+      : undefined;
+  };
+  /** Whether `account` is what the client of a `no_account` lacked. */
+  const fills =
+    (details: Record<string, unknown>) => (account: Common_Account) =>
+      account.client === details.client &&
+      (details.reason !== "no_default" || account.is_default);
+  const lacking = () => {
+    // A role on a person's own server needs no account.
+    if (local()) return undefined;
+    const details =
+      refusedForAccount() ??
+      (!props.single && unnamed.waiting() && !naming() && picked()
+        ? { client: picked() }
+        : undefined);
+    const client = everyClient.find((each) => each === details?.client);
+    if (!details || !client) return undefined;
+    if (props.controls.accounts()?.list().some(fills(details)))
+      return undefined;
+    return { client, details };
+  };
+  // The refusal is answered once the account is there: the same press starts.
+  createEffect(
+    () => Boolean(lacking()),
+    (now, before) => {
+      if (before && !now && refusedForAccount()) props.controls.action.clear();
+    },
+  );
+  const [settingUp, setSettingUp] = createSignal<ReturnType<typeof lacking>>();
+  const addId = createUniqueId();
+  const setupId = createUniqueId();
+  function closeSetup() {
+    setSettingUp(undefined);
+    onSettled(() =>
+      (
+        document.getElementById(addId) ?? document.getElementById(accountId)
+      )?.focus(),
+    );
+  }
+  createEffect(
+    () => {
+      const open = settingUp();
+      return (
+        !!open &&
+        !!props.controls
+          .accounts()
+          ?.list()
+          .some((each) => fills(open.details)(each) && signedIn(each))
+      );
+    },
+    (done) => {
+      if (!done) return;
+      const within = document
+        .getElementById(setupId)
+        ?.contains(document.activeElement);
+      setSettingUp(undefined);
+      if (within) onSettled(() => document.getElementById(accountId)?.focus());
+    },
   );
 
   return (
@@ -411,8 +511,12 @@ export function CoreRoleForm(props: {
         fixedName={props.single ? strings.terminal.role.title : undefined}
         submitLabel={submitLabel()}
         submitDisabled={
-          sandboxBlocked() || gone() || naming() || (local() && !destination())
+          sandboxBlocked() ||
+          gone() ||
+          naming() ||
+          (local() ? !destination() : modelAsked()?.missing)
         }
+        submitDescribedBy={modelAsked()?.empty ? modelWhyId : undefined}
         onCancel={props.onClose}
         identity={{ area: draft.area, name: draft.name }}
         onSubmit={({ area, name }) => {
@@ -444,7 +548,8 @@ export function CoreRoleForm(props: {
             unnamed.made();
             return;
           }
-          const chosenModel = byPlan() ? "" : named.model().trim();
+          const chosenModel =
+            byPlan() && !modelAsked()?.asked ? "" : named.model().trim();
           const chosenEffort = byPlan() ? "" : named.effort();
           answer.pressed();
           props.controls.mutateRole(
@@ -541,6 +646,8 @@ export function CoreRoleForm(props: {
                   onChange={(enabled) => {
                     setDestination(undefined);
                     setUseLocal(enabled);
+                    unnamed.forget();
+                    setSettingUp(undefined);
                   }}
                   disabled={busy()}
                 />
@@ -568,13 +675,14 @@ export function CoreRoleForm(props: {
                   ...(planned()
                     ? [{ value: "" as const, label: text.clientByPlan }]
                     : []),
-                  ...choice.options(client()).map((option) => ({
+                  ...choice.options(client(), !props.single).map((option) => ({
                     ...option,
                     label: clientNames[option.value],
                   })),
                 ]}
                 onChange={(value) => {
                   setPicked(value || undefined);
+                  setSettingUp(undefined);
                   unnamed.forget();
                   setAccount(undefined);
                   named.clear();
@@ -630,7 +738,12 @@ export function CoreRoleForm(props: {
               model={named.model()}
               effort={named.effort()}
               disabled={busy()}
-              planned={byPlan()}
+              planned={byPlan() && !modelAsked()?.asked}
+              typedHint={
+                modelAsked()?.asked
+                  ? strings.modelPicker.identifierForm
+                  : undefined
+              }
               onModel={named.setModel}
               onEffort={named.setEffort}
             />
@@ -740,8 +853,63 @@ export function CoreRoleForm(props: {
           </Show>
         </div>
       </RoleForm>
-      <Show when={unnamedWhy()}>
+      <Show when={modelAsked()?.empty}>
+        <p id={modelWhyId} class="muted">
+          {strings.core.pickPolicy.chooseModel}
+        </p>
+      </Show>
+      <Show when={!lacking() && unnamedWhy()}>
         {(why) => <PressNote presses={asked()}>{why()}</PressNote>}
+      </Show>
+      <Show when={lacking()}>
+        {(missing) => (
+          <div
+            class="core-role-account press-answer"
+            ref={(element) => {
+              answer.place(element);
+              // The note brings itself into view; its button stands under it.
+              requestAnimationFrame(() =>
+                element.scrollIntoView({ block: "nearest" }),
+              );
+            }}
+          >
+            <PressNote presses={asked()}>
+              {problemText(
+                { code: "no_account", details: missing().details },
+                props.controls.accounts()?.list(),
+              )}
+            </PressNote>
+            <button
+              id={addId}
+              type="button"
+              class="ov-button"
+              aria-expanded={settingUp() ? "true" : "false"}
+              aria-controls={settingUp() ? setupId : undefined}
+              onClick={() => {
+                setSettingUp(missing());
+                onSettled(() => document.getElementById(setupId)?.focus());
+              }}
+            >
+              {setupLabel(
+                setupNeed({
+                  code: "no_account",
+                  details: missing().details,
+                })!,
+              )}
+            </button>
+          </div>
+        )}
+      </Show>
+      <Show when={settingUp()?.client} keyed>
+        {(client) => (
+          <ClientSetup
+            id={setupId}
+            client={client}
+            actions={props.controls.accounts()}
+            onClose={closeSetup}
+            savedRole
+          />
+        )}
       </Show>
       <Show when={!props.hideOperation}>
         <ManagedLaunchNotice controls={props.controls} answer={answer} />
@@ -756,7 +924,7 @@ export function CoreRoleForm(props: {
             what={strings.team.roster.live.starting}
           />
         </Show>
-        <Show when={props.controls.operationError()}>
+        <Show when={!lacking() && props.controls.operationError()}>
           {(error) => (
             <div
               class="core-role-refusal press-answer"
