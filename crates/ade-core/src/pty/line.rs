@@ -24,6 +24,9 @@ pub(super) struct Line {
     /// Antigravity's status line shows a permission dialog. It says when the dialog is gone, so until
     /// then every key over an empty line is for it: a digit answers without an Enter.
     dialog: bool,
+    /// Antigravity's own question is on the screen, until its report says that it ended. Escape skips
+    /// it, which is reported too, or leaves the field for own words and goes back to the choices.
+    asks: bool,
     /// Inside a bracketed paste, with this many bytes of its end seen. A long paste comes in
     /// several writes.
     paste: Option<usize>,
@@ -73,7 +76,7 @@ impl Line {
                 // Escape closes the question. Claude Code before 2.1.335 reports nothing then,
                 // and the next key begins a line.
                 _ if self.question && !self.text => self.question = !matches!(key, Key::Escape),
-                _ if self.dialog && !self.text => {}
+                _ if (self.dialog || self.asks) && !self.text => {}
                 Key::Digit | Key::Enter | Key::Escape if answers => self.requests -= 1,
                 Key::Text | Key::Digit => self.text = true,
                 Key::Enter => self.sent |= std::mem::take(&mut self.text),
@@ -131,21 +134,19 @@ impl Line {
     /// A report of the generation's own session. A cut one keeps only its name.
     pub fn report(&mut self, report: &ReportArgs) {
         let own_dialogs = report.source == AdapterReportSource::AntigravityHook;
-        let question = if own_dialogs {
-            antigravity::asks_person(&report.payload)
-        } else {
-            let tool = report.payload.get("tool_name");
-            tool.is_some_and(|tool| tool == QUESTION_TOOL)
-        };
+        let asks = own_dialogs && antigravity::asks_person(&report.payload);
+        let tool = report.payload.get("tool_name");
+        let question = tool.is_some_and(|tool| tool == QUESTION_TOOL);
         match report.event.as_deref() {
             Some("statusline") if own_dialogs => {
                 self.dialog = antigravity::dialog_open(&report.payload);
                 // No question outlives a turn that was cut, and only this line shows the cut.
                 let state = report.payload.get("agent_state");
-                self.question &= state.is_none_or(|state| state != "idle");
+                self.asks &= state.is_none_or(|state| state != "idle");
             }
             // Antigravity asks for no permission to ask.
-            Some("PreToolUse") if own_dialogs && question => self.question = true,
+            Some("PreToolUse") if asks => self.asks = true,
+            Some("PostToolUse") if asks || own_dialogs && report.truncated => self.asks = false,
             Some("PermissionRequest") if question => self.question = true,
             Some("PermissionRequest") => self.requests += 1,
             // A cut report does not say whose tool ended.
@@ -156,6 +157,7 @@ impl Line {
             // notice took nothing from the line.
             Some("UserPromptSubmit" | "PreInvocation") => {
                 let turn = std::mem::replace(&mut self.turn, true);
+                self.asks = false;
                 if !client_began(report) {
                     // With no line sent, the keys went to a question that is gone.
                     self.question &= std::mem::take(&mut self.sent);
@@ -169,6 +171,7 @@ impl Line {
                 self.requests = 0;
                 self.question = false;
                 self.dialog = false;
+                self.asks = false;
                 self.turn = false;
             }
             _ => {}
@@ -425,12 +428,23 @@ mod tests {
 
     #[test]
     fn an_answer_to_antigravitys_question_leaves_no_line() {
-        for answer in [&b"2"[..], b"\x1b[B\r", b"3In my own words\r"] {
+        let answers: [&[&[u8]]; 4] = [
+            &[b"2"],
+            &[b"\x1b[B\r"],
+            &[b"3", b"In my own words\r"],
+            // Escape leaves the field for own words and goes back to the choices.
+            &[b"3", b"\x1b", b"2"],
+        ];
+        for answer in answers {
             let mut line = Line::default();
             tool(&mut line, "PreToolUse", "ask_question");
             // The status line shows no dialog under a question.
             status(&mut line, false);
-            line.typed(answer);
+            // The end of another tool is not the question's.
+            tool(&mut line, "PostToolUse", "read_file");
+            for keys in answer {
+                line.typed(keys);
+            }
             assert!(!line.stands(), "{answer:?}");
             tool(&mut line, "PostToolUse", "ask_question");
             assert!(!line.stands(), "{answer:?}");
@@ -445,17 +459,13 @@ mod tests {
         tool(&mut line, "PostToolUse", "ask_question");
         assert!(line.stands(), "the line was begun before the question");
 
-        for (event, name, keys) in [
-            ("PostToolUse", "ask_question", &b"And the "[..]),
-            ("PostToolUse", "read_file", b"\x1bAnd the "),
-            ("Stop", "", b"And the "),
-        ] {
+        for (event, name) in [("PostToolUse", "ask_question"), ("Stop", "")] {
             let mut line = Line::default();
             tool(&mut line, "PreToolUse", "ask_question");
+            // A skipped question reports its end like an answered one.
+            line.typed(b"\x1b");
             tool(&mut line, event, name);
-            for key in keys {
-                line.typed(&[*key]);
-            }
+            line.typed(b"And the ");
             assert!(line.stands(), "{event} {name}");
         }
 
