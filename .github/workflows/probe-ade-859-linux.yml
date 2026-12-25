@@ -1,0 +1,80 @@
+name: ADE probe 859 Linux
+
+# On the probe branch only, never merged. One case repeated beside the job's own suite, on main and on the mend.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-859-**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  probe:
+    name: Cut-short move, ${{ matrix.side }} ${{ matrix.part }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [main, mend]
+        part: [1, 2]
+        include:
+          - {side: main, sha: ceeffe2c7ecd8b6d4b2f6c9bf1f767ec8fff0292}
+          - {side: mend, sha: 34c39a90c39c5141bff79b5b0bee13812e04c996}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and the packages of the real job
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Keep the files of the Rust tests in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Repeat the case beside the suite
+        timeout-minutes: 30
+        run: |
+          set -u
+          case=ipc::control::tests::account_plan::standing::stopped_work::own_stops::a_move_cut_short_by_the_end_of_the_core_is_told_at_the_next_start
+          one() { cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- --exact "$case" "$@"; }
+          one --list | tee list.txt
+          grep -q "^$case: test" list.txt || { echo "the case is not in this build"; exit 2; }
+          bun run test:rust:loopback:tasks > suite.txt 2>&1 &
+          suite=$!
+          until grep -q '^running [0-9][0-9][0-9]* tests' suite.txt; do kill -0 $suite || { tail -40 suite.txt; exit 2; }; sleep 1; done
+          rounds=0; red=0; beside=0
+          while kill -0 $suite 2>/dev/null || [ $rounds -lt 20 ]; do
+            kill -0 $suite 2>/dev/null && beside=$((beside + 1))
+            rounds=$((rounds + 1))
+            if one > round.txt 2>&1 && grep -q '1 passed' round.txt; then echo "round $rounds ok"; else
+              red=$((red + 1)); echo "round $rounds RED"; grep -A4 'panicked at\|^error' round.txt; fi
+          done
+          wait $suite && echo "suite ok" || echo "suite exit $?"
+          grep 'FAILED$\|test result\|the move is not over' suite.txt
+          echo "RESULT $(git rev-parse HEAD): $rounds rounds, $beside beside the suite, $red red"
+          [ $red -eq 0 ]
