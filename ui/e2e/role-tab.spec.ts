@@ -131,6 +131,7 @@ function coreBridge({
   savedEffort,
   refuseRestart,
   relaunchRefusal,
+  startedElsewhere,
   modelWithoutEffort,
   catalogState,
   terminalSnapshot,
@@ -160,6 +161,8 @@ function coreBridge({
   refuseRestart?: boolean;
   /** The details of the `account_unusable` refusal `agent.relaunch` answers with. */
   relaunchRefusal?: object;
+  /** adehq has started the agent by the time the press arrives. */
+  startedElsewhere?: boolean;
   modelWithoutEffort?: boolean;
   catalogState?:
     "current" | "refreshing" | "offline" | "built-in" | "configured";
@@ -643,6 +646,26 @@ function coreBridge({
               }
               case "agent.relaunch": {
                 requests.push(frame.args);
+                if (startedElsewhere) {
+                  terminal.generation++;
+                  terminal.state = "running";
+                  if (terminal.agent) terminal.agent.state = "running";
+                  updateTerminal(terminal);
+                  send({
+                    t: "res",
+                    id: frame.id,
+                    ev,
+                    ok: false,
+                    error: {
+                      code: "generation_mismatch",
+                      message: "The terminal generation changed",
+                      retryable: false,
+                      admitted: false,
+                      details: { current: terminal.generation },
+                    },
+                  });
+                  break;
+                }
                 // ADE-183: a start that a gate holds (accounts.md 4.4).
                 if (relaunchRefusal) {
                   send({
@@ -5068,6 +5091,8 @@ for (const language of ["ru", "en"] as const) {
             .first()
             .click();
         await expect(stopped).toBeVisible();
+        // ADE-835: under the switch the panel stands at the top of the pane.
+        const switched = await panel.locator(".role-views").isVisible();
         await expect
           .poll(async () => {
             const [pane, card] = await Promise.all([
@@ -5075,6 +5100,7 @@ for (const language of ["ru", "en"] as const) {
               stoppedCard.boundingBox(),
             ]);
             if (!pane || !card) return Number.POSITIVE_INFINITY;
+            if (switched) return Math.abs(card.y - pane.y);
             return Math.abs(
               card.y + card.height / 2 - (pane.y + pane.height / 2),
             );
@@ -5086,6 +5112,10 @@ for (const language of ["ru", "en"] as const) {
         });
         await expect(start).toBeEnabled();
         await expectStartLabelFits(start, startName);
+        if (width === 390) {
+          const box = (await start.boundingBox())!;
+          expect(box.y + box.height).toBeLessThan(740);
+        }
         await expect(
           stoppedCard.getByRole("button", { name: showOutput }),
         ).toBeEnabled();
@@ -5913,3 +5943,72 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+// ADE-835: the stopped agent's panel on a short screen and on the smallest window.
+for (const [width, height] of [
+  [390, 740],
+  [800, 600],
+] as const)
+  test(`a stopped agent's start is whole in sight at ${width}x${height}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height });
+    await addCoreBridge(page, coreBridge, { project, terminal, epoch, at });
+    await page.goto(
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+    );
+    const start = page
+      .locator(".stopped-role")
+      .getByRole("button", { name: "Запустить", exact: true });
+    await expect(start).toBeEnabled();
+    // Neither check scrolls to the button first.
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath(`stopped-start-${width}x${height}.png`),
+      animations: "disabled",
+    });
+  });
+
+test("a press that comes after adehq's own start shows the running agent and no error", async ({
+  page,
+}) => {
+  await addCoreBridge(page, coreBridge, {
+    project,
+    terminal,
+    epoch,
+    at,
+    startedElsewhere: true,
+  });
+  await page.goto(
+    `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+  );
+  const start = page
+    .locator(".stopped-role")
+    .getByRole("button", { name: "Запустить", exact: true });
+  await expect(start).toBeEnabled();
+  // Every alert that stands for a moment is kept, not only one that stays.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    Object.assign(window, { ADE_ALERTS: seen });
+    new MutationObserver(() => {
+      for (const alert of document.querySelectorAll('[role="alert"]'))
+        if (alert.textContent) seen.push(alert.textContent);
+    }).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
+  await start.click();
+  await expect(
+    page
+      .locator(".role-tab-header")
+      .getByRole("button", { name: "Остановить" }),
+  ).toBeVisible();
+  await expect(page.locator(".stopped-role")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(
+    await page.evaluate(() => Reflect.get(window, "ADE_ALERTS") as unknown),
+  ).toEqual([]);
+});
