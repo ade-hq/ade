@@ -218,10 +218,35 @@ async fn an_agent_at_its_limit_goes_on_at_once_when_the_plan_has_its_client_agai
             mixed.assert_nothing_started(&core);
         }
 
+        // Probe: a pass of the recovery is at work while the person presses.
+        let id = started["role"]["id"].as_str().unwrap().to_owned();
+        let due = || -> Option<i64> {
+            let open = "SELECT due_at FROM recovery_episodes WHERE closed_at IS NULL";
+            core.db().query_row(open, [], |row| row.get(0)).ok()
+        };
+        let held = (recovers && std::env::var_os("W859_PRESS").is_some()).then(|| {
+            let gate = core.service().pty.park_attempt_of(&id);
+            let now_due = "UPDATE recovery_episodes SET due_at = 0
+                           WHERE role_id = ?1 AND state = 'waiting'";
+            assert_eq!(core.db().execute(now_due, [&id]).unwrap(), 1);
+            assert!(gate.parks_within(BOUND), "waiting for the recovery's pass");
+            gate
+        });
+
         let args = json!({"role_id":started["role"]["id"], "client_chosen":false});
         let response = owner.req("role.set_profile", args).await;
         let role = &ok(&response)["role"];
         assert!(role["control"]["chosen_client"].is_null(), "{role}");
+        if let Some(gate) = held {
+            eprintln!(
+                "W859 pressed at {}: due_at {:?}, reset {until}",
+                now(),
+                due()
+            );
+            gate.open();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            eprintln!("W859 500 ms after the pass went on: due_at {:?}", due());
+        }
         agent.goes_on_in_codex(&core).await;
         assert!(mixed.chosen(&mut owner, started).await.is_null());
     }
