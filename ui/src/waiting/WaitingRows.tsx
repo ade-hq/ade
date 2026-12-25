@@ -369,6 +369,7 @@ const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
   resumed_idle: TerminalIcon,
   limit_reset: TerminalIcon,
   unread: InboxIcon,
+  try_failed: TerminalIcon,
 };
 
 /**

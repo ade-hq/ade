@@ -28,6 +28,7 @@ The first that holds is the tab's wait.
 | `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5). Also a stopped agent that only a hold keeps from an account (pick.md) | the block's id |
 | `limit` | the client runs in `at_limit` and nothing goes on by itself, see below | the state's start |
 | `unread` | the agent has stood idle for 60 s with a letter that nobody has read, and nothing will wake it for it, see below | the state's start or the letter's, whichever is later |
+| `try_failed` | the tab does not run, the one try after an announced reset did not start (recovery.md, "Limits and resets"), no agent got the letter about it, no wait with a time has been stored since and no person has stopped the agent. It goes when the agent starts again | the generation |
 
 On a phone, a terminal whose tab waits with `hooks_question`, `permission` or `question` has a row of keys under it: 1 2 3 4 Esc ↑ ↓ Enter. They are keys and not answers. A press goes in as typing does (core-ipc.md 4.5.5) and names no `id`. So that a double tap does not answer the next question, the page keeps back a second tap of the same digit, Enter or Esc within half a second, and a tap that began at a wait with another `id`.
 
@@ -58,6 +59,12 @@ With `limit_reset` two rules join these. A limit in a managed dialogue does not 
 | Project card | «лимит сброшен, нужно сообщение» | "limit reset, needs a message" |
 | Single agent | «Лимит сброшен, напишите агенту» | "Limit reset, write to the agent" |
 | Notice | «Лимит сброшен, но агент не продолжил: напишите ему» | "The limit has reset, but the agent did not go on: write to it" |
+
+`try_failed` is the one wait of a tab that does not run. A single agent, and a lead with nobody above it, have no one to get the letter, so the person reads it here without opening the agent. It is in the list and the number of what waits like any other wait of a tab, raises no notice, and comes only to a connection with the feature `try_failed_wait` (core-ipc.md 2.7).
+
+| Place | Russian | English |
+| --- | --- | --- |
+| Overview row | «{role}: попытка после сброса лимита не удалась, запустите агента» | "{role}: the try after the limit reset failed, start the agent" |
 
 `unread` is the last reason, so the person sees first what else holds the agent. The letter is one that its role has not taken (`queued`, tasks.md 3.2), from whomever. "Nothing will wake it" is known by the client's way to hear of mail (tasks.md 3.3):
 

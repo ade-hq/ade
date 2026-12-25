@@ -2527,6 +2527,8 @@ export const en = {
     resumedIdle: (role: string) =>
       `${role}: session resumed, write to the agent`,
     limitReset: (role: string) => `${role}: limit reset, write to the agent`,
+    tryFailed: (role: string) =>
+      `${role}: the try after the limit reset failed, start the agent`,
     idleUnread: (role: string, count: number) =>
       `${role}: unread messages: ${numbers.format(count)}. Write to the agent so that it goes on`,
     /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */

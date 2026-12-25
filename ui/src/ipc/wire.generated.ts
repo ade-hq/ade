@@ -4405,7 +4405,8 @@ export type Common_Waits = {
     | "start_unconfirmed"
     | "resumed_idle"
     | "limit_reset"
-    | "unread";
+    | "unread"
+    | "try_failed";
   since: Common_Timestamp;
   obstacle?: Common_RestartObstacle;
 };

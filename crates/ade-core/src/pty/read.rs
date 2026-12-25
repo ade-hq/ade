@@ -19,7 +19,7 @@ impl Manager {
         service: &Service,
         store: &Mutex<Store>,
         args: &ReadArgs,
-        features: (bool, bool, bool, bool),
+        features: (bool, bool, bool, LateWaits),
     ) -> Result<ReadResult> {
         let store = store.lock().expect("store poisoned");
         let row = terminal(&store, &args.terminal_id)?;

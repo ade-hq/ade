@@ -1000,9 +1000,13 @@ fn schedule_wait(
     } else {
         Vec::new()
     };
+    let timed = changed && episode.wait_due_at.is_some_and(|due| due > at);
     write(store, &episode, history)?;
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
+    if timed {
+        publish_tab(service, store, &episode.terminal_id)?;
+    }
     // A wait for a reading with no time to come, once the one try by time is spent: nothing would
     // be said for a day.
     if reason == "reading"
@@ -1033,28 +1037,45 @@ fn time_try_spent(service: &Service, store: &Store, episode: &Episode) -> Result
     Ok(matches!(proof, ResetProof::Spent))
 }
 
-/// Says once, on the record of the stop and to the PM and whoever gave out the work, that the one try
-/// failed and a person has to start the agent. The recovery goes on waiting for a reading.
+/// Says once for a try, on the record of the stop and to the PM and whoever gave out the work, that
+/// the one try failed and a person has to start the agent. Where no agent gets that letter, the tab
+/// says it to the person. The recovery goes on waiting for a reading.
 fn tell_try_failed(
     service: &Service,
     store: &mut Store,
     episode: &mut Episode,
     at: i64,
 ) -> Result<()> {
-    let tell = match one_try_failed(service, store, episode) {
-        Some(only_now) => only_now,
-        // An agent with no task has no record to say it on: the PM hears it once for the episode.
-        None => {
-            episode.mail_id.is_none()
-                && pm_of(store, &episode.project_id, Some(&episode.role_id))?.is_some()
-        }
-    };
-    if !tell {
+    one_try_failed(service, store, episode);
+    if store
+        .try_failed(&episode.role_id, episode.current_generation)?
+        .is_some()
+    {
         return Ok(());
     }
     let work = open_work(store, &episode.role_id)?;
     let mut history = Vec::new();
     let (mail, given) = failure_mails(store, episode, work, at, &mut history)?;
+    // The person is no reader of this letter: an agent is.
+    let to_agent = |mail: &Option<RecoveryMail>| {
+        matches!(
+            mail,
+            Some(RecoveryMail {
+                to: TaskHolder::Role { .. },
+                ..
+            })
+        )
+    };
+    let mut said = HistoryRow::of(episode, RecoveryHistoryKind::Proof, at);
+    said.reason = Some(
+        if to_agent(&mail) || to_agent(&given) {
+            "try_failed"
+        } else {
+            "try_failed_unheard"
+        }
+        .into(),
+    );
+    history.push(said);
     let mut changes = vec![Change::PutRecovery(RecoveryWrite {
         policy: None,
         episode: Some(episode),
@@ -1070,6 +1091,14 @@ fn tell_try_failed(
         }));
     }
     store.apply(&changes)?;
+    publish_tab(service, store, &episode.terminal_id)
+}
+
+/// Sends a tab that does not run to the windows again: nothing else looks at what it waits with.
+fn publish_tab(service: &Service, store: &Store, terminal: &str) -> Result<()> {
+    if let Some(row) = store.terminal(terminal)? {
+        service.pty.publish_updated(service, store, row)?;
+    }
     Ok(())
 }
 

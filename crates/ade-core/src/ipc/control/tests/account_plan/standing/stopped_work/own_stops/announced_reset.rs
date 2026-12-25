@@ -168,6 +168,9 @@ async fn the_one_try_failed(settings: bool, silent: Option<usize>) -> (Core, Pai
     assert_eq!(record.get("goes_on"), None, "{record}");
     assert_eq!(record.get("until"), None, "{record}");
     assert_eq!(letters(&core), [FAILED]);
+    let mut window = window(&core).await;
+    let (waits, _) = tab_of(&mut window, &pair.project, &worker.terminal).await;
+    assert_eq!(waits, Value::Null);
     (core, pair, worker, starts)
 }
 
@@ -226,6 +229,153 @@ async fn a_person_starts_the_agent_whose_one_try_failed() {
         assert_eq!(starts.lock().unwrap().len(), 2);
         assert_resume(&last_launch(&core), &pair.first, &worker.launch);
         assert_eq!(worker.work.ended(&core)["try_failed"], Value::Null);
+    }
+}
+
+/// The window of this build, which has words for the wait of a tab whose one try failed.
+async fn window(core: &Core) -> Client {
+    drop(core.owner().await);
+    let features: Vec<_> = FEATURES
+        .iter()
+        .copied()
+        .chain(["try_failed_wait"])
+        .collect();
+    let (window, welcome) = core.hello(core.owner_pid, None, &features).await;
+    let agreed = welcome["features"].as_array().unwrap();
+    assert!(agreed.contains(&json!("try_failed_wait")), "{welcome}");
+    window
+}
+
+/// What the list of what waits reads of this tab, and its generation.
+async fn tab_of(client: &mut Client, project: &str, terminal: &Value) -> (Value, Value) {
+    let listed = client
+        .req("terminal.list", json!({"project_id": project}))
+        .await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == terminal["id"]).unwrap();
+    (tab["waits"].clone(), tab["generation"].clone())
+}
+
+/// One agent with nobody above it, whose one try did not start.
+struct Lone {
+    core: Core,
+    pair: Pair,
+    started: Value,
+    launch: Launch,
+    window: Client,
+    starts: Starts,
+}
+
+impl Lone {
+    async fn new(seat: &str, settings: bool) -> Self {
+        let core = recovering();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let (started, launch) = core
+            .launch(&mut owner, &pair.project, &pair.first.id, seat, seat)
+            .await;
+        let terminal = started["terminal"].clone();
+        counted(&launch);
+        let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+        idle(&core, &mut peer, &terminal, &launch).await;
+        recovers_after_a_reset(&mut owner, &started["role"]["id"]).await;
+        of_an_organisation(&pair.first, settings);
+        let reset = far_reset();
+        under_lock(&core, || {
+            pair.first.reading(&core, 60, reset);
+            pair.second.reading(&core, 100, now() + 300 * MINUTE);
+        });
+        let share = [(&pair.first, Some(50)), (&pair.second, None)];
+        plan(&core, &pair.project, &share, &[], true);
+        check_gates(&core, &pair.project);
+        stopped(&core, &terminal).await;
+        two_looks(&core).await;
+        let starts = ends_at_its_start(&core, Some(2));
+        past_reset(&core, reset, || {}).await;
+        one_try(&core, &starts, &pair.first).await;
+        let mut window = window(&core).await;
+        let until = Instant::now() + BOUND;
+        while tab_of(&mut window, &pair.project, &terminal).await.0["reason"] != "try_failed" {
+            assert!(Instant::now() < until, "waiting for the row");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Self {
+            core,
+            pair,
+            started,
+            launch,
+            window,
+            starts,
+        }
+    }
+
+    async fn row(&mut self) -> Value {
+        let terminal = &self.started["terminal"];
+        tab_of(&mut self.window, &self.pair.project, terminal)
+            .await
+            .0
+    }
+
+    async fn on_the_tab(&mut self, op: &str, mut args: Value) {
+        let terminal = &self.started["terminal"];
+        let (_, generation) = tab_of(&mut self.window, &self.pair.project, terminal).await;
+        args["role_id"] = self.started["role"]["id"].clone();
+        args["expect_generation"] = generation;
+        ok(&self.window.req(op, args).await);
+    }
+}
+
+/// Event: a single agent, or a lead with nobody above it, whose one try did not start. Nobody gets
+/// a letter, so its tab waits for the person, once, also after the core has started again. A window
+/// of the version before is told of no wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_with_nobody_above_it_waits_for_the_person_after_the_failed_try() {
+    for seat in ["worker", "lead"] {
+        for &settings in ways() {
+            let mut lone = Lone::new(seat, settings).await;
+            let row = lone.row().await;
+            assert_eq!(letters(&lone.core), Vec::<String>::new());
+            let mut older = lone.core.owner().await;
+            let terminal = lone.started["terminal"].clone();
+            let (waits, _) = tab_of(&mut older, &lone.pair.project, &terminal).await;
+            assert_eq!(waits, Value::Null);
+            drop(older);
+            lone.core.restart();
+            under_lock(&lone.core, || looks_again(&lone.core));
+            two_looks(&lone.core).await;
+            lone.window = window(&lone.core).await;
+            assert_eq!(lone.row().await, row);
+            assert_eq!(lone.starts.lock().unwrap().len(), 1);
+        }
+    }
+}
+
+/// Event: the row goes when the agent starts again, when the person stops it, and when a reading
+/// brings a new time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_wait_of_the_failed_try_goes_with_a_start_a_stop_or_a_new_time() {
+    for &settings in ways() {
+        let mut lone = Lone::new("worker", settings).await;
+        lone.on_the_tab("agent.relaunch", json!({"session": "resume"}))
+            .await;
+        assert_eq!(lone.starts.lock().unwrap().len(), 2);
+        assert_eq!(last_launch(&lone.core).session, lone.launch.session);
+        assert_eq!(lone.row().await, Value::Null);
+
+        let mut lone = Lone::new("worker", settings).await;
+        lone.on_the_tab("agent.stop", json!({})).await;
+        assert_eq!(lone.row().await, Value::Null);
+
+        let mut lone = Lone::new("worker", settings).await;
+        under_lock(&lone.core, || {
+            lone.pair.first.reading(&lone.core, 100, far_reset());
+            looks_again(&lone.core);
+        });
+        let until = Instant::now() + BOUND;
+        while lone.row().await != Value::Null {
+            assert!(Instant::now() < until, "waiting for the row to go");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
 

@@ -2512,6 +2512,8 @@ export const ru: typeof en = {
     resumedIdle: (role: string) =>
       `${role}: сессия возобновлена, напишите агенту`,
     limitReset: (role: string) => `${role}: лимит сброшен, напишите агенту`,
+    tryFailed: (role: string) =>
+      `${role}: попытка после сброса лимита не удалась, запустите агента`,
     idleUnread: (role: string, count: number) =>
       `${role}: не прочитано писем: ${numbers.format(count)}. Напишите агенту, чтобы он продолжил`,
     /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
