@@ -874,6 +874,7 @@ mod tests {
             1
         );
     }
+
     #[test]
     fn the_wait_for_a_held_lock_stays_inside_the_budget() {
         let file = tempfile::NamedTempFile::new().unwrap();

@@ -427,9 +427,12 @@ fn a_lock_that_is_let_go_a_moment_later_is_waited_for() {
 
 /// Event: the core starts agents all day, and the person opens the daily copies meanwhile. One use
 /// of the lock follows another, as a restore follows the list it was chosen from.
-#[cfg(unix)]
 #[test]
 fn a_lock_changes_hands_while_programs_are_started() {
+    // Windows has no `true`, and hands a program that it starts no copy of the lock file.
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return;
+    }
     let fixture = Fixture::new();
     let (guard, store) = fixture.open();
     published(fixture.run(&store.daily_backup(), &guard, 1).unwrap());
