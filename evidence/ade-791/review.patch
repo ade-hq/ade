@@ -82,6 +82,307 @@ index 90fe70a..88629d4 100644
      #[test]
      fn a_turn_starts_and_ends_by_events_that_name_no_location() {
          let root = tempfile::tempdir().unwrap();
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan.rs b/crates/ade-core/src/ipc/control/tests/account_plan.rs
+index 687ed75..315ed0e 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan.rs
+@@ -1122,6 +1122,17 @@ impl Pair {
+     }
+ }
+ 
++/// A role as a run on a server of the person's own leaves it.
++fn kept_on_server(core: &Core, started: &Value, local: &Value) {
++    let model = format!("ade-local/{}", local["model"].as_str().unwrap());
++    let kept = "UPDATE roles SET client = 'open_code2', model = ?1, local = ?2 WHERE id = ?3";
++    let role = started["role"]["id"].as_str();
++    let changed = core
++        .db()
++        .execute(kept, params![model, local.to_string(), role]);
++    assert_eq!(changed.unwrap(), 1);
++}
++
+ fn assert_home(launch: &Launch, account: &Account) {
+     assert_eq!(
+         launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")),
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/history.rs b/crates/ade-core/src/ipc/control/tests/account_plan/history.rs
+index 832ae1a..d3ac996 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/history.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/history.rs
+@@ -621,6 +621,38 @@ async fn a_replacement_is_one_decision_from_the_request_to_the_confirmed_start()
+     assert!(kept[1].events.iter().all(|event| event["generation"] == 2));
+ }
+ 
++/// Event: a person takes an agent off their own model server, in a project whose plan prefers the
++/// second account.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_replacement_off_a_persons_server_starts_on_the_plans_account() {
++    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
++    pack_git(&core, true);
++    let mut owner = core.owner().await;
++    let pair = Pair::claude(&core, &mut owner, false).await;
++    let (started, _, _peer) = working(&core, &mut owner, &pair).await;
++    // The role is kept as one that runs on a server of the person's own.
++    let local = json!({"address":"http://127.0.0.1:1/v1", "model":"work"});
++    let kept_as_local = "UPDATE roles SET local = ?1 WHERE id = ?2";
++    let role = started["role"]["id"].as_str().unwrap();
++    core.db()
++        .execute(kept_as_local, params![local.to_string(), role])
++        .unwrap();
++    let accounts = [(&pair.second, None), (&pair.first, None)];
++    plan(&core, &pair.project, &accounts, &[], false);
++    let args = relaunch_args(
++        &started,
++        &json!({"handover":{"note":"skip", "confirm":true}}),
++    );
++    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
++    let to = &ok(&response)["handover"]["to"];
++    assert_eq!(to["account_id"], pair.second.id, "{response}");
++    assert_eq!(to["model"], "claude-sonnet-5-5", "{response}");
++    // The plan's pick goes with the start, and with it the guard against metered accounts.
++    let kept = history(&mut owner, &pair.project).await;
++    assert_eq!(kept.len(), 2);
++    kept[1].assert_selected(&pair.second);
++}
++
+ /// Event: a person asks for a replacement and thinks better of it.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn a_cancelled_replacement_settles_without_a_generation() {
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/open_code.rs b/crates/ade-core/src/ipc/control/tests/account_plan/open_code.rs
+index 35e84da..d1f4cc4 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/open_code.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/open_code.rs
+@@ -196,3 +196,106 @@ async fn a_key_typed_in_the_tab_counts_and_the_account_stays_metered() {
+         assert_eq!(row(&limits, "account_id")["metered"], true, "{kind}");
+     }
+ }
++
++/// Event: the person stops an agent that ran on their own model server and starts its role by key
++/// on Claude Code.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_stopped_role_of_a_persons_server_starts_by_key_on_claude_code() {
++    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
++    let mut owner = core.owner().await;
++    let pair = Pair::claude(&core, &mut owner, false).await;
++    let started = ok(&start(&mut owner, &pair.project, "worker").await).clone();
++    last_launch(&core);
++    ok(&owner
++        .mutation("agent.stop", stop(&started), Uuid::now_v7())
++        .await);
++    let local = json!({"address":"http://127.0.0.1:1/v1", "model":"work"});
++    kept_on_server(&core, &started, &local);
++
++    let response = start(&mut owner, &pair.project, "worker").await;
++    let role = &ok(&response)["role"];
++    assert_eq!(role["client"], "claude_code", "{response}");
++    assert_eq!(role["local"], Value::Null, "{response}");
++    let launch = last_launch(&core);
++    assert!(
++        !launch.args.iter().any(|arg| arg.contains("ade-local")),
++        "{:?}",
++        launch.args
++    );
++}
++
++/// Event: the same on an OpenCode account, with no model named.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_stopped_role_of_a_persons_server_takes_no_local_model_to_an_account() {
++    let client = AccountClient::OpenCode2;
++    if !client.definition().launch_available {
++        return;
++    }
++    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
++    let named = json!({"model":MODEL});
++    let (_, launches) = fake_opencode_with(&core, vec![json!({"type":"document", "info":named})]);
++    let mut owner = core.owner().await;
++    let pair = Pair::claude(&core, &mut owner, false).await;
++    let account = Account::register(&core, &mut owner, "opencode", client, true).await;
++    let settings = account.home.join("config/opencode/opencode.json");
++    fs::create_dir_all(settings.parent().unwrap()).unwrap();
++    fs::write(&settings, named.to_string()).unwrap();
++    let started = ok(&start(&mut owner, &pair.project, "worker").await).clone();
++    last_launch(&core);
++    ok(&owner
++        .mutation("agent.stop", stop(&started), Uuid::now_v7())
++        .await);
++    let local = json!({"address":"http://127.0.0.1:1/v1", "model":"work"});
++    kept_on_server(&core, &started, &local);
++
++    let mut args = start_args(&pair, "worker");
++    args["client"] = json!(client);
++    args["account_id"] = json!(account.id);
++    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
++    let role = &ok(&response)["role"];
++    launches.recv_timeout(BOUND).unwrap();
++    assert_eq!(role["local"], Value::Null, "{response}");
++    let model = role["model"].as_str().unwrap_or_default();
++    assert!(!model.starts_with("ade-local/"), "{response}");
++}
++
++/// Event: an agent starts by key a role that the wizard saved on the person's server and that has
++/// not started yet. It is asked for on that server.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_waiting_role_of_a_persons_server_is_started_on_it() {
++    if crate::agents::opencode::local::available().is_err() {
++        return;
++    }
++    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
++    let mut owner = core.owner().await;
++    let pair = Pair::claude(&core, &mut owner, false).await;
++    let (_, process) = core
++        .launch(&mut owner, &pair.project, &pair.first.id, "pm", "pm")
++        .await;
++    let (mut pm, _) = core.capability(&process).await;
++    let (worker, _) = core
++        .launch(
++            &mut owner,
++            &pair.project,
++            &pair.second.id,
++            "worker",
++            "worker",
++        )
++        .await;
++    ok(&owner
++        .mutation("agent.stop", stop(&worker), Uuid::now_v7())
++        .await);
++    let local = json!({"address":"http://127.0.0.1:1/v1", "model":"work"});
++    kept_on_server(&core, &worker, &local);
++    let waiting = "UPDATE roles SET state = 'never_started' WHERE id = ?1";
++    let role = worker["role"]["id"].as_str();
++    core.db().execute(waiting, [role]).unwrap();
++
++    let args = json!({"project_id":pair.project, "role":{"key":"worker","title":"worker"},
++        "cwd":{"kind":"project"}, "control":{"set":"worker"}});
++    let pending = pm.mutation("agent.start", args, Uuid::now_v7()).await;
++    assert_eq!(pending["error"]["code"], "approval_required", "{pending}");
++    let listed = owner.req("control.approval.list", json!({})).await;
++    let card = &ok(&listed)["approvals"][0];
++    assert_eq!(card["subject"]["terms"]["local"], local, "{listed}");
++}
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work.rs
+index 60c6217..9a64c37 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work.rs
+@@ -352,6 +352,56 @@ async fn a_worker_that_recovery_brings_back_is_told_once_as_one_that_goes_on() {
+     assert!(failures(&core, "worker").is_empty());
+ }
+ 
++/// Event: a worker on a server of the person's own ends. Recovery never brings such a role back,
++/// so the notice of its end promises nothing.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_worker_on_a_persons_server_is_told_as_one_that_stays() {
++    let (core, _mortal, mut owner, pair) = mortal_team().await;
++    let mut lead = lead(&core, &mut owner, &pair, "lead").await;
++    let (started, launch) = core
++        .launch(
++            &mut owner,
++            &pair.project,
++            &pair.first.id,
++            "worker",
++            "worker",
++        )
++        .await;
++    let work = lead.gives(&started).await;
++    let terminal = started["terminal"].clone();
++    let peer = verified_claude(&core, &terminal, &launch, false).await;
++    let role = Role {
++        id: started["role"]["id"].clone(),
++        terminal,
++        launch,
++        peer,
++    };
++    allow(&mut owner, &role, "ade", &["crash"], 0).await;
++    let local = json!({"address":"http://127.0.0.1:1/v1", "model":"work"});
++    let kept = "UPDATE roles SET local = ?1 WHERE id = ?2";
++    core.db()
++        .execute(kept, params![local.to_string(), role.id.as_str()])
++        .unwrap();
++    let service = core.service();
++    service
++        .pty
++        .test_type(role.terminal["id"].as_str().unwrap(), b"exit\r");
++    wait("the notice", || {
++        (!work.told(&core).is_empty()).then_some(())
++    })
++    .await;
++
++    let rows = work.rows(&core);
++    assert_eq!(rows.len(), 1, "{rows:?}");
++    let at = millis(&rows[0]["at"]);
++    let what = "Its process ended and the task is not handed in.";
++    let told = work.told(&core);
++    assert_eq!(told[0].1, work.notice("worker", what, at, None, at));
++    let episodes = "SELECT count(*) FROM recovery_episodes";
++    let episodes: i64 = core.db().query_row(episodes, [], |row| row.get(0)).unwrap();
++    assert_eq!(episodes, 0);
++}
++
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn a_failed_recovery_is_told_once_to_whoever_gave_out_the_work_and_once_to_the_pm() {
+     let (core, mortal, mut owner, pair) = mortal_team().await;
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/team_dialogue.rs b/crates/ade-core/src/ipc/control/tests/account_plan/team_dialogue.rs
+index 9fb0190..218d953 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/team_dialogue.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/team_dialogue.rs
+@@ -301,6 +301,59 @@ async fn an_agents_server_request_needs_approval_before_discovery() {
+     );
+ }
+ 
++/// Event: a PM asks to restart a worker that runs on the person's server. Nothing reads the key or
++/// asks the server before the person answers, and a server that is down does not take the question
++/// away.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn an_agents_relaunch_on_a_server_needs_approval_before_the_key_and_the_server() {
++    if crate::agents::opencode::local::available().is_err() {
++        return;
++    }
++    let Some(core) = dialogue_core().await else {
++        return;
++    };
++    let mut owner = core.owner().await;
++    let pair = Pair::claude(&core, &mut owner, false).await;
++    let (_, process) = core
++        .launch(&mut owner, &pair.project, &pair.first.id, "pm", "pm")
++        .await;
++    let (mut pm, _) = core.capability(&process).await;
++    let (worker, _) = core
++        .launch(
++            &mut owner,
++            &pair.project,
++            &pair.second.id,
++            "worker",
++            "worker",
++        )
++        .await;
++    ok(&owner
++        .mutation("agent.stop", stop(&worker), Uuid::now_v7())
++        .await);
++    let server = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
++    server.set_nonblocking(true).unwrap();
++    let address = format!("http://{}/v1", server.local_addr().unwrap());
++    // No store holds this key, so reading it would refuse the request.
++    let local = json!({"address":address, "model":"work", "key_id":Uuid::now_v7()});
++    kept_on_server(&core, &worker, &local);
++    let args = json!({"role_id":worker["role"]["id"],
++        "expect_generation":worker["terminal"]["generation"], "session":"new"});
++
++    let pending = pm
++        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
++        .await;
++    assert_eq!(pending["error"]["code"], "approval_required", "{pending}");
++    let asked = server.accept().map(|_| ());
++    assert_eq!(
++        asked.unwrap_err().kind(),
++        std::io::ErrorKind::WouldBlock,
++        "the server was asked"
++    );
++    drop(server);
++    let pending = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
++    assert_eq!(pending["error"]["code"], "approval_required", "{pending}");
++}
++
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn an_approval_names_dialogue_and_the_approved_role_opens_in_it() {
+     let Some(core) = dialogue_core().await else {
 diff --git a/crates/ade-core/src/pty/lifecycle/handovers.rs b/crates/ade-core/src/pty/lifecycle/handovers.rs
 index 7bc3022..bd19472 100644
 --- a/crates/ade-core/src/pty/lifecycle/handovers.rs
