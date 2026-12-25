@@ -14,6 +14,8 @@ import { strings } from "../strings";
 import {
   branchRefusal,
   describeStep,
+  lostPlaces,
+  placeStep,
   stepOptions,
   strictnessSummary,
   unreadLine,
@@ -114,6 +116,27 @@ describe("the closed row", () => {
   });
 });
 
+describe("a place whose second provider is gone", () => {
+  const read: Common_strictness_get_result = {
+    places: [
+      place(null, "careful", "owner", true),
+      place("try", "careful", "owner", true),
+      place("shop", "usual"),
+    ],
+    makers: ["anthropic"],
+  };
+
+  test("it is named with its branch, and none in a project with one agent", () => {
+    expect(lostPlaces(read).map(placeStep)).toEqual([
+      steps.careful,
+      strings.control.waiting.strictness.what("try", steps.careful),
+    ]);
+    // Nothing is reviewed or merged there, so nothing has stopped.
+    expect(lostPlaces(read, true)).toEqual([]);
+    expect(strictnessSummary(read, true)).toBe(text.ownBranches(2));
+  });
+});
+
 describe("who has not heard of a change", () => {
   const role = (
     id: string,
@@ -164,6 +187,11 @@ test("a refused branch is named, and a silent Git is no missing branch", () => {
   expect(refused("unavailable", { dependency: "git" })).toBe(
     text.gitSilent("try"),
   );
+  // Beside a listed branch nobody typed a name that could be checked.
+  const said = (typed: boolean) =>
+    branchRefusal("try", typed)("not_found", { kind: "branch" });
+  expect(said(false)).toBe(text.noBranch("try"));
+  expect(said(true)).toBe(text.noTypedBranch("try"));
   expect(refused("not_found", { kind: "project" })).not.toBe(
     text.noBranch("try"),
   );

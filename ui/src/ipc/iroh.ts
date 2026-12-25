@@ -11,6 +11,8 @@ type PhoneEndpoint = {
   connect(endpoint: string): Promise<PhoneStream>;
   /** Not in a wasm published before ADE-676. */
   relay_lost?(): Promise<void>;
+  /** Not in a wasm published before ADE-747. */
+  abandon?(): void;
   close(): void;
 };
 
@@ -48,6 +50,11 @@ export interface PhoneCarrier extends HandoffCarrier {
    * and its dropped dial would silence the connection beside it (ADE-676).
    */
   onLost(listener: () => void): (() => void) | undefined;
+  /**
+   * Ends a connection that another one has replaced, without a farewell to the
+   * core. With an older wasm it is `close`.
+   */
+  abandon(): void;
 }
 
 /** Local IPC framing (core-ipc 2.2) over one ordered QUIC stream. */
@@ -105,6 +112,18 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): PhoneCarrier {
     }
   }
 
+  function end(farewell: boolean) {
+    if (closed) return;
+    closed = true;
+    handlers = undefined;
+    losses.clear();
+    stream?.close();
+    if (!farewell && endpoint?.abandon) endpoint.abandon();
+    else endpoint?.close();
+    stream = undefined;
+    endpoint = undefined;
+  }
+
   return {
     dial,
     onLost(listener) {
@@ -141,15 +160,7 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): PhoneCarrier {
         throw new Error("Invalid ADE frame limit");
       frameLimit = maxPayloadBytes + 1;
     },
-    close() {
-      if (closed) return;
-      closed = true;
-      handlers = undefined;
-      losses.clear();
-      stream?.close();
-      endpoint?.close();
-      stream = undefined;
-      endpoint = undefined;
-    },
+    close: () => end(true),
+    abandon: () => end(false),
   };
 }

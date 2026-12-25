@@ -141,7 +141,7 @@ export interface EarlyReads {
 /** How long the core may take from an open connection to its `welcome`. */
 export const WELCOME_BOUND_MS = 15_000;
 
-type EventFrame =
+export type EventFrame =
   Wire["streamEvent"] | Wire["subscriptionEvent"] | Wire["lagged"];
 type Response = Extract<ServerFrame, { t: "res" }>;
 type Pending = {

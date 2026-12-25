@@ -407,7 +407,7 @@ for (const { width, height } of [
       await openPart(task, "Ревью");
       review = part(task, "Ревью");
       await expect(review).toContainText(
-        "тот же производитель модели: на проекте только аккаунты Claude",
+        "тот же поставщик модели: на проекте только аккаунты Claude",
       );
       await expect(review).toContainText(
         "файлы вне проверенного изменения: src/cache/ttl.rs",
@@ -453,7 +453,7 @@ for (const { width, height } of [
         "в ветке есть коммит новее",
         "в рабочей папке есть несохранённое",
         "ревью просит правок",
-        "модель того же производителя",
+        "модель того же поставщика",
         "есть незакрытые замечания",
         "не все файлы названы в отчёте",
         "в коммите подпись ИИ",
@@ -754,7 +754,7 @@ for (const { width, height } of [
       const policy = page.getByRole("region", { name: "Слияние", exact: true });
       await expect(
         policy.getByRole("combobox", { name: "Кто проверяет" }),
-      ).toContainText("Модель другого производителя");
+      ).toContainText("Модель другого поставщика");
       const rounds = policy.getByRole("combobox", { name: "Кругов ревью" });
       await expect(rounds).toContainText("2 круга");
       await expect(

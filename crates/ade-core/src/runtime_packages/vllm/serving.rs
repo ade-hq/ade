@@ -4,7 +4,6 @@
 
 use std::{
     fs,
-    net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -24,7 +23,8 @@ use super::{
     placement::{CheckedPlacement, DeviceMask},
 };
 use crate::runtime_packages::{
-    Failure, ProcessState, StartPackage, Store, Supervisor, read_state, remove_dir, remove_file,
+    Failure, ProcessState, StartPackage, Store, Supervisor, engine_address, read_state, remove_dir,
+    remove_file,
     serving::{
         AnswerDelta, AnswerEvents, EffectiveBackend, GpuStatus, ModelReadiness, SILENCE_BOUND,
         ServingError, Telemetry,
@@ -455,9 +455,7 @@ impl VllmServing {
                 .map_err(|_| Failure::Storage)?;
             slot.save(PROFILE, &saved_profile)?;
         }
-        let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .and_then(|listener| listener.local_addr())
-            .map_err(|_| Failure::Process)?;
+        let address = engine_address().map_err(|_| Failure::Process)?;
         let mut secret = [0u8; 32];
         getrandom::fill(&mut secret).map_err(|_| Failure::Process)?;
         let service = Service {

@@ -81,6 +81,11 @@
   padding-block: var(--space-2);
 }
 
+/* Without a time its column goes too, so the arrow stays under the others. */
+.waiting-item > .waiting-row:not(:has(.ov-row-meta)) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
 .waiting-row > .icon {
   margin-block-start: 0.125rem;
 }
@@ -188,6 +193,24 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+
+.waiting-left-out-actions > a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--touch-target);
+}
+
+/* A place with a step nobody can review by, and what the press there answered. */
+.waiting-place {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
+}
+
+.waiting-place > p {
+  margin: 0;
 }
 
 /* A list that did not answer, in the place of its rows. */

@@ -728,7 +728,7 @@ export interface TeamSource {
 export interface StrictnessSource {
   /** Tracked: whether the core knows the steps; undefined while none answers. */
   offered(): boolean | undefined;
-  /** Tracked: rises when a step changed and when a role has read of it. */
+  /** Tracked: rises when a step or the project's accounts changed and when a role has read of a step. */
   revision(projectId: string): number;
   read(projectId: string): Promise<Common_strictness_get_result>;
   /** Without a branch the project's own step; null gives it back. */

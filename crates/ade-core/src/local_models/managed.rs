@@ -1,7 +1,7 @@
 //! Reviewed runtime pins and the Ollama adapter for its owned package slot.
 
 use std::{
-    net::{Ipv4Addr, SocketAddr, TcpListener},
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -13,7 +13,7 @@ use tokio::{runtime::Handle, sync::watch};
 
 use crate::runtime_packages::{
     Failure, InstallJob, InstallPhase, InstallProgress, PackagePin, ProcessState, Qualification,
-    StartPackage, Store, Supervisor,
+    StartPackage, Store, Supervisor, engine_address,
 };
 
 use super::{Ollama, State, busy, llama::MODEL_READY_BOUND};
@@ -495,9 +495,7 @@ async fn start(
     paths: &dyn Paths,
     home: &Path,
 ) -> Result<(Ollama, Probe), Failure> {
-    let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .and_then(|listener| listener.local_addr())
-        .map_err(|_| Failure::Process)?;
+    let address = engine_address().map_err(|_| Failure::Process)?;
     let models = home.join("models");
     paths
         .ensure_private_dir(home)

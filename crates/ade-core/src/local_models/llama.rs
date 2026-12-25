@@ -2,7 +2,6 @@
 
 use std::{
     ffi::OsString,
-    net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
@@ -16,7 +15,7 @@ use tokio::{runtime::Handle, sync::watch};
 use crate::{
     runtime_packages::{
         Failure, InstallJob, InstallPhase, InstallProgress, ModelFile, ModelPin, PackagePin,
-        ProcessState, StartPackage, Store, Supervisor,
+        ProcessState, StartPackage, Store, Supervisor, engine_address,
     },
     wire::{
         common::{Error, ErrorCode},
@@ -652,9 +651,7 @@ impl Loaded {
         stop: &watch::Receiver<bool>,
         home: &Path,
     ) -> Result<(), Failure> {
-        let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .and_then(|listener| listener.local_addr())
-            .map_err(|_| Failure::Process)?;
+        let address = engine_address().map_err(|_| Failure::Process)?;
         let model = self.weights.join(&self.profile.model);
         let mut secret = [0u8; 32];
         getrandom::fill(&mut secret).map_err(|_| Failure::Process)?;

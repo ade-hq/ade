@@ -1922,10 +1922,10 @@ New strings, in `ru.ts` and `en.ts`. The names are proposals for the card's scre
 | outcomes | «влита», «отменена», «заменена задачей {key}», «исход неизвестен» | "merged", "abandoned", "replaced by {key}", "outcome unknown" |
 | a receipt that does not cover the head | «для старого коммита {commit}» | "for an older commit {commit}" |
 | a fix verification; a carried review | «правку проверил лид»; «ревью перенесено с {commit}, изменение то же» | "the lead checked the fix"; "review carried over from {commit}, same change" |
-| an exception for the same maker | «тот же производитель модели: {why}» | "same model maker: {why}" |
+| an exception for the same maker | «тот же поставщик модели: {why}» | "same model provider: {why}" |
 | a missing close field | «не записано» | "not recorded" |
 | merged without an approval | «влито без проверки» | "merged without a check" |
-| review items | «другой производитель модели», «все замечания закрыты», «основная ветка внутри» | "another model maker", "all findings settled", "contains the target branch" |
+| review items | «другой поставщик модели», «все замечания закрыты», «основная ветка внутри» | "a model from another provider", "all findings settled", "contains the target branch" |
 
 A reason has one colour in every place that shows it. It is red where somebody must act, and amber where nobody has to yet: with `goes_on`, whatever the reason, for a `turn_ended` that only `quiet` stands on, and for every warning. A stop on record hides a warning, and of several warnings the first of the table in 2.4 is shown. In the journal only the stop or the warning that still stands has a colour.
 

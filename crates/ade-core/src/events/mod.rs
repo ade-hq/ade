@@ -124,6 +124,8 @@ struct Outbox {
     worktree_cleanup: bool,
     /// The connection negotiated feature `size-owner` (core-ipc 4.5.6).
     size_owner: bool,
+    /// A later connection of the same phone took this one's place (core-ipc 4.8).
+    replaced_by: Option<ConnectionId>,
     notify: Arc<Notify>,
     abort_write: Arc<Notify>,
     next_stream: u32,
@@ -306,6 +308,33 @@ impl Hub {
             .connections
             .get(&id)
             .is_some_and(|outbox| !outbox.closing)
+    }
+
+    /// Marks `older` as connections whose place `by` has taken. They stay open.
+    pub(crate) fn replace(&self, older: &[ConnectionId], by: ConnectionId) {
+        let mut state = self.lock();
+        for id in older {
+            if let Some(outbox) = state.connections.get_mut(id) {
+                outbox.replaced_by = Some(by);
+            }
+        }
+    }
+
+    pub(crate) fn is_replaced_by(&self, id: ConnectionId, by: ConnectionId) -> bool {
+        self.lock()
+            .connections
+            .get(&id)
+            .is_some_and(|outbox| outbox.replaced_by == Some(by))
+    }
+
+    /// Closes the connections whose place `by` still has. One that a later connection has
+    /// replaced meanwhile is that one's to close: its terminals may still pass their size on.
+    pub(crate) fn close_replaced_by(&self, by: ConnectionId) {
+        for outbox in self.lock().connections.values_mut() {
+            if outbox.replaced_by == Some(by) {
+                outbox.close(Fault::SlowConsumer, true);
+            }
+        }
     }
 
     pub(crate) fn write_abort(&self, id: ConnectionId) -> Arc<Notify> {

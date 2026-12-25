@@ -119,6 +119,7 @@ function phone(core: Core, kept?: string) {
         dial: () => Promise.resolve(),
         connect: async (early) => (await core.connect(build, early)).client,
         onLost: () => undefined,
+        abandon: () => undefined,
         close: () => undefined,
       }),
       lastWelcome: () => state.welcome,

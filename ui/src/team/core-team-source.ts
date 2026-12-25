@@ -25,6 +25,7 @@ import {
   newOpId,
   prepareOperation,
   type CoreClient,
+  type EventFrame,
 } from "../ipc/client";
 import type { Args, Mutation, Result } from "../ipc/wire";
 import type {
@@ -75,6 +76,39 @@ export const TASKS_FEATURE = "tasks";
 
 export function offersTasks(client: CoreClient): boolean {
   return client.welcome.features.includes(TASKS_FEATURE);
+}
+
+/** The group of its limits that Antigravity's Claude and GPT models share, as the core names it. */
+const HOSTED_MODELS = "Claude and GPT models";
+
+/**
+ * Says of each event whether the project's accounts may have models of other
+ * makers since. The core sends no `strictness.updated` for that, and the event
+ * comes on the window's own subscription, so whoever reads the steps looks at
+ * every event for it.
+ */
+export function watchMakers(projectId: string) {
+  /** Whether the limits of an Antigravity account named that group when last seen. */
+  const hosted = new Map<string, boolean>();
+  return (event: EventFrame): boolean => {
+    if (!("sub" in event)) return false;
+    if (event.name === "account.removed") return true;
+    if (event.name === "account.project.updated")
+      return event.data.settings.project_id === projectId;
+    if (event.name !== "account.added" && event.name !== "account.updated")
+      return false;
+    const { id, client, limits } = event.data.account;
+    if (client !== "antigravity") return event.name === "account.added";
+    // It counts as Anthropic too only while its limits have the group
+    // (strictness.md 2). An account not seen yet can have changed while there
+    // was no connection.
+    const had = hosted.get(id);
+    const has = Boolean(
+      limits?.windows.some(({ name }) => name.startsWith(HOSTED_MODELS)),
+    );
+    hosted.set(id, has);
+    return event.name === "account.added" || has !== had;
+  };
 }
 
 /** Whether the connection of `client` has ended. */
@@ -210,7 +244,7 @@ interface Feed {
     Accessor<number>,
     (update: (value: number) => number) => void,
   ];
-  /** Rises when a notice of a changed step was stored, read or closed. */
+  /** Rises when a notice of a changed step was stored, read or closed, and when `watchMakers` says so. */
   toldRevision: [Accessor<number>, (update: (value: number) => number) => void];
   mergeObservations: Map<string, { key: string | null; revision: number }>;
   taskActions: TaskJournalActions;
@@ -849,7 +883,10 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
               return resync(client, feed);
             })
             .catch(() => undefined);
+        const changesMakers = watchMakers(feed.projectId);
         const unlisten = client.onEvent((event) => {
+          if (changesMakers(event))
+            feed.toldRevision[1]((revision) => revision + 1);
           if (!("sub" in event) || sub === undefined || event.sub !== sub)
             return;
           if (event.name === "events.lagged") {

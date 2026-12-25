@@ -12,6 +12,10 @@
 // 2. Attaching again in a focused page never takes the size.
 // 3. The phone types and leaves the page: within 5 s the desktop's size is
 //    back, because the phone closes its connection on pagehide.
+//
+// ADE-747: the phone comes back on a new connection while the core still holds
+// the old one. It keeps the size beside a desktop that nobody touches, and when
+// it leaves again the desktop's size is back within 5 s as well.
 import { readFileSync } from "node:fs";
 import {
   expect,
@@ -26,6 +30,8 @@ import {
 
 const fixture = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
   origin: string;
+  /** The link in front of the relay, which a test cuts. */
+  relay: string;
   projectName: string;
 };
 
@@ -44,6 +50,7 @@ async function pair(
   request: APIRequestContext,
   width: number,
   height: number,
+  overLink = false,
 ): Promise<Seat> {
   const offer = await request.post("/_phone-e2e/offer");
   expect(offer.ok()).toBe(true);
@@ -54,7 +61,13 @@ async function pair(
     colorScheme: "dark",
   });
   const page = await context.newPage();
-  await page.goto(link);
+  if (overLink) {
+    const offered = new URL(link);
+    const fields = new URLSearchParams(offered.hash.slice(1));
+    fields.set("r", new URL(fixture.relay).origin);
+    offered.hash = fields.toString();
+    await page.goto(offered.href);
+  } else await page.goto(link);
   await expect(page).toHaveURL(`${fixture.origin}/`);
   await page
     .locator("#projects .project-item")
@@ -157,7 +170,11 @@ async function shots(desktop: Seat, phone: Seat, info: TestInfo, name: string) {
 }
 
 /** A desktop that created a terminal and owns its size, and a phone beside it. */
-async function seats(browser: Browser, request: APIRequestContext) {
+async function seats(
+  browser: Browser,
+  request: APIRequestContext,
+  overLink = false,
+) {
   // Every test has one terminal of its own; the phone attaches the one shown.
   expect((await request.post("/_phone-e2e/size/reset")).ok()).toBe(true);
   const desktop = await pair(browser, request, 1440, 900);
@@ -169,7 +186,7 @@ async function seats(browser: Browser, request: APIRequestContext) {
   await settled(request);
   const wide = await grid(desktop);
   expect(wide.cols).toBeGreaterThan(60);
-  const phone = await pair(browser, request, 390, 844);
+  const phone = await pair(browser, request, 390, 844, overLink);
   await attached(phone);
   await expect(phone.screen).toHaveAttribute("data-size-owner", "false");
   await expect.poll(() => grid(phone)).toEqual(wide);
@@ -353,3 +370,109 @@ test("the desktop's size is back within 5 s of the phone leaving the page", asyn
     await desktop.context.close();
   }
 });
+
+/** The phone is hidden, its link is cut, and it is seen again. */
+async function comeBack(
+  request: APIRequestContext,
+  { page }: Seat,
+  cut: "silent" | "closed",
+) {
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect((await request.post(`/_phone-e2e/link?cut=${cut}`)).ok()).toBe(true);
+  const dialled = page.waitForEvent("websocket", { timeout: 10_000 });
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await dialled;
+}
+
+const ONE_ENGINE = "WebKit sees every break that Chromium sees, and one more";
+
+test("a phone that comes back keeps the size beside a desktop nobody touches", async ({
+  browser,
+  browserName,
+  request,
+}) => {
+  test.skip(browserName !== "webkit", ONE_ENGINE);
+  await request.post("/_phone-e2e/link?round-trip=100");
+  const { desktop, phone, wide } = await seats(browser, request, true);
+  try {
+    const narrow = await phoneTakesTheSize(
+      request,
+      { desktop, phone, wide },
+      "printf 'phone-%s\\n' ade747a",
+    );
+    let width = 390;
+    for (const cut of ["silent", "closed"] as const) {
+      const before = (await marks(request)).length;
+      await comeBack(request, phone, cut);
+      // Longer than the core keeps the old connection.
+      await idle(request, [desktop, phone]);
+      await expect(phone.screen).toHaveAttribute("data-attachment", "attached");
+      await expect(phone.screen).toHaveAttribute("data-size-owner", "true");
+      await expect(desktop.screen).toHaveAttribute("data-size-owner", "false");
+      // Not even for a moment did the desktop's width come in between.
+      for (const given of (await marks(request)).slice(before))
+        expect(given.cols, `after a ${cut} cut`).toBeLessThanOrEqual(
+          narrow.cols,
+        );
+      // Its size is the phone's to change, without a tap.
+      const { cols } = await grid(phone);
+      width -= 30;
+      await phone.page.setViewportSize({ width, height: 844 });
+      await expect
+        .poll(async () => (await grid(phone)).cols)
+        .toBeLessThan(cols);
+      await settled(request);
+      expect((await marks(request)).at(-1)).toEqual(await grid(phone));
+    }
+  } finally {
+    await phone.context.close();
+    await desktop.context.close();
+  }
+});
+
+for (const cut of ["silent", "closed"] as const)
+  test(`the desktop's size is back within 5 s of a phone that came back after a ${cut} cut and left`, async ({
+    browser,
+    browserName,
+    request,
+  }) => {
+    test.skip(browserName !== "webkit", ONE_ENGINE);
+    await request.post("/_phone-e2e/link?round-trip=100");
+    const { desktop, phone, wide } = await seats(browser, request, true);
+    try {
+      await phoneTakesTheSize(
+        request,
+        { desktop, phone, wide },
+        "printf 'phone-%s\\n' ade747b",
+      );
+      await comeBack(request, phone, cut);
+      // The new connection is up after about 0.8 s, and the core still holds
+      // the old one.
+      await phone.page.waitForTimeout(1_500);
+      const leftAt = Date.now();
+      await phone.page.goto("about:blank");
+      await expect(desktop.screen).toHaveAttribute("data-size-owner", "true", {
+        timeout: 5_000,
+      });
+      await expect
+        .poll(() => grid(desktop), {
+          timeout: Math.max(1, leftAt + 5_000 - Date.now()),
+        })
+        .toEqual(wide);
+      console.log(
+        `size passed on ${Date.now() - leftAt} ms after the phone left (${cut})`,
+      );
+    } finally {
+      await phone.context.close();
+      await desktop.context.close();
+    }
+  });
