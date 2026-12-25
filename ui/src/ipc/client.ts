@@ -218,6 +218,8 @@ export class CoreClient {
         "owner_pages",
         "worktree_cleanup",
         "not_done",
+        // strictness.md 8: the steps, and `usual` for a project added here.
+        "strictness",
         // waiting.md 6: a phone answers an agent's question by its id.
         "agent_answer",
       ],

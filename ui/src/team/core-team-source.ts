@@ -203,6 +203,11 @@ interface Feed {
     Accessor<number>,
     (update: (value: number) => number) => void,
   ];
+  /** Rises when a step has changed, or may have while nobody followed. */
+  policyRevision: [
+    Accessor<number>,
+    (update: (value: number) => number) => void,
+  ];
   mergeObservations: Map<string, { key: string | null; revision: number }>;
   taskActions: TaskJournalActions;
 }
@@ -271,6 +276,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         synced: -1,
         required: null,
         actionRevision: createSignal(0),
+        policyRevision: createSignal(0),
         mergeObservations: new Map(),
         taskActions: createTaskJournalActions({
           projectId,
@@ -702,6 +708,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     // the window was away included.
     if (mail)
       emit(feed, { kind: "questions", questions: questionsOf(feed, mail) });
+    // A step can have changed while the connection was away.
+    if (feed.synced >= 0) feed.policyRevision[1]((revision) => revision + 1);
     // Every row is this connection's: the owner may act and write again.
     feed.synced = epoch;
     feed.actionRevision[1]((revision) => revision + 1);
@@ -785,6 +793,9 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     ) {
       if (event.data.project_id === feed.projectId)
         emit(feed, { kind: "sprintsChanged" });
+    } else if (event.name === "strictness.updated") {
+      if (event.data.project_id === feed.projectId)
+        feed.policyRevision[1]((revision) => revision + 1);
     } else if (event.name === "mail.updated") {
       const mail = event.data.message;
       if (mail.project_id !== feed.projectId) return;
@@ -1201,6 +1212,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       feedOf(projectId).required = requiredOf(policy);
       return policyOf(policy);
     },
+    policyRevision: (projectId) => feedOf(projectId).policyRevision[0](),
     async setPolicy(projectId, choices: MergePolicy) {
       const client = await liveClient();
       const base =

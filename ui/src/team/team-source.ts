@@ -716,6 +716,8 @@ export interface TeamSource {
   link?(projectId: string): TeamLink | null;
   /** The project's merge policy; null when the project has none to set. */
   getPolicy?(projectId: string): Promise<MergePolicy | null>;
+  /** Tracked: rises when a step may have changed the policy in force. */
+  policyRevision?(projectId: string): number;
   setPolicy?(projectId: string, policy: MergePolicy): Promise<MergePolicy>;
 }
 
