@@ -2,6 +2,13 @@
 # Probe for the Windows red of one case of ADE-816, on its own branch only.
 set -uo pipefail
 
+# Part b is the mended 816 head, with no print of the probe's.
+if [[ $PART == mended ]]; then
+  git fetch -q --depth=1 origin 1859b7c5e35849bbf347e68f874aec5e23c89b41 || exit 1
+  git checkout FETCH_HEAD -- crates || exit 1
+  git diff --quiet FETCH_HEAD -- crates || { echo "crates differ from the mended head"; exit 1; }
+fi
+
 cargo test --locked -p ade-core --features sandbox --lib --no-run \
   --message-format=json-render-diagnostics > build.json || exit 1
 bin=$(node -e 'const fs = require("fs");
@@ -14,7 +21,7 @@ cd crates/ade-core
 
 red=0
 case=the_return_to_the_first_account_waits_for_a_command_that_costs_nothing
-if [[ $PART == alone ]]; then
+if [[ $PART != beside ]]; then
   runs=40 filter=("own_stops::command::$case")
 else
   runs=10 filter=(standing::stopped_work::own_stops:: standing::stopped_work::orderly_stop::)
@@ -24,6 +31,7 @@ for run in $(seq "$runs"); do
   status=$?
   echo "=== $PART run $run: exit $status"
   grep -a "^test result" run.log
+  grep -a "W816 T dropped" run.log | cut -c1-600
   if ((status)); then
     # Every case by name.
     grep -a "^test ipc.*\.\.\. " run.log | sed 's/^test .*::stopped_work::/  /' | grep -a FAILED

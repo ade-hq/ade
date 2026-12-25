@@ -233,9 +233,7 @@ async fn the_return_to_the_first_account_waits_for_a_command_that_costs_nothing(
             payload["session_id"] = json!(second.session);
             hook(&mut peer, &current, event, payload).await;
         }
-        probe_turn(&core, &current, "before reset_comes");
         let reset = reset_comes(&core, reset);
-        probe_turn(&core, &current, "after reset_comes");
         reset_window(&core, &pair.first, reset).await;
         report_idle(&mut peer, &current, &second).await;
         if overage == "none" {
@@ -573,9 +571,4 @@ fn said(core: &Core, pair: &Pair, first: &Value, current: &Value) {
     for row in found.query_map([], |row| row.get::<_, String>(0)).unwrap() {
         eprintln!("W816 R reading {}", row.unwrap());
     }
-}
-
-fn probe_turn(core: &Core, terminal: &Value, when: &str) {
-    let turn = adapter(core, terminal).map(|state| state["turn"].clone());
-    eprintln!("W816 H case {when}: stored turn {turn:?}");
 }

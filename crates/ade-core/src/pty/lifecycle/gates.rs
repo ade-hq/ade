@@ -923,25 +923,6 @@ impl Manager {
             };
             // Nobody asked for this return, so it waits for a command as a ceiling does.
             let here = db.account(account).map_err(store_failure)?;
-            {
-                let json = |turn: &crate::agents::turn_end::Turn| {
-                    serde_json::to_string(turn).unwrap_or_default()
-                };
-                let again = db
-                    .claude_generation(&session.id, process.generation)
-                    .map_err(store_failure)?;
-                eprintln!(
-                    "W816 F gen={} now={} free={} since={:?} left={:?} last_write={:?} turn={} stored={:?}",
-                    process.generation,
-                    now(),
-                    turn_is_free(here.as_ref()),
-                    process.work_since(service, &adapter, &session.id),
-                    process.probe_left(service, &session.id),
-                    process.writer.last_write(),
-                    json(&adapter.turn),
-                    again.map(|again| json(&again.turn)),
-                );
-            }
             if turn_is_free(here.as_ref())
                 && process
                     .work_since(service, &adapter, &session.id)
