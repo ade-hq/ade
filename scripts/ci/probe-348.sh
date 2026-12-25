@@ -9,6 +9,9 @@ bin=$(cargo test --locked -p ade-core --features sandbox --lib --no-run --messag
 [ -x "$bin" ] || { echo "PROBE348 no test program: $bin"; exit 1; }
 cd crates/ade-core || exit 1
 library=("$bin")
+# By full name: the filter `lan::` alone takes `account_plan::` along, five minutes a round.
+mapfile -t cases < <("$bin" --list --format terse | sed -n 's/: test$//p' | grep '^lan::\|^local_models::')
+[[ ${#cases[@]} -gt 50 && ${#cases[@]} -lt 200 && " ${cases[*]} " == *" $name "* ]] || { echo "PROBE348 wrong cases: ${#cases[@]}"; exit 1; }
 SECONDS=0
 out=$RUNNER_TEMP/probe; mkdir -p "$out"; : > "$out/failed"
 look() { # <where> <log>
@@ -37,12 +40,12 @@ trap 'kill "$beside" 2>/dev/null' EXIT
 round=0
 while [ $SECONDS -lt 2700 ] && [ "$(wc -l < "$out/failed")" -lt 3 ]; do
   round=$((round + 1))
-  "${library[@]}" lan:: local_models:: > "$out/case.log" 2>&1
+  "${library[@]}" --exact "${cases[@]}" > "$out/case.log" 2>&1
   look "round $round" "$out/case.log"
   if [ $round = 3 ]; then
     echo "PROBE348 a round: $(grep "^test result" "$out/case.log" | cut -c1-120); beside it $(pgrep -fc "$bin --skip") library"
     # Such a probe is not worth its time: the two do not run beside each other.
-    [ $SECONDS -lt 200 ] || { echo "PROBE348 too slow, 3 rounds in ${SECONDS}s"; exit 1; }
+    [ $SECONDS -lt 90 ] || { echo "PROBE348 too slow, 3 rounds in ${SECONDS}s"; exit 1; }
   fi
   [ $((round % 50)) != 0 ] || echo "PROBE348 round $round at ${SECONDS}s, load $(cut -d' ' -f1 /proc/loadavg)"
 done
