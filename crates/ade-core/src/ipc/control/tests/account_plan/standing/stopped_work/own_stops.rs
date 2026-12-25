@@ -1559,3 +1559,28 @@ async fn a_codex_agent_stopped_right_after_its_turn_is_told_once_and_not_lost() 
     let told = (CEILING, Some(reset));
     told_once_for_good(&mut core, terminal, &work, record, told).await;
 }
+
+fn dump835(core: &Core, at: &str) {
+    std::thread::sleep(Duration::from_millis(1500));
+    let store = store(core);
+    let _held = store.lock().unwrap();
+    let db = core.db();
+    for table in ["recovery_episodes", "recovery_history", "task_assignments"] {
+        let Ok(mut read) = db.prepare(&format!("SELECT * FROM {table}")) else {
+            continue;
+        };
+        let names: Vec<String> = read.column_names().map(String::from).collect();
+        let mut rows = read.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let cells: Vec<_> = (names.iter().enumerate())
+                .filter_map(|(n, name)| {
+                    let value: rusqlite::types::Value = row.get(n).unwrap();
+                    let id = name.ends_with("_id") || name == "id";
+                    (!id && value != rusqlite::types::Value::Null)
+                        .then(|| format!("{name}={value:?}"))
+                })
+                .collect();
+            eprintln!("835S {at} {table} {}", cells.join(" "));
+        }
+    }
+}

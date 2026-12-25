@@ -403,6 +403,7 @@ fn sign_state(core: &Core, account: &Account, state: &str) {
         assert_eq!(changed.unwrap(), 1);
         looks_again(core);
     });
+    dump835(core, state);
 }
 
 /// Event: after the failed try the account is signed out. The person has to sign in before any

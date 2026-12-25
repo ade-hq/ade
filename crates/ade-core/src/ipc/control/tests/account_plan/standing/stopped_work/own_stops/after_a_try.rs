@@ -560,6 +560,8 @@ async fn a_recovery_that_waits_for_a_sign_in_after_a_failed_try_promises_nothing
         assert_eq!(back.unwrap(), 1);
         looks_again(&core);
     });
+    dump835(&core, "back");
+    eprintln!("835S record {}", worker.work.ended(&core));
     wait("the word that the try failed, again", || {
         (worker.work.ended(&core)["try_failed"] == true).then_some(())
     })
