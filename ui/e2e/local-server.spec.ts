@@ -95,7 +95,9 @@ test("@chromium the server sets the choices, only explicit refusals block a star
   await expect(fields.getByText(/доступ к трафику/)).toBeVisible();
   await check.click();
   await choose(page, "tiny");
-  await expect(fields.getByText(/Увеличьте его/)).toBeVisible();
+  await expect(
+    fields.getByText(/Увеличьте контекст в настройках сервера/),
+  ).toBeVisible();
   await expect(start).toBeDisabled();
   await choose(page, "chat");
   await expect(fields.getByText(/не умеет работать/)).toBeVisible();
