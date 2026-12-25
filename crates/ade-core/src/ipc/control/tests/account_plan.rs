@@ -743,21 +743,40 @@ async fn a_preview_tells_a_plan_with_nobody_from_an_account_without_a_sign_in() 
     let shown = picker.req("account.plan.preview", chosen).await;
     assert_eq!(ok(&shown)["reason"], "no_account_in_plan", "{shown}");
 
-    plan(&core, project, &[(&pair.first, None)], &[], true);
+    // Without a sign-in an account offers no models. The reason told is still its sign-in.
+    let _launches = fake_codex(&core);
+    let codex = Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+    codex.catalogue(&["gpt-6.2-sol"]);
+    codex.reading(&core, 20, now() + 3_600_000);
+    // The check that the registration asked for ends first, or its answer would come over the states.
+    let checked = json!({"account_id":codex.id});
+    ok(&owner.req("account.check_sign_in", checked).await);
     let stored = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1) WHERE id = ?2";
-    for state in ["signed_out", "expired", "unknown"] {
-        let changed = core.db().execute(stored, params![state, pair.first.id]);
-        assert_eq!(changed.unwrap(), 1);
-        let shown = picker.req("account.plan.preview", asked.clone()).await;
-        assert!(ok(&shown)["next"].is_null(), "{shown}");
-        let reason = ok(&shown)["reason"].as_str().unwrap();
-        if state == "unknown" {
-            let unchecked = ["vendor_limit_unknown", "billing_unverified"];
-            assert!(unchecked.contains(&reason), "{shown}");
-        } else {
-            assert_eq!(reason, state, "{shown}");
+    for account in [&pair.first, &codex] {
+        plan(&core, project, &[(account, None)], &[], true);
+        for state in ["signed_out", "expired", "unknown"] {
+            let changed = core.db().execute(stored, params![state, account.id]);
+            assert_eq!(changed.unwrap(), 1);
+            let shown = picker.req("account.plan.preview", asked.clone()).await;
+            assert!(ok(&shown)["next"].is_null(), "{shown}");
+            let reason = ok(&shown)["reason"].as_str().unwrap();
+            if state == "unknown" {
+                let unchecked = ["vendor_limit_unknown", "billing_unverified"];
+                assert!(unchecked.contains(&reason), "{shown}");
+            } else {
+                assert_eq!(reason, state, "{shown}");
+            }
         }
     }
+
+    // Signed in, and its list has none of the models the plan could run.
+    let signed = "UPDATE accounts SET
+        sign_in = json_set(sign_in, '$.state', 'signed_in', '$.method', 'chatgpt') WHERE id = ?1";
+    assert_eq!(core.db().execute(signed, params![codex.id]).unwrap(), 1);
+    codex.catalogue(&["gpt-fixture-other"]);
+    let shown = picker.req("account.plan.preview", asked).await;
+    assert!(ok(&shown)["next"].is_null(), "{shown}");
+    assert_eq!(ok(&shown)["reason"], "model_unsupported", "{shown}");
     assert_no_launch(&core);
 }
 
