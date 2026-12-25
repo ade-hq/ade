@@ -55,6 +55,20 @@ The values are as written, except for the temporary folder (`/work`), the stand-
 
 Not recorded: the "Opus is experiencing high load" text, which no case brought about, an overload that arrives inside a stream that has begun, one that only a subagent meets, and a real provider.
 
+## `recorded-limit.jsonl` (ADE-715)
+
+What Claude Code 2.1.358 reports when a subscription's window is used up, recorded on 2026-12-25 on a hosted runner against a stand-in for the service on loopback; 2.1.357 reports the same. The first turn was answered, and the second one met a 429. Each row has the scene, the milliseconds since the start of the client, the hook event or `status_line`, and the fields that ADE reads. Session ids and paths are left out.
+
+| Scene | What stood on the screen, and what was done |
+| --- | --- |
+| `menu_open` | the client's menu, left open |
+| `waits` | "Continuing automatically at ...", left alone |
+| `menu_closed_esc`, `menu_closed_row` | the menu, closed with Esc or with Enter on its first row: a status line with a new `prompt_id` |
+| `wait_cancelled` | the automatic wait, cancelled with Esc: nothing is reported |
+| `letter_in_the_wait` | a background command ended during the automatic wait: a second turn met the limit |
+
+No scene has an `idle_prompt`; the client was watched for 150 s after the last step.
+
 ## The question about the limits (ADE-721)
 
 `question.json` is what Claude Code 2.1.358 answered on Linux to `get_usage` in `--safe-mode`, recorded on 2026-12-24 against a stand-in for the service on loopback. The account, its ids and its numbers belong to the stand-in.

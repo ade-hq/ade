@@ -1,0 +1,63 @@
+{"scene":"menu_open","at_ms":160,"event":"SessionStart","input":{"source":"startup"}}
+{"scene":"menu_open","at_ms":200,"event":"status_line","input":{"prompt_id":null}}
+{"scene":"menu_open","at_ms":8870,"event":"UserPromptSubmit","input":{"prompt_id":"8c487ea7-4dce-449b-b63e-c79e7b18b1ff","prompt":"Say hello"}}
+{"scene":"menu_open","at_ms":8950,"event":"Stop","input":{"prompt_id":"8c487ea7-4dce-449b-b63e-c79e7b18b1ff"}}
+{"scene":"menu_open","at_ms":9250,"event":"status_line","input":{"prompt_id":"8c487ea7-4dce-449b-b63e-c79e7b18b1ff","rate_limits":{"five_hour":{"used_percentage":50,"resets_at":1798147735},"seven_day":{"used_percentage":30,"resets_at":1798579735}}}}
+{"scene":"menu_open","at_ms":11480,"event":"UserPromptSubmit","input":{"prompt_id":"adb14d5f-0367-4978-bebd-7db65c54f879","prompt":"Go on"}}
+{"scene":"menu_open","at_ms":11520,"event":"StopFailure","input":{"prompt_id":"adb14d5f-0367-4978-bebd-7db65c54f879","error":"rate_limit"}}
+{"scene":"menu_open","at_ms":11830,"event":"status_line","input":{"prompt_id":"adb14d5f-0367-4978-bebd-7db65c54f879","rate_limits":{"five_hour":{"used_percentage":100,"resets_at":1798147735},"seven_day":{"used_percentage":30,"resets_at":1798579735}}}}
+{"scene":"menu_open","at_ms":161840,"event":"SessionEnd","input":{"prompt_id":"6d83f84d-84f5-4a36-a544-71446c2c5246","reason":"other"}}
+{"scene":"waits","at_ms":160,"event":"SessionStart","input":{"source":"startup"}}
+{"scene":"waits","at_ms":200,"event":"status_line","input":{"prompt_id":null}}
+{"scene":"waits","at_ms":8890,"event":"UserPromptSubmit","input":{"prompt_id":"6e7048aa-5878-4b66-96ec-5ef1df18d603","prompt":"Say hello"}}
+{"scene":"waits","at_ms":8960,"event":"Stop","input":{"prompt_id":"6e7048aa-5878-4b66-96ec-5ef1df18d603"}}
+{"scene":"waits","at_ms":9030,"event":"PostToolUse","input":{"prompt_id":"6e7048aa-5878-4b66-96ec-5ef1df18d603"}}
+{"scene":"waits","at_ms":9070,"event":"Stop","input":{"prompt_id":"6e7048aa-5878-4b66-96ec-5ef1df18d603"}}
+{"scene":"waits","at_ms":9360,"event":"status_line","input":{"prompt_id":"6e7048aa-5878-4b66-96ec-5ef1df18d603","rate_limits":{"five_hour":{"used_percentage":50,"resets_at":1798147737},"seven_day":{"used_percentage":30,"resets_at":1798579737}}}}
+{"scene":"waits","at_ms":11530,"event":"UserPromptSubmit","input":{"prompt_id":"d047ceb6-9657-4a20-ad8c-32dcf0e2aa6a","prompt":"Go on"}}
+{"scene":"waits","at_ms":11560,"event":"StopFailure","input":{"prompt_id":"d047ceb6-9657-4a20-ad8c-32dcf0e2aa6a","error":"rate_limit"}}
+{"scene":"waits","at_ms":11870,"event":"status_line","input":{"prompt_id":"d047ceb6-9657-4a20-ad8c-32dcf0e2aa6a","rate_limits":{"five_hour":{"used_percentage":100,"resets_at":1798147737},"seven_day":{"used_percentage":30,"resets_at":1798579737}}}}
+{"scene":"waits","at_ms":162000,"event":"SessionEnd","input":{"prompt_id":"d047ceb6-9657-4a20-ad8c-32dcf0e2aa6a","reason":"other"}}
+{"scene":"menu_closed_esc","at_ms":120,"event":"SessionStart","input":{"source":"startup"}}
+{"scene":"menu_closed_esc","at_ms":180,"event":"status_line","input":{"prompt_id":null,"cost":{"total_api_duration_ms":0}}}
+{"scene":"menu_closed_esc","at_ms":8880,"event":"UserPromptSubmit","input":{"prompt_id":"1b0ed405-8759-4b22-82e2-bbd29df07458","prompt":"Say hello"}}
+{"scene":"menu_closed_esc","at_ms":8930,"event":"Stop","input":{"prompt_id":"1b0ed405-8759-4b22-82e2-bbd29df07458"}}
+{"scene":"menu_closed_esc","at_ms":9220,"event":"status_line","input":{"prompt_id":"1b0ed405-8759-4b22-82e2-bbd29df07458","rate_limits":{"five_hour":{"used_percentage":50,"resets_at":1798148342},"seven_day":{"used_percentage":30,"resets_at":1798580342}},"cost":{"total_api_duration_ms":7}}}
+{"scene":"menu_closed_esc","at_ms":11480,"event":"UserPromptSubmit","input":{"prompt_id":"09367872-26e7-4abd-be6f-88c3bdb7f9c5","prompt":"Go on"}}
+{"scene":"menu_closed_esc","at_ms":11510,"event":"StopFailure","input":{"prompt_id":"09367872-26e7-4abd-be6f-88c3bdb7f9c5","error":"rate_limit"}}
+{"scene":"menu_closed_esc","at_ms":11810,"event":"status_line","input":{"prompt_id":"09367872-26e7-4abd-be6f-88c3bdb7f9c5","rate_limits":{"five_hour":{"used_percentage":100,"resets_at":1798148342},"seven_day":{"used_percentage":30,"resets_at":1798580342}},"cost":{"total_api_duration_ms":7}}}
+{"scene":"menu_closed_esc","at_ms":17200,"event":"status_line","input":{"prompt_id":"f4a15117-157d-4132-8faa-f337ffea1470","rate_limits":{"five_hour":{"used_percentage":100,"resets_at":1798148342},"seven_day":{"used_percentage":30,"resets_at":1798580342}},"cost":{"total_api_duration_ms":7}}}
+{"scene":"menu_closed_esc","at_ms":167210,"event":"SessionEnd","input":{"prompt_id":"f4a15117-157d-4132-8faa-f337ffea1470","reason":"other"}}
+{"scene":"menu_closed_row","at_ms":110,"event":"SessionStart","input":{"source":"startup"}}
+{"scene":"menu_closed_row","at_ms":140,"event":"status_line","input":{"prompt_id":null,"cost":{"total_api_duration_ms":0}}}
+{"scene":"menu_closed_row","at_ms":8870,"event":"UserPromptSubmit","input":{"prompt_id":"47af1f81-b2be-4595-af9b-5339d38fb142","prompt":"Say hello"}}
+{"scene":"menu_closed_row","at_ms":8920,"event":"Stop","input":{"prompt_id":"47af1f81-b2be-4595-af9b-5339d38fb142"}}
+{"scene":"menu_closed_row","at_ms":9220,"event":"status_line","input":{"prompt_id":"47af1f81-b2be-4595-af9b-5339d38fb142","rate_limits":{"five_hour":{"used_percentage":50,"resets_at":1798148344},"seven_day":{"used_percentage":30,"resets_at":1798580344}},"cost":{"total_api_duration_ms":8}}}
+{"scene":"menu_closed_row","at_ms":11470,"event":"UserPromptSubmit","input":{"prompt_id":"f8b208e6-3037-40df-945c-f132edae1621","prompt":"Go on"}}
+{"scene":"menu_closed_row","at_ms":11500,"event":"StopFailure","input":{"prompt_id":"f8b208e6-3037-40df-945c-f132edae1621","error":"rate_limit"}}
+{"scene":"menu_closed_row","at_ms":11810,"event":"status_line","input":{"prompt_id":"f8b208e6-3037-40df-945c-f132edae1621","rate_limits":{"five_hour":{"used_percentage":100,"resets_at":1798148344},"seven_day":{"used_percentage":30,"resets_at":1798580344}},"cost":{"total_api_duration_ms":8}}}
+{"scene":"menu_closed_row","at_ms":17150,"event":"status_line","input":{"prompt_id":"1f89a5fe-748b-4778-99db-b760d4203117","rate_limits":{"five_hour":{"used_percentage":100,"resets_at":1798148344},"seven_day":{"used_percentage":30,"resets_at":1798580344}},"cost":{"total_api_duration_ms":8}}}
+{"scene":"menu_closed_row","at_ms":167200,"event":"SessionEnd","input":{"prompt_id":"1f89a5fe-748b-4778-99db-b760d4203117","reason":"other"}}
+{"scene":"wait_cancelled","at_ms":110,"event":"SessionStart","input":{"source":"startup"}}
+{"scene":"wait_cancelled","at_ms":140,"event":"status_line","input":{"prompt_id":null,"cost":{"total_api_duration_ms":0}}}
+{"scene":"wait_cancelled","at_ms":8870,"event":"UserPromptSubmit","input":{"prompt_id":"129c32b2-c76d-4be7-b0a0-55678cde7e27","prompt":"Say hello"}}
+{"scene":"wait_cancelled","at_ms":8920,"event":"Stop","input":{"prompt_id":"129c32b2-c76d-4be7-b0a0-55678cde7e27"}}
+{"scene":"wait_cancelled","at_ms":9220,"event":"status_line","input":{"prompt_id":"129c32b2-c76d-4be7-b0a0-55678cde7e27","rate_limits":{"five_hour":{"used_percentage":50,"resets_at":1798148346},"seven_day":{"used_percentage":30,"resets_at":1798580346}},"cost":{"total_api_duration_ms":9}}}
+{"scene":"wait_cancelled","at_ms":11470,"event":"UserPromptSubmit","input":{"prompt_id":"d5e14f33-e3dd-4773-b780-e3631d391970","prompt":"Go on"}}
+{"scene":"wait_cancelled","at_ms":11500,"event":"StopFailure","input":{"prompt_id":"d5e14f33-e3dd-4773-b780-e3631d391970","error":"rate_limit"}}
+{"scene":"wait_cancelled","at_ms":11800,"event":"status_line","input":{"prompt_id":"d5e14f33-e3dd-4773-b780-e3631d391970","rate_limits":{"five_hour":{"used_percentage":100,"resets_at":1798148346},"seven_day":{"used_percentage":30,"resets_at":1798580346}},"cost":{"total_api_duration_ms":9}}}
+{"scene":"wait_cancelled","at_ms":166870,"event":"SessionEnd","input":{"prompt_id":"d5e14f33-e3dd-4773-b780-e3631d391970","reason":"other"}}
+{"scene":"letter_in_the_wait","at_ms":110,"event":"SessionStart","input":{"source":"startup"}}
+{"scene":"letter_in_the_wait","at_ms":140,"event":"status_line","input":{"prompt_id":null,"cost":{"total_api_duration_ms":0}}}
+{"scene":"letter_in_the_wait","at_ms":8840,"event":"UserPromptSubmit","input":{"prompt_id":"472c313b-7723-47d8-8be3-0de0b426f01f","prompt":"Say hello"}}
+{"scene":"letter_in_the_wait","at_ms":8890,"event":"Stop","input":{"prompt_id":"472c313b-7723-47d8-8be3-0de0b426f01f"}}
+{"scene":"letter_in_the_wait","at_ms":8930,"event":"PostToolUse","input":{"prompt_id":"472c313b-7723-47d8-8be3-0de0b426f01f"}}
+{"scene":"letter_in_the_wait","at_ms":8960,"event":"Stop","input":{"prompt_id":"472c313b-7723-47d8-8be3-0de0b426f01f"}}
+{"scene":"letter_in_the_wait","at_ms":9260,"event":"status_line","input":{"prompt_id":"472c313b-7723-47d8-8be3-0de0b426f01f","rate_limits":{"five_hour":{"used_percentage":50,"resets_at":1798148348},"seven_day":{"used_percentage":30,"resets_at":1798580348}},"cost":{"total_api_duration_ms":23}}}
+{"scene":"letter_in_the_wait","at_ms":11420,"event":"UserPromptSubmit","input":{"prompt_id":"059da130-853b-4527-a3cf-a27a91f42ee5","prompt":"Go on"}}
+{"scene":"letter_in_the_wait","at_ms":11450,"event":"StopFailure","input":{"prompt_id":"059da130-853b-4527-a3cf-a27a91f42ee5","error":"rate_limit"}}
+{"scene":"letter_in_the_wait","at_ms":11760,"event":"status_line","input":{"prompt_id":"059da130-853b-4527-a3cf-a27a91f42ee5","rate_limits":{"five_hour":{"used_percentage":100,"resets_at":1798148348},"seven_day":{"used_percentage":30,"resets_at":1798580348}},"cost":{"total_api_duration_ms":23}}}
+{"scene":"letter_in_the_wait","at_ms":113910,"event":"UserPromptSubmit","input":{"prompt_id":"cbe60698-1176-4085-813e-4dc370d7b4b2","prompt":"<task-notification>\n<task-id>b1kutx6hf</task-id>\n<tool-use-id>toolu_261804091131</tool-use-id>\n<output-file>removed</output-file>\n<status>completed</status>\n<summary>Background command \"Background command\" completed (exit code 0)</summary>\n</task-notification>"}}
+{"scene":"letter_in_the_wait","at_ms":113940,"event":"StopFailure","input":{"prompt_id":"cbe60698-1176-4085-813e-4dc370d7b4b2","error":"rate_limit"}}
+{"scene":"letter_in_the_wait","at_ms":114240,"event":"status_line","input":{"prompt_id":"cbe60698-1176-4085-813e-4dc370d7b4b2","rate_limits":{"five_hour":{"used_percentage":100,"resets_at":1798148348},"seven_day":{"used_percentage":30,"resets_at":1798580348}},"cost":{"total_api_duration_ms":23}}}
+{"scene":"letter_in_the_wait","at_ms":264170,"event":"SessionEnd","input":{"prompt_id":"cbe60698-1176-4085-813e-4dc370d7b4b2","reason":"other"}}

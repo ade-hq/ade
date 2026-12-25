@@ -805,6 +805,189 @@ fn a_write_after_confirmed_idle_blocks_the_idle_stop() {
     assert!(!state.confirmed_idle(Some(NOW + 6001)));
 }
 
+/// When the recorded scenes at a limit begin. Their resets lie more than an hour later.
+const SCENE: i64 = 1_798_144_000_000;
+
+/// The session after what Claude Code reported in a recorded scene (fixtures/claude/README.md)
+/// until this many milliseconds of it.
+fn limit_scene(name: &str, until: i64) -> (tempfile::TempDir, Generation) {
+    let root = tempfile::tempdir().unwrap();
+    let mut state = started(root.path());
+    let mut sent = 0;
+    for row in include_str!("fixtures/claude/recorded-limit.jsonl").lines() {
+        let row: Value = serde_json::from_str(row).unwrap();
+        let (at, event) = (
+            row["at_ms"].as_i64().unwrap(),
+            row["event"].as_str().unwrap(),
+        );
+        if row["scene"] != name || event == "SessionStart" || at > until {
+            continue;
+        }
+        let event = if event == "status_line" {
+            "statusline"
+        } else {
+            event
+        };
+        assert!(report(&mut state, event, row["input"].clone(), SCENE + at));
+        sent += 1;
+    }
+    assert!(sent > 0, "{name} is recorded");
+    (root, state)
+}
+
+#[test]
+fn a_recorded_stop_at_a_limit_proves_itself_once_the_tab_has_been_quiet() {
+    for scene in ["menu_open", "waits"] {
+        let (_root, stopped) = limit_scene(scene, 11_600);
+        assert_eq!(stopped.binding.state, AdapterState::AtLimit);
+        assert_eq!(
+            stopped.stood_at_limit(None, SCENE + 60_000),
+            None,
+            "{scene}"
+        );
+
+        let (_root, state) = limit_scene(scene, 160_000);
+        assert!(state.binding.idle_confirmed_at.is_none(), "{scene}");
+        let input = Some(SCENE + 30_000);
+        for (last_write, at, stood) in [
+            (None, 21_000, false),
+            (None, 22_000, true),
+            (input, 39_000, false),
+            (input, 40_000, true),
+        ] {
+            let found = state.stood_at_limit(last_write, SCENE + at);
+            assert_eq!(found, Some(stood), "{scene}: {last_write:?} at {at}");
+        }
+        // The Enter that began the turn chose nothing.
+        assert!(
+            !state.person_chose_at_limit(Some(SCENE + 11_000)),
+            "{scene}"
+        );
+    }
+}
+
+#[test]
+fn what_a_person_did_at_a_limit_is_their_choice_until_the_next_stop() {
+    for scene in ["menu_closed_esc", "menu_closed_row"] {
+        let (_root, open) = limit_scene(scene, 17_000);
+        assert!(!open.person_chose_at_limit(None), "{scene}");
+        let (_root, closed) = limit_scene(scene, 160_000);
+        assert!(closed.person_chose_at_limit(None), "{scene}");
+        // They can still ask for the move themselves.
+        assert_eq!(closed.stood_at_limit(None, SCENE + 60_000), Some(true));
+    }
+    // Claude Code reports nothing when the person cancels its wait: only the key tells it.
+    let (_root, cancelled) = limit_scene("wait_cancelled", 160_000);
+    assert!(!cancelled.person_chose_at_limit(None));
+    assert!(cancelled.person_chose_at_limit(Some(SCENE + 14_000)));
+
+    let key = Some(SCENE + 60_000);
+    let (_root, first) = limit_scene("letter_in_the_wait", 100_000);
+    assert!(first.person_chose_at_limit(key));
+    let (_root, turn) = limit_scene("letter_in_the_wait", 113_920);
+    assert_eq!(turn.stood_at_limit(None, SCENE + 200_000), None);
+    let (_root, second) = limit_scene("letter_in_the_wait", 160_000);
+    assert!(!second.person_chose_at_limit(key));
+    for (at, stood) in [(124_000, false), (125_000, true)] {
+        assert_eq!(second.stood_at_limit(None, SCENE + at), Some(stood), "{at}");
+    }
+}
+
+#[test]
+fn a_stop_at_a_limit_without_its_own_full_status_line_proves_nothing() {
+    type Reports = Vec<(&'static str, Value)>;
+    let stop = |prompt: Option<&str>| {
+        let body = json!({"error": "rate_limit", "prompt_id": prompt});
+        ("StopFailure", body)
+    };
+    let line = |prompt: &str, used: u8, reset: i64| {
+        let window = json!({"used_percentage": used, "resets_at": NOW / 1000 + reset});
+        let body = json!({"prompt_id": prompt, "rate_limits": {"five_hour": window}});
+        ("statusline", body)
+    };
+    let notice = |kind: &str| ("Notification", json!({"notification_type": kind}));
+    let sent = |reports: Reports| {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = started(root.path());
+        for (event, body) in reports {
+            assert!(report(&mut state, event, body, NOW));
+        }
+        state
+    };
+    let proof = |reports: Reports| sent(reports).stood_at_limit(None, NOW + 60_000);
+    let proved = || vec![stop(Some("turn")), line("turn", 100, 3600)];
+    let then = |event, body| {
+        let mut reports = proved();
+        reports.push((event, body));
+        reports
+    };
+
+    assert_eq!(proof(proved()), Some(true));
+    for (what, reports) in [
+        (
+            "only before the stop",
+            vec![line("turn", 100, 3600), stop(Some("turn"))],
+        ),
+        ("no turn named", vec![stop(None), line("turn", 100, 3600)]),
+        (
+            "another turn's line",
+            vec![stop(Some("turn")), line("other", 100, 3600)],
+        ),
+        (
+            "room left",
+            vec![stop(Some("turn")), line("turn", 99, 3600)],
+        ),
+        (
+            "a reset that has passed",
+            vec![stop(Some("turn")), line("turn", 100, -1)],
+        ),
+        ("room later", {
+            let (event, body) = line("turn", 40, 3600);
+            then(event, body)
+        }),
+        (
+            "a new turn",
+            then("UserPromptSubmit", json!({"prompt": "Go on"})),
+        ),
+        (
+            "a tool that ended",
+            then("PostToolUse", json!({"tool_name": "Bash"})),
+        ),
+        (
+            "a request",
+            then("PermissionRequest", json!({"tool_name": "Bash"})),
+        ),
+        ("a turn that ended", then("Stop", json!({}))),
+        ("the client goes on", {
+            let (event, body) = notice("quota_auto_resume_fired");
+            then(event, body)
+        }),
+    ] {
+        assert_eq!(proof(reports), None, "{what}");
+    }
+    for kind in [
+        "idle_prompt",
+        "quota_auto_resume_stale",
+        "quota_auto_resume_disabled",
+    ] {
+        let (event, body) = notice(kind);
+        assert_eq!(proof(then(event, body)), Some(true), "{kind}");
+    }
+
+    // The core keeps the proof with the generation, and one stored before it had none.
+    let state = sent(proved());
+    let mut stored = serde_json::to_value(&state).unwrap();
+    let read = |stored: &Value| serde_json::from_value::<Generation>(stored.clone()).unwrap();
+    let later = NOW + 60_000;
+    assert_eq!(read(&stored).stood_at_limit(None, later), Some(true));
+    stored
+        .as_object_mut()
+        .unwrap()
+        .remove("limit_stop")
+        .unwrap();
+    assert_eq!(read(&stored).stood_at_limit(None, later), None);
+}
+
 #[cfg(feature = "sandbox")]
 mod compaction {
     use std::{

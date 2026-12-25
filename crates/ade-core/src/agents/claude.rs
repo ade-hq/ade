@@ -2,6 +2,7 @@
 
 pub mod carry;
 mod launch;
+mod limit_stop;
 pub(crate) mod managed_package;
 mod status_line;
 mod turn;
@@ -34,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use self::limit_stop::LimitStop;
 use super::{
     managed::Permission,
     overload::{FailedTurn, Overload},
@@ -322,6 +324,9 @@ pub struct Generation {
     /// that comes first (accounts.md 5.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) quota_mark: Option<i64>,
+    /// Claude Code: its last stop at a limit, while nothing of its own has come after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) limit_stop: Option<LimitStop>,
     /// The state the generation ended in; `None` when an older core ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ended_in: Option<AdapterState>,
@@ -405,6 +410,7 @@ impl Generation {
             quota_reset: None,
             limit_input: None,
             quota_mark: None,
+            limit_stop: None,
             ended_in: None,
             continuation: None,
             session_model: None,
@@ -562,6 +568,9 @@ impl Generation {
             && kind == Some("idle_prompt");
         if hook && (!idle || report.truncated) {
             self.binding.idle_confirmed_at = None;
+        }
+        if hook && event != Some("Notification") {
+            self.limit_stop = None;
         }
         // Before the truncated reports are dropped: a long last message cuts
         // a `Stop` down to its name, and the turn is over all the same.
@@ -758,6 +767,9 @@ impl Generation {
             _ => return,
         };
         self.state(state, at);
+        self.limit_stop = (state == AtLimit)
+            .then(|| LimitStop::of(&report.payload, at))
+            .flatten();
         if state == AtLimit
             && let Some((since, _)) = &self.notice_limit
         {
@@ -794,20 +806,25 @@ impl Generation {
         {
             self.binding.effort = Some(effort.into());
         }
+        let resets_at = ["five_hour", "seven_day"]
+            .into_iter()
+            .filter_map(|key| {
+                let window = &body.get("rate_limits")?[key];
+                if window["used_percentage"].as_f64()? < 100.0 {
+                    return None;
+                }
+                window["resets_at"]
+                    .as_i64()?
+                    .checked_mul(1000)
+                    .filter(|reset| *reset > at)
+            })
+            .max();
+        if let Some(stop) = &mut self.limit_stop {
+            let prompt = body.get("prompt_id").and_then(Value::as_str);
+            stop.status_line(prompt, resets_at.is_some(), at);
+        }
         if self.binding.state == AdapterState::AtLimit
-            && let Some(resets_at) = ["five_hour", "seven_day"]
-                .into_iter()
-                .filter_map(|key| {
-                    let window = &body.get("rate_limits")?[key];
-                    if window["used_percentage"].as_f64()? < 100.0 {
-                        return None;
-                    }
-                    window["resets_at"]
-                        .as_i64()?
-                        .checked_mul(1000)
-                        .filter(|reset| *reset > at)
-                })
-                .max()
+            && let Some(resets_at) = resets_at
         {
             let resets_at = Some(timestamp(resets_at));
             // Only now is it known whether a turn of the client's own failed at another limit.
@@ -877,6 +894,7 @@ impl Generation {
         }
         self.binding.idle_confirmed_at = None;
         self.binding.limit = None;
+        self.limit_stop = None;
         self.state(AdapterState::Ended, at);
     }
 
