@@ -5428,33 +5428,43 @@ function wholeRows(box: Element): number {
   }).length;
 }
 
+/** The model list of a new role's form, open in the smallest window. */
+async function openSmallList(
+  page: Page,
+  language: Language,
+  options: Result<"account.model_options">,
+) {
+  const form = await openPlanForm(
+    page,
+    "new role",
+    language,
+    {
+      previews: { new: claudeByPlan, resume: claudeByPlan },
+      models: { ...models, [claude.id]: options },
+    },
+    800,
+  );
+  await page.setViewportSize({ width: 800, height: 600 });
+  // The plan's own item names the account too and stands above it.
+  await form.account.click();
+  await page.getByRole("option", { name: claude.label }).last().click();
+  await expect(form.model).toBeEnabled();
+  await form.model.click();
+  const list = page.getByRole("listbox", {
+    name: catalogs[language].modelPicker.model,
+    exact: true,
+  });
+  await expect(list).toBeVisible();
+  return list;
+}
+
 for (const language of ["ru", "en"] as const)
   for (const refreshable of [true, false])
     test(`At the smallest window three models stand whole under the documented names, ${refreshable ? "with" : "without"} a refresh, ${language}`, async ({
       page,
     }) => {
       const words = catalogs[language].modelPicker;
-      const form = await openPlanForm(
-        page,
-        "new role",
-        language,
-        {
-          previews: { new: claudeByPlan, resume: claudeByPlan },
-          models: { ...models, [claude.id]: documented(refreshable) },
-        },
-        800,
-      );
-      await page.setViewportSize({ width: 800, height: 600 });
-      // The plan's own item names the account too and stands above it.
-      await form.account.click();
-      await page.getByRole("option", { name: claude.label }).last().click();
-      await expect(form.model).toBeEnabled();
-      await form.model.click();
-      const list = page.getByRole("listbox", {
-        name: words.model,
-        exact: true,
-      });
-      await expect(list).toBeVisible();
+      const list = await openSmallList(page, language, documented(refreshable));
       await expect
         .poll(() => list.evaluate(wholeRows))
         .toBeGreaterThanOrEqual(3);
@@ -5473,11 +5483,10 @@ for (const language of ["ru", "en"] as const)
       if (!refreshable) return;
 
       // The refresh on opening brought nothing and says nothing on the screen.
-      const failed = page
-        .locator(".model-catalog-footer [role=status] > div")
-        .filter({ hasText: words.refreshFailed });
+      const failed = page.locator(".model-catalog-unrefreshed[data-said]");
       await expect(failed).toHaveCount(0);
       await refresh.click();
+      await expect(failed).toHaveText(words.refreshFailed);
       await expect(failed).toBeInViewport({ ratio: 1 });
       // Said once: the line on the screen is the one a screen reader hears.
       await expect(page.getByText(words.refreshFailed)).toHaveCount(1);
@@ -5488,4 +5497,55 @@ for (const language of ["ru", "en"] as const)
       await expect(list).toBeHidden();
       await expect(failed).toBeVisible();
       await expect(page.getByText(words.refreshFailed)).toHaveCount(1);
+    });
+
+/** A list that Claude Code gave `age` milliseconds ago, whose default row takes two lines. */
+const kept = (age: number): Result<"account.model_options"> => ({
+  ...documented(true),
+  default_model: "claude-opus-5-6",
+  models: (
+    [
+      ["opus", "claude-opus-5-6"],
+      ["sonnet", "claude-sonnet-5-6"],
+      ["haiku", "claude-haiku-5-5"],
+      ["fable", "claude-fable-5-2"],
+    ] as const
+  ).map(([id, resolved_id]) => ({
+    id,
+    resolved_id,
+    output_micros_per_mtok: null,
+    efforts: null,
+  })),
+  catalog: {
+    ...documented(true).catalog!,
+    source: "vendor_client",
+    fetched_at: new Date(Date.now() - age).toISOString(),
+  },
+});
+
+for (const language of ["ru", "en"] as const)
+  for (const [read, age] of [
+    ["today", 60_000],
+    ["on another day", 30 * 3_600_000],
+  ] as const)
+    test(`At the smallest window a failed refresh leaves three models whole, a list read ${read}, ${language}`, async ({
+      page,
+    }) => {
+      const words = catalogs[language].modelPicker;
+      const list = await openSmallList(page, language, kept(age));
+      const refresh = page.getByRole("button", {
+        name: words.refresh,
+        exact: true,
+      });
+      await expect(refresh).toBeInViewport({ ratio: 1 });
+      await expect
+        .poll(() => list.evaluate(wholeRows))
+        .toBeGreaterThanOrEqual(3);
+      await refresh.click();
+      const failed = page.locator(".model-catalog-unrefreshed[data-said]");
+      await expect(failed).toHaveText(words.refreshFailed);
+      await expect(failed).toBeInViewport({ ratio: 1 });
+      await expect
+        .poll(() => list.evaluate(wholeRows))
+        .toBeGreaterThanOrEqual(3);
     });

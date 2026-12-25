@@ -168,6 +168,15 @@ export function ModelPicker(props: {
             {props.live?.refreshing() ? text.refreshing : text.refresh}
           </button>
         </Show>
+        {/* Beside the button, which is tall enough for its two lines, so a
+            low window loses no row of the list to it. */}
+        <span
+          role="status"
+          class="model-catalog-unrefreshed"
+          data-said={props.live?.unrefreshed() ? "" : undefined}
+        >
+          {props.live?.unrefreshed() ? text.refreshFailed : ""}
+        </span>
       </div>
       <div role="status">
         <Show when={source() && catalog()?.status === "offline"}>
@@ -181,10 +190,8 @@ export function ModelPicker(props: {
         >
           <div>{text.tryLater}</div>
         </Show>
-        <Show when={props.live?.unrefreshed()}>
-          <div>{text.refreshFailed}</div>
-        </Show>
-        {/* The line above says it where there is one, so it is said once. */}
+        {/* The sentence beside the button says it where it stands, so it is
+            said once. */}
         <span class="visually-hidden">
           {props.live?.unrefreshed() ? "" : refreshNotice()}
         </span>
