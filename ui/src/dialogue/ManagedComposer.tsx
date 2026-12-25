@@ -2,7 +2,6 @@ import {
   For,
   Show,
   createEffect,
-  createMemo,
   createSignal,
   createUniqueId,
 } from "solid-js";
@@ -40,13 +39,6 @@ export function ManagedComposer(props: {
   const fieldId = createUniqueId();
   const [draft, setDraft] = createSignal<Draft>(readDraft(key));
   const [view, setView] = createSignal<TurnStatus>();
-  const waiting = createMemo(() => {
-    const rows = view()?.waiting ?? [];
-    return [
-      ...rows.filter((row) => !row.previous),
-      ...rows.filter((row) => row.previous),
-    ];
-  });
   const [sending, setSending] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
   const [checked, setChecked] = createSignal<string>();
@@ -330,57 +322,59 @@ export function ManagedComposer(props: {
         </Show>
       </div>
       <Show when={view()?.waiting}>
-        <ul class="managed-waiting" aria-label={text.waiting}>
-          <For each={waiting()} keyed={(message) => message.id}>
-            {(message, index) => (
-              <li data-previous={message().previous ? "" : undefined}>
-                <Show
-                  when={message().previous && !waiting()[index() - 1]?.previous}
-                >
-                  <p class="managed-previous">
-                    <strong>{text.previous}</strong> {text.previousHint}
-                  </p>
-                </Show>
-                <span id={`${fieldId}-${message().id}`}>
-                  {message().full_text ?? message().text}
-                  {message().cut && !message().full_text ? "…" : ""}
-                </span>
-                <Show when={message().previous}>
-                  <button
-                    type="button"
-                    class="quiet"
-                    aria-describedby={`${fieldId}-${message().id}`}
-                    disabled={
-                      sending() ||
-                      Boolean(taking()) ||
-                      !live() ||
-                      !view()?.online
-                    }
-                    onClick={() =>
-                      void change({
-                        kind: "send_waiting",
-                        id: message().id,
-                      })
-                    }
-                  >
-                    {text.send}
-                  </button>
-                </Show>
-                <button
-                  type="button"
-                  class="quiet"
-                  aria-describedby={`${fieldId}-${message().id}`}
-                  disabled={sending() || Boolean(taking())}
-                  onClick={() =>
-                    takeBack(message().id, Boolean(message().previous))
-                  }
-                >
-                  {text.withdraw}
-                </button>
-              </li>
-            )}
-          </For>
-        </ul>
+        {(waiting) => (
+          <>
+            <Show when={waiting().some((message) => message.previous)}>
+              <p class="managed-previous">
+                <strong>{text.previous}</strong> {text.previousHint}
+              </p>
+            </Show>
+            <ul class="managed-waiting" aria-label={text.waiting}>
+              <For each={waiting()} keyed={(message) => message.id}>
+                {(message) => (
+                  <li data-previous={message().previous ? "" : undefined}>
+                    <span id={`${fieldId}-${message().id}`}>
+                      {message().full_text ?? message().text}
+                      {message().cut && !message().full_text ? "…" : ""}
+                    </span>
+                    <Show when={message().previous}>
+                      <button
+                        type="button"
+                        class="quiet"
+                        aria-describedby={`${fieldId}-${message().id}`}
+                        disabled={
+                          sending() ||
+                          Boolean(taking()) ||
+                          !live() ||
+                          !view()?.online
+                        }
+                        onClick={() =>
+                          void change({
+                            kind: "send_waiting",
+                            id: message().id,
+                          })
+                        }
+                      >
+                        {text.send}
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      class="quiet"
+                      aria-describedby={`${fieldId}-${message().id}`}
+                      disabled={sending() || Boolean(taking())}
+                      onClick={() =>
+                        takeBack(message().id, Boolean(message().previous))
+                      }
+                    >
+                      {text.withdraw}
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </>
+        )}
       </Show>
       <Show when={view()?.current?.state === "unknown" && view()?.online}>
         <button

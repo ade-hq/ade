@@ -25,7 +25,7 @@ use crate::{
         waits::{Asked, Reset},
     },
     ipc::{error, internal},
-    store::{Episode, account_plan::AccountPlanMode},
+    store::Episode,
     supervisor::{Service, timestamp},
     wire::{
         agents::{
@@ -176,50 +176,6 @@ pub(super) fn prepare_launch(
         ));
     }
     plan.use_managed_dialogue(prompt).map_err(|_| internal())
-}
-
-/// The hold describes a possible move. Only the picker checks today's room.
-fn may_move(store: &Store, row: &TerminalRecord) -> Result<bool> {
-    let Some(project) = &row.project_id else {
-        return Ok(false);
-    };
-    let saved = store
-        .project_account_plan(project)
-        .map_err(super::store_failure)?;
-    if !saved.plan.auto_move
-        || store
-            .active_move_block(&row.id)
-            .map_err(super::store_failure)?
-            .is_some()
-    {
-        return Ok(false);
-    }
-    let Some(source) = store
-        .claude_account(&row.id, row.generation)
-        .map_err(super::store_failure)?
-    else {
-        return Ok(false);
-    };
-    let managed = saved.mode == AccountPlanMode::Managed;
-    let client = if managed {
-        store.chosen_client(&row.id).map_err(super::store_failure)?
-    } else {
-        Some(source.client)
-    };
-    let other = |id: &str, candidate: Option<AccountClient>| {
-        id != source.account_id && client.is_none_or(|chosen| candidate == Some(chosen))
-    };
-    Ok(saved
-        .plan
-        .allowed
-        .iter()
-        .any(|entry| other(&entry.account.account_id, entry.account.client))
-        || managed
-            && saved
-                .plan
-                .overflow
-                .iter()
-                .any(|entry| other(&entry.account_id, entry.client)))
 }
 
 impl Manager {
@@ -427,7 +383,19 @@ impl Manager {
                 return Ok(queue.view(id, false));
             }
             let adapter = adapter.ok_or_else(internal)?;
-            (adapter, ended, may_move(&store, &row)?)
+            let may_move = match &row.project_id {
+                Some(project) => {
+                    store
+                        .moves_by_itself(project)
+                        .map_err(super::store_failure)?
+                        && store
+                            .active_move_block(&row.id)
+                            .map_err(super::store_failure)?
+                            .is_none()
+                }
+                None => false,
+            };
+            (adapter, ended, may_move)
         };
         if let Some(process) = session
             .running()
