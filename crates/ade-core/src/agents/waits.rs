@@ -107,6 +107,9 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
     {
         wait = None;
     }
+    if let Some(first) = unread(store, tab)? {
+        return Ok(Some(first));
+    }
     if matches!(
         &wait,
         Some(Waits {
