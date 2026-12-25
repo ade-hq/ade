@@ -121,7 +121,7 @@ function RowMetadata(props: { row: EngineRow; brief?: boolean }) {
         {props.row.install === "staged" &&
         props.row.version &&
         props.row.failure
-          ? text.updateFailed
+          ? text.install.staged
           : text.install[props.row.install]}
       </span>
       <Show when={!props.brief && props.row.version}>

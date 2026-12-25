@@ -201,9 +201,6 @@ fn refusal(
         if !host.amdgpu {
             return Some(EngineRefusal::AmdgpuUnavailable);
         }
-        if !host.kfd_access {
-            return Some(EngineRefusal::KfdAccess);
-        }
     }
     if route.engine != EngineId::Vllm {
         return None;
@@ -672,6 +669,9 @@ impl Engines {
             _ => (None, None),
         };
         if *command == EngineCommand::Install {
+            if !row.cpu_fallback {
+                return Err(unsupported(engine, backend, None));
+            }
             return self.install(runtime, engine);
         }
         let pointer = if given.is_some() {
@@ -706,7 +706,7 @@ impl Engines {
                 let card = devices
                     .iter()
                     .filter(|device| device.backends.contains(&backend))
-                    .max_by_key(|device| device.total_bytes)
+                    .min_by_key(|device| device.total_bytes)
                     .ok_or_else(|| {
                         refused_placement(
                             pointer,
@@ -1116,7 +1116,7 @@ impl<A: Adapter> Served<A> {
             let update = current.starting_update.take();
             current.failed_update = result.is_err() && update.is_some();
             if current.failed_update {
-                current.rejected = update;
+                current.rejected = None;
             }
             current.failure = result.err();
         });
