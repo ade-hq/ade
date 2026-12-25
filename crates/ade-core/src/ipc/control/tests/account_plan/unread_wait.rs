@@ -17,6 +17,8 @@ const MINUTE: i64 = 60_000;
 const IDLE: i64 = 61_000;
 /// More than two looks of the core at a tab, which come once a second.
 const TWO_LOOKS: Duration = Duration::from_millis(2_500);
+/// How long the core has to mark the letters of an answered inbox as read.
+const READ_BOUND: Duration = Duration::from_secs(10);
 
 struct Worker {
     owner: Client,
@@ -132,6 +134,23 @@ impl Worker {
         let (mut inbox, _) = core.capability(&self.launch).await;
         let read = inbox.req("mail.inbox", json!({})).await;
         assert_ne!(ok(&read)["messages"], json!([]), "{read}");
+        // The core marks a letter as read once its answer is written.
+        let until = Instant::now() + READ_BOUND;
+        loop {
+            let queued = {
+                let shared = core.service().store_handle().unwrap();
+                let store = shared.lock().unwrap();
+                store.role_queued_mail(&self.role).unwrap()
+            };
+            if queued.is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "still queued after {READ_BOUND:?}: {queued:#?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// The tab after the core's look at it at this time.
