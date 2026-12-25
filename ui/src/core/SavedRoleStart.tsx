@@ -20,9 +20,9 @@ import {
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
 import { accountName } from "./launch-account";
-import { ErrorMessage } from "./parts";
+import { ErrorMessage, useCore } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
-import type { WaitingLaunch } from "./waiting-launch";
+import { awaitsSignIn, watchPanel, type WaitingLaunch } from "./waiting-launch";
 
 /** The role already exists. Ask for an account on its saved client before its first start. */
 export function SavedRoleStart(props: {
@@ -32,10 +32,11 @@ export function SavedRoleStart(props: {
   launch: WaitingLaunch;
 }) {
   const { controls, launch } = props;
+  const core = useCore();
   const id = createUniqueId();
   const [attempt, recheck] = createSignal(0);
   const [result, setResult] = createSignal<
-    { label: string } | { error: unknown } | null
+    { id: string; label: string } | { error: unknown } | null
   >(null);
   const [setup, setSetup] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
@@ -79,7 +80,10 @@ export function SavedRoleStart(props: {
         const account = input.listed.find(
           (account) => account.id === input.plannedAccount,
         );
-        setResult({ label: accountName(input.accounts, input.plannedAccount) });
+        setResult({
+          id: input.plannedAccount,
+          label: accountName(input.accounts, input.plannedAccount),
+        });
         if (setup() && account && signedIn(account)) close();
         return;
       }
@@ -88,7 +92,7 @@ export function SavedRoleStart(props: {
       void accounts.resolve({ role_id, client, project_id, account_id }).then(
         ({ account }) => {
           if (!live) return;
-          setResult({ label: account.label });
+          setResult({ id: account.id, label: account.label });
           if (setup() && signedIn(account)) close();
         },
         (error: unknown) => {
@@ -126,9 +130,48 @@ export function SavedRoleStart(props: {
       .filter((account) => account.client === props.role.client) ?? [];
   const offerChoice = () =>
     accountChoice() ||
-    (problem()?.need !== "install" &&
+    (!launch.naming() &&
+      problem()?.need !== "install" &&
       accountsHere().length >
         (problem() || (launch.planned() && !launch.account()) ? 0 : 1));
+  /** The account this card would start on, or the one its refusal names. */
+  const unsigned = () => {
+    const checked = result();
+    const accounts = controls.accounts();
+    if (!checked || !accounts) return false;
+    const error = "error" in checked ? checked.error : null;
+    const id =
+      "id" in checked
+        ? checked.id
+        : error instanceof CoreError
+          ? error.payload.details?.account_id
+          : undefined;
+    const account = accounts.list().find((account) => account.id === id);
+    return !!account && awaitsSignIn(core, account);
+  };
+  /** What stands in place of «Запустить», and the button that opens the way out of it. */
+  const stopped = () => {
+    if (unsigned())
+      return {
+        line: strings.accounts.signInLeft,
+        label: strings.accounts.signInButton,
+      };
+    const blocked = problem();
+    return (
+      blocked && {
+        line: problemText(blocked.error, controls.accounts()?.list()),
+        label: setupLabel(blocked.need),
+      }
+    );
+  };
+  const panelActions = () => {
+    const accounts = controls.accounts();
+    return accounts && watchPanel(accounts);
+  };
+  function openSetup() {
+    setSetup(true);
+    onSettled(() => document.getElementById(id)?.focus());
+  }
   function close() {
     setSetup(false);
     onSettled(() => button?.focus());
@@ -157,6 +200,23 @@ export function SavedRoleStart(props: {
           </p>
         }
       >
+        <Match when={stopped()}>
+          {(blocked) => (
+            <>
+              <p class="muted">{blocked().line}</p>
+              <button
+                ref={(element) => (button = element)}
+                type="button"
+                class="ov-button"
+                aria-expanded={setup() ? "true" : "false"}
+                aria-controls={setup() ? id : undefined}
+                onClick={openSetup}
+              >
+                {blocked().label}
+              </button>
+            </>
+          )}
+        </Match>
         <Match when={ready()}>
           {(account) => (
             <>
@@ -174,28 +234,6 @@ export function SavedRoleStart(props: {
                 onClick={() => launch.start(accountChoice())}
               >
                 {strings.team.roster.live.startShort}
-              </button>
-            </>
-          )}
-        </Match>
-        <Match when={problem()}>
-          {(blocked) => (
-            <>
-              <p class="muted">
-                {problemText(blocked().error, controls.accounts()?.list())}
-              </p>
-              <button
-                ref={(element) => (button = element)}
-                type="button"
-                class="ov-button"
-                aria-expanded={setup() ? "true" : "false"}
-                aria-controls={setup() ? id : undefined}
-                onClick={() => {
-                  setSetup(true);
-                  onSettled(() => document.getElementById(id)?.focus());
-                }}
-              >
-                {setupLabel(blocked().need)}
               </button>
             </>
           )}
@@ -220,7 +258,7 @@ export function SavedRoleStart(props: {
         <ClientSetup
           id={id}
           client={props.role.client}
-          actions={controls.accounts()}
+          actions={panelActions()}
           onClose={close}
           savedRole
         />

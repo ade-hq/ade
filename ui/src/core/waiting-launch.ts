@@ -1,10 +1,14 @@
 // What a press on a role that waits for its first start would start, in a project with a plan
 // (accounts.md 3.4). Its row in the project's list and in the common one say the same.
-import { createSignal } from "solid-js";
+import { createEffect, createSignal, onSettled } from "solid-js";
 import { usePlanMode } from "../accounts/AccountPlanStatus";
-import type { Common_AdapterRole } from "../ipc/wire.generated";
+import { reportedKind } from "../accounts/clients";
+import type { AccountActions, CoreActions } from "../data/projects-source";
+import { CoreError } from "../ipc/client";
+import type { Common_Account, Common_AdapterRole } from "../ipc/wire.generated";
 import type { Hold } from "../shell/press";
 import { strings } from "../strings";
+import { signedIn } from "../wizard/creation";
 import {
   accountName,
   createLaunchPreview,
@@ -19,10 +23,91 @@ import {
   shownArgs,
   unnamedReason,
 } from "./launch-account";
+import { useCore } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { rosterModel } from "./roster-model";
 
 export type WaitingLaunch = ReturnType<typeof createWaitingLaunch>;
+
+/** The accounts a card's panel has created. */
+const [addedHere, setAddedHere] = createSignal<ReadonlySet<string>>(new Set());
+/** By account, the last sign-in tab opened from a card's panel. */
+const [signIns, setSignIns] = createSignal<ReadonlyMap<string, string>>(
+  new Map(),
+);
+const watched = new WeakMap<AccountActions, AccountActions>();
+/** Sign-in tabs the page's list has shown: one that is no longer there was closed. */
+const seenTabs = new Set<string>();
+
+/** The accounts as a card's panel gets them: what it creates and signs in to is remembered. */
+export function watchPanel(accounts: AccountActions) {
+  const known = watched.get(accounts);
+  if (known) return known;
+  const note = (account: string, tab: unknown) => {
+    if (typeof tab === "string")
+      setSignIns((tabs) => new Map(tabs).set(account, tab));
+  };
+  const wrapped: AccountActions = {
+    ...accounts,
+    async create(args, track) {
+      const account = await accounts.create(args, track);
+      setAddedHere((ids) => new Set(ids).add(account.id));
+      return account;
+    },
+    async signIn(account, track) {
+      try {
+        const tab = await accounts.signIn(account, track);
+        note(account, tab);
+        return tab;
+      } catch (error) {
+        // The tab is already running: the panel shows that one.
+        if (error instanceof CoreError && error.code === "conflict")
+          note(account, error.payload.details.terminal_id);
+        throw error;
+      }
+    },
+  };
+  watched.set(accounts, wrapped);
+  return wrapped;
+}
+
+/**
+ * The person went through a sign-in and its tab has ended or been closed. Whatever the client then
+ * says, or if it says nothing, the account is like any other nobody has checked. A tab not yet seen
+ * has not ended: `signIn` may answer before the list has it.
+ */
+function wentThroughSignIn(core: CoreActions | undefined, account: string) {
+  const tab = signIns().get(account);
+  if (!tab) return false;
+  const listed = core?.terminal(tab);
+  if (!listed) return seenTabs.has(tab);
+  seenTabs.add(tab);
+  return listed.state === "exited" || listed.state === "lost";
+}
+
+/**
+ * Added here, and its sign-in is still to be done (ADE-809). An older account nobody has checked
+ * may well be signed in and starts. So does OpenCode's, whose local models need no sign-in
+ * (accounts.md 1.5), and an account with no sign-in to offer: a key, or Antigravity. A sign-in
+ * gone through counts only while the client says nothing: a confirmed sign-out still waits.
+ */
+export function awaitsSignIn(
+  core: CoreActions | undefined,
+  account: Common_Account,
+) {
+  return (
+    addedHere().has(account.id) &&
+    !signedIn(account) &&
+    !(
+      account.sign_in.state === "unknown" && wentThroughSignIn(core, account.id)
+    ) &&
+    (account.client === "claude_code" ||
+      account.client === "codex" ||
+      account.client === "qwen_code") &&
+    account.kind === "subscription" &&
+    reportedKind(account.sign_in) === "subscription"
+  );
+}
 
 /** Start a saved, waiting role from any of its launch controls. */
 export function startWaitingRole(
@@ -55,8 +140,10 @@ export function createWaitingLaunch(
   controls: ProjectTerminalActions,
   role: () => Common_AdapterRole,
   hold: Hold,
-  keepClient = false,
+  keepClient: boolean | (() => boolean) = false,
 ) {
+  const keeps = () =>
+    typeof keepClient === "function" ? keepClient() : keepClient;
   const [asked, setAsked] = createSignal(0);
   const planMode = usePlanMode({
     actions: controls.accounts,
@@ -71,7 +158,7 @@ export function createWaitingLaunch(
             project_id: controls.projectId(),
             role_id: role().id,
             session: "new",
-            ...(keepClient ? { client: role().client } : {}),
+            ...(keeps() ? { client: role().client } : {}),
             ...namedArgs(role()),
           }
         : undefined,
@@ -166,8 +253,50 @@ export function createWaitingLaunch(
       }
       startWaitingRole(controls, role(), undefined, {
         ...(picked ? { account_id: picked } : shownArgs(preview())),
-        ...(keepClient ? { client_chosen: true } : {}),
+        ...(keeps() ? { client_chosen: true } : {}),
       });
     },
   };
+}
+
+/**
+ * The launch of a row in the project's list. `asks`: the row asks for an account before the first
+ * start, as the PM's always does. Another's does once no account can start it: the plan names
+ * none, of any client, and the registry has none for its client, or what there is still awaits the
+ * sign-in. It then stays so, and the account panel outlives the account it adds. `place`: the row
+ * on the screen.
+ */
+export function createListLaunch(
+  controls: ProjectTerminalActions,
+  role: () => Common_AdapterRole,
+  hold: Hold,
+  place: () => HTMLElement | undefined,
+) {
+  const core = useCore();
+  const [asks, setAsks] = createSignal(role().key === "pm");
+  const launch = createWaitingLaunch(controls, role, hold, asks);
+  createEffect(
+    () => {
+      const accounts = controls.accounts();
+      if (!accounts || asks() || launch.naming()) return false;
+      const named = launch.account();
+      return !accounts
+        .list()
+        .some(
+          (account) =>
+            (named ? account.id === named : account.client === role().client) &&
+            !awaitsSignIn(core, account),
+        );
+    },
+    (lacks) => {
+      if (!lacks) return;
+      const start = () =>
+        place()?.querySelector<HTMLElement>("[data-waiting-start]");
+      // The way to the role may have put the focus on the button that goes now.
+      const focused = !!start() && start() === document.activeElement;
+      setAsks(true);
+      if (focused) onSettled(() => start()?.focus());
+    },
+  );
+  return { launch, asks };
 }
