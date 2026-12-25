@@ -598,6 +598,9 @@ impl Engines {
         // `stop` and `cancel_install` skip steps 2, 3 and 5: they start nothing.
         match command {
             EngineCommand::Stop => {
+                if let Some(refusal) = row.refusal {
+                    return Err(unsupported("local_engine", engine, backend, Some(refusal)));
+                }
                 self.stop(runtime, engine);
                 return Ok(());
             }
@@ -770,9 +773,10 @@ impl Engines {
         }
         let platform = host.platform?;
         let id = engine_id(engine);
-        let route = routes(platform)
-            .iter()
-            .find(|route| route.engine == id && route.backend == Some(backend))?;
+        let route = routes(platform).iter().find(|route| {
+            route.engine == id
+                && (route.backend == Some(backend) || backend == EngineBackend::Cuda13)
+        })?;
         Some(Row {
             cpu_fallback: route.cpu_fallback,
             verified: false,
