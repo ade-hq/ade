@@ -177,6 +177,8 @@ function AgentRow(props: {
   onPick: (patch: Partial<AgentPick>) => void;
   /** An added role can leave the team again. */
   onRemove?: () => void;
+  /** How many added roles have left: each may have moved this row to another. */
+  removed?: number;
   accounts: readonly Common_Account[];
   choice: ClientChoice;
   actions: AccountActions | null;
@@ -186,11 +188,9 @@ function AgentRow(props: {
   open?: boolean;
 }) {
   const [open, setOpen] = createSignal(untrack(() => props.open === true));
-  const [local, setLocal] = createSignal(
-    untrack(() => Boolean(props.pick.local)),
-  );
+  // Read from the pick each time: a row shows another role once one above left.
+  const local = () => Boolean(props.pick.local);
   const source = strings.terminal.single.local.source;
-  const initial = untrack(() => props.pick.local);
   const ids = {
     fields: createUniqueId(),
     client: createUniqueId(),
@@ -288,20 +288,40 @@ function AgentRow(props: {
                 checked={local()}
                 disabled={props.busy}
                 onChange={(enabled) => {
-                  setLocal(enabled);
-                  props.onPick({
-                    local: enabled ? { address: "", model: "" } : undefined,
-                    client: "open_code2",
+                  const { client, account, model, effort, before } = props.pick;
+                  const none = {
+                    client: "open_code2" as const,
                     account: "",
                     model: "",
                     effort: "",
-                  });
+                  };
+                  props.onPick(
+                    enabled
+                      ? {
+                          local: { address: "", model: "" },
+                          before: {
+                            client,
+                            account,
+                            model,
+                            effort: effort ?? "",
+                          },
+                          ...none,
+                        }
+                      : {
+                          local: undefined,
+                          before: undefined,
+                          ...(before ?? none),
+                        },
+                  );
                 }}
               />
-              <Show when={local()}>
+              <Show
+                when={local() ? `after ${props.removed ?? 0}` : false}
+                keyed
+              >
                 <LocalServerField
                   support={support()}
-                  initial={initial}
+                  initial={untrack(() => props.pick.local)}
                   client={() => props.actions?.localServerClient?.()}
                   busy={props.busy}
                   change={(choice) =>
@@ -597,6 +617,7 @@ export function CoreAgentsStep(props: {
     true,
   );
   const adding = createMemo(() => draft().adding !== null);
+  const [removed, setRemoved] = createSignal(0);
   // The rows follow the mode alone: rebuilt on every change of the draft,
   // they would lose the field being typed in and their open settings.
   const mode = createMemo(() => draft().mode);
@@ -690,7 +711,9 @@ export function CoreAgentsStep(props: {
                   control={props.control}
                   pick={role().pick}
                   onPick={(patch) => changeAddedPick(index, patch)}
+                  removed={removed()}
                   onRemove={() => {
+                    setRemoved((count) => count + 1);
                     changeDraft({
                       added: draft().added.filter((_, at) => at !== index),
                     });

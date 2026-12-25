@@ -3376,3 +3376,77 @@ for (const width of [390, 1024, 1200, 1440]) {
     expect(await requests(page)).toEqual([]);
   });
 }
+
+/** A replacement onto the person's own server, at the step given. */
+const toOwnServer = (
+  phase: Common_AdapterHandover["phase"],
+  address: string,
+  patch: Partial<Common_AdapterHandover> = {},
+) =>
+  handover(phase, {
+    to: {
+      generation: null,
+      client: "open_code2",
+      model: "ade-local/work",
+      effort: null,
+      account_id: null,
+      local: { address, model: "work" },
+    },
+    ...patch,
+  });
+
+test("@chromium a failed move to the person's own server says why", async ({
+  page,
+}) => {
+  await start(page, 1440, {
+    terminals: [exited, sandboxTerminal],
+    handovers: {
+      [roleId]: toOwnServer("failed", "http://nas:11434/v1", {
+        failure: {
+          code: "unavailable",
+          phase: "starting",
+          what: "local_role",
+          reason: "local_server",
+          message: "The model server did not answer",
+        },
+        running: "none",
+        ended_at: later(-5),
+      }),
+    },
+  });
+  const header = await singleAgent(page);
+  await expect(header.locator(".handover-result")).toContainText(
+    "Сервер моделей не ответил. Проверьте, запущен ли он и верный ли адрес.",
+  );
+});
+
+// The check before a start names the server and the model, with no user name in the address.
+for (const [name, address, shown] of [
+  [
+    "a long address",
+    "http://the-model-server-in-the-study-upstairs.example.com:11434/openai-compatible/v1",
+    "http://the-model-server-in-the-study-upstairs.example.com:11434/openai-compatible/v1",
+  ],
+  [
+    "a user name in its address",
+    "http://someone@nas:11434/v1",
+    "http://nas:11434/v1",
+  ],
+] as const) {
+  test(`the check before a start on a server with ${name} says where it goes`, async ({
+    page,
+  }) => {
+    await start(page, 390, {
+      terminals: [exited, sandboxTerminal],
+      handovers: { [roleId]: toOwnServer("confirming", address) },
+    });
+    const header = await singleAgent(page);
+    await header.getByRole("button", { name: "Проверить и запустить" }).click();
+    await expect(
+      page.locator(".handover-review .handover-line").first(),
+    ).toHaveText(
+      `Уйдёт на ваш сервер ${shown}, модель work, вместе с первым сообщением нового агента`,
+    );
+    await fitsWidth(page, 390);
+  });
+}

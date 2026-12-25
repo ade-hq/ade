@@ -46,7 +46,7 @@ import { comesBack } from "./comes-back";
 import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { createAnswerView, ErrorMessage, PressNote } from "./parts";
-import { rosterModel } from "./roster-model";
+import { plainModel, rosterModel } from "./roster-model";
 import { teamAround } from "./sent-role";
 import { StartError } from "./StartError";
 import { SavedRoleStart } from "./SavedRoleStart";
@@ -134,6 +134,12 @@ function RoleRow(props: {
   );
   const recovery = useRoleRecovery(() => agent().role_id);
   const tone = () => rosterTone(props.terminal, recovery());
+  const local = () => Boolean(props.controls.savedModel(agent().role_id).local);
+  /** The account, or that the role runs on a person's own server. */
+  const runsOn = () =>
+    local()
+      ? strings.terminal.single.local.source
+      : (account() ?? text.noAccount);
   return (
     <button
       type="button"
@@ -177,18 +183,21 @@ function RoleRow(props: {
         </Show>
       </span>
       <span id={detailsId} class="agent-row-details">
-        <span class="agent-row-model" {...modelIdAttributes(agent().model)}>
+        <span
+          class="agent-row-model"
+          {...modelIdAttributes(plainModel(agent().model))}
+        >
           <ClientName client={agent().client}>
             {rosterModel(agent())}
           </ClientName>
         </span>
         <span
           class="agent-row-account"
-          data-missing={bound() ? undefined : ""}
+          data-missing={local() || bound() ? undefined : ""}
           translate="no"
-          title={account() ?? text.noAccount}
+          title={runsOn()}
         >
-          {account() ?? text.noAccount}
+          {runsOn()}
         </span>
         <span class="agent-row-state">
           <span class="agent-state" data-tone={tone()}>
@@ -206,7 +215,7 @@ function RoleRow(props: {
       <Show when={agent().model}>
         {(model) => (
           <span id={modelId} hidden>
-            {model()}
+            {plainModel(model())}
           </span>
         )}
       </Show>
@@ -287,7 +296,7 @@ function WaitingRow(props: {
       <span class="agent-row-details">
         <span
           class="agent-row-model"
-          {...modelIdAttributes(launch.pair()?.model)}
+          {...modelIdAttributes(plainModel(launch.pair()?.model))}
         >
           <Show
             when={props.savedPm}
@@ -364,7 +373,7 @@ function WaitingRow(props: {
       <Show when={launch.pair()?.model}>
         {(model) => (
           <span id={modelId} hidden>
-            {model()}
+            {plainModel(model())}
           </span>
         )}
       </Show>

@@ -46,7 +46,7 @@ import {
   DeafMark,
   UnreadMail,
 } from "../core/RoleTabHeader";
-import { rosterModel } from "../core/roster-model";
+import { plainModel, rosterModel } from "../core/roster-model";
 import { createWaitingLaunch } from "../core/waiting-launch";
 import {
   ProjectsSourceContext,
@@ -335,6 +335,7 @@ function CoreTabRow(props: {
     () => props.terminal,
   );
   const recovery = useRoleRecovery(() => agent().role_id);
+  const local = () => Boolean(props.controls.savedModel(agent().role_id).local);
   const gaveUp = () => comesBack(props.terminal, recovery())?.kind === "failed";
   return (
     <>
@@ -346,9 +347,13 @@ function CoreTabRow(props: {
         tone={rosterTone(props.terminal, recovery())}
         client={agent().client}
         model={rosterModel(agent())}
-        modelId={agent().model ?? null}
-        account={account() ?? text.noAccount}
-        accountMissing={!bound()}
+        modelId={plainModel(agent().model) ?? null}
+        account={
+          local()
+            ? strings.terminal.single.local.source
+            : (account() ?? text.noAccount)
+        }
+        accountMissing={!local() && !bound()}
         state={roleStateLabel(props.terminal, recovery(), now())}
         unreadMail={props.terminal.unread_mail}
         unreadMailCount={props.terminal.unread_mail_count}
@@ -396,8 +401,10 @@ function CoreWaitingRow(props: {
   const words = strings.core.launchAccount;
   // Why a chosen account cannot start now is said in the project's own list.
   const account = () =>
-    launch.chosenAccount() ??
-    (launch.accountByPlan() ? words.planPicks : live.accountAtLaunch);
+    props.role.local
+      ? strings.terminal.single.local.source
+      : (launch.chosenAccount() ??
+        (launch.accountByPlan() ? words.planPicks : live.accountAtLaunch));
   const onCard = () => {
     const alone = !launch.pair();
     if (launch.accountByPlan())
@@ -417,7 +424,7 @@ function CoreWaitingRow(props: {
       tone="muted"
       client={launch.pair()?.client}
       model={launch.model()}
-      modelId={launch.pair()?.model ?? null}
+      modelId={plainModel(launch.pair()?.model) ?? null}
       account={account()}
       onCard={onCard()}
       accountMissing={false}

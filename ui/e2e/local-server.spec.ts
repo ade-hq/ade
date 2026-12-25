@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
+  accounts,
   addControlCore,
   ago,
   controlRequests,
@@ -277,4 +278,180 @@ test.describe("@webkit a phone can reach the server fields and the choice", () =
       await fields.evaluate((el) => el.scrollWidth <= el.clientWidth),
     ).toBe(true);
   });
+});
+
+test("@chromium a checked server stands in the form again on the way back and is checked before a start", async ({
+  page,
+}) => {
+  const { fields, start, check } = await form(page, {
+    ...listed,
+    address,
+    key_id: keyId,
+  });
+  const input = fields.getByLabel("Адрес сервера");
+  await input.fill(address);
+  await fields.getByLabel("Ключ сервера").fill("fixture-credential");
+  await check.click();
+  await choose(page, "work");
+  await expect(start).toBeEnabled();
+  await page.getByRole("tab", { name: "Терминалы", exact: true }).click();
+  await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+  await expect(input).toHaveValue(address);
+  await expect(fields.getByLabel("Ключ сервера")).toHaveAttribute(
+    "placeholder",
+    "••••••••",
+  );
+  const model = fields.getByRole("combobox", { name: "Модель", exact: true });
+  await expect(model).toHaveText("work");
+  await expect(start).toBeDisabled();
+  await check.click();
+  await expect(model).toBeEnabled();
+  await expect(model).toHaveText("work");
+  await start.click();
+  await expect
+    .poll(
+      async () =>
+        (await controlRequests(page)).find((r) => r.op === "agent.start")?.args,
+    )
+    .toMatchObject({ local: { address, model: "work", key_id: keyId } });
+});
+
+test("@chromium the keyboard keeps its place while the server is asked", async ({
+  page,
+}) => {
+  const { fields } = await form(page, "held");
+  await fields.getByLabel("Адрес сервера").fill(address);
+  const check = fields.locator(".local-server-fields > button");
+  await check.focus();
+  await page.keyboard.press("Enter");
+  await expect(check).toHaveText("Проверяем сервер…");
+  // A button that becomes disabled loses the focus with the next frame.
+  await page.evaluate(
+    () =>
+      new Promise((drawn) =>
+        requestAnimationFrame(() => requestAnimationFrame(drawn)),
+      ),
+  );
+  await expect(check).toBeFocused();
+  await expect(check).toHaveAttribute("aria-disabled", "true");
+});
+
+/** «Новый проект» at its team step, with a server that lists one model. */
+async function wizardTeam(page: Page) {
+  await page.addInitScript(
+    (draft) => {
+      sessionStorage.setItem("ade.newProject", JSON.stringify(draft));
+    },
+    {
+      title: "Shop",
+      folder: "shop",
+      mode: "team",
+      agents: Object.fromEntries(
+        ["pm", "lead"].map((agent) => [
+          agent,
+          { client: "claude_code", account: "", model: "", prompt: null },
+        ]),
+      ),
+    },
+  );
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [accounts[0]!],
+    createProject: true,
+    localModels: {
+      minimum: listed.minimum,
+      models: [{ id: "work", context: 24000, tools: true }],
+    },
+    clients: [
+      {
+        client: "claude_code",
+        installed: true,
+        program: null,
+        version: null,
+        home_variable: null,
+        default_home: "/home/user/.claude",
+        multi_account: true,
+        checked_at: ago(1),
+      },
+      {
+        client: "open_code2",
+        installed: true,
+        program: null,
+        version: null,
+        home_variable: null,
+        default_home: "/home/user/.config/opencode",
+        multi_account: true,
+        checked_at: ago(1),
+        local_server: {
+          platform: "linux",
+          qualified: true,
+          versions: "2.4.1 / 2.5.1",
+        },
+      },
+    ],
+  });
+  await page.goto("/?new=agents");
+}
+
+async function addRole(page: Page, title: string) {
+  await page
+    .getByRole("button", { name: "Добавить роль", exact: true })
+    .click();
+  const role = page.getByRole("region", { name: "Добавить роль" });
+  await role.getByRole("combobox", { name: "Область" }).click();
+  await page.getByRole("option", { name: /^Другая/ }).click();
+  await role.getByLabel("Название роли", { exact: true }).fill(title);
+  await role.getByRole("combobox", { name: "Почему роль постоянная" }).click();
+  await page.getByRole("option", { name: /Согласования с вами/ }).click();
+  await role
+    .getByRole("button", { name: "Да, добавить роль", exact: true })
+    .click();
+}
+
+const settings = (row: Locator) => row.locator("button[aria-expanded]").first();
+
+for (const own of [0, 1])
+  test(`@chromium removing the first added role keeps the other, the server's role being ${own ? "second" : "first"}`, async ({
+    page,
+  }) => {
+    await wizardTeam(page);
+    await addRole(page, "Aux");
+    await addRole(page, "Ops");
+    const chosen = page.locator(`[data-agent="added-${own}"]`);
+    await settings(chosen).click();
+    await chosen.getByRole("switch", { name: "Ваш сервер моделей" }).click();
+    await chosen.getByLabel("Адрес сервера").fill(address);
+    await chosen.getByRole("button", { name: "Проверить сервер" }).click();
+    await expect(chosen.locator(".wizard-member-model")).toContainText(
+      "Ваш сервер моделей · work",
+    );
+    const left = page.locator('[data-agent="added-0"]');
+    await left.getByRole("button", { name: /^Убрать:/ }).click();
+    await expect(page.locator('[data-agent="added-1"]')).toHaveCount(0);
+    const summary = left.locator(".wizard-member-model");
+    if (own === 0) {
+      await expect(summary).not.toContainText("Ваш сервер моделей");
+      return;
+    }
+    await expect(summary).toContainText("Ваш сервер моделей · work");
+    await settings(left).click();
+    await expect(left.getByLabel("Адрес сервера")).toHaveValue(address);
+  });
+
+test("@chromium switching the server off gives the role its client back", async ({
+  page,
+}) => {
+  await wizardTeam(page);
+  const row = page.locator('[data-agent="pm"]');
+  await settings(row).click();
+  const toggle = row.getByRole("switch", { name: "Ваш сервер моделей" });
+  await toggle.click();
+  await expect(row.getByLabel("Адрес сервера")).toBeVisible();
+  await toggle.click();
+  await expect(row.getByRole("combobox", { name: "CLI агента" })).toContainText(
+    "Claude Code",
+  );
 });
