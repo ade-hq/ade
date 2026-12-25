@@ -387,7 +387,7 @@ test(
     );
     const setUsual = row.getByRole("button", { name: "Поставить «Обычно»" });
     await expect(setUsual).toHaveCount(2);
-    const refused = await everShown(page, "в проекте нет.");
+    const refused = await everShown(page, "» в проекте нет.");
     await setUsual.nth(1).click();
     await expect(setUsual).toHaveCount(1);
     await expect(row).not.toContainText("old-server");
@@ -433,6 +433,6 @@ test(
     await failReads(page, false);
     await row.getByRole("button", { name: "Повторить" }).click();
     await expect(setUsual).toHaveCount(1);
-    await expect(row).not.toContainText("в проекте нет.");
+    await expect(row).not.toContainText("» в проекте нет.");
   },
 );

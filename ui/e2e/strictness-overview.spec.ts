@@ -35,7 +35,7 @@ const lostText =
   "Проверять некому: модели другого поставщика в проекте больше нет. Задачи не вливаются.";
 
 /** What the refusal of a deleted branch says after its name. */
-const noBranch = "в проекте нет.";
+const noBranch = "» в проекте нет.";
 
 /** A project at Careful, and the branches that have it too. */
 const careful = (
