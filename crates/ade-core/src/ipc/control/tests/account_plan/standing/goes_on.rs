@@ -68,9 +68,14 @@ impl Stays {
                             input_bytes: Default::default(),
                         };
                         send.send(launch).unwrap();
-                        while let Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) =
+                        while let Ok(event @ (Event::Input(_) | Event::Tick | Event::Resize(_))) =
                             ctx.next_event(true, BOUND)
-                        {}
+                        {
+                            if matches!(event, Event::Input(text) if text.trim_ascii() == b"exit") {
+                                ctx.exit(1);
+                                return;
+                            }
+                        }
                     }
                 }
             }),
@@ -549,7 +554,7 @@ async fn a_person_starts_and_stops_agents_while_a_relaunch_asks() {
     let project = core.project("without-a-plan");
     let on = (project.as_str(), &pair.first);
     let role = idle_role(&core, &mut owner, on, "worker", &[]).await;
-    figures(&core.db(), &pair.second, reset, 10 * MINUTE);
+    under_lock(&core, || old_figures(&core.db(), &pair.second, reset));
     client.silent.store(true, Ordering::SeqCst);
     let args = json!({"role_id": role.id, "expect_generation": 1, "grace_ms": 0,
                       "session": "resume", "account_id": pair.second.id});
@@ -574,5 +579,27 @@ async fn a_person_starts_and_stops_agents_while_a_relaunch_asks() {
     assert!(person.is_ok(), "the person waited for the client");
     assert_eq!(response["error"]["code"], "interrupted", "{response}");
     assert_no_launch(&core);
+    client.leaves(&core);
+}
+
+/// Event: the process of one agent crashes while another one stands idle at its prompt on the same
+/// account, and nobody has given new numbers for ten minutes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_crashed_beside_an_idle_one_goes_on_after_one_question() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+    let on = (pair.project.as_str(), &pair.first);
+    let _idle = idle_role(&core, &mut owner, on, "idle", &[]).await;
+    let crashed = idle_role(&core, &mut owner, on, "crashed", &["crash"]).await;
+    under_lock(&core, || old_figures(&core.db(), &pair.first, reset));
+    let terminal = crashed.terminal["id"].as_str().unwrap();
+    core.service().pty.test_type(terminal, b"exit\r");
+
+    comes_back(&core, &[crashed]).await;
+    assert_eq!(client.asked.load(Ordering::SeqCst), 1);
     client.leaves(&core);
 }
