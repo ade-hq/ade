@@ -55,7 +55,7 @@ import { ceilingText } from "./gates";
 import { refusedHome } from "./home-state";
 import { userHome } from "./homePath";
 import { InfoTip, MoreMenu } from "../shell/MoreMenu";
-import { ChevronRight } from "../shell/icons";
+import { ChevronRight, StatusGlyph } from "../shell/icons";
 import "./accounts.css";
 
 const text = strings.accounts;
@@ -134,15 +134,22 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
         </InfoTip>
         <button
           type="button"
-          class="quiet"
+          class="quiet accounts-detect"
+          data-status={detecting() ? "running" : undefined}
           disabled={detecting()}
           onClick={() => {
             setLooks((count) => count + 1);
             void detect(true);
           }}
         >
+          <StatusGlyph status="running" />
           {text.detect}
         </button>
+        {/* ADE-751: a line that came and went above the list moved its buttons
+            under a press, so the search shows on its button alone. */}
+        <p class="visually-hidden" role="status">
+          {detecting() ? text.detecting : ""}
+        </p>
       </div>
       <p class="muted">{text.lead}</p>
       <Show when={props.actions.planAvailable()}>
@@ -151,11 +158,6 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
       <Show when={canPickFolder()}>
         <AccountImport actions={props.actions} />
         <OwnSkills core={props.core} actions={props.actions} looks={looks()} />
-      </Show>
-      <Show when={detecting()}>
-        <p class="core-progress" role="status">
-          {text.detecting}
-        </p>
       </Show>
       <Show when={detected()?.scan_partial}>
         <p class="muted" role="status">
@@ -182,6 +184,7 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
                 actions={props.actions}
                 client={client}
                 info={info()}
+                searching={detecting()}
                 home={userHome(detected()?.clients)}
                 candidates={
                   detected()?.candidates.filter(
@@ -205,6 +208,8 @@ export function ClientAccounts(props: {
   actions: AccountActions;
   client: Common_AccountClient;
   info: Common_AccountClientInfo | null;
+  /** Whether a search runs, on a page that shows it beside each client. */
+  searching?: boolean;
   candidates: readonly Common_AccountHomeCandidate[];
   /** The user's home, shown as ~ in the found folders' paths. */
   home: string | null;
@@ -263,6 +268,14 @@ export function ClientAccounts(props: {
             {text.clients[props.client]}
           </ClientName>
         </h4>
+        {/* ADE-751: on a phone what is known of the client is a line above its
+            accounts. It has its place before the first answer, so that the
+            answer moves no account; after a failed search it stands empty. */}
+        <Show when={props.info === null && props.searching !== undefined}>
+          <span class="muted accounts-install">
+            {props.searching ? text.looking : "\u00a0"}
+          </span>
+        </Show>
         <Show when={!held() && props.info}>
           {(info) => (
             <Show
