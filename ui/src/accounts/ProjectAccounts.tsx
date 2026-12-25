@@ -14,6 +14,7 @@ import { createKept } from "../data/kept";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import { notConnected } from "../data/start-reason";
 import type {
+  Common_Account,
   Common_AccountClient,
   Common_AccountProjectEntry,
   Common_AccountProjectSettings,
@@ -24,6 +25,7 @@ import { language, strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { accountErrorText } from "./errors";
 import { shareText } from "./gates";
+import { leftOutNote, zeroLimitNote } from "./unmeasured";
 import { accountLine } from "./account-line";
 import {
   amountText,
@@ -97,6 +99,30 @@ function amountRefusal({ amount, currency }: CapDraft): string | null {
         amountText(Number.MAX_SAFE_INTEGER, currency, language()),
       );
   }
+}
+
+/** What a limit of the project does not do on the accounts it lists (accounts.md 4.4). */
+function LimitNotes(props: {
+  accounts: readonly Common_Account[];
+  limit: number | null;
+  /** The class of a box around the lines, where the page has no column for them. */
+  box?: string;
+}) {
+  const lines = () =>
+    [
+      leftOutNote(props.accounts, props.limit),
+      props.limit === 0 ? zeroLimitNote(props.accounts) : null,
+    ].filter((line) => line !== null);
+  const said = () => (
+    <For each={lines()}>{(line) => <p class="muted">{line}</p>}</For>
+  );
+  return (
+    <Show when={lines().length > 0}>
+      <Show when={props.box} fallback={said()}>
+        {(box) => <div class={box()}>{said()}</div>}
+      </Show>
+    </Show>
+  );
 }
 
 export function ProjectAccounts(props: {
@@ -185,6 +211,15 @@ export function ProjectAccounts(props: {
   const press = createPress();
   const shownStale = press.hold(stale);
   const shownError = press.hold(action.error);
+  /** The accounts that the project lists, or all of them when it lists none. */
+  const listed = (entries: readonly { account_id: string }[]) => {
+    const all = props.actions.list();
+    return entries.length
+      ? all.filter((account) =>
+          entries.some((entry) => entry.account_id === account.id),
+        )
+      : all;
+  };
   const available = () =>
     props.actions
       .list()
@@ -464,6 +499,11 @@ export function ProjectAccounts(props: {
                   options={shareOptions(settings())}
                   onChange={(value) => void setShare(settings(), value)}
                 />
+                <LimitNotes
+                  box="project-accounts-shares"
+                  accounts={listed(settings().allowed)}
+                  limit={settings().limit_share_percent ?? null}
+                />
                 <Show when={shares().length > 0}>
                   <div class="project-accounts-shares">
                     <dl class="account-facts" aria-label={text.shares}>
@@ -571,6 +611,10 @@ export function ProjectAccounts(props: {
             <p class="muted">
               {text.shareHint} {text.accountingNote}
             </p>
+            <LimitNotes
+              accounts={listed(draft()?.entries ?? [])}
+              limit={draft()?.share ? Number(draft()?.share) : null}
+            />
             <ol class="project-account-list">
               <For each={draft()?.entries.map((entry) => entry.account_id)}>
                 {(id, index) => {

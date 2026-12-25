@@ -827,6 +827,7 @@ function PlanCard(props: {
 
 function Problems(props: {
   plan: Common_ProjectCreatePlan;
+  accounts: readonly Common_Account[];
   firstId: string;
   /**
    * The answers can still change: false for a creation's continue, which
@@ -856,7 +857,7 @@ function Problems(props: {
           {(problem, index) => (
             <li>
               <p id={index() === 0 ? props.firstId : undefined}>
-                {problemText(problem)}
+                {problemText(problem, props.accounts)}
               </p>
               <Show when={actions(problem).length > 0}>
                 <div class="wizard-problem-actions">
@@ -1580,6 +1581,7 @@ export function CorePlanStep(props: {
               <Show when={shown().plan.problems.length > 0}>
                 <Problems
                   plan={shown().plan}
+                  accounts={accounts()}
                   firstId={ids.problem}
                   editable={!bound()}
                   onAction={onProblem}
@@ -1626,7 +1628,7 @@ export function CorePlanStep(props: {
               <Show when={creation().failure}>
                 {(failure) => (
                   <>
-                    <p>{failureText(failure().error)}</p>
+                    <p>{failureText(failure().error, accounts())}</p>
                     <Show when={moved()}>
                       {(lines) => <ChangeList lines={lines()} />}
                     </Show>

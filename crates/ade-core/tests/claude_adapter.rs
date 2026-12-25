@@ -719,6 +719,8 @@ mod local_forwarder {
     }
 }
 
+#[path = "fixtures/claude/question.rs"]
+mod claude_answers;
 mod service_helpers;
 
 #[path = "fixtures/codex/usage.rs"]
@@ -1155,6 +1157,8 @@ mod compaction {
                         .as_bytes(),
                     )
                     .unwrap();
+            } else if crate::claude_answers::asked(&args) {
+                crate::claude_answers::answer(&process);
             } else {
                 launch_tx.send((process.pid(), args)).unwrap();
                 loop {
@@ -1547,6 +1551,8 @@ mod compaction {
                     process.write_out(version.as_bytes()).unwrap();
                 } else if args == ["auth", "status"] {
                     process.write_out(sign_in.as_bytes()).unwrap();
+                } else if crate::claude_answers::asked(&args) {
+                    crate::claude_answers::answer(&process);
                 } else {
                     launch_tx.send((process.pid(), args)).unwrap();
                     loop {
@@ -1758,6 +1764,8 @@ mod compaction {
                 process.write_out(b"2.1.345 (Claude Code)\n").unwrap();
             } else if args == ["auth", "status"] {
                 process.write_out(sign_in.as_bytes()).unwrap();
+            } else if crate::claude_answers::asked(&args) {
+                crate::claude_answers::answer(&process);
             } else {
                 launch_tx.send(process.pid()).unwrap();
                 while !matches!(

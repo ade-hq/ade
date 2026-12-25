@@ -310,6 +310,9 @@ export function shareText(
   const said = until === null ? state() : strings.usage.list([state(), until]);
   const of = strings.percentOf(limit);
   if (kind === "ceiling") return limits.ceiling(of, said);
+  // A share that is set has no state only where use cannot be measured (accounts.md 4.4).
+  if (gate.state === "none")
+    return limits.share(of, strings.accounts.unmeasured.notCounted);
   return gate.state === "at"
     ? limits.shareReached(of, said)
     : limits.share(of, said);

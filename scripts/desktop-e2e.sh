@@ -223,6 +223,13 @@ scratch_runtime=$XDG_RUNTIME_DIR
 cat >"$home/bin/claude" <<EOF
 #!/bin/sh
 [ "\$1" = --version ] && { echo '2.1.340 (Claude Code)'; exit 0; }
+# ADE-721: before the sign-in the core asks for the limits. The accounts of the display pass have
+# room; in every other folder nobody is signed in, and what auth status says below decides.
+[ "\$1" = --safe-mode ] && {
+  said=nobody
+  [ ! -e "\$CLAUDE_CONFIG_DIR/.ade-display-pass-account" ] || said=good
+  exec "$(command -v node)" "$repo/ui/e2e-phone/claude-question.mjs" "\$said"
+}
 # ADE-114: a marker in the account's folder makes it answer signed out (the core reads exit 1 with
 # the folder it was given); without the marker it says nothing, as before.
 [ "\$1 \$2" = "auth status" ] && {

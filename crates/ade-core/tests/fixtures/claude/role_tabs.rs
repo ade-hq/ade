@@ -172,6 +172,10 @@ impl Fixture {
                     process.write_out(status.to_string().as_bytes()).unwrap();
                     return;
                 }
+                if crate::claude_answers::asked(&args) {
+                    crate::claude_answers::answer(&process);
+                    return;
+                }
                 if stop_record.is_some() {
                     process.catch_signals();
                 }
@@ -1288,6 +1292,8 @@ fn folder_trust_off_persists_and_a_claude_exit_without_session_end_is_recorded()
     );
 
     let trust = fixture.account_home.with_file_name(".claude.json");
+    // The question at the registration left one here. This client was never told to trust a folder.
+    let _ = fs::remove_file(&trust);
     let (sent, prompt) = std::sync::mpsc::channel();
     let config = trust.clone();
     fixture.machine.register_program(

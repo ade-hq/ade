@@ -742,6 +742,7 @@ export type Wire = {
       result: {
         phone: boolean;
         step?: Common_TaskMailText;
+        text?: string;
       };
       idempotent: false;
     };
@@ -3635,6 +3636,7 @@ export type Common_event_wait_result = {
     message?: Common_TaskMail;
   }[];
   messages: Common_TaskMail[];
+  note?: string;
   now: Common_Timestamp;
 };
 
@@ -7581,6 +7583,7 @@ export type Common_UsageLimitsReading =
       state: "fresh" | "stale";
       source: Common_AccountLimitSource;
       read_at: Common_Timestamp;
+      no_new_data?: boolean;
       completeness: "complete" | "incomplete" | "unknown";
       headline: string | null;
       windows: Common_UsageLimitWindow[];
@@ -7598,6 +7601,7 @@ export type Common_UsageNoneWhy =
   | "claude_plan_unsupported"
   | "claude_output_unrecognised"
   | "claude_probe_failed"
+  | "claude_no_answer"
   | "claude_model_call"
   | "claude_capture_incomplete"
   | "codex_no_windows"
@@ -7897,6 +7901,7 @@ export type Common_ControlRequester =
 export type Common_ControlApprovalReason =
   | "api_account"
   | "overage_account"
+  | "unmeasured_limit"
   | "standing_role"
   | "external_worktree"
   | "ignored_files"

@@ -6,6 +6,8 @@ use std::sync::atomic::AtomicU32;
 use super::*;
 use crate::pty::tests_hook;
 
+mod antigravity;
+
 /// What Claude Code begins a turn with when a background command of the agent has ended.
 const COMMAND_ENDED: &str = "<task-notification>\n<status>completed</status>\n</task-notification>";
 

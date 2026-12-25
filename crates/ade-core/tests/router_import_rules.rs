@@ -685,6 +685,35 @@ fn a_role_left_to_the_plan_keeps_no_choice_and_no_model() {
     assert_eq!(pair(fixture.role()), [Value::Null, Value::Null]);
 }
 
+/// A ceiling that can never be measured is not set anew by an import either (accounts.md 4.4).
+#[test]
+fn an_import_takes_no_new_ceiling_for_qwen_and_takes_its_pause() {
+    let mut fixture = Fixture::new();
+    // The import reads files of these two names only.
+    let files = fixture.root.path().join("qwen-import");
+    fs::create_dir(&files).unwrap();
+    let accounts = files.join("accounts.json");
+    let compact = files.join("compact.json");
+    let home = fixture.root.path().join("qwen");
+    fs::create_dir(&home).unwrap();
+    let source = json!({"accounts":[{"id":"quill", "client":"qwen", "qwenHome":home}],
+        "projects":[]});
+    fs::write(&accounts, source.to_string()).unwrap();
+    fs::write(&compact, r#"{"projects":[], "sessions":[]}"#).unwrap();
+    let mut issue = |ceiling: u8| {
+        let choice = json!({"kind":"subscription", "overage":"none", "ceiling":ceiling});
+        let reply = fixture.request(
+            "account.import.preview",
+            json!({"accounts_path":accounts, "compact_path":compact,
+                "choices":{"accounts":[choice]}}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["result"]["accounts"][0]["issue"].clone()
+    };
+    assert_eq!(issue(50), "invalid_ceiling");
+    assert_eq!(issue(0), Value::Null);
+}
+
 /// The list of a Claude Code API account takes its key, so the import says "not checked" there.
 #[test]
 fn the_import_reads_no_key_to_check_a_model() {

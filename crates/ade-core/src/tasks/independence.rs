@@ -195,7 +195,11 @@ impl Pool {
                         .account(&candidate.id)
                         .map_err(|_| internal())?
                         .ok_or_else(|| chain::conflict("changed"))?;
-                    if let Some(until) = active_limit(resolved.account.limits.as_ref(), now()) {
+                    if let Some(reason) = unmeasured_bound(&store, project, &row)? {
+                        Some((reason, None))
+                    } else if let Some(until) =
+                        active_limit(resolved.account.limits.as_ref(), now())
+                    {
                         Some((TaskSameMakerPoolItemReason::LimitReached, Some(until)))
                     } else if needs_approval(&store, principal, project, &row)? {
                         Some((TaskSameMakerPoolItemReason::NeedsApproval, None))
@@ -280,7 +284,7 @@ impl Pool {
                 | TaskSameMakerPoolItemReason::OverflowMaximumUnknown
                 | TaskSameMakerPoolItemReason::VendorLimitReached
                 | TaskSameMakerPoolItemReason::VendorLimitUnknown => {
-                    crate::accounts::gate::start_refusal(
+                    let refused = crate::accounts::gate::start_refusal(
                         store,
                         &row,
                         Some(project),
@@ -289,7 +293,13 @@ impl Pool {
                     )
                     .map_err(|_| internal())?
                     .map(account_refusal)
-                    .transpose()?
+                    .transpose()?;
+                    match refused {
+                        Some(refused) => Some(refused),
+                        None => {
+                            unmeasured_bound(store, project, &row)?.map(|reason| (reason, None))
+                        }
+                    }
                 }
                 TaskSameMakerPoolItemReason::AccountHeld => {
                     crate::accounts::gate::refuse_held(store, &row.account.id)
@@ -335,7 +345,25 @@ fn needs_approval(
     if matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
         return Ok(false);
     }
-    Ok(consent::launch_reason(store, project, account)?.is_some())
+    Ok(!consent::launch_reasons(store, project, account)?.is_empty())
+}
+
+/// The project's limit on an account whose use cannot be measured. A start that a person asks for
+/// passes it, but adehq takes no such account by itself, so it gives no other maker.
+fn unmeasured_bound(
+    store: &Store,
+    project: &str,
+    account: &AccountRecord,
+) -> Result<Option<TaskSameMakerPoolItemReason>, TaskFault> {
+    use crate::accounts::gate::{self, GateKind};
+    if !gate::unmeasured(&account.account) {
+        return Ok(None);
+    }
+    let bound = gate::project_limit(store, account, project).map_err(|_| internal())?;
+    Ok(bound.map(|kind| match kind {
+        GateKind::OverflowMaximum => TaskSameMakerPoolItemReason::OverflowMaximumUnknown,
+        _ => TaskSameMakerPoolItemReason::ShareUnknown,
+    }))
 }
 
 fn active_limit(

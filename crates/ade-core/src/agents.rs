@@ -301,15 +301,39 @@ async fn hook_output<S: AsyncRead + AsyncWrite + Send + Unpin>(
     prompt_hook_output(prompt.await.ok().flatten()?)
 }
 
-fn prompt_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
-    matches!(
-        report.source,
-        AdapterReportSource::ClaudeHook | AdapterReportSource::CodexHook
-    )
-    .then(|| root_hook_args(report, "UserPromptSubmit"))?
+pub(crate) fn prompt_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
+    match report.source {
+        AdapterReportSource::ClaudeHook | AdapterReportSource::CodexHook => {
+            root_hook_args(report, "UserPromptSubmit")
+        }
+        AdapterReportSource::AntigravityHook => antigravity_begin_args(report),
+        _ => None,
+    }
+}
+
+/// The first call of the model in a turn of the session's own agent (docs/contracts/adapters.md
+/// 6.5). What a hook adds stays in the conversation, so the later calls of the turn add nothing.
+fn antigravity_begin_args(report: &ReportArgs) -> Option<PromptContextArgs> {
+    let said = |name: &str| report.payload.get(name);
+    let session_id = said("conversationId")?.as_str()?;
+    if report.truncated
+        || report.event.as_deref() != Some("PreInvocation")
+        || said("invocationNum")?.as_u64()? != 0
+        || said("rootConversationId")?.as_str()? != session_id
+    {
+        return None;
+    }
+    uuid::Uuid::parse_str(session_id).ok()?;
+    Some(PromptContextArgs {
+        terminal_id: report.terminal_id.clone(),
+        generation: report.generation,
+        session_id: session_id.into(),
+        prompt_id: None,
+    })
 }
 
 /// A `Stop` that names the agent's open wait has nothing to ask the core for (tasks.md 3.3).
+/// Antigravity's never asks: after an answer the client runs no other `Stop` hook.
 pub(crate) fn stop_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
     let wakes = open_wait::wakes(report.source.client())?;
     if open_wait::named(&report.payload) {
@@ -346,12 +370,14 @@ fn root_hook_args(report: &ReportArgs, event: &str) -> Option<PromptContextArgs>
     })
 }
 
-/// What the core has for the agent beside the person's words. The changed step stands first.
+/// What the core has for the agent beside the person's words. The changed step stands first. Only
+/// Antigravity CLI gets a `text`, and it gets nothing else.
 fn prompt_hook_output(prompt: PromptContextResult) -> Option<Value> {
     match (prompt.step, prompt.phone) {
         (Some(step), true) => Some(prompt_output(&format!("{step}\n\n{}", phone_context()))),
         (Some(step), false) => Some(prompt_output(&step)),
-        (None, phone) => phone.then(phone_hook_output),
+        (None, true) => Some(phone_hook_output()),
+        (None, false) => prompt.text.as_deref().map(begin_hook_output),
     }
 }
 
@@ -368,6 +394,11 @@ fn phone_context() -> String {
 
 fn prompt_output(context: &str) -> Value {
     json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}})
+}
+
+/// Antigravity's form of a text for the agent before the call of the model.
+fn begin_hook_output(text: &str) -> Value {
+    json!({"injectSteps": [{"systemMessage": {"systemMessage": text}}]})
 }
 
 fn stop_hook_output(text: &str) -> Value {
@@ -483,7 +514,11 @@ mod prompt_context_tests {
     fn a_changed_step_stands_before_the_guidance_for_the_phone() {
         let added = |phone, step: Option<&str>| {
             let step = step.map(Into::into);
-            prompt_hook_output(PromptContextResult { phone, step })
+            prompt_hook_output(PromptContextResult {
+                phone,
+                step,
+                text: None,
+            })
         };
         assert_eq!(added(false, None), None);
         assert_eq!(added(true, None), Some(phone_hook_output()));
