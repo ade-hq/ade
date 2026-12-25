@@ -278,16 +278,23 @@ enum NoStart {
     ClientEnds,
 }
 
+fn client(core: &Core) -> (PathBuf, PathBuf) {
+    let program = core.root.path().canonicalize().unwrap().join("bin/claude");
+    let aside = program.with_extension("aside");
+    (program, aside)
+}
+
 /// The plan stops the agent and moves it to the second account, and `no_start` happens after that
-/// account is chosen and before a client starts there. Returns once the move is over.
-fn moved_without_a_start(
+/// account is chosen and before a client starts there, then `then`. Returns the check that moves
+/// it, which runs on.
+fn fails_the_start(
     core: &Core,
     pair: &Pair,
     terminal: &Value,
     primary: &[(&Account, Option<u8>)],
-    no_start: NoStart,
-    reset: i64,
-) {
+    (no_start, reset): (NoStart, i64),
+    then: impl FnOnce(),
+) -> std::thread::JoinHandle<()> {
     // A start on an account waits for that account's launch lock.
     let launch_lock = core.service().before_launch(&pair.second.id);
     let held = launch_lock.lock().unwrap();
@@ -305,8 +312,7 @@ fn moved_without_a_start(
     wait_blocking("the start on the second account", || {
         second_end(core, terminal).is_some()
     });
-    let program = core.root.path().canonicalize().unwrap().join("bin/claude");
-    let aside = program.with_extension("aside");
+    let (program, aside) = client(core);
     under_lock(core, || match no_start {
         NoStart::AccountFull => pair.second.reading(core, 100, reset),
         NoStart::ClientGone => core.machine.move_program(&program, &aside),
@@ -317,7 +323,21 @@ fn moved_without_a_start(
                 .register_program(&program, Arc::new(|ctx: ProcCtx, _| ctx.exit(1)));
         }
     });
+    then();
     drop(held);
+    check
+}
+
+/// The same, to the end of the move.
+fn moved_without_a_start(
+    core: &Core,
+    pair: &Pair,
+    terminal: &Value,
+    primary: &[(&Account, Option<u8>)],
+    no_start: NoStart,
+    reset: i64,
+) {
+    let check = fails_the_start(core, pair, terminal, primary, (no_start, reset), || {});
     check.join().unwrap();
     let end = match no_start {
         NoStart::ClientEnds => "exited",
@@ -331,9 +351,20 @@ fn moved_without_a_start(
                 "role_handovers WHERE phase NOT IN ('done', 'failed', 'cancelled')",
             ) == 0
     });
+    let (program, aside) = client(core);
     if aside.exists() {
         core.machine.move_program(&aside, &program);
     }
+}
+
+/// The second account has another history under the session's name, so that a move to it goes on
+/// in a new session.
+fn takes_the_session(core: &Core, pair: &Pair, worker: &Worker) {
+    pack_git(core, true);
+    let sessions = pair.second.home.join("projects/team-fixture");
+    fs::create_dir_all(&sessions).unwrap();
+    let taken = sessions.join(format!("{}.jsonl", worker.launch.session));
+    fs::write(taken, b"another history\n").unwrap();
 }
 
 /// Event: adehq has stopped the agent at the project's share and chosen the other account for it,
@@ -341,18 +372,11 @@ fn moved_without_a_start(
 /// share is still why the agent is down. The same holds where the move goes on in a new session.
 async fn told_at_the_share_without_a_start(no_start: NoStart, new_session: bool) {
     let mut core = looks_often("move_confirm_ms = 5000\n");
-    if new_session {
-        pack_git(&core, true);
-    }
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     if new_session {
-        // The second account has another history under the session's name.
-        let sessions = pair.second.home.join("projects/team-fixture");
-        fs::create_dir_all(&sessions).unwrap();
-        let taken = sessions.join(format!("{}.jsonl", worker.launch.session));
-        fs::write(taken, b"another history\n").unwrap();
+        takes_the_session(&core, &pair, &worker);
     }
     let reset = now() + 60 * MINUTE;
     under_lock(&core, || pair.first.reading(&core, 60, reset));
@@ -421,11 +445,14 @@ async fn reset_passes(core: &Core, pair: &Pair, reset: i64) {
 
 /// Event: the same with the recovery after a reset on. The agent comes back after the reset like one
 /// stopped at the share with nowhere to go (`None`, no move tried), and it is promised only that.
-async fn comes_back_after_the_reset(no_start: Option<NoStart>) {
+async fn comes_back_after_the_reset(no_start: Option<NoStart>, new_session: bool) {
     let core = recovering();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
+    if new_session {
+        takes_the_session(&core, &pair, &worker);
+    }
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
     let reset = now() + 10_000;
     under_lock(&core, || pair.first.reading(&core, 60, reset));
@@ -468,17 +495,142 @@ async fn comes_back_after_the_reset(no_start: Option<NoStart>) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_stopped_at_the_share_with_nowhere_to_go_comes_back_after_the_reset() {
-    comes_back_after_the_reset(None).await;
+    comes_back_after_the_reset(None, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_move_finds_no_account_comes_back_after_the_reset() {
-    comes_back_after_the_reset(Some(NoStart::AccountFull)).await;
+    comes_back_after_the_reset(Some(NoStart::AccountFull), false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_moved_client_does_not_start_comes_back_after_the_reset() {
-    comes_back_after_the_reset(Some(NoStart::ClientGone)).await;
+    comes_back_after_the_reset(Some(NoStart::ClientGone), false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_moved_client_ends_at_its_start_comes_back_after_the_reset() {
+    comes_back_after_the_reset(Some(NoStart::ClientEnds), false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset() {
+    comes_back_after_the_reset(Some(NoStart::AccountFull), true).await;
+}
+
+/// Takes the store as soon as generation 2 has ended and holds it until the core is stopping, so
+/// that the move does not get past that end. Says whether the stop came.
+fn holds_the_store_from_the_end(core: &Core, terminal: &Value) -> std::thread::JoinHandle<bool> {
+    let service = core.service.clone();
+    let shared = core.service().store_handle().unwrap();
+    let terminal = terminal["id"].as_str().unwrap().to_owned();
+    std::thread::spawn(move || {
+        let until = Instant::now() + BOUND;
+        let stops = || {
+            let service = service.upgrade();
+            service.is_none_or(|service| service.pty.check_stopping().is_err())
+        };
+        while Instant::now() < until {
+            let store = shared.lock().unwrap();
+            let second = store.generation(&terminal, 2).unwrap();
+            if second.is_some_and(|one| one.ended_at.is_some()) {
+                while !stops() && Instant::now() < until {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                return stops();
+            }
+            drop(store);
+            thread::sleep(Duration::from_millis(1));
+        }
+        false
+    })
+}
+
+/// Event: the core ends right after the client on the new account has, before the move has seen
+/// that. The next start tells the stop, at the share that it was, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_cut_short_by_the_end_of_the_core_is_told_at_the_next_start() {
+    let mut core = looks_often("move_confirm_ms = 5000\n");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    let reset = now() + 60 * MINUTE;
+    under_lock(&core, || pair.first.reading(&core, 60, reset));
+    let share = [(&pair.first, Some(50)), (&pair.second, None)];
+    let mut holds = None;
+    let ends = (NoStart::ClientEnds, reset);
+    let check = fails_the_start(&core, &pair, &worker.terminal, &share, ends, || {
+        holds = Some(holds_the_store_from_the_end(&core, &worker.terminal));
+    });
+    wait_blocking("the end of the client", || {
+        second_end(&core, &worker.terminal) == Some(Some("exited".into()))
+    });
+    let moving = counted_rows(&core, "account_moves WHERE finished_at IS NULL");
+    assert_eq!(moving, 1, "the move is not over");
+    stop_core(&mut core);
+    assert!(holds.unwrap().join().unwrap(), "the core did not stop");
+    check.join().unwrap();
+    let (program, aside) = client(&core);
+    core.machine.move_program(&aside, &program);
+    let bin = core.root.path().canonicalize().unwrap().join("bin");
+    let settings = core.program_files.as_deref();
+    let next = core.machine.another_instance();
+    let (service, served) = Core::serve(next, &bin, settings, false, None);
+    core.service = service;
+    core.thread = Some(served);
+    let _owner = core.owner().await;
+
+    stopped(&core, &worker.terminal).await;
+    wait("the notice", || {
+        (!worker.work.told(&core).is_empty()).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let (_, at) = recorded(&core, &worker.work);
+    let record = json!({"reason": "gate_stop", "evidence": "adapter_state",
+        "gate": "five_hour_share", "until": timestamp(reset), "at": timestamp(at)});
+    let notice = worker.work.notice("worker", SHARE, at, Some(reset), at);
+    worker.work.told_once(&core, &record, &notice);
+    core.restart();
+    two_looks(&core).await;
+    worker.work.told_once(&core, &record, &notice);
+}
+
+/// Event: the move has succeeded, and the client on the new account ends later by itself. That is
+/// an end like any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_client_ends_after_a_finished_move_is_told_as_ended() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let _mortal = Mortal::install(&mut core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    under_lock(&core, || pair.first.reading(&core, 60, now() + 60 * MINUTE));
+    let share = [(&pair.first, Some(50)), (&pair.second, None)];
+    plan(&core, &pair.project, &share, &[], true);
+    check_gates(&core, &pair.project);
+    let next = last_launch(&core);
+    assert_resume(&next, &pair.second, &worker.launch);
+    let current = json!({"id": worker.terminal["id"], "generation": 2});
+    let _peer = verified_claude(&core, &current, &next, true).await;
+    wait("the end of the move", || {
+        (move_states(&core, &worker.terminal) == ["done"]).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    told_nothing(&core, &worker.work);
+
+    let id = worker.terminal["id"].as_str().unwrap();
+    core.service().pty.test_type(id, b"exit\r");
+    wait("the notice", || {
+        (!worker.work.told(&core).is_empty()).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let (record, at) = recorded(&core, &worker.work);
+    let expected = json!({"reason": "exited", "evidence": "process_exit", "at": timestamp(at)});
+    assert_eq!(record, expected);
+    assert_eq!(worker.work.told(&core).len(), 1);
 }
 
 /// Event: the person, or the lead that started the agent, stops it while it is being moved. Their

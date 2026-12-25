@@ -54,10 +54,25 @@ impl OwnStop {
         else {
             return Ok(None);
         };
-        let Some(adapter) = store.claude_generation(terminal, row.generation)? else {
-            return Ok(None);
+        let started = store.claude_generation(terminal, row.generation)?;
+        // A start that the core's move made after a stop of its own, and that ran nobody: that stop
+        // is still why the agent is down, unless this generation was stopped for a reason itself.
+        // Such a start can have failed before it had a client of its own.
+        let before = match store.left_by_a_move(&role, terminal, ended.n, false)? {
+            Some(left) => store.claude_generation(terminal, left)?,
+            None => None,
         };
-        let by_person = adapter.stopped_by_person;
+        let why = match (&started, &before) {
+            (Some(started), Some(before))
+                if started.binding.gate_stop.is_none() && !started.removed_from_plan =>
+            {
+                before
+            }
+            (Some(started), _) => started,
+            (None, Some(before)) => before,
+            (None, None) => return Ok(None),
+        };
+        let by_person = started.as_ref().is_some_and(|one| one.stopped_by_person);
         if !by_person
             && (store.running_move(&role)?.is_some()
                 || store.unfinished_handover(&role)?.is_some()
@@ -71,19 +86,9 @@ impl OwnStop {
             return Ok(None);
         }
         let mut with_core = false;
-        let at_limit = adapter.ended_in == Some(AgentState::AtLimit);
-        // A start that the core's move made after a stop of its own, and that ran nobody: that stop
-        // is still why the agent is down, unless this generation was stopped for a reason itself.
-        let before = match store.left_by_a_failed_move(&role, terminal, ended.n)? {
-            Some(left) => store.claude_generation(terminal, left)?,
-            None => None,
-        };
-        let why = match &before {
-            Some(before) if adapter.binding.gate_stop.is_none() && !adapter.removed_from_plan => {
-                before
-            }
-            _ => &adapter,
-        };
+        let at_limit = started
+            .as_ref()
+            .is_some_and(|one| one.ended_in == Some(AgentState::AtLimit));
         let (reason, evidence, gate, until) = match why.binding.gate_stop.clone() {
             _ if by_person => (Reason::StoppedByPerson, ProcessExit, None, None),
             Some(stop) if stop.gate == LimitGateKind::VendorLimit => {
@@ -159,19 +164,25 @@ impl OwnStop {
 }
 
 impl Store {
-    /// The generation that the core's own move left, when generation `n` is the one that the move
-    /// started and the move has failed. The store links the two: the choice that started a
-    /// generation names the move, and a handover names both.
-    pub(crate) fn left_by_a_failed_move(
+    /// The generation that a move or a handover of the core's own left, when that move started
+    /// generation `n` and is still under way, or has failed (`under_way` false). The store links
+    /// the two: the choice that started a generation names the move, and a handover names both.
+    pub(crate) fn left_by_a_move(
         &self,
         role: &str,
         terminal: &str,
         n: u64,
+        under_way: bool,
     ) -> Result<Option<u64>, StoreError> {
+        use AdapterHandoverPhase as Phase;
         if let Some(choice) = self.pick_decision_of(terminal, n)?
             && let Some(moved) = self.account_move(&choice.op_id)?
             && moved.op_id.is_none()
-            && moved.state == MoveState::Failed
+            && match moved.state {
+                MoveState::Done => false,
+                MoveState::Failed => !under_way,
+                _ => under_way,
+            }
         {
             return Ok(Some(moved.generation));
         }
@@ -179,9 +190,13 @@ impl Store {
             .latest_handover(role)?
             .filter(|one| {
                 one.op_id == one.id
-                    && one.phase == AdapterHandoverPhase::Failed
                     && one.terminal_id == terminal
                     && one.to_generation == Some(n)
+                    && match one.phase {
+                        Phase::Done | Phase::Cancelled => false,
+                        Phase::Failed => !under_way,
+                        _ => under_way,
+                    }
             })
             .map(|one| one.from_generation))
     }

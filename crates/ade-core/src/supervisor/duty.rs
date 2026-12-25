@@ -268,6 +268,19 @@ fn scan(
         if generation.ended_at.is_none() || service.pty.restarts(terminal) {
             continue;
         }
+        // Nor while the core moves it after a stop of its own. The move starts it or fails, and
+        // what stands then is looked at by a later pass.
+        if service.pty.gate_moves(terminal)
+            || store
+                .running_move(&role.id)?
+                .is_some_and(|one| one.op_id.is_none())
+            || store
+                .unfinished_handover(&role.id)?
+                .is_some_and(|one| one.op_id == one.id)
+        {
+            service.recovery.ended();
+            continue;
+        }
         let Some(cause) = opens(store, &policy, &generation, drains, false)? else {
             continue;
         };
@@ -337,6 +350,17 @@ pub(crate) fn after_exit(
     let Some(role) = store.role_id(&generation.terminal_id)? else {
         return Ok(AfterExit::Stays);
     };
+    // The core's own move runs this generation after a stop at a bound, or after its account was
+    // taken from the plan, and is not over: what follows the move tells of that stop.
+    if generation.end_reason == Some(EndReason::Exited)
+        && let Some(left) =
+            store.left_by_a_move(&role, &generation.terminal_id, generation.n, true)?
+        && store
+            .claude_generation(&generation.terminal_id, left)?
+            .is_some_and(|adapter| adapter.binding.gate_stop.is_some() || adapter.removed_from_plan)
+    {
+        return Ok(AfterExit::MoveTells);
+    }
     // Start-up settles the generation before it reads what the adapter held.
     let at_limit = at_limit
         || store
@@ -451,10 +475,11 @@ fn classify(
     let drain = drains.get(&(generation.terminal_id.clone(), generation.n));
     // The gate stopped the role and the core moved it, and the start that the move made ran
     // nobody: the role stands at that bound still, whatever ended that start.
-    let moved_off_a_bound = match store.left_by_a_failed_move(
+    let moved_off_a_bound = match store.left_by_a_move(
         &policy.role_id,
         &generation.terminal_id,
         generation.n,
+        false,
     )? {
         Some(left) => store
             .claude_generation(&generation.terminal_id, left)?
