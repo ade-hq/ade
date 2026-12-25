@@ -886,6 +886,66 @@ async fn an_agent_whose_reset_account_is_held_has_one_try_left_on_the_other() {
     assert_eq!(tried, vec![second; 5]);
 }
 
+/// Event: the try on the second account fails with no reset proven, and then the first one is read
+/// with room while the person holds it. The reset is proven now: the second is started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_reset_is_proven_while_that_account_is_held_goes_on_on_the_other() {
+    let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    let later = now() + 300 * MINUTE;
+    past_reset(&core, reset, || {
+        full_with_no_reset(&core, &pair.first);
+        pair.second.reading(&core, 20, later);
+    })
+    .await;
+    wait("the try that failed", || {
+        (written_off(&core) == 4).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    works_again(&core);
+    hold(&core, &pair.project, &pair.first).await;
+    under_lock(&core, || {
+        pair.first.reading(&core, 20, later);
+        looks_again(&core);
+    });
+    assert_resume(&last_launch(&core), &pair.second, &worker.launch);
+}
+
+/// Event: the try on the second account begins with room proven on the first one, which the person
+/// holds, and the first one is read again while that try waits for its session. It is still a try
+/// after the proof: the recovery ends, also after another reading.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_proven_try_is_read_over_again_is_tried_no_more() {
+    let (core, pair, _worker, reset, starts) = moved_to_a_failing_client(5000, Some(5)).await;
+    wait("three tries that failed", || {
+        (written_off(&core) >= 3).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    assert!(now() < reset, "the tries were spent before the reset");
+    hold(&core, &pair.project, &pair.first).await;
+    let later = now() + 300 * MINUTE;
+    past_reset(&core, reset, || {
+        pair.first.reading(&core, 20, later);
+        pair.second.reading(&core, 20, later);
+    })
+    .await;
+    wait("the fourth try", || {
+        (starts.lock().unwrap().len() == 5).then_some(())
+    })
+    .await;
+    under_lock(&core, || pair.first.reading(&core, 20, later));
+    ends_for_its_tries(&core).await;
+    under_lock(&core, || {
+        pair.first.reading(&core, 20, later);
+        looks_again(&core);
+    });
+    two_looks(&core).await;
+    let tried = starts.lock().unwrap().clone();
+    let second = Some(pair.second.home.clone());
+    assert_eq!(tried, vec![second; 5]);
+}
+
 /// Event: both accounts are full when the first one's reset has passed. No try is spent on that, and
 /// the agent comes back where there is room first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

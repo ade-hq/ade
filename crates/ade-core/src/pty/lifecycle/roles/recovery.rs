@@ -431,7 +431,10 @@ impl Admission {
         episode.target_generation = Some(row.generation);
         episode.account_id = Some(self.account_id.clone());
         episode.wait_reason = None;
-        episode.wait_due_at = None;
+        // While the try runs: whether the reset of an account that a move left was proven as it
+        // began (`duty::attempt_failed`).
+        episode.wait_due_at =
+            duty::proven_reset(service, store, &episode).map_err(store_failure)?;
         episode.wait_started_at = None;
         episode.probe = 0;
         episode.due_at = None;
