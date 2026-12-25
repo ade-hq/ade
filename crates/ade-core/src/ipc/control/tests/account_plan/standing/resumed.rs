@@ -444,14 +444,15 @@ async fn a_move_that_went_back_is_no_stop_of_a_person_and_their_relaunch_is_one(
     }
 }
 
-/// A turn begins with this message, the limit cuts it, and the client shows the window used up.
-async fn stops_again(core: &Core, role: &mut Role, message: &str) {
+/// A turn begins with this message, the limit with this reset cuts it, and the client shows the
+/// window used up.
+async fn stops_again(core: &Core, role: &mut Role, message: &str, resets_at: i64) {
     let prompt = json!({"prompt_id": "fixture-limit", "prompt": message});
     role.reports("UserPromptSubmit", prompt).await;
     wait("the turn", || (role.state(core) == "running").then_some(())).await;
     let stop = json!({"prompt_id": "fixture-limit", "error": "rate_limit"});
     role.reports("StopFailure", stop).await;
-    used_up(core, role, now() + 60 * MINUTE).await;
+    used_up(core, role, resets_at).await;
     wait("the proof of the stop", || {
         let stop = &adapter(core, &role.terminal)?["limit_stop"];
         (!stop["read_at"].is_null()).then_some(())
@@ -466,8 +467,14 @@ async fn stops_again(core: &Core, role: &mut Role, message: &str) {
 async fn a_turn_that_the_client_begins_leaves_an_agent_where_its_person_stopped_it() {
     let notice = "<task-notification>\n<status>completed</status>\n</task-notification>";
     let (mut core, _vendor, mut owner, pair) = fixture().await;
-    let mut left = stands(&core, &mut owner, &pair, "left").await;
-    let mut cut = stands(&core, &mut owner, &pair, "cut").await;
+    core.service().pty.test_queue_turn_gates();
+    // Both start before either shows the window used up: nobody starts on a full account.
+    let mut left = Role::limited(&core, &mut owner, &pair, "left").await;
+    let mut cut = Role::limited(&core, &mut owner, &pair, "cut").await;
+    let reset = now() + 60 * MINUTE;
+    for role in [&mut left, &mut cut] {
+        used_up(&core, role, reset).await;
+    }
     stopped(&mut owner, &left).await;
     core.restart();
     owner = core.owner().await;
@@ -475,7 +482,7 @@ async fn a_turn_that_the_client_begins_leaves_an_agent_where_its_person_stopped_
     left = resumed(&core, &mut owner, &pair, left, json!({})).await;
     cut = resumed(&core, &mut owner, &pair, cut, json!({})).await;
     for role in [&mut left, &mut cut] {
-        stops_again(&core, role, notice).await;
+        stops_again(&core, role, notice, reset).await;
         // It has stood there since the first stop, and the client has proved the new one.
         let adapter = adapter(&core, &role.terminal).unwrap();
         let since = adapter["carried_limit"]["since"].as_i64().unwrap();
@@ -486,6 +493,8 @@ async fn a_turn_that_the_client_begins_leaves_an_agent_where_its_person_stopped_
     plan(&core, &pair.project, &accounts, &[], true);
 
     let moved = last_launch(&core);
+    // Were both to move, either could be the first.
+    assert!(move_states(&core, &left.terminal).is_empty());
     assert_resume(&moved, &pair.second, &cut.launch);
     let next = json!({"id": cut.terminal["id"], "generation": 3});
     let _peer = verified_claude(&core, &next, &moved, true).await;
@@ -498,6 +507,6 @@ async fn a_turn_that_the_client_begins_leaves_an_agent_where_its_person_stopped_
     assert_eq!(left.state(&core), "at_limit");
     assert_no_launch(&core);
 
-    stops_again(&core, &mut left, "Go on").await;
+    stops_again(&core, &mut left, "Go on", reset).await;
     assert_resume(&last_launch(&core), &pair.second, &left.launch);
 }
