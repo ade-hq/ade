@@ -266,7 +266,7 @@ export function ModelPicker(props: {
     <div class="single-agent-field">
       <label for={customId}>{text.custom}</label>
       {identifier(typedHintId)}
-      <small id={typedHintId} class="handover-why">
+      <small id={typedHintId} class="muted">
         {props.typedHint}
       </small>
     </div>
