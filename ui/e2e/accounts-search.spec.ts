@@ -257,6 +257,26 @@ async function openMixed(page: Page, width: number, height: number) {
   };
 }
 
+// How far what scrolls around an element has scrolled.
+const scrolled = (element: Locator) =>
+  element.evaluate((node) => {
+    let left = 0;
+    let top = 0;
+    for (let at = node.parentElement; at; at = at.parentElement) {
+      left += at.scrollLeft;
+      top += at.scrollTop;
+    }
+    return { left, top };
+  });
+
+// A place in the page's own content: the case scrolls between some measures, as
+// a trial press brings a button into view.
+const inPage = async (element: Locator) => {
+  const box = await place(element);
+  const { left, top } = await scrolled(element);
+  return { ...box, x: box.x + left, y: box.y + top };
+};
+
 for (const [width, height] of [
   [390, 844],
   [800, 600],
@@ -278,7 +298,7 @@ for (const [width, height] of [
       // Three of Claude Code, one of Codex, one of Antigravity.
       await expect(rows).toHaveCount(5);
       const places = async () =>
-        Promise.all((await rows.all()).map((row) => place(row)));
+        Promise.all((await rows.all()).map((row) => inPage(row)));
       const before = await places();
       const frame = (name: string) =>
         shot(page, {
@@ -286,6 +306,7 @@ for (const [width, height] of [
           fullPage: true,
         });
       await frame("before-answer");
+      const atRest = await scrolled(screen);
 
       await releaseAnswers(page);
       await expect(
@@ -295,6 +316,8 @@ for (const [width, height] of [
         1,
       );
       expect(await places()).toEqual(before);
+      // The answer does not move the scroll either.
+      expect(await scrolled(screen)).toEqual(atRest);
       await frame("after-answer");
 
       // The link and the button are there by name, at their full size, and
@@ -323,6 +346,8 @@ for (const [width, height] of [
       await expect(version).toHaveAttribute("aria-expanded", "false");
       expect(await places()).toEqual(before);
       const closed = await place(version);
+      await version.scrollIntoViewIfNeeded();
+      const atPress = await scrolled(screen);
       await version.click();
       await expect(version).toHaveAttribute("aria-expanded", "true");
       expect((await place(version)).height).toBeGreaterThan(closed.height);
@@ -333,6 +358,7 @@ for (const [width, height] of [
       await version.press("Enter");
       await expect(version).toHaveAttribute("aria-expanded", "false");
       expect(await places()).toEqual(before);
+      expect(await scrolled(screen)).toEqual(atPress);
 
       // The install button by keyboard: the offer opens under its client.
       const claude = screen.locator(
@@ -366,54 +392,3 @@ test(
     expect(moved).toBeLessThan(1);
   },
 );
-
-// Probe only: geometry and frames at more widths. Not part of the change.
-for (const [width, height] of [
-  [360, 780],
-  [375, 812],
-  [390, 844],
-  [800, 600],
-  [830, 600],
-  [880, 700],
-  [1024, 768],
-  [1200, 800],
-  [1440, 900],
-] as const)
-  test(`probe ${String(width)}`, { tag: "@webkit" }, async ({ page }, info) => {
-    const { screen } = await openMixed(page, width, height);
-    const measure = () =>
-      screen.evaluate((root) =>
-        [...root.querySelectorAll("section.accounts-client")].map((section) => {
-          const box = (element: Element) => {
-            const r = element.getBoundingClientRect();
-            return [r.x, r.y, r.width, r.height].map((n) => +n.toFixed(2));
-          };
-          const head = section.querySelector(".accounts-client-head")!;
-          return {
-            client: section.getAttribute("data-client"),
-            card: box(section),
-            head: box(head),
-            parts: [...head.querySelectorAll("h4, a, button, span")].map(
-              (e) =>
-                `${e.tagName}:${(e.textContent ?? "").slice(0, 14)}:${box(e).join(",")}`,
-            ),
-            rows: [...section.querySelectorAll(".account-toggle")].map(box),
-          };
-        }),
-      );
-    const log = async (when: string) =>
-      console.log(
-        `ADE815 ${String(width)} ${when} ${JSON.stringify(await measure())}`,
-      );
-    await log("before");
-    await releaseAnswers(page);
-    await expect(
-      screen.getByText("Не установлен", { exact: true }),
-    ).toHaveCount(2);
-    await page.waitForTimeout(500);
-    await log("after");
-    await shot(page, {
-      path: info.outputPath(`probe-after-${String(width)}.png`),
-      fullPage: true,
-    });
-  });
