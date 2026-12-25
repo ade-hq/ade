@@ -545,7 +545,7 @@ function EngineItem(props: {
               {/* Unpacking vLLM's many files counts no bytes: the bar has no
                   value there, so that it does not stand full and look stuck. */}
               <Show
-                when={!unpacking()}
+                when={!unpacking() || unpacking()}
                 fallback={<progress aria-labelledby={rowId(props.row)} />}
               >
                 <progress
