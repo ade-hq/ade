@@ -298,7 +298,9 @@ export function CorePmCard(props: {
             <MissingPm
               busy={props.controls.busy()}
               onAdd={() => props.onAddPm?.()}
-            />
+            >
+              <Empty title={strings.team.roster.missingPm} text="" />
+            </MissingPm>
           </Show>
         }
       >

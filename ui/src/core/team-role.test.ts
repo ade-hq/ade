@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import {
   availableTeam,
@@ -56,6 +57,8 @@ test("two PMs leave a PM after either removal", () => {
 test("an unanswered press keeps its key even if the choice changes", () => {
   const draft = createRoleDraft({ key: "pm", kind: "pm" });
   draft.kind[1]("reviewer");
+  flush();
+  expect(draft.kind[0]()).toBe("reviewer");
   const next = nextPress(draft.key[0](), [], [], generated);
   expect(next).toEqual({ key: "pm" });
   expect(roleRights(next.key, draft.kind[0]()!)).toEqual({
