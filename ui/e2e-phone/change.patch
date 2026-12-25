@@ -140,7 +140,7 @@ index 85004d5..2e44d60 100644
  }
  
 diff --git a/ui/src/core/action.test.ts b/ui/src/core/action.test.ts
-index b9f09bb..a3515cc 100644
+index b9f09bb..9c2e25e 100644
 --- a/ui/src/core/action.test.ts
 +++ b/ui/src/core/action.test.ts
 @@ -3,7 +3,7 @@
@@ -169,19 +169,19 @@ index b9f09bb..a3515cc 100644
            setClient(() => shown);
            flush();
          },
-+        live() {
-+          setConnection({ state: "live" });
++        connects(state: "connecting" | "live") {
++          setConnection(state === "live" ? { state } : { state, last: null });
 +          flush();
 +        },
        };
      }),
    };
-@@ -59,6 +67,21 @@ test.each(ends)(
+@@ -59,6 +67,38 @@ test.each(ends)(
    },
  );
  
 +test("a press refused while the connection was in doubt says so until that connection proves to live (ADE-676)", async () => {
-+  const { core, first, action, live, dispose } = await setup();
++  const { core, first, action, connects, dispose } = await setup();
 +  first.hold(true);
 +  await action.run(() => first.request("settings.reset", { id: "language" }));
 +  flush();
@@ -189,9 +189,26 @@ index b9f09bb..a3515cc 100644
 +    strings.core.errors.not_connected,
 +  );
 +  first.hold(false);
-+  live();
++  connects("live");
 +  expect(action.error()).toBeNull();
 +  expect(core.requests, "nothing was sent").toHaveLength(0);
++  dispose();
++});
++
++test("a press refused by a connection that breaks in that moment keeps its line (ADE-676)", async () => {
++  const { first, next, action, show, connects, dispose } = await setup();
++  connects("live");
++  first.close();
++  await action.run(() => first.request("core.status", {}));
++  flush();
++  const said = () => describeError(action.error())?.text;
++  expect(said(), "the page still calls it live").toBe(
++    strings.core.errors.not_connected,
++  );
++  connects("connecting");
++  expect(said()).toBe(strings.core.errors.not_connected);
++  show(next);
++  expect(action.error()).toBeNull();
 +  dispose();
 +});
 +
@@ -199,20 +216,41 @@ index b9f09bb..a3515cc 100644
    const { first, next, action, show, dispose } = await setup();
    const asks = deferred<void>();
 diff --git a/ui/src/core/action.ts b/ui/src/core/action.ts
-index 6ced7ef..a2df282 100644
+index 6ced7ef..0dc5cc8 100644
 --- a/ui/src/core/action.ts
 +++ b/ui/src/core/action.ts
-@@ -48,7 +48,9 @@ export function createAction(core: CoreActions | undefined): Action {
+@@ -39,6 +39,8 @@ export function createAction(core: CoreActions | undefined): Action {
+     began: CoreClient | undefined;
+     /** Untrue or needless once there is a connection again. */
+     passes: boolean;
++    /** The page has shown since then that it is not connected. */
++    away: boolean;
+   } | null>(null);
+   // «Нет связи» is untrue once there is a connection again (ADE-658). What had
+   // gone out may have been done: unless the page shows it, that line stays
+@@ -48,7 +50,13 @@ export function createAction(core: CoreActions | undefined): Action {
        const failed = error();
        if (!failed?.passes) return false;
        const now = core?.terminalClient();
 -      return now !== undefined && now !== failed.began;
 +      if (now === undefined) return false;
-+      // The same connection may prove to live after a press was refused (ADE-676).
-+      return now !== failed.began || core?.connection().state === "live";
++      if (now !== failed.began) return true;
++      // The same connection may prove to live after it was in doubt (ADE-676).
++      // One that breaks may refuse a press while the page still calls it live.
++      const live = core?.connection().state === "live";
++      if (!live) failed.away = true;
++      return live && failed.away;
      },
      (connected) => {
        if (connected) setError(null);
+@@ -82,6 +90,7 @@ export function createAction(core: CoreActions | undefined): Action {
+           setError({
+             cause,
+             began,
++            away: false,
+             passes:
+               neverSent(cause) || (outcome === "shown" && cutShort(cause)),
+           });
 diff --git a/ui/src/data/core-source.ts b/ui/src/data/core-source.ts
 index bf707ad..0ca4881 100644
 --- a/ui/src/data/core-source.ts
@@ -283,99 +321,77 @@ index bf707ad..0ca4881 100644
        if (started) return;
        started = true;
 diff --git a/ui/src/ipc/client.ts b/ui/src/ipc/client.ts
-index 1576c59..effa51a 100644
+index 1576c59..a83d98f 100644
 --- a/ui/src/ipc/client.ts
 +++ b/ui/src/ipc/client.ts
-@@ -67,6 +67,88 @@ const EARLY: ReadonlySet<Operation> = new Set<Operation>([
+@@ -67,6 +67,66 @@ const EARLY: ReadonlySet<Operation> = new Set<Operation>([
    "account.resolve",
  ]);
  
 +/**
-+ * What still goes out while the page does not know whether the connection lives
-+ * (`hold`): reads, what they hang on, and the size a terminal's view wants. All
-+ * else waits for a press, and a press is refused then. A read that is refused
-+ * would not be asked again if the connection turns out to live.
++ * What a press of the pages does without an `op_id`. While nobody knows whether
++ * the connection lives (`hold`), these and every operation with an `op_id` are
++ * refused; reads go on, since one that is refused would not be asked again if
++ * the connection turns out to live. An operation missing here goes out, and if
++ * the connection has ended its outcome is not known. `dialogue.turn` also asks
++ * for its state, every second.
 + */
-+const READS: ReadonlySet<Operation> = new Set<Operation>([
-+  ...EARLY,
-+  "account.client_icons",
-+  "account.detect",
-+  "account.generator.get",
-+  "account.generator.layer",
-+  "account.generator.preview",
-+  "account.install.get",
-+  "account.list",
-+  "account.model_options",
-+  "account.move.get",
-+  "account.move.preview",
-+  "account.own_skills.get",
-+  "account.own_skills.preview",
-+  "account.project.get",
-+  "account.projection.get",
-+  "agent.client_prompts",
-+  "agent.handover_pack",
-+  "agent.usage",
-+  "control.approval.list",
-+  "control.overage.list",
-+  "control.session.list",
-+  "core.autostart",
-+  "device.list",
-+  "dialogue.read",
-+  "events.unsubscribe",
-+  "lan.status",
-+  "local_models.get",
-+  "mail.inbox",
-+  "mail.list",
-+  "meeting.get",
-+  "meeting.list",
-+  "merge.check",
-+  "notifications.status",
-+  "operation.get",
-+  "pick.history",
-+  "pick.hold.list",
-+  "pick.policy.get",
-+  "project.ci",
-+  "project.list",
-+  "project.plan",
-+  "project.run.show",
-+  "proposal.get",
-+  "proposal.list",
-+  "proposal.media.read",
-+  "remote.status",
-+  "role.list",
-+  "role.recovery.history",
-+  "search.query",
-+  "settings.get",
-+  "settings.list",
-+  "sprint.get",
-+  "sprint.list",
-+  "sprint.preview",
-+  "strictness.get",
-+  "task.diff",
-+  "task.events",
-+  "task.get",
-+  "task.list",
-+  "task.policy.get",
-+  "terminal.attach",
-+  "terminal.detach",
-+  "terminal.file",
-+  "terminal.list",
-+  "terminal.read",
-+  "terminal.resize",
-+  "usage.limits",
-+  "usage.models",
-+  "usage.spend",
-+  "worktree.changes",
-+  "worktree.cleanup.log",
-+  "worktree.cleanup.plan",
-+  "worktree.commits",
-+  "worktree.list",
++const ACTS: ReadonlySet<Operation> = new Set<RequestOperation>([
++  "account.import.cancel",
++  "account.import.confirm",
++  "account.own_skills.set",
++  "account.plan.set",
++  "account.profile.cancel",
++  "account.project.set",
++  "account.projection.apply",
++  "account.projection.resolve",
++  "account.set_default",
++  "account.update",
++  "control.approval.decide",
++  "control.overage.set",
++  "control.session.end",
++  "control.session.open",
++  "core.cancel_window_close",
++  "core.dismiss_restore_summary",
++  "core.reload_environment",
++  "core.set_autostart",
++  "core.set_close_behavior",
++  "core.set_folder_trust",
++  "core.set_projects_root",
++  "device.pair",
++  "device.revoke",
++  "dialogue.configure_codex",
++  "dialogue.turn",
++  "lan.configure",
++  "lan.pairing_code",
++  "local_models.action",
++  "meeting.cancel",
++  "meeting.delete",
++  "meeting.edit",
++  "meeting.import",
++  "notifications.configure",
++  "notifications.connect_telegram",
++  "notifications.disconnect_telegram",
++  "owner_pages.import_cancel",
++  "project.creation_dismiss",
++  "project.set_agent_mode",
++  "remote.pair",
++  "remote.pairing_offer",
++  "role.apply_permission_default",
++  "role.recovery.set",
++  "role.set_control",
++  "role.set_profile",
++  "role.set_sandbox",
++  "settings.set",
++  "task.policy.set",
++  "terminal.input",
++  "worktree.pin",
 +]);
 +
  /** A return to a core that is known: its first reads go out behind the hello. */
  export interface EarlyReads {
    /** The welcome before this one; it stands until the new one is here. */
-@@ -78,7 +160,7 @@ export interface EarlyReads {
+@@ -78,7 +138,7 @@ export interface EarlyReads {
  }
  
  /** How long the core may take from an open connection to its `welcome`. */
@@ -384,7 +400,7 @@ index 1576c59..effa51a 100644
  
  /** ADE-661, a probe, never merged: when a frame went out and was answered. */
  function mark(what: string) {
-@@ -166,6 +248,7 @@ export class CoreClient {
+@@ -166,6 +226,7 @@ export class CoreClient {
    private negotiated?: Wire["welcome"];
    private early?: EarlyReads;
    private failure?: Error;
@@ -392,7 +408,7 @@ index 1576c59..effa51a 100644
    private sends = Promise.resolve();
    private nextId = 0;
    private readonly pending = new Map<number, Pending>();
-@@ -282,6 +365,14 @@ export class CoreClient {
+@@ -282,6 +343,14 @@ export class CoreClient {
      this.fail(new ClosedHere("Core connection closed by client"));
    }
  
@@ -407,11 +423,11 @@ index 1576c59..effa51a 100644
    /** Apply attach/subscribe responses before the next frame can be delivered. */
    request<K extends RequestOperation>(
      op: K,
-@@ -311,6 +402,8 @@ export class CoreClient {
+@@ -311,6 +380,8 @@ export class CoreClient {
      accept?: Listener<Result<K>>,
    ): Promise<Result<K>> {
      if (this.failure) return Promise.reject(unanswered(this.failure, false));
-+    if (this.held && (opId !== undefined || !READS.has(op)))
++    if (this.held && (opId !== undefined || ACTS.has(op)))
 +      return Promise.reject(new ClosedHere("The core does not answer"));
      if (!this.negotiated && (opId !== undefined || !EARLY.has(op)))
        return Promise.reject(

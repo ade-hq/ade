@@ -7,8 +7,8 @@ const fixture = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
   relay: string;
   projectName: string;
 };
-const returns = 8;
-const delays = [100, 300] as const;
+const returns = 7;
+const delays = [0, 100, 300] as const;
 type Mark = { at: number; what: string };
 
 test.use({ viewport: { width: 390, height: 844 } });
@@ -105,8 +105,9 @@ for (const cut of ["lives", "silent", "closed"])
       );
       expect(live.every(Number.isFinite)).toBe(true);
     }
-    const trips = ([near, far]: number[]) =>
-      ((far! - near!) / (delays[1] - delays[0])).toFixed(1);
+    // The slope between +100 and +300 ms: what waits for a trip, and nothing else.
+    const trips = ([, near, far]: number[]) =>
+      ((far! - near!) / (delays[2] - delays[1])).toFixed(1);
     console.log(
       `ADE-676 ${browserName} ${cut} | round trips: connected ${trips(medians)}, last answer ${trips(lasts)}`,
     );
