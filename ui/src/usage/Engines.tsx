@@ -438,6 +438,19 @@ function EngineItem(props: {
                 </For>
               </select>
             </Show>
+            {/* One model leaves no list: the row still says what Run starts. */}
+            <Show
+              when={
+                offer().run &&
+                props.row.startable_models &&
+                options().length === 1
+              }
+            >
+              <span class="engines-model">
+                <span class="visually-hidden">{text.modelLabel}: </span>
+                {model()}
+              </span>
+            </Show>
             <Show when={offer().install}>
               {(path) => (
                 <button

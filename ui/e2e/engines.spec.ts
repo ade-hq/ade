@@ -1106,6 +1106,9 @@ test(
     const one = engineRow(await visit(page, "vllmOneModel"), "vLLM");
     await expect(one.getByRole("combobox")).toHaveCount(0);
     await expect(one.locator(".engines-no-model")).toHaveCount(0);
+    await expect(one.locator(".engines-model")).toHaveText(
+      `${ru.localModels.engines.modelLabel}: gpt-oss-20b`,
+    );
     await one
       .getByRole("button", { name: words.ru.runGpu, exact: true })
       .click();
@@ -1127,6 +1130,7 @@ test(
     // An older core names no models: every model of the engine stays offered.
     const older = engineRow(await visit(page, "firstGpuStart"), "vLLM");
     await expect(older.getByRole("option")).toHaveCount(3);
+    await expect(older.locator(".engines-model")).toHaveCount(0);
   },
 );
 
