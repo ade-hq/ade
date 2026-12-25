@@ -392,6 +392,11 @@
 }
 
 /* A paste of the person's: set off by the rule a tool call has. */
+.dialogue-message > blockquote.dialogue-paste {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
 .dialogue-paste {
   border-inline-start: 2px solid var(--glass-edge);
   padding-inline-start: var(--space-3);

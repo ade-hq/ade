@@ -595,7 +595,9 @@ function BlockView(props: { block: Block; phone: boolean; row?: NoticeRow }) {
                       {(part) =>
                         part.pasted ? (
                           <blockquote class="dialogue-paste">
-                            {part.text}
+                            <For each={part.text.split("\n")}>
+                              {(line) => <div>{line}</div>}
+                            </For>
                           </blockquote>
                         ) : (
                           <p>{part.text}</p>

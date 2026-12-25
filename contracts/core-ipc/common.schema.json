@@ -3433,8 +3433,7 @@
             "role": { "enum": ["user", "assistant"] },
             "from": { "$ref": "#/$defs/DialogueSender" },
             "text": { "type": "string", "maxLength": 8000 },
-            "truncated": { "type": "boolean" },
-            "pastes": { "description": "What the person pasted: ranges of `text` in UTF-16 code units, in order.", "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/DialoguePaste" } }
+            "truncated": { "type": "boolean" }
           },
           "additionalProperties": false
         },
