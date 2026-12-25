@@ -188,6 +188,20 @@ export function SettingsTab(props: {
       </Show>
       <Show
         when={props.open && !props.project.sandbox && props.core?.accounts()}
+        fallback={
+          <Show
+            when={
+              props.open &&
+              !props.project.sandbox &&
+              props.core &&
+              props.core.connection().state !== "live"
+            }
+          >
+            <p class="muted" role="status">
+              {strings.handover.disconnected}
+            </p>
+          </Show>
+        }
       >
         {(actions) => {
           const legacy = () => (

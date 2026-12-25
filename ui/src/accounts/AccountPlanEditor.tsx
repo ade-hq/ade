@@ -749,7 +749,11 @@ export function AccountPlanEditor(props: {
           when={saved()}
           fallback={
             <Show when={!loadError()}>
-              <p role="status">{text.loading}</p>
+              <p role="status">
+                {props.core.connection().state === "live"
+                  ? text.loading
+                  : strings.handover.disconnected}
+              </p>
             </Show>
           }
         >

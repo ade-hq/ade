@@ -1941,6 +1941,19 @@ export function ProjectTerminals(props: {
                   : undefined
               }
               keyed
+              fallback={
+                <Show
+                  when={
+                    props.open &&
+                    !client() &&
+                    (!terminal() || (terminalShown() && !stoppedRole()))
+                  }
+                >
+                  <p class="muted terminals-empty" role="status">
+                    {strings.handover.disconnected}
+                  </p>
+                </Show>
+              }
             >
               {(connected) => (
                 <Show when={view()}>

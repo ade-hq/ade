@@ -254,3 +254,45 @@ test("a socket closed while the page was hidden leaves one working connection", 
   );
   await expect.poll(() => open.length, { timeout: 20_000 }).toBe(1);
 });
+
+// ADE-771: what a page asks without a connection is refused in its own place. It
+// was thrown, and the whole project gave way to "Could not load projects.".
+for (const name of ["Terminals", "Settings"])
+  test(`${name}, opened for the first time without a connection, says so and leaves the project`, async ({
+    browserName,
+    page,
+    request,
+  }) => {
+    test.skip(browserName !== "chromium", "behaviour runs in Chromium alone");
+    await phone(page, request, 0);
+    // It makes a terminal, so that the tab has one to attach.
+    const notice = await request.post("/_phone-e2e/notification");
+    expect(notice.ok()).toBe(true);
+    // A page that fell comes back by itself after 4 s: any moment of it counts.
+    await page.evaluate(() => {
+      Reflect.set(globalThis, "phoneFell", false);
+      new MutationObserver(() => {
+        if (document.querySelector(".load-error"))
+          Reflect.set(globalThis, "phoneFell", true);
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    // The page closes its connection and dials no other.
+    await page.evaluate(() =>
+      window.dispatchEvent(new PageTransitionEvent("pagehide")),
+    );
+    await page.getByRole("tab", { name, exact: true }).click();
+    const said = page
+      .getByRole("tabpanel", { name, exact: true })
+      .getByText("No connection to adehq: wait until it is back.", {
+        exact: true,
+      });
+    await expect(said).toBeVisible();
+    // The values read last are let go after 4 s, and the place still says it.
+    await page.waitForTimeout(5_000);
+    await expect(said).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => Reflect.get(globalThis, "phoneFell") as boolean,
+      ),
+    ).toBe(false);
+  });
