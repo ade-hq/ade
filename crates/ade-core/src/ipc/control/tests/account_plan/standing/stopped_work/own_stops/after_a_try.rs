@@ -293,7 +293,8 @@ async fn a_try_after_a_crash_cut_by_a_restart_says_exited_again() {
     says(&core, &work, &told);
 }
 
-/// Event: a try shows its session, and its process ends while the recovery still watches it.
+/// Event: a try shows its session, its process ends while the recovery still watches it, and the
+/// next try, which the recovery begins at once, fails. The record says that end, not the stop before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_attempt_that_ends_within_its_watch_says_exited() {
     let at = stopped_at(Bound::Share, 5000, 10_000, true).await;
@@ -309,26 +310,31 @@ async fn an_attempt_that_ends_within_its_watch_says_exited() {
         (counted_rows(&at.core, watched) == 1).then_some(())
     })
     .await;
+    ends_at_its_start(&at.core, None);
     let id = current["id"].as_str().unwrap();
     at.core.service().pty.test_type(id, b"exit\r");
-    let waits = "recovery_episodes WHERE state = 'waiting'";
-    wait("the end within the watch", || {
-        (counted_rows(&at.core, waits) == 1).then_some(())
+    // The history has the proof of the first try and then the failure of the second.
+    wait("the next try that failed", || {
+        (written_off(&at.core) == 2).then_some(())
     })
     .await;
     two_looks(&at.core).await;
-    let mut record = at.worker.work.ended(&at.core);
+    let time = |column: &str, n: i64| -> i64 {
+        let time = format!("SELECT {column} FROM generations WHERE terminal_id = ?1 AND n = ?2");
+        at.core
+            .db()
+            .query_row(&time, params![id, n], |row| row.get(0))
+            .expect("the generation")
+    };
+    let record = at.worker.work.ended(&at.core);
+    let said = millis(&record["at"]);
     assert!(
-        millis(&record["at"]) > millis(&at.record["at"]),
-        "the time of this end: {record}"
+        time("ended_at", 2) <= said && said <= time("started_at", 3),
+        "the end of generation 2: {record}"
     );
-    let time = record["at"].take();
-    assert_eq!(
-        record,
-        json!({"reason": "exited", "evidence": "process_exit", "goes_on": true, "at": null})
-    );
-    record["at"] = time;
-    at.says(&record);
+    let expected = json!({"reason": "exited", "evidence": "process_exit", "goes_on": true,
+        "at": record["at"]});
+    at.says(&expected);
 }
 
 /// Event: the person stops the agent while a try waits for its session.
