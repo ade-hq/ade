@@ -13,6 +13,7 @@ pub mod vllm;
 use std::{
     fs::{self, File, TryLockError},
     io::{self, Read, Write},
+    net::SocketAddr,
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -59,6 +60,39 @@ impl From<io::Error> for Failure {
     fn from(_: io::Error) -> Self {
         Self::Storage
     }
+}
+
+/// The loopback address an engine is told to listen on. The engine binds it itself, so the port is
+/// free again until then.
+#[cfg(not(test))]
+pub(crate) fn engine_address() -> io::Result<SocketAddr> {
+    use std::net::{Ipv4Addr, TcpListener};
+
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|listener| listener.local_addr())
+}
+
+/// In tests a neighbour's `bind(0)` could take the port before the engine binds it. These lie
+/// between Ollama's 11434 and the ports of the LAN tests, outside the ephemeral range of every
+/// supported OS, and each start of a test process takes the next port of its block.
+#[cfg(test)]
+pub(crate) fn engine_address() -> io::Result<SocketAddr> {
+    use std::{
+        net::Ipv4Addr,
+        sync::atomic::{AtomicU32, Ordering},
+    };
+
+    const FIRST: u32 = 12_000;
+    const BLOCK: u32 = 128;
+    const BLOCKS: u32 = (20_000 - FIRST) / BLOCK;
+    static TAKEN: AtomicU32 = AtomicU32::new(0);
+    let taken = TAKEN.fetch_add(1, Ordering::Relaxed);
+    assert!(
+        taken < BLOCK,
+        "more engine starts than a block of {BLOCK} ports"
+    );
+    let block = std::process::id() % BLOCKS;
+    let port = u16::try_from(FIRST + block * BLOCK + taken).expect("below 20000");
+    Ok((Ipv4Addr::LOCALHOST, port).into())
 }
 
 /// Reviewed build for the current OS and architecture. Adapters supply pins in core code.
