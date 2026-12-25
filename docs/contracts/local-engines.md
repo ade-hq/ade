@@ -292,7 +292,7 @@ The other errors of the two adapters (section 5 and local-models.md, Strata serv
 
 ### 11.4 The memory kept free at the start: a setting
 
-**[owner]** The person chooses how much card memory is kept free at the start. The defaults stay those of 5.1. Two entries of the settings registry (core-ipc 20):
+Development, 2026-12-24: The person chooses how much card memory is kept free at the start. The defaults stay those of 5.1. Two entries of the settings registry (core-ipc 20):
 
 | Id | Scope | Kind | Values | Default |
 | --- | --- | --- | --- | --- |

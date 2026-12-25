@@ -266,7 +266,7 @@ Unless the table says otherwise, `admitted` is false.
 | `frame_too_large` | no | `limit`. |
 | `unsupported_version` | no | `supported`. |
 | `unknown_op` | no | `op` is not an operation of the negotiated version and features. `op`. |
-| `invalid_argument` | no | Request fails its schema or a check the schema cannot express. `pointer` (JSON Pointer into the request), optional `reason`. |
+| `invalid_argument` | no | Request fails its schema or a check the schema cannot express. `pointer` (JSON Pointer into the request), optional `reason`. The `engine` action adds `what`, `engine`, `backend` and, for a placement, `refusal` (local-engines.md 11.2, 11.3). |
 | `too_many_requests` | yes | `limit`. |
 | `not_ready` | yes | Core `starting`. `retry_after_ms`. |
 | `shutting_down` | yes | Core `stopping`; reconnect. |
@@ -287,7 +287,7 @@ Unless the table says otherwise, `admitted` is false.
 | `conflict` | no | The entity's state does not allow the operation. `state`, or for a handover `reason` (and `pack_sha256`, required with `pack_changed`), 16.3, or for `account.move` with `expect_billing_route_verified` the `reason` `billing_changed` (accounts.md 5.1), or for `agent.answer` the `reason` `question_answered` (4.5.16). |
 | `timeout` | yes | A bounded wait expired. `what` (`repo_queue`, `git`, `spawn`, `resize`, `input`, `answer`, `stop`, `environment`, for an account move `turn_end` and `confirm`, accounts.md 5.4, and for a handover's pack `build`, handover.md 3.2), `after_ms`. `admitted` says whether it happened after admission; an admitted Git step also carries the settlement details of 4.4.8. |
 | `unavailable` | yes | A dependency is missing. `dependency` (`git`, `shell`). With `reason: "core_replaced"`: an update replaced the core's program file with one that cannot report to the running core, so no agent starts until the core restarts (adapters.md 3). |
-| `unsupported` | no | The platform cannot do this on this OS or in this state (`PlatformError::Unsupported`), such as `TERM` on Windows or `INT` with no foreground process group (platform.md 1.6). `what`. |
+| `unsupported` | no | The platform cannot do this on this OS or in this state (`PlatformError::Unsupported`), such as `TERM` on Windows or `INT` with no foreground process group (platform.md 1.6). `what`. The `engine` action adds `engine`, `backend` and optional `refusal` (local-engines.md 11.2). |
 | `os_error` | no | The platform reported an OS failure. `platform_code` (`PlatformError::code()`), `op`. |
 | `internal` | no | Bug. `incident`. |
 | `cursor_expired` | no | 7.3. |
