@@ -258,7 +258,8 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
-  if (!coreBinary || suite === "return") link = await startLink(relay);
+  if (!coreBinary || suite === "return" || suite === "size-owner")
+    link = await startLink(relay);
   if (coreBinary) {
     core = await startRealCore(coreBinary, origin, relay, {
       accounts:

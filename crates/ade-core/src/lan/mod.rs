@@ -382,7 +382,9 @@ impl Lan {
 
     /// Registers a connection that passed `hello`. When the LAN switch was turned off (for a LAN
     /// connection), or its device revoked, in between, the caller closes it with the fault
-    /// returned.
+    /// returned. Otherwise it replaces the older connections of a phone that came through the
+    /// relay, which delivers only to the newest socket of a key (core IPC §4.8). A LAN device may
+    /// have several.
     pub(crate) fn connected(
         &self,
         service: &Service,
@@ -400,6 +402,16 @@ impl Lan {
             };
             *seen = Some(now());
             self.save_seen(service, &inner, &via);
+        }
+        if let (Via::Remote(_), Some(device)) = (&via, device) {
+            let older: Vec<ConnectionId> = inner
+                .connections
+                .iter()
+                .filter(|(_, peer)| peer.via == via && peer.device.as_deref() == Some(device))
+                .map(|(id, _)| *id)
+                .collect();
+            // Under the lock: of two connections at once the later one replaces the other.
+            service.hub.replace(&older, id);
         }
         inner.connections.insert(
             id,

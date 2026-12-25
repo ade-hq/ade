@@ -1002,6 +1002,141 @@ fn a_fenced_or_closing_attachment_does_not_inherit_the_terminal_size() {
 }
 
 #[test]
+fn a_connection_takes_the_terminal_size_from_the_one_it_replaced_unless_a_desktop_claimed_it() {
+    use crate::wire::{
+        common::{AuthScheme, Principal, PrincipalKind},
+        terminals::{AttachArgs, Mode, ResizeArgs},
+    };
+
+    let core = Core::start();
+    let mut owner = core.owner();
+    let (project, _) = core.seed_project("alpha");
+    core.write(
+        &mut *owner,
+        &json!({"t": "req", "id": 2, "op": "terminal.create", "op_id": uuid::Uuid::now_v7(),
+                "args": {"cwd": {"kind": "project", "project_id": project}}}),
+    );
+    let created = core.read(&mut *owner);
+    assert_eq!(created["ok"], true, "{created}");
+    let terminal = created["result"]["terminal"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let service = &core.service();
+    let store = service.store_handle().expect("the store is open");
+    let local = Principal {
+        kind: PrincipalKind::Owner,
+        via: AuthScheme::Peer,
+        role_id: None,
+        project_id: None,
+        generation: None,
+        device_id: None,
+        set: None,
+        session: None,
+    };
+    let phone = Principal {
+        kind: PrincipalKind::Phone,
+        via: AuthScheme::RemoteSession,
+        device_id: Some(uuid::Uuid::now_v7().to_string()),
+        ..local.clone()
+    };
+    // A connection may take the place of older ones before it attaches. Each has at most one
+    // control attachment, stream 1.
+    let arrive = |older: &[u64]| {
+        let (connection, _) = service.hub.attach_with_features(false, false);
+        service.hub.replace(older, connection);
+        connection
+    };
+    let attach = |connection, principal: &Principal| {
+        service
+            .pty
+            .attach(
+                service,
+                &store,
+                connection,
+                1,
+                &AttachArgs {
+                    terminal_id: terminal.clone(),
+                    mode: Some(Mode::Control),
+                    resume: None,
+                    window_bytes: None,
+                },
+                principal,
+            )
+            .expect("attach");
+    };
+    let seat = |principal: &Principal, older: &[u64]| {
+        let connection = arrive(older);
+        attach(connection, principal);
+        connection
+    };
+    let resize = |connection, principal: &Principal, cols, rows, claim: Option<bool>| {
+        service
+            .pty
+            .resize(
+                service,
+                &store,
+                connection,
+                &ResizeArgs {
+                    stream: 1,
+                    expect_generation: 1,
+                    cols,
+                    rows,
+                    claim,
+                },
+                principal,
+            )
+            .expect("resize");
+    };
+    let published = |owner: &mut dyn IpcStream, id: u32| {
+        core.request(owner, id, "terminal.list", json!({"project_id": project}))["result"]
+            ["terminals"][0]["size"]
+            .clone()
+    };
+
+    let desktop = seat(&local, &[]);
+    resize(desktop, &local, 120, 40, None);
+    let first = seat(&phone, &[]);
+    resize(first, &phone, 44, 30, Some(true));
+    assert_eq!(published(&mut *owner, 3), json!({"cols": 44, "rows": 30}));
+
+    // The phone comes back while its first connection is still open. It owns the size at once:
+    // the size it asks for reaches the PTY without a claim.
+    let second = seat(&phone, &[first]);
+    assert_eq!(published(&mut *owner, 4), json!({"cols": 44, "rows": 30}));
+    resize(second, &phone, 60, 20, None);
+    assert_eq!(published(&mut *owner, 5), json!({"cols": 60, "rows": 20}));
+    // The end of the replaced connection gives the desktop nothing.
+    service.hub.close_replaced_by(second);
+    assert!(!service.hub.is_open(first));
+    service.pty.disconnect(service, first);
+    assert_eq!(published(&mut *owner, 6), json!({"cols": 60, "rows": 20}));
+
+    // Someone uses the desktop, and only then the phone comes back: the desktop keeps the size.
+    resize(desktop, &local, 120, 40, Some(true));
+    let third = seat(&phone, &[second]);
+    resize(third, &phone, 60, 20, None);
+    assert_eq!(published(&mut *owner, 7), json!({"cols": 120, "rows": 40}));
+
+    // The phone has the size and comes back twice in a moment. The connection in the middle ends
+    // before the newest one has attached: it closes nothing that the newest one replaces too, so
+    // the desktop gets nothing and the size waits for the phone.
+    resize(third, &phone, 44, 30, Some(true));
+    let middle = arrive(&[second, third]);
+    let newest = arrive(&[second, third, middle]);
+    service.hub.close_replaced_by(middle);
+    assert!(service.hub.is_open(third), "it is the newest one's to end");
+    service.pty.disconnect(service, middle);
+    assert_eq!(published(&mut *owner, 8), json!({"cols": 44, "rows": 30}));
+    attach(newest, &phone);
+    resize(newest, &phone, 60, 20, None);
+    assert_eq!(published(&mut *owner, 9), json!({"cols": 60, "rows": 20}));
+    service.hub.close_replaced_by(newest);
+    assert!(!service.hub.is_open(third));
+}
+
+#[test]
 fn a_successor_that_became_fenced_before_its_size_is_applied_is_replaced() {
     use crate::wire::{
         common::{AuthScheme, Principal, PrincipalKind},

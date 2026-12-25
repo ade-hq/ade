@@ -43,6 +43,12 @@ pub(crate) use receipts::{
 
 pub(crate) const HELLO_BYTES: u64 = 65_536;
 const HANDSHAKE_WRITE_BOUND: Duration = Duration::from_secs(1);
+/// How long the connections that a phone's new one replaced stay open after its welcome. Until
+/// then its page attaches its terminals again and takes their size over (core IPC §4.5.6); a
+/// terminal it no longer shows gives the size back afterwards. The close itself waits up to
+/// `HANDSHAKE_WRITE_BOUND` for a phone that is not there, so another device has its size back
+/// within 5 s.
+pub(crate) const REPLACED_BOUND: Duration = Duration::from_secs(3);
 
 pub fn default_limits() -> Limits {
     Limits {
@@ -948,6 +954,7 @@ pub(crate) async fn connection(
         _ => None,
     };
     let lan = via.is_some();
+    let relayed = matches!(via, Some(Via::Remote(_)));
     if let Some(via) = via {
         // A device revoked, or the listener turned off, since the token or endpoint id was
         // checked is refused here; from now on revocation reaches this connection through the
@@ -973,6 +980,7 @@ pub(crate) async fn connection(
         timeout(HANDSHAKE_WRITE_BOUND, carrier.send(&greeting)).await,
         Ok(Ok(()))
     ) {
+        service.hub.close_replaced_by(id);
         service.control_roles.disconnect(&binding, id);
         service.hub.detach(id);
         if lan {
@@ -981,6 +989,17 @@ pub(crate) async fn connection(
                 tokio::task::spawn_blocking(move || leaving.lan.disconnected(&leaving, id)).await;
         }
         return;
+    }
+    if relayed {
+        // A task of its own: the loop below may wait in a write to a phone that is gone. It does
+        // not keep the core from stopping, and once this connection has ended it finds nothing.
+        let service = Arc::downgrade(&service);
+        tokio::spawn(async move {
+            tokio::time::sleep(REPLACED_BOUND).await;
+            if let Some(service) = service.upgrade() {
+                service.hub.close_replaced_by(id);
+            }
+        });
     }
 
     let (requests, mut pending) = mpsc::channel(service.limits.max_inflight as usize);
@@ -1141,6 +1160,8 @@ pub(crate) async fn connection(
             _ => service.hub.close(id, Fault::BadFrame("type")),
         }
     }
+    // Before this one's terminals pass their size on: a connection that is closing gets none.
+    service.hub.close_replaced_by(id);
     service.control_roles.disconnect(&binding, id);
     service.hub.detach(id);
     dispatcher.abort();
