@@ -913,6 +913,23 @@ async function block390(page: Page, scenario: Scenario) {
 }
 
 test(
+  "a failed first GPU start still offers Run on the GPU (ADE-797)",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { block } = await block390(page, "firstGpuStart");
+    const vllm = engineRow(block, "vLLM");
+    const run = vllm.getByRole("button", {
+      name: words.ru.runGpu,
+      exact: true,
+    });
+    await run.click();
+    await expect(vllm.getByRole("alert")).toBeVisible();
+    await expect(vllm.locator("[data-version]")).toHaveCount(0);
+    await expect(run).toBeEnabled();
+  },
+);
+
+test(
   "the block says what its engines are",
   { tag: "@nightly-webkit" },
   async ({ page }) => {
