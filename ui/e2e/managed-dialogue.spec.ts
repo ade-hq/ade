@@ -344,7 +344,14 @@ function bridge({
                 : {}),
               ...(withdrawn ? { withdrawn } : {}),
               ...(queue.length > 0 && terminal.state === "running"
-                ? { hold: { until: reset.toISOString(), may_move: true } }
+                ? {
+                    hold: {
+                      until: localStorage.getItem("later")
+                        ? new Date(reset.getTime() + 3 * 86400000).toISOString()
+                        : reset.toISOString(),
+                      may_move: !localStorage.getItem("later"),
+                    },
+                  }
                 : {}),
             });
             break;
@@ -885,3 +892,63 @@ for (const theme of ["dark", "light"] as const)
         await expect(field).toHaveValue(words.draft);
       });
     }
+
+for (const locale of ["ru", "en"] as const)
+  for (const width of [390, 1024, 1200, 1440])
+    for (const later of [false, true])
+      test(`frames ${locale} ${width} ${later ? "later" : "today"}`, async ({
+        page,
+      }, info) => {
+        const ru = locale === "ru";
+        if (later)
+          await page.addInitScript(() => localStorage.setItem("later", "1"));
+        const id = (n: number) => `1f799c76-62a4-4bdf-8005-2d18e62a4b0${n}`;
+        await open(page, width, locale, false, false, [
+          {
+            id: id(1),
+            text: ru
+              ? "Сверь вывод последнего запуска."
+              : "Compare the output of the last run.",
+          },
+          {
+            id: id(2),
+            text: ru
+              ? "Потом проверь, что отчёт сходится с журналом запусков, и напиши, где они расходятся."
+              : "Then check that the report agrees with the log of the runs, and say where it does not.",
+          },
+          { id: id(3), text: ru ? "Запиши итог." : "Note the result." },
+        ]);
+        const field = page.getByRole("textbox", {
+          name: ru ? "Сообщение агенту" : "Message to agent",
+        });
+        const items = page.locator(".managed-waiting li");
+        const frame = async (name: string) => {
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          await field.scrollIntoViewIfNeeded();
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
+          await shot(page, {
+            path: info.outputPath(
+              `ade-741-${name}${later ? "-no-move" : ""}-${locale}-${width}.png`,
+            ),
+            animations: "disabled",
+          });
+        };
+        await expect(items).toHaveCount(3);
+        await frame("held");
+        if (later) return;
+        await field.fill(ru ? "Сначала это." : "This first.");
+        await items.nth(1).getByRole("button").click();
+        await expect(items).toHaveCount(2);
+        await frame("taken-back");
+        await page.evaluate(() =>
+          (
+            window as unknown as { ADE_MANAGED_EXIT: () => void }
+          ).ADE_MANAGED_EXIT(),
+        );
+        await expect(page.locator(".managed-status")).toContainText(
+          ru ? "Агент остановлен." : "The agent is stopped.",
+        );
+        await frame("stopped");
+      });
