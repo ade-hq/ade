@@ -3,7 +3,12 @@
 // account that is under way when it begins or ends is not lost. The core is a
 // bridge in the page.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { addControlCore, mainAccount } from "./support/control-core";
+import {
+  accounts,
+  addControlCore,
+  keyAccount,
+  mainAccount,
+} from "./support/control-core";
 import { shot } from "./support/core-build";
 import {
   addLateAnswers,
@@ -13,7 +18,10 @@ import {
   refuseFromLoad,
   releaseAnswers,
 } from "./support/late-answer";
-import type { Common_AccountClientInfo } from "../src/ipc/wire.generated";
+import type {
+  Common_AccountClientInfo,
+  Common_AccountInstallPlan,
+} from "../src/ipc/wire.generated";
 
 const sentence = "Ищем клиентов и их папки…";
 const looking = "Ищем…";
@@ -187,3 +195,225 @@ test("a search that fails leaves no client waiting at 390px", async ({
   await expect(button).toBeEnabled();
   await expect(screen.getByText(looking, { exact: true })).toHaveCount(0);
 });
+
+// ADE-815: first answers taller than «Ищем…»: a client that is not installed,
+// with its link and button, and a version of the longest size the wire allows.
+const longVersion = `2.1.0-nightly.${"1234567890".repeat(5)}`;
+const longSentence = `Установлен, версия ${longVersion}`;
+
+const installPlan: Common_AccountInstallPlan = {
+  platform: "linux",
+  command: "bash <script>",
+  script_url: "https://example.test/install.sh",
+  source_host: "example.test",
+  other_hosts: [],
+  files: ["~/.local/bin/client"],
+  profile_edit: "none",
+  profile_files: [],
+  notes: [],
+};
+
+// Claude Code and Antigravity are not installed, Codex and Qwen Code are.
+const mixed = clients.map((info): Common_AccountClientInfo => {
+  if (info.client === "codex") return { ...info, version: longVersion };
+  if (info.client === "qwen_code") return info;
+  return {
+    ...info,
+    installed: false,
+    program: null,
+    version: null,
+    install: installPlan,
+  };
+});
+
+// Antigravity has no «⋯» in its head; an account of its own stands under it.
+const antigravityAccounts = accounts
+  .filter((account) => account.id === keyAccount)
+  .map((account) => ({
+    ...account,
+    id: "01a254bc-f780-7004-8004-5eed00000815",
+    client: "antigravity" as const,
+    label: "Antigravity",
+  }));
+
+async function openMixed(page: Page, width: number, height: number) {
+  await page.setViewportSize({ width, height });
+  await addLateAnswers(page, "account.detect");
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    clients: mixed,
+    accounts: [...accounts, ...antigravityAccounts],
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const screen = page.getByRole("region", { name: "Аккаунты агентов" });
+  await answerIsLate(page);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  return {
+    screen,
+    button: screen.getByRole("button", { name: "Найти снова", exact: true }),
+  };
+}
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+  [1440, 900],
+] as const)
+  test(
+    `a first answer of mixed heights leaves the accounts where they are at ${String(width)}px`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "the head of a client is one line or two by the width of the card, and at 1440 only Antigravity's could grow",
+      },
+    },
+    async ({ page }, info) => {
+      const { screen } = await openMixed(page, width, height);
+      const rows = screen.locator(".account-toggle");
+      // Three of Claude Code, one of Codex, one of Antigravity.
+      await expect(rows).toHaveCount(5);
+      const places = async () =>
+        Promise.all((await rows.all()).map((row) => place(row)));
+      const before = await places();
+      const frame = (name: string) =>
+        shot(page, {
+          path: info.outputPath(`accounts-${name}-${String(width)}.png`),
+          fullPage: true,
+        });
+      await frame("before-answer");
+
+      await releaseAnswers(page);
+      await expect(
+        screen.getByText("Не установлен", { exact: true }),
+      ).toHaveCount(2);
+      await expect(screen.getByText(longSentence, { exact: true })).toHaveCount(
+        1,
+      );
+      expect(await places()).toEqual(before);
+      await frame("after-answer");
+
+      // The link and the button are there by name, at their full size, and
+      // nothing lies over the middle of the button.
+      for (const client of ["claude_code", "antigravity"]) {
+        const section = screen.locator(
+          `section.accounts-client[data-client="${client}"]`,
+        );
+        await expect(
+          section.getByRole("link", { name: "Как установить", exact: true }),
+        ).toBeVisible();
+        const install = section.getByRole("button", {
+          name: "Установить",
+          exact: true,
+        });
+        expect((await place(install)).height).toBeGreaterThanOrEqual(44);
+        await install.click({ trial: true });
+      }
+
+      // A version that does not fit opens on a press, and by keyboard.
+      if (width !== 390) return;
+      const version = screen.getByRole("button", {
+        name: longSentence,
+        exact: true,
+      });
+      await expect(version).toHaveAttribute("aria-expanded", "false");
+      expect(await places()).toEqual(before);
+      const closed = await place(version);
+      await version.click();
+      await expect(version).toHaveAttribute("aria-expanded", "true");
+      expect((await place(version)).height).toBeGreaterThan(closed.height);
+      expect(
+        await version.evaluate((line) => line.scrollWidth <= line.clientWidth),
+      ).toBe(true);
+      await frame("version-open");
+      await version.press("Enter");
+      await expect(version).toHaveAttribute("aria-expanded", "false");
+      expect(await places()).toEqual(before);
+
+      // The install button by keyboard: the offer opens under its client.
+      const claude = screen.locator(
+        'section.accounts-client[data-client="claude_code"]',
+      );
+      await claude
+        .getByRole("button", { name: "Установить", exact: true })
+        .press("Enter");
+      await expect(
+        claude.getByRole("group", { name: /Claude Code/ }),
+      ).toBeVisible();
+      await frame("install-offer");
+    },
+  );
+
+test(
+  "a press on an account holds while a first answer of mixed heights comes at 390px",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { screen, button } = await openMixed(page, 390, 844);
+    const toggle = screen.locator(
+      `.account[data-account-id="${keyAccount}"] .account-toggle`,
+    );
+    const moved = await pressThroughAnswer(page, toggle, () =>
+      expect(button).toBeEnabled(),
+    );
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      screen.locator('.account-toggle[aria-expanded="true"]'),
+    ).toHaveCount(1);
+    expect(moved).toBeLessThan(1);
+  },
+);
+
+// Probe only: geometry and frames at more widths. Not part of the change.
+for (const [width, height] of [
+  [360, 780],
+  [375, 812],
+  [390, 844],
+  [800, 600],
+  [830, 600],
+  [880, 700],
+  [1024, 768],
+  [1200, 800],
+  [1440, 900],
+] as const)
+  test(`probe ${String(width)}`, { tag: "@webkit" }, async ({ page }, info) => {
+    const { screen } = await openMixed(page, width, height);
+    const measure = () =>
+      screen.evaluate((root) =>
+        [...root.querySelectorAll("section.accounts-client")].map((section) => {
+          const box = (element: Element) => {
+            const r = element.getBoundingClientRect();
+            return [r.x, r.y, r.width, r.height].map((n) => +n.toFixed(2));
+          };
+          const head = section.querySelector(".accounts-client-head")!;
+          return {
+            client: section.getAttribute("data-client"),
+            card: box(section),
+            head: box(head),
+            parts: [...head.querySelectorAll("h4, a, button, span")].map(
+              (e) =>
+                `${e.tagName}:${(e.textContent ?? "").slice(0, 14)}:${box(e).join(",")}`,
+            ),
+            rows: [...section.querySelectorAll(".account-toggle")].map(box),
+          };
+        }),
+      );
+    const log = async (when: string) =>
+      console.log(
+        `ADE815 ${String(width)} ${when} ${JSON.stringify(await measure())}`,
+      );
+    await log("before");
+    await releaseAnswers(page);
+    await expect(
+      screen.getByText("Не установлен", { exact: true }),
+    ).toHaveCount(2);
+    await page.waitForTimeout(500);
+    await log("after");
+    await shot(page, {
+      path: info.outputPath(`probe-after-${String(width)}.png`),
+      fullPage: true,
+    });
+  });
