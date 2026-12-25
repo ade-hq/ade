@@ -154,7 +154,7 @@ fn again_in(shells: &[Dialect], raw: &[OsString], secrets: &[String]) -> Option<
         })
         .collect::<Option<Vec<_>>>()?
         .join("\n");
-    Some(if lines.chars().count() <= QUOTED_MAX {
+    Some(if lines.chars().count() <= QUOTED_MAX * 2 {
         lines
     } else {
         lines.chars().take(QUOTED_MAX - 1).chain(['…']).collect()
