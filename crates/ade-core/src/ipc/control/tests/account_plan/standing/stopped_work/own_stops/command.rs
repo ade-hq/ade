@@ -244,6 +244,20 @@ async fn the_return_to_the_first_account_waits_for_a_command_that_costs_nothing(
             probed_clear(&core, &pair, &first, &current, 1).await;
             probed_clear(&core, &pair, &first, &current, 2).await;
             let launched = core.launches.recv_timeout(Duration::from_millis(500));
+            if let Ok(launch) = &launched {
+                eprintln!(
+                    "W816 T a client started; second={} first={}",
+                    pair.second.id, pair.first.id
+                );
+                eprintln!(
+                    "W816 R its home {:?}, first {:?}, second {:?}, args {:?}",
+                    launch.env.get(std::ffi::OsStr::new("CLAUDE_CONFIG_DIR")),
+                    pair.first.home,
+                    pair.second.home,
+                    launch.args
+                );
+                said(&core, &pair, &first, &current);
+            }
             assert!(launched.is_err());
             assert!(pending_failback(&core, &first), "it keeps its one chance");
             an_hour_later(&core, &current);
@@ -474,67 +488,76 @@ async fn probed_clear(core: &Core, pair: &Pair, first: &Value, current: &Value, 
                 "W816 T call {call}, clear traces before {previous}, second={} first={}",
                 pair.second.id, pair.first.id
             );
-            for event in core.trace.0.lock().unwrap().iter() {
-                if let Stage::Core(name) = &event.stage {
-                    if name.starts_with("probe.") || name.starts_with("account.") {
-                        eprintln!("W816 T {name} {}", event.tag);
-                    }
-                }
-            }
-            let db = core.db();
-            let terminal = current["id"].as_str().unwrap();
-            let rows = |sql: &str| {
-                let mut found = db.prepare(sql).unwrap();
-                found
-                    .query_map([terminal], |row| row.get::<_, String>(0))
-                    .unwrap()
-                    .map(Result::unwrap)
-                    .collect::<Vec<_>>()
-            };
-            eprintln!("W816 R generations {:?}", rows(
-                "SELECT n || ' ended=' || coalesce(ended_at,'-') || ' end=' || coalesce(end_reason,'-')
-                 || ' binding=' || coalesce(json_extract(launch,'$.adapter.binding'),'-')
-                 FROM generations WHERE terminal_id=?1 ORDER BY n"));
-            eprintln!(
-                "W816 R moves {:?}",
-                rows(
-                    "SELECT generation || ' ' || state FROM account_moves WHERE terminal_id=?1
-                 ORDER BY generation, move_id"
-                )
-            );
-            drop(db);
-            eprintln!(
-                "W816 R move_states of the start {:?}",
-                move_states(core, &first["terminal"])
-            );
-            let state = adapter(core, current);
-            eprintln!(
-                "W816 R turn {:?}",
-                state.as_ref().map(|state| state["turn"].clone())
-            );
-            eprintln!("W816 R adapter {:?}", state);
-            let launches: Vec<_> = std::iter::from_fn(|| core.launches.try_recv().ok())
-                .map(|launch| {
-                    format!(
-                        "{:?} {:?}",
-                        launch.env.get(std::ffi::OsStr::new("CLAUDE_CONFIG_DIR")),
-                        launch.args
-                    )
-                })
-                .collect();
-            eprintln!(
-                "W816 R launches not yet taken {launches:?}; first home {:?}",
-                pair.first.home
-            );
-            let db = core.db();
-            let mut found = db
-                .prepare("SELECT substr(account_id,-4) || ' ' || read_at || ' ' || reading FROM account_readings")
-                .unwrap();
-            for row in found.query_map([], |row| row.get::<_, String>(0)).unwrap() {
-                eprintln!("W816 R reading {}", row.unwrap());
-            }
+            said(core, pair, first, current);
             panic!("waiting for the destination's clear gate check, call {call}");
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Everything the core has said and stored of this agent.
+fn said(core: &Core, pair: &Pair, first: &Value, current: &Value) {
+    for event in core.trace.0.lock().unwrap().iter() {
+        if let Stage::Core(name) = &event.stage {
+            if name.starts_with("probe.") || name.starts_with("account.") {
+                eprintln!("W816 T {name} {}", event.tag);
+            }
+        }
+    }
+    let db = core.db();
+    let terminal = current["id"].as_str().unwrap();
+    let rows = |sql: &str| {
+        let mut found = db.prepare(sql).unwrap();
+        found
+            .query_map([terminal], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+    };
+    eprintln!(
+        "W816 R generations {:?}",
+        rows(
+            "SELECT n || ' ended=' || coalesce(ended_at,'-') || ' end=' || coalesce(end_reason,'-')
+         || ' binding=' || coalesce(json_extract(launch,'$.adapter.binding'),'-')
+         FROM generations WHERE terminal_id=?1 ORDER BY n"
+        )
+    );
+    eprintln!(
+        "W816 R moves {:?}",
+        rows(
+            "SELECT generation || ' ' || state FROM account_moves WHERE terminal_id=?1
+         ORDER BY generation, move_id"
+        )
+    );
+    drop(db);
+    eprintln!(
+        "W816 R move_states of the start {:?}",
+        move_states(core, &first["terminal"])
+    );
+    let state = adapter(core, current);
+    eprintln!(
+        "W816 R turn {:?}",
+        state.as_ref().map(|state| state["turn"].clone())
+    );
+    eprintln!("W816 R adapter {:?}", state);
+    let launches: Vec<_> = std::iter::from_fn(|| core.launches.try_recv().ok())
+        .map(|launch| {
+            format!(
+                "{:?} {:?}",
+                launch.env.get(std::ffi::OsStr::new("CLAUDE_CONFIG_DIR")),
+                launch.args
+            )
+        })
+        .collect();
+    eprintln!(
+        "W816 R launches not yet taken {launches:?}; first home {:?}",
+        pair.first.home
+    );
+    let db = core.db();
+    let mut found = db
+        .prepare("SELECT substr(account_id,-4) || ' ' || read_at || ' ' || reading FROM account_readings")
+        .unwrap();
+    for row in found.query_map([], |row| row.get::<_, String>(0)).unwrap() {
+        eprintln!("W816 R reading {}", row.unwrap());
     }
 }
