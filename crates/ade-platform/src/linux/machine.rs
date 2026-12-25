@@ -473,11 +473,43 @@ pub(crate) async fn gpu_devices() -> Vec<GpuDevice> {
     )
 }
 
-/// The cards below `drm`, which is `/sys/class/drm`, in the order of their index, then the NVIDIA
-/// cards that only `nvidia-smi` lists; `nvidia` holds its CSV lines of address, name, total and free
-/// MiB. The id is the one `card_memory` gives the same card. A card of a driver no engine runs on is
-/// left out, and so is one removed while it is read.
+/// The cards below `drm`, which is `/sys/class/drm`, with the system memory of `/proc/meminfo`
+/// for the processor's own graphics.
 fn drm_devices(drm: &Path, nvidia: &str) -> Vec<GpuDevice> {
+    let ram = proc_file("/proc/meminfo")
+        .map(|meminfo| SystemMemory::read(&meminfo))
+        .unwrap_or_default();
+    devices_sharing(drm, nvidia, ram, &amdgpu_fusion)
+}
+
+/// What `/proc/meminfo` says of the system memory a GPU of the processor shares.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SystemMemory {
+    total_bytes: Option<u64>,
+    available_bytes: Option<u64>,
+}
+
+impl SystemMemory {
+    fn read(meminfo: &str) -> Self {
+        Self {
+            total_bytes: memory_bytes(meminfo, "MemTotal:"),
+            available_bytes: memory_bytes(meminfo, "MemAvailable:"),
+        }
+    }
+}
+
+/// The cards below `drm` in the order of their index, then the NVIDIA cards that only
+/// `nvidia-smi` lists; `nvidia` holds its CSV lines of address, name, total and free MiB, and
+/// `ram` the system memory the processor's own graphics shares; `fusion` asks the amdgpu driver
+/// through a render node whether its card is the GPU of an APU. The id is the one `card_memory`
+/// gives the same card. A card of a driver no engine runs on is left out, and so is one removed
+/// while it is read.
+fn devices_sharing(
+    drm: &Path,
+    nvidia: &str,
+    ram: SystemMemory,
+    fusion: &dyn Fn(&Path) -> Option<bool>,
+) -> Vec<GpuDevice> {
     let mut nvidia: Vec<GpuDevice> = nvidia.lines().filter_map(nvidia_device).collect();
     let mut cards: Vec<(u32, PathBuf)> = fs::read_dir(drm)
         .into_iter()
@@ -493,7 +525,7 @@ fn drm_devices(drm: &Path, nvidia: &str) -> Vec<GpuDevice> {
     cards.sort_unstable_by_key(|(index, _)| *index);
     let mut devices: Vec<GpuDevice> = Vec::new();
     for (_, device) in cards {
-        let Some(card) = drm_device(&device, &mut nvidia) else {
+        let Some(card) = drm_device(&device, &mut nvidia, ram, fusion) else {
             continue;
         };
         if !devices.iter().any(|known| known.id == card.id) {
@@ -506,20 +538,35 @@ fn drm_devices(drm: &Path, nvidia: &str) -> Vec<GpuDevice> {
 }
 
 /// One card of `drm` by its driver. An NVIDIA card takes the `nvidia-smi` reading of its address
-/// out of `nvidia`, or lists without memory when the tool gave none.
-fn drm_device(device: &Path, nvidia: &mut Vec<GpuDevice>) -> Option<GpuDevice> {
+/// out of `nvidia`, or lists without memory when the tool gave none. The processor's own graphics
+/// is `unified` and sized by the system memory it may use (local-engines.md 2.2, ADE-26).
+fn drm_device(
+    device: &Path,
+    nvidia: &mut Vec<GpuDevice>,
+    ram: SystemMemory,
+    fusion: &dyn Fn(&Path) -> Option<bool>,
+) -> Option<GpuDevice> {
     let address = fs::canonicalize(device).ok()?;
     let id = pci_id(address.file_name()?.to_str()?)?;
     let driver = fs::read_link(device.join("driver")).ok()?;
     let card = match driver.file_name()?.to_str()? {
         "amdgpu" => {
-            let memory = amdgpu_memory(device);
+            let unified = amdgpu_apu(device, fusion);
+            let (total_bytes, available_bytes) = if unified {
+                apu_memory(device, ram.available_bytes)
+            } else {
+                let memory = amdgpu_memory(device);
+                (
+                    memory.map(|memory| memory.total_bytes),
+                    memory.map(|memory| memory.available_bytes),
+                )
+            };
             GpuDevice {
                 backends: vec![GpuBackend::Rocm, GpuBackend::Hip, GpuBackend::Vulkan],
                 name: card_name(device, "AMD"),
-                total_bytes: memory.map(|memory| memory.total_bytes),
-                available_bytes: memory.map(|memory| memory.available_bytes),
-                unified: false,
+                total_bytes,
+                available_bytes,
+                unified,
                 id,
             }
         }
@@ -534,18 +581,137 @@ fn drm_device(device: &Path, nvidia: &mut Vec<GpuDevice>) -> Option<GpuDevice> {
                 id,
             },
         },
-        // Intel's two kernel drivers; the kernel gives no memory reading for either.
-        "i915" | "xe" => GpuDevice {
-            backends: vec![GpuBackend::Vulkan],
-            name: card_name(device, "Intel"),
-            total_bytes: None,
-            available_bytes: None,
-            unified: false,
-            id,
-        },
+        // Intel's two kernel drivers; the kernel gives no memory reading for either. The
+        // processor's own graphics maps system memory as it needs, so it may use all of it.
+        "i915" | "xe" => {
+            let unified = id == INTEL_INTEGRATED;
+            GpuDevice {
+                backends: vec![GpuBackend::Vulkan],
+                name: card_name(device, "Intel"),
+                total_bytes: if unified { ram.total_bytes } else { None },
+                available_bytes: if unified { ram.available_bytes } else { None },
+                unified,
+                id,
+            }
+        }
         _ => return None,
     };
     Some(card)
+}
+
+/// Intel places the processor's own graphics at bus 0, device 2, function 0 [qemu-igd]; an Arc
+/// card sits behind a PCIe port on another bus.
+const INTEL_INTEGRATED: &str = "pci:0000:00:02.0";
+
+/// Whether an amdgpu card is the GPU of an APU, the processor's own graphics: the driver's
+/// `AMDGPU_IDS_FLAGS_FUSION` through the card's render node [amdgpu-info]. A card asleep at run
+/// time is not woken to ask, since opening its node powers it up; it counts as discrete, as the GPU
+/// of an APU shares the processor's power and is not cut off on its own. A card whose node this
+/// user may not open counts as discrete too.
+fn amdgpu_apu(device: &Path, fusion: &dyn Fn(&Path) -> Option<bool>) -> bool {
+    let asleep = fs::read_to_string(device.join("power/runtime_status"))
+        .is_ok_and(|status| status.trim() == "suspended");
+    !asleep && render_node(device).and_then(|node| fusion(&node)) == Some(true)
+}
+
+/// The render node of a card, `/dev/dri/renderD<minor>`, as its `drm` folder names it.
+fn render_node(device: &Path) -> Option<PathBuf> {
+    fs::read_dir(device.join("drm"))
+        .ok()?
+        .flatten()
+        .find_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            name.strip_prefix("renderD")?.parse::<u32>().ok()?;
+            Some(Path::new("/dev/dri").join(name))
+        })
+}
+
+/// `DRM_IOCTL_AMDGPU_INFO`, `_IOW('d', 0x40 + 0x05, struct drm_amdgpu_info)` of a 32-byte request
+/// [amdgpu-info].
+const AMDGPU_INFO: u32 = 0x4020_6445;
+/// The `AMDGPU_INFO_DEV_INFO` query, which returns `struct drm_amdgpu_info_device`.
+const AMDGPU_INFO_DEV_INFO: u32 = 0x16;
+/// The byte offset of `ids_flags` in `struct drm_amdgpu_info_device`.
+const IDS_FLAGS_OFFSET: usize = 136;
+/// `AMDGPU_IDS_FLAGS_FUSION`: the GPU is part of an APU.
+const AMDGPU_IDS_FLAGS_FUSION: u64 = 0x1;
+
+/// `struct drm_amdgpu_info` with the union of its query arguments, unused by this query, as words.
+#[repr(C)]
+struct AmdgpuInfoRequest {
+    return_pointer: u64,
+    return_size: u32,
+    query: u32,
+    arguments: [u32; 4],
+}
+
+/// The fusion flag the driver reports through `node`, or `None` when the node cannot be opened or
+/// the driver refuses the query.
+fn amdgpu_fusion(node: &Path) -> Option<bool> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(node)
+        .ok()?;
+    let mut info = [0u8; IDS_FLAGS_OFFSET + 8];
+    let mut request = AmdgpuInfoRequest {
+        return_pointer: info.as_mut_ptr() as u64,
+        return_size: info.len() as u32,
+        query: AMDGPU_INFO_DEV_INFO,
+        arguments: [0; 4],
+    };
+    // SAFETY: the descriptor is open for the call, and the request matches the 32-byte layout the
+    // ioctl number names; the driver writes at most `return_size` bytes to `info`, which lives
+    // until the call returns.
+    let status = unsafe {
+        libc::ioctl(
+            std::os::fd::AsRawFd::as_raw_fd(&file),
+            AMDGPU_INFO as _,
+            &mut request,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    fusion_flag(&info)
+}
+
+/// The fusion flag of the bytes of `struct drm_amdgpu_info_device`.
+fn fusion_flag(device_info: &[u8]) -> Option<bool> {
+    let flags = device_info.get(IDS_FLAGS_OFFSET..IDS_FLAGS_OFFSET + 8)?;
+    let flags = u64::from_ne_bytes(flags.try_into().ok()?);
+    Some(flags & AMDGPU_IDS_FLAGS_FUSION != 0)
+}
+
+/// The memory the GPU of an APU may use: its carve-out of VRAM and the GTT, the system memory the
+/// driver maps for it [amdgpu-memory]. Free GTT is free system memory, so it counts only as far as
+/// `ram_available` reaches, and an unknown reading of either leaves the free memory unknown.
+/// Without a GTT reading only the carve-out counts.
+fn apu_memory(device: &Path, ram_available: Option<u64>) -> (Option<u64>, Option<u64>) {
+    let read = |field: &str| {
+        fs::read_to_string(device.join(field))
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()
+    };
+    let carve_out = amdgpu_memory(device);
+    let Some(gtt_total) = read("mem_info_gtt_total").filter(|bytes| *bytes > 0) else {
+        return (
+            carve_out.map(|memory| memory.total_bytes),
+            carve_out.map(|memory| memory.available_bytes),
+        );
+    };
+    let carve_out = carve_out.unwrap_or(GpuMemory {
+        total_bytes: 0,
+        available_bytes: 0,
+    });
+    let gtt_free = read("mem_info_gtt_used").map(|used| gtt_total.saturating_sub(used));
+    let available = gtt_free
+        .zip(ram_available)
+        .and_then(|(gtt_free, ram)| carve_out.available_bytes.checked_add(gtt_free.min(ram)));
+    (carve_out.total_bytes.checked_add(gtt_total), available)
 }
 
 /// The card's `product_name`, which amdgpu writes when the board names itself, or else the maker
@@ -586,6 +752,14 @@ fn nvidia_device(line: &str) -> Option<GpuDevice> {
         unified: false,
     })
 }
+
+// Sources read on 2026-12-25 for the processor's own graphics:
+// [amdgpu-info] https://github.com/torvalds/linux/blob/master/include/uapi/drm/amdgpu_drm.h
+// (`DRM_AMDGPU_INFO`, `AMDGPU_INFO_DEV_INFO`, `struct drm_amdgpu_info_device`,
+// `AMDGPU_IDS_FLAGS_FUSION`) and include/uapi/drm/drm.h (`DRM_COMMAND_BASE`, `DRM_IOW`)
+// [amdgpu-memory] https://docs.kernel.org/gpu/amdgpu/driver-misc.html (`mem_info_vram_*`,
+// `mem_info_gtt_*`)
+// [qemu-igd] https://github.com/qemu/qemu/blob/master/docs/igd-assign.txt (IGD at 00:02.0)
 
 /// The prerequisites of the vLLM ROCm package as this process meets them now (local-engines.md
 /// 11.1): the C library, the amdgpu module, and read and write access to the compute and render
@@ -1054,6 +1228,23 @@ mod tests {
             }
         }
 
+        /// `card<index>` on the device at the full PCI `address` with `driver` and `fields`.
+        fn card_at(&self, index: u32, address: &str, driver: &str, fields: &[(&str, &str)]) {
+            let device = self.root.0.join(address);
+            fs::create_dir_all(&device).unwrap();
+            std::os::unix::fs::symlink(
+                format!("/sys/bus/pci/drivers/{driver}"),
+                device.join("driver"),
+            )
+            .unwrap();
+            for (field, contents) in fields {
+                fs::write(device.join(field), contents).unwrap();
+            }
+            let card = self.drm.join(format!("card{index}"));
+            fs::create_dir_all(&card).unwrap();
+            std::os::unix::fs::symlink(&device, card.join("device")).unwrap();
+        }
+
         /// The card is unplugged: the kernel drops its folder and its device.
         fn remove(&self, index: u32, bus: &str) {
             fs::remove_dir_all(self.drm.join(format!("card{index}"))).unwrap();
@@ -1203,6 +1394,192 @@ mod tests {
         assert_eq!(devices[1].name, "AMD GPU");
         assert_eq!(devices[1].total_bytes, None);
         assert_eq!(devices[1].available_bytes, None);
+    }
+
+    /// The bytes of `struct drm_amdgpu_info_device` up to `ids_flags`, with `flags` there.
+    fn device_info(flags: u64) -> Vec<u8> {
+        let mut info = vec![0xa5; IDS_FLAGS_OFFSET];
+        info.extend_from_slice(&flags.to_ne_bytes());
+        info
+    }
+
+    #[test]
+    fn the_driver_names_an_apu_by_the_fusion_bit_of_its_device_flags() {
+        assert_eq!(
+            fusion_flag(&device_info(AMDGPU_IDS_FLAGS_FUSION)),
+            Some(true)
+        );
+        // Other flags, such as the preemption of a discrete card, are no fusion.
+        assert_eq!(fusion_flag(&device_info(0x6)), Some(false));
+        assert_eq!(fusion_flag(&device_info(0x7)), Some(true));
+        // A short answer names nothing.
+        assert_eq!(fusion_flag(&device_info(1)[..IDS_FLAGS_OFFSET + 4]), None);
+    }
+
+    #[test]
+    fn a_card_is_asked_through_its_render_node() {
+        let fixture = DrmFixture::named("gpu-devices-render-node");
+        fixture.card(1, "c4", "amdgpu", &[]);
+        let device = fixture.drm.join("card1/device");
+        assert_eq!(render_node(&device), None);
+        fs::create_dir_all(device.join("drm/card1")).unwrap();
+        fs::create_dir_all(device.join("drm/renderDx")).unwrap();
+        assert_eq!(render_node(&device), None);
+        fs::create_dir_all(device.join("drm/renderD129")).unwrap();
+        assert_eq!(
+            render_node(&device),
+            Some(PathBuf::from("/dev/dri/renderD129"))
+        );
+    }
+
+    /// An APU with 512 MiB of carve-out and 31 GiB of GTT, of which 1 GiB is in use.
+    const APU_MEMORY: [(&str, &str); 4] = [
+        ("mem_info_vram_total", "536870912\n"),
+        ("mem_info_vram_used", "134217728\n"),
+        ("mem_info_gtt_total", "33285996544\n"),
+        ("mem_info_gtt_used", "1073741824\n"),
+    ];
+
+    #[test]
+    fn an_apu_may_use_its_carve_out_and_the_gtt_and_free_gtt_counts_as_far_as_ram_is_free() {
+        const GIB: u64 = 1 << 30;
+        let fixture = DrmFixture::named("gpu-devices-apu-memory");
+        fixture.card(1, "c4", "amdgpu", &APU_MEMORY);
+        let device = fixture.drm.join("card1/device");
+        let total = Some(536_870_912 + 33_285_996_544);
+        // 384 MiB of carve-out free, and 30 GiB of GTT while RAM has more free.
+        assert_eq!(
+            apu_memory(&device, Some(40 * GIB)),
+            (total, Some(402_653_184 + 32_212_254_720))
+        );
+        // Only 12 GiB of RAM free: the GTT is that RAM.
+        assert_eq!(
+            apu_memory(&device, Some(12 * GIB)),
+            (total, Some(402_653_184 + 12 * GIB))
+        );
+        // Unknown free RAM leaves the free memory unknown, never enough.
+        assert_eq!(apu_memory(&device, None), (total, None));
+    }
+
+    #[test]
+    fn an_apu_without_a_gtt_reading_counts_its_carve_out_alone() {
+        let fixture = DrmFixture::named("gpu-devices-apu-carve-out");
+        fixture.card(1, "c4", "amdgpu", &APU_MEMORY[..2]);
+        let device = fixture.drm.join("card1/device");
+        assert_eq!(
+            apu_memory(&device, Some(1 << 34)),
+            (Some(536_870_912), Some(402_653_184))
+        );
+        // A GTT reading without its use gives the total and leaves the free memory unknown.
+        fixture.card(1, "c4", "amdgpu", &APU_MEMORY[..3]);
+        assert_eq!(
+            apu_memory(&device, Some(1 << 34)),
+            (Some(536_870_912 + 33_285_996_544), None)
+        );
+    }
+
+    /// The driver's answer for one render node; every other node refuses the query.
+    fn answers(node: &'static str, apu: bool) -> impl Fn(&Path) -> Option<bool> {
+        move |asked: &Path| (asked == Path::new(node)).then_some(apu)
+    }
+
+    const RAM: SystemMemory = SystemMemory {
+        total_bytes: Some(1 << 36),
+        available_bytes: Some(1 << 35),
+    };
+
+    #[test]
+    fn an_apu_lists_as_unified_with_the_memory_it_may_use_and_a_discrete_card_as_before() {
+        let fixture = DrmFixture::named("gpu-devices-apu");
+        fixture.card(0, "03", "amdgpu", &RADEON_MEMORY);
+        fixture.card(1, "c4", "amdgpu", &APU_MEMORY);
+        for (index, node) in [(0, "renderD128"), (1, "renderD129")] {
+            let drm = fixture.drm.join(format!("card{index}/device/drm/{node}"));
+            fs::create_dir_all(drm).unwrap();
+        }
+        let fusion = |node: &Path| Some(node == Path::new("/dev/dri/renderD129"));
+        let devices = devices_sharing(&fixture.drm, "", RAM, &fusion);
+        assert_eq!(devices[0].id, "pci:0000:03:00.0");
+        assert!(!devices[0].unified);
+        assert_eq!(devices[0].total_bytes, Some(25_753_026_560));
+        assert_eq!(
+            devices[1],
+            GpuDevice {
+                id: "pci:0000:c4:00.0".into(),
+                backends: vec![GpuBackend::Rocm, GpuBackend::Hip, GpuBackend::Vulkan],
+                name: "AMD GPU".into(),
+                total_bytes: Some(536_870_912 + 33_285_996_544),
+                available_bytes: Some(402_653_184 + 32_212_254_720),
+                unified: true,
+            }
+        );
+        // A driver that does not answer leaves the card discrete, with its carve-out alone.
+        let silent = devices_sharing(&fixture.drm, "", RAM, &|_: &Path| None).remove(1);
+        assert!(!silent.unified);
+        assert_eq!(silent.total_bytes, Some(536_870_912));
+    }
+
+    #[test]
+    fn a_card_asleep_is_not_woken_to_ask_and_lists_as_discrete() {
+        let fixture = DrmFixture::named("gpu-devices-asleep");
+        fixture.card(1, "03", "amdgpu", &RADEON_MEMORY);
+        let device = fixture.drm.join("card1/device");
+        fs::create_dir_all(device.join("drm/renderD128")).unwrap();
+        fs::create_dir_all(device.join("power")).unwrap();
+        fs::write(device.join("power/runtime_status"), "active\n").unwrap();
+        assert!(amdgpu_apu(&device, &answers("/dev/dri/renderD128", true)));
+        fs::write(device.join("power/runtime_status"), "suspended\n").unwrap();
+        let asked = Cell::new(0);
+        let counting = |_: &Path| {
+            asked.set(asked.get() + 1);
+            Some(true)
+        };
+        let listed = devices_sharing(&fixture.drm, "", RAM, &counting).remove(0);
+        assert_eq!(asked.get(), 0);
+        assert!(!listed.unified);
+        assert_eq!(listed.total_bytes, Some(25_753_026_560));
+        assert_eq!(listed.available_bytes, Some(24_679_284_736));
+    }
+
+    #[test]
+    fn intel_graphics_of_the_processor_is_unified_and_may_use_the_system_memory() {
+        let fixture = DrmFixture::named("gpu-devices-intel-integrated");
+        let intel = [("vendor", "0x8086\n"), ("device", "0x7d55\n")];
+        fixture.card_at(0, "0000:00:02.0", "xe", &intel);
+        fixture.card_at(1, "0000:03:00.0", "xe", &intel);
+        fixture.card_at(2, "0000:00:02.1", "i915", &intel);
+        let meminfo = "MemTotal:       32617472 kB\nMemFree:         1000000 kB\n\
+                       MemAvailable:   20971520 kB\n";
+        let ram = SystemMemory::read(meminfo);
+        assert_eq!(
+            ram,
+            SystemMemory {
+                total_bytes: Some(32_617_472 * 1024),
+                available_bytes: Some(20_971_520 * 1024),
+            }
+        );
+        let devices = devices_sharing(&fixture.drm, "", ram, &|_: &Path| None);
+        assert_eq!(
+            devices[0],
+            GpuDevice {
+                id: "pci:0000:00:02.0".into(),
+                backends: vec![GpuBackend::Vulkan],
+                name: "Intel GPU 8086:7d55".into(),
+                total_bytes: Some(32_617_472 * 1024),
+                available_bytes: Some(20_971_520 * 1024),
+                unified: true,
+            }
+        );
+        // An Arc card on its own bus, and another function of bus 0, are discrete.
+        for card in &devices[1..] {
+            assert!(!card.unified);
+            assert_eq!((card.total_bytes, card.available_bytes), (None, None));
+        }
+        // Unknown system memory is no reading.
+        let unknown =
+            devices_sharing(&fixture.drm, "", SystemMemory::default(), &|_: &Path| None).remove(0);
+        assert!(unknown.unified);
+        assert_eq!((unknown.total_bytes, unknown.available_bytes), (None, None));
     }
 
     #[test]
