@@ -225,6 +225,8 @@ pub(super) struct Slot {
     failure: Option<EngineFailure>,
     transition: Option<EngineTransition>,
     model: Option<String>,
+    /// The context of the running vLLM launch (11.5).
+    served_context: Option<u32>,
 }
 
 impl Slot {
@@ -239,6 +241,7 @@ impl Slot {
             failure: None,
             transition: None,
             model: None,
+            served_context: None,
         }
     }
 
@@ -294,6 +297,7 @@ impl Slot {
                 Transition::RollingBack => EngineTransition::RollingBack,
             }),
             model,
+            served_context: None,
         }
     }
 
@@ -381,8 +385,7 @@ pub(super) fn rows(platform: EnginePlatform, readings: &Readings) -> Vec<Engine>
                 failure: slot.failure,
                 transition: slot.transition,
                 model: slot.model,
-                // The `engine` action reports it once a launch runs (local-engines.md 11.5).
-                served_context: None,
+                served_context: slot.served_context,
             }
         })
         .collect()
@@ -406,6 +409,8 @@ struct Activity {
     /// The settings that the Strata server runs with, else those of the last Strata start,
     /// which its `rollback` starts again: Strata's profile names no model.
     strata: Option<ServingSettings>,
+    /// The context that the running vLLM server reported when the adapter was last free (11.5).
+    served_context: Option<u32>,
 }
 
 impl Activity {
@@ -442,6 +447,8 @@ impl Activity {
             failure: self.failure.clone().or(install_failure).or(slot.failure),
             transition: self.transition,
             model: self.model.clone(),
+            // Absent while a command runs: the copy is of the launch before it (11.5).
+            served_context: self.served_context.filter(|_| self.transition.is_none()),
             ..slot
         }
     }
@@ -531,6 +538,8 @@ pub(super) struct Engines {
     vllm: Served<VllmServing>,
     #[cfg(test)]
     test_rows: Mutex<Vec<TestRow>>,
+    #[cfg(test)]
+    test_cards: Mutex<Option<Vec<CardMemory>>>,
 }
 
 impl Engines {
@@ -543,7 +552,30 @@ impl Engines {
             vllm: Served::new(VllmServing::new(platform)),
             #[cfg(test)]
             test_rows: Mutex::default(),
+            #[cfg(test)]
+            test_cards: Mutex::default(),
         }
+    }
+
+    /// Gives step 4 and the vLLM adapter the cards of the fake platform instead of the host's
+    /// (11.2, 11.7). Product code cannot set them.
+    #[cfg(test)]
+    pub(super) fn test_cards(&self, cards: Vec<CardMemory>) {
+        *self.test_cards.lock().expect("test cards poisoned") = Some(cards.clone());
+        self.vllm
+            .adapter
+            .lock()
+            .expect("engine adapter poisoned")
+            .read_cards(move || cards.clone());
+    }
+
+    /// The cards that the platform reads for a launch, as the vLLM adapter reads them (11.2).
+    fn cards(&self, runtime: &Handle) -> Vec<CardMemory> {
+        #[cfg(test)]
+        if let Some(cards) = self.test_cards.lock().expect("test cards poisoned").clone() {
+            return cards;
+        }
+        runtime.block_on(card_memory())
     }
 
     /// Adds a fixture row to the test GPU profile (11.2).
@@ -639,7 +671,7 @@ impl Engines {
         let cards = if placement.devices.is_empty() {
             Vec::new()
         } else {
-            runtime.block_on(card_memory())
+            self.cards(runtime)
         };
         let folder = match model {
             Some(model) => self.model_folder(engine, model),
@@ -954,6 +986,10 @@ impl Adapter for VllmServing {
     fn read(&mut self, activity: &mut Activity) {
         activity.process = Some(self.process());
         activity.model = self.settings().map(|running| running.model.clone());
+        // A length beyond the wire's range is no context the page can show (11.5).
+        activity.served_context = self
+            .context_tokens()
+            .and_then(|tokens| u32::try_from(tokens).ok());
     }
 }
 

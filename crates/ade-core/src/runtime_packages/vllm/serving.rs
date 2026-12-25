@@ -190,6 +190,16 @@ impl VllmServing {
         self.live_launch().ok().map(|launch| &launch.settings)
     }
 
+    /// Replaces the host's cards with the ones `read` gives at each reading. Tests only, such as
+    /// the test GPU profile of the `engine` action (local-engines.md 11.2).
+    #[cfg(test)]
+    pub(crate) fn read_cards(
+        &mut self,
+        read: impl Fn() -> Vec<CardMemory> + Send + Sync + 'static,
+    ) {
+        self.cards = Arc::new(move || Box::pin(std::future::ready(read())));
+    }
+
     /// The context length the running server serves the model with, as it reported it; None while
     /// nothing serves. On a card it is what fitted into the share (local-engines.md 5.1).
     pub fn context_tokens(&self) -> Option<u64> {
