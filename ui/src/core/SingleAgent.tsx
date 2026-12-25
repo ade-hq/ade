@@ -1177,9 +1177,17 @@ export function StartForm(props: {
   const [cameBack, setCameBack] = createSignal(
     untrack(() => Boolean(destination())),
   );
-  /** Why the start of such a form is greyed. */
+  // One that stays mounted while its tab is away comes back as one mounted anew does.
+  createEffect(
+    () => !(props.open && !props.collapsed) && Boolean(destination()),
+    (left) => {
+      if (left) setCameBack(true);
+    },
+  );
+  /** Why the start of such a form is greyed; nothing before the system has answered. */
   const serverWhy = () => {
-    if (!local() || !cameBack() || !unchecked()) return undefined;
+    if (!local() || !cameBack() || !unchecked() || choice.localPending())
+      return undefined;
     return destination() && choice.local()
       ? text.local.recheck(text.local.check)
       : text.local.selection;

@@ -1705,7 +1705,7 @@ export function RoleTabHeader(props: {
     const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
     if (!props.compact) return lines;
     const choice = local();
-    if (agent().last_error === "local_server_retry")
+    if (choice && agent().last_error === "local_server_retry")
       lines.push({ words: server.retrying, tone: "warn" });
     const refused = refusal();
     if (refused) lines.push({ words: refused, tone: "danger" });

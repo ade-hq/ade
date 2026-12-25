@@ -281,7 +281,7 @@ function WaitingRow(props: {
       data-settling={naming() ? "" : undefined}
       role="group"
       aria-labelledby={nameId}
-      aria-describedby={launch.pair()?.model ? modelId : undefined}
+      aria-describedby={roleModel(launch.pair()) ? modelId : undefined}
     >
       <span class="agent-mark" data-tone="muted" aria-hidden="true">
         {agentShort(title())}

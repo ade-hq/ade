@@ -369,9 +369,8 @@ test("@chromium a server that came back with the form does not start before the 
     page.getByRole("switch", { name: "Ваш сервер моделей" }),
   ).toBeChecked();
   await expect(start).toBeDisabled();
-  await expect(start).toHaveAccessibleDescription(
-    "Проверьте адрес сервера и выберите модель.",
-  );
+  // No line stands there while the system may still answer.
+  await expect(start).toHaveAccessibleDescription("");
 });
 
 test("@chromium the keyboard keeps its place while the server is asked", async ({
@@ -823,3 +822,38 @@ for (const answer of ["late", "refused"] as const)
       });
     },
   );
+
+test("@chromium the one agent's form on the team's Agents tab says why its start is grey on the way back", async ({
+  page,
+}) => {
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [],
+    terminals: [],
+    roles: [],
+    localModels: listed,
+    launches: ["started"],
+    clients: ownServerClients,
+  });
+  await page.goto(`/?project=${teamId}&tab=agents`);
+  const fields = page.locator(".single-agent-start:visible");
+  await fields.getByRole("switch", { name: "Ваш сервер моделей" }).click();
+  await fields.getByLabel("Адрес сервера").fill(address);
+  const check = fields.getByRole("button", { name: "Проверить сервер" });
+  await check.click();
+  await choose(page, "work");
+  const start = fields.locator('button[type="submit"]');
+  await expect(start).toBeEnabled();
+  // The tab is put away and not taken down, unlike the form on «Обзор».
+  await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+  await page.getByRole("tab", { name: "Агенты", exact: true }).click();
+  await expect(start).toBeDisabled();
+  await expect(start).toHaveAccessibleDescription(
+    "Сервер нужно проверить снова: нажмите «Проверить сервер» у его адреса.",
+  );
+  await check.click();
+  await expect(start).toBeEnabled();
+});
