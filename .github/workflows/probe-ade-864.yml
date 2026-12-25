@@ -22,9 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: windows-1, runner: windows-2025}
           - {part: linux, runner: ubuntu-24.04}
-          - {part: macos, runner: macos-15}
     defaults:
       run:
         shell: bash

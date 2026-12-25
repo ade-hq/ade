@@ -37,15 +37,6 @@ run_variant() { # label, wanted, then the environment
   [[ $got == "$want" ]] || unexpected=1
 }
 
-for round in 1 2 3 4 5; do
-  run_variant "without the mend, round $round" red W864_OFF=1
-  run_variant "with the mend, round $round" green W864_NONE=1
-done
-
-"$bin" "$module" > module.log 2>&1 || unexpected=1
-echo "=== $PART the module with the mend"
-grep -a "^test result:\|\.\.\. FAILED\|panicked at" module.log | cut -c1-400
-
-echo "=== $PART table"
-printf '%s\n' "${table[@]}"
-exit "$unexpected"
+env W864_NONE=1 "$bin" "$name" --exact --nocapture > run.log 2>&1
+echo "=== $PART with the mend: exit $?"
+grep -a "W864 \|panicked at\|left:\|right:\|^test result" run.log | cut -c1-2000

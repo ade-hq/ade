@@ -260,11 +260,51 @@ async fn a_press_while_the_recovery_looks_is_not_written_over() {
         if codex_full {
             // One more look, by the plan, and then it waits for the reset that look found.
             let due = "SELECT due_at FROM recovery_episodes WHERE closed_at IS NULL";
-            wait("the look that the person asked for", || {
-                let due: Option<i64> = core.db().query_row(due, [], |row| row.get(0)).unwrap();
-                (due == Some(sooner)).then_some(())
-            })
-            .await;
+            // Probe: what stands there at the end of the bound.
+            let bound = Instant::now() + BOUND;
+            loop {
+                let at: Option<i64> = core.db().query_row(due, [], |row| row.get(0)).unwrap();
+                if at == Some(sooner) || Instant::now() >= bound {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            eprintln!("W864 now {} sooner {sooner} until {until}", now());
+            eprintln!(
+                "W864 accounts first {} second {} codex {}",
+                mixed.claude.first.id, mixed.claude.second.id, mixed.codex.id
+            );
+            {
+                let db = core.db();
+                let mut rows = db
+                    .prepare("SELECT * FROM recovery_episodes WHERE closed_at IS NULL")
+                    .unwrap();
+                let names: Vec<String> = rows
+                    .column_names()
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect();
+                let mut found = rows.query([]).unwrap();
+                while let Some(row) = found.next().unwrap() {
+                    for (index, name) in names.iter().enumerate() {
+                        let value: rusqlite::types::Value = row.get(index).unwrap();
+                        eprintln!("W864 episode {name} = {value:?}");
+                    }
+                }
+                let mut rows = db
+                    .prepare("SELECT account_id, read_at, reading FROM account_readings")
+                    .unwrap();
+                let mut found = rows.query([]).unwrap();
+                while let Some(row) = found.next().unwrap() {
+                    let account: String = row.get(0).unwrap();
+                    let read: i64 = row.get(1).unwrap();
+                    let reading: String = row.get(2).unwrap();
+                    eprintln!("W864 reading {account} read_at {read} {reading}");
+                }
+            }
+            eprintln!("W864 role {}", mixed.role(&mut owner, started).await);
+            let at: Option<i64> = core.db().query_row(due, [], |row| row.get(0)).unwrap();
+            assert_eq!(at, Some(sooner), "W864 due_at at the end of the bound");
             mixed.assert_nothing_started(&core);
         } else {
             agent.goes_on_in_codex(&core).await;
