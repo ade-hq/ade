@@ -15,6 +15,7 @@ import {
 import type { RemoteCore } from "../ipc/iroh";
 import type { Wire } from "../ipc/wire.generated";
 import { buildPath, PhoneBuildError } from "./loader";
+import { watchPresses } from "./press";
 import { createTurn, type TurnWindow } from "./turn";
 
 /** The paired core, and the page's answer when that core refuses the phone. */
@@ -199,6 +200,7 @@ export function createPhoneApp({
     }
     function stop() {
       disposed = true;
+      stopPresses?.();
       turn.stop();
       look?.();
       dropDial();
@@ -314,6 +316,8 @@ export function createPhoneApp({
         active.client.close();
       },
     });
+    const stopPresses =
+      browser && watchPresses(browser.window, source.waits, source.refuseActs);
     turn.take();
 
     return {

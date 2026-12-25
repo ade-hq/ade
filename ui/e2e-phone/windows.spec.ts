@@ -213,6 +213,70 @@ test("the waiting window has the connection again when the other is closed, hidd
     });
 });
 
+test("a press that spans the takeover starts nothing, and the next one does", async ({
+  browserName,
+  context,
+  page: first,
+  request,
+}) => {
+  test.skip(browserName !== "chromium", BEHAVIOUR);
+  await pair(first, request);
+  await first.getByRole("tab", { name: "Tasks", exact: true }).click();
+  await first.getByRole("button", { name: "New task", exact: true }).click();
+  const title = first.getByRole("textbox", { name: "Title", exact: true });
+  await title.fill("Saved by the second press");
+  await another(context);
+  await waits(first);
+
+  // The board's button is not grey: only the rule of the press holds it.
+  const save = first.getByRole("button", { name: "Save", exact: true });
+  await save.hover();
+  await first.mouse.down();
+  await first.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await works(first);
+  // The line is gone and the page has moved: the mouse is on the button again.
+  await save.hover();
+  await first.mouse.up();
+  await first.waitForTimeout(1_000);
+  await expect(line(first)).toHaveCount(0);
+  await expect(title).toHaveValue("Saved by the second press");
+  await expect(save).toBeVisible();
+
+  await save.click();
+  await expect(title).toHaveCount(0);
+  await expect(
+    first.getByText("Saved by the second press", { exact: true }),
+  ).toHaveCount(1);
+});
+
+test("what acts is grey while the window waits, and the pages still open", async ({
+  browserName,
+  context,
+  page: first,
+  request,
+}) => {
+  test.skip(browserName !== "chromium", BEHAVIOUR);
+  await pair(first, request);
+  const start = first.getByRole("button", {
+    name: "Start the agent",
+    exact: true,
+  });
+  await expect(start).toBeEnabled({ timeout: 20_000 });
+  await another(context);
+  await waits(first);
+  await expect(start).toBeDisabled();
+  await first.getByRole("tab", { name: "Terminals" }).click();
+  const terminal = first
+    .locator(".project-terminals")
+    .getByRole("button", { name: "New terminal" });
+  await expect(terminal).toBeDisabled();
+  await first.getByRole("button", { name: "Continue here" }).click();
+  await works(first);
+  await expect(terminal).toBeEnabled();
+  await first.getByRole("tab", { name: "Overview", exact: true }).click();
+  await expect(start).toBeEnabled();
+});
+
 // The unit cases answer in the order the specification gives; here the browser does.
 test("quick turns between two windows leave the connection in the last one", async ({
   browserName,

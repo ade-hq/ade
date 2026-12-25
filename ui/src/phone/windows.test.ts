@@ -91,6 +91,8 @@ function connection(by: string) {
     closed: false,
     /** Ended without a farewell to the core. */
     abandoned: false,
+    /** What the core was asked, in order. */
+    asked: [] as string[],
     /** The core's answers do not come. */
     silent: false,
     /** The network ended it. */
@@ -121,6 +123,7 @@ function connection(by: string) {
             if (one.silent) return;
             if (sent.t === "hello") frame(welcome);
             if (sent.t !== "req") return;
+            one.asked.push(sent.op);
             const results: Record<string, object> = {
               "core.status": {
                 core: { ...welcome.core, state: "ready" },
@@ -238,6 +241,18 @@ describe("windows of one paired browser", () => {
       focus() {
         focused = name;
         window.dispatchEvent(new Event("focus"));
+      },
+      /** A part of a press on something in the page. */
+      input: (type: string, detail = {}) =>
+        window.dispatchEvent(Object.assign(new Event(type), detail)),
+      /** What a button that acts asks the core for; "" when it went out. */
+      async act() {
+        let refused = "";
+        own.core.registerProject("/x").catch((error: unknown) => {
+          refused = neverSent(error) ? "never sent" : String(error);
+        });
+        await pass();
+        return refused;
       },
       hide: () => seen("hidden"),
       show: () => seen("visible"),
@@ -375,7 +390,7 @@ describe("windows of one paired browser", () => {
     const first = await opened("first");
     const second = await opened("second", { visible: false });
     await pass(60_000);
-    expect(open()).toEqual(["first"]);
+    expect(dials.map(({ by }) => by)).toEqual(["first"]);
     expect(first.state()).toBe("live");
     second.show();
     await pass();
@@ -430,6 +445,58 @@ describe("windows of one paired browser", () => {
     await pass();
     expect(first.source.core.terminalClient()).not.toBe(read);
     expect(first.source.core.terminalClient()).toBeDefined();
+  });
+
+  it.each([
+    ["mouse", "pointerdown", ["pointerup", "click"]],
+    ["finger", "pointerdown", ["pointerup"]],
+    ["key", "keydown", ["keyup"]],
+    ["drag", "pointerdown", ["dragstart", "pointercancel"]],
+  ] as const)(
+    "a press that began while the window waited starts nothing once it is connected (%s)",
+    async (_what, down, rest) => {
+      const { first } = await two();
+      first.input(down);
+      first.focus();
+      await pass();
+      expect([first.waits(), first.state()]).toEqual([false, "live"]);
+      for (const type of rest) first.input(type);
+      expect(await first.act()).toBe("never sent");
+      // What it began may ask the core first and act after the answer.
+      await pass(1_000);
+      expect(await first.act()).toBe("never sent");
+      expect(dials.at(-1)?.asked).not.toContain("project.register");
+
+      first.input("keydown", { repeat: true });
+      expect(await first.act(), "still the same press").toBe("never sent");
+      first.input(down);
+      expect(await first.act(), "the next press").toBe("");
+      expect(dials.at(-1)?.asked).toContain("project.register");
+    },
+  );
+
+  it("a press between the takeover and the connection starts nothing either", async () => {
+    const { first } = await two();
+    first.focus();
+    first.input("pointerdown");
+    await pass();
+    expect(first.state()).toBe("live");
+    first.input("pointerup");
+    first.input("click");
+    expect(await first.act()).toBe("never sent");
+    await pass(5_000);
+    expect(await first.act(), "it does not hold for good").toBe("");
+  });
+
+  it("a press that ended while the window waited refuses nothing later", async () => {
+    const { first } = await two();
+    first.input("pointerdown");
+    first.input("pointerup");
+    first.input("click");
+    await pass(1_000);
+    first.focus();
+    await pass();
+    expect(await first.act()).toBe("");
   });
 
   it("without the browser's locks each window connects, as before", async () => {
