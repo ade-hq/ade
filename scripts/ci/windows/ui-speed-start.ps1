@@ -7,6 +7,11 @@
 # focus. The first start of a series is the cold one; the core it starts stays for the others.
 #
 #   pwsh scripts/ci/windows/ui-speed-start.ps1 -Program <ade-desktop.exe> -Name <label> [-Starts 5]
+#   pwsh scripts/ci/windows/ui-speed-start.ps1 -Program <ade-desktop.exe> -Name warm-up -Warm
+#
+# -Warm makes one start that is not counted and writes nothing: ui-speed.yml runs it once before
+# all the series, so no series pays for the machine's first start of WebView2 and every cold start
+# opens a data folder that exists. Each series still begins without a core.
 #
 # It prints one line per start and the summary, writes <Out>/window-<label>.json and adds the
 # summary to the job's summary. A start that does not reach the mark within its limit counts as
@@ -19,7 +24,8 @@ param(
     [int] $Starts = 5,
     # The limit of one start, in seconds.
     [int] $Seconds = 90,
-    [string] $Out = 'out'
+    [string] $Out = 'out',
+    [switch] $Warm
 )
 
 Set-StrictMode -Version Latest
@@ -79,6 +85,18 @@ function Measure-Start {
         return [pscustomobject]@{ Ms = $null; Why = (@($why) + $tail) -join ' | ' }
     }
     [pscustomobject]@{ Ms = [Math]::Round($ready); Why = '' }
+}
+
+if ($Warm) {
+    Stop-Core
+    $result = Measure-Start
+    Stop-Core
+    if ($null -eq $result.Ms) {
+        Write-Host ('{0} start (not counted): FAIL {1}' -f $Name, $result.Why)
+        exit 1
+    }
+    Write-Host ('{0} start (not counted): {1} ms' -f $Name, $result.Ms)
+    exit 0
 }
 
 Stop-Core

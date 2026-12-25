@@ -9,7 +9,7 @@ name: ui-speed
 #   measure;
 # - window: the built window started five times by
 #   `scripts/ci/windows/ui-speed-start.ps1`, the first start apart as the cold
-#   one.
+#   one, after one start that is not counted.
 # With `base`, both jobs measure that ref as well, in the same job, since two
 # hosted machines differ: the before and the after of one change.
 
@@ -106,7 +106,8 @@ jobs:
     name: Window start on Windows
     if: github.repository == 'ade-hq/ade'
     runs-on: windows-2025
-    timeout-minutes: 90
+    # The sum of the steps' limits and room for the setup.
+    timeout-minutes: 100
     defaults:
       run:
         shell: bash
@@ -151,8 +152,18 @@ jobs:
           bun install --frozen-lockfile
           bun run build
           cargo build --locked --release -p ade-desktop -p ade-core
+      # One start that is not counted, before both series, so neither pays
+      # for the machine's first start of WebView2 and both open a data folder
+      # that exists. It is the base's build when there is one: an older build
+      # may not open a store that a newer one has opened.
+      - name: Warm up
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          PROGRAM: ${{ inputs.base != '' && 'base/target/release/ade-desktop.exe' || 'target/release/ade-desktop.exe' }}
+        run: scripts/ci/windows/ui-speed-start.ps1 -Program $env:PROGRAM -Name warm-up -Warm
       - name: Measure the base
-        if: inputs.base != ''
+        if: ${{ !cancelled() && inputs.base != '' }}
         timeout-minutes: 10
         shell: pwsh
         run: scripts/ci/windows/ui-speed-start.ps1 -Program base/target/release/ade-desktop.exe -Name base
