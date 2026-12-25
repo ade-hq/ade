@@ -121,7 +121,6 @@ const shownPart = (task: Common_TaskSummary) =>
     task.holder?.holder,
     task.title,
     task.state,
-    Boolean(task.board?.archived_at),
   ]);
 
 async function readPages<Row, Cursor>(
