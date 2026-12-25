@@ -88,9 +88,8 @@ function build(dataset: DemoDataset, specs: readonly ProjectSpec[]): DemoData {
       name: spec.name,
       path,
       default_branch: defaultBranch,
-      ...(defaultBranch === null
-        ? {}
-        : { folder: { branch: defaultBranch, state: "ready" as const } }),
+      // An empty repository stands on its unborn branch.
+      folder: { branch: defaultBranch ?? "main", state: "ready" },
       state: spec.state ?? "ok",
       ...(spec.agent ? { agent: spec.agent } : {}),
       summary: {

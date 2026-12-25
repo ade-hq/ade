@@ -2364,7 +2364,7 @@ export const en = {
   page: {
     back: "All projects",
     defaultBranch: (branch: string | null) =>
-      branch ? `default branch ${branch}` : "no default branch",
+      branch ? `main branch ${branch}` : "no main branch",
     pm: {
       title: "PM",
       qualifier: "(agent)",
@@ -4830,7 +4830,7 @@ export const en = {
     code: {
       title: "Project code",
       path: "Folder",
-      branch: "Default branch",
+      branch: "Main branch",
       worktrees: "Worktrees beside the project",
       later: "File browsing and changes are coming later.",
     },
@@ -4852,7 +4852,7 @@ export const en = {
       name: "Project name",
       key: "Folder key",
       path: "Folder",
-      branch: "Default branch",
+      branch: "Main branch",
       overview: "Overview",
       showDeploy: "Show Deploy on the overview",
       showDeployHint:

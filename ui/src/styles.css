@@ -530,6 +530,12 @@ select {
   white-space: pre;
 }
 
+/* A folder on no branch is said in words: they wrap, so that neither they nor
+   the commit are cut (ADE-851). */
+.project-item-line[data-no-branch] .project-item-branch {
+  white-space: normal;
+}
+
 .project-item-agent {
   position: relative;
   display: inline-flex;
@@ -590,6 +596,20 @@ select {
     align-self: flex-start;
     max-inline-size: max-content;
     margin-block-end: -1.25rem;
+  }
+
+  /* The words for no branch do not give way: where both do not fit, the state
+     takes the next line (ADE-851). */
+  .project-item-line[data-no-branch] {
+    flex-direction: row;
+    justify-content: flex-start;
+  }
+
+  .project-item-line[data-no-branch] .project-item-branch {
+    flex: 0 0 auto;
+    order: 0;
+    max-inline-size: 100%;
+    margin-block-end: 0;
   }
 }
 

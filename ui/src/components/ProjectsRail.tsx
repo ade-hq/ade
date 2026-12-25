@@ -155,6 +155,10 @@ function ProjectLine(props: { project: Project }) {
     const head = folderOf(props.project);
     return head.kind === "branch" ? head.name : noBranchWords(head);
   };
+  // A problem of the folder is said in the card's foot, so its words may give
+  // way as a branch does. Without one, nothing else on the card says them.
+  const noBranch = () =>
+    props.project.state === "ok" && folderOf(props.project).kind !== "branch";
   /** ADE-763: an agent that adehq starts again is not just stopped. */
   const again = () => {
     const named = core && namedTerminal(core.terminals(props.project.id));
@@ -165,7 +169,10 @@ function ProjectLine(props: { project: Project }) {
   };
   // The client shows as its mark, its name is read; the state is the words.
   return (
-    <span class="project-item-line">
+    <span
+      class="project-item-line"
+      data-no-branch={noBranch() ? "" : undefined}
+    >
       <span class="project-item-branch" translate="no" title={folder()}>
         {folder()}
       </span>

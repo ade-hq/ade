@@ -72,6 +72,16 @@ test(
     const listed = page.locator(
       `.project-item[data-project-id="${teamId}"] .project-item-branch`,
     );
+    // `toHaveText` also reads words that the card does not draw.
+    const drawn = () =>
+      listed.evaluate((words) => {
+        const line = words.closest(".project-item-line")!;
+        return (
+          words.getBoundingClientRect().bottom <=
+            line.getBoundingClientRect().bottom + 0.5 &&
+          words.scrollWidth <= words.clientWidth
+        );
+      });
 
     await publish("project.updated", { project });
     // The fake core sends a row for every project: without it the folder is not read.
@@ -80,6 +90,8 @@ test(
     });
     await expect(header).toContainText("ветка не прочитана");
     await expect(listed).toHaveText("ветка не прочитана");
+    await expect.poll(drawn).toBe(true);
+    await frame(page, info, "unread-1440");
 
     await publish("worktree.added", { worktree: folder });
     await expect(header).toContainText("ветка feat/x");
@@ -136,7 +148,13 @@ test(
       "title",
       /отдельный коммит 9a9b472$/,
     );
+    await expect.poll(drawn).toBe(true);
     await frame(page, info, "detached-1440");
+    // The narrowest column beside the page.
+    await page.setViewportSize({ width: 800, height: 600 });
+    await expect.poll(drawn).toBe(true);
+    await frame(page, info, "detached-800");
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     // From one detached commit to another.
     await publish("worktree.updated", {
