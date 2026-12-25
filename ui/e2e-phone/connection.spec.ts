@@ -62,6 +62,11 @@ test("pairs a phone and loads the same UI after reconnect", async ({
       value: "hidden",
     });
     document.dispatchEvent(new Event("visibilitychange"));
+  });
+  // ADE-676: a connection that lives is kept, so this one is cut meanwhile.
+  const cut = await page.request.post("/_phone-e2e/link?cut=silent");
+  expect(cut.ok()).toBe(true);
+  await page.evaluate(() => {
     Reflect.deleteProperty(document, "visibilityState");
     document.dispatchEvent(new Event("visibilitychange"));
   });

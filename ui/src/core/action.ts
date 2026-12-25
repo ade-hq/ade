@@ -48,7 +48,9 @@ export function createAction(core: CoreActions | undefined): Action {
       const failed = error();
       if (!failed?.passes) return false;
       const now = core?.terminalClient();
-      return now !== undefined && now !== failed.began;
+      if (now === undefined) return false;
+      // The same connection may prove to live after a press was refused (ADE-676).
+      return now !== failed.began || core?.connection().state === "live";
     },
     (connected) => {
       if (connected) setError(null);

@@ -47,4 +47,6 @@ for project in "${projects[@]}"; do
   node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" control
   # ADE-309: real role CLI, verdict on the paired phone and Team screenshots.
   node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" owner-pages
+  # ADE-676: a page that comes back, over a link that the test slows down and cuts.
+  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" return
 done

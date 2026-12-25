@@ -13,7 +13,7 @@ relay-fixture = ["dep:iroh", "dep:iroh-relay", "dep:serde_json", "dep:tokio"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 iroh = { version = "1.6.0", default-features = false, features = ["tls-ring"] }
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["macros", "sync"] }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"
 

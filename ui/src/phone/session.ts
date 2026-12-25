@@ -8,6 +8,7 @@ import {
   ClosedHere,
   CoreSilent,
   deferred,
+  WELCOME_BOUND_MS,
   type CoreClient,
   type EarlyReads,
 } from "../ipc/client";
@@ -60,13 +61,26 @@ function isBuild(build: string | undefined, expected: string) {
   }
 }
 
+/** A connection to the core, before and after its hello. */
+export interface PhoneLink {
+  /** Connects without a hello; `connect` then goes on from there. */
+  dial(): Promise<void>;
+  /** With this app's own hello. */
+  connect(early?: EarlyReads): Promise<CoreClient>;
+  /** As in `PhoneCarrier`; undefined where the loss cannot be told. */
+  onLost(listener: () => void): (() => void) | undefined;
+  close(): void;
+}
+
+/**
+ * How long after a return neither connection may have answered before the page
+ * says that it connects. It only shows that: it chooses no connection.
+ */
+const SILENT_MS = 2_000;
+
 export interface PhoneAppParts {
-  /** A new connection to the core, with this app's own hello. */
-  connect(
-    core: RemoteCore,
-    key: Uint8Array,
-    early?: EarlyReads,
-  ): Promise<CoreClient>;
+  /** A new connection to the core. */
+  link(core: RemoteCore, key: Uint8Array): PhoneLink;
   /** The welcome kept last of this core, whichever build's app kept it. */
   lastWelcome(core: RemoteCore): Wire["welcome"] | undefined;
   keepWelcome(core: RemoteCore, welcome: Wire["welcome"]): void;
@@ -77,14 +91,19 @@ export interface PhoneAppParts {
 }
 
 export function createPhoneApp({
-  connect,
+  link,
   lastWelcome,
   keepWelcome,
   render,
   reopen,
 }: PhoneAppParts) {
   function prepare(expected: string, { core, key, revoked }: PhoneTarget) {
-    let active: CoreClient | undefined;
+    let active:
+      { client: CoreClient; link: PhoneLink; ended: boolean } | undefined;
+    /** What a return has dialled, for the source's next connection. */
+    let next: PhoneLink | undefined;
+    /** Drops the dial of a return whose question is still open. */
+    let drop: (() => void) | undefined;
     let disposed = false;
     // The page is going away: no reconnect may attach a terminal again.
     let suspended = false;
@@ -95,8 +114,10 @@ export function createPhoneApp({
 
     async function open(early?: EarlyReads): Promise<CoreClient> {
       if (suspended) throw new ClosedHere("ADE page is closing");
+      const mine = next ?? link(core, key);
+      next = undefined;
       try {
-        const client = await connect(core, key, early);
+        const client = await mine.connect(early);
         if (disposed || suspended) {
           client.close();
           throw new ClosedHere("ADE connection replaced");
@@ -107,11 +128,13 @@ export function createPhoneApp({
           throw new OtherBuild(build);
         }
         keepWelcome(core, client.welcome);
-        active = client;
+        const current = { client, link: mine, ended: false };
+        active = current;
         client.onClose((problem) => {
+          current.ended = true;
           if (refusesToken(problem))
             queueMicrotask(() => {
-              if (active === client && !disposed) revoked();
+              if (active === current && !disposed) revoked();
             });
         });
         first.resolve();
@@ -133,9 +156,85 @@ export function createPhoneApp({
       ...(isBuild(last?.core.build, expected) ? { known: last } : {}),
       listRepositories: () => Promise.resolve([]),
     });
+    function dropDial() {
+      drop?.();
+      next?.close();
+      next = undefined;
+    }
     function stop() {
       disposed = true;
+      dropDial();
       source.stop();
+    }
+
+    /** Closes the connection there was; the source goes on with `next`, or dials. */
+    function replace(old: CoreClient) {
+      old.close();
+      source.core.retry();
+    }
+
+    /**
+     * The page is seen again and its connection may still live (ADE-676). It is
+     * asked, and a new one is dialled in the same moment: what answers first
+     * stays. No time limit decides, and a cut connection costs no trip.
+     */
+    function ask({ client: old, link: before }: NonNullable<typeof active>) {
+      let over = false;
+      const ends: (() => void)[] = [];
+      const end = () => {
+        if (over) return false;
+        over = true;
+        drop = undefined;
+        for (const stopWaiting of ends) stopWaiting();
+        return true;
+      };
+      const take = (dialled: PhoneLink) => {
+        if (!end()) return;
+        next = dialled;
+        replace(old);
+      };
+      const stopWatching = before.onLost(() => take(dial));
+      if (!stopWatching) {
+        replace(old);
+        return;
+      }
+      const dial = link(core, key);
+      drop = () => {
+        if (end()) dial.close();
+      };
+      ends.push(
+        stopWatching,
+        old.onClose(() => take(dial)),
+      );
+      const silent = setTimeout(() => source.doubt(true), SILENT_MS);
+      // The same bound as for any connection, and the same word for its end.
+      const bound = setTimeout(() => {
+        dial.close();
+        take({
+          ...dial,
+          connect: () =>
+            Promise.reject(new CoreSilent("Core welcome timed out")),
+        });
+      }, WELCOME_BOUND_MS);
+      ends.push(
+        () => clearTimeout(silent),
+        () => clearTimeout(bound),
+      );
+      // Node, which runs the unit cases, does not know.
+      if (navigator.onLine === false) source.doubt(true);
+      old.request("core.status", {}).then(
+        (status) => {
+          // A core that is not ready gets a new connection, as on any return.
+          if (status.core.state !== "ready" || !end()) return;
+          dial.close();
+          source.doubt(false);
+        },
+        // Its end is told by `onClose`.
+        () => undefined,
+      );
+      // A dial that failed says why once the source connects with it.
+      const up = () => take(dial);
+      dial.dial().then(up, up);
     }
 
     return {
@@ -155,12 +254,15 @@ export function createPhoneApp({
         return {
           resume() {
             suspended = false;
-            active?.close();
-            source.core.retry();
+            // The link may have been cut since the last question.
+            drop?.();
+            if (active && !active.ended) ask(active);
+            else source.core.retry();
           },
           suspend() {
             suspended = true;
-            active?.close();
+            dropDial();
+            active?.client.close();
           },
           dispose() {
             stop();

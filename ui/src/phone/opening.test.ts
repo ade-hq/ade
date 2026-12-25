@@ -115,8 +115,12 @@ function phone(core: Core, kept?: string) {
     render: () => () => void = () => () => undefined,
   ) {
     const { mountPhoneApp, openPhoneApp } = createPhoneApp({
-      connect: async (_core, _key, early) =>
-        (await core.connect(build, early)).client,
+      link: () => ({
+        dial: () => Promise.resolve(),
+        connect: async (early) => (await core.connect(build, early)).client,
+        onLost: () => undefined,
+        close: () => undefined,
+      }),
       lastWelcome: () => state.welcome,
       keepWelcome: (_core, welcome) => {
         state.welcome = welcome;

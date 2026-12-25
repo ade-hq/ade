@@ -3,7 +3,7 @@
 // been done, and its line stays, unless the page shows the outcome (ADE-671).
 import { createRoot, createSignal, flush } from "solid-js";
 import { expect, test, vi } from "vitest";
-import type { CoreActions } from "../data/projects-source";
+import type { CoreActions, CoreConnection } from "../data/projects-source";
 import { CoreError, deferred, type CoreClient } from "../ipc/client";
 import { CoreHarness } from "../ipc/fake/harness";
 import { strings } from "../strings";
@@ -26,12 +26,20 @@ async function setup() {
     next,
     ...createRoot((dispose) => {
       const [client, setClient] = createSignal<CoreClient | undefined>(first);
-      const source = { terminalClient: client, phase: () => null };
+      const [connection, setConnection] = createSignal<CoreConnection>({
+        state: "connecting",
+        last: null,
+      });
+      const source = { terminalClient: client, phase: () => null, connection };
       return {
         dispose,
         action: createAction(source as unknown as CoreActions),
         show(shown: CoreClient | undefined) {
           setClient(() => shown);
+          flush();
+        },
+        live() {
+          setConnection({ state: "live" });
           flush();
         },
       };
@@ -58,6 +66,21 @@ test.each(ends)(
     dispose();
   },
 );
+
+test("a press refused while the connection was in doubt says so until that connection proves to live (ADE-676)", async () => {
+  const { core, first, action, live, dispose } = await setup();
+  first.hold(true);
+  await action.run(() => first.request("settings.reset", { id: "language" }));
+  flush();
+  expect(describeError(action.error())?.text).toBe(
+    strings.core.errors.not_connected,
+  );
+  first.hold(false);
+  live();
+  expect(action.error()).toBeNull();
+  expect(core.requests, "nothing was sent").toHaveLength(0);
+  dispose();
+});
 
 test("nor does it say so when it fails after the next connection has come", async () => {
   const { first, next, action, show, dispose } = await setup();

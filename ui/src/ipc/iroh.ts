@@ -9,6 +9,8 @@ type PhoneStream = {
 
 type PhoneEndpoint = {
   connect(endpoint: string): Promise<PhoneStream>;
+  /** Not in a wasm published before ADE-676. */
+  relay_lost?(): Promise<void>;
   close(): void;
 };
 
@@ -36,14 +38,54 @@ export function loadWasm(): Promise<PhoneWasm> {
 
 export type RemoteCore = { endpoint: string; relay: string };
 
+export interface PhoneCarrier extends HandoffCarrier {
+  /** Connects ahead of `open`, which then uses this connection. */
+  dial(): Promise<void>;
+  /**
+   * Tells once that the connection has ended or that its socket to the relay is
+   * gone, before the receiver of `open` hears of it. Undefined where the wasm,
+   * which is published apart from the apps, is older than this: it cannot tell,
+   * and its dropped dial would silence the connection beside it (ADE-676).
+   */
+  onLost(listener: () => void): (() => void) | undefined;
+}
+
 /** Local IPC framing (core-ipc 2.2) over one ordered QUIC stream. */
-export function irohCarrier(core: RemoteCore, key: Uint8Array): HandoffCarrier {
+export function irohCarrier(core: RemoteCore, key: Uint8Array): PhoneCarrier {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let endpoint: PhoneEndpoint | undefined;
   let stream: PhoneStream | undefined;
   let handlers: CarrierHandlers | undefined;
+  let dialled: Promise<void> | undefined;
+  let relayLost: Promise<void> | undefined;
+  const losses = new Set<() => void>();
   let closed = false;
   let frameLimit = PREFACE_LIMIT + 1;
+
+  function lost() {
+    const listeners = [...losses];
+    losses.clear();
+    for (const listener of listeners) listener();
+  }
+
+  async function connect() {
+    const module = await loadWasm();
+    if (closed) return;
+    const bound = await module.PhoneEndpoint.bind(core.relay, key);
+    if (closed) {
+      bound.close();
+      return;
+    }
+    endpoint = bound;
+    const connection = await endpoint.connect(core.endpoint);
+    if (closed) {
+      connection.close();
+      return;
+    }
+    stream = connection;
+  }
+
+  const dial = () => (dialled ??= connect());
 
   async function receive(connection: PhoneStream) {
     try {
@@ -56,6 +98,7 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): HandoffCarrier {
         else throw new Error("Invalid ADE frame type");
       }
     } catch (error) {
+      lost();
       handlers?.closed(
         error instanceof Error ? error : new Error("ADE stream closed"),
       );
@@ -63,23 +106,24 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): HandoffCarrier {
   }
 
   return {
+    dial,
+    onLost(listener) {
+      if (!endpoint?.relay_lost) return undefined;
+      losses.add(listener);
+      // One question at a time, however often the page asks.
+      relayLost ??= endpoint.relay_lost().then(() => {
+        relayLost = undefined;
+        lost();
+      });
+      return () => {
+        losses.delete(listener);
+      };
+    },
     async open(receiver) {
-      const module = await loadWasm();
-      if (closed) return;
-      const bound = await module.PhoneEndpoint.bind(core.relay, key);
-      if (closed) {
-        bound.close();
-        return;
-      }
-      endpoint = bound;
-      const connection = await endpoint.connect(core.endpoint);
-      if (closed) {
-        connection.close();
-        return;
-      }
-      stream = connection;
+      await dial();
+      if (closed || !stream) return;
       handlers = receiver;
-      void receive(connection);
+      void receive(stream);
     },
     handoff(receiver) {
       if (!stream || closed) throw new Error("ADE stream is closed");
@@ -101,6 +145,7 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): HandoffCarrier {
       if (closed) return;
       closed = true;
       handlers = undefined;
+      losses.clear();
       stream?.close();
       endpoint?.close();
       stream = undefined;

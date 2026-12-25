@@ -67,6 +67,88 @@ const EARLY: ReadonlySet<Operation> = new Set<Operation>([
   "account.resolve",
 ]);
 
+/**
+ * What still goes out while the page does not know whether the connection lives
+ * (`hold`): reads, what they hang on, and the size a terminal's view wants. All
+ * else waits for a press, and a press is refused then. A read that is refused
+ * would not be asked again if the connection turns out to live.
+ */
+const READS: ReadonlySet<Operation> = new Set<Operation>([
+  ...EARLY,
+  "account.client_icons",
+  "account.detect",
+  "account.generator.get",
+  "account.generator.layer",
+  "account.generator.preview",
+  "account.install.get",
+  "account.list",
+  "account.model_options",
+  "account.move.get",
+  "account.move.preview",
+  "account.own_skills.get",
+  "account.own_skills.preview",
+  "account.project.get",
+  "account.projection.get",
+  "agent.client_prompts",
+  "agent.handover_pack",
+  "agent.usage",
+  "control.approval.list",
+  "control.overage.list",
+  "control.session.list",
+  "core.autostart",
+  "device.list",
+  "dialogue.read",
+  "events.unsubscribe",
+  "lan.status",
+  "local_models.get",
+  "mail.inbox",
+  "mail.list",
+  "meeting.get",
+  "meeting.list",
+  "merge.check",
+  "notifications.status",
+  "operation.get",
+  "pick.history",
+  "pick.hold.list",
+  "pick.policy.get",
+  "project.ci",
+  "project.list",
+  "project.plan",
+  "project.run.show",
+  "proposal.get",
+  "proposal.list",
+  "proposal.media.read",
+  "remote.status",
+  "role.list",
+  "role.recovery.history",
+  "search.query",
+  "settings.get",
+  "settings.list",
+  "sprint.get",
+  "sprint.list",
+  "sprint.preview",
+  "strictness.get",
+  "task.diff",
+  "task.events",
+  "task.get",
+  "task.list",
+  "task.policy.get",
+  "terminal.attach",
+  "terminal.detach",
+  "terminal.file",
+  "terminal.list",
+  "terminal.read",
+  "terminal.resize",
+  "usage.limits",
+  "usage.models",
+  "usage.spend",
+  "worktree.changes",
+  "worktree.cleanup.log",
+  "worktree.cleanup.plan",
+  "worktree.commits",
+  "worktree.list",
+]);
+
 /** A return to a core that is known: its first reads go out behind the hello. */
 export interface EarlyReads {
   /** The welcome before this one; it stands until the new one is here. */
@@ -78,7 +160,7 @@ export interface EarlyReads {
 }
 
 /** How long the core may take from an open connection to its `welcome`. */
-const WELCOME_BOUND_MS = 15_000;
+export const WELCOME_BOUND_MS = 15_000;
 
 type EventFrame =
   Wire["streamEvent"] | Wire["subscriptionEvent"] | Wire["lagged"];
@@ -158,6 +240,7 @@ export class CoreClient {
   private negotiated?: Wire["welcome"];
   private early?: EarlyReads;
   private failure?: Error;
+  private held = false;
   private sends = Promise.resolve();
   private nextId = 0;
   private readonly pending = new Map<number, Pending>();
@@ -274,6 +357,14 @@ export class CoreClient {
     this.fail(new ClosedHere("Core connection closed by client"));
   }
 
+  /**
+   * While held, a press is refused at once and has not gone out: nobody knows
+   * whether the connection lives. Reads and the core's events go on (ADE-676).
+   */
+  hold(held: boolean) {
+    this.held = held;
+  }
+
   /** Apply attach/subscribe responses before the next frame can be delivered. */
   request<K extends RequestOperation>(
     op: K,
@@ -303,6 +394,8 @@ export class CoreClient {
     accept?: Listener<Result<K>>,
   ): Promise<Result<K>> {
     if (this.failure) return Promise.reject(unanswered(this.failure, false));
+    if (this.held && (opId !== undefined || !READS.has(op)))
+      return Promise.reject(new ClosedHere("The core does not answer"));
     if (!this.negotiated && (opId !== undefined || !EARLY.has(op)))
       return Promise.reject(
         new Error(`${op} has to wait for the core's welcome`),
