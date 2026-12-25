@@ -56,6 +56,21 @@ JS
       echo "Weston desktop shell did not start" >&2
       status=1
     fi
+    local compact="$work/ade-768-compact.js"
+    {
+      printf '%s\n' 'globalThis.ADE_E2E_FRAME_SIZE = [800, 600];'
+      cat "$capture/ade-768-frames.js" "$ADE_E2E_SCRIPT"
+    } >"$compact"
+    socket="ade-e2e-ade-768-compact"
+    if start_weston 800 600 "$socket"; then
+      window "$shots/ade-768-compact.log" env -u DISPLAY "${russian[@]}" \
+        ADE_E2E_OUT="$shots" ADE_E2E_ROOT="$display_root" ADE_E2E_INSTANCE="$instance" \
+        ADE_E2E_SCRIPT="$compact" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
+        WAYLAND_DISPLAY="$socket" GDK_BACKEND=wayland "$desktop"
+      stop_weston
+    else
+      status=1
+    fi
     for lang in en ru; do
       script="$work/display-pass-$lang.js"
       {
