@@ -1,8 +1,11 @@
 // «Лимиты проекта» as the owner chose it in ADE-201 (round 4, brought in by
-// ADE-206): the account nearest a stop first, one ring per window coloured
+// ADE-206): the accounts agents run on now before the others (ADE-698), the
+// one nearest a stop first in each part, one ring per window coloured
 // by how close it is to the limit, and the time left to the window's reset
 // on one line. The card draws them (LimitsCard.tsx, LimitRing.tsx); these are
 // the rules it draws by.
+import { runsByHand } from "../data/projects-source";
+import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
   classWindow,
@@ -54,13 +57,54 @@ export function pressure(account: LimitsAccount): number {
   return worst ? windowPressure(worst) : -1;
 }
 
-/** The accounts, the one nearest a stop first; equal ones keep their order. */
+/** Whose agents count for the order of the accounts. */
+export interface AgentsOf {
+  projectId: string;
+  /** All tabs of the project, for the sessions started by hand. */
+  terminals?: readonly Common_Terminal[] | undefined;
+}
+
+/**
+ * The accounts agents of the project run on now. For a role the core says so
+ * itself: `bound` is the account of its live tab's present generation, at a
+ * limit or waiting for the owner too (usage.md 2.4). A session started by hand
+ * has no role, and its tab names the account.
+ */
+function runningAccounts(
+  accounts: readonly LimitsAccount[],
+  { projectId, terminals = [] }: AgentsOf,
+): ReadonlySet<string> {
+  const bound = accounts.filter(({ projects }) =>
+    projects.some(
+      ({ project_id, relations }) =>
+        project_id === projectId && relations.includes("bound"),
+    ),
+  );
+  return new Set([
+    ...bound.map(({ account_id }) => account_id),
+    ...terminals
+      .filter(runsByHand)
+      .flatMap(({ hand_session }) => hand_session?.account_id ?? []),
+  ]);
+}
+
+/**
+ * The accounts agents run on now before the others, and in each part the one
+ * nearest a stop first; equal ones keep their order.
+ */
 export function worstFirst(
   accounts: readonly LimitsAccount[],
+  agents?: AgentsOf,
 ): LimitsAccount[] {
+  const running = agents ? runningAccounts(accounts, agents) : new Set();
   return accounts
-    .map((account, index) => ({ account, index, score: pressure(account) }))
-    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((account, index) => ({
+      account,
+      index,
+      runs: Number(running.has(account.account_id)),
+      score: pressure(account),
+    }))
+    .sort((a, b) => b.runs - a.runs || b.score - a.score || a.index - b.index)
     .map((entry) => entry.account);
 }
 

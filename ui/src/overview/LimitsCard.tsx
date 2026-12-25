@@ -1,7 +1,7 @@
 // «Лимиты проекта»: the accounts the project draws on and their limit windows
 // (docs/contracts/usage.md 6.2). The arrow opens «Лимиты» for the project.
-// ADE-206 brings in the card the owner chose in ADE-201: the account nearest
-// a stop first, one row per account, a ring per window (limit-rings.ts).
+// ADE-206 brings in the card the owner chose in ADE-201: one row per account,
+// a ring per window, in the order of limit-rings.ts.
 import {
   For,
   Show,
@@ -16,6 +16,7 @@ import { ArrowRight } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { usageHref } from "../usage/address";
+import { StaleChip } from "../usage/parts";
 import { readingText, type LimitWindow } from "../usage/texts";
 import {
   UsageSourceContext,
@@ -70,6 +71,9 @@ function AccountRow(props: { account: LimitsAccount; watch: LimitsWatch }) {
         <span class="ov-limit-name" translate="no" title={props.account.label}>
           {props.account.label}
         </span>
+        <Show when={readings().length > 0}>
+          <StaleChip reading={props.account.reading} />
+        </Show>
       </span>
       <Show
         when={readings().length > 0}
@@ -93,7 +97,10 @@ export function LimitsCard(props: {
   title?: string;
   /** Offer the full account list on «Обзор». */
   showAll?: boolean;
-  /** The project's tabs, for the agents that went on with another account. */
+  /**
+   * All tabs of the project, for the sessions started by hand and the agents
+   * that went on with another account.
+   */
   terminals?: readonly Common_Terminal[];
 }) {
   const source = useContext(UsageSourceContext);
@@ -106,6 +113,7 @@ export function LimitsCard(props: {
     worstFirst(
       watch.result()?.accounts.filter((account) => account.place !== "other") ??
         [],
+      { projectId: props.projectId, terminals: props.terminals },
     ),
   );
   const previewSize = () =>
