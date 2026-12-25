@@ -315,6 +315,8 @@ impl Slot {
             model,
             served_context: None,
             update_failed: false,
+            download: None,
+            unsupported_card: false,
         }
     }
 
