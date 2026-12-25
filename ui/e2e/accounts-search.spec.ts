@@ -84,9 +84,10 @@ for (const width of [390, 1440])
     await button.click();
     await answerIsLate(page);
     await expect(button).toBeDisabled();
+    // The place comes first: this is what a press depends on.
+    expect(await place(toggle)).toEqual(row);
     await expect(button.locator(".status-glyph")).toBeVisible();
     await expect(said).toHaveCount(1);
-    expect(await place(toggle)).toEqual(row);
     // A press draws the button smaller for a moment.
     await expect.poll(() => place(button)).toEqual(look);
     await shot(page, {
