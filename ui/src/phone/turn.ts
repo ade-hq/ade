@@ -10,7 +10,10 @@ export const CONNECTION_LOCK = "ade.remote.connection.v1";
 /** What the turn needs of the browser; the unit cases bring their own. */
 export interface TurnWindow {
   locks: Pick<LockManager, "request">;
-  document: EventTarget & { readonly visibilityState: DocumentVisibilityState };
+  document: EventTarget &
+    Pick<Document, "hasFocus"> & {
+      readonly visibilityState: DocumentVisibilityState;
+    };
   window: EventTarget;
 }
 
@@ -124,8 +127,31 @@ export function createTurn(
     else if (visible()) request("queued");
   }
 
+  /**
+   * The person turns to a window that has the lock, or is about to. Another one's
+   * request may be under way at that moment: it is the older turn, yet it would
+   * take the lock. This empty request is answered behind it. Once for each turn,
+   * so no two windows can take the lock back and forth.
+   */
+  function confirm(own: Claim) {
+    locks
+      .request(CONNECTION_LOCK, { ifAvailable: true }, () => undefined)
+      .then(
+        () => {
+          const lost = claim !== own && claim?.state === "queued";
+          if (lost && visible() && document.hasFocus()) take();
+        },
+        () => undefined,
+      );
+  }
+
   function take() {
-    if (refused || (claim && claim.state !== "queued")) return;
+    if (refused) return;
+    if (claim && claim.state !== "queued") {
+      // A free lock would be this request's for a moment, and `kept` needs it.
+      if (claim.state !== "kept") confirm(claim);
+      return;
+    }
     const waited = claim;
     claim = undefined;
     waited?.end();

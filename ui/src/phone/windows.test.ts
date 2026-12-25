@@ -155,6 +155,8 @@ describe("windows of one paired browser", () => {
   /** Every connection of all windows, in the order of their dials. */
   let dials: ReturnType<typeof connection>["one"][];
   let mounted: MountedPhone[];
+  /** The window with the focus: one at a time, as on a real screen. */
+  let focused = "";
   beforeEach(() => {
     vi.useFakeTimers();
     locks = new BrowserLocks();
@@ -180,7 +182,9 @@ describe("windows of one paired browser", () => {
   ) {
     const document = Object.assign(new EventTarget(), {
       visibilityState: (visible ? "visible" : "hidden") as "visible" | "hidden",
+      hasFocus: () => focused === name,
     });
+    if (visible) focused = name;
     const window = new EventTarget();
     let source: CoreSource | undefined;
     const { mountPhoneApp } = createPhoneApp({
@@ -219,6 +223,7 @@ describe("windows of one paired browser", () => {
     if (!own) throw new Error("The app was not drawn");
     const seen = (state: "visible" | "hidden") => {
       document.visibilityState = state;
+      if (state === "visible") focused = name;
       if (state === "visible") page.resume();
       document.dispatchEvent(new Event("visibilitychange"));
     };
@@ -226,8 +231,14 @@ describe("windows of one paired browser", () => {
       source: own,
       state: () => own.core.connection().state,
       waits: () => takesOver(own.core.connection()) !== null,
-      press: () => takesOver(own.core.connection())?.(),
-      focus: () => window.dispatchEvent(new Event("focus")),
+      press() {
+        focused = name;
+        takesOver(own.core.connection())?.();
+      },
+      focus() {
+        focused = name;
+        window.dispatchEvent(new Event("focus"));
+      },
       hide: () => seen("hidden"),
       show: () => seen("visible"),
       /** As `pagehide` does. */
@@ -285,6 +296,24 @@ describe("windows of one paired browser", () => {
     await pass(60_000);
     expect(dials).toHaveLength(all);
   });
+
+  it.each([
+    ["second", ["first", "second"]],
+    ["first", ["first", "second", "first"]],
+    ["second", ["first", "second", "first", "second"]],
+  ] as const)(
+    "turns faster than the browser answers end in the last window (%s): %j",
+    async (last, turns) => {
+      const windows = await two();
+      for (const name of turns) windows[name].focus();
+      await pass();
+      expect(open()).toEqual([last]);
+      expect(windows[last].state()).toBe("live");
+      const all = dials.length;
+      await pass(60_000);
+      expect(dials).toHaveLength(all);
+    },
+  );
 
   it.each([
     ["is closed", "close"],
