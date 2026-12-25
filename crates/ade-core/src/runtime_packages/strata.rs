@@ -23,7 +23,7 @@ use super::{
 
 const RELEASE: &str = "0.2.33";
 const COMPONENT_VERSION: &str = "0.1.83";
-const RUNTIME: &str = "strata";
+pub(crate) const RUNTIME: &str = "strata";
 const CONFIG: &str = "run-config.json";
 const WEIGHT_MANIFEST: &str = "inkling-2-mini-sq-15";
 const WEIGHT_MANIFEST_BYTES: &[u8] = include_bytes!("strata-weights.json");
