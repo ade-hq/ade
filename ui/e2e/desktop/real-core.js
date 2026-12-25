@@ -2150,13 +2150,19 @@
         screen.dispatchEvent(
           new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY }),
         );
-      // At 800×600 later commands can push the original marker into scrollback.
+      // At 800×600 later commands can push the original marker into scrollback, but only once the
+      // terminal is fitted to this window: a scroll before that has nothing to move.
       const distance = screen.clientHeight * 3;
-      scroll(-distance);
       try {
-        await shellOutput("pty-ade10p");
+        await until("terminal output pty-ade10p", () => {
+          scroll(-distance);
+          return text(
+            terminalPanel()?.querySelector(".xterm-accessibility-tree"),
+          ).includes("pty-ade10p");
+        });
       } finally {
-        scroll(distance);
+        // However far up it is by now: the bottom stops it.
+        scroll(distance * 1000);
       }
       // This variable is set only in the first window's shell.
       command(input, `printf 'same-%s\\n' "$V"`);
