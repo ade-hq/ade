@@ -324,6 +324,8 @@ function EngineItem(props: {
   // What Install takes, while the row offers it.
   const download = () => (offer().install ? props.row.download : undefined);
   const spaceId = () => `${rowId(props.row)}-space`;
+  const unpacking = () =>
+    props.row.engine === "vllm" && props.row.progress?.phase === "extracting";
   // The retry takes the path of Run, with the same model.
   const retry = () => (updateWaits(props.row) ? offer().run : null);
   const options = () => {
@@ -540,17 +542,24 @@ function EngineItem(props: {
               {text.phases[progress().phase]}
             </p>
             <Show when={installRunning(progress())}>
-              <progress
-                aria-labelledby={rowId(props.row)}
-                max={Math.max(1, progress().total_bytes)}
-                value={progress().downloaded_bytes}
-              />
-              <p class="muted">
-                {strings.localModels.progress(
-                  props.size(progress().downloaded_bytes),
-                  props.size(progress().total_bytes),
-                )}
-              </p>
+              {/* Unpacking vLLM's many files counts no bytes: the bar has no
+                  value there, so that it does not stand full and look stuck. */}
+              <Show
+                when={!unpacking()}
+                fallback={<progress aria-labelledby={rowId(props.row)} />}
+              >
+                <progress
+                  aria-labelledby={rowId(props.row)}
+                  max={Math.max(1, progress().total_bytes)}
+                  value={progress().downloaded_bytes}
+                />
+                <p class="muted">
+                  {strings.localModels.progress(
+                    props.size(progress().downloaded_bytes),
+                    props.size(progress().total_bytes),
+                  )}
+                </p>
+              </Show>
             </Show>
           </Show>
         )}

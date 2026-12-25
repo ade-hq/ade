@@ -23,6 +23,7 @@ type Scenario =
   | "firstGpuStart"
   | "vllmInstall"
   | "vllmShortage"
+  | "vllmUnpacking"
   | "vllmRefused"
   | "older";
 
@@ -175,6 +176,19 @@ const scenarios: Record<
         failure: vllmShortage,
       },
       failure: vllmShortage,
+    }),
+    devices: [radeonCard(radeon)],
+  },
+  // Every file is downloaded, and core unpacks them.
+  vllmUnpacking: {
+    engines: vllmRows({
+      install: "installing",
+      progress: {
+        phase: "extracting",
+        downloaded_bytes: vllmDownload.download_bytes,
+        total_bytes: vllmDownload.download_bytes,
+        failure: null,
+      },
     }),
     devices: [radeonCard(radeon)],
   },
@@ -392,6 +406,7 @@ function bridge(
     scenario === "firstGpuStart" ||
     scenario === "vllmInstall" ||
     scenario === "vllmShortage" ||
+    scenario === "vllmUnpacking" ||
     scenario === "vllmRefused" ||
     scenario === "choice"
       ? setup.scenarios[scenario]
@@ -1009,6 +1024,16 @@ test(
     await expect(vllm.getByRole("button")).toHaveText([words.ru.cancel]);
     await expect(vllm.locator(".engines-space")).toHaveCount(0);
     await wordsIntact(block);
+
+    // While the files are unpacked no byte count moves, and none is shown.
+    const unpacking = engineRow(await visit(page, "vllmUnpacking"), "vLLM");
+    await expect(unpacking.locator('[data-phase="extracting"]')).toHaveText(
+      "Распаковка…",
+    );
+    await expect(unpacking.getByRole("progressbar")).not.toHaveAttribute(
+      "value",
+    );
+    await expect(unpacking).not.toContainText("3,2 ГБ");
 
     // Core refuses a press with too little space before the first byte: the
     // row names what has to be free in the figure that Install names.
