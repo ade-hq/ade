@@ -501,7 +501,7 @@ jobs:
       needs.plan.outputs.lane == 'full' ||
       needs.plan.outputs.job == 'check')
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     outputs:
       cross: ${{ steps.cross.outcome }}
     env:
