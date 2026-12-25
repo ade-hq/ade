@@ -238,3 +238,43 @@ pub fn paths_durable_rename(env: &Env) {
         Err(e) => assert_eq!(e.code(), "unsupported", "{e}"),
     }
 }
+
+pub fn paths_durable_rename_directory(env: &Env) {
+    let paths = &env.platform.paths;
+    let from = env.dir.join("from");
+    let to = env.dir.join("to");
+    std::fs::create_dir_all(from.join("nested")).expect("source tree");
+    std::fs::write(from.join("file"), b"outer").expect("outer file");
+    std::fs::write(from.join("nested/file"), b"inner").expect("inner file");
+
+    // macOS checks directory F_FULLFSYNC before it moves anything.
+    #[cfg(target_os = "macos")]
+    if matches!(
+        paths.sync_dir(&env.dir),
+        Err(ade_platform::PlatformError::Unsupported { .. })
+    ) {
+        assert!(matches!(
+            paths.durable_rename(&from, &to),
+            Err(ade_platform::PlatformError::Unsupported { .. })
+        ));
+        assert!(from.join("nested/file").is_file());
+        assert!(!to.exists());
+        return;
+    }
+
+    paths.durable_rename(&from, &to).expect("rename directory");
+    assert!(!from.exists());
+    std::fs::create_dir(&from).expect("second source");
+    std::fs::write(from.join("other"), b"new").expect("second source file");
+    assert!(matches!(
+        paths.durable_rename(&from, &to),
+        Err(ade_platform::PlatformError::Conflict { .. })
+    ));
+    assert_eq!(std::fs::read(from.join("other")).expect("source"), b"new");
+    assert!(!to.join("other").exists());
+    assert_eq!(std::fs::read(to.join("file")).expect("outer"), b"outer");
+    assert_eq!(
+        std::fs::read(to.join("nested/file")).expect("inner"),
+        b"inner"
+    );
+}
