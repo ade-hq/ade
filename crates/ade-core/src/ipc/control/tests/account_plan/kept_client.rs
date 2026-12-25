@@ -279,11 +279,7 @@ async fn a_press_while_the_recovery_looks_is_not_written_over() {
                 let mut rows = db
                     .prepare("SELECT * FROM recovery_episodes WHERE closed_at IS NULL")
                     .unwrap();
-                let names: Vec<String> = rows
-                    .column_names()
-                    .iter()
-                    .map(|name| (*name).to_owned())
-                    .collect();
+                let names: Vec<String> = rows.column_names().map(str::to_owned).collect();
                 let mut found = rows.query([]).unwrap();
                 while let Some(row) = found.next().unwrap() {
                     for (index, name) in names.iter().enumerate() {
