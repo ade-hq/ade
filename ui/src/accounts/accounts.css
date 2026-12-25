@@ -134,6 +134,13 @@
   margin-block: calc((1lh - var(--touch-target)) / 2);
 }
 
+/* Where the line wraps (a phone 375px or 360px wide), the button's box reaches
+   above its own line: this keeps the box 8px under the words. A line that does
+   not wrap has no row gap. */
+.accounts:not(.wizard-setup) .accounts-client-head > .accounts-install {
+  row-gap: calc(var(--space-2) + (var(--touch-target) - 1lh) / 2);
+}
+
 .accounts-list {
   display: grid;
   gap: var(--space-2);
