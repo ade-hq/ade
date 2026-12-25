@@ -161,6 +161,7 @@ struct Running {
     mail_wake: mail_wake::MailWake,
     /// A limit or a project's share stops this generation once its turn ends (accounts.md 4.4).
     gate_pending: AtomicBool,
+    returns: Mutex<lifecycle::Returns>,
 }
 
 struct CodexTurn {
