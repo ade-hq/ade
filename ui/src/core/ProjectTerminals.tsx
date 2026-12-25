@@ -83,7 +83,7 @@ import { endedUnreported } from "./ended-unreported";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
-import { PHONE_QUERY } from "../shell/phone";
+import { createMedia, PHONE_QUERY, SHORT_TERMINALS } from "../shell/phone";
 
 const TerminalView = lazy(async () => ({
   default: (await import("../terminal/view")).TerminalView,
@@ -1182,6 +1182,26 @@ export function ProjectTerminals(props: {
 
   // ADE-83: a role tab holds the terminal and the dialogue.
   const wide = createWide();
+  const short = createMedia(SHORT_TERMINALS);
+  const compact = () => !props.sandbox && short();
+  // A new tab or a selection from the palette can be beyond the strip's edge.
+  // Move just the strip, even if the user has scrolled the pane to a notice.
+  createEffect(
+    () => (props.open && compact() ? terminal()?.id : undefined),
+    (id) => {
+      if (!id) return;
+      onSettled(() => {
+        const tab = tablist?.querySelector('[aria-selected="true"]');
+        if (!tablist || !tab) return;
+        const strip = tablist.getBoundingClientRect();
+        const item = tab.getBoundingClientRect();
+        if (item.left < strip.left)
+          tablist.scrollLeft += item.left - strip.left;
+        else if (item.right > strip.right)
+          tablist.scrollLeft += item.right - strip.right;
+      });
+    },
+  );
   const roleViews = ["terminal", "dialogue"] as const;
   const isRole = () => Boolean(terminal()?.agent);
   const agentRuns = () => {
@@ -1246,6 +1266,7 @@ export function ProjectTerminals(props: {
     !managed() && (props.sandbox || wide() || selectedView() === "terminal");
   const dialogueShown = () =>
     managed() || wide() || selectedView() === "dialogue";
+  const backToTerminal = () => compact() && !wide() && dialogueShown();
   // ADE-506: a started agent asks for the focus only while its terminal is on
   // its way here. With «Терминалы» left, another tab chosen or the dialogue in
   // its place, the request is dropped, so a later visit finds none.
@@ -1528,6 +1549,8 @@ export function ProjectTerminals(props: {
             controls={props.controls}
             sandbox={props.sandbox}
             folded={!props.sandbox}
+            compact={compact()}
+            backToTerminal={backToTerminal()}
             launchers={props.sandbox ? undefined : newBar()}
             notice={headerNotice(id)}
             codexNoticeShown={codexNoticeShown(id)}
@@ -1645,7 +1668,10 @@ export function ProjectTerminals(props: {
               />
             </div>
             <Show when={detectedDialogueAvailable()}>
-              <TerminalDialogueButton open={showDialogue} />
+              <TerminalDialogueButton
+                back={backToTerminal()}
+                open={backToTerminal() ? showScreen : showDialogue}
+              />
             </Show>
             <Show when={endedAgent()}>
               {(current) => (
@@ -1811,7 +1837,11 @@ export function ProjectTerminals(props: {
       {/* Keep the tab buttons mounted as selection changes so keyboard focus
           stays in the tab list. */}
       <Show when={!props.sandbox && Boolean(terminal())}>
-        <div class="terminal-head" data-role={isRole() ? "" : undefined}>
+        <div
+          class="terminal-head"
+          data-role={isRole() ? "" : undefined}
+          data-compact={compact() ? "" : undefined}
+        >
           <div class="terminal-tabs-row">
             {tabList()}
             <Show when={props.controls.accounts()} keyed>
@@ -1849,6 +1879,7 @@ export function ProjectTerminals(props: {
             (isRole() || detectedDialogueAvailable()) &&
             !managed() &&
             !props.sandbox &&
+            !compact() &&
             client()
           }
         >

@@ -525,6 +525,11 @@ export function ProjectPage(props: {
       <BackButton onBack={props.navigation.back} />
       <ProjectHeader
         project={props.project}
+        terminals={
+          !props.project.sandbox &&
+          terminalsOpen() &&
+          Boolean(terminals?.terminals().length)
+        }
         editorFolder={
           tabs.selected() === "code" ? undefined : projectEditorFolder()
         }

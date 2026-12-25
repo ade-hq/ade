@@ -1696,6 +1696,7 @@ export const en = {
         }),
       remove: "Remove role",
       more: "More actions",
+      details: "Agent details",
       viewChanges: "View changes",
       dialog: "Dialogue",
       cancel: "Cancel",
@@ -4479,6 +4480,7 @@ export const en = {
     },
     header: {
       openIde: "Open in IDE",
+      details: "Project details",
       run: "Start",
       more: "More actions",
       defaultBranch: (branch: string | null) =>

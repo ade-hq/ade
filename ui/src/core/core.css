@@ -690,7 +690,7 @@
 
 /* ADE-266: from 64rem the tab body has the window's height, and the agent's
    screen and its dialogue fill what the header leaves, to the same bottom. */
-@media (min-width: 64rem) {
+@media (min-width: 64rem), (min-width: 44rem) and (max-height: 42rem) {
   .project-panel-terminals:not([hidden]),
   .project-panel-terminals > .project-terminals,
   .project-terminals > .terminal-panel {
@@ -728,6 +728,83 @@
     block-size: auto;
     min-block-size: 0;
   }
+}
+
+/* The tab strip and the selected agent each take one row. The two details
+   panels are fixed, so opening either leaves the PTY's available area alone. */
+.project-terminals:has(> .terminal-head[data-compact]) {
+  margin-block-start: 0;
+  gap: var(--space-1);
+}
+
+.terminal-head[data-compact] {
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+}
+
+.terminal-head[data-compact] .terminal-tabs-row {
+  flex-wrap: nowrap;
+}
+
+.terminal-head[data-compact] .terminal-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.terminal-head[data-compact] .role-tab-row {
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+}
+
+.role-summary {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  gap: var(--space-1);
+}
+
+.role-summary > .role-tab-state {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+
+.role-summary > .role-tab-state::before {
+  display: inline-block;
+  margin-inline-end: var(--space-1);
+}
+
+.role-details .more-menu-list {
+  inline-size: min(22rem, calc(100vw - 1rem));
+  max-inline-size: none;
+  padding: var(--space-3);
+  gap: var(--space-2);
+}
+
+.role-tab-header[data-folded] .role-details .role-tab-who {
+  display: grid;
+}
+
+.role-tab-header[data-folded] .role-details .role-tab-facts {
+  display: grid;
+}
+
+.role-tab-header[data-folded] .role-details .role-tab-facts > div,
+.role-tab-header[data-folded] .role-details .role-tab-facts dd {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-inline-size: none;
+}
+
+.role-tab-header[data-folded] .role-details .role-tab-facts > div > dt {
+  position: static;
+  inline-size: auto;
+  block-size: auto;
+  margin: 0;
+  clip-path: none;
 }
 
 /* Removal, its confirmation, progress and error take a whole row of the

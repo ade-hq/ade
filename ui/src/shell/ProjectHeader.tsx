@@ -14,7 +14,9 @@ import { OpenInIde } from "../core/Editor";
 import { useAway } from "../core/parts";
 import type { Project } from "../data/projects-source";
 import { strings } from "../strings";
-import { MoreIcon } from "./icons";
+import { InfoIcon, MoreIcon } from "./icons";
+import { MoreMenu } from "./MoreMenu";
+import { createMedia, SHORT_TERMINALS } from "./phone";
 import { useNotice } from "./notice";
 import { showPlaceholderControls } from "./placeholder-controls";
 import { measureSticky } from "./sticky";
@@ -56,10 +58,13 @@ function StateBadge(props: { project: Project }) {
 
 export function ProjectHeader(props: {
   project: Project;
+  terminals?: boolean;
   run?: JSX.Element;
   editorFolder?: string;
 }) {
   const notice = useNotice();
+  const short = createMedia(SHORT_TERMINALS);
+  const compact = () => props.terminals && short();
   const running = useRunning();
   const branch = () => text.header.defaultBranch(props.project.default_branch);
   // The line drops whole parts that do not fit; the tooltip has all of it.
@@ -74,9 +79,50 @@ export function ProjectHeader(props: {
   onSettled(() => {
     if (head) measureSticky(head, "--project-head-block-size");
   });
+  const extra = () => (
+    <div class="project-head-extra">
+      <ProjectIcon name={props.project.name} large />
+      <StateBadge project={props.project} />
+      <p class="project-head-kind" title={subtitle()}>
+        {/* Read with the line, as the tooltip shows it. */}
+        <span class="visually-hidden" translate="no">
+          {props.project.path} ·{" "}
+        </span>
+        {/* The space after each separator counts only on a phone, where
+              the line is plain text and may break there. */}
+        <span class="project-head-part">
+          <ProjectStateLine project={props.project} />
+        </span>
+        <span class="project-head-part" translate="no">
+          <span class="project-head-sep" aria-hidden="true">
+            ·
+          </span>{" "}
+          {branch()}
+        </span>
+      </p>
+      <Show when={props.editorFolder}>
+        {(folder) => (
+          <OpenInIde class="ov-button project-head-ide" folder={folder()} />
+        )}
+      </Show>
+      <Show when={showPlaceholderControls}>
+        <div class="project-head-actions">
+          <button
+            type="button"
+            class="icon-button project-head-more"
+            aria-label={text.header.more}
+            onClick={() => notice.say(text.later.more)}
+          >
+            <MoreIcon />
+          </button>
+        </div>
+      </Show>
+    </div>
+  );
   return (
     <div
       class="project-head"
+      data-compact={compact() ? "" : undefined}
       data-editor={props.editorFolder ? "" : undefined}
       data-placeholder-controls={showPlaceholderControls ? "" : undefined}
     >
@@ -93,44 +139,15 @@ export function ProjectHeader(props: {
         </div>
         {props.run}
       </div>
-      <div class="project-head-extra">
-        <ProjectIcon name={props.project.name} large />
-        <StateBadge project={props.project} />
-        <p class="project-head-kind" title={subtitle()}>
-          {/* Read with the line, as the tooltip shows it. */}
-          <span class="visually-hidden" translate="no">
-            {props.project.path} ·{" "}
-          </span>
-          {/* The space after each separator counts only on a phone, where
-              the line is plain text and may break there. */}
-          <span class="project-head-part">
-            <ProjectStateLine project={props.project} />
-          </span>
-          <span class="project-head-part" translate="no">
-            <span class="project-head-sep" aria-hidden="true">
-              ·
-            </span>{" "}
-            {branch()}
-          </span>
-        </p>
-        <Show when={props.editorFolder}>
-          {(folder) => (
-            <OpenInIde class="ov-button project-head-ide" folder={folder()} />
-          )}
-        </Show>
-        <Show when={showPlaceholderControls}>
-          <div class="project-head-actions">
-            <button
-              type="button"
-              class="icon-button project-head-more"
-              aria-label={text.header.more}
-              onClick={() => notice.say(text.later.more)}
-            >
-              <MoreIcon />
-            </button>
-          </div>
-        </Show>
-      </div>
+      <Show when={compact()} fallback={extra()}>
+        <MoreMenu
+          class="project-details"
+          label={text.header.details}
+          icon={<InfoIcon />}
+        >
+          {extra()}
+        </MoreMenu>
+      </Show>
     </div>
   );
 }

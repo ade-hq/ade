@@ -1944,3 +1944,117 @@ test(
     await expect(field).toBeFocused();
   },
 );
+// ADE-800. Use the same running role and record for the PM's frames.
+const lowWindowOutput = Array.from({ length: 14 }, (_, row) =>
+  row === 13 ? "$ " : `Проверка ${row + 1}: готово`,
+).join("\r\n");
+
+async function openRunningRole(page: Page, width: number, height: number) {
+  await open(page, {
+    width,
+    height,
+    lines: conversation(2),
+    output: lowWindowOutput,
+  });
+  const screen = page.locator(".terminal-screen");
+  await expect(screen).toHaveAttribute("data-attachment", "attached");
+  await expect(screen).toHaveAttribute("data-rows", "14");
+  await expect(screen.locator(".xterm-screen")).toBeVisible();
+}
+
+test("ADE-800 shows twelve complete terminal rows at 800×600 @webkit", async ({
+  page,
+}, info) => {
+  await openRunningRole(page, 800, 600);
+  await shot(page, info, "ade-800-ru-terminal-800");
+  const grid = await page.locator(".xterm-screen").evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const screen = element.closest<HTMLElement>(".terminal-screen")!;
+    const mount = element.closest(".terminal-mount")!.getBoundingClientRect();
+    const pane = element.closest(".pane")!.getBoundingClientRect();
+    const top = Math.max(0, mount.top, pane.top);
+    const bottom = Math.min(innerHeight, mount.bottom, pane.bottom);
+    const rows = Number(screen.dataset.rows);
+    const pitch = box.height / rows;
+    const first = Math.max(0, Math.ceil((top - box.top) / pitch));
+    const last = Math.min(rows, Math.floor((bottom - box.top) / pitch));
+    return {
+      visible: Math.max(0, last - first),
+      rows,
+      fits:
+        box.left >= Math.max(0, mount.left, pane.left) &&
+        box.right <= Math.min(innerWidth, mount.right, pane.right) &&
+        box.top >= top &&
+        box.bottom <= bottom,
+      scroll: screen.closest(".pane")!.scrollTop,
+    };
+  });
+  console.log("ADE-800 grid", grid);
+  expect(grid.visible).toBeGreaterThanOrEqual(12);
+  expect(grid.visible).toBe(grid.rows);
+  expect(grid.fits).toBe(true);
+  expect(grid.scroll).toBe(0);
+});
+
+test("ADE-800 keeps the full headers and side-by-side views at 1440×900 @webkit", async ({
+  page,
+}, info) => {
+  await openRunningRole(page, 1440, 900);
+  await expect(
+    page.locator(".project-head-extra .project-head-kind"),
+  ).toBeVisible();
+  await expect(page.locator(".role-tab-facts")).toBeVisible();
+  await expect(page.locator(".project-details, .role-details")).toHaveCount(0);
+  await expect(page.getByText("Готово (1): всё зелёное.")).toBeVisible();
+  const panes = await page.locator(".role-view").evaluate((view) => {
+    const terminal = view
+      .querySelector(".terminal-screen")!
+      .getBoundingClientRect();
+    const dialogue = view.querySelector(".dialogue")!.getBoundingClientRect();
+    return {
+      beside: terminal.right < dialogue.left,
+      sameBottom: terminal.bottom === dialogue.bottom,
+      fits: dialogue.right <= innerWidth && dialogue.bottom <= innerHeight,
+    };
+  });
+  expect(panes).toEqual({ beside: true, sameBottom: true, fits: true });
+  await shot(page, info, "ade-800-ru-terminal-1440");
+});
+
+test("ADE-800 opens both headers from the keyboard without resizing the grid @webkit", async ({
+  page,
+}, info) => {
+  await openRunningRole(page, 800, 600);
+  const mount = page.locator(".terminal-mount");
+  const field = mount.locator("textarea");
+  await field.focus();
+  const before = await mount.boundingBox();
+  await field.press("a");
+  await expect(field).toBeFocused();
+  expect(await mount.boundingBox()).toEqual(before);
+  for (const [name, content, frame] of [
+    ["Сведения о проекте", ".project-head-kind", "project"],
+    ["Сведения об агенте", ".role-tab-facts", "agent"],
+  ] as const) {
+    const button = page.getByRole("button", { name, exact: true });
+    await button.focus();
+    await button.press("Enter");
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+    const details = page.locator(content);
+    await expect(details).toBeInViewport({ ratio: 1 });
+    await shot(page, info, `ade-800-ru-terminal-800-${frame}`);
+    expect(await mount.boundingBox()).toEqual(before);
+    await button.press("Escape");
+    await expect(button).toBeFocused();
+    await expect(details).toBeHidden();
+    expect(await mount.boundingBox()).toEqual(before);
+  }
+  const view = page.locator(".role-tab-dialog");
+  await view.click();
+  await expect(page.getByText("Готово (1): всё зелёное.")).toBeInViewport({
+    ratio: 1,
+  });
+  await shot(page, info, "ade-800-ru-dialogue-800");
+  await view.click();
+  await expect(field).toBeFocused();
+});
