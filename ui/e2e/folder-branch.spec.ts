@@ -82,6 +82,31 @@ test(
           words.scrollWidth <= words.clientWidth
         );
       });
+    // The list stands beside the page down to 800; on a phone it is behind
+    // «Все проекты».
+    const list = page.getByRole("list", { name: "Список проектов" });
+    const back = page
+      .getByRole("article")
+      .getByRole("button", { name: "Все проекты", exact: true });
+    /** One state in the smallest window and on a phone, then back to 1440. */
+    const narrow = async (state: string, words: string, whole = true) => {
+      await page.setViewportSize({ width: 800, height: 600 });
+      await expect(header).toContainText(words);
+      await expect(listed).toBeVisible();
+      if (whole) await expect.poll(drawn).toBe(true);
+      await frame(page, info, `${state}-800`);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(header).toContainText(words);
+      await frame(page, info, `${state}-header-390`);
+      await expect(list.or(back).first()).toBeVisible();
+      if (!(await list.isVisible())) await back.click();
+      await expect(listed).toBeVisible();
+      if (whole) await expect.poll(drawn).toBe(true);
+      await frame(page, info, `${state}-list-390`);
+      // A press on the card, not the browser's back: a reload would lose the rows.
+      await page.locator(`.project-item[data-project-id="${teamId}"]`).click();
+      await page.setViewportSize({ width: 1440, height: 900 });
+    };
 
     await publish("project.updated", { project });
     // The fake core sends a row for every project: without it the folder is not read.
@@ -92,6 +117,7 @@ test(
     await expect(listed).toHaveText("ветка не прочитана");
     await expect.poll(drawn).toBe(true);
     await frame(page, info, "unread-1440");
+    await narrow("unread", "ветка не прочитана");
 
     await publish("worktree.added", { worktree: folder });
     await expect(header).toContainText("ветка feat/x");
@@ -113,28 +139,18 @@ test(
       await page.setViewportSize({ width, height });
       await frame(page, info, `branch-${String(width)}`);
     }
-    // On a phone the list is behind «Все проекты»; on a wider screen it stands
-    // beside the page.
-    const list = page.getByRole("list", { name: "Список проектов" });
-    const back = page
-      .getByRole("article")
-      .getByRole("button", { name: "Все проекты", exact: true });
-    for (const [width, height] of [
-      [800, 600],
-      [390, 844],
-    ] as const) {
-      await page.setViewportSize({ width, height });
-      await expect(header).toContainText("ветка fix/y");
-      await frame(page, info, `header-${String(width)}`);
-      await expect(list.or(back).first()).toBeVisible();
-      if (!(await list.isVisible())) await back.click();
-      await expect(listed).toBeVisible();
-      await frame(page, info, `list-${String(width)}`);
-      // A press on the card, not the browser's back: a reload would lose the rows.
-      await page.locator(`.project-item[data-project-id="${teamId}"]`).click();
-    }
-
     await page.setViewportSize({ width: 1440, height: 900 });
+    await narrow("branch", "ветка fix/y");
+
+    // A longer name, to see what the card does with it.
+    const long = "feature/retry-after-timeout";
+    await publish("worktree.updated", {
+      worktree: { ...folder, branch: long },
+    });
+    await expect(listed).toHaveText(long);
+    await frame(page, info, "long-1440");
+    await narrow("long", `ветка ${long}`, false);
+
     const detached = { ...folder, branch: null };
     await publish("worktree.updated", {
       worktree: { ...detached, head: null },
@@ -150,11 +166,7 @@ test(
     );
     await expect.poll(drawn).toBe(true);
     await frame(page, info, "detached-1440");
-    // The narrowest column beside the page.
-    await page.setViewportSize({ width: 800, height: 600 });
-    await expect.poll(drawn).toBe(true);
-    await frame(page, info, "detached-800");
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await narrow("detached", "отдельный коммит 9a9b472");
 
     // From one detached commit to another.
     await publish("worktree.updated", {
@@ -169,5 +181,7 @@ test(
     await expect(header).toContainText("папки нет");
     await expect(listed).toHaveText("папки нет");
     await frame(page, info, "gone-1440");
+    // The card's foot says the problem, so these words may give way.
+    await narrow("gone", "папки нет", false);
   },
 );
