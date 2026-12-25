@@ -666,3 +666,30 @@ async fn a_lead_goes_back_once_from_its_rest_with_its_task_open() {
     assert_no_launch(&core);
     assert!(away.launches.try_recv().is_err());
 }
+
+/// Event: the limit of the agent's own account has just reset, and the lead gives it a task while
+/// Claude Code is still asked. A way back begins a new session, so the agent stays with the task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_given_during_the_check_of_a_way_back_leaves_the_agent_and_the_way_open() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let away = Away::start(&core, &mut owner, "worker").await;
+    away.rests(&mut owner).await;
+    away.first_has_room(&core);
+    let gate = core.service().pty.park_attempt_of(away.role());
+    let look = away.weighed(&core);
+    beside(&core, &away.project, &away.terminal(2), &gate);
+    let work = gives(&core, &away.project, away.role(), "work");
+    gate.open();
+    look.await.unwrap();
+    away.stays(&core);
+
+    // The way back was not used up: it is taken once the task is closed.
+    closes(&core, &work);
+    let back = wait("the way back", || {
+        check_gates(&core, &away.project);
+        core.launches.try_recv().ok()
+    })
+    .await;
+    assert_home(&back, &away.first);
+}
