@@ -1066,15 +1066,14 @@ fn tell_try_failed(
             })
         )
     };
-    let mut said = HistoryRow::of(episode, RecoveryHistoryKind::Proof, at);
-    said.reason = Some(
-        if to_agent(&mail) || to_agent(&given) {
-            "try_failed"
-        } else {
-            "try_failed_unheard"
-        }
-        .into(),
-    );
+    // A notice, not another proof: the history counts its proofs by the tries.
+    let (kind, reason) = if to_agent(&mail) || to_agent(&given) {
+        (RecoveryHistoryKind::PmNotice, "try_failed")
+    } else {
+        (RecoveryHistoryKind::OwnerNotice, "try_failed_unheard")
+    };
+    let mut said = HistoryRow::of(episode, kind, at);
+    said.reason = Some(reason.into());
     history.push(said);
     let mut changes = vec![Change::PutRecovery(RecoveryWrite {
         policy: None,
