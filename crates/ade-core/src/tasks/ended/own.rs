@@ -72,7 +72,19 @@ impl OwnStop {
         }
         let mut with_core = false;
         let at_limit = adapter.ended_in == Some(AgentState::AtLimit);
-        let (reason, evidence, gate, until) = match adapter.binding.gate_stop {
+        // A start that the core's move made after a stop of its own, and that ran nobody: that stop
+        // is still why the agent is down, unless this generation was stopped for a reason itself.
+        let before = match store.left_by_a_failed_move(&role, terminal, ended.n)? {
+            Some(left) => store.claude_generation(terminal, left)?,
+            None => None,
+        };
+        let why = match &before {
+            Some(before) if adapter.binding.gate_stop.is_none() && !adapter.removed_from_plan => {
+                before
+            }
+            _ => &adapter,
+        };
+        let (reason, evidence, gate, until) = match why.binding.gate_stop.clone() {
             _ if by_person => (Reason::StoppedByPerson, ProcessExit, None, None),
             Some(stop) if stop.gate == LimitGateKind::VendorLimit => {
                 (Reason::AtLimit, AdapterState, None, stop.resets_at)
@@ -83,7 +95,7 @@ impl OwnStop {
                 Some(stop.gate),
                 stop.resets_at,
             ),
-            None if adapter.removed_from_plan => (Reason::AccountRemoved, AdapterState, None, None),
+            None if why.removed_from_plan => (Reason::AccountRemoved, AdapterState, None, None),
             // The account that the core moved the agent to did not take its session. An end that
             // is not the core's doing is told as it is written.
             None if moved
@@ -143,6 +155,35 @@ impl OwnStop {
             episode.current_generation == self.ended.n
                 && policy.is_some_and(|policy| policy.revision == episode.revision)
         }))
+    }
+}
+
+impl Store {
+    /// The generation that the core's own move left, when generation `n` is the one that the move
+    /// started and the move has failed. The store links the two: the choice that started a
+    /// generation names the move, and a handover names both.
+    pub(crate) fn left_by_a_failed_move(
+        &self,
+        role: &str,
+        terminal: &str,
+        n: u64,
+    ) -> Result<Option<u64>, StoreError> {
+        if let Some(choice) = self.pick_decision_of(terminal, n)?
+            && let Some(moved) = self.account_move(&choice.op_id)?
+            && moved.op_id.is_none()
+            && moved.state == MoveState::Failed
+        {
+            return Ok(Some(moved.generation));
+        }
+        Ok(self
+            .latest_handover(role)?
+            .filter(|one| {
+                one.op_id == one.id
+                    && one.phase == AdapterHandoverPhase::Failed
+                    && one.terminal_id == terminal
+                    && one.to_generation == Some(n)
+            })
+            .map(|one| one.from_generation))
     }
 }
 

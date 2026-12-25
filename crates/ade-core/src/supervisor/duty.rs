@@ -449,11 +449,24 @@ fn classify(
     // that stop is still the person's.
     let persons = adapter.is_some_and(|adapter| adapter.stood_where_a_person_stopped());
     let drain = drains.get(&(generation.terminal_id.clone(), generation.n));
+    // The gate stopped the role and the core moved it, and the start that the move made ran
+    // nobody: the role stands at that bound still, whatever ended that start.
+    let moved_off_a_bound = match store.left_by_a_failed_move(
+        &policy.role_id,
+        &generation.terminal_id,
+        generation.n,
+    )? {
+        Some(left) => store
+            .claude_generation(&generation.terminal_id, left)?
+            .is_some_and(|adapter| adapter.binding.gate_stop.is_some()),
+        None => false,
+    };
     // A verified limit stop takes precedence: the gate's stop is an ADE stop,
     // and an owner's stop of a role sitting at its limit is still the owner's.
     // The limit is the one the generation held when it ended, recorded before
     // the adapter's end cleared it, or when an orderly drain began.
     let limit = gate_stop
+        || moved_off_a_bound
         || (reason != EndReason::Closed
             && !persons
             && (at_limit || mark.at_limit || drain == Some(&true)))
