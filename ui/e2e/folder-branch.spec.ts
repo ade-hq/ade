@@ -162,6 +162,15 @@ test(
     // measured here: on a line of its own, and whole.
     const card = page.locator(`.project-item[data-project-id="${teamId}"]`);
     const soft = expect.configure({ soft: true });
+    const below = () =>
+      listed.evaluate(
+        (words) =>
+          words
+            .closest(".project-item-line")!
+            .querySelector(".project-item-agent")!
+            .getBoundingClientRect().top >=
+          words.getBoundingClientRect().bottom - 1,
+      );
     const middle = async (name: string) => {
       await publish("worktree.updated", {
         worktree: { ...folder, branch: "fix/y" },
@@ -190,18 +199,7 @@ test(
       await expect(listed).toHaveText(branch);
       await soft.poll(drawn, { message: name }).toEqual(whole);
       await soft
-        .poll(
-          () =>
-            listed.evaluate(
-              (words) =>
-                words
-                  .closest(".project-item-line")!
-                  .querySelector(".project-item-agent")!
-                  .getBoundingClientRect().top >=
-                words.getBoundingClientRect().bottom - 1,
-            ),
-          { message: `${name}: the state on the next line` },
-        )
+        .poll(below, { message: `${name}: the state on the next line` })
         .toBe(true);
       await frame(page, info, name);
     };
@@ -219,6 +217,39 @@ test(
     await publish("terminal.added", { terminal: worker });
     await expect(card).toContainText("работает");
     await middle("middle-1440");
+    // A state that takes two lines itself, in words as long as ADE-835 brings,
+    // keeps the branch whole above it.
+    const twoLines = async (name: string) => {
+      await publish("worktree.updated", {
+        worktree: { ...folder, branch: "fix/y" },
+      });
+      await expect(listed).toHaveText("fix/y");
+      const state = card.locator(".project-item-state");
+      // The label is the span's own text; the client's hidden name stays.
+      await state.evaluate((element) => {
+        for (const node of element.childNodes)
+          if (node.nodeType === Node.TEXT_NODE) node.textContent = "";
+        element.append("попытка не удалась, запустите агента");
+      });
+      expect(
+        await state.evaluate((element) =>
+          Math.round(
+            element.getBoundingClientRect().height /
+              Number.parseFloat(getComputedStyle(element).lineHeight),
+          ),
+        ),
+      ).toBe(2);
+      await expect.poll(drawn).toEqual(whole);
+      expect(await below()).toBe(true);
+      await frame(page, info, name);
+    };
+    await twoLines("two-lines-1440");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(list.or(back).first()).toBeVisible();
+    if (!(await list.isVisible())) await back.click();
+    await twoLines("two-lines-list-390");
+    await card.click();
+    await page.setViewportSize({ width: 1440, height: 900 });
     await publish("terminal.removed", { terminal_id: worker.id });
     await expect(card).toContainText("агент не запущен");
 
