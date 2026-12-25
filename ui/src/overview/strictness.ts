@@ -115,7 +115,9 @@ export const lostPlaces = (
   read: Common_strictness_get_result,
   alone = false,
 ): Common_StrictnessPlace[] =>
-  alone ? [] : read.places.filter((place) => place.one_maker);
+  alone && read.places.length > 9
+    ? []
+    : read.places.filter((place) => place.one_maker);
 
 /** A place's step, for a line that names the project already. */
 export const placeStep = ({

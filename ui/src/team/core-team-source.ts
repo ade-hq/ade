@@ -864,7 +864,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
             .catch(() => undefined);
         const unlisten = client.onEvent((event) => {
           if (changesMakers(event, feed.projectId))
-            feed.toldRevision[1]((revision) => revision + 1);
+            feed.toldRevision[1]((revision) => revision);
           if (!("sub" in event) || sub === undefined || event.sub !== sub)
             return;
           if (event.name === "events.lagged") {
