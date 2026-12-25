@@ -92,6 +92,45 @@
   color: var(--accent-text);
 }
 
+/* ADE-815: the first answer takes the one line that stood before it, so it
+   moves no account. A version stays on one line beside the name; a button in
+   the client's head keeps its touch target and gives the line only the height
+   of its text. */
+.accounts-client-head > .accounts-version {
+  display: block;
+  flex: 1 1 0;
+  min-inline-size: 0;
+  text-align: end;
+}
+
+.accounts-version-line {
+  display: block;
+  overflow: hidden;
+  inline-size: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.accounts-version-line[aria-expanded="true"] {
+  white-space: normal;
+}
+
+.accounts-version > button {
+  padding: calc((var(--touch-target) - 1lh) / 2) 0;
+  border: 0;
+  color: inherit;
+  font-weight: inherit;
+  text-align: inherit;
+}
+
+.accounts-version > button,
+.accounts:not(.wizard-setup)
+  .accounts-client-head
+  > .accounts-install
+  > button {
+  margin-block: calc((1lh - var(--touch-target)) / 2);
+}
+
 .accounts-list {
   display: grid;
   gap: var(--space-2);
@@ -153,15 +192,20 @@
   flex: none;
 }
 
-/* A narrow card (a phone): the client's «⋯» stays beside its name with the
-   version under them, and an account's name has a line of its own above
-   the default, the chip and «⋯», so none of them hides the name. */
-@container (max-width: 30rem) {
+/* What is known of a client has a line under its name and «⋯» before the
+   longest answer, «Не установлен» with its link and button, stops fitting
+   beside them: a line that wrapped then would move the accounts (ADE-815). */
+@container (max-width: 34rem) {
   .accounts-client-head > .accounts-install {
     order: 1;
     flex-basis: 100%;
+    text-align: start;
   }
+}
 
+/* A narrow card (a phone): an account's name has a line of its own above
+   the default, the chip and «⋯», so none of them hides the name. */
+@container (max-width: 30rem) {
   .account-line {
     flex-wrap: wrap;
   }
