@@ -157,12 +157,22 @@ test(
     await page.setViewportSize({ width: 1440, height: 900 });
     await narrow("branch", "ветка fix/y");
 
-    // A longer name, to see what the card does with it.
-    const long = "feature/retry-after-timeout";
+    // A name that a line of its own holds is drawn whole on the card.
+    const middle = "feature/retry-after-timeout";
+    await publish("worktree.updated", {
+      worktree: { ...folder, branch: middle },
+    });
+    await expect(listed).toHaveText(middle);
+    await expect.poll(drawn).toEqual(whole);
+    await frame(page, info, "name-1440");
+
+    // A longer one than the line is shortened there, and whole in its tooltip
+    // and to a screen reader.
+    const long =
+      "feature/ABC-1234-retry-the-payment-after-a-timeout-of-the-gateway";
     await publish("worktree.updated", {
       worktree: { ...folder, branch: long },
     });
-    // Shortened on the card, and whole in its tooltip and to a screen reader.
     await expect(listed).toHaveText(long);
     await expect(listed).toHaveAttribute("title", long);
     await expect.poll(drawn).toEqual(shortened);
@@ -205,6 +215,10 @@ test(
     await expect(listed).toBeHidden();
     await expect(card).toContainText("Папка не найдена");
     await expect(card).not.toContainText("папки нет");
+    // Nor a « · » with nothing before it, seen or read.
+    await expect(card.locator(".project-item-line")).toHaveText(
+      "агент не запущен",
+    );
     await frame(page, info, "gone-1440");
     await narrow("gone", "Папка не найдена", null);
     await expect(header).not.toContainText("папки нет");

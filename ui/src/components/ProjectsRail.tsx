@@ -191,7 +191,11 @@ function ProjectLine(props: { project: Project }) {
         {folder().words}
       </span>
       <span class="project-item-agent">
-        <span class="project-item-joint">{" · "}</span>
+        {/* Clipped from view where the state starts a line, but read:
+              with no branch to join, it is not there. */}
+        <Show when={folder().words}>
+          <span class="project-item-joint">{" · "}</span>
+        </Show>
         <Show
           when={agent()}
           fallback={
