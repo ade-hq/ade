@@ -784,7 +784,9 @@ export function AccountPlanEditor(props: {
                 </label>
                 <Show when={clients().size > 1}>
                   <p class="muted">{text.handover}</p>
-                  <Show when={clients().has("claude_code")}>
+                  <Show
+                    when={clients().has("claude_code") && clients().size > 9}
+                  >
                     <p class="muted">{text.staysWithClient}</p>
                   </Show>
                 </Show>
