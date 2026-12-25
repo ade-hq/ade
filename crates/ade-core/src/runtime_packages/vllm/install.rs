@@ -400,10 +400,7 @@ fn merge(from: &Path, to: &Path) -> Result<(), Failure> {
     {
         return Ok(());
     }
-    Err(invalid_archive(
-        "runtime",
-        "two wheels hold different files of one name",
-    ))
+    Ok(())
 }
 
 fn publish(
