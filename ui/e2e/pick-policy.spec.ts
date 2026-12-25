@@ -1349,9 +1349,160 @@ for (const language of ["en", "ru"] as const) {
   });
 }
 
+// Probe (ADE-764), never merged: what happens at the summary of «Rules as JSON».
+interface Seen {
+  at: number;
+  type: string;
+  target: string;
+  trusted: boolean;
+  point: string;
+  summary: string;
+  scroll: string;
+  open: boolean;
+  tier: string;
+  focus: string;
+  prevented: boolean;
+}
+type Watched = Window & { seen764?: Seen[] };
+
+function watchSummary() {
+  const seen: Seen[] = [];
+  (window as Watched).seen764 = seen;
+  const name = (item: EventTarget | null) =>
+    item instanceof Element
+      ? `${item.tagName.toLowerCase()}${item.id ? `#${item.id}` : ""}${
+          item.classList.length ? `.${[...item.classList].join(".")}` : ""
+        }`
+      : String(item);
+  const round = (value: number) => Math.round(value * 10) / 10;
+  const note = (
+    type: string,
+    target: EventTarget | null,
+    trusted: boolean,
+    point: string,
+    prevented: boolean,
+  ) => {
+    const details = document.querySelector<HTMLDetailsElement>(
+      ".pick-policy-advanced",
+    );
+    const box = details?.querySelector("summary")?.getBoundingClientRect();
+    const tier = [
+      ...document.querySelectorAll(
+        '[data-pick-kind="standing"] .pick-rule-tier-input',
+      ),
+    ].map((field) => round(field.getBoundingClientRect().height));
+    const scrolled = document.querySelector("main")?.parentElement;
+    seen.push({
+      at: round(performance.now()),
+      type,
+      target: name(target),
+      trusted,
+      point,
+      summary: box
+        ? `${round(box.x)},${round(box.y)} ${round(box.width)}x${round(box.height)}`
+        : "none",
+      scroll: `${round(window.scrollY)}/${round(scrolled?.scrollTop ?? 0)}`,
+      open: details?.open ?? false,
+      tier: tier.length ? tier.join("+") : "none",
+      focus: name(document.activeElement),
+      prevented,
+    });
+  };
+  for (const type of [
+    "pointerdown",
+    "pointerup",
+    "pointercancel",
+    "mousedown",
+    "mouseup",
+    "click",
+    "focusin",
+    "focusout",
+    "toggle",
+  ])
+    // Last in line, so `prevented` is what the browser will act on; toggle does not bubble.
+    window.addEventListener(
+      type,
+      (event) =>
+        note(
+          type,
+          event.target,
+          event.isTrusted,
+          event instanceof MouseEvent
+            ? `${round(event.clientX)},${round(event.clientY)}`
+            : "",
+          event.defaultPrevented,
+        ),
+      type === "toggle",
+    );
+  new MutationObserver((changes) => {
+    for (const { type, target, addedNodes, removedNodes } of changes) {
+      if (type === "attributes") {
+        if (
+          target instanceof HTMLDetailsElement &&
+          target.classList.contains("pick-policy-advanced")
+        )
+          note("open changed", target, false, "", false);
+        continue;
+      }
+      const has = (nodes: NodeList) =>
+        [...nodes].some(
+          (node) =>
+            node instanceof Element &&
+            (node.matches(".pick-rule-tier-input") ||
+              node.querySelector(".pick-rule-tier-input")),
+        );
+      if (has(addedNodes))
+        note("strength field came", target, false, "", false);
+      if (has(removedNodes))
+        note("strength field went", target, false, "", false);
+    }
+  }).observe(document, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["open"],
+  });
+}
+
+/** Prints the last press on the summary, and everything since the save when it did not open. */
+async function report764(page: Page, run: number, opened: boolean) {
+  const seen = await page.evaluate(() => (window as Watched).seen764 ?? []);
+  // The last press on a button is the save; the summary is pressed after it.
+  const back = [...seen].reverse();
+  const save = back.findIndex(
+    ({ type, target }) => type === "pointerdown" && target.startsWith("button"),
+  );
+  const last = back.slice(0, save + 1).reverse();
+  const press = (type: string) =>
+    last.filter(
+      (item) => item.type === type && !item.target.startsWith("button"),
+    )[0];
+  const down = press("pointerdown");
+  const up = press("pointerup");
+  const gone = last.find(({ type }) => type === "strength field went");
+  console.log(
+    `RUN764 ${JSON.stringify({
+      run,
+      opened,
+      downAt: down?.at,
+      upAt: up?.at,
+      place: [down?.summary, up?.summary],
+      point: [down?.point, up?.point],
+      strengthAtDown: down?.tier,
+      strengthWent: gone?.at,
+      saveDown: last[0]?.at,
+      focusAtDown: down?.focus,
+    })}`,
+  );
+  if (!opened)
+    for (const item of seen.slice(-80))
+      console.log(`RED764 ${run} ${JSON.stringify(item)}`);
+}
+
 test("requires resolving manual model IDs before saving a dirty policy", async ({
   page,
-}) => {
+}, info) => {
+  await page.addInitScript(watchSummary);
   const text = labels.en;
   const policy = shortPolicy();
   const editor = await open(page, "en", "valid", {
@@ -1469,7 +1620,13 @@ test("requires resolving manual model IDs before saving a dirty policy", async (
   await expect(editor.getByText(text.repaired, { exact: true })).toBeVisible();
   await expect(html).toHaveAttribute("data-pick-policy-writes", "1");
   await expect(html).toHaveAttribute("data-pick-policy-reads", "2");
-  await openAdvanced(editor, text);
+  try {
+    await openAdvanced(editor, text);
+  } catch (error) {
+    await report764(page, info.repeatEachIndex, false);
+    throw error;
+  }
+  await report764(page, info.repeatEachIndex, true);
   expect(JSON.parse(await json.inputValue())).toEqual({
     ...priorDraft,
     kinds: {
