@@ -14,6 +14,7 @@ import {
   namedArgs,
   needsWholeRow,
   newSessionPair,
+  refusedBeforePress,
   shownAccount,
   shownArgs,
   unnamedReason,
@@ -102,6 +103,7 @@ export function createWaitingLaunch(
   return {
     naming,
     account,
+    accountRefusal: () => refusedBeforePress(preview(), role().id),
     pair,
     /** The pair in the list's words. */
     model: () => {

@@ -103,6 +103,7 @@ interface Scenario {
   noAccounts?: boolean;
   waitingSingle?: boolean;
   waitingPlan?: boolean;
+  waitingPlanChoice?: "signed_out";
   desktopFolder?: string;
   desktopFolderError?: boolean;
   desktopFrame?: boolean;
@@ -140,6 +141,7 @@ type Setup = FixtureBuild & {
   at: string;
   epoch: string;
   accounts: Common_Account[];
+  accountTemplate: Common_Account;
   legacy: Common_Project;
   scenario: Scenario;
 };
@@ -152,7 +154,16 @@ interface Request {
 
 /** Runs in the page before its scripts: the desktop bridge and a core behind it. */
 function coreBridge(setup: Setup) {
-  const { at, epoch, accounts, legacy, scenario, build, desktop } = setup;
+  const {
+    at,
+    epoch,
+    accounts,
+    accountTemplate,
+    legacy,
+    scenario,
+    build,
+    desktop,
+  } = setup;
   const root = "/home/owner/project";
   const core = {
     version: "0.1.0",
@@ -1018,6 +1029,17 @@ function coreBridge(setup: Setup) {
         args: { args: waitingDraft, plan_hash: hash(planFor(waitingDraft)) },
       })
     : undefined;
+  function publishAccount(account: Common_Account) {
+    const existing = accounts.findIndex((item) => item.id === account.id);
+    if (existing === -1) {
+      accounts.push(account);
+      emit("account.added", { account });
+    } else {
+      accounts[existing] = account;
+      emit("account.updated", { account });
+    }
+  }
+
   Object.assign(window, {
     isTauri: true,
     ...(scenario.desktopFolder ||
@@ -1032,10 +1054,7 @@ function coreBridge(setup: Setup) {
         }
       : {}),
     ADE_REQUESTS: requests,
-    ADE_ADD_ACCOUNT: (account: Common_Account) => {
-      accounts.push(account);
-      emit("account.added", { account });
-    },
+    ADE_ADD_ACCOUNT: publishAccount,
     ADE_RELEASE: () => {
       release?.();
       release = null;
@@ -1285,6 +1304,25 @@ function coreBridge(setup: Setup) {
               case "account.list":
                 reply({ accounts });
                 break;
+              case "account.create": {
+                const created: Common_Account = {
+                  ...accountTemplate,
+                  label:
+                    typeof frame.args.label === "string" && frame.args.label
+                      ? frame.args.label
+                      : accountTemplate.label,
+                  sign_in: {
+                    ...accountTemplate.sign_in,
+                    state: "unknown",
+                    source: "none",
+                    method: null,
+                    checked_at: null,
+                  },
+                };
+                publishAccount(created);
+                reply({ account: created, outcome: "created" });
+                break;
+              }
               case "account.detect":
                 if (scenario.noAccounts) {
                   reply({
@@ -1342,17 +1380,29 @@ function coreBridge(setup: Setup) {
                 break;
               case "account.plan.preview": {
                 const planned = accounts.find((item) => !item.is_default);
-                reply({
-                  outcome: null,
-                  active: null,
-                  next: planned
+                const choice =
+                  planned && scenario.waitingPlanChoice
                     ? {
                         account_id: planned.id,
                         client: planned.client,
-                        model: "sonnet",
-                        transition: "start",
+                        applies: true,
+                        reason: scenario.waitingPlanChoice,
+                        retry_at: null,
                       }
-                    : null,
+                    : undefined;
+                reply({
+                  outcome: null,
+                  active: null,
+                  ...(choice ? { choice } : {}),
+                  next:
+                    planned && !choice
+                      ? {
+                          account_id: planned.id,
+                          client: planned.client,
+                          model: "sonnet",
+                          transition: "start",
+                        }
+                      : null,
                   reason: planned ? null : "no_account_in_plan",
                   retry_at: null,
                   limits: [],
@@ -1429,6 +1479,7 @@ async function openCore(page: Page, width: number, scenario: Scenario = {}) {
   await addCoreBridge<Setup>(page, coreBridge, {
     at,
     epoch,
+    accountTemplate: account,
     accounts: scenario.noAccounts
       ? []
       : [
@@ -1794,6 +1845,126 @@ for (const launch of ["default", "picked", "plan"] as const) {
     }
   });
 }
+
+async function openWaitingAgent(
+  page: Page,
+  width: number,
+  scenario: Scenario = {},
+) {
+  await openCore(page, width, {
+    noAccounts: true,
+    waitingSingle: true,
+    ...scenario,
+  });
+  await page
+    .getByRole("list", { name: "Список проектов" })
+    .getByRole("link", { name: "Waiting", exact: true })
+    .click();
+  return page.locator(".single-agent-card");
+}
+
+async function createWaitingAccount(page: Page, width: number) {
+  const card = await openWaitingAgent(page, width);
+  await card
+    .getByRole("button", { name: "Добавить аккаунт", exact: true })
+    .click();
+  const setup = card.getByRole("region", { name: "Аккаунты Claude Code" });
+  await setup
+    .getByRole("button", { name: "Новый аккаунт", exact: true })
+    .click();
+  await setup.getByRole("button", { name: "Создать", exact: true }).click();
+  // Wait for the account resolution after the core has published account.added.
+  const start = card.getByRole("button", {
+    name: "Запустить «Agent»",
+    exact: true,
+  });
+  await expect(start).toBeEnabled();
+  return { setup, start };
+}
+
+test("@chromium a newly created account keeps sign-in open until the core confirms it", async ({
+  page,
+}) => {
+  const { setup, start } = await createWaitingAccount(page, 1440);
+  expect(await sent(page, "account.create")).toHaveLength(1);
+  await expect(
+    setup.getByRole("button", { name: "Войти", exact: true }),
+  ).toBeVisible();
+  await addFixtureAccount(page);
+  await expect(setup).toHaveCount(0);
+  await expect(start).toBeEnabled();
+});
+
+test("@chromium a blocked saved account in the plan asks for sign-in", async ({
+  page,
+}) => {
+  const card = await openWaitingAgent(page, 1440, {
+    waitingPlan: true,
+    waitingPlanChoice: "signed_out",
+  });
+  await addFixtureAccount(page);
+  await addFixtureAccount(page, {
+    ...account,
+    id: spare,
+    label: "Запасной",
+    is_default: false,
+    sign_in: { ...account.sign_in, state: "signed_out" },
+  });
+  await expect(card).toContainText("В аккаунте не выполнен вход");
+  await expect(
+    card.getByRole("button", { name: "Запустить «Agent»", exact: true }),
+  ).toHaveCount(0);
+  await card.getByRole("button", { name: "Войти", exact: true }).click();
+  await expect(
+    card.getByRole("region", { name: "Аккаунты Claude Code" }),
+  ).toBeVisible();
+});
+
+test("@chromium an empty account plan lets the person pick the only account", async ({
+  page,
+}) => {
+  const card = await openWaitingAgent(page, 1440, { waitingPlan: true });
+  await addFixtureAccount(page);
+  await card
+    .getByRole("combobox", { name: "Выберите аккаунт", exact: true })
+    .click();
+  await card.getByRole("option", { name: account.label, exact: true }).click();
+  await card
+    .getByRole("button", { name: "Запустить «Agent»", exact: true })
+    .click();
+  await expect
+    .poll(async () => (await sent(page, "agent.start"))[0]?.args.account_id)
+    .toBe(work);
+});
+
+test("@chromium browser Back from a deferred plan lets the new agent start at creation", async ({
+  page,
+}) => {
+  const { button, words, chooseClient } = await openSingleAgent(
+    page,
+    "ru",
+    1440,
+    false,
+    { noAccounts: true },
+  );
+  await addFixtureAccount(page, {
+    ...account,
+    client: "codex",
+    label: "Codex",
+  });
+  await button(words.next).click();
+  await button("Создать без запуска агента").click();
+  await expect(button(words.create)).toBeEnabled();
+  await page.goBack();
+  await button(words.setUp(agentWords.ru.agent)).click();
+  await chooseClient("Codex");
+  await button(words.next).click();
+  await button(words.create).click();
+  await expect(page.locator("#project-title")).toHaveText("Shop");
+  expect(await createdRoles(page)).toMatchObject([
+    { client: "codex", start: "now" },
+  ]);
+});
 
 test("@chromium the wizard chooses an existing folder and keeps it when the dialog is closed", async ({
   page,
