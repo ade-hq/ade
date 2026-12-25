@@ -137,6 +137,134 @@ async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
     }
 }
 
+/// What the window reads of one tab for "Waiting on you".
+async fn observed_tab(owner: &mut Client, project: &str, terminal: &Value, at: &str) {
+    let listed = owner
+        .req("terminal.list", json!({"project_id": project}))
+        .await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == terminal["id"]).unwrap();
+    eprintln!(
+        "835W {at} state={} waits={} move_blocked={}",
+        tab["state"], tab["waits"], tab["account_move_blocked"]
+    );
+}
+
+/// One agent with nobody above it: a single agent, or a lead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn observed_a_lone_agent_after_the_one_try() {
+    for seat in ["worker", "lead"] {
+        let core = recovering();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let (started, launch) = core
+            .launch(&mut owner, &pair.project, &pair.first.id, seat, seat)
+            .await;
+        let terminal = started["terminal"].clone();
+        counted(&launch);
+        let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+        idle(&core, &mut peer, &terminal, &launch).await;
+        recovers_after_a_reset(&mut owner, &started["role"]["id"]).await;
+        of_an_organisation(&pair.first, true);
+        let reset = far_reset();
+        under_lock(&core, || {
+            pair.first.reading(&core, 60, reset);
+            pair.second.reading(&core, 100, now() + 300 * MINUTE);
+        });
+        let share = [(&pair.first, Some(50)), (&pair.second, None)];
+        plan(&core, &pair.project, &share, &[], true);
+        check_gates(&core, &pair.project);
+        stopped(&core, &terminal).await;
+        two_looks(&core).await;
+        observed_tab(
+            &mut owner,
+            &pair.project,
+            &terminal,
+            &format!("{seat} stopped"),
+        )
+        .await;
+        let starts = ends_at_its_start(&core, None);
+        past_reset(&core, reset, || {}).await;
+        one_try(&core, &starts, &pair.first).await;
+        two_looks(&core).await;
+        observed_tab(
+            &mut owner,
+            &pair.project,
+            &terminal,
+            &format!("{seat} after the try"),
+        )
+        .await;
+    }
+}
+
+/// The lead's own command on the worker whose one try did not start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn observed_the_lead_starts_the_worker_whose_one_try_failed() {
+    let core = recovering();
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut lead = lead(&core, &mut owner, &pair, "lead").await;
+    let lead_launch = last_launch(&core);
+    let (started, launch) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let work = lead.gives(&started).await;
+    let terminal = started["terminal"].clone();
+    counted(&launch);
+    let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+    idle(&core, &mut peer, &terminal, &launch).await;
+    recovers_after_a_reset(&mut owner, &started["role"]["id"]).await;
+    of_an_organisation(&pair.first, true);
+    let reset = far_reset();
+    under_lock(&core, || {
+        pair.first.reading(&core, 60, reset);
+        pair.second.reading(&core, 100, now() + 300 * MINUTE);
+    });
+    let share = [(&pair.first, Some(50)), (&pair.second, None)];
+    plan(&core, &pair.project, &share, &[], true);
+    check_gates(&core, &pair.project);
+    stopped(&core, &terminal).await;
+    wait("the notice", || {
+        (!work.told(&core).is_empty()).then_some(())
+    })
+    .await;
+    let starts = ends_at_its_start(&core, Some(2));
+    past_reset(&core, reset, || {}).await;
+    one_try(&core, &starts, &pair.first).await;
+    two_looks(&core).await;
+    eprintln!("835C record after the try {}", work.ended(&core));
+    let (mut hand, _) = core.capability(&lead_launch).await;
+    let again = json!({"project_id": pair.project, "role": {"key": "worker", "title": "worker"},
+        "cwd": {"kind": "project"}});
+    let answer = hand.req("agent.start", again).await;
+    eprintln!("835C role start {answer}");
+    let listed = owner
+        .req("terminal.list", json!({"project_id": pair.project}))
+        .await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == terminal["id"]).unwrap();
+    let relaunch = json!({"role_id": started["role"]["id"],
+        "expect_generation": tab["generation"], "session": "resume"});
+    let answer = hand.req("agent.relaunch", relaunch).await;
+    eprintln!("835C role relaunch --resume {answer}");
+    two_looks(&core).await;
+    let next = last_launch(&core);
+    eprintln!(
+        "835C starts={} same_session={} on_first={} resume={}",
+        starts.lock().unwrap().len(),
+        next.session == launch.session,
+        next.env.get(OsStr::new("CLAUDE_CONFIG_DIR")) == Some(pair.first.home.as_os_str()),
+        next.args.iter().any(|arg| arg == "--resume")
+    );
+    eprintln!("835C record after the command {}", work.ended(&core));
+}
+
 /// Event: the client of that try meets the limit and names a new time. The agent waits for that
 /// one, and once it has passed there is one try again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
