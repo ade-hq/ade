@@ -1048,6 +1048,7 @@ async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {
     let (mut picker, _) = core
         .hello(core.owner_pid, None, &["accounts", "account_model_catalog"])
         .await;
+    fs::write(pair.first.home.join("remote-settings.json"), "{}").unwrap();
     let options = picker
         .req(
             "account.model_options",
@@ -1057,6 +1058,7 @@ async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {
     let options = ok(&options);
     assert_eq!(options["models"], json!([]));
     assert_eq!(options["catalog"]["error"], "unsupported");
+    fs::remove_file(pair.first.home.join("remote-settings.json")).unwrap();
 
     let settings = pair.first.home.join("settings.json");
     fs::write(
