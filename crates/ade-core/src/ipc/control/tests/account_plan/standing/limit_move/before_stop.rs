@@ -3,7 +3,7 @@
 //! conversation (docs/contracts/pick.md, "Failback").
 use super::super::super::keep_model::{CLAUDE, OPUS, SOL, policy, window_ends};
 use super::*;
-use crate::pty::tests_hook::Gate;
+use crate::{pick::after_choice, pty::tests_hook::Gate};
 
 /// The fixture's Claude Code. Nobody is signed in on one account, or the client says nothing.
 #[derive(Default)]
@@ -251,8 +251,18 @@ enum Meanwhile {
     Plan,
 }
 
-/// The agent and its tab are as they were when the check began. Without such a change the work goes
-/// on in a new session.
+/// Two accounts beside the agent's own that could go on with its work, but only in a new session.
+async fn two_others(core: &Core, owner: &mut Client, pair: &Pair, launch: &Launch) {
+    let third = Account::register(core, owner, "third", AccountClient::ClaudeCode, false).await;
+    third.reading(core, 20, in_an_hour());
+    cannot_resume(&pair.second, launch);
+    cannot_resume(&third, launch);
+    let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
+    plan(core, &pair.project, &accounts, &[], true);
+}
+
+/// The agent and its tab are as they were when the check began, and no other account is asked for
+/// it. Without such a change the work goes on in a new session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_a_turn_or_a_new_plan_during_the_check_leaves_the_agent_as_it_is() {
     use Meanwhile::*;
@@ -262,10 +272,12 @@ async fn a_key_a_turn_or_a_new_plan_during_the_check_leaves_the_agent_as_it_is()
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let mut role = worker(&core, &mut owner, &pair, "worker").await;
-        cannot_resume(&pair.second, &role.launch);
+        two_others(&core, &mut owner, &pair, &role.launch).await;
         let gate = (core.service().pty).park_attempt_of(role.id.as_str().unwrap());
         rests_at_its_limit(&core, &pair, &mut role).await;
         let seen = beside(&core, &pair.project, &role.terminal, &gate);
+        let other = (meanwhile != Nothing)
+            .then(|| (core.service().pty).park_attempt_of(role.id.as_str().unwrap()));
         match meanwhile {
             Nothing => {}
             Key => presses(&core, &role, b"x"),
@@ -281,20 +293,58 @@ async fn a_key_a_turn_or_a_new_plan_during_the_check_leaves_the_agent_as_it_is()
         }
         gate.open();
         was_beside(seen);
-        if meanwhile == Nothing {
+        let Some(other) = other else {
             let next = last_launch(&core);
             assert_home(&next, &pair.second);
             assert_ne!(next.session, role.launch.session);
             assert_eq!(handovers(&core), 1);
             continue;
-        }
-        tokio::time::sleep(LONG_ENOUGH).await;
+        };
+        let asked = other.parks_within(LONG_ENOUGH);
+        other.open();
+        assert!(!asked, "{meanwhile:?}: another account is asked");
         let runs = terminal_generation(&core, &role.terminal, 1).is_some();
         assert!(runs, "{meanwhile:?}");
         assert_no_launch(&core);
         assert_eq!(handovers(&core), 0, "{meanwhile:?}");
         assert!(blocks(&core, &role).is_empty(), "{meanwhile:?}");
     }
+}
+
+/// Event: the agent's own account fills up during the check. That is a gate, which stops the agent
+/// and looks for an account by itself. Two that look would each give the work to another one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_that_stops_the_agent_during_the_check_gives_its_work_on_alone() {
+    let core = looks_often("");
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    two_others(&core, &mut owner, &pair, &role.launch).await;
+    let gate = (core.service().pty).park_attempt_of(role.id.as_str().unwrap());
+    rests_at_its_limit(&core, &pair, &mut role).await;
+    let seen = beside(&core, &pair.project, &role.terminal, &gate);
+
+    // The gate has chosen, and is held before it begins anything.
+    let (chose, chosen) = mpsc::channel();
+    let (go_on, held) = mpsc::channel::<()>();
+    after_choice::set(&pair.project, move |account| {
+        chose.send(account.to_owned()).unwrap();
+        let _ = held.recv_timeout(BOUND);
+    });
+    under_lock(&core, || pair.first.reading(&core, 100, in_an_hour()));
+    check_gates(&core, &pair.project);
+    let account = chosen.recv_timeout(BOUND);
+    gate.open();
+    was_beside(seen);
+    assert_eq!(account.expect("the gate's choice"), pair.second.id);
+    let early = core.launches.recv_timeout(LONG_ENOUGH);
+    let begun = handovers(&core);
+    go_on.send(()).unwrap();
+    assert!(early.is_err(), "two looked for an account");
+    assert_eq!(begun, 0, "two looked for an account");
+    assert_home(&last_launch(&core), &pair.second);
+    assert_eq!(handovers(&core), 1);
 }
 
 /// An agent that went on in Codex when its only Claude account was used up.
