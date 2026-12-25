@@ -2944,6 +2944,7 @@ export const en = {
       noAccountGoesOn: (time: string | null) =>
         `no free account, ${appName} will try again${time ? ` after ${time}` : ""}`,
       waitOver: "the wait is over, start the agent again",
+      tryFailed: "the try after the limit reset failed, start the agent",
       ceiling: "subscription ceiling reached",
       share: "the project used up its limit on the account",
       overflow: "overflow account over its maximum",

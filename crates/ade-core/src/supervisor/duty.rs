@@ -29,7 +29,7 @@ use crate::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
         HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
-    tasks::ended::{account_follows, failed_try, reset_follows},
+    tasks::ended::{account_follows, failed_try, one_try_failed, reset_follows},
     wire::{
         JsonObject,
         accounts::{LimitVerdict, SignInState, parse_limit_timestamp},
@@ -1003,7 +1003,101 @@ fn schedule_wait(
     write(store, &episode, history)?;
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
+    // A wait for a reading with no time to come, once the one try by time is spent: nothing would
+    // be said for a day.
+    if reason == "reading"
+        && episode.wait_due_at.is_none_or(|due| due <= at)
+        && time_try_spent(service, store, &episode)?
+    {
+        tell_try_failed(service, store, &mut episode, at)?;
+    }
     Ok(())
+}
+
+/// Whether the account that this wait is for has had the one try that its announced time allowed.
+fn time_try_spent(service: &Service, store: &Store, episode: &Episode) -> Result<bool> {
+    let Some(account) = episode.account_id.as_deref() else {
+        return Ok(false);
+    };
+    let since = match left_bound(store, episode)?.filter(|left| left.account == account) {
+        Some(left) => Some(left.reset),
+        None => match store.account(account)? {
+            Some(row) => awaited_reset(service, store, episode, &row)?,
+            None => None,
+        },
+    };
+    let Some(since) = since else {
+        return Ok(false);
+    };
+    let proof = reset_proof(service, store, episode, account, since)?;
+    Ok(matches!(proof, ResetProof::Spent))
+}
+
+/// Says once, on the record of the stop and to the PM and whoever gave out the work, that the one try
+/// failed and a person has to start the agent. The recovery goes on waiting for a reading.
+fn tell_try_failed(
+    service: &Service,
+    store: &mut Store,
+    episode: &mut Episode,
+    at: i64,
+) -> Result<()> {
+    let tell = match one_try_failed(service, store, episode) {
+        Some(only_now) => only_now,
+        // An agent with no task has no record to say it on: the PM hears it once for the episode.
+        None => {
+            episode.mail_id.is_none()
+                && pm_of(store, &episode.project_id, Some(&episode.role_id))?.is_some()
+        }
+    };
+    if !tell {
+        return Ok(());
+    }
+    let work = open_work(store, &episode.role_id)?;
+    let mut history = Vec::new();
+    let (mail, given) = failure_mails(store, episode, work, at, &mut history)?;
+    let mut changes = vec![Change::PutRecovery(RecoveryWrite {
+        policy: None,
+        episode: Some(episode),
+        history: &history,
+        mail: mail.as_ref(),
+    })];
+    if let Some(mail) = &given {
+        changes.push(Change::PutRecovery(RecoveryWrite {
+            policy: None,
+            episode: None,
+            history: &[],
+            mail: Some(mail),
+        }));
+    }
+    store.apply(&changes)?;
+    Ok(())
+}
+
+/// What the PM hears of a role that was not brought back, and once more whoever gave out its work.
+fn failure_mails(
+    store: &Store,
+    episode: &mut Episode,
+    work: Option<(String, Option<TaskHolder>)>,
+    at: i64,
+    history: &mut Vec<HistoryRow>,
+) -> Result<(Option<RecoveryMail>, Option<RecoveryMail>)> {
+    let mail = pm_notice(store, episode, TaskNoticeEvent::RecoveryFailed, at, history)?;
+    // Once, when the PM gave out the work itself.
+    let given = work
+        .and_then(|(_, dispatcher)| dispatcher)
+        .filter(|to| mail.as_ref().is_none_or(|mail| &mail.to != to))
+        .map(|to| -> Result<_> {
+            Ok(RecoveryMail {
+                id: Uuid::now_v7().to_string(),
+                project_id: episode.project_id.clone(),
+                to,
+                event: TaskNoticeEvent::RecoveryFailed,
+                text: outcome_text(store, episode, TaskNoticeEvent::RecoveryFailed)?,
+                at,
+            })
+        })
+        .transpose()?;
+    Ok((mail, given))
 }
 
 /// The admitted attempt failed: retry after its delay while the budget lasts.
@@ -1140,7 +1234,7 @@ fn room_since(
         match reset_proof(service, store, episode, &bound.account, bound.reset)? {
             ResetProof::Reading(read) => !read.full,
             ResetProof::Time { .. } => true,
-            ResetProof::Not => false,
+            ResetProof::Spent | ResetProof::Not => false,
         },
     )
 }
@@ -1158,6 +1252,8 @@ pub(crate) enum ResetProof {
         )]
         announced: bool,
     },
+    /// The one try that the time allowed has been made, and nothing was read since.
+    Spent,
     Not,
 }
 
@@ -1185,9 +1281,11 @@ pub(crate) fn reset_proof(
         || row.account.client != AccountClient::ClaudeCode
         || row.account.sign_in.state != SignInState::SignedIn
         || !cannot_be_asked(&row)
-        || tried_since(store, episode, account, since)?
     {
         return Ok(ResetProof::Not);
+    }
+    if tried_since(store, episode, account, since)? {
+        return Ok(ResetProof::Spent);
     }
     let named = |at: Option<&str>| at.is_some_and(|at| parse_limit_timestamp(at) == Some(since));
     let mark = store.recovery_mark(&episode.terminal_id, episode.generation)?;
@@ -1412,7 +1510,7 @@ pub(crate) fn kept_try_waits(
     let read = match reset_proof(service, store, episode, &bound.account, behind)? {
         ResetProof::Reading(read) => read,
         ResetProof::Time { .. } => return Ok(None),
-        ResetProof::Not => return Ok(Some(("reading", Some(behind)))),
+        ResetProof::Spent | ResetProof::Not => return Ok(Some(("reading", Some(behind)))),
     };
     let began = store
         .generation(&episode.terminal_id, episode.current_generation)?
@@ -1723,13 +1821,8 @@ fn finish_failed(
     let mut failed = HistoryRow::of(episode, RecoveryHistoryKind::Failed, at);
     failed.reason = Some(reason.into());
     history.push(failed);
-    let mail = pm_notice(
-        store,
-        episode,
-        TaskNoticeEvent::RecoveryFailed,
-        at,
-        &mut history,
-    )?;
+    let work = open_work(store, &episode.role_id)?;
+    let (mail, given) = failure_mails(store, episode, work.clone(), at, &mut history)?;
     let notice = Uuid::now_v7().to_string();
     episode.notice_id = Some(notice.clone());
     let mut owner = HistoryRow::of(episode, RecoveryHistoryKind::OwnerNotice, at);
@@ -1737,23 +1830,6 @@ fn finish_failed(
     owner.op_id = Some(notice);
     history.push(owner);
     service.trace("recovery.failed");
-    let work = open_work(store, &episode.role_id)?;
-    // Once, when the PM gave out the work itself.
-    let given = work
-        .as_ref()
-        .and_then(|(_, dispatcher)| dispatcher.clone())
-        .filter(|to| mail.as_ref().is_none_or(|mail| &mail.to != to))
-        .map(|to| -> Result<_> {
-            Ok(RecoveryMail {
-                id: Uuid::now_v7().to_string(),
-                project_id: episode.project_id.clone(),
-                to,
-                event: TaskNoticeEvent::RecoveryFailed,
-                text: outcome_text(store, episode, TaskNoticeEvent::RecoveryFailed)?,
-                at,
-            })
-        })
-        .transpose()?;
     let mut changes = vec![Change::PutRecovery(RecoveryWrite {
         policy: None,
         episode: Some(episode),
@@ -1878,6 +1954,11 @@ fn outcome_text(store: &Store, episode: &Episode, event: TaskNoticeEvent) -> Res
         TaskNoticeEvent::Recovered => {
             format!("{title} was recovered after {cause} and resumed its session.")
         }
+        // A recovery that still waits has failed only its one try by time.
+        _ if episode.state == EpisodeState::Waiting => format!(
+            "{title} was not started again after the limit reset: the one try failed. A person has \
+             to start it."
+        ),
         _ => format!(
             "{title} was not recovered after {cause}: {}.",
             episode.reason.as_deref().unwrap_or("unknown")

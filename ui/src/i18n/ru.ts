@@ -2959,6 +2959,7 @@ export const ru: typeof en = {
       noAccountGoesOn: (time: string | null) =>
         `нет свободного аккаунта, ${appName} попробует снова${time ? ` после ${time}` : ""}`,
       waitOver: "пауза закончилась, запустите агента снова",
+      tryFailed: "попытка после сброса лимита не удалась, запустите агента",
       /** The bounds that a person set; what follows stands behind one. */
       ceiling: "достигнут потолок подписки",
       share: "проект исчерпал свой предел на аккаунте",
