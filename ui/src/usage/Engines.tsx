@@ -86,7 +86,7 @@ function failureText(
       // The vLLM row says before Install what has to be free, in whole
       // gigabytes rounded up, so its refusal rounds the same way.
       const required =
-        row.engine === "vllm"
+        row.engine === "strata"
           ? wholeGigabytes(failure.required)
           : failure.required;
       return text.diskShortage(size(required), size(failure.available));
