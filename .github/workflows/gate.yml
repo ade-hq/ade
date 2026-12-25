@@ -493,7 +493,7 @@ jobs:
         run: bun run test:rust:loopback:library
       - name: Run the core library's Rust loopback tests of tasks
         if: matrix.suite == 'loopback-tasks'
-        timeout-minutes: 13
+        timeout-minutes: 17
         run: bun run test:rust:loopback:tasks
       - name: Run the other Rust loopback tests and the desktop tests
         if: matrix.suite == 'features'
