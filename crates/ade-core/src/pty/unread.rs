@@ -151,7 +151,7 @@ impl Manager {
         let told = &mut adapter.turn.told_unread;
         let news = store
             .role_queued_mail(&adapter.binding.role_id)
-            .is_ok_and(|letters| !letters.iter().all(went_up));
+            .is_ok_and(|letters| !letters.iter().all(went_up) || !letters.is_empty());
         if !news || told.as_ref().is_some_and(|told| told.letter == letter.id) {
             return false;
         }
