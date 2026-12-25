@@ -15,17 +15,6 @@ const keys =
 const move =
   "a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session";
 const cases = {
-  rust: [
-    [
-      [
-        "root-error-body",
-        "a_root_error_body_can_lead_to_a_versioned_catalogue",
-        local,
-        "let models = discover_models(&mut url, Some(&key)).unwrap().unwrap();",
-        [[local, 'return if url.path() == "/" {', "return if false {"]],
-      ],
-    ],
-  ],
   real: [
     [
       [
@@ -36,8 +25,8 @@ const cases = {
         [
           [
             local,
-            'models.is_none() && url.path() == "/"',
-            'models.is_none() && url.path() == "/v1"',
+            'models.is_some() || url.path() != "/"',
+            'models.is_some() || url.path() == "/"',
           ],
         ],
       ],
@@ -139,26 +128,22 @@ function run(command, args, label) {
 }
 
 function build(label) {
-  if (mode === "rust") return;
-  const [command, args] =
-    mode === "browser"
-      ? ["bun", ["run", "build"]]
-      : [
-          "cargo",
-          [
-            "test",
-            "--offline",
-            "--locked",
-            "-p",
-            "ade-core",
-            "--features",
-            "test-loopback",
-            "--test",
-            "opencode_real",
-            "--no-run",
-          ],
-        ];
-  const result = run(command, args, label);
+  const result = run(
+    "cargo",
+    [
+      "test",
+      "--offline",
+      "--locked",
+      "-p",
+      "ade-core",
+      "--features",
+      "test-loopback",
+      "--test",
+      "opencode_real",
+      "--no-run",
+    ],
+    label,
+  );
   if (result.status !== 0) {
     console.log(result.output);
     throw Error("build failed for " + label);
@@ -171,41 +156,9 @@ function read(file) {
 
 function check(probe, clean) {
   const [name, test, file, needle, , offset = 0, count = 0] = probe;
-  const [command, args] =
-    mode === "browser"
-      ? [
-          "bun",
-          [
-            "run",
-            "e2e:browser",
-            "--project=chromium",
-            "--workers=1",
-            "--reporter=list",
-            "--grep",
-            test,
-            file,
-          ],
-        ]
-      : mode === "rust"
-        ? [
-            "cargo",
-            [
-              "test",
-              "--locked",
-              "-p",
-              "ade-core",
-              "--features",
-              "sandbox",
-              "--lib",
-              test,
-              "--",
-              "--nocapture",
-            ],
-          ]
-        : [process.env.CASES, ["--ignored", "--nocapture", "--exact", test]];
   const { output, status } = run(
-    command,
-    args,
+    process.env.CASES,
+    ["--ignored", "--nocapture", "--exact", test],
     clean ? "clean-" + test.replaceAll(" ", "-") : name,
   );
   if (clean) {
@@ -237,9 +190,74 @@ function check(probe, clean) {
   return false;
 }
 
+// The review mends: the new cases on the unmended product, each red at its own assertion.
+function review() {
+  const found = [
+    [
+      "preview",
+      "a_preview_continues_only_in_the_same_local_home",
+      client,
+      'assert_eq!(change["resume"]["available"], false, "{change}");',
+      [],
+    ],
+    [
+      "model-path",
+      "a_model_named_by_its_absolute_path_reaches_the_server_verbatim",
+      client,
+      'assert_eq!(answer["ok"], true, "the server listed this path: {answer}");',
+      [],
+    ],
+    [
+      "mcp-environment",
+      "a_catalogue_mcp_server_gets_neither_the_model_key_nor_the_server_password",
+      client,
+      'assert_eq!(observations, [empty, empty], "local, then account");',
+      [],
+    ],
+  ];
+  const failed = [];
+  for (const probe of found) {
+    if (!check(probe, false)) failed.push(probe[0]);
+    const output = read_log(probe[0]);
+    const at = output.indexOf("panicked at");
+    if (at >= 0) console.log(output.slice(at, at + 1500));
+  }
+  // Mend (d) rests on the client sending the name on as it is: the same case
+  // with the filter of a leading slash taken out, which has to pass.
+  const before = read(local);
+  const filter = "        .filter(|_| !local.model.starts_with('/'))\n";
+  if (before.split(filter).length !== 2) throw Error("ambiguous path filter");
+  try {
+    writeFileSync(join(product, local), before.replace(filter, ""));
+    build("build-verbatim");
+    const { output, status } = run(
+      process.env.CASES,
+      ["--ignored", "--nocapture", "--exact", found[1][1]],
+      "verbatim",
+    );
+    if (status === 0 && /1 passed/.test(output))
+      console.log("VERBATIM OK: the client sent /models/x to the server as is");
+    else {
+      console.log(output);
+      failed.push("verbatim");
+    }
+  } finally {
+    writeFileSync(join(product, local), before);
+  }
+  if (failed.length) throw Error("missing evidence for " + failed.join(", "));
+}
+
+function read_log(label) {
+  return readFileSync(join(logs, label + ".log"), "utf8");
+}
+
+if (mode === "review") {
+  review();
+  process.exit(0);
+}
+
 const rounds = cases[mode];
 const baseline = new Map(rounds.flat().map((probe) => [probe[1], probe]));
-if (mode === "browser") build("baseline");
 for (const probe of baseline.values()) check(probe, true);
 const failures = [];
 for (const round of rounds) {

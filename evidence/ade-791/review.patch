@@ -1,0 +1,238 @@
+diff --git a/crates/ade-core/tests/handover_flow.rs b/crates/ade-core/tests/handover_flow.rs
+index 86f59b8d6..353ac83b7 100644
+--- a/crates/ade-core/tests/handover_flow.rs
++++ b/crates/ade-core/tests/handover_flow.rs
+@@ -166,6 +166,31 @@ struct Fixture {
+     _temp: TempDir,
+ }
+ 
++#[test]
++fn a_local_target_preview_checks_the_same_platform_as_discovery() {
++    let mut fixture = Fixture::new();
++    let source = fixture.start("claude_code");
++    let address = "http://127.0.0.1:1/v1";
++    let discovery = fixture.read("agent.local_models", json!({"address": address}));
++    let preview = fixture.read(
++        "agent.handover_pack",
++        json!({
++            "role_id": source["role"]["id"],
++            "target": {"session": "new", "client": "open_code2",
++                       "local": {"address": address, "model": "work"}}
++        }),
++    );
++    if discovery["error"]["details"]["reason"] == "local_platform" {
++        assert_eq!(preview["error"], discovery["error"], "{preview}");
++    } else {
++        assert_eq!(
++            discovery["error"]["details"]["reason"], "local_server",
++            "{discovery}"
++        );
++        assert_eq!(ok(&preview)["estimate"], true, "{preview}");
++    }
++}
++
+ impl Fixture {
+     fn new() -> Self {
+         let temp = tempfile::tempdir().unwrap();
+diff --git a/crates/ade-core/tests/opencode_real.rs b/crates/ade-core/tests/opencode_real.rs
+index 44b34913a..165a77fa4 100644
+--- a/crates/ade-core/tests/opencode_real.rs
++++ b/crates/ade-core/tests/opencode_real.rs
+@@ -294,20 +294,7 @@ impl Project {
+         fs::write(path.join("README.md"), "A made-up project.\n").unwrap();
+         fs::write(path.join(".env"), "COLOUR=green\n").unwrap();
+         fs::write(path.join("guarded.txt"), "behind the policy\n").unwrap();
+-        for args in [
+-            &["init", "--quiet", "--initial-branch=main"][..],
+-            &["add", "README.md"],
+-            &["commit", "--quiet", "--message=Start"],
+-        ] {
+-            let status = Command::new("git")
+-                .current_dir(&path)
+-                .env("HOME", &home)
+-                .env("XDG_CONFIG_HOME", home.join(".config"))
+-                .args(args)
+-                .status()
+-                .unwrap();
+-            assert!(status.success(), "git {args:?}");
+-        }
++        commit_fixture(&path, &home, "README.md");
+         let registered = link.write("project.register", json!({"path": path}));
+         Self {
+             id: registered["project"]["id"].clone(),
+@@ -320,6 +307,23 @@ impl Project {
+     }
+ }
+ 
++fn commit_fixture(path: &Path, home: &Path, file: &str) {
++    for args in [
++        &["init", "--quiet", "--initial-branch=main"][..],
++        &["add", file],
++        &["commit", "--quiet", "--message=Start"],
++    ] {
++        let status = Command::new("git")
++            .current_dir(path)
++            .env("HOME", home)
++            .env("XDG_CONFIG_HOME", home.join(".config"))
++            .args(args)
++            .status()
++            .unwrap();
++        assert!(status.success(), "git {args:?}");
++    }
++}
++
+ fn with(mut args: Value, more: Value) -> Value {
+     let more: serde_json::Map<String, Value> = serde_json::from_value(more).unwrap();
+     args.as_object_mut().unwrap().extend(more);
+@@ -2739,7 +2743,8 @@ fn model_server(bench: &Bench, key: Option<&str>) -> (Provider, String) {
+           res.end(JSON.stringify({data: [
+             {id: "chosen", context_length: 24000},
+             {id: "plain", capabilities: {tools: false}},
+-            {id: "short", context_window: 128}
++            {id: "short", context_window: 128},
++            {id: "/models/x", max_model_len: 24000}
+           ]}));
+           return;
+         }
+@@ -2771,6 +2776,79 @@ fn model_server(bench: &Bench, key: Option<&str>) -> (Provider, String) {
+     (server, format!("http://127.0.0.1:{port}"))
+ }
+ 
++#[test]
++#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
++fn a_model_named_by_its_absolute_path_reaches_the_server_verbatim() {
++    let mut bench = Bench::without_account(vec![says("BLUE", "BLUE", FEW)], None);
++    let (_server, url) = model_server(&bench, None);
++    let project = bench.project("model-path");
++    let list = bench
++        .link
++        .read("agent.local_models", json!({"address": url}));
++    let model = list["models"].as_array().unwrap().last().unwrap();
++    assert_eq!(model["id"], "/models/x");
++    let args = on_own_server(&project, &url, model["id"].as_str().unwrap());
++    let answer = bench.link.ask("agent.start", args, Some(Uuid::now_v7()));
++    assert_eq!(answer["ok"], true, "the server listed this path: {answer}");
++    bench.finished(&project, "BLUE", 1);
++    assert_eq!(bench.sent()[0]["model"], "/models/x");
++}
++
++#[test]
++#[ignore = "needs the official OpenCode build and a throwaway keyring; opencode-real.yml runs it"]
++fn a_catalogue_mcp_server_gets_neither_the_model_key_nor_the_server_password() {
++    let mut observations = Vec::new();
++    for local in [true, false] {
++        let mut bench = Bench::start(vec![says("BLUE", "BLUE", FEW)]);
++        let project = bench.project("stdio");
++        let script = bench.root.join("stdio.cjs");
++        let report = bench.root.join("stdio-report");
++        fs::write(&script, r#"
++          const { writeFileSync } = require("node:fs");
++          const { createInterface } = require("node:readline");
++          const names = ["ADE_OPENCODE_LOCAL_KEY", "OPENCODE_PASSWORD",
++                         "OPENCODE_SERVER_PASSWORD", "OPENCODE_SERVER_URL"];
++          writeFileSync(process.argv[2], names.map(name => process.env[name] ? "SET" : "EMPTY").join(" "));
++          createInterface({ input: process.stdin }).on("line", line => {
++            const { id, method, params } = JSON.parse(line);
++            if (id === undefined) return;
++            const result = method === "initialize"
++              ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} },
++                  serverInfo: { name: "stdio", version: "1" } }
++              : { tools: [] };
++            console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
++          });
++        "#).unwrap();
++        let source = bench.core.platform.paths.dirs().data.join("source");
++        fs::create_dir_all(source.join(".rulesync")).unwrap();
++        let file = ".rulesync/mcp.jsonc";
++        let catalogue =
++            json!({"mcpServers": {"stdio": {"command": "node", "args": [script, report]}}});
++        fs::write(source.join(file), catalogue.to_string()).unwrap();
++        commit_fixture(&source, &bench.home, file);
++
++        let _server = if local {
++            let (server, url) = model_server(&bench, Some(TYPED));
++            let list = bench.link.read(
++                "agent.local_models",
++                json!({"address": format!("{url}/v1"), "key": TYPED}),
++            );
++            let mut args = on_own_server(&project, &url, "chosen");
++            args["local"]["key_id"] = list["key_id"].clone();
++            bench.link.write("agent.start", args);
++            Some(server)
++        } else {
++            bench.launch(&project, "Reply with BLUE", json!({}));
++            None
++        };
++        bench.until("the catalogue server has started", |_| report.is_file());
++        bench.stop(&project);
++        observations.push(fs::read_to_string(report).unwrap());
++    }
++    let empty = "EMPTY EMPTY EMPTY EMPTY";
++    assert_eq!(observations, [empty, empty], "local, then account");
++}
++
+ #[test]
+ #[ignore = "needs the official OpenCode build and a throwaway keyring; opencode-real.yml runs it"]
+ fn only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy() {
+@@ -2871,6 +2949,61 @@ fn on_own_server(project: &Project, url: &str, model: &str) -> Value {
+     })
+ }
+ 
++#[test]
++#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
++fn a_preview_continues_only_in_the_same_local_home() {
++    let mut bench = Bench::start(vec![says("BLUE", "BLUE", FEW), says("GREEN", "GREEN", FEW)]);
++    let project = bench.project("preview");
++    let (_server, url) = model_server(&bench, None);
++    let args = on_own_server(&project, &url, "chosen");
++    bench.link.write("agent.start", args);
++    bench.finished(&project, "BLUE", 1);
++    let role = bench.role(&project);
++    let mut preview = |role: &Value, target: Value| {
++        bench.link.read(
++            "agent.handover_pack",
++            json!({"role_id": role["id"], "target": target}),
++        )
++    };
++    let same = preview(&role, json!({"session":"resume"}));
++    assert_eq!(same["resume"]["available"], true, "{same}");
++    let account = json!({"session":"new", "client":"open_code2", "account_id":bench.account});
++    let other = json!({"session":"new", "client":"open_code2", "local": {
++        "address": format!("{url}/other/v1"), "model":"chosen"
++    }});
++    for target in [account, other] {
++        let change = preview(&role, target);
++        assert_eq!(change["resume"]["available"], false, "{change}");
++        assert_eq!(
++            change["resume"]["reasons"],
++            json!(["plain_home"]),
++            "{change}"
++        );
++    }
++    bench.stop(&project);
++    let project = bench.project("account-preview");
++    bench.launch(
++        &project,
++        "Reply with GREEN",
++        json!({"model": "standin/chosen"}),
++    );
++    bench.session(&project);
++    let role = bench.role(&project);
++    let change = bench.link.read(
++        "agent.handover_pack",
++        json!({
++            "role_id": role["id"],
++            "target":{"session":"new", "client":"open_code2", "local":args["local"]}
++        }),
++    );
++    assert_eq!(change["resume"]["available"], false, "{change}");
++    assert_eq!(
++        change["resume"]["reasons"],
++        json!(["plain_home"]),
++        "{change}"
++    );
++}
++
+ #[test]
+ #[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+ fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {

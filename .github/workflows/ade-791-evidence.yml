@@ -9,61 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  red-rust:
-    name: Deliberate breaks (store and accounting)
-    if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    env:
-      CARGO_INCREMENTAL: "1"
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: evidence/ade-791
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 165af1ef69facf7ec02762df286817990d4d16f9
-          path: product
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Install pinned Bun and Rust build dependencies
-        working-directory: product
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('product/bun.lock') }}
-      - name: Install locked dependencies
-        working-directory: product
-        run: bun install --frozen-lockfile
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ hashFiles('product/Cargo.lock') }}
-      - name: Build the reviewed web assets
-        working-directory: product
-        run: bun run build
-      - name: Run the independent Rust cases against the clean build and the breaks
-        run: node evidence/ade-791/red.mjs rust
-      - name: Upload assertion logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-791-red-${{ github.job }}
-          path: receipts/
-          if-no-files-found: ignore
-          retention-days: 7
-
   red-client:
-    name: Deliberate breaks (OpenCode 2.5.1)
+    name: Review cases on the unmended product (OpenCode ${{ matrix.version }})
     if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -74,8 +21,11 @@ jobs:
       run:
         working-directory: product
     strategy:
+      fail-fast: false
       matrix:
         include:
+          - version: "2.4.1"
+            sha256: 9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47
           - version: "2.5.1"
             sha256: 44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
     steps:
@@ -86,7 +36,7 @@ jobs:
           sparse-checkout: evidence/ade-791
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 165af1ef69facf7ec02762df286817990d4d16f9
+          ref: 921f641f385dcafa8c8724fcfc95bc0c81d02ff4
           path: product
           persist-credentials: false
 
@@ -166,6 +116,11 @@ jobs:
           sed -i 's/launch_available: false/launch_available: true/' crates/ade-core/src/clients.rs
           git diff --stat
 
+      - name: Add the new cases, and nothing of the product
+        run: |
+          git apply "$GITHUB_WORKSPACE/evidence/ade-791/review.patch"
+          git diff --stat
+
       - &build-cases
         name: Build the core and the cases
         run: |
@@ -206,7 +161,7 @@ jobs:
           gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
             --method org.freedesktop.Secret.Service.SetAlias default /org/freedesktop/secrets/collection/login >/dev/null
           cd "$WORKSPACE"
-          node evidence/ade-791/red.mjs real
+          node evidence/ade-791/red.mjs review
           EOF
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
@@ -226,3 +181,59 @@ jobs:
           path: receipts/
           if-no-files-found: ignore
           retention-days: 7
+
+  red-native:
+    name: Preview platform case on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: evidence/ade-791
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 921f641f385dcafa8c8724fcfc95bc0c81d02ff4
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        working-directory: product
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build the web assets
+        working-directory: product
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: The preview of a local target answers as the form does
+        working-directory: product
+        run: |
+          git apply "$GITHUB_WORKSPACE/evidence/ade-791/review.patch"
+          case=a_local_target_preview_checks_the_same_platform_as_discovery
+          line=$(grep -n 'assert_eq!(preview\["error"\], discovery\["error"\]' crates/ade-core/tests/handover_flow.rs | cut -d: -f1)
+          set +e
+          out=$(cargo test --locked -p ade-core --test handover_flow -- --exact "$case" 2>&1)
+          status=$?
+          set -e
+          echo "$out" | tail -40
+          [[ $status != 0 ]] && grep -q "handover_flow.rs:$line:" <<< "$out" || {
+            echo "::error title=Not the expected red::$case at line $line, exit $status"
+            exit 1
+          }
+          echo "EXPECTED RED $case handover_flow.rs:$line"
