@@ -83,6 +83,8 @@ test("a connection that lives is kept after a return and after a double one", as
   await terminals.getByRole("button", { name: "New terminal" }).click();
   const screen = terminals.locator(".terminal-screen");
   await expect(screen).toHaveAttribute("data-attachment", "attached");
+  // It is made 100 columns wide and then fitted to the phone.
+  await expect(screen).not.toHaveAttribute("data-cols", "100");
   const size = await screen.getAttribute("data-cols");
   // Whatever the page says of its connection from here on, however briefly.
   await page.evaluate(() => {
@@ -134,12 +136,12 @@ test("a connection cut without a sign is replaced; until then a press is not los
   // The dial takes about five trips, so the 2 s of the line pass before it is up.
   const open = await phone(page, request, 700);
   const [old] = open;
-  await page.getByRole("tab", { name: "Code", exact: true }).click();
-  const code = page.getByRole("tabpanel", { name: "Code", exact: true });
-  await code
+  await page.getByRole("tab", { name: "Worktree", exact: true }).click();
+  const panel = page.getByRole("tabpanel", { name: "Worktree", exact: true });
+  await panel
     .getByRole("button", { name: "New worktree", exact: true })
     .click({ timeout: 20_000 });
-  const form = code.locator("form.wt-create");
+  const form = panel.locator("form.wt-create");
   const task = form.getByLabel("Task folder", { exact: true });
   const create = form.getByRole("button", { name: "Create", exact: true });
 
@@ -163,7 +165,7 @@ test("a connection cut without a sign is replaced; until then a press is not los
   await expect.poll(() => open.length, { timeout: 20_000 }).toBe(1);
   expect(open[0]).not.toBe(old);
 
-  await test.step("a press while the line shows", async () => {
+  await test.step("no press while the line shows", async () => {
     await task.fill("typed-under-the-line");
     await hide(page);
     await link(request, "cut=silent");
@@ -171,23 +173,22 @@ test("a connection cut without a sign is replaced; until then a press is not los
     await expect(line(page)).toHaveAttribute("data-core", "connecting", {
       timeout: 10_000,
     });
-    await create.click();
-    await expect(form).toContainText("No connection to the adehq core");
+    await expect(create).toBeDisabled();
     await expect(line(page)).toHaveCount(0, { timeout: 20_000 });
-    await expect(form).not.toContainText("No connection to the adehq core");
+    await expect(create).toBeEnabled();
     await expect(task).toHaveValue("typed-under-the-line");
   });
 
-  // Neither press was sent again by the page.
+  // The press on the dead link was not sent again by the page.
   await expect(
-    code.locator('li.core-worktree[data-task^="typed-"]'),
+    panel.locator('li.core-worktree[data-task^="typed-"]'),
   ).toHaveCount(0);
   await create.click();
   await expect(
-    code.locator('li.core-worktree[data-task="typed-under-the-line"]'),
+    panel.locator('li.core-worktree[data-task="typed-under-the-line"]'),
   ).toHaveCount(1, { timeout: 20_000 });
   await expect(
-    code.locator('li.core-worktree[data-task^="typed-"]'),
+    panel.locator('li.core-worktree[data-task^="typed-"]'),
   ).toHaveCount(1);
 });
 
