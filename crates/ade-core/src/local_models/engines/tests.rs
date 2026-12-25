@@ -1,4 +1,11 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use ade_platform::fake::{self, FakeConfig};
 use serde_json::json;
@@ -492,4 +499,493 @@ fn ollama_and_llama_server_rows_mirror_the_managed_runtime() {
     assert_eq!(ollama.progress, Some(failed));
     assert_eq!(ollama.failure, Some(Failure::DigestMismatch.into()));
     assert_eq!(ollama.process, EngineProcess::Stopped);
+}
+
+// The `engine` action (local-engines.md 11.2, 11.3).
+
+/// A Strata and a vLLM name of the reviewed catalogue.
+const STRATA_MODEL: &str = "Inkling-2-Mini";
+const VLLM_MODEL: &str = "Apriel-Agent-26B-A4B-Preview";
+/// A card that no platform reads.
+const ABSENT_CARD: &str = "pci:0000:ff:00.0";
+const BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+
+struct Fixture {
+    root: tempfile::TempDir,
+    platform: Platform,
+    machine: fake::FakeHandle,
+    engines: Arc<Engines>,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl Drop for Fixture {
+    /// A failed test leaves no wait for a start that holds its adapter for ten minutes.
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+impl Fixture {
+    fn new() -> Self {
+        // The platform's runtime folder holds the short socket folders of vLLM, as
+        // `$XDG_RUNTIME_DIR` does; the temporary folder of macOS is too long for them.
+        let root = if host_os() == HostOs::Windows {
+            tempfile::tempdir()
+        } else {
+            tempfile::tempdir_in("/tmp")
+        }
+        .unwrap();
+        let (platform, machine) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let engines = Arc::new(Engines::new(&platform));
+        Self {
+            root,
+            platform,
+            machine,
+            engines,
+            runtime: Some(tokio::runtime::Runtime::new().unwrap()),
+        }
+    }
+
+    fn send(
+        &self,
+        host: &Host,
+        engine: ServingEngine,
+        backend: EngineBackend,
+        command: EngineCommand,
+    ) -> Result<(), Error<ErrorCode>> {
+        let runtime = self.runtime.as_ref().unwrap().handle();
+        self.engines
+            .action(runtime, host, engine, backend, &command)
+    }
+
+    fn slot(&self, engine: ServingEngine) -> Slot {
+        match engine {
+            ServingEngine::Strata => self.engines.strata(),
+            ServingEngine::Vllm => self.engines.vllm(),
+        }
+    }
+
+    /// The slot once no command of the engine runs.
+    fn settled(&self, engine: ServingEngine) -> Slot {
+        let deadline = std::time::Instant::now() + BOUND;
+        loop {
+            let slot = self.slot(engine);
+            if slot.transition.is_none() {
+                return slot;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the command never ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Every file and folder under the fixture's root, with the bytes of each file.
+    fn files(&self) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        let mut folders = vec![self.root.path().to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path.clone());
+                    found.push((path, Vec::new()));
+                } else {
+                    found.push((path.clone(), fs::read(&path).unwrap_or_default()));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// The folder of `model` in the engine's slot, with a Strata run configuration.
+    fn model_folder(&self, engine: ServingEngine, model: &str) {
+        let folder = slot_directory(&self.platform, slot_name(engine))
+            .join(MODELS)
+            .join(model);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(RUN_CONFIG), "{}").unwrap();
+    }
+
+    /// An active vLLM build whose server never answers. The flags tell that it started and
+    /// that it ended.
+    fn silent_vllm_build(&self) -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+        write_inventory(&self.platform, vllm_serving::RUNTIME, Some("0.34.0"), None);
+        let program = slot_directory(&self.platform, vllm_serving::RUNTIME)
+            .join("packages")
+            .join(uuid::Uuid::nil().to_string())
+            .join("bin/engine");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, "").unwrap();
+        fake::set_unix_mode(&program, 0o755);
+        let started = Arc::new(AtomicBool::new(false));
+        let ended = Arc::new(AtomicBool::new(false));
+        let (start, end) = (started.clone(), ended.clone());
+        self.machine.register_program(
+            &program,
+            Arc::new(move |ctx: fake::ProcCtx, _args| {
+                start.store(true, Ordering::Release);
+                while ctx
+                    .next_event(false, std::time::Duration::from_millis(20))
+                    .is_ok()
+                {}
+                end.store(true, Ordering::Release);
+            }),
+        );
+        (started, ended)
+    }
+
+    /// A start of the silent build on the CPU of the test GPU profile, once its server runs.
+    fn waiting_vllm_start(&self) -> Arc<AtomicBool> {
+        self.engines
+            .test_gpu_profile(cpu_row(ServingEngine::Vllm, EngineBackend::Rocm));
+        self.model_folder(ServingEngine::Vllm, VLLM_MODEL);
+        let (started, ended) = self.silent_vllm_build();
+        self.send(
+            &linux(ALL_PRESENT),
+            ServingEngine::Vllm,
+            EngineBackend::Rocm,
+            start(VLLM_MODEL, Some(Vec::new())),
+        )
+        .unwrap();
+        wait_until(|| started.load(Ordering::Acquire));
+        ended
+    }
+}
+
+fn wait_until(mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + BOUND;
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "fixture deadline");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn linux(prerequisites: HostPrerequisites) -> Host {
+    Host {
+        platform: Some(EnginePlatform::LinuxX86_64),
+        pins: PINNED,
+        prerequisites,
+    }
+}
+
+fn start(model: &str, devices: Option<Vec<&str>>) -> EngineCommand {
+    EngineCommand::Start {
+        model: model.into(),
+        placement: devices.map(|devices| Placement {
+            tensor_parallel: (!devices.is_empty()).then_some(1),
+            devices: devices.into_iter().map(str::to_owned).collect(),
+        }),
+    }
+}
+
+fn cpu_row(engine: ServingEngine, backend: EngineBackend) -> TestRow {
+    TestRow {
+        engine,
+        backend,
+        cpu_fallback: true,
+        verified: false,
+    }
+}
+
+fn refused(result: Result<(), Error<ErrorCode>>) -> (ErrorCode, String, serde_json::Value) {
+    let error = result.unwrap_err();
+    (
+        error.code,
+        error.message,
+        serde_json::Value::Object(error.details),
+    )
+}
+
+/// What a refusal must leave alone besides the files: the row's failure and transition.
+fn untouched(slot: &Slot) {
+    assert_eq!(slot.failure, None);
+    assert_eq!(slot.transition, None);
+    assert_eq!(slot.progress, None);
+    assert_eq!(slot.model, None);
+}
+
+#[test]
+fn an_engine_and_backend_without_a_row_here_are_unsupported_and_change_nothing() {
+    let fixture = Fixture::new();
+    let files = fixture.files();
+    let (code, _, details) = refused(fixture.send(
+        &linux(ALL_PRESENT),
+        ServingEngine::Vllm,
+        EngineBackend::Cuda13,
+        start(VLLM_MODEL, Some(Vec::new())),
+    ));
+    assert_eq!(code, ErrorCode::Unsupported);
+    assert_eq!(
+        details,
+        json!({"what": "local_engine", "engine": "vllm", "backend": "cuda13"})
+    );
+    untouched(&fixture.slot(ServingEngine::Vllm));
+    assert_eq!(fixture.files(), files);
+}
+
+#[test]
+fn a_refused_row_answers_with_its_refusal_and_changes_nothing() {
+    let fixture = Fixture::new();
+    let host = linux(HostPrerequisites {
+        amdgpu: false,
+        ..ALL_PRESENT
+    });
+    let files = fixture.files();
+    for command in [EngineCommand::Install, start(VLLM_MODEL, Some(Vec::new()))] {
+        let (code, _, details) =
+            refused(fixture.send(&host, ServingEngine::Vllm, EngineBackend::Rocm, command));
+        assert_eq!(code, ErrorCode::Unsupported);
+        assert_eq!(
+            details,
+            json!({
+                "what": "local_engine",
+                "engine": "vllm",
+                "backend": "rocm",
+                "refusal": "amdgpu_unavailable",
+            })
+        );
+    }
+    untouched(&fixture.slot(ServingEngine::Vllm));
+    assert_eq!(fixture.files(), files);
+}
+
+#[test]
+fn an_unverified_row_refuses_install_start_and_rollback_before_anything_changes() {
+    let fixture = Fixture::new();
+    fixture.model_folder(ServingEngine::Strata, STRATA_MODEL);
+    let files = fixture.files();
+    for command in [
+        EngineCommand::Install,
+        start(STRATA_MODEL, Some(Vec::new())),
+        start(STRATA_MODEL, Some(vec![ABSENT_CARD])),
+        start(STRATA_MODEL, None),
+        EngineCommand::Rollback,
+    ] {
+        let (code, message, details) = refused(fixture.send(
+            &linux(ALL_PRESENT),
+            ServingEngine::Strata,
+            EngineBackend::Hip,
+            command,
+        ));
+        assert_eq!(code, ErrorCode::Unsupported);
+        assert_eq!(message, "This engine is not verified on a GPU yet");
+        assert_eq!(
+            details,
+            json!({"what": "gpu_verification", "engine": "strata", "backend": "hip"})
+        );
+    }
+    untouched(&fixture.slot(ServingEngine::Strata));
+    assert_eq!(fixture.files(), files);
+}
+
+#[test]
+fn a_placement_that_core_refuses_names_the_given_or_the_saved_one() {
+    let fixture = Fixture::new();
+    fixture.engines.test_gpu_profile(TestRow {
+        engine: ServingEngine::Vllm,
+        backend: EngineBackend::Rocm,
+        cpu_fallback: false,
+        verified: true,
+    });
+    fixture.model_folder(ServingEngine::Vllm, VLLM_MODEL);
+    let files = fixture.files();
+    let send = |command| {
+        refused(fixture.send(
+            &linux(ALL_PRESENT),
+            ServingEngine::Vllm,
+            EngineBackend::Rocm,
+            command,
+        ))
+    };
+    let (code, _, details) = send(start(VLLM_MODEL, Some(vec![ABSENT_CARD])));
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert_eq!(
+        details,
+        json!({
+            "pointer": "/command/placement",
+            "what": "placement",
+            "engine": "vllm",
+            "backend": "rocm",
+            "refusal": "unknown_device",
+        })
+    );
+    // Without a saved profile the saved placement lists no devices, and the row has no CPU path.
+    let (code, _, details) = send(start(VLLM_MODEL, None));
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    assert_eq!(
+        details,
+        json!({
+            "pointer": "/command",
+            "what": "placement",
+            "engine": "vllm",
+            "backend": "rocm",
+            "refusal": "no_cpu_path",
+        })
+    );
+    untouched(&fixture.slot(ServingEngine::Vllm));
+    assert_eq!(fixture.files(), files);
+}
+
+#[test]
+fn a_model_that_the_adapter_cannot_use_is_an_argument_error_and_changes_nothing() {
+    let fixture = Fixture::new();
+    for engine in [ServingEngine::Strata, ServingEngine::Vllm] {
+        fixture
+            .engines
+            .test_gpu_profile(cpu_row(engine, EngineBackend::Rocm));
+    }
+    let files = fixture.files();
+    let model = |pointer: &str, engine: &str| json!({"pointer": pointer, "what": "model", "engine": engine, "backend": "rocm"});
+    for (engine, command, details) in [
+        // A name that the engine does not serve.
+        (
+            ServingEngine::Vllm,
+            start(STRATA_MODEL, Some(Vec::new())),
+            model("/command/model", "vllm"),
+        ),
+        // A reviewed name without its folder.
+        (
+            ServingEngine::Vllm,
+            start(VLLM_MODEL, Some(Vec::new())),
+            model("/command/model", "vllm"),
+        ),
+        (
+            ServingEngine::Strata,
+            start(STRATA_MODEL, Some(Vec::new())),
+            model("/command/model", "strata"),
+        ),
+        // A rollback without a saved profile names no model.
+        (
+            ServingEngine::Vllm,
+            EngineCommand::Rollback,
+            model("/command", "vllm"),
+        ),
+    ] {
+        let (code, _, found) =
+            refused(fixture.send(&linux(ALL_PRESENT), engine, EngineBackend::Rocm, command));
+        assert_eq!(code, ErrorCode::InvalidArgument);
+        assert_eq!(found, details);
+        untouched(&fixture.slot(engine));
+    }
+    assert_eq!(fixture.files(), files);
+}
+
+#[test]
+fn stop_and_cancel_install_pass_the_refusing_steps_and_reach_the_adapter() {
+    let fixture = Fixture::new();
+    // A row that the host refuses (step 2) and a row without GPU evidence (step 3).
+    let refusing = linux(HostPrerequisites {
+        amdgpu: false,
+        ..ALL_PRESENT
+    });
+    for (engine, backend) in [
+        (ServingEngine::Vllm, EngineBackend::Rocm),
+        (ServingEngine::Strata, EngineBackend::Hip),
+    ] {
+        fixture
+            .send(&refusing, engine, backend, EngineCommand::Stop)
+            .unwrap();
+        let slot = fixture.settled(engine);
+        assert_eq!(slot.failure, None);
+        assert_eq!(slot.process, EngineProcess::Stopped);
+        let files = fixture.files();
+        fixture
+            .send(&refusing, engine, backend, EngineCommand::CancelInstall)
+            .unwrap();
+        untouched(&fixture.slot(engine));
+        assert_eq!(fixture.files(), files);
+    }
+}
+
+#[test]
+fn on_the_test_profile_a_start_reaches_the_strata_bridge_and_vllm_serving() {
+    let fixture = Fixture::new();
+    for (engine, model) in [
+        (ServingEngine::Strata, STRATA_MODEL),
+        (ServingEngine::Vllm, VLLM_MODEL),
+    ] {
+        fixture
+            .engines
+            .test_gpu_profile(cpu_row(engine, EngineBackend::Rocm));
+        fixture.model_folder(engine, model);
+        fixture
+            .send(
+                &linux(ALL_PRESENT),
+                engine,
+                EngineBackend::Rocm,
+                start(model, Some(Vec::new())),
+            )
+            .unwrap();
+        // The slot has no build, which only the adapter finds out (11.3, `runtime`).
+        let slot = fixture.settled(engine);
+        assert_eq!(slot.failure, Some(Failure::PackageMissing.into()));
+        assert_eq!(slot.process, EngineProcess::Stopped);
+        assert_eq!(slot.model, None);
+    }
+}
+
+#[test]
+fn a_snapshot_answers_at_once_while_a_start_waits_for_readiness_and_stop_ends_that_start() {
+    let fixture = Fixture::new();
+    let ended = fixture.waiting_vllm_start();
+    // The start holds the adapter while its server does not answer.
+    assert!(fixture.engines.vllm.adapter.try_lock().is_err());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let engines = fixture.engines.clone();
+    std::thread::spawn(move || sender.send(engines.vllm()).unwrap());
+    let slot = receiver
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the snapshot waited for the start");
+    assert_eq!(slot.transition, Some(EngineTransition::Starting));
+    assert_eq!(slot.model.as_deref(), Some(VLLM_MODEL));
+    assert_eq!(slot.failure, None);
+
+    fixture
+        .send(
+            &linux(ALL_PRESENT),
+            ServingEngine::Vllm,
+            EngineBackend::Rocm,
+            EngineCommand::Stop,
+        )
+        .unwrap();
+    let slot = fixture.settled(ServingEngine::Vllm);
+    assert_eq!(slot.failure, None);
+    assert_eq!(slot.process, EngineProcess::Stopped);
+    assert_eq!(slot.model, None);
+    wait_until(|| ended.load(Ordering::Acquire));
+}
+
+#[test]
+fn a_second_command_while_a_start_waits_is_busy_and_changes_nothing() {
+    let fixture = Fixture::new();
+    let ended = fixture.waiting_vllm_start();
+    for command in [EngineCommand::Install, start(VLLM_MODEL, Some(Vec::new()))] {
+        let (code, _, _) = refused(fixture.send(
+            &linux(ALL_PRESENT),
+            ServingEngine::Vllm,
+            EngineBackend::Rocm,
+            command,
+        ));
+        assert_eq!(code, ErrorCode::Conflict);
+    }
+    // Read beside the adapter, which the waiting start holds.
+    let activity = fixture.engines.vllm.activity();
+    assert_eq!(activity.transition, Some(EngineTransition::Starting));
+    assert!(activity.install.is_none());
+    drop(activity);
+    fixture
+        .send(
+            &linux(ALL_PRESENT),
+            ServingEngine::Vllm,
+            EngineBackend::Rocm,
+            EngineCommand::Stop,
+        )
+        .unwrap();
+    fixture.settled(ServingEngine::Vllm);
+    wait_until(|| ended.load(Ordering::Acquire));
 }

@@ -1,24 +1,46 @@
 //! The engine rows of the Local models snapshot (local-engines.md 11.1): one row for each engine
 //! and backend of the routing table of section 3 on this platform, in the table's order, also the
-//! rows that cannot run here, with the package store's and the supervisor's state of each slot.
+//! rows that cannot run here, with the package store's and the supervisor's state of each slot;
+//! and the `engine` action that drives the Strata bridge and vLLM serving (11.2, 11.3).
 
-use std::sync::Mutex;
+use std::{
+    fs,
+    future::Future,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+};
 
-use ade_platform::{HostOs, Platform, RocmHost, host_os};
+use ade_platform::{CardDriver, CardMemory, HostOs, Platform, RocmHost, card_memory, host_os};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::{runtime::Handle, sync::watch};
 
-use super::{LlamaView, ManagedView, managed::Transition};
+use super::{LlamaView, ManagedView, busy, managed::Transition, reviewed};
 use crate::{
+    ipc,
     runtime_packages::{
-        Failure, InstallPhase, InstallProgress, Inventory, ProcessState, Store,
-        strata::{self, serving::GPU_PROFILES, serving::StrataServing},
+        Failure, InstallJob, InstallPhase, InstallProgress, Inventory, ProcessState, Store,
+        serving::ServingError,
+        strata::{
+            self, StrataPackages,
+            serving::{
+                BridgeError, GPU_PROFILES, ServingError as StrataError, ServingSettings,
+                StrataServing,
+            },
+        },
         vllm::{
             HostPrerequisites, PrerequisiteFailure, RocmProfile,
-            serving::{self as vllm_serving, VllmServing},
+            placement::{ModelShape, PlacementRow, check_placement},
+            serving::{self as vllm_serving, SavedProfile, VllmServing, VllmSettings},
         },
     },
-    wire::local_models::{
-        Engine, EngineBackend, EngineFailure, EngineGpu, EngineId, EngineInstall, EnginePlacement,
-        EnginePlatform, EngineProcess, EngineRefusal, EngineTransition,
+    wire::{
+        common::{Error, ErrorCode},
+        local_models::{
+            Device, Engine, EngineBackend, EngineCommand, EngineFailure, EngineGpu, EngineId,
+            EngineInstall, EnginePlacement, EnginePlatform, EngineProcess, EngineRefusal,
+            EngineTransition, GpuMemoryRefusal, Placement, PlacementRefusal, ServingEngine,
+        },
     },
 };
 
@@ -199,7 +221,7 @@ pub(super) struct Slot {
     process: EngineProcess,
     placement: Option<EnginePlacement>,
     progress: Option<InstallProgress>,
-    failure: Option<Failure>,
+    failure: Option<EngineFailure>,
     transition: Option<EngineTransition>,
     model: Option<String>,
 }
@@ -221,7 +243,7 @@ impl Slot {
 
     /// A Strata or vLLM slot as its inventory and its supervisor have it. An unreadable
     /// inventory shows nothing installed and its failure. `progress`, `failure`, `transition`
-    /// and `model` are otherwise the `engine` action's own state (11.2), which it adds here.
+    /// and `model` are otherwise the `engine` action's own state (11.2), which `Engines` adds.
     fn serving(inventory: Result<Inventory, Failure>, process: &ProcessState) -> Self {
         let (inventory, failure) = match inventory {
             Ok(inventory) => (inventory, None),
@@ -238,7 +260,7 @@ impl Slot {
             install,
             version: inventory.active.map(|package| package.version),
             process: engine_process(process),
-            failure,
+            failure: failure.map(EngineFailure::from),
             ..Self::empty()
         }
     }
@@ -264,7 +286,7 @@ impl Slot {
             process: engine_process(&view.process),
             placement: None,
             progress: view.install.clone(),
-            failure: view.failure,
+            failure: view.failure.map(EngineFailure::from),
             transition: view.transition.map(|transition| match transition {
                 Transition::Starting => EngineTransition::Starting,
                 Transition::Stopping => EngineTransition::Stopping,
@@ -355,7 +377,7 @@ pub(super) fn rows(platform: EnginePlatform, readings: &Readings) -> Vec<Engine>
                 refusal: refusal(platform, *route, readings.pins, readings.host),
                 placement: slot.placement,
                 progress: slot.progress,
-                failure: slot.failure.map(EngineFailure::from),
+                failure: slot.failure,
                 transition: slot.transition,
                 model: slot.model,
                 // The `engine` action reports it once a launch runs (local-engines.md 11.5).
@@ -365,52 +387,834 @@ pub(super) fn rows(platform: EnginePlatform, readings: &Readings) -> Vec<Engine>
         .collect()
 }
 
+/// The `engine` action's own state of one engine (11.1, 11.2), with copies of what its adapter
+/// reported when it was last free. A snapshot reads only this and the store, so it never waits
+/// for a command that holds the adapter, such as a start that waits ten minutes for readiness.
+#[derive(Default)]
+struct Activity {
+    transition: Option<EngineTransition>,
+    /// Ends the start or rollback in progress. Taken by the first `stop`.
+    stop: Option<watch::Sender<bool>>,
+    install: Option<InstallJob>,
+    failure: Option<EngineFailure>,
+    model: Option<String>,
+    /// The adapter's process state when it was last free; None before the first reading.
+    process: Option<ProcessState>,
+    /// The placement of the saved vLLM profile when the adapter was last free.
+    requested: Option<Placement>,
+    /// The settings of the last Strata start, which its `rollback` starts again: Strata's
+    /// profile names no model.
+    strata: Option<ServingSettings>,
+}
+
+impl Activity {
+    /// An install of the row's build is running.
+    fn installing(&self) -> bool {
+        self.install
+            .as_ref()
+            .is_some_and(|install| install_runs(install.progress().phase))
+    }
+
+    /// Step 5 of 11.2: another command of the engine runs.
+    fn busy(&self) -> bool {
+        self.transition.is_some() || self.installing()
+    }
+
+    /// The slot as the snapshot shows it: the store's state with the action's own.
+    fn slot(&self, inventory: Result<Inventory, Failure>) -> Slot {
+        let process = self.process.clone().unwrap_or(ProcessState::Stopped);
+        let mut slot = Slot::serving(inventory, &process);
+        let progress = self.install.as_ref().map(InstallJob::progress);
+        if self.installing() {
+            slot.install = EngineInstall::Installing;
+        }
+        // A cancelled install reports no failure of its own; the row's is `cancelled` (11.2).
+        let install_failure = progress
+            .as_ref()
+            .and_then(|progress| match progress.phase {
+                InstallPhase::Cancelled => Some(Failure::Cancelled),
+                _ => progress.failure,
+            })
+            .map(EngineFailure::from);
+        Slot {
+            progress,
+            failure: self.failure.clone().or(install_failure).or(slot.failure),
+            transition: self.transition,
+            model: self.model.clone(),
+            ..slot
+        }
+    }
+}
+
+/// One engine's adapter and the action's state beside it. Only the action's blocking tasks lock
+/// the adapter; the snapshot only tries to.
+struct Served<Adapter> {
+    adapter: Arc<Mutex<Adapter>>,
+    activity: Arc<Mutex<Activity>>,
+}
+
+impl<Adapter> Served<Adapter> {
+    fn new(adapter: Adapter) -> Self {
+        Self {
+            adapter: Arc::new(Mutex::new(adapter)),
+            activity: Arc::default(),
+        }
+    }
+
+    fn activity(&self) -> MutexGuard<'_, Activity> {
+        self.activity.lock().expect("engine activity poisoned")
+    }
+}
+
+/// The host that the action checks a command against: its platform, the managed pins and the
+/// vLLM ROCm prerequisites, as the snapshot reads them (11.1).
+pub(super) struct Host {
+    pub(super) platform: Option<EnginePlatform>,
+    pub(super) pins: Pins,
+    pub(super) prerequisites: HostPrerequisites,
+}
+
+/// What the action knows of the row that a command names.
+#[derive(Clone, Copy)]
+struct Row {
+    cpu_fallback: bool,
+    verified: bool,
+    refusal: Option<EngineRefusal>,
+}
+
+/// A fixture row of the test GPU profile (11.2): `verified` on the fake platform, or with
+/// `cpu_fallback`, so that tests reach the adapters. Product code cannot set it.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(super) struct TestRow {
+    pub(super) engine: ServingEngine,
+    pub(super) backend: EngineBackend,
+    pub(super) cpu_fallback: bool,
+    pub(super) verified: bool,
+}
+
+/// A launch the adapter's blocking task runs.
+enum Launch {
+    StrataStart(ServingSettings),
+    StrataRollback(ServingSettings),
+    VllmStart(VllmSettings),
+    VllmRollback(VllmSettings),
+}
+
+/// How a command of the adapter ended: by itself, or by a `stop`.
+enum Ended {
+    Done(Result<(), EngineFailure>),
+    Stopped,
+}
+
+/// The model folders of an engine slot: one folder for each reviewed catalogue name.
+const MODELS: &str = "models";
+/// The Strata run configuration in a model's folder (local-models.md, Strata serving bridge).
+const RUN_CONFIG: &str = "run-config.json";
+/// A shape that splits into every rank count up to 16, the least common multiple of 1 to 16. A
+/// model whose configuration cannot be read is refused as a model by the adapter (11.3), not as
+/// a placement.
+const ANY_SPLIT: ModelShape = ModelShape {
+    attention_heads: 720_720,
+    key_value_heads: None,
+};
+
 /// The Strata and vLLM adapters of the core and the store of their slots (11.1). The `engine`
-/// action (11.2) drives its commands through the same two adapters.
+/// action (11.2) drives its commands through the same two adapters on blocking tasks.
 pub(super) struct Engines {
     store: Store,
-    strata: Mutex<StrataServing>,
-    vllm: Mutex<VllmServing>,
+    /// The folder of the package store's slots, as managed Ollama reads its own.
+    runtimes: PathBuf,
+    packages: Arc<StrataPackages>,
+    strata: Served<StrataServing>,
+    vllm: Served<VllmServing>,
+    #[cfg(test)]
+    test_rows: Mutex<Vec<TestRow>>,
 }
 
 impl Engines {
     pub(super) fn new(platform: &Platform) -> Self {
         Self {
             store: Store::new(platform),
-            strata: Mutex::new(StrataServing::new(platform)),
-            vllm: Mutex::new(VllmServing::new(platform)),
+            runtimes: platform.paths.dirs().data.join("runtimes"),
+            packages: Arc::new(StrataPackages::new(platform)),
+            strata: Served::new(StrataServing::new(platform)),
+            vllm: Served::new(VllmServing::new(platform)),
+            #[cfg(test)]
+            test_rows: Mutex::default(),
         }
     }
 
-    pub(super) fn strata(&self) -> Slot {
-        let process = self
-            .strata
+    /// Adds a fixture row to the test GPU profile (11.2).
+    #[cfg(test)]
+    pub(super) fn test_gpu_profile(&self, row: TestRow) {
+        self.test_rows
             .lock()
-            .expect("Strata serving poisoned")
-            .process();
-        Slot::serving(self.store.inventory(strata::RUNTIME), &process)
+            .expect("test GPU profile poisoned")
+            .push(row);
+    }
+
+    /// Never waits for the adapter: while a command holds it, the copy of its last reading
+    /// stands (11.2).
+    pub(super) fn strata(&self) -> Slot {
+        self.strata
+            .snapshot()
+            .slot(self.store.inventory(strata::RUNTIME))
     }
 
     /// `placement.requested` is the saved profile of the vLLM slot; vLLM reports no devices, so
-    /// `effective` stays null (5.1, Telemetry).
+    /// `effective` stays null (5.1, Telemetry). Never waits for the adapter (11.2).
     pub(super) fn vllm(&self) -> Slot {
-        let mut vllm = self.vllm.lock().expect("vLLM serving poisoned");
-        let process = vllm.process();
-        let placement = vllm
+        let activity = self.vllm.snapshot();
+        let placement = activity.requested.clone().map(|requested| EnginePlacement {
+            requested: Some(requested),
+            effective: None,
+            refusal: None,
+        });
+        Slot {
+            placement,
+            ..activity.slot(self.store.inventory(vllm_serving::RUNTIME))
+        }
+    }
+
+    /// The `engine` action in the order of 11.2. Each refusal returns its error and changes
+    /// nothing; a command that the adapter takes returns at once and runs on a blocking task.
+    pub(super) fn action(
+        &self,
+        runtime: &Handle,
+        host: &Host,
+        engine: ServingEngine,
+        backend: EngineBackend,
+        command: &EngineCommand,
+    ) -> Result<(), Error<ErrorCode>> {
+        // Step 1.
+        let row = self
+            .row(host, engine, backend)
+            .ok_or_else(|| no_row(engine, backend))?;
+        // `stop` and `cancel_install` skip steps 2, 3 and 5: they start nothing.
+        match command {
+            EngineCommand::Stop => {
+                self.stop(runtime, engine);
+                return Ok(());
+            }
+            EngineCommand::CancelInstall => {
+                if let Some(install) = &self.served_activity(engine).install {
+                    install.cancel();
+                }
+                return Ok(());
+            }
+            EngineCommand::Install | EngineCommand::Start { .. } | EngineCommand::Rollback => {}
+        }
+        // Step 2.
+        if let Some(refusal) = row.refusal {
+            return Err(unsupported("local_engine", engine, backend, Some(refusal)));
+        }
+        let (model, given) = match command {
+            EngineCommand::Start { model, placement } => (Some(model.as_str()), placement.clone()),
+            _ => (None, None),
+        };
+        if *command == EngineCommand::Install {
+            // Step 3.
+            if !row.verified && !row.cpu_fallback {
+                return Err(unsupported("gpu_verification", engine, backend, None));
+            }
+            return self.install(runtime, engine);
+        }
+        let pointer = if given.is_some() {
+            "/command/placement"
+        } else {
+            "/command"
+        };
+        let placement = given.unwrap_or_else(|| self.saved_placement(engine));
+        // Step 3.
+        if !row.verified && !(placement.devices.is_empty() && row.cpu_fallback) {
+            return Err(unsupported("gpu_verification", engine, backend, None));
+        }
+        // Step 4, against the cards the platform reads for this launch, as the vLLM adapter
+        // reads them; the empty `devices` of the view does not count.
+        let cards = if placement.devices.is_empty() {
+            Vec::new()
+        } else {
+            runtime.block_on(card_memory())
+        };
+        let folder = match model {
+            Some(model) => self.model_folder(engine, model),
+            None => self.saved_folder(engine),
+        };
+        let shape = match engine {
+            ServingEngine::Vllm => folder
+                .as_ref()
+                .and_then(|folder| fs::read(folder.join("config.json")).ok())
+                .and_then(|config| ModelShape::from_config(&config).ok())
+                .unwrap_or(ANY_SPLIT),
+            ServingEngine::Strata => ANY_SPLIT,
+        };
+        let checked = check_placement(
+            &placement,
+            PlacementRow {
+                backend,
+                cpu_fallback: row.cpu_fallback,
+            },
+            &devices(&cards),
+            shape,
+        )
+        .map_err(|refusal| refused_placement(pointer, engine, backend, refusal))?;
+        // Step 5.
+        let mut activity = self.served_activity(engine);
+        if activity.busy() {
+            return Err(busy());
+        }
+        // Step 6: the settings are checked before the profile is written (11.3).
+        let invalid_model = || {
+            refused_model(
+                if model.is_some() {
+                    "/command/model"
+                } else {
+                    "/command"
+                },
+                engine,
+                backend,
+            )
+        };
+        let launch = match engine {
+            ServingEngine::Strata => {
+                let settings = match model {
+                    Some(model) => folder.map(|folder| ServingSettings {
+                        profile: profile_name(model),
+                        run_config: folder.join(RUN_CONFIG),
+                        parallel: None,
+                        max_queue: None,
+                        queue_timeout_seconds: None,
+                    }),
+                    None => activity.strata.clone(),
+                }
+                .filter(|settings| settings.saved_profile().is_ok())
+                .ok_or_else(invalid_model)?;
+                if model.is_some() {
+                    Launch::StrataStart(settings)
+                } else {
+                    Launch::StrataRollback(settings)
+                }
+            }
+            ServingEngine::Vllm => {
+                let name = match model {
+                    Some(model) => Some(model.to_owned()),
+                    None => self.saved_profile().map(|profile| profile.model),
+                };
+                let settings = name
+                    .zip(folder)
+                    .map(|(model, model_directory)| VllmSettings {
+                        model,
+                        model_directory,
+                        backend,
+                        requested: placement,
+                        placement: checked,
+                        tool_parser: None,
+                    })
+                    .filter(|settings| {
+                        settings.saved_profile().is_ok() && settings.needed_per_card().is_ok()
+                    })
+                    .ok_or_else(invalid_model)?;
+                if model.is_some() {
+                    Launch::VllmStart(settings)
+                } else {
+                    Launch::VllmRollback(settings)
+                }
+            }
+        };
+        let (transition, model) = match &launch {
+            Launch::StrataStart(settings) => {
+                activity.strata = Some(settings.clone());
+                (EngineTransition::Starting, model.map(str::to_owned))
+            }
+            Launch::VllmStart(settings) => {
+                (EngineTransition::Starting, Some(settings.model.clone()))
+            }
+            Launch::StrataRollback(_) => (EngineTransition::RollingBack, activity.model.clone()),
+            Launch::VllmRollback(settings) => {
+                (EngineTransition::RollingBack, Some(settings.model.clone()))
+            }
+        };
+        let (stop_sender, stop) = watch::channel(false);
+        activity.failure = None;
+        activity.install = None;
+        activity.transition = Some(transition);
+        activity.stop = Some(stop_sender);
+        activity.model = model;
+        drop(activity);
+        self.launch(runtime, launch, stop);
+        Ok(())
+    }
+
+    /// The row of `engine` and `backend` on the host: a fixture row of the test GPU profile, or
+    /// the row of section 3 with its refusal (2.4). None is step 1 of 11.2. No row of section 3
+    /// is `verified` in 24-B.
+    fn row(&self, host: &Host, engine: ServingEngine, backend: EngineBackend) -> Option<Row> {
+        #[cfg(test)]
+        if let Some(row) = self
+            .test_rows
+            .lock()
+            .expect("test GPU profile poisoned")
+            .iter()
+            .find(|row| row.engine == engine && row.backend == backend)
+        {
+            return Some(Row {
+                cpu_fallback: row.cpu_fallback,
+                verified: row.verified,
+                refusal: None,
+            });
+        }
+        let platform = host.platform?;
+        let id = engine_id(engine);
+        let route = routes(platform)
+            .iter()
+            .find(|route| route.engine == id && route.backend == Some(backend))?;
+        Some(Row {
+            cpu_fallback: route.cpu_fallback,
+            verified: false,
+            refusal: refusal(platform, *route, host.pins, host.prerequisites),
+        })
+    }
+
+    fn served_activity(&self, engine: ServingEngine) -> MutexGuard<'_, Activity> {
+        match engine {
+            ServingEngine::Strata => self.strata.activity(),
+            ServingEngine::Vllm => self.vllm.activity(),
+        }
+    }
+
+    /// The saved placement: the vLLM profile's, as the snapshot last read it. Strata's profile
+    /// has none (11.1), and without a saved one the launch lists no devices.
+    fn saved_placement(&self, engine: ServingEngine) -> Placement {
+        let saved = match engine {
+            ServingEngine::Vllm => self.vllm.activity().requested.clone(),
+            ServingEngine::Strata => None,
+        };
+        saved.unwrap_or(Placement {
+            devices: Vec::new(),
+            tensor_parallel: None,
+        })
+    }
+
+    /// The saved vLLM profile, read from the slot without the adapter.
+    fn saved_profile(&self) -> Option<SavedProfile> {
+        let profile = self
+            .runtimes
+            .join(vllm_serving::RUNTIME)
+            .join(vllm_serving::PROFILE);
+        serde_json::from_slice(&fs::read(profile).ok()?).ok()
+    }
+
+    /// The folder of the model that a `rollback` starts again.
+    fn saved_folder(&self, engine: ServingEngine) -> Option<PathBuf> {
+        match engine {
+            ServingEngine::Vllm => self.saved_profile().map(|profile| profile.model_directory),
+            ServingEngine::Strata => self
+                .strata
+                .activity()
+                .strata
+                .as_ref()
+                .and_then(|settings| settings.run_config.parent().map(Path::to_path_buf)),
+        }
+    }
+
+    /// The folder of a reviewed catalogue name that this engine serves, in the engine's slot;
+    /// None for another name (local-engines.md 4).
+    fn model_folder(&self, engine: ServingEngine, model: &str) -> Option<PathBuf> {
+        let served_by = match engine {
+            ServingEngine::Strata => "Strata",
+            ServingEngine::Vllm => "vLLM",
+        };
+        reviewed::CATALOGUE
+            .models
+            .iter()
+            .any(|entry| entry.name == model && entry.engine.as_deref() == Some(served_by))
+            .then(|| {
+                self.runtimes
+                    .join(slot_name(engine))
+                    .join(MODELS)
+                    .join(model)
+            })
+    }
+
+    /// Installs the reviewed build of the row's backend through the package store, with progress
+    /// and `cancel_install`, as for the managed runtime (11.2, step 6).
+    fn install(&self, runtime: &Handle, engine: ServingEngine) -> Result<(), Error<ErrorCode>> {
+        let mut activity = self.served_activity(engine);
+        if activity.busy() {
+            return Err(busy());
+        }
+        activity.failure = None;
+        activity.install = None;
+        match engine {
+            ServingEngine::Strata => match self.packages.stage(runtime) {
+                Ok(install) => activity.install = Some(install),
+                Err(failure) => activity.failure = Some(failure.into()),
+            },
+            // Core pins no reviewed vLLM download yet: the ROCm package is qualified on its
+            // host (local-models.md, vLLM ROCm qualification package).
+            ServingEngine::Vllm => activity.failure = Some(Failure::Unqualified.into()),
+        }
+        Ok(())
+    }
+
+    /// `stop` during a start or rollback ends it as `stop_start` does for managed Ollama: the
+    /// waiting command stops the child and reports no failure. While a stop runs it changes
+    /// nothing. Otherwise it is an ordinary stop of the adapter (11.2).
+    fn stop(&self, runtime: &Handle, engine: ServingEngine) {
+        let mut activity = self.served_activity(engine);
+        if activity.transition.is_some() {
+            if let Some(stop) = activity.stop.take() {
+                let _ = stop.send(true);
+                activity.transition = Some(EngineTransition::Stopping);
+            }
+            return;
+        }
+        activity.transition = Some(EngineTransition::Stopping);
+        activity.failure = None;
+        drop(activity);
+        match engine {
+            ServingEngine::Strata => self.strata.run(runtime, None, |_| Ended::Stopped),
+            ServingEngine::Vllm => self.vllm.run(runtime, None, |_| Ended::Stopped),
+        }
+    }
+
+    /// Runs a launch on a blocking task that holds the adapter until it ends. A `stop` ends a
+    /// launch that waits; the child is then stopped as an ordinary stop does it (11.2).
+    fn launch(&self, runtime: &Handle, launch: Launch, stop: watch::Receiver<bool>) {
+        let handle = runtime.clone();
+        match launch {
+            Launch::StrataStart(settings) => {
+                let packages = self.packages.clone();
+                self.strata
+                    .run(runtime, Some(stop.clone()), move |adapter| {
+                        until_stop(&handle, &stop, strata_start(adapter, &packages, &settings))
+                    });
+            }
+            Launch::StrataRollback(settings) => {
+                let packages = self.packages.clone();
+                self.strata
+                    .run(runtime, Some(stop.clone()), move |adapter| {
+                        until_stop(
+                            &handle,
+                            &stop,
+                            strata_rollback(adapter, &packages, &settings),
+                        )
+                    });
+            }
+            Launch::VllmStart(settings) => {
+                self.vllm.run(runtime, Some(stop.clone()), move |adapter| {
+                    until_stop(&handle, &stop, async {
+                        adapter.start(&settings).await.map_err(vllm_failure)
+                    })
+                });
+            }
+            Launch::VllmRollback(settings) => {
+                self.vllm.run(runtime, Some(stop.clone()), move |adapter| {
+                    until_stop(&handle, &stop, async {
+                        adapter.rollback(&settings).await.map_err(vllm_failure)
+                    })
+                });
+            }
+        }
+    }
+}
+
+/// What the action needs of an adapter besides its launches.
+trait Adapter: Send + 'static {
+    fn stop_now(&mut self) -> Result<(), EngineFailure>;
+    /// Copies what the snapshot shows of the adapter into the activity.
+    fn read(&mut self, activity: &mut Activity);
+}
+
+impl Adapter for StrataServing {
+    fn stop_now(&mut self) -> Result<(), EngineFailure> {
+        self.stop().map_err(strata_failure)
+    }
+
+    fn read(&mut self, activity: &mut Activity) {
+        activity.process = Some(self.process());
+    }
+}
+
+impl Adapter for VllmServing {
+    fn stop_now(&mut self) -> Result<(), EngineFailure> {
+        self.stop().map_err(vllm_failure)
+    }
+
+    fn read(&mut self, activity: &mut Activity) {
+        activity.process = Some(self.process());
+        activity.requested = self
             .saved_profile()
             .ok()
             .flatten()
-            .map(|profile| EnginePlacement {
-                requested: Some(profile.placement),
-                effective: None,
-                refusal: None,
-            });
-        drop(vllm);
-        Slot {
-            placement,
-            ..Slot::serving(self.store.inventory(vllm_serving::RUNTIME), &process)
-        }
+            .map(|profile| profile.placement);
     }
+}
+
+impl<A: Adapter> Served<A> {
+    /// The snapshot's reading: the adapter's own when it is free, else the copy.
+    fn snapshot(&self) -> MutexGuard<'_, Activity> {
+        let mut activity = self.activity();
+        if let Ok(mut adapter) = self.adapter.try_lock() {
+            adapter.read(&mut activity);
+        }
+        activity
+    }
+
+    /// Runs `command` on a blocking task that holds the adapter, then ends the command. The
+    /// activity's lock settles a `stop` that meets the end of a launch: it is seen here, or it
+    /// finds no transition and is an ordinary stop.
+    fn run(
+        &self,
+        runtime: &Handle,
+        stop: Option<watch::Receiver<bool>>,
+        command: impl FnOnce(&mut A) -> Ended + Send + 'static,
+    ) {
+        let (adapter, activity) = (self.adapter.clone(), self.activity.clone());
+        runtime.spawn_blocking(move || {
+            let mut adapter = adapter.lock().expect("engine adapter poisoned");
+            let ended = command(&mut adapter);
+            let mut stopping = matches!(ended, Ended::Stopped);
+            let mut result = match ended {
+                Ended::Done(result) => result,
+                Ended::Stopped => adapter.stop_now(),
+            };
+            let mut current = activity.lock().expect("engine activity poisoned");
+            if !stopping && stop.as_ref().is_some_and(|stop| *stop.borrow()) {
+                drop(current);
+                result = adapter.stop_now();
+                stopping = true;
+                current = activity.lock().expect("engine activity poisoned");
+            }
+            adapter.read(&mut current);
+            current.transition = None;
+            current.stop = None;
+            current.failure = result.err();
+            if current.failure.is_some() || stopping {
+                current.model = None;
+            }
+        });
+    }
+}
+
+/// Waits for `launch` unless `stop` turns true first. Dropping the launch stops the child it
+/// started and publishes no build (`Supervisor::start`).
+fn until_stop(
+    handle: &Handle,
+    stop: &watch::Receiver<bool>,
+    launch: impl Future<Output = Result<(), EngineFailure>>,
+) -> Ended {
+    let mut stop = stop.clone();
+    handle.block_on(async move {
+        tokio::select! {
+            biased;
+            Ok(_) = stop.wait_for(|stop| *stop) => Ended::Stopped,
+            result = launch => Ended::Done(result),
+        }
+    })
+}
+
+/// Starts the staged tuple when the slot has one, else the active one. When the staged tuple does
+/// not become ready, the active one starts again and the first failure is returned
+/// (local-engines.md 4).
+async fn strata_start(
+    adapter: &mut StrataServing,
+    packages: &StrataPackages,
+    settings: &ServingSettings,
+) -> Result<(), EngineFailure> {
+    let staged = packages.inventory().map_err(EngineFailure::from)?.staged;
+    let Some(staged) = staged else {
+        return adapter.start(settings).await.map_err(strata_failure);
+    };
+    adapter.stop().map_err(strata_failure)?;
+    packages
+        .select_staged(&staged)
+        .map_err(EngineFailure::from)?;
+    restore_on_failure(adapter, packages, settings).await
+}
+
+/// Starts the previous tuple with the last settings; when it does not become ready, the active
+/// one starts again and the first failure is returned (local-engines.md 4).
+async fn strata_rollback(
+    adapter: &mut StrataServing,
+    packages: &StrataPackages,
+    settings: &ServingSettings,
+) -> Result<(), EngineFailure> {
+    adapter.stop().map_err(strata_failure)?;
+    packages.rollback().map_err(EngineFailure::from)?;
+    restore_on_failure(adapter, packages, settings).await
+}
+
+async fn restore_on_failure(
+    adapter: &mut StrataServing,
+    packages: &StrataPackages,
+    settings: &ServingSettings,
+) -> Result<(), EngineFailure> {
+    let result = adapter.start(settings).await.map_err(strata_failure);
+    if result.is_err() && adapter.stop().is_ok() && packages.rollback().is_ok() {
+        // The owner needs the reason of the first launch, not this second outcome.
+        let _ = adapter.start(settings).await;
+    }
+    result
+}
+
+/// The Strata errors on the wire (local-engines.md 11.3). The bridge's own reason stays out,
+/// since its sentences can name local paths.
+fn strata_failure(error: StrataError) -> EngineFailure {
+    EngineFailure::from(match error {
+        StrataError::Runtime { failure } => failure,
+        StrataError::Bridge {
+            error: BridgeError::Timeout,
+        }
+        | StrataError::NotServing => Failure::Readiness,
+        StrataError::Bridge { .. }
+        | StrataError::EngineMismatch
+        // Settings are checked before the launch; answers are not this action's.
+        | StrataError::InvalidSettings
+        | StrataError::Request
+        | StrataError::Interrupted => Failure::Process,
+    })
+}
+
+/// The vLLM errors on the wire, the two memory refusals with their fields (local-engines.md
+/// 11.3).
+fn vllm_failure(error: ServingError) -> EngineFailure {
+    match error {
+        ServingError::GpuMemoryShortage {
+            device,
+            required,
+            required_is_estimate,
+            available,
+            total,
+        } => EngineFailure::GpuMemory(GpuMemoryRefusal::GpuMemoryShortage {
+            device,
+            required,
+            required_is_estimate,
+            available,
+            total,
+        }),
+        ServingError::GpuMemoryUnknown { device } => {
+            EngineFailure::GpuMemory(GpuMemoryRefusal::GpuMemoryUnknown { device })
+        }
+        ServingError::Runtime { failure } => failure.into(),
+        ServingError::NotServing => Failure::Readiness.into(),
+        ServingError::EngineMismatch
+        // Settings are checked before the launch; answers are not this action's.
+        | ServingError::InvalidSettings
+        | ServingError::Request
+        | ServingError::Interrupted => Failure::Process.into(),
+    }
+}
+
+/// The cards as devices of 2.2, with the backends each driver runs (2.2: one Radeon lists `rocm`,
+/// `hip` and `vulkan`).
+fn devices(cards: &[CardMemory]) -> Vec<Device> {
+    cards
+        .iter()
+        .map(|card| Device {
+            id: card.id.clone(),
+            backends: match card.driver {
+                CardDriver::Amdgpu => {
+                    vec![
+                        EngineBackend::Rocm,
+                        EngineBackend::Hip,
+                        EngineBackend::Vulkan,
+                    ]
+                }
+                CardDriver::Nvidia => vec![EngineBackend::Cuda13, EngineBackend::Vulkan],
+            },
+            name: card.id.clone(),
+            total_bytes: card.memory.map_or(0, |memory| memory.total_bytes),
+            available_bytes: card.memory.map(|memory| memory.available_bytes),
+            unified: false,
+        })
+        .collect()
+}
+
+/// A Strata profile name from a catalogue name: lowercase letters, digits, `-` and `_`.
+fn profile_name(model: &str) -> String {
+    model
+        .chars()
+        .map(|character| match character.to_ascii_lowercase() {
+            lower @ ('a'..='z' | '0'..='9' | '-' | '_') => lower,
+            _ => '-',
+        })
+        .collect()
+}
+
+fn engine_id(engine: ServingEngine) -> EngineId {
+    match engine {
+        ServingEngine::Strata => EngineId::Strata,
+        ServingEngine::Vllm => EngineId::Vllm,
+    }
+}
+
+fn slot_name(engine: ServingEngine) -> &'static str {
+    match engine {
+        ServingEngine::Strata => strata::RUNTIME,
+        ServingEngine::Vllm => vllm_serving::RUNTIME,
+    }
+}
+
+/// The code of a refusal, as the error details name it.
+fn code(refusal: impl Serialize) -> Value {
+    serde_json::to_value(refusal)
+        .ok()
+        .and_then(|mut value| value.get_mut("code").map(Value::take))
+        .unwrap_or(Value::Null)
+}
+
+fn unsupported(
+    what: &str,
+    engine: ServingEngine,
+    backend: EngineBackend,
+    refusal: Option<EngineRefusal>,
+) -> Error<ErrorCode> {
+    let mut details = json!({"what": what, "engine": engine, "backend": backend});
+    let message = match refusal {
+        Some(refusal) => {
+            details["refusal"] = code(refusal);
+            "This local engine cannot run here"
+        }
+        None if what == "gpu_verification" => "This engine is not verified on a GPU yet",
+        None => "This local engine cannot run here",
+    };
+    ipc::error(ErrorCode::Unsupported, message, false, details)
+}
+
+/// Step 1 of 11.2: no row of section 3 for the engine and backend on this platform.
+pub(super) fn no_row(engine: ServingEngine, backend: EngineBackend) -> Error<ErrorCode> {
+    unsupported("local_engine", engine, backend, None)
+}
+
+fn refused_placement(
+    pointer: &str,
+    engine: ServingEngine,
+    backend: EngineBackend,
+    refusal: PlacementRefusal,
+) -> Error<ErrorCode> {
+    ipc::error(
+        ErrorCode::InvalidArgument,
+        "This placement cannot start here",
+        false,
+        json!({
+            "pointer": pointer,
+            "what": "placement",
+            "engine": engine,
+            "backend": backend,
+            "refusal": code(refusal),
+        }),
+    )
+}
+
+fn refused_model(pointer: &str, engine: ServingEngine, backend: EngineBackend) -> Error<ErrorCode> {
+    ipc::error(
+        ErrorCode::InvalidArgument,
+        "Select a reviewed model that this engine can serve",
+        false,
+        json!({"pointer": pointer, "what": "model", "engine": engine, "backend": backend}),
+    )
 }
 
 #[cfg(test)]

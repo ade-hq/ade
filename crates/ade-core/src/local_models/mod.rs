@@ -258,16 +258,25 @@ impl Registry {
         action: &Action,
     ) -> Result<View, Error<ErrorCode>> {
         if let Action::Engine {
-            engine, backend, ..
+            engine,
+            backend,
+            command,
         } = action
         {
-            // No serving engine has an adapter yet, so nothing is changed (local-engines.md 4).
-            return Err(ipc::error(
-                ErrorCode::Unsupported,
-                "This local engine is not available yet",
-                false,
-                json!({"what": "local_engine", "engine": engine, "backend": backend}),
-            ));
+            let Some(engines) = &self.engines else {
+                return Err(engines::no_row(*engine, *backend));
+            };
+            let host = engines::Host {
+                platform: engines::host_platform(),
+                pins: Pins {
+                    ollama: self.managed.is_some(),
+                    llama: self.llama.is_some(),
+                },
+                prerequisites: self.lock().rocm,
+            };
+            // The engine's own activity answers `busy` (local-engines.md 11.2, step 5).
+            engines.action(runtime, &host, *engine, *backend, command)?;
+            return Ok(self.view());
         }
         let _command = self.commands.try_lock().map_err(|_| busy())?;
         if let Action::Llama { command } = action {

@@ -125,7 +125,7 @@ pub struct ServingSettings {
 
 impl ServingSettings {
     /// Strata's saved profile, version 1. The address is always loopback on a free port.
-    fn saved_profile(&self) -> Result<Value, ServingError> {
+    pub(crate) fn saved_profile(&self) -> Result<Value, ServingError> {
         let mut name = self.profile.bytes();
         let valid_name = self.profile.len() <= 64
             && name.next().is_some_and(|first| first.is_ascii_lowercase())

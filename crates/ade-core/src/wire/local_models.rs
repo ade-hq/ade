@@ -17,7 +17,7 @@ pub enum Action {
     Llama {
         command: LlamaCommand,
     },
-    /// Refused with `unsupported` until the adapter of that engine exists (local-engines.md 4).
+    /// Answered in the order of local-engines.md 11.2, through the engine's adapter.
     Engine {
         engine: ServingEngine,
         /// The row: Strata on Windows has a `hip` and a `cuda13` row.

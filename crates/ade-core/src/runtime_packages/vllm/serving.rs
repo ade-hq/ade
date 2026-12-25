@@ -35,7 +35,7 @@ use crate::wire::local_models::{EngineBackend, Placement};
 /// The slot of the vLLM package in the package store.
 pub const RUNTIME: &str = "vllm";
 /// The saved profile, owner-only, in the slot (local-engines.md 5.1).
-const PROFILE: &str = "profile.json";
+pub(crate) const PROFILE: &str = "profile.json";
 const PROFILE_SCHEMA: u32 = 1;
 const STATE: &str = "state";
 const RUNTIME_PREFIX: &str = "runtime-";
@@ -92,7 +92,7 @@ pub struct SavedProfile {
 impl VllmSettings {
     /// Errors: `InvalidSettings` for an empty or overlong name, a name with control characters,
     /// or a model folder that is not an absolute path to a folder.
-    fn saved_profile(&self) -> Result<SavedProfile, ServingError> {
+    pub(crate) fn saved_profile(&self) -> Result<SavedProfile, ServingError> {
         let valid_name = !self.model.is_empty()
             && self.model.len() <= MODEL_NAME_LIMIT
             && !self.model.chars().any(char::is_control);
@@ -109,7 +109,7 @@ impl VllmSettings {
 
     /// What the model needs on each chosen card; None on the CPU path. Errors: `InvalidSettings`
     /// for a model folder without readable weights or configuration.
-    fn needed_per_card(&self) -> Result<Option<u64>, ServingError> {
+    pub(crate) fn needed_per_card(&self) -> Result<Option<u64>, ServingError> {
         match self.placement.mask {
             DeviceMask::Cpu => Ok(None),
             DeviceMask::Cards(_) => {
