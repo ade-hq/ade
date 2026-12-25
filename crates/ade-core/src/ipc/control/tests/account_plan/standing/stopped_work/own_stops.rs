@@ -437,7 +437,7 @@ async fn a_person_resumes_a_refused_new_session_on_the_account_that_the_move_lef
 /// client keeps it by itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_new_session_of_a_persons_own_gives_no_account_to_resume_on() {
-    let (core, _pair, worker) = told_at_the_share_without_a_start(NoStart::AccountFull, true).await;
+    let (core, pair, worker) = told_at_the_share_without_a_start(NoStart::AccountFull, true).await;
     under_lock(&core, || {
         let order = "UPDATE role_handovers SET op_id = ?1";
         let changed = core.db().execute(order, [Uuid::now_v7().to_string()]);
