@@ -108,9 +108,7 @@ test("ADE-800 shows the last reply and keeps the draft in view at 800×600 @webk
   await expect(reply).toBeInViewport({ ratio: 1 });
 });
 
-test("ADE-800 reveals the selected terminal among wrapped tabs on a phone @webkit", async ({
-  page,
-}) => {
+async function openLateTab(page: Page, width: number, height: number) {
   const role = terminals.find((item) => item.id === workerTerminal);
   if (!role?.agent) throw new Error("Missing role fixture");
   // An address can select a tab several rows below the fold without a click.
@@ -124,7 +122,7 @@ test("ADE-800 reveals the selected terminal among wrapped tabs on a phone @webki
     accounts: undefined,
     agent: undefined,
   }));
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width, height });
   await addControlCore(page, {
     available: true,
     approvals: [],
@@ -139,10 +137,32 @@ test("ADE-800 reveals the selected terminal among wrapped tabs on a phone @webki
   const selected = strip.getByRole("tab", { selected: true });
   await expect(selected).toHaveAttribute("data-terminal", workerTerminal);
   await expect(strip.getByRole("tab")).toHaveCount(shells.length + 1);
+  return { strip, selected };
+}
+
+test("ADE-800 reveals the selected terminal among wrapped tabs on a phone @webkit", async ({
+  page,
+}) => {
+  const { strip, selected } = await openLateTab(page, 390, 844);
   expect(
     await strip.evaluate((row) => row.getBoundingClientRect().height),
   ).toBeGreaterThan(844);
   await expect(selected).toBeInViewport({ ratio: 1 });
+});
+
+test("ADE-800 keeps the selected tab visible when the window drops to 800×600 @webkit", async ({
+  page,
+}) => {
+  const { strip, selected } = await openLateTab(page, 800, 900);
+  await expect(strip).toHaveCSS("flex-wrap", "wrap");
+  await expect(selected).toBeInViewport({ ratio: 1 });
+  expect(await strip.evaluate((row) => row.scrollLeft)).toBe(0);
+
+  await page.setViewportSize({ width: 800, height: 600 });
+  await expect(strip).toHaveCSS("flex-wrap", "nowrap");
+  await expect(selected).toHaveAttribute("data-terminal", workerTerminal);
+  await expect(selected).toBeInViewport({ ratio: 1 });
+  expect(await strip.evaluate((row) => row.scrollLeft)).toBeGreaterThan(0);
 });
 
 test("ADE-800 keeps the long selected name and both tab controls on one line at 800×600 @webkit", async ({
