@@ -38,8 +38,8 @@ struct Stopped {
     record: Value,
 }
 
-/// `ahead`: how far the reset of the first account is.
-async fn stopped_at(bound: Bound, confirm_ms: u32, ahead: i64, mortal: bool) -> Stopped {
+/// The reset of the first account comes when the case says so.
+async fn stopped_at(bound: Bound, confirm_ms: u32, mortal: bool) -> Stopped {
     let mut core = one_try_at_a_time(confirm_ms);
     if mortal {
         Mortal::install(&mut core);
@@ -50,7 +50,7 @@ async fn stopped_at(bound: Bound, confirm_ms: u32, ahead: i64, mortal: bool) -> 
     let recovery = json!({"role_id": worker.started["role"]["id"], "on_reboot": false,
         "on_reset": true, "on_crash": true, "authority": "ade", "expect_revision": 0});
     ok(&owner.req("role.recovery.set", recovery).await);
-    let reset = now() + ahead;
+    let reset = far_reset();
     let (moves, share, used) = match bound {
         Bound::Share => (true, Some(50), 60),
         Bound::Vendor => (false, None, 100),
@@ -78,13 +78,18 @@ async fn stopped_at(bound: Bound, confirm_ms: u32, ahead: i64, mortal: bool) -> 
 }
 
 impl Stopped {
-    /// The first account's reset passes and it has room.
-    async fn reset_passes(&self) {
+    /// The first account's reset passes and it has room. A record that named that reset names the
+    /// time at which it came.
+    async fn reset_passes(&mut self) {
         let later = now() + 300 * MINUTE;
-        past_reset(&self.core, self.reset, || {
+        let came = past_reset(&self.core, self.reset, || {
             self.pair.first.reading(&self.core, 20, later);
         })
         .await;
+        if self.record["until"] == json!(timestamp(self.reset)) {
+            self.record["until"] = json!(timestamp(came));
+        }
+        self.reset = came;
     }
 
     /// The record without these fields.
@@ -121,7 +126,7 @@ async fn written_off_once(core: &Core) {
 /// Event: the client of a try ends at its start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_try_at_a_share_stop_says_that_stop_again() {
-    let mut at = stopped_at(Bound::Share, 5000, 10_000, false).await;
+    let mut at = stopped_at(Bound::Share, 5000, false).await;
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
     written_off_once(&at.core).await;
@@ -135,7 +140,7 @@ async fn a_failed_try_at_a_share_stop_says_that_stop_again() {
 /// Event: the client of a try stays and never shows its session, and adehq stops it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_try_that_shows_no_session_says_that_stop_again() {
-    let at = stopped_at(Bound::Share, 1000, 10_000, false).await;
+    let mut at = stopped_at(Bound::Share, 1000, false).await;
     ends_at_its_start(&at.core, Some(1));
     at.reset_passes().await;
     written_off_once(&at.core).await;
@@ -145,7 +150,7 @@ async fn a_try_that_shows_no_session_says_that_stop_again() {
 /// Event: the client's program is gone between the choice of the try and its start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_try_that_does_not_start_says_that_stop_again() {
-    let at = stopped_at(Bound::Share, 5000, 10_000, false).await;
+    let at = stopped_at(Bound::Share, 5000, false).await;
     past_reset(&at.core, at.reset, || {}).await;
     let launch_lock = at.core.service().before_launch(&at.pair.first.id);
     {
@@ -171,7 +176,7 @@ async fn a_try_that_does_not_start_says_that_stop_again() {
 /// Event: the core is restarted while a try waits for its session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_try_at_a_share_stop_cut_by_a_restart_says_that_stop_again() {
-    let mut at = stopped_at(Bound::Share, 15_000, 10_000, false).await;
+    let mut at = stopped_at(Bound::Share, 15_000, false).await;
     let starts = ends_at_its_start(&at.core, Some(1));
     at.reset_passes().await;
     wait("the try", || {
@@ -198,7 +203,7 @@ async fn tries_before_the_reset_keep_the_reason_and_its_time() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_try_at_a_vendor_limit_says_the_limit_again() {
-    let mut at = stopped_at(Bound::Vendor, 5000, 10_000, false).await;
+    let mut at = stopped_at(Bound::Vendor, 5000, false).await;
     assert_eq!(at.record["reason"], "at_limit", "{}", at.record);
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
@@ -211,7 +216,7 @@ async fn a_failed_try_at_a_vendor_limit_says_the_limit_again() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_try_at_a_vendor_limit_cut_by_a_restart_says_the_limit_again() {
-    let mut at = stopped_at(Bound::Vendor, 15_000, 10_000, false).await;
+    let mut at = stopped_at(Bound::Vendor, 15_000, false).await;
     let starts = ends_at_its_start(&at.core, Some(1));
     at.reset_passes().await;
     wait("the try", || {
@@ -226,7 +231,7 @@ async fn a_try_at_a_vendor_limit_cut_by_a_restart_says_the_limit_again() {
 /// Event: the one notice after the reset has been given, and a try fails after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_try_after_the_reset_was_told_tells_nothing_more() {
-    let at = stopped_at(Bound::Vendor, 5000, 10_000, false).await;
+    let mut at = stopped_at(Bound::Vendor, 5000, false).await;
     under_lock(&at.core, || {
         let told = "UPDATE task_assignments
              SET worker_ended = json_set(worker_ended, '$.wait_over', json('true'))
@@ -234,10 +239,10 @@ async fn a_failed_try_after_the_reset_was_told_tells_nothing_more() {
         let told = at.core.db().execute(told, [&at.worker.work.task]);
         assert_eq!(told.unwrap(), 1);
     });
-    let mut record = at.record.clone();
-    record["wait_over"] = json!(true);
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
+    let mut record = at.record.clone();
+    record["wait_over"] = json!(true);
     written_off_once(&at.core).await;
     at.says(&record);
 }
@@ -245,7 +250,7 @@ async fn a_failed_try_after_the_reset_was_told_tells_nothing_more() {
 /// Event: the agent stands with no account that could take it, and a try fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_try_of_an_agent_without_an_account_says_so_again() {
-    let at = stopped_at(Bound::NoAccount, 5000, 10_000, false).await;
+    let mut at = stopped_at(Bound::NoAccount, 5000, false).await;
     assert_eq!(at.record["reason"], "no_account", "{}", at.record);
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
@@ -297,7 +302,7 @@ async fn a_try_after_a_crash_cut_by_a_restart_says_exited_again() {
 /// next try, which the recovery begins at once, fails. The record says that end, not the stop before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_attempt_that_ends_within_its_watch_says_exited() {
-    let at = stopped_at(Bound::Share, 5000, 10_000, true).await;
+    let mut at = stopped_at(Bound::Share, 5000, true).await;
     at.reset_passes().await;
     let next = last_launch(&at.core);
     let current = json!({"id": at.worker.terminal["id"], "generation": 2});
@@ -340,7 +345,7 @@ async fn an_attempt_that_ends_within_its_watch_says_exited() {
 /// Event: the person stops the agent while a try waits for its session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persons_stop_during_a_try_is_that_persons_stop() {
-    let mut at = stopped_at(Bound::Share, 15_000, 10_000, false).await;
+    let mut at = stopped_at(Bound::Share, 15_000, false).await;
     let starts = ends_at_its_start(&at.core, Some(1));
     at.reset_passes().await;
     wait("the try", || {
@@ -363,7 +368,7 @@ async fn a_persons_stop_during_a_try_is_that_persons_stop() {
 /// Event: all three tries fail, and the recovery gives up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_that_gives_up_says_the_stop_and_promises_nothing() {
-    let at = stopped_at(Bound::Share, 5000, 10_000, false).await;
+    let mut at = stopped_at(Bound::Share, 5000, false).await;
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
     for tries in 1..3 {
@@ -380,7 +385,7 @@ async fn a_recovery_that_gives_up_says_the_stop_and_promises_nothing() {
 /// Event: a try fails, and the client's program is gone before the next one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_that_gives_up_without_a_client_says_the_stop() {
-    let at = stopped_at(Bound::Share, 5000, 10_000, false).await;
+    let mut at = stopped_at(Bound::Share, 5000, false).await;
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
     written_off_once(&at.core).await;
@@ -399,7 +404,7 @@ async fn a_recovery_that_gives_up_without_a_client_says_the_stop() {
 /// Event: a try fails after the reset, and then both accounts are full until a later one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_time_learnt_after_a_failed_try_follows_into_the_record() {
-    let at = stopped_at(Bound::Share, 5000, 10_000, false).await;
+    let mut at = stopped_at(Bound::Share, 5000, false).await;
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
     written_off_once(&at.core).await;
@@ -421,7 +426,7 @@ async fn a_time_learnt_after_a_failed_try_follows_into_the_record() {
 /// Event: the project is paused while the agent waits for its reset.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_that_waits_on_a_paused_project_keeps_the_record() {
-    let at = stopped_at(Bound::Share, 5000, 10_000, false).await;
+    let mut at = stopped_at(Bound::Share, 5000, false).await;
     at.core.pause_project(&at.pair.project);
     at.reset_passes().await;
     wait("the wait for the pause", || {
@@ -462,7 +467,7 @@ async fn an_agent_whose_account_left_the_plan_is_not_tried() {
 /// on the other account fails. The reset of the removed account brings nothing back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_try_after_the_account_left_the_plan_names_no_time_of_it() {
-    let at = stopped_at(Bound::Share, 5000, 60 * MINUTE, false).await;
+    let at = stopped_at(Bound::Share, 5000, false).await;
     ends_at_its_start(&at.core, None);
     plan(
         &at.core,

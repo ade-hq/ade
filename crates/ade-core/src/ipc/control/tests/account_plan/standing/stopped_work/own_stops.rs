@@ -528,6 +528,9 @@ pub(super) fn reset_comes(core: &Core, reset: i64) -> i64 {
             );
             named += db.execute(&moved, [&was, &is]).unwrap();
         }
+        let copy = "UPDATE task_events SET data = replace(data, ?1, ?2)
+                    WHERE kind = 'session_changed' AND instr(data, ?1) > 0";
+        db.execute(copy, [&was, &is]).unwrap();
         assert!(named > 0, "no stored place names that reset");
         at
     })
@@ -805,13 +808,14 @@ async fn an_agent_whose_third_try_is_written_off_after_the_reset_still_comes_bac
 
 /// The first account's reset has passed: `readings` says what has been read since, and the recovery
 /// looks again.
-async fn past_reset(core: &Core, reset: i64, readings: impl FnOnce()) {
-    reset_comes(core, reset);
+async fn past_reset(core: &Core, reset: i64, readings: impl FnOnce()) -> i64 {
+    let came = reset_comes(core, reset);
     tokio::time::sleep(Duration::from_millis(500)).await;
     under_lock(core, || {
         readings();
         looks_again(core);
     });
+    came
 }
 
 /// The recovery looks now. Call it under the store's lock.
