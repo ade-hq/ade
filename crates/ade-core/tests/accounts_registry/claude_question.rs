@@ -1296,3 +1296,35 @@ fn a_closed_login_tab_keeps_the_numbers_its_own_question_just_gave() {
     assert_eq!(millis(&row["limits"]["read_at"]), claude.given());
     assert_ne!(row["limits"]["read_at"], old["read_at"]);
 }
+
+#[test]
+fn a_successful_login_asks_for_new_numbers_without_a_manual_read() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    let old = limits(&mut fx, &id);
+    assert_eq!(old["windows"][0]["used_percent"], 25);
+    let given = millis(&old["read_at"]);
+    assert_eq!(given, claude.given());
+    let questions = claude.count("question");
+    let statuses = claude.count("status");
+    home_moves::wait_until(|| chrono::Utc::now().timestamp_millis() > given);
+    assert!(chrono::Utc::now().timestamp_millis() - given < 65_000);
+    claude.change(|script| script.used = Some(40));
+    let (mut events, _) = fx.watch(&["accounts"]);
+    ok(fx.write("account.sign_in", json!({"account_id":id})));
+    let login = statusline_event(&fx, &mut *events, &id);
+    assert_eq!(login["sign_in"]["state"], "signed_in");
+    assert!(
+        login["limits"].is_null(),
+        "the login published the former person's numbers"
+    );
+    home_moves::wait_until(|| listed(&mut fx)["limits"]["windows"][0]["used_percent"] == 40);
+    let reading = statusline_event(&fx, &mut *events, &id);
+    assert_eq!(reading["sign_in"], login["sign_in"]);
+    assert_eq!(reading["limits"], listed(&mut fx)["limits"]);
+    assert_eq!(millis(&reading["limits"]["read_at"]), claude.given());
+    assert!(claude.given() > given);
+    assert_eq!(claude.count("status"), statuses + 1);
+    assert_eq!(claude.count("question"), questions + 1);
+}
