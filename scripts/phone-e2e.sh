@@ -8,6 +8,10 @@ export ADE_LOCAL_TEST_GUARD_PASSED=${ADE_ALLOW_LOCAL_MEASURE:-}
 export TMPDIR="$PWD/.tmp"
 mkdir -p "$TMPDIR"
 
+if [[ ! -f ui/dist/index.html ]]; then
+  bun run build
+fi
+
 # ADE-747, a probe, never merged: the new cases of the core alone.
 code=0
 cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-fail-fast -- \
