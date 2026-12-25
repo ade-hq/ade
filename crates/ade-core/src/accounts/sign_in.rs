@@ -451,7 +451,7 @@ impl Service {
             AccountClient::ClaudeCode => {
                 let told = self.check_claude_sign_in(row, show_who, after == After::SignIn)?;
                 return Ok(match after {
-                    After::Request => told.filter(|answer| answer.state != SignInState::Unknown),
+                    After::Request => told,
                     After::Registration => told,
                     After::Tab | After::SignIn => Some(told.unwrap_or_else(|| unknown(at))),
                 });
