@@ -36,8 +36,8 @@ fn adapter_device(values: AdapterValues) -> Option<GpuDevice> {
     // are no PCI address.
     let id = values
         .bus_and_address
-        .and_then(|(bus, address)| address_id(bus, address))
-        .or_else(|| location_id(values.location.as_deref()?))?;
+        .map(|(bus, address)| address_id(bus, address))
+        .unwrap_or_else(|| location_id(values.location.as_deref()?))?;
     let backends = vendor_backends(hardware_vendor(&values.hardware)?)?;
     let name = values
         .driver_description
@@ -140,6 +140,9 @@ fn description_name(description: &str) -> &str {
 /// little-endian bytes. The older 32-bit `HardwareInformation.MemorySize` is never read: it is
 /// wrong for a card past 4 GiB, and nothing tells a wrong value from a right one.
 fn memory_bytes(stored: &[u8]) -> Option<u64> {
+    if let Ok(bytes) = <[u8; 4]>::try_from(stored) {
+        return Some(u64::from(u32::from_le_bytes(bytes)));
+    }
     let bytes: [u8; 8] = stored.try_into().ok()?;
     Some(u64::from_le_bytes(bytes))
 }

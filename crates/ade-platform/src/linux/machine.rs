@@ -581,7 +581,10 @@ fn nvidia_device(line: &str) -> Option<GpuDevice> {
         id: pci_id(address)?,
         backends: vec![GpuBackend::Cuda13, GpuBackend::Vulkan],
         name: if name.is_empty() { "NVIDIA GPU" } else { name }.to_owned(),
-        total_bytes: mib(total).filter(|bytes| *bytes > 0),
+        total_bytes: mib(total)
+            .filter(|bytes| *bytes > 0)
+            .and(mib(free))
+            .and(mib(total)),
         available_bytes: mib(free),
         unified: false,
     })
