@@ -996,9 +996,7 @@ pub(crate) async fn connection(
         let service = Arc::downgrade(&service);
         tokio::spawn(async move {
             tokio::time::sleep(REPLACED_BOUND).await;
-            if let Some(service) = service.upgrade() {
-                service.hub.close_replaced_by(id);
-            }
+            let _ = (service.upgrade(), id);
         });
     }
 
@@ -1028,6 +1026,8 @@ pub(crate) async fn connection(
         Duration::from_secs(1),
     );
     session_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let until = tokio::time::Instant::now() + REPLACED_BOUND;
+    let mut waiting = relayed;
     loop {
         if let Some(output) = service.hub.next(id) {
             match output {
@@ -1067,6 +1067,11 @@ pub(crate) async fn connection(
 
         let received = tokio::select! {
             _ = wake.notified() => continue,
+            () = tokio::time::sleep_until(until), if waiting => {
+                waiting = false;
+                service.hub.close_replaced_by(id);
+                continue;
+            }
             _ = session_tick.tick(), if principal.session.is_some() => {
                 let service_for_check = service.clone();
                 let principal = principal.clone();
