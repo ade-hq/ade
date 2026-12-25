@@ -1997,12 +1997,14 @@ test("ADE-800 shows twelve complete terminal rows at 800×600 @webkit", async ({
   expect(grid.scroll).toBe(0);
 });
 
+// why-widths: PM before frames at the phone, rail, section and wide layouts.
 for (const [width, height] of [
   [390, 844],
+  [800, 600],
   [1024, 768],
   [1200, 800],
   [1440, 900],
-]) {
+] as const) {
   test(`ADE-800 Russian role at ${width} @webkit`, async ({ page }, info) => {
     await openRunningRole(page, width, height);
     await shot(page, info, `ade-800-ru-terminal-${width}`);
