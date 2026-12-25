@@ -715,9 +715,6 @@ impl Engines {
                         placement: checked,
                         tool_parser: None,
                     })
-                    .filter(|settings| {
-                        settings.saved_profile().is_ok() && settings.needed_per_card().is_ok()
-                    })
                     .ok_or_else(invalid_model)?;
                 if model.is_some() {
                     Launch::VllmStart(settings)
@@ -961,10 +958,9 @@ impl<A: Adapter> Served<A> {
     /// The snapshot's reading: the adapter's own when no command runs and it is free, else the
     /// copy, which keeps the model of a command that has not taken the adapter yet.
     fn snapshot(&self) -> MutexGuard<'_, Activity> {
+        let mut adapter = self.adapter.lock().expect("engine adapter poisoned");
         let mut activity = self.activity();
-        if activity.transition.is_none()
-            && let Ok(mut adapter) = self.adapter.try_lock()
-        {
+        if activity.transition.is_none() {
             adapter.read(&mut activity);
         }
         activity
@@ -1263,7 +1259,7 @@ fn refused_placement(
         "This placement cannot start here",
         false,
         json!({
-            "pointer": pointer,
+            "pointer": pointer.trim_end_matches("/placement"),
             "what": "placement",
             "engine": engine,
             "backend": backend,
