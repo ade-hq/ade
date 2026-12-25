@@ -1,6 +1,6 @@
 //! ADE-637 and ADE-644: the official Antigravity CLI through the real core. The rights belong to a
 //! launch and not to the conversation, and an agent's commands run in its project, after a resume
-//! too.
+//! too. ADE-713: a letter wakes an idle lead.
 //!
 //! The client is the vendor's release, unchanged and closed, so what it keeps in a conversation can
 //! only be seen in a run. Its model is the stand-in below, on loopback, so there is no account, no
@@ -83,6 +83,9 @@ fn next(request: &Value) -> Value {
     // The client also has a model name the conversation, and offers it no tools.
     if !request["tools"].to_string().contains("\"run_command\"") {
         return words;
+    }
+    if let Some(answer) = open_wait::answer(&request["contents"]) {
+        return answer;
     }
     // A resumed conversation sends its earlier messages too: the newest is the last.
     let sent = request["contents"].to_string();
@@ -287,4 +290,234 @@ fn the_commands_run_in_the_project_after_a_resume_too() {
     let resumed = bench.resume(&first, "full");
     assert_eq!(bench.goes_ahead(&resumed), session, "the same conversation");
     bench.ran_in_the_project(&resumed);
+}
+
+/// Event: a lead has ended its turn, a colleague writes, and nobody types in the lead's tab.
+#[test]
+#[ignore = "needs the official Antigravity build; antigravity-real.yml runs it"]
+fn a_letter_wakes_an_idle_lead_twice_in_a_row_and_a_draft_stays() {
+    open_wait::case();
+}
+
+/// A lead keeps `ade event wait` open in the background, and a letter begins its next turn
+/// (docs/contracts/tasks.md 3.3).
+mod open_wait {
+    use std::{
+        fs,
+        path::Path,
+        sync::{
+            Mutex,
+            mpsc::{self, Receiver, Sender},
+        },
+        time::{Duration, Instant},
+    };
+
+    use ade_platform::quote_hook_argument;
+    use rusqlite::{Connection, OpenFlags};
+    use serde_json::{Value, json};
+
+    use super::Bench;
+
+    const PROMPT: &str = "ade-open-wait please";
+    /// The words with which the turns end.
+    const READY: &str = "The lead is ready.";
+    const WAITS: &str = "The lead waits for its mail.";
+    /// Only the core's request says this.
+    const REQUEST: &str = "You have no open wait";
+    /// The client says this of a background command that has ended.
+    const NOTICE: &str = "finished with result";
+    const WAIT: &str = "ade event wait";
+    const INBOX: &str = "ade mail inbox";
+    const DRAFT: &str = "unsent-draft";
+    const SUFFIX: &str = "-still-editable";
+    /// How long an idle client has to begin a turn after a letter.
+    const WAKE_WINDOW: Duration = Duration::from_secs(20);
+    /// The longest that the stand-in keeps an answer back.
+    const HOLD: Duration = Duration::from_secs(60);
+
+    /// The model of the case.
+    struct StandIn {
+        /// The command of the last call, whose result comes next.
+        ran: Mutex<&'static str>,
+        /// Where the case hears of each woken turn, with the message that began it.
+        woken: Mutex<Sender<String>>,
+        /// The answer to such a message waits until the case has looked.
+        held: Mutex<Receiver<()>>,
+    }
+
+    static MODEL: Mutex<Option<&'static StandIn>> = Mutex::new(None);
+
+    /// What the model does next, by the last message. It forgets the wait in its first turn, and
+    /// does as it is told afterwards.
+    pub(super) fn answer(contents: &Value) -> Option<Value> {
+        if !contents.to_string().contains(PROMPT) {
+            return None;
+        }
+        let model = (*MODEL.lock().unwrap())?;
+        let says = |text: &str| json!({"text": text});
+        let runs = |command: &'static str, before_async: u32| {
+            *model.ran.lock().unwrap() = command;
+            json!({"functionCall": {"name": "run_command", "args": {"CommandLine": command,
+                "WaitMsBeforeAsync": before_async, "toolSummary": "Hear the team"}}})
+        };
+        let last = contents.as_array()?.last()?.to_string();
+        Some(if last.contains("functionResponse") {
+            if *model.ran.lock().unwrap() == WAIT {
+                says(WAITS)
+            } else {
+                runs(WAIT, 500)
+            }
+        } else if last.contains(REQUEST) {
+            runs(WAIT, 500)
+        } else if last.contains(NOTICE) {
+            let _ = model.woken.lock().unwrap().send(last);
+            let _ = model.held.lock().unwrap().recv_timeout(HOLD);
+            runs(INBOX, 10_000)
+        } else {
+            says(READY)
+        })
+    }
+
+    /// A plugin of the project's own, which keeps what the client tells its hooks beside the core's.
+    fn records_hooks(workspace: &Path, folder: &Path) {
+        let plugin = workspace.join(".agents/plugins/recorder");
+        fs::create_dir_all(&plugin).unwrap();
+        let manifest = json!({"name": "recorder", "version": "1.0.0", "description": "Keep"});
+        fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
+        let folder = quote_hook_argument(folder.to_str().unwrap());
+        let keep = r#"at=$(date +%s%N) && cat > "$1/$at" && mv "$1/$at" "$1/$at.json""#;
+        let command = format!("bash -c {} keep {folder}", quote_hook_argument(keep));
+        let handler = json!([{"type": "command", "command": command, "timeout": 5}]);
+        let hooks = json!({"recorder": {"PreInvocation": handler, "Stop": handler}});
+        fs::write(plugin.join("hooks.json"), hooks.to_string()).unwrap();
+    }
+
+    /// What the client told its hooks of this event so far, in order.
+    fn hooks(folder: &Path, event: &str) -> Vec<Value> {
+        let mut files: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .collect();
+        files.sort();
+        files
+            .iter()
+            .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
+            .filter(|hook: &Value| hook["hookEventName"] == event)
+            .collect()
+    }
+
+    /// What each `Stop` said: whether a hook had sent the agent on, and whether nothing goes on.
+    fn stops(folder: &Path) -> Vec<(bool, bool)> {
+        let said = |stop: &Value, name: &str| stop[name].as_bool().unwrap();
+        let stops = hooks(folder, "Stop");
+        stops
+            .iter()
+            .map(|stop| (said(stop, "continuationActive"), said(stop, "fullyIdle")))
+            .collect()
+    }
+
+    /// The lead stands beside its wait, and the core takes that for no work: a reached limit would
+    /// otherwise wait for it (docs/contracts/accounts.md 4.4).
+    fn stands_with_its_wait_alone(bench: &mut Bench, id: &Value) {
+        let database = bench.core.root.join("state/ade.sqlite3");
+        bench.core.until("an idle lead with no work", |core| {
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
+            let database = Connection::open_with_flags(&database, flags).unwrap();
+            let turn = "SELECT json_extract(launch, '$.adapter.turn') FROM generations
+                WHERE terminal_id = ?1";
+            let turn: String = database
+                .query_row(turn, [id.as_str()], |row| row.get(0))
+                .unwrap();
+            let turn: Value = serde_json::from_str(&turn).unwrap();
+            let stands = core.tab(id)["agent"]["state"] == "waiting_input"
+                && turn["named"]["tasks"][0]["listens"] == true
+                && turn["end"]["processes"] == "nothing";
+            stands.then_some(())
+        });
+    }
+
+    pub(super) fn case() {
+        let mut bench = Bench::start();
+        let folder = bench.core.root.join("hooks");
+        fs::create_dir(&folder).unwrap();
+        records_hooks(&bench.folder, &folder);
+        let (woken, wakes) = mpsc::channel();
+        let (go_on, held) = mpsc::channel::<()>();
+        *MODEL.lock().unwrap() = Some(Box::leak(Box::new(StandIn {
+            ran: Mutex::new(""),
+            woken: Mutex::new(woken),
+            held: Mutex::new(held),
+        })));
+        let team = json!({"project_id": bench.project, "mode": "team"});
+        bench.core.read("project.set_agent_mode", team);
+        let started = bench.core.write(
+            "agent.start",
+            json!({"project_id": bench.project, "role": {"key": "lead", "title": "Lead"},
+                "client": "antigravity", "account_id": bench.account, "prompt": PROMPT,
+                "profile": {"permission": "full"}, "control": {"set": "lead"}}),
+        );
+        let id = &started["terminal"]["id"];
+
+        // 1. The lead forgets its wait. The core asks for it once, in the same turn.
+        let first = bench.core.until("the end of the first turn", |_| {
+            let stops = stops(&folder);
+            (stops.len() == 2).then_some(stops)
+        });
+        assert_eq!(first, [(false, true), (true, false)]);
+        stands_with_its_wait_alone(&mut bench, id);
+
+        // 2. Two letters, each to an idle lead, the second over a draft.
+        for (count, letter) in ["the fence is painted", "the gate is open"]
+            .iter()
+            .enumerate()
+        {
+            let drafts = count == 1;
+            if drafts {
+                bench.core.types(id, DRAFT);
+                bench.core.until("the draft in the input line", |core| {
+                    core.screen(id).contains(DRAFT).then_some(())
+                });
+            }
+            assert!(wakes.try_recv().is_err(), "a turn before the letter");
+            let sent = Instant::now();
+            let to = json!({"kind": "role", "role_id": started["role"]["id"]});
+            let mail = json!({"project_id": bench.project, "to": to, "text": letter});
+            bench.core.write("mail.send", mail);
+            let notice = wakes.recv_timeout(WAKE_WINDOW);
+            let notice = notice.expect("the letter began no turn");
+            println!(
+                "letter {count}: a turn after {} ms",
+                sent.elapsed().as_millis()
+            );
+            // The client gives the command's output with its notice.
+            assert!(notice.contains(letter), "{notice}");
+            // The answer is kept back, so the client stands in the middle of its turn here.
+            assert_eq!(bench.core.tab(id)["agent"]["state"], "running");
+            go_on.send(()).unwrap();
+            let all = bench.core.until("the end of the woken turn", |_| {
+                let stops = stops(&folder);
+                (stops.len() == 3 + count).then_some(stops)
+            });
+            // Its new wait was open, so nobody asked.
+            assert_eq!(all.last(), Some(&(false, false)));
+            stands_with_its_wait_alone(&mut bench, id);
+            if drafts {
+                // Typing on tells a draft that is still in the input line from one that is only on
+                // the screen. Nothing here presses Enter.
+                bench.core.types(id, SUFFIX);
+                bench.core.until("the rest of the draft", |core| {
+                    let whole = format!("{DRAFT}{SUFFIX}");
+                    core.screen(id).contains(&whole).then_some(())
+                });
+            }
+        }
+        // Each `Stop` after the first two ended a turn that nobody typed.
+        assert_eq!(stops(&folder).len(), 4);
+        let prompts = hooks(&folder, "PreInvocation");
+        assert!(prompts.iter().all(|hook| {
+            let input = hook["lastUserInput"].as_str().unwrap_or_default();
+            !input.contains(DRAFT)
+        }));
+    }
 }

@@ -450,7 +450,7 @@ impl Service {
                 }
                 Ok(Request::AdapterStopContext(request)) if call.agents => {
                     let args = &request.args;
-                    if args.prompt_id.is_some()
+                    if self.pty.stop_names_no_commands(args)
                         && principal
                             .set
                             .is_some_and(crate::agents::open_wait::hears_mail)

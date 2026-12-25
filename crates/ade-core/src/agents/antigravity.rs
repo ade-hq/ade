@@ -467,6 +467,15 @@ pub(crate) fn dialog_open(body: &JsonObject) -> bool {
         && field(body, "tool_confirmation_pending").as_bool() == Some(true)
 }
 
+/// Whether a status line shows the client idle, and then whether a subagent still works. One that
+/// has ended stays in the list with another status.
+pub(crate) fn idle_beside_subagent(body: &JsonObject) -> Option<bool> {
+    (field(body, "agent_state") == "idle").then(|| {
+        let subagents = field(body, "subagents").as_array();
+        subagents.is_some_and(|all| all.iter().any(|one| one["status"] == "running"))
+    })
+}
+
 /// Whether a tool hook is about the agent's own question, which the status line shows like any tool.
 pub(crate) fn asks_person(body: &JsonObject) -> bool {
     field(body, "toolCall")["name"] == "ask_question"

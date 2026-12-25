@@ -1,5 +1,5 @@
-//! The wait that a team's role in the terminal of Claude Code or Qwen Code keeps open, so that it
-//! hears its messages (docs/contracts/tasks.md 2.3 and 3.3).
+//! The wait that a team's role in the terminal of Claude Code, Qwen Code or Antigravity keeps open,
+//! so that it hears its messages (docs/contracts/tasks.md 2.3 and 3.3).
 
 use serde_json::Value;
 
@@ -16,11 +16,24 @@ use crate::{
 /// What the core has to know of a client that begins a turn by itself when a background command of
 /// the agent ends.
 pub(crate) struct Wakes {
-    /// It reports the begin of that turn like any other, so the begin tells the turns apart, and
-    /// its `Stop` names the commands that still run. One that does neither gives each turn an id.
+    /// It reports the begin of that turn like any other.
     pub(crate) reports_begin: bool,
+    /// Its `Stop` names the commands that still run.
+    pub(crate) names_commands: bool,
+    pub(crate) once: Once,
     /// The agent gets `<` and `>` in the words of a hook as they are.
     keeps_brackets: bool,
+}
+
+/// What keeps the core from asking twice in a turn.
+pub(crate) enum Once {
+    /// The begin of the turn, which the client always reports.
+    Begin,
+    /// The client's id of the turn.
+    Id,
+    /// The client's own `Stop` says whether a hook has sent the agent on in this turn, and the hook
+    /// asks the core only where it says no.
+    Told,
 }
 
 /// `None`: nothing is known that would wake an agent there, so its roles keep no wait open.
@@ -28,11 +41,21 @@ pub(crate) fn wakes(client: AccountClient) -> Option<Wakes> {
     match client {
         AccountClient::ClaudeCode => Some(Wakes {
             reports_begin: true,
+            names_commands: true,
+            once: Once::Begin,
             keeps_brackets: true,
         }),
         AccountClient::QwenCode => Some(Wakes {
             reports_begin: false,
+            names_commands: false,
+            once: Once::Id,
             keeps_brackets: false,
+        }),
+        AccountClient::Antigravity => Some(Wakes {
+            reports_begin: true,
+            names_commands: false,
+            once: Once::Told,
+            keeps_brackets: true,
         }),
         _ => None,
     }

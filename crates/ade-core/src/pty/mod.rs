@@ -692,7 +692,12 @@ impl Manager {
         let ended = state.binding.client == AccountClient::Antigravity
             && before.turn.reported_end().is_none()
             && state.turn.reported_end().is_some();
+        // Only a status line after it says that nothing but the open wait is left (tasks.md 3.3).
+        let only_waits = state.binding.client == AccountClient::Antigravity
+            && !before.turn.listens()
+            && state.turn.listens();
         if ended
+            || only_waits
             || before.binding.idle_confirmed_at.is_none()
                 && state.binding.idle_confirmed_at.is_some()
         {

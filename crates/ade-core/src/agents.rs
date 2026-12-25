@@ -286,7 +286,7 @@ async fn hook_output<S: AsyncRead + AsyncWrite + Send + Unpin>(
         });
         match asked.await.ok().flatten() {
             // The agent goes on in the same turn, so this `Stop` is no end to report.
-            Some((_, Some(text))) => return Some(stop_hook_output(&text)),
+            Some((_, Some(text))) => return Some(stop_hook_output(report.args.source, &text)),
             Some((open, None)) => wire = Some(open),
             None => {}
         }
@@ -316,13 +316,39 @@ pub(crate) fn stop_context_args(report: &ReportArgs) -> Option<PromptContextArgs
     if open_wait::named(&report.payload) {
         return None;
     }
+    if report.source == AdapterReportSource::AntigravityHook {
+        return antigravity_stop_args(report);
+    }
     let mut args = root_hook_args(report, "Stop")?;
     // An older core refuses the field, so it goes only where the core needs it.
-    if !wakes.reports_begin {
+    if matches!(wakes.once, open_wait::Once::Id) {
         let id = report.payload.get("prompt_id").and_then(Value::as_str);
         args.prompt_id = id.filter(|id| !id.is_empty()).map(str::to_owned);
     }
     Some(args)
+}
+
+/// The same of Antigravity (docs/contracts/adapters.md 6.5). Each answer is one more call of the
+/// model, so a `Stop` that does not say `continuationActive: false` is not asked for: an agent that
+/// was sent on at every `Stop` would never end its turn. Neither is one that failed.
+fn antigravity_stop_args(report: &ReportArgs) -> Option<PromptContextArgs> {
+    let said = |name: &str| report.payload.get(name);
+    let session_id = said("conversationId")?.as_str()?;
+    if report.truncated
+        || report.event.as_deref() != Some("Stop")
+        || said("continuationActive")?.as_bool()?
+        || said("terminationReason")?.as_str()? != "NO_TOOL_CALL"
+        || said("rootConversationId")?.as_str()? != session_id
+    {
+        return None;
+    }
+    uuid::Uuid::parse_str(session_id).ok()?;
+    Some(PromptContextArgs {
+        terminal_id: report.terminal_id.clone(),
+        generation: report.generation,
+        session_id: session_id.into(),
+        prompt_id: None,
+    })
 }
 
 /// Only the session's own agent, not one that it started.
@@ -357,7 +383,10 @@ fn phone_hook_output() -> Value {
     })
 }
 
-fn stop_hook_output(text: &str) -> Value {
+fn stop_hook_output(source: AdapterReportSource, text: &str) -> Value {
+    if source == AdapterReportSource::AntigravityHook {
+        return json!({"decision": "continue", "reason": text});
+    }
     json!({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": text}})
 }
 

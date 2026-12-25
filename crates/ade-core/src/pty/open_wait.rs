@@ -9,12 +9,16 @@ use std::{
 
 use super::{Manager, Running, Session, State};
 use crate::{
-    agents::open_wait,
+    agents::{
+        antigravity,
+        open_wait::{self, Once},
+    },
     claude::Generation,
     store::{Store, StoreError},
     supervisor::{Service, now},
     wire::agents::{
-        AdapterNote, AdapterRole, AdapterState, AdapterVerification, PromptContextArgs, ReportArgs,
+        AdapterNote, AdapterReportSource, AdapterRole, AdapterState, AdapterVerification,
+        PromptContextArgs, ReportArgs,
     },
 };
 
@@ -88,9 +92,7 @@ pub(super) fn still_hears(
             .is_ok_and(|stop| stop.is_none())
 }
 
-/// Notes at a `Stop` the wait that the core itself has open. The client's list names only the
-/// exact command, so a wait that the agent wrapped in another one is not seen there. A wait that
-/// the list does name is no work only for a role that keeps one open (tasks.md 2.4, point 4).
+/// Notes the wait that a role keeps open where the client reports the end of a turn.
 pub(super) fn note_wait(
     service: &Service,
     store: &Store,
@@ -98,11 +100,56 @@ pub(super) fn note_wait(
     report: &ReportArgs,
 ) -> Result<(), StoreError> {
     if open_wait::wakes(report.source.client()).is_none()
-        || report.event.as_deref() != Some("Stop")
         || adapter.binding.session.verification != AdapterVerification::Verified
     {
         return Ok(());
     }
+    match report.event.as_deref() {
+        Some("Stop") => note_stop(service, store, adapter, report),
+        Some("statusline") if report.source == AdapterReportSource::AntigravityHook => {
+            note_idle_line(service, store, adapter, report)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Antigravity's `Stop` says only that something goes on. That counts as work until a status line
+/// shows the client idle. The first such line can come before the one that names a subagent, so each
+/// of them is read anew.
+fn note_idle_line(
+    service: &Service,
+    store: &Store,
+    adapter: &mut Generation,
+    report: &ReportArgs,
+) -> Result<(), StoreError> {
+    let Some(subagent) = antigravity::idle_beside_subagent(&report.payload) else {
+        return Ok(());
+    };
+    // A long wait is several calls in a row, so between two of them the core has none open. Its end
+    // begins a turn, which clears what the `Stop` has noted.
+    let listens = !subagent
+        && (adapter.turn.kept_wait
+            || service.mail.waits.takes_mail_now(
+                &adapter.binding.role_id,
+                &report.terminal_id,
+                report.generation,
+            ))
+        && store
+            .role(&adapter.binding.role_id)?
+            .is_some_and(|role| open_wait::keeps(&role, managed(adapter)));
+    adapter.turn.unnamed_listens(listens);
+    Ok(())
+}
+
+/// Notes at a `Stop` the wait that the core itself has open. The client's list names only the
+/// exact command, so a wait that the agent wrapped in another one is not seen there. A wait that
+/// the list does name is no work only for a role that keeps one open (tasks.md 2.4, point 4).
+fn note_stop(
+    service: &Service,
+    store: &Store,
+    adapter: &mut Generation,
+    report: &ReportArgs,
+) -> Result<(), StoreError> {
     if service.mail.waits.takes_mail_now(
         &adapter.binding.role_id,
         &report.terminal_id,
@@ -137,7 +184,18 @@ impl Manager {
         self.stop_request_of(service, args, now())
     }
 
-    /// The same for a client whose `Stop` does not name its commands.
+    /// Whether the client of this tab does not name its commands at a `Stop`.
+    pub(crate) fn stop_names_no_commands(&self, args: &PromptContextArgs) -> bool {
+        let process = self
+            .get(&args.terminal_id)
+            .and_then(|session| session.running());
+        process
+            .and_then(|process| process.agent.as_ref().map(|agent| agent.client()))
+            .and_then(open_wait::wakes)
+            .is_some_and(|wakes| !wakes.names_commands)
+    }
+
+    /// The same as `stop_request` for such a client.
     pub(crate) async fn stop_request_after_look(
         &self,
         service: &Service,
@@ -191,12 +249,12 @@ impl Manager {
         let role = store.role(&adapter.binding.role_id).ok()??;
         let wakes = open_wait::wakes(role.client)?;
         // Without the client's id nothing tells its turns apart, and then nobody is asked.
-        let turn = if wakes.reports_begin {
-            adapter.last_prompt_submit.unwrap_or_default().to_string()
-        } else {
-            args.prompt_id.clone()?
+        let turn = match wakes.once {
+            Once::Begin => Some(adapter.last_prompt_submit.unwrap_or_default().to_string()),
+            Once::Id => Some(args.prompt_id.clone()?),
+            Once::Told => None,
         };
-        {
+        if let Some(turn) = turn {
             let mut wait = process.open_wait.lock().ok()?;
             if wait.asked.as_ref() == Some(&turn) {
                 return None;

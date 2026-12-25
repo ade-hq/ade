@@ -171,3 +171,56 @@ async fn only_a_client_that_does_not_report_each_begin_names_the_turn() {
     report.source = AdapterReportSource::CodexHook;
     assert_eq!(stop_context_args(&report), None);
 }
+
+/// A `Stop` of Antigravity with nothing in the background, by its recording (adapters.md 6.5).
+fn antigravity_stop() -> ReportNotification {
+    let session = "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a";
+    let payload = json!({
+        "hookEventName": "Stop", "conversationId": session, "rootConversationId": session,
+        "terminationReason": "NO_TOOL_CALL", "error": "", "fullyIdle": true,
+        "executionNum": 0, "continuationActive": false,
+    });
+    let mut stop = stop(json!([]));
+    stop.args.source = AdapterReportSource::AntigravityHook;
+    stop.args.payload = payload.as_object().unwrap().clone();
+    stop
+}
+
+#[tokio::test]
+async fn antigravity_gets_the_words_in_its_own_form() {
+    let (hook, [mut core, _other]) = Hook::new();
+    let report = antigravity_stop();
+    let text = open_wait::REQUEST;
+    let (output, ()) = tokio::join!(hook.output(&report), async {
+        asked(&mut core).await;
+        answer(&mut core, json!({"result": {"text": text}})).await;
+        assert_eq!(read(&mut core).await, None);
+    });
+    assert_eq!(
+        output,
+        Some(json!({"decision": "continue", "reason": text}))
+    );
+}
+
+/// Event: a version of the client drops the field. Asked at every `Stop`, the agent would go on
+/// without end, and each round is a paid turn.
+#[test]
+fn antigravity_is_not_asked_where_its_stop_does_not_say_that_no_hook_has_sent_it_on() {
+    let asked = |stop: &ReportNotification| stop_context_args(&stop.args).is_some();
+    assert!(asked(&antigravity_stop()));
+    let mut unsaid = antigravity_stop();
+    unsaid.args.payload.remove("continuationActive");
+    assert!(!asked(&unsaid));
+    for (field, value) in [
+        ("continuationActive", json!(true)),
+        ("continuationActive", Value::Null),
+        // Its limit is reached: the report of that must not wait for another try.
+        ("terminationReason", json!("ERROR")),
+        // The end of a subagent is no end of the session's own turn.
+        ("rootConversationId", json!("another")),
+    ] {
+        let mut stop = antigravity_stop();
+        stop.args.payload.insert(field.into(), value.clone());
+        assert!(!asked(&stop), "{field}: {value}");
+    }
+}

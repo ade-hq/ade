@@ -240,6 +240,16 @@ impl Turn {
         self.named.tasks.iter().any(|task| task.listens)
     }
 
+    /// The client says that work goes on and names none of it. `listens`: it is the role's wait for
+    /// its mail, as far as the client and the core can tell. The tab's processes say the rest.
+    pub(crate) fn unnamed_listens(&mut self, listens: bool) {
+        for task in &mut self.named.tasks {
+            if task.kind == TaskKind::Other {
+                task.listens = listens;
+            }
+        }
+    }
+
     /// The role keeps no wait open, so one that the client named is work like any other.
     pub(crate) fn count_waits(&mut self) {
         for task in &mut self.named.tasks {
