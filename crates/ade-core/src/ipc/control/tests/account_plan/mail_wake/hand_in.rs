@@ -64,6 +64,16 @@ impl Lead {
         role.control.unwrap().runs_after_hand_in
     }
 
+    /// The person's answer to the request, as the server tells it, with the time it took it.
+    fn replies(&self, at: i64) {
+        let event = json!({"type": "permission.replied", "created": at,
+            "data": {"sessionID": SESSION, "requestID": "per_one", "reply": "once"}});
+        let mut seen = self.server.0.lock().unwrap();
+        seen.permissions.clear();
+        let events = seen.events.as_mut().expect("the core listens");
+        write!(events, "data: {event}\n\n").unwrap();
+    }
+
     /// How often whoever gave the task out was told that the worker runs on.
     fn told(&self) -> i64 {
         let key = self.started["role"]["key"].as_str().unwrap();
@@ -242,6 +252,92 @@ async fn a_request_after_the_hand_in_leaves_an_opencode_worker_running() {
     at.lead.later(QUIET);
     at.lead.runs_on().await;
     assert!(at.lead.listed_as_running_on());
+}
+
+/// A worker whose client asked before the hand-in command ran, and that has handed in while the
+/// core still finds the request open. Gives it and the time the hand-in was not yet accepted.
+async fn handed_in_past_a_request() -> (Lead, Client, i64) {
+    let mut lead = Lead::of("worker").await;
+    let (mut ade, _) = lead.core.capability(&lead.server.process(0)).await;
+    lead.begins().await;
+    lead.server.0.lock().unwrap().permissions = vec![json!({"id": "per_one"})];
+    lead.reaches(AdapterState::WaitingApproval).await;
+    let before = now();
+    let _boss = hands_in(&mut lead, &mut ade).await;
+    wait("the kept stop", || {
+        lead.listed_as_running_on().then_some(())
+    })
+    .await;
+    // The core looks several times while its state still shows the request.
+    lead.runs_on().await;
+    (lead, ade, before)
+}
+
+/// Event: with permissions set to ask, the person allows the hand-in command itself with a click in
+/// the client's window, and the core hears of that answer after the hand-in was accepted. It goes by
+/// the time of the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_early_yes_that_is_heard_late_does_not_keep_an_opencode_worker() {
+    if !starts() {
+        return;
+    }
+    let (lead, _ade, before) = handed_in_past_a_request().await;
+    lead.replies(before);
+    lead.reaches(AdapterState::Running).await;
+    lead.later(QUIET);
+    lead.server.turn(false, "succeeded");
+    lead.stops().await;
+}
+
+/// Event: the same, and the person's yes comes after the hand-in was accepted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_after_the_hand_in_leaves_an_opencode_worker_running() {
+    if !starts() {
+        return;
+    }
+    let (lead, _ade, _) = handed_in_past_a_request().await;
+    lead.replies(now());
+    lead.reaches(AdapterState::Running).await;
+    lead.runs_on().await;
+    lead.later(QUIET);
+    lead.ends("succeeded").await;
+    lead.runs_on().await;
+    assert!(lead.listed_as_running_on());
+}
+
+/// Event: a message the person sent before the hand-in starts its turn as the one before ends, and
+/// the core has not heard of that start yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_the_server_already_runs_again_keeps_an_opencode_worker() {
+    if !starts() {
+        return;
+    }
+    let at = HandedIn::after(|lead| lead.types(b"one more\r")).await;
+    at.lead.ends("succeeded").await;
+    at.lead.server.0.lock().unwrap().runs = true;
+    at.lead.later(QUIET);
+    at.lead.runs_on().await;
+    at.lead.server.turn(false, "succeeded");
+    at.lead.stops().await;
+}
+
+/// Events: the end of the turn is lost, and then a subagent's session ends and the session is
+/// compacted. Neither is the end of the turn that handed in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subagents_end_and_a_compaction_stop_nothing() {
+    if !starts() {
+        return;
+    }
+    let at = HandedIn::worker().await;
+    at.lead.server.0.lock().unwrap().runs = false;
+    at.lead.reaches(AdapterState::WaitingInput).await;
+    let helper = json!({"sessionID": "ses_helper"});
+    at.lead.server.tells("session.execution.succeeded", &helper);
+    let session = json!({"sessionID": SESSION});
+    at.lead.server.tells("session.compaction.ended", &session);
+    at.lead.runs_on().await;
+    at.lead.server.turn(false, "succeeded");
+    at.lead.stops().await;
 }
 
 /// Events: the turn with the accepted hand-in is cut off, and a later one fails.

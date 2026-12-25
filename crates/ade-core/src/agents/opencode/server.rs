@@ -830,14 +830,10 @@ impl Endpoint {
         .map(drop)
     }
 
-    /// Begin a turn of an idle session with the core's own line. `false`: the session has work, an
-    /// open request or a staged undo, and nothing was sent. The server is asked for that right
-    /// before, since the monitor's last look can be seconds old.
-    ///
-    /// `synthetic` is the kind OpenCode uses for its own notices. A `prompt` would stand there as
-    /// the person's words and make a staged undo final. Queued, the line waits for the end of a
-    /// turn that began in between.
-    pub(crate) async fn notify(&self, id: &str, notice: &Notice) -> io::Result<bool> {
+    /// Whether the session only waits: it has no work, no open request and no staged undo. The
+    /// server is asked right before the core acts on an idle agent, since the monitor's last look
+    /// can be seconds old.
+    pub(crate) async fn stands(&self, id: &str) -> io::Result<bool> {
         let session = self.session_data(id).await?.ok_or_else(unavailable)?;
         let active = self.active().await?;
         let active = active["data"].as_object().ok_or_else(unavailable)?;
@@ -848,6 +844,19 @@ impl Endpoint {
             if !open["data"].as_array().ok_or_else(unavailable)?.is_empty() {
                 return Ok(false);
             }
+        }
+        Ok(true)
+    }
+
+    /// Begin a turn of an idle session with the core's own line. `false`: the session does not
+    /// only wait (`stands`), and nothing was sent.
+    ///
+    /// `synthetic` is the kind OpenCode uses for its own notices. A `prompt` would stand there as
+    /// the person's words and make a staged undo final. Queued, the line waits for the end of a
+    /// turn that began in between.
+    pub(crate) async fn notify(&self, id: &str, notice: &Notice) -> io::Result<bool> {
+        if !self.stands(id).await? {
+            return Ok(false);
         }
         response_ok(
             self.request(Method::POST, &format!("/api/session/{id}/synthetic"))

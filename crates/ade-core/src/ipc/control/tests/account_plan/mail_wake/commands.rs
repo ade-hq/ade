@@ -101,7 +101,16 @@ async fn the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in() {
     );
     assert_eq!(ok(&waited)["messages"][0]["text"], LETTER, "{waited}");
 
-    let _boss = hands_in(&mut lead, &mut ade).await;
+    let (mut boss_ade, _) = hands_in(&mut lead, &mut ade).await;
+
+    let holder = json!({"kind": "role", "role_id": lead.role});
+    let held = boss_ade
+        .req(
+            "task.list",
+            json!({"project_id": lead.project, "holder": holder, "limit": 1}),
+        )
+        .await;
+    assert_eq!(ok(&held)["tasks"], json!([]), "{held}");
 
     // The server shows the end of the turn that handed in, and the worker stops by itself after
     // the hand-in (tasks.md 2.2).

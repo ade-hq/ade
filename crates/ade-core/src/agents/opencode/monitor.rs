@@ -81,6 +81,10 @@ struct Snapshot {
     answering: BTreeSet<String>,
     /// Requests that are settled. OpenCode says so before it takes them from its list.
     settled: BTreeSet<String>,
+    /// The requests that waited for the person and that no answer has been told of.
+    waiting_for: BTreeSet<String>,
+    /// When the server took the person's last answer to one of them.
+    replied: Option<i64>,
     confirmed: bool,
     /// The end of a turn as its event told it, until a look finds nothing left open.
     heard: Option<(Turn, i64)>,
@@ -152,10 +156,13 @@ impl Snapshot {
                 || at.duration_since(since) >= AUTO_REPLY
             {
                 waits.get_or_insert_with(|| Unanswered::read(request, false));
+                self.waiting_for.insert(id.to_owned());
             }
             asked.insert(id.to_owned(), since);
         }
         self.asked = asked;
+        let forms_open = forms.iter().filter_map(|form| form["id"].as_str());
+        self.waiting_for.extend(forms_open.map(str::to_owned));
         waits.or_else(|| forms.first().map(|form| Unanswered::read(form, true)))
     }
 
@@ -434,6 +441,13 @@ impl Monitor {
     pub(crate) fn worked(&self) -> Option<i64> {
         let snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
         snapshot.worked
+    }
+
+    /// When the server took the person's last answer to a request that waited for them, wherever
+    /// they gave it.
+    pub(crate) fn replied(&self) -> Option<i64> {
+        let snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        snapshot.replied
     }
 
     /// When the person's "no" to a request ended the last turn. `None`: it ended otherwise.
@@ -867,6 +881,9 @@ fn receive_event(
     if let Some(id) = settles(event) {
         let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
         snapshot.settle(id);
+        if snapshot.waiting_for.remove(id) {
+            snapshot.replied = snapshot.replied.max(event["created"].as_i64());
+        }
         look = true;
     }
     // A form names its session inside.

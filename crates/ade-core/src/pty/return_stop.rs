@@ -9,7 +9,7 @@ use crate::{
     notifications::Typed,
     store::{
         Change, EndReason, Store,
-        tasks::{Notice, PlainNotice, TaskMutation, TaskRecord, TaskWrite},
+        tasks::{Notice, PlainNotice, TaskMutation, TaskRecord, TaskWrite, millis},
     },
     supervisor::{Service, now},
     wire::{
@@ -22,7 +22,7 @@ use crate::{
     },
 };
 use sha2::{Digest, Sha256};
-use std::sync::MutexGuard;
+use std::sync::{MutexGuard, mpsc};
 
 #[derive(Default)]
 pub(super) struct Evidence {
@@ -51,12 +51,17 @@ struct Kept {
     untold: Option<PlainNotice>,
     /// The person did something for the agent since, or had an unsent line in its tab.
     given_up: bool,
+    /// The server has been asked whether the agent only waits after the end at this time.
+    check: Option<(i64, mpsc::Receiver<std::io::Result<bool>>)>,
+    /// When it may be asked again.
+    check_after: i64,
 }
 
 /// What one look finds of a kept stop.
 struct Look {
     now: i64,
-    /// When the person last did something for this agent, and whether that is long enough ago.
+    /// When the person last did something for this agent, or it began to wait for them, and
+    /// whether the person has been away long enough.
     person: i64,
     quiet: bool,
     unsent: bool,
@@ -386,6 +391,8 @@ impl Manager {
                 at: now(),
                 untold,
                 given_up: false,
+                check: None,
+                check_after: 0,
             });
             return Ok(true);
         }
@@ -534,15 +541,24 @@ impl Manager {
             return None;
         }
         let time = now();
+        // A request or question that arose after the hand-in is the person's to answer. One from
+        // before it let the hand-in's command run, or stands beside it: its answer is no news, and
+        // the state still shows it for a moment after that answer.
+        let asked = (adapter.binding.state == AdapterState::WaitingApproval)
+            .then(|| millis(&adapter.binding.state_since).ok())
+            .flatten()
+            .unwrap_or_default();
+        let over = super::mail_wake::stood_since(process, &adapter);
+        let bound = service.worker_ended_quiet_ms;
         let found = next(
             at,
             &Look {
                 now: time,
-                person: super::mail_wake::person_acted(process),
+                person: super::mail_wake::person_did(process).max(asked),
                 quiet: super::mail_wake::person_is_quiet(process, time),
                 unsent: process.writer.line_begun(),
-                over: super::mail_wake::stood_since(process, &adapter),
-                bound: service.worker_ended_quiet_ms,
+                over,
+                bound,
             },
         );
         match found {
@@ -552,17 +568,18 @@ impl Manager {
                 return None;
             }
             Next::Tells => {
-                let untold = process.stop_evidence().kept.as_mut()?.untold.take();
-                if let Some(mut notice) = untold {
-                    notice.at = time;
-                    if store.apply(&[Change::PutPlainNotice(&notice)]).is_err() {
-                        service.trace("return_stop.notice_failed");
-                    }
-                    crate::tasks::mail::flush(service, store);
-                }
+                tell_still_runs(service, store, process, time);
                 return None;
             }
             Next::Stops => {}
+        }
+        // The server says it too, asked right before, as the wake asks it: a message that waits
+        // in the client starts its turn as the one before ends.
+        if !server_agrees(process, &adapter, over, time) {
+            if time.saturating_sub(at) >= bound {
+                tell_still_runs(service, store, process, time);
+            }
+            return None;
         }
         #[cfg(test)]
         {
@@ -584,6 +601,49 @@ impl Manager {
         }
         Some(true)
     }
+}
+
+/// Tells whoever gave the task out, once, that the agent runs on.
+fn tell_still_runs(service: &Service, store: &mut Store, process: &Running, at: i64) {
+    let untold = process
+        .stop_evidence()
+        .kept
+        .as_mut()
+        .and_then(|kept| kept.untold.take());
+    let Some(mut notice) = untold else {
+        return;
+    };
+    notice.at = at;
+    if store.apply(&[Change::PutPlainNotice(&notice)]).is_err() {
+        service.trace("return_stop.notice_failed");
+    }
+    crate::tasks::mail::flush(service, store);
+}
+
+/// Whether the server, asked about the end at `over`, says that the agent only waits. It is asked
+/// in the background and a later look takes its answer.
+fn server_agrees(
+    process: &Running,
+    adapter: &crate::claude::Generation,
+    over: Option<i64>,
+    at: i64,
+) -> bool {
+    let mut evidence = process.stop_evidence();
+    let Some(kept) = evidence.kept.as_mut() else {
+        return false;
+    };
+    match kept.check.take() {
+        Some((end, answer)) => match answer.try_recv() {
+            Ok(Ok(true)) if Some(end) == over => return true,
+            Err(mpsc::TryRecvError::Empty) => kept.check = Some((end, answer)),
+            _ => kept.check_after = at.saturating_add(super::mail_wake::LOOK_AGAIN_MS),
+        },
+        None if at >= kept.check_after => {
+            kept.check = over.zip(super::mail_wake::ask_stands(process, adapter));
+        }
+        None => {}
+    }
+    false
 }
 
 #[cfg(test)]
