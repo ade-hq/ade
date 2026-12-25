@@ -21,6 +21,9 @@ pub(crate) enum Asks {
     StartUnconfirmed,
     ResumedIdle,
     LimitReset,
+    /// The one try after a reset failed. Only a tab that does not run waits with it, so no notice is
+    /// raised: the list of what waits has the same words.
+    TryFailed,
     /// A role or a session does not read what happened to its tasks (tasks.md 3.6).
     Unread,
     /// An idle agent has a letter that nothing wakes it for (waiting.md 2, `unread`).
@@ -41,6 +44,7 @@ impl From<WaitReason> for Asks {
             WaitReason::ResumedIdle => Self::ResumedIdle,
             WaitReason::LimitReset => Self::LimitReset,
             WaitReason::Unread => Self::IdleUnread,
+            WaitReason::TryFailed => Self::TryFailed,
         }
     }
 }
@@ -127,6 +131,14 @@ impl Asks {
             ),
             (Self::LimitReset, Language::Russian) => (
                 "Лимит сброшен, но агент не продолжил: напишите ему",
+                "Открыть в «Обзоре»",
+            ),
+            (Self::TryFailed, Language::English) => (
+                "The try after the limit reset failed, start the agent",
+                "Open in Overview",
+            ),
+            (Self::TryFailed, Language::Russian) => (
+                "Попытка после сброса лимита не удалась, запустите агента",
                 "Открыть в «Обзоре»",
             ),
             (Self::Unread, Language::English) => (
