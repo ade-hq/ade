@@ -669,8 +669,23 @@ export function App(props: {
             when={startupStore() || dailyOffline()}
             fallback={
               <Errored
-                fallback={(_error, reset) => (
-                  <div class="load-error" role="alert">
+                fallback={(error, reset) => (
+                  <div
+                    class="load-error"
+                    role="alert"
+                    ref={() => {
+                      const cause: unknown =
+                        typeof error === "function"
+                          ? (error as () => unknown)()
+                          : error;
+                      console.error(
+                        "BOUNDARY",
+                        cause instanceof Error
+                          ? `${cause.name}: ${cause.message}\n${cause.stack ?? ""}`
+                          : JSON.stringify(cause),
+                      );
+                    }}
+                  >
                     <p>{strings.projects.loadFailed}</p>
                     <button type="button" onClick={() => reset()}>
                       {strings.projects.retry}
