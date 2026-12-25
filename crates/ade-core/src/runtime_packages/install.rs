@@ -443,6 +443,7 @@ fn install_into(
         inventory.previous = inventory.active.replace(package);
     } else {
         inventory.staged = Some(package);
+        let _ = fs::remove_dir_all(slot.path.join("models"));
     }
     let result = slot
         .sync_dir(&packages)

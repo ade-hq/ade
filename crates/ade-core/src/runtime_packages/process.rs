@@ -315,6 +315,11 @@ impl Supervisor {
             StartPackage::Previous => inventory.previous.clone(),
         }
         .ok_or(Failure::PackageMissing)?;
+        if matches!(which, StartPackage::Previous) {
+            let mut early = inventory.clone();
+            std::mem::swap(&mut early.active, &mut early.previous);
+            slot.save(INVENTORY, &early)?;
+        }
         let folder = slot.package_dir(&package);
         let spec = LaunchSpec {
             program: executable(&folder, &package.executable)?,

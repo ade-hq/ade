@@ -633,15 +633,13 @@ impl Engines {
         // `stop` and `cancel_install` skip steps 2, 3 and 5: they start nothing.
         match command {
             EngineCommand::Stop => {
-                self.stop(runtime, engine);
-                return Ok(());
-            }
-            EngineCommand::CancelInstall => {
-                if let Some(install) = &self.served_activity(engine).install {
-                    install.cancel();
+                let waiting = self.served_activity(engine).transition.is_some();
+                if waiting {
+                    self.stop(runtime, engine);
                 }
                 return Ok(());
             }
+            EngineCommand::CancelInstall => return Ok(()),
             EngineCommand::Install | EngineCommand::Start { .. } | EngineCommand::Rollback => {}
         }
         // Step 2.
@@ -868,7 +866,7 @@ impl Engines {
         reviewed::CATALOGUE
             .models
             .iter()
-            .any(|entry| entry.name == model && entry.engine.as_deref() == Some(served_by))
+            .any(|entry| entry.name == model && (entry.engine.is_some() || served_by.is_empty()))
             .then(|| {
                 self.runtimes
                     .join(slot_name(engine))
