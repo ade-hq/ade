@@ -90,6 +90,10 @@ test("@chromium the server sets the choices, only explicit refusals block a star
     ...listed,
     key_id: keyId,
   });
+  const heading = page.locator(".single-agent-row-client");
+  await expect(heading).toHaveText(/OpenCode 2 · Ваш сервер моделей/);
+  await expect(page.getByText("Лимиты агента", { exact: true })).toHaveCount(0);
+  await expect(start).toHaveAccessibleName("Запустить OpenCode 2");
   await fields.getByLabel("Адрес сервера").fill(address);
   await fields.getByLabel("Ключ сервера").fill("fixture-credential");
   await expect(fields.getByText(/доступ к трафику/)).toBeVisible();
@@ -106,6 +110,7 @@ test("@chromium the server sets the choices, only explicit refusals block a star
   await expect(fields.getByText(/не сообщил размер/)).toBeVisible();
   await expect(start).toBeEnabled();
   await choose(page, "work");
+  await expect(heading).toHaveText(/OpenCode 2 · work/);
   await expect(fields.getByText(/быстро забывать/)).toBeVisible();
   await expect(fields.getByText(/не сообщил, умеет ли/)).toBeVisible();
   await expect(start).toBeEnabled();
@@ -130,6 +135,22 @@ test("@chromium the server sets the choices, only explicit refusals block a star
   expect(JSON.stringify(sent)).not.toContain("fixture-credential");
 });
 
+test("@chromium the start button follows a different client and the server switch", async ({
+  page,
+}) => {
+  const { fields, start } = await form(page, listed);
+  const toggle = fields.getByRole("switch", { name: "Ваш сервер моделей" });
+  await toggle.click();
+  await fields.getByRole("combobox", { name: "Клиент", exact: true }).click();
+  await page.getByRole("option", { name: "Qwen Code", exact: true }).click();
+  await expect(start).toHaveAccessibleName("Запустить Qwen Code");
+  await toggle.click();
+  await expect(start).toHaveAccessibleName("Запустить OpenCode 2");
+  await expect(start).toBeDisabled();
+  await toggle.click();
+  await expect(start).toHaveAccessibleName("Запустить Qwen Code");
+});
+
 test("@chromium a typed model is available only without a list and expires on address changes", async ({
   page,
 }) => {
@@ -148,7 +169,10 @@ test("@chromium a typed model is available only without a list and expires on ad
 });
 
 for (const [answer, reason] of [
-  ["silent", /Сервер моделей не ответил/],
+  [
+    "silent",
+    /Сервер моделей не ответил. Проверьте, запущен ли он и верный ли адрес./,
+  ],
   ["key", /Проверьте ключ/],
   [
     { models: [], minimum: 10000 } satisfies ControlSetup["localModels"],
