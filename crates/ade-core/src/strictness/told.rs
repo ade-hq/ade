@@ -26,11 +26,7 @@ pub(crate) fn in_brief(
     purpose: TaskPurpose,
     checks: bool,
 ) -> Result<Option<String>, StoreError> {
-    let reader = match purpose {
-        TaskPurpose::Plan | TaskPurpose::Lead => Reader::Lead,
-        TaskPurpose::Work => Reader::Worker,
-        TaskPurpose::Review => Reader::Reviewer,
-    };
+    let reader = task_reader(purpose);
     let project = &task.summary.project_id;
     let critical_apart = reader == Reader::Lead
         && match Steps::load(store, project)? {
@@ -43,6 +39,36 @@ pub(crate) fn in_brief(
         checks,
         critical_apart,
     }))
+}
+
+pub(super) fn task_reader(purpose: TaskPurpose) -> Reader {
+    match purpose {
+        TaskPurpose::Plan | TaskPurpose::Lead => Reader::Lead,
+        TaskPurpose::Work => Reader::Worker,
+        TaskPurpose::Review => Reader::Reviewer,
+    }
+}
+
+/// Who reads the step of a role's folder. None: what a reviewer reads has a step, and the brief
+/// names it.
+pub(super) fn folder_reader(set: ControlSet) -> Option<Reader> {
+    Some(match set {
+        ControlSet::Pm => Reader::Pm,
+        ControlSet::Lead => Reader::Lead,
+        ControlSet::Agent => Reader::Alone,
+        ControlSet::Duty | ControlSet::Worker => Reader::Worker,
+        ControlSet::Reviewer => return None,
+    })
+}
+
+/// The step of the branch checked out in a role's folder.
+pub(super) fn folder(
+    store: &Store,
+    steps: &Steps,
+    worktree: Option<&str>,
+) -> Result<InForce, StoreError> {
+    let tree = worktree.map(|id| store.worktree(id)).transpose()?.flatten();
+    steps.folder(tree.and_then(|tree| tree.branch).as_deref())
 }
 
 /// How agents work, for each launch of a role. `starts`: the task it is started with, which it
@@ -109,18 +135,10 @@ fn of_role(
                 _ => Reader::Worker,
             };
             (judged.map_err(failed)?, reader)
+        } else if let Some(reader) = folder_reader(set) {
+            (folder(&store, &steps, worktree).map_err(failed)?, reader)
         } else {
-            let reader = match set {
-                ControlSet::Pm => Reader::Pm,
-                ControlSet::Lead => Reader::Lead,
-                ControlSet::Agent => Reader::Alone,
-                ControlSet::Duty | ControlSet::Worker => Reader::Worker,
-                // What it reviews has a step, and the brief names it.
-                ControlSet::Reviewer => return Ok(None),
-            };
-            let tree = worktree.map(|id| store.worktree(id)).transpose();
-            let branch = tree.map_err(failed)?.flatten().and_then(|tree| tree.branch);
-            (steps.folder(branch.as_deref()).map_err(failed)?, reader)
+            return Ok(None);
         };
         let critical_apart = matches!(reader, Reader::Pm | Reader::Lead)
             && steps

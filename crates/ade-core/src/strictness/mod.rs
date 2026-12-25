@@ -1,5 +1,6 @@
 //! How strictly agents work, and how they are told (strictness.md).
 
+mod changed;
 mod chosen;
 mod commits;
 mod in_force;
@@ -8,6 +9,7 @@ mod same_maker;
 pub(crate) mod text;
 mod told;
 
+pub(crate) use changed::{Heard, before};
 pub(crate) use chosen::{
     Proposal, accepted, asks_for_checks, get, propose, proposed, save, set, shown, usual,
 };

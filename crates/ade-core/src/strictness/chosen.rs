@@ -42,6 +42,7 @@ pub(crate) fn get(store: &Store, project: &str) -> Result<StrictnessGetResult, S
     Ok(StrictnessGetResult {
         places,
         makers: makers.into_iter().collect(),
+        unread: store.unread_step_changes(project)?,
     })
 }
 

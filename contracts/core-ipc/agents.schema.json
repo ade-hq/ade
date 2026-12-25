@@ -534,7 +534,13 @@
         "result": {
           "type": "object",
           "required": ["phone"],
-          "properties": { "phone": { "type": "boolean" } }
+          "properties": {
+            "phone": { "type": "boolean" },
+            "step": {
+              "description": "The text of an unread strictness_changed. Only with the feature strictness.",
+              "$ref": "common.schema.json#/$defs/TaskMailText"
+            }
+          }
         }
       }
     },

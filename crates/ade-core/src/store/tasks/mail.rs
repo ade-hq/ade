@@ -134,7 +134,11 @@ pub(in crate::store) fn insert_mail(
     Ok(())
 }
 
-fn acknowledge(connection: &Connection, id: &str, at: Millis) -> Result<(), StoreError> {
+pub(in crate::store) fn acknowledge(
+    connection: &Connection,
+    id: &str,
+    at: Millis,
+) -> Result<(), StoreError> {
     connection.execute(
         "UPDATE messages SET state = 'acked', acked_at = ?2
          WHERE id = ?1 AND state IN ('queued', 'delivered')",
@@ -245,6 +249,7 @@ impl Store {
                      AND (state = 'queued' OR (state = 'delivered' AND NOT ?5))
                      AND ((SELECT agent_mode FROM projects WHERE id = ?1) != 'single'
                           OR proposal_verdict IS NOT NULL
+                          OR json_extract(notice, '$.event') = 'strictness_changed'
                           OR m.id IN (SELECT message_id FROM project_run_mail))
                      AND m.id NOT IN (SELECT value FROM json_each(?7))
                  ORDER BY m.id LIMIT ?6"
@@ -291,6 +296,7 @@ impl Store {
                  AND state IN ('queued', 'delivered')
                  AND ((SELECT agent_mode FROM projects WHERE id = ?1) != 'single'
                       OR proposal_verdict IS NOT NULL
+                      OR json_extract(notice, '$.event') = 'strictness_changed'
                       OR id IN (SELECT message_id FROM project_run_mail))
                  AND id NOT IN (SELECT value FROM json_each(?5))",
             params![inbox.project_id, role, session, inbox.task_id, except],
@@ -666,13 +672,21 @@ pub(in crate::store) fn fail_removed_mail(
     Ok(())
 }
 
-/// The generation that had these ended before it confirmed them.
+/// The generation that had these ended before it confirmed them. What nobody read of a changed step
+/// is over with it, since the next launch tells the step (strictness.md 5).
 pub(super) fn release_generation(
     connection: &Connection,
     terminal: &str,
     generation: i64,
     at: Millis,
 ) -> Result<(), StoreError> {
+    connection.execute(
+        "UPDATE messages SET state = 'acked', acked_at = ?3
+         WHERE state IN ('queued', 'delivered') AND kind = 'notice'
+             AND json_extract(notice, '$.event') = 'strictness_changed'
+             AND to_role_id = (SELECT role_id FROM terminals WHERE id = ?1 AND generation = ?2)",
+        params![terminal, generation, at],
+    )?;
     let ids = read_many(
         connection,
         "SELECT id FROM messages WHERE state = 'delivered'

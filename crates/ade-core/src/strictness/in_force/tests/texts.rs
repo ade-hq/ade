@@ -276,3 +276,75 @@ fn without_a_step_nothing_is_said_of_one() {
         assert_eq!(said, None);
     }
 }
+
+/// Events: the person presses for a branch, for a project that had no step, and in its older
+/// settings; a task moves elsewhere or becomes critical; a step is taken away.
+#[test]
+fn a_change_names_who_made_it_and_the_step_before() {
+    use StrictnessStep::{Careful, Draft, Fast, Own, Usual};
+    const PROJECT: Option<&str> = Some("this project");
+    const TRY: Option<&str> = Some("the branch try");
+    for (pressed, was, now, said) in [
+        (
+            TRY,
+            Some(Fast),
+            Draft,
+            "The person changed how strict to work for the branch try: draft, was fast.",
+        ),
+        (
+            PROJECT,
+            None,
+            Usual,
+            "The person changed how strict to work for this project: usual.",
+        ),
+        (
+            PROJECT,
+            Some(Own),
+            Own,
+            "The person changed how strict to work for this project: a step of its own.",
+        ),
+        (
+            None,
+            Some(Own),
+            Careful,
+            "The step for your work has changed: careful, was a step of its own.",
+        ),
+        (
+            None,
+            Some(Usual),
+            Usual,
+            "The step for your work asks for something else now: usual.",
+        ),
+    ] {
+        assert_eq!(
+            text::changed(pressed, was, Some(now)),
+            format!(
+                "{said} It counts from now on, also for work you have begun. Do not redo what is finished, and stop waiting for what it no longer asks for."
+            )
+        );
+    }
+    for (pressed, was, said) in [
+        (
+            TRY,
+            Draft,
+            "The person took the step draft for the branch try away.",
+        ),
+        (
+            PROJECT,
+            Own,
+            "The person took the step of its own for this project away.",
+        ),
+        (
+            None,
+            Usual,
+            "The step usual does not hold for your work any more.",
+        ),
+    ] {
+        assert_eq!(
+            text::changed(pressed, Some(was), None),
+            format!(
+                "{said} The project's own rules count again from now on, also for work you have begun."
+            )
+        );
+    }
+}

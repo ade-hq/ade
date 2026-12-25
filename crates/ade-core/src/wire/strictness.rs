@@ -109,6 +109,9 @@ pub struct StrictnessGetResult {
     /// The project's own first, then the branches by name.
     pub places: Vec<StrictnessPlace>,
     pub makers: Vec<TaskVendor>,
+    /// The roles at work that have not read the newest change of their step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<Uuid7>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

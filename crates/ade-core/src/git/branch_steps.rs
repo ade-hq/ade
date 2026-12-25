@@ -32,10 +32,9 @@ pub(crate) fn forget_gone(context: &GitContext<'_>, project: &ProjectRecord) -> 
         .iter()
         .filter(|step| current.contains(step))
         .filter(|(branch, _)| places.iter().all(|(name, _)| name != branch))
-        .map(|(branch, _)| Change::SetStrictness {
+        .map(|(branch, _)| Change::BranchGone {
             project: &project.id,
-            branch: Some(branch),
-            strictness: None,
+            branch,
         })
         .collect();
     if changes.is_empty() {

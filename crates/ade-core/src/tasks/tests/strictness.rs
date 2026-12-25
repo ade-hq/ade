@@ -7,6 +7,7 @@ use crate::{
 };
 
 mod briefs;
+mod changed;
 
 struct Shop<'a> {
     core: &'a Core,
