@@ -24,6 +24,38 @@ async function link(request: APIRequestContext, change: string) {
   expect(answer.ok()).toBe(true);
 }
 
+/**
+ * The sockets that the page has neither closed nor lost, by their number. The
+ * other side of a cut link never answers a farewell, and a browser holds such a
+ * socket on after the page has closed it: Chromium for 60 s, WebKit for 5 s.
+ */
+const held = (page: Page) =>
+  page.evaluate(() => [
+    ...(Reflect.get(globalThis, "phoneSockets") as Set<number>),
+  ]);
+
+function countSockets(page: Page) {
+  return page.addInitScript(() => {
+    const sockets = new Set<number>();
+    Reflect.set(globalThis, "phoneSockets", sockets);
+    const Plain = globalThis.WebSocket;
+    let opened = 0;
+    globalThis.WebSocket = class extends Plain {
+      readonly #number = (opened += 1);
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        sockets.add(this.#number);
+        this.addEventListener("close", () => sockets.delete(this.#number));
+      }
+      override close(code?: number, reason?: string) {
+        sockets.delete(this.#number);
+        if (code === undefined) super.close();
+        else super.close(code, reason);
+      }
+    };
+  });
+}
+
 /** Pairs a phone whose way to the relay is the link, and opens the project. */
 async function phone(page: Page, request: APIRequestContext, trip: number) {
   /** The sockets to the relay that are open, in the order they were opened. */
@@ -32,6 +64,7 @@ async function phone(page: Page, request: APIRequestContext, trip: number) {
     open.push(socket);
     socket.on("close", () => open.splice(open.indexOf(socket), 1));
   });
+  await countSockets(page);
   await link(request, `round-trip=${String(trip)}`);
   const offer = await request.post("/_phone-e2e/offer");
   expect(offer.ok()).toBe(true);
@@ -134,8 +167,8 @@ test("a connection cut without a sign is replaced; until then a press is not los
   request,
 }, info) => {
   // The dial takes about five trips, so the 2 s of the line pass before it is up.
-  const open = await phone(page, request, 700);
-  const [old] = open;
+  await phone(page, request, 700);
+  const [old] = await held(page);
   await page.getByRole("tab", { name: "Worktree", exact: true }).click();
   const panel = page.getByRole("tabpanel", { name: "Worktree", exact: true });
   await panel
@@ -162,8 +195,12 @@ test("a connection cut without a sign is replaced; until then a press is not los
     await expect(task).toHaveValue("typed-before-the-cut");
     await page.screenshot({ path: info.outputPath("return-unknown.png") });
   });
-  await expect.poll(() => open.length, { timeout: 20_000 }).toBe(1);
-  expect(open[0]).not.toBe(old);
+  // The old connection says farewell first, which nobody answers, and then its
+  // socket is closed.
+  await expect
+    .poll(async () => (await held(page)).length, { timeout: 20_000 })
+    .toBe(1);
+  expect(await held(page)).not.toContain(old);
 
   await test.step("a press while the line shows", async () => {
     await task.fill("typed-under-the-line");
