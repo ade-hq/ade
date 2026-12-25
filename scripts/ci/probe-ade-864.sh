@@ -31,6 +31,5 @@ run_variant() { # name, then the environment of the variant
 run_variant plain W859_NONE=1
 run_variant slow-off W859_SLOW_MS=800 W864_OFF=1
 run_variant slow W859_SLOW_MS=800
-run_variant slow-now W859_SLOW_MS=800 W864_NOW=1
 # The list is the result. The run is green only when nothing is red as it is.
 grep -aq "^test result: ok. $expected passed; 0 failed; 0 ignored;" plain.log || exit 1

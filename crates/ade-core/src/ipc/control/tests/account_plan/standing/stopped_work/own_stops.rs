@@ -834,14 +834,8 @@ async fn past_reset(core: &Core, reset: i64, readings: impl FnOnce()) -> i64 {
 
 /// The recovery looks now. Call it under the store's lock.
 fn looks_again(core: &Core) {
-    let asked = if std::env::var_os("W864_NOW").is_some() {
-        now()
-    } else {
-        0
-    };
-    let due = format!("UPDATE recovery_episodes SET due_at = {asked} WHERE state = 'waiting'");
-    let due = due.as_str();
-    core.db().execute(due, []).unwrap();
+    let due = "UPDATE recovery_episodes SET due_at = ?1 WHERE state = 'waiting'";
+    core.db().execute(due, [now()]).unwrap();
 }
 
 /// The tries that the open episode has used up, why it waits and until when.
