@@ -2339,7 +2339,9 @@ async function openRunningRole(
             control: {
               ...worker.control,
               started_by: { kind: "owner" },
-              launch: warning ? null : worker.control.launch,
+              // An agent that lost its server has worked, so its launch was
+              // seen to work.
+              launch: warning || setup.ownServer ? null : worker.control.launch,
             },
           }
         : undefined,
@@ -2349,7 +2351,7 @@ async function openRunningRole(
   await expect(screen).toHaveAttribute("data-rows", "14");
   await expect(screen.locator(".xterm-screen")).toBeVisible();
   await expect(screen.locator(".terminal-empty")).toBeHidden();
-  if (width === 800 && !warning) {
+  if (width === 800 && !warning && !setup.ownServer) {
     await expect(page.locator(".role-summary > .role-tab-state")).toHaveText(
       "Запуск не подтверждён",
     );
@@ -2414,6 +2416,9 @@ test("ADE-791 keeps twelve terminal rows under the words of a person's own serve
     "Сервер моделей не ответил. Агент пробует снова.",
   );
   await expect(line).toContainText("+1");
+  await expect(page.locator(".role-summary > .role-tab-state")).toHaveText(
+    "Работает",
+  );
   await expect(page.locator(".role-tab-local:visible")).toHaveCount(0);
   await shot(page, info, "ade-791-ru-own-server-800");
   // The letters are no smaller than without a warning.
@@ -2421,6 +2426,7 @@ test("ADE-791 keeps twelve terminal rows under the words of a person's own serve
   await expectFullGrid(page);
   await line.click();
   await expect(page.locator(".role-details .role-tab-local")).toBeVisible();
+  await shot(page, info, "ade-791-ru-own-server-details-800");
 });
 
 test("ADE-800 keeps the full headers and side-by-side views at 1440×900 @webkit", async ({
