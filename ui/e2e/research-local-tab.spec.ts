@@ -45,9 +45,34 @@ for (const [width, english] of [
         consents: [],
         accounts: [],
         launches: ["local_server"],
+        dialogueTurn: null,
+        dialogueRead: {
+          state: "available",
+          client: session.client,
+          generation: tab.generation,
+          session_id: session.id,
+          start: 0,
+          end: 100,
+          size: 100,
+          older: false,
+          more: false,
+          items: [
+            {
+              kind: "message",
+              offset: 0,
+              n: 1,
+              role: "user",
+              text: english
+                ? "Check the links on the home page."
+                : "Проверь ссылки на главной странице.",
+              truncated: false,
+            },
+          ],
+        },
         roles: [
           {
             ...role,
+            control: { ...role.control!, launch: null },
             client: agent.client,
             model: agent.model,
             effort: null,
@@ -56,6 +81,7 @@ for (const [width, english] of [
             local: {
               address: "http://nas:11434/v1",
               model: "work",
+              context: 24000,
             },
           },
         ],
@@ -64,6 +90,16 @@ for (const [width, english] of [
       await page.goto(`/?project=${singleId}&tab=terminals&terminal=${tab.id}`);
       const source = page.locator(".terminal-head .role-tab-local");
       await expect(source.getByRole("alert")).toBeVisible();
+      await expect(page.locator("[data-launch=unverified]")).toHaveCount(0);
+      if (width === 1440) {
+        await expect(
+          page.getByText(
+            english
+              ? "Check the links on the home page."
+              : "Проверь ссылки на главной странице.",
+          ),
+        ).toBeVisible();
+      }
       await page.evaluate(() => document.fonts.ready);
       await source.scrollIntoViewIfNeeded();
       await shot(page, {

@@ -92,6 +92,7 @@ for (const [width, english] of [
     });
     for (const state of [
       "checked",
+      "short",
       "list",
       "manual",
       "unknown",
@@ -138,7 +139,12 @@ for (const [width, english] of [
               .click();
             await page
               .getByRole("option", {
-                name: state === "list" ? "work" : "unknown",
+                name:
+                  state === "list"
+                    ? "work"
+                    : state === "short"
+                      ? "tiny"
+                      : "unknown",
                 exact: true,
               })
               .click();
@@ -160,7 +166,7 @@ for (const [width, english] of [
             animations: "disabled",
           });
         }
-        await start.scrollIntoViewIfNeeded();
+        await start.evaluate((el) => el.scrollIntoView({ block: "nearest" }));
         await page.evaluate(() => document.fonts.ready);
         await shot(page, {
           path: info.outputPath(
