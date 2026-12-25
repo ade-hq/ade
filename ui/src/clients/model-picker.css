@@ -83,3 +83,11 @@
   overflow-wrap: normal;
   text-overflow: ellipsis;
 }
+
+/* A named default is read whole, however narrow its field is, as the account is (ADE-853). */
+.model-default-named .dropdown-value {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

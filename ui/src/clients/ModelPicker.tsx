@@ -141,7 +141,10 @@ export function ModelPicker(props: {
           <Show when={!source() && catalogLabel()}>{`. ${text.fallback}`}</Show>
         </span>
         <Show when={canRefresh() || refreshKept()}>
-          <span aria-hidden="true">·</span>
+          {/* The documented names have a sentence, and no dot stands after one. */}
+          <Show when={source() !== "documented"}>
+            <span aria-hidden="true">·</span>
+          </Show>
           <button
             type="button"
             class="model-catalog-refresh"
@@ -280,6 +283,11 @@ export function ModelPicker(props: {
       <div class="single-agent-field">
         <label for={modelId}>{text.model}</label>
         <Dropdown
+          class={
+            selection() === "" && namedDefault()
+              ? "model-default-named"
+              : undefined
+          }
           id={modelId}
           label={text.model}
           describedBy={
