@@ -86,6 +86,19 @@ struct Moves {
 }
 
 pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, StoreError> {
+    // The one wait of a tab that does not run: the person has to start it, and nobody else heard.
+    if matches!(tab.state, State::Exited | State::Lost)
+        && let Some(said) = store.try_failed(&tab.binding.role_id, tab.generation)?
+        && said.unheard
+        && store.recovery_mark(tab.id, tab.generation)?.stop.is_none()
+    {
+        return Ok(Some(Waits {
+            id: format!("try_failed:{}", tab.generation),
+            reason: WaitReason::TryFailed,
+            since: timestamp(said.at),
+            obstacle: None,
+        }));
+    }
     let moves = Moves {
         blocked: store
             .active_move_block(tab.id)?

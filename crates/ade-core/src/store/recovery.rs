@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -197,6 +197,14 @@ impl HistoryRow {
             op_id: None,
         }
     }
+}
+
+/// That the one try by time failed and a person has to start the agent.
+#[derive(Debug, Clone, Copy)]
+pub struct TryFailed {
+    /// No agent got the letter, so the person hears it from the list of what waits for them.
+    pub unheard: bool,
+    pub at: Millis,
 }
 
 /// A core-authored PM notice about an episode's outcome (tasks.md, recovery notices).
@@ -536,6 +544,35 @@ impl Store {
             params![role, sqlite_integer(from)?, sqlite_integer(to)?],
             |row| Ok((unsigned(row.get(0)?)?, row.get(1)?, row.get(2)?)),
         )
+    }
+
+    /// What was last said of the one try by time at this generation, unless a wait with a time to
+    /// come has been stored since (recovery.md, "Limits and resets"). It stands in the history, so a
+    /// restart of the core and the end of the recovery keep it.
+    pub(crate) fn try_failed(
+        &self,
+        role: &str,
+        generation: u64,
+    ) -> Result<Option<TryFailed>, StoreError> {
+        let found = self
+            .connection
+            .query_row(
+                "SELECT reason, at FROM recovery_history WHERE role_id = ?1
+                     AND (reason IN ('try_failed', 'try_failed_unheard') AND from_generation = ?2
+                         OR kind = 'waiting' AND due_at IS NOT NULL)
+                 ORDER BY seq DESC LIMIT 1",
+                params![role, sqlite_integer(generation)?],
+                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        Ok(found.and_then(|(reason, at)| {
+            let unheard = match reason.as_deref()? {
+                "try_failed" => false,
+                "try_failed_unheard" => true,
+                _ => return None,
+            };
+            Some(TryFailed { unheard, at })
+        }))
     }
 
     pub(crate) fn recovery_history(
