@@ -14,6 +14,8 @@ import { StartError } from "../core/StartError";
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { ManagedLaunchNotice } from "../core/RoleTabHeader";
 import { StartForm } from "../core/SingleAgent";
+import { closeWhenStarted } from "../core/sent-role";
+import { createRoleDraft, type RoleDraft } from "../core/start-draft";
 import {
   createAction,
   createAnswerView,
@@ -116,12 +118,12 @@ export function StandaloneAgents(props: {
   terminals: readonly Common_Terminal[];
   single: boolean;
   canAdopt: boolean;
-  roleNames?: readonly { name: string; state: "idle" }[];
 }) {
   const adoption = createRoleAdoption(props.controls, () => props.single);
   const [form, setForm] = createSignal<{
     opener: HTMLButtonElement;
     defaults: RoleLaunchDefaults;
+    draft: RoleDraft;
   }>();
   const close = () => {
     const opener = form()?.opener;
@@ -131,6 +133,13 @@ export function StandaloneAgents(props: {
       if (opener?.isConnected) opener.focus();
     });
   };
+
+  closeWhenStarted(() => form()?.draft.key[0](), {
+    waits: props.controls.action.running,
+    roles: () => props.controls.projectRoles() ?? [],
+    terminals: props.controls.terminals,
+    close,
+  });
 
   return (
     <div class="global-roster-standalone">
@@ -143,7 +152,7 @@ export function StandaloneAgents(props: {
                 () => client,
                 (opener, defaults) => {
                   props.controls.action.clear();
-                  setForm({ opener, defaults });
+                  setForm({ opener, defaults, draft: createRoleDraft() });
                 },
               );
               return (
@@ -198,7 +207,7 @@ export function StandaloneAgents(props: {
         {(open) => (
           <CoreRoleForm
             controls={props.controls}
-            team={props.roleNames ?? []}
+            draft={open().draft}
             defaults={open().defaults}
             single={props.single}
             hideOperation

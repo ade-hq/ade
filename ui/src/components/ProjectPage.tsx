@@ -235,6 +235,20 @@ export function ProjectPage(props: {
     defaults?: RoleLaunchDefaults;
   }>();
   const canAddRole = () => !single() && terminals?.roleAvailable();
+  const addPm = () => {
+    if (!terminals || single() || !roster?.missingPm() || terminals.busy())
+      return;
+    terminals.action.clear();
+    setTerminalDefaults(undefined);
+    roleDraft.area[1]("other");
+    roleDraft.name[1](strings.control.sets.pm);
+    roleDraft.kind[1]("pm");
+    addRole(true);
+    props.navigation.selectTab(projectId, "agents", "roles");
+    onSettled(() =>
+      article?.querySelector<HTMLElement>(".core-role-form h4")?.focus(),
+    );
+  };
   const openAddRole = () => {
     if (!terminals?.client() || !canAddRole()) return;
     terminals.action.clear();
@@ -587,7 +601,12 @@ export function ProjectPage(props: {
             team={team}
             coreTeam={
               roster && terminals
-                ? { roster, controls: terminals, openTerminal }
+                ? {
+                    roster,
+                    controls: terminals,
+                    openTerminal,
+                    addPm: single() ? undefined : addPm,
+                  }
                 : undefined
             }
             links={links}
@@ -627,14 +646,22 @@ export function ProjectPage(props: {
                 : undefined
             }
             agentLimits={
-              terminals &&
-              single() &&
-              (!waitingSingle() || singleTerminal()) ? (
-                <AgentLimits
-                  controls={terminals}
-                  terminal={singleTerminal()}
-                  selection={singleStart?.()}
-                />
+              terminals && single() ? (
+                <Show
+                  when={
+                    (!waitingSingle() || singleTerminal()) &&
+                    !startDrafts.overview.local[0]() &&
+                    !terminals.savedModel(
+                      singleTerminal()?.agent?.role_id ?? "",
+                    ).local
+                  }
+                >
+                  <AgentLimits
+                    controls={terminals}
+                    terminal={singleTerminal()}
+                    selection={singleStart?.()}
+                  />
+                </Show>
               ) : undefined
             }
           />
@@ -667,6 +694,7 @@ export function ProjectPage(props: {
                 terminalDefaults={terminalDefaults()}
                 draft={roleDraft}
                 onAdd={addRole}
+                onAddPm={addPm}
                 taskOf={(roleId) => roleTask(team.settled(), roleId)}
               />
             ) : undefined

@@ -1497,6 +1497,8 @@ export const en = {
       title: (client: string) => `Files for ${client}`,
       goesTo: (vendor: string) =>
         `It goes to ${vendor} with the new agent's first message`,
+      goesToServer: (address: string, model: string) =>
+        `It goes to your server ${address}, model ${model}, with the new agent's first message`,
       start: (client: string) => `Start ${client}`,
       cancel: "Cancel the handover",
       rebuild: "Build again",
@@ -1748,6 +1750,7 @@ export const en = {
       leaseHeld: `The session is held. ${appName} has not yet confirmed that the agent's previous process exited.`,
       removeConfirm:
         "Remove the role and close its tab? The client keeps the session history.",
+      lastPm: "The team will be left without a PM.",
       confirmRunning: "Interrupt the working agent?",
       restartedMeanwhile:
         "The agent was restarted while the question was open. Nothing was sent.",
@@ -1937,6 +1940,55 @@ export const en = {
       account: "Account",
       model: "Model",
       modelDefault: "The agent's default model",
+      local: {
+        source: "Your model server",
+        key: "Server key (optional)",
+        check: "Check server",
+        checking: "Checking server…",
+        noList:
+          "This server does not provide a model list. Enter the model name.",
+        empty: "Start a model with tool support, then connect its server.",
+        server:
+          "The model server did not answer. Check that it is running and the address is right.",
+        stopped:
+          "The model server did not answer. Check it, then resume the agent.",
+        retrying: "The model server did not answer. The agent is trying again.",
+        load: (model: string) =>
+          `Could not load ${model}. Try a smaller or more compressed one.`,
+        turn: "The connection broke during a reply. Check the last reply before retrying.",
+        keyError: "Check the server key or unlock the key store.",
+        missing: (model: string) =>
+          `The server does not list ${model}. Choose a model it offers.`,
+        tools: (model: string) =>
+          `${model} cannot work with files and commands.`,
+        unknownTools: (model: string) =>
+          `The server did not report whether ${model} can work with files and commands.`,
+        unknownContext:
+          "The server did not report its context size. An agent works better with 32,000 tokens or more.",
+        context: (tokens: number) =>
+          `Server reports ${numbers.format(tokens)} tokens of context.`,
+        small: (model: string, tokens: number) =>
+          `Context of ${model}: ${numbers.format(tokens)} tokens. The agent will soon forget how the work began; 32,000 or more is better.`,
+        tooSmall: (model: string, tokens: number, min: number) =>
+          `Context of ${model}: ${numbers.format(tokens)} tokens. An agent needs about ${numbers.format(Math.ceil(min / 100) * 100)} tokens to start. Raise the context size in the server settings.`,
+        insecure:
+          "Anyone who can inspect this network traffic may see the server key. Use HTTPS if the server supports it.",
+        address: "Server address",
+        example: "For example, http://192.168.1.20:11434/v1",
+        answered: (count: number) =>
+          `The server answered. Models: ${numbers.format(count)}.`,
+        terms:
+          "This server decides where requests run and whether they cost money.",
+        platform: (platform: string) =>
+          `adehq can’t start OpenCode on ${platform} yet.`,
+        client: (version: string) =>
+          `OpenCode ${version} is required. Install it and try again.`,
+        selection: "Check the server address and choose a model.",
+        recheck: (check: string) =>
+          `The server has to be checked again: press ${check} beside its address.`,
+        route: (model: string) =>
+          `OpenCode did not accept ${model}. The agent did not start.`,
+      },
       clientByPlan: "By the plan",
       clientFromPlan:
         "The project's plan chooses the client: at a limit the agent may also move to an account of another client.",
@@ -1951,6 +2003,7 @@ export const en = {
       noAccount:
         "No Claude Code account. Add one in Settings, under “Agent accounts”.",
       start: "Start Claude Code",
+      startClient: (client: string) => `Start ${client}`,
       /** ADE-73: the agent before its start, one row; Start opens the form. */
       open: "Start the agent",
       idle: "Not started",
@@ -3718,11 +3771,14 @@ export const en = {
         startShort: "Start",
         remove: (title: string) => `Remove the “${title}” role`,
         removeShort: "Remove",
+        loading: "Reading the project’s roles…",
         failed: "The roles did not load.",
       },
       noTask: "no task",
       moreTasks: (count: number) => `and ${numbers.format(count)} more`,
       add: "Add role",
+      missingPm: "The team has no PM",
+      addPm: "Add a PM",
       manage: (name: string) => `Manage ${name}`,
       pausedAt: (time: string) => `paused since ${time}`,
       pauseHint:
@@ -3944,6 +4000,7 @@ export const en = {
 
     roleForm: {
       title: "Add role",
+      who: "Who this is in the team",
       intro:
         "A standing role works continuously in its own area. The lead starts workers as tasks come up.",
       area: "Area",
@@ -7466,6 +7523,7 @@ export const en = {
         external_worktree: "folder outside the adehq layout",
         ignored_files: "the folder holds ignored files",
         cli_write: "command line request without a session",
+        local_server: "your model server",
         cli_session: "command line access for a week",
         strictness: "changes how strictly agents work",
       } satisfies Record<Common_ControlApprovalReason, string>,
@@ -7478,6 +7536,7 @@ export const en = {
         external_worktree: "folder outside adehq",
         ignored_files: "ignored files",
         cli_write: "no session",
+        local_server: "your model server",
         cli_session: "week-long session",
         strictness: "strictness",
       } satisfies Record<Common_ControlApprovalReason, string>,

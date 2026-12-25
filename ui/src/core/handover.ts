@@ -328,19 +328,24 @@ export function failureLines(handover: Common_AdapterHandover): string[] {
   return lines;
 }
 
+const UNSAID = new Set(["local_platform", "local_client", "local_context"]);
+
 /** Why it failed, in the words of a refused start, where the app has them. */
 function failureReason({
   failure,
   to,
 }: Common_AdapterHandover): string | undefined {
-  return failure
-    ? reasonText(failure.code, {
-        platform_code: failure.reason,
-        what: failure.reason,
-        reason: failure.reason,
-        model: to.model,
-      })
-    : undefined;
+  if (!failure) return undefined;
+  const local = failure.what === "local_role";
+  // The record keeps no platform, version or size for these sentences: the
+  // core's own message stands under the line instead.
+  if (local && UNSAID.has(failure.reason ?? "")) return undefined;
+  return reasonText(failure.code, {
+    platform_code: failure.reason,
+    what: local ? failure.what : failure.reason,
+    reason: failure.reason,
+    model: local ? to.local?.model : to.model,
+  });
 }
 
 /** The codes of a failed handover, and the core's message where the lines leave the cause out. */
@@ -356,6 +361,18 @@ export function failureDetail(
         failureReason(handover) !== undefined,
       )
     : undefined;
+}
+
+/** A person's server as a line names it: no user name, key or query goes with the address. */
+export function shownAddress(address: string): string {
+  try {
+    const url = new URL(address);
+    url.username = url.password = url.search = url.hash = "";
+    return url.href.replace(/\/$/, "");
+  } catch {
+    // What is no address may hold anything, so none of it is shown.
+    return "";
+  }
 }
 
 /** The company a client's pack goes to, for the confirmation's line. */

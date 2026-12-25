@@ -217,6 +217,7 @@ impl Call {
                 | Request::RoleSetProfile(_)
                 | Request::RoleApplyPermissionDefault(_)
                 | Request::AgentClientPrompts(_)
+                | Request::AgentLocalModels(_)
                 | Request::RoleSetControl(_)
                 | Request::RoleRecoverySet(_)
                 | Request::RoleKeep(_)
@@ -2190,6 +2191,10 @@ fn dispatch_module(
             .pty
             .apply_permission_default(service, store, principal, &call.args)
             .map(object),
+        Request::AgentLocalModels(call) => {
+            // The agents grant also covers a paired phone. Discovery runs on the core.
+            crate::agents::opencode::local::discover(&service.platform, &call.args).map(object)
+        }
         Request::AgentClientPrompts(call) => {
             crate::pty::client_prompts(service, store, &call.args).map(object)
         }

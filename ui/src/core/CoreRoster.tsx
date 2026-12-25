@@ -11,6 +11,7 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { createModelOptions, heldModelOptions } from "../clients/ModelPicker";
@@ -46,8 +47,8 @@ import { comesBack } from "./comes-back";
 import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { createAnswerView, ErrorMessage, PressNote } from "./parts";
-import { rosterModel } from "./roster-model";
-import { teamAround } from "./sent-role";
+import { plainModel, roleModel, rosterModel } from "./roster-model";
+import { hasSet, onlyPm } from "./sent-role";
 import { StartError } from "./StartError";
 import { SavedRoleStart } from "./SavedRoleStart";
 import { createListLaunch, type WaitingLaunch } from "./waiting-launch";
@@ -134,6 +135,12 @@ function RoleRow(props: {
   );
   const recovery = useRoleRecovery(() => agent().role_id);
   const tone = () => rosterTone(props.terminal, recovery());
+  const local = () => Boolean(props.controls.savedModel(agent().role_id).local);
+  /** The account, or that the role runs on a person's own server. */
+  const runsOn = () =>
+    local()
+      ? strings.terminal.single.local.source
+      : (account() ?? text.noAccount);
   return (
     <button
       type="button"
@@ -177,18 +184,21 @@ function RoleRow(props: {
         </Show>
       </span>
       <span id={detailsId} class="agent-row-details">
-        <span class="agent-row-model" {...modelIdAttributes(agent().model)}>
+        <span
+          class="agent-row-model"
+          {...modelIdAttributes(plainModel(agent().model))}
+        >
           <ClientName client={agent().client}>
             {rosterModel(agent())}
           </ClientName>
         </span>
         <span
           class="agent-row-account"
-          data-missing={bound() ? undefined : ""}
+          data-missing={local() || bound() ? undefined : ""}
           translate="no"
-          title={account() ?? text.noAccount}
+          title={runsOn()}
         >
-          {account() ?? text.noAccount}
+          {runsOn()}
         </span>
         <span class="agent-row-state">
           <span class="agent-state" data-tone={tone()}>
@@ -206,7 +216,7 @@ function RoleRow(props: {
       <Show when={agent().model}>
         {(model) => (
           <span id={modelId} hidden>
-            {model()}
+            {plainModel(model())}
           </span>
         )}
       </Show>
@@ -251,6 +261,7 @@ function WaitingRow(props: {
   controls: ProjectTerminalActions;
   role: Common_AdapterRole;
   launch: WaitingLaunch;
+  onlyPm: boolean;
   /** It asks for an account before the first start. */
   asks: boolean;
   onInUse: (inUse: boolean) => void;
@@ -263,113 +274,153 @@ function WaitingRow(props: {
   const title = () => rosterTitle(props.role.title, control());
   const { launch } = props;
   const { naming } = launch;
+  const [asking, setAsking] = createSignal(false);
+  let removeButton: HTMLButtonElement | undefined;
+  let confirmButton: HTMLButtonElement | undefined;
+  const remove = () => {
+    setAsking(false);
+    props.controls.mutateRole("role.remove", { role_id: props.role.id });
+  };
   return (
-    <div
-      class="agent-row agent-row-waiting"
-      data-state="never_started"
-      data-role-key={props.role.key}
-      // The way to the role keeps it on the screen until no row awaits an answer.
-      data-settling={naming() ? "" : undefined}
-      role="group"
-      aria-labelledby={nameId}
-      aria-describedby={launch.pair()?.model ? modelId : undefined}
-    >
-      <span class="agent-mark" data-tone="muted" aria-hidden="true">
-        {agentShort(title())}
-      </span>
-      <span class="agent-row-identity">
-        <AgentRowName id={nameId} name={title()}>
-          <UnreadMail
-            shown={props.role.unread_mail}
-            count={props.role.unread_mail_count}
-          />
-        </AgentRowName>
-        <Show when={control()}>
-          {(current) => <RoleControlLine control={current()} />}
-        </Show>
-      </span>
-      <span class="agent-row-details">
-        <span
-          class="agent-row-model"
-          {...modelIdAttributes(launch.pair()?.model)}
-        >
-          <Show
-            when={props.asks}
-            fallback={
-              <Show when={launch.pair()?.client} fallback={launch.model()}>
-                {(client) => (
-                  <ClientName client={client()}>{launch.model()}</ClientName>
-                )}
-              </Show>
-            }
-          >
-            <ClientName client={props.role.client}>
-              {rosterModel(props.role)}
-            </ClientName>
+    <>
+      <div
+        class="agent-row agent-row-waiting"
+        data-state="never_started"
+        data-role-key={props.role.key}
+        // The way to the role keeps it on the screen until no row awaits an answer.
+        data-settling={naming() ? "" : undefined}
+        role="group"
+        aria-labelledby={nameId}
+        aria-describedby={roleModel(launch.pair()) ? modelId : undefined}
+      >
+        <span class="agent-mark" data-tone="muted" aria-hidden="true">
+          {agentShort(title())}
+        </span>
+        <span class="agent-row-identity">
+          <AgentRowName id={nameId} name={title()}>
+            <UnreadMail
+              shown={props.role.unread_mail}
+              count={props.role.unread_mail_count}
+            />
+          </AgentRowName>
+          <Show when={control()}>
+            {(current) => <RoleControlLine control={current()} />}
           </Show>
         </span>
-        <span
-          class="agent-row-account"
-          data-paused={!props.asks && launch.wholeRow() ? "" : undefined}
-          title={props.asks ? undefined : launch.line()}
-        >
-          {props.asks ? live.accountAtLaunch : launch.line()}
-        </span>
-        <span class="agent-row-state">
-          <span class="agent-state" data-tone="muted">
-            <span class="state-dot" aria-hidden="true" />
-            <span>{live.waiting}</span>
+        <span class="agent-row-details">
+          <span
+            class="agent-row-model"
+            {...modelIdAttributes(roleModel(launch.pair()))}
+          >
+            <Show
+              when={props.asks}
+              fallback={
+                <Show when={launch.pair()?.client} fallback={launch.model()}>
+                  {(client) => (
+                    <ClientName client={client()}>{launch.model()}</ClientName>
+                  )}
+                </Show>
+              }
+            >
+              <ClientName client={props.role.client}>
+                {rosterModel(props.role)}
+              </ClientName>
+            </Show>
+          </span>
+          <span
+            class="agent-row-account"
+            data-paused={!props.asks && launch.wholeRow() ? "" : undefined}
+            title={props.asks ? undefined : launch.line()}
+          >
+            {props.role.local
+              ? strings.terminal.single.local.source
+              : props.asks
+                ? live.accountAtLaunch
+                : launch.line()}
+          </span>
+          <span class="agent-row-state">
+            <span class="agent-state" data-tone="muted">
+              <span class="state-dot" aria-hidden="true" />
+              <span>{live.waiting}</span>
+            </span>
           </span>
         </span>
-      </span>
-      <span class="agent-row-actions">
-        <Show when={!props.asks}>
+        <span class="agent-row-actions">
+          <Show when={!props.asks}>
+            <button
+              type="button"
+              class="ov-button"
+              data-waiting-start=""
+              disabled={props.controls.busy()}
+              // The way to the role focuses this button once, maybe before the
+              // name is in, and a disabled one takes no focus.
+              aria-disabled={naming() ? "true" : undefined}
+              aria-busy={naming() ? "true" : undefined}
+              aria-label={live.start(title())}
+              onClick={() => launch.start()}
+            >
+              {live.startShort}
+            </button>
+          </Show>
           <button
             type="button"
             class="ov-button"
-            data-waiting-start=""
-            disabled={props.controls.busy()}
-            // The way to the role focuses this button once, maybe before the
-            // name is in, and a disabled one takes no focus.
-            aria-disabled={naming() ? "true" : undefined}
-            aria-busy={naming() ? "true" : undefined}
-            aria-label={live.start(title())}
-            onClick={() => launch.start()}
+            ref={(element) => (removeButton = element)}
+            disabled={props.controls.busy() || asking()}
+            aria-label={live.remove(title())}
+            onClick={() => {
+              if (!props.onlyPm) return remove();
+              setAsking(true);
+              onSettled(() => confirmButton?.focus());
+            }}
           >
-            {live.startShort}
+            {live.removeShort}
           </button>
+        </span>
+        <Show when={props.asks}>
+          <SavedRoleStart
+            controls={props.controls}
+            role={props.role}
+            open={props.open}
+            launch={launch}
+            onInUse={props.onInUse}
+          />
         </Show>
-        <button
-          type="button"
-          class="ov-button"
-          disabled={props.controls.busy()}
-          aria-label={live.remove(title())}
-          onClick={() =>
-            props.controls.mutateRole("role.remove", {
-              role_id: props.role.id,
-            })
-          }
-        >
-          {live.removeShort}
-        </button>
-      </span>
-      <Show when={props.asks}>
-        <SavedRoleStart
-          controls={props.controls}
-          role={props.role}
-          open={props.open}
-          launch={launch}
-          onInUse={props.onInUse}
-        />
+        <Show when={roleModel(launch.pair())}>
+          {(model) => (
+            <span id={modelId} hidden>
+              {model()}
+            </span>
+          )}
+        </Show>
+      </div>
+      <Show when={asking()}>
+        <div class="core-confirm">
+          <p>
+            {live.remove(title())}? {role.lastPm}
+          </p>
+          <button
+            type="button"
+            class="danger"
+            ref={(element) => (confirmButton = element)}
+            disabled={props.controls.busy()}
+            onClick={remove}
+          >
+            {live.removeShort}
+          </button>
+          <button
+            type="button"
+            class="quiet"
+            onClick={() => {
+              setAsking(false);
+              onSettled(() => removeButton?.focus());
+            }}
+          >
+            {role.cancel}
+          </button>
+        </div>
       </Show>
-      <Show when={launch.pair()?.model}>
-        {(model) => (
-          <span id={modelId} hidden>
-            {model()}
-          </span>
-        )}
-      </Show>
-    </div>
+    </>
   );
 }
 
@@ -440,7 +491,7 @@ export function createCoreRoster(
       const tabs = terminals()
         .map((item) => item.id)
         .join(",");
-      return `${connected.welcome.core.instance_id}|${controls.projectId()}|${tabs}`;
+      return `${connected.welcome.core.instance_id}|${controls.projectId()}|${tabs}|${controls.rolesRetry()}`;
     },
     (source) => {
       const turn = ++asked;
@@ -465,11 +516,12 @@ export function createCoreRoster(
         });
     },
   );
-  const pm = () =>
-    roles().find(
-      (role) =>
-        role.removed_at === null && (role.control?.set ?? role.key) === "pm",
-    );
+  const pm = () => roles().find((role) => hasSet(role, "pm"));
+  const missingPm = () =>
+    controls.roleControl() &&
+    controls.roleAvailable() &&
+    (liveRoles() !== null || read().state === "done") &&
+    !pm();
   return {
     terminals,
     roles,
@@ -480,6 +532,7 @@ export function createCoreRoster(
       liveRoles() === null ? read() : { state: "done" },
     count: () => terminals().length + waiting().length,
     pm,
+    missingPm,
     pmTerminal: () => {
       const id = pm()?.id;
       return id
@@ -539,6 +592,26 @@ function RoleTaskLine(props: { task: RoleTask }) {
   );
 }
 
+export function MissingPm(props: {
+  busy: boolean;
+  onAdd: () => void;
+  children?: JSX.Element;
+}) {
+  return (
+    <div class="missing-pm">
+      {props.children ?? <p>{text.roster.missingPm}</p>}
+      <button
+        type="button"
+        class="ov-button"
+        disabled={props.busy}
+        onClick={props.onAdd}
+      >
+        {text.roster.addPm}
+      </button>
+    </div>
+  );
+}
+
 export function CoreRoster(props: {
   controls: ProjectTerminalActions;
   roster: CoreProjectRoster;
@@ -553,6 +626,7 @@ export function CoreRoster(props: {
   draft: RoleDraft;
   /** `seeded`: the form is for an agent that runs already. */
   onAdd: (open: boolean, seeded?: boolean) => void;
+  onAddPm: () => void;
   /** The task a role holds, from the task journal; none without it. */
   taskOf?: (roleId: string) => RoleTask | null;
 }) {
@@ -566,12 +640,6 @@ export function CoreRoster(props: {
       return client ? [{ terminal, client }] : [];
     }),
   );
-  const team = () =>
-    teamAround(
-      seed() ? undefined : props.draft.key[0](),
-      props.roster.roles(),
-      props.controls.terminals(),
-    );
   const [defaults, setDefaults] = createSignal<RoleLaunchDefaults>();
   // A line that comes under one row moves the rows below it, so it waits for a press to end.
   const press = createPress();
@@ -616,18 +684,27 @@ export function CoreRoster(props: {
           </button>
         </Show>
       </div>
+      <Show when={!props.adding && props.roster.missingPm()}>
+        <MissingPm
+          busy={props.controls.busy() || props.adoption.checking()}
+          onAdd={props.onAddPm}
+        />
+      </Show>
       <Show when={props.adding}>
         <CoreRoleForm
           controls={props.controls}
-          team={team()}
           defaults={seed()}
           draft={seed() ? undefined : props.draft}
-          roles={props.roster.roles()}
+          roles={
+            props.roster.read().state === "done"
+              ? props.roster.roles()
+              : undefined
+          }
           hideOperation={rowRefused()}
           onClose={close}
         />
       </Show>
-      <Show when={failed()}>
+      <Show when={failed() && !(props.adding && props.controls.roleControl())}>
         <p class="muted" role="status">
           {text.roster.live.failed}
         </p>
@@ -709,6 +786,10 @@ export function CoreRoster(props: {
                   <li class="roster-item" ref={(element) => (place = element)}>
                     <WaitingRow
                       controls={controls}
+                      onlyPm={
+                        controls.roleControl() &&
+                        onlyPm(props.roster.roles(), item().id)
+                      }
                       role={item()}
                       launch={launch}
                       asks={asks()}

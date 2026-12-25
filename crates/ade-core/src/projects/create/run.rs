@@ -989,7 +989,14 @@ impl<'a, 'c> Run<'a, 'c> {
             let id = Uuid::now_v7().to_string();
             let at = now();
             let stamp = crate::supervisor::timestamp(at);
+            let local = wanted
+                .local
+                .as_ref()
+                .map(|choice| crate::agents::opencode::local::destination(choice, None))
+                .transpose()
+                .map_err(|failure| Self::failed(step, plain(failure)))?;
             let role = AdapterRole {
+                local,
                 sandbox: None,
                 sandbox_by: None,
                 profile: self.service.new_role_profile(wanted.client, None),
@@ -1101,6 +1108,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 .find(|role| role.key == wanted.key)
                 .and_then(|role| role.account_id.clone());
             let start = StartArgs {
+                local: wanted.local.clone(),
                 sandbox: None,
                 profile: None,
                 managed: None,

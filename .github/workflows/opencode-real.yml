@@ -99,7 +99,7 @@ jobs:
         name: Name the package cache entry
         id: packages
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh package-key build user-bus
+        run: bash scripts/ci/hosted-setup.sh package-key build user-bus keyring
 
       - &restore-packages
         name: Restore the Ubuntu packages
@@ -111,9 +111,9 @@ jobs:
           restore-keys: ${{ steps.packages.outputs.list }}-
 
       - &install-tools
-        name: Install pinned Bun, the build libraries and a user bus
+        name: Install pinned Bun, the build libraries, a user bus and the keyring
         shell: bash
-        run: bash scripts/ci/hosted-setup.sh bun build user-bus
+        run: bash scripts/ci/hosted-setup.sh bun build user-bus keyring
 
       - &install
         name: Install locked dependencies
@@ -170,7 +170,20 @@ jobs:
             echo '::error title=Wrong setup::the core cannot prove here that a tab is gone, so no session could go on'
             exit 1
           }
-          "$CASES" --ignored --nocapture --test-threads=3 --skip "$proof" --skip a_real_model
+          "$CASES" --ignored --nocapture --test-threads=3 --skip "$proof" --skip a_real_model \
+            --skip only_the_private_server_gets_the_key --skip a_catalogue_mcp_server
+          # Keep the systemd user bus for the process scope and use a separate, empty keyring.
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/keyring-config"
+          export XDG_DATA_HOME="$RUNNER_TEMP/keyring-data"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+          printf %s ade-throwaway-fixture | gnome-keyring-daemon --daemonize --unlock --components=secrets --control-directory="$RUNNER_TEMP/keyring" >/dev/null
+          gdbus wait --session --timeout=5 org.freedesktop.secrets
+          gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
+            --method org.freedesktop.Secret.Service.SetAlias default /org/freedesktop/secrets/collection/login >/dev/null
+          keyed=only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy
+          "$CASES" --ignored --list | grep -x "$keyed: test"
+          "$CASES" --ignored --nocapture --exact "$keyed"
+          "$CASES" --ignored --nocapture --exact a_catalogue_mcp_server_gets_neither_the_model_key_nor_the_server_password
           EOF
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
@@ -282,6 +295,9 @@ jobs:
           turn=a_real_model_answers_a_turn_that_ends_and_is_counted_once
           "$CASES" --ignored --list | grep -x "$turn: test"
           "$CASES" --ignored --nocapture --exact "$turn"
+          measure=a_real_model_measures_the_first_local_request
+          "$CASES" --ignored --list | grep -x "$measure: test"
+          "$CASES" --ignored --nocapture --exact "$measure"
           EOF
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \

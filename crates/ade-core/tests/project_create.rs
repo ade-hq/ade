@@ -590,7 +590,7 @@ fn clone_setup(server: &HttpsGit, askpass: Option<&Path>) -> Setup {
 #[test]
 fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     const PREVIOUS: u32 = 13;
-    const CURRENT: u32 = 37;
+    const CURRENT: u32 = 38;
     let root = tempfile::tempdir().unwrap();
     let (platform, _) =
         ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();
@@ -1100,6 +1100,29 @@ fn a_new_project_is_created_in_a_missing_root_with_one_commit_and_one_launch() {
     assert_eq!(core.terminals(project_id).len(), 1);
     // The same request again returns the stored answer and starts nothing.
     assert!(core.creations().is_empty(), "a done creation is not listed");
+}
+
+#[test]
+fn a_waiting_role_keeps_the_wizards_server_without_an_account() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let mut args = single_later("own-server");
+    let choice = json!({"address": "http://nas:11434/v1", "model": "work"});
+    args["roles"][0]["client"] = json!("open_code2");
+    args["roles"][0]["local"] = choice.clone();
+    let response = core.create(&args);
+    assert_eq!(response["ok"], true, "{response}");
+    let project = response["result"]["project"]["id"].as_str().unwrap();
+    let roles = core.roles(project);
+    assert_eq!(roles[0]["local"]["address"], choice["address"]);
+    assert_eq!(roles[0]["local"]["model"], choice["model"]);
+    assert_eq!(roles[0]["state"], "never_started");
+    assert!(
+        core.role_account(roles[0]["id"].as_str().unwrap())
+            .is_none()
+    );
+    assert!(core.terminals(project).is_empty());
 }
 
 /// The first start and the waiting roles take the owner's setting for new roles, one on OpenCode

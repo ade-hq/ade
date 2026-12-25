@@ -273,8 +273,9 @@ for (const language of ["ru", "en"] as const) {
           form.getByRole("option", { name: /^OpenCode 2/ }),
         ).toHaveCount(1);
         await account.press("Escape");
-        // The account says it all: only the model is asked.
-        expect(await detections(page)).toBeNaN();
+        // The account says which models there are; the system is asked once, for
+        // the switch to a person's own server.
+        expect(await detections(page)).toBe(1);
         const start = form.getByRole("button", {
           name: text.start,
           exact: true,

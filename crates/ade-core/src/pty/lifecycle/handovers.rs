@@ -85,13 +85,19 @@ pub(super) fn fail(row: &mut HandoverRecord, cause: &Failure) {
 /// data names a sandbox project's folder and lists it in `paths`; it is left out.
 fn stored_failure(phase: Phase, cause: &Failure) -> AdapterHandoverFailure {
     let detail = |key: &str| cause.details.get(key).and_then(serde_json::Value::as_str);
+    // A refusal of a person's own server names it in `what` and its cause in `reason`.
+    let causes: &[&str] = if detail("what") == Some("local_role") {
+        &["reason"]
+    } else {
+        &["platform_code", "what", "reason"]
+    };
     AdapterHandoverFailure {
         code: wire_failure(cause.clone()).code,
         phase,
         what: detail("what").map(str::to_owned),
-        reason: ["platform_code", "what", "reason"]
-            .into_iter()
-            .filter_map(detail)
+        reason: causes
+            .iter()
+            .filter_map(|key| detail(key))
             .find(|value| is_code(value))
             .map(str::to_owned),
         message: (!cause.message.is_empty() && !cause.details.contains_key("paths"))
@@ -353,6 +359,7 @@ fn outgoing(
     let selected = &args.pick.selected;
     let effort: Option<String> = selected.launch_effort.map(|effort| effort.name().into());
     let target = AdapterHandoverTarget {
+        local: None,
         client: Some(selected.tuple.client),
         account_id: Some(selected.account_id.clone()),
         model: Some(selected.tuple.model.clone()),
@@ -668,6 +675,7 @@ impl Manager {
             let route = press.map(|press| press.route(service, store)).transpose()?;
             let picked = route.as_ref().and_then(|route| route.pick.clone());
             let target = AdapterHandoverTarget {
+                local: args.local.clone(),
                 client: route.as_ref().map(|route| route.client).or(args.client),
                 model: args.model.clone().flatten(),
                 effort: args.effort.clone().flatten(),
@@ -746,8 +754,12 @@ impl Manager {
             let confirm = service
                 .handover_confirm_default
                 .confirm(snapshot.from.client, snapshot.to.client);
+            let local = snapshot.from.local.is_some() || snapshot.to.local.is_some();
             let mut request_record =
                 HandoverRequestRecord::new(snapshot.from, snapshot.to, request, confirm);
+            if local {
+                request_record.confirm = true;
+            }
             request_record.explicit_account = args.account_id.is_some() || route.is_some();
             request_record.account_from = route.as_ref().map(|route| {
                 if args.by_plan {
@@ -1314,6 +1326,7 @@ impl Flow<'_> {
                 &db,
                 &self.row.role_id,
                 &AdapterHandoverTarget {
+                    local: None,
                     client: Some(to.client),
                     account_id: to.account_id.clone(),
                     model: to.model.clone(),
@@ -1609,6 +1622,7 @@ fn plan_successor(
     let request = &row.request;
     let to = &request.to;
     role.client = to.client;
+    role.local.clone_from(&to.local);
     role.model.clone_from(&to.model);
     role.effort.clone_from(&to.effort);
     role.patch_profile(request.profile);
@@ -1693,6 +1707,16 @@ mod tests {
 
     fn spawn_failed(message: &str, details: serde_json::Value) -> Failure {
         error(ErrorCode::SpawnFailed, message, false, details)
+    }
+
+    #[test]
+    fn a_failed_move_to_a_persons_server_keeps_its_cause() {
+        let failure = stored(&spawn_failed(
+            "The model server did not answer",
+            json!({"what": "local_role", "reason": "local_server"}),
+        ));
+        assert_eq!(failure.what.as_deref(), Some("local_role"));
+        assert_eq!(failure.reason.as_deref(), Some("local_server"));
     }
 
     #[test]

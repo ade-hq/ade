@@ -720,6 +720,11 @@ export type Wire = {
       result: Common_role_apply_permission_default_result;
       idempotent: false;
     };
+    "agent.local_models": {
+      args: Common_agent_local_models_args;
+      result: Common_agent_local_models_result;
+      idempotent: false;
+    };
     "agent.client_prompts": {
       args: Common_agent_client_prompts_args;
       result: Common_agent_client_prompts_result;
@@ -2259,6 +2264,7 @@ export type Remote_Offer = {
 export type Remote_Secret = string;
 
 export type Common_adapter_start_args = {
+  local?: Common_LocalDestination;
   sandbox?: Common_SandboxMode;
   profile?: Common_RoleProfileInput;
   managed?: boolean;
@@ -2295,6 +2301,7 @@ export type Common_adapter_start_result = {
 };
 
 export type Common_adapter_relaunch_args = {
+  local?: Common_LocalDestination;
   sandbox?: Common_SandboxMode;
   profile?: Common_RoleProfileInput;
   managed?: boolean;
@@ -2440,6 +2447,19 @@ export type Common_role_apply_permission_default_result = {
   changed: number;
   unchanged: number;
   unsupported: number;
+};
+
+export type Common_agent_local_models_args = {
+  address: string;
+  key?: string;
+  key_id?: Common_Uuid7;
+};
+
+export type Common_agent_local_models_result = {
+  address?: string;
+  models: Common_LocalModel[] | null;
+  key_id?: Common_Uuid7;
+  minimum: number;
 };
 
 export type Common_agent_client_prompts_args = {
@@ -4505,6 +4525,7 @@ export type Common_ProjectCreateRepository = {
 export type Common_ProjectCreateKey = string;
 
 export type Common_ProjectCreatePlanRole = {
+  local?: Common_LocalDestination;
   key: Common_ProjectCreateKey;
   title: string;
   client: Common_AccountClient;
@@ -4680,6 +4701,14 @@ export type Common_SizeArgs = Common_Size;
 
 export type Remote_EndpointId = string;
 
+export type Common_LocalDestination = {
+  context?: number;
+  address: string;
+  model: string;
+  key_id?: Common_Uuid7;
+  id?: Common_Uuid7;
+};
+
 export type Common_SandboxMode = "off" | "worktree";
 
 export type Common_RoleProfileInput = {
@@ -4715,6 +4744,7 @@ export type Common_AdapterEffort = string;
 export type Common_AdapterPrompt = string;
 
 export type Common_AdapterRole = {
+  local?: Common_LocalDestination;
   sandbox?: Common_SandboxMode;
   profile?: Common_RoleProfile;
   control?: Common_ControlRole;
@@ -4888,6 +4918,12 @@ export type Common_DialogueItem =
     };
 
 export type Common_AnswerLanguage = "ru" | "en";
+
+export type Common_LocalModel = {
+  id: string;
+  context: number | null;
+  tools: boolean | null;
+};
 
 export type Common_AgentQuestion = {
   id: string;
@@ -5311,6 +5347,7 @@ export type Common_GeneratorLayerItem = {
 };
 
 export type Common_AccountClientInfo = {
+  local_server?: Common_LocalServerSupport;
   client: Common_AccountClient;
   installed: boolean;
   program: Common_DisplayPath | null;
@@ -7204,6 +7241,7 @@ export type Common_ProjectCreateCode =
     };
 
 export type Common_ProjectCreateDraftRole = {
+  local?: Common_LocalDestination;
   key: Common_ProjectCreateKey;
   title: string;
   client: Common_AccountClient;
@@ -7229,6 +7267,7 @@ export type Common_ProjectCreateStanding = {
 };
 
 export type Common_ProjectCreateRole = {
+  local?: Common_LocalDestination;
   key: Common_Slug;
   title: string;
   client: Common_AccountClient;
@@ -7310,6 +7349,7 @@ export type Common_AdapterHandoverPhase =
   | "cancelled";
 
 export type Common_AdapterHandoverFrom = {
+  local?: Common_LocalDestination;
   generation: number;
   client: Common_AccountClient;
   model: Common_AdapterModel | null;
@@ -7319,6 +7359,7 @@ export type Common_AdapterHandoverFrom = {
 };
 
 export type Common_AdapterHandoverTo = {
+  local?: Common_LocalDestination;
   generation: number | null;
   client: Common_AccountClient;
   model: Common_AdapterModel | null;
@@ -7413,6 +7454,7 @@ export type Common_AgentQuestionChoice = {
 export type Common_RecoveryCause = "reboot" | "reset" | "crash";
 
 export type Common_AdapterHandoverTarget = {
+  local?: Common_LocalDestination;
   client?: Common_AccountClient;
   account_id?: Common_Uuid7;
   model?: Common_AdapterModel;
@@ -7560,6 +7602,12 @@ export type Common_OwnSkillsAgent = {
 export type Common_OwnSkillsFile = {
   path: string;
   change: "added" | "changed" | "removed";
+};
+
+export type Common_LocalServerSupport = {
+  platform: "linux" | "macos" | "windows";
+  qualified: boolean;
+  versions: string;
 };
 
 export type Common_AccountInstallPlan = {
@@ -7987,7 +8035,8 @@ export type Common_ControlApprovalReason =
   | "ignored_files"
   | "cli_write"
   | "cli_session"
-  | "strictness";
+  | "strictness"
+  | "local_server";
 
 export type Common_ControlApprovalSubject = {
   terms: Common_ControlTerms;
@@ -8869,6 +8918,7 @@ export type Local_models_gpu_memory_refusal =
     };
 
 export type Common_ControlTerms = {
+  local?: Common_LocalDestination;
   sandbox?: Common_SandboxMode;
   sandbox_by?: Common_SandboxAuthority;
   set?: Common_ControlSet;

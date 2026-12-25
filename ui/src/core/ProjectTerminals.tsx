@@ -9,6 +9,7 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { createChangeEffect } from "../on-change";
 import type { CoreActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
 import { CoreError, prepareOperation } from "../ipc/client";
@@ -632,6 +633,8 @@ export function createProjectTerminals(
   >([]);
   // The list is of this connection. The one before it stays on screen until then.
   const [rolesListed, setRolesListed] = createSignal(false);
+  const [rolesFailed, setRolesFailed] = createSignal(false);
+  const [rolesRetry, setRolesRetry] = createSignal(0);
   createEffect(
     () => {
       if (liveRoles() !== null) return null;
@@ -641,10 +644,11 @@ export function createProjectTerminals(
         .filter((item) => item.agent)
         .map((item) => `${item.id}:${item.generation}:${item.state}`)
         .join(",");
-      return `${connected.welcome.core.instance_id}|${projectId()}|${tabs}|${handoverTick()}`;
+      return `${connected.welcome.core.instance_id}|${projectId()}|${tabs}|${handoverTick()}|${rolesRetry()}`;
     },
     (source) => {
       const connected = client();
+      setRolesFailed(false);
       if (source === null || !connected) {
         setRolesListed(false);
         return;
@@ -658,7 +662,9 @@ export function createProjectTerminals(
           setRolesListed(true);
           for (const role of roles) rememberHandover(role.id, role.handover);
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (live) setRolesFailed(true);
+        });
       return () => {
         live = false;
       };
@@ -858,6 +864,12 @@ export function createProjectTerminals(
     terminal,
     terminals,
     roleAvailable,
+    /** The project's roles, once the live topic or this connection's list is ready. */
+    projectRoles: () =>
+      liveRoles() ?? (rolesListed() ? listedRoles() : undefined),
+    rolesFailed,
+    rolesRetry,
+    retryRoles: () => setRolesRetry((count) => count + 1),
     /** Whether `ade` works in the project's tabs: without it no role is introduced. */
     roleControl: core.roleControl,
     roleTab,
@@ -888,7 +900,11 @@ export function createProjectTerminals(
       const role = (liveRoles() ?? listedRoles()).find(
         (each) => each.key === key || each.id === key,
       );
-      return { model: role?.model ?? null, effort: role?.effort ?? null };
+      return {
+        model: role?.model ?? null,
+        effort: role?.effort ?? null,
+        local: role?.local,
+      };
     },
     setSandbox(roleId: string, sandbox: Args<"role.set_sandbox">["sandbox"]) {
       const connected = client();
@@ -1049,7 +1065,12 @@ export function ProjectTerminals(props: {
   const control = useControlActions();
   const accountPlan = useRoleAccountPlan({
     actions: props.controls.accounts,
-    terminal: () => (props.open && !props.sandbox ? terminal() : undefined),
+    // The plan gives accounts, so it says nothing of a role on a person's own server.
+    terminal: () => {
+      const tab = props.open && !props.sandbox ? terminal() : undefined;
+      const role = tab?.agent?.role_id;
+      return role && props.controls.savedModel(role).local ? undefined : tab;
+    },
     refusal: () => props.controls.operationError(),
   });
   // What a new tab gets per client; a client whose program is missing cannot
@@ -1213,28 +1234,29 @@ export function ProjectTerminals(props: {
     else if (right > 0) tablist.scrollLeft += right;
     return tab;
   };
-  // Solid effects rerun on recomputation, so the memos filter unchanged values.
-  const revealedId = createMemo(() =>
-    props.open ? terminal()?.id : undefined,
-  );
-  const compactOpen = createMemo(() => props.open && compact());
   // A selection from the address or palette can land on another row or
   // beyond the edge of the short window's single horizontal strip.
-  createEffect(revealedId, (id) => {
-    if (!id) return;
-    onSettled(() => {
-      const tab = revealInStrip();
-      if (!compact())
-        revealQuietly(tab, { block: "nearest", inline: "nearest" });
-    });
-  });
+  createChangeEffect(
+    () => (props.open ? terminal()?.id : undefined),
+    (id) => {
+      if (!id) return;
+      onSettled(() => {
+        const tab = revealInStrip();
+        if (!compact())
+          revealQuietly(tab, { block: "nearest", inline: "nearest" });
+      });
+    },
+  );
   // When the rows fold into a strip, leave the reader's page position alone.
-  createEffect(compactOpen, (entered) => {
-    if (!entered) return;
-    onSettled(() => {
-      revealInStrip();
-    });
-  });
+  createChangeEffect(
+    () => props.open && compact(),
+    (entered) => {
+      if (!entered) return;
+      onSettled(() => {
+        revealInStrip();
+      });
+    },
+  );
   const roleViews = ["terminal", "dialogue"] as const;
   const isRole = () => Boolean(terminal()?.agent);
   const agentRuns = () => {

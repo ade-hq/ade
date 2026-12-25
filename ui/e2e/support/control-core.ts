@@ -316,8 +316,29 @@ function approval(
  * its own cases in `approval-strictness.spec.ts`. It is left out by its name, so
  * that a new reason does not compile until it has a card.
  */
+export function serverApproval() {
+  return approval(1, {
+    requester: leadAsks,
+    op: "agent.start",
+    reasons: ["local_server"],
+    subject: {
+      terms: {
+        set: "worker",
+        client: "open_code2",
+        local: { address: "http://nas:11434/v1", model: "work" },
+      },
+      role_key: "dev-3",
+      role_title: "Разработчик 3",
+      worktree_path: "~/project/.worktrees/payments/f-412-card-form",
+    },
+  });
+}
+
 export function eachReason(): Record<
-  Exclude<Common_ControlApproval["reasons"][number], "strictness">,
+  Exclude<
+    Common_ControlApproval["reasons"][number],
+    "strictness" | "local_server"
+  >,
   Common_ControlApproval
 > {
   return {
@@ -650,6 +671,7 @@ export type ControlSetup = {
     | "spawn_failed"
     | "package_unavailable"
     | "wait_over"
+    | "local_server"
     | "no_account"
     | { held: string; account: string }
   )[];
@@ -668,6 +690,7 @@ export type ControlSetup = {
    * the read. `window.ADE_CONTROL_DETECTIONS` counts the answers.
    */
   clients?: Common_AccountClientInfo[];
+  localModels?: Result<"agent.local_models"> | "silent" | "key" | "held";
   /**
    * Where Codex will ask about ADE's hooks at the next start: accounts, and
    * the waiting roles that start on one, by id.
@@ -781,6 +804,7 @@ const phoneOps = [
   "agent.relaunch",
   "agent.stop",
   "agent.usage",
+  "agent.local_models",
   "role.list",
   "role.remove",
   "dialogue.read",
@@ -1396,8 +1420,30 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { worktrees: [] });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "agent.local_models":
+        if (!setup.localModels) break;
+        // The server is still being asked.
+        if (setup.localModels === "held") return;
+        if (typeof setup.localModels === "string")
+          return refuse(id, "unavailable", {
+            what: "local_role",
+            reason: setup.localModels === "key" ? "local_key" : "local_server",
+          });
+        // A case can have the server list other models from here on.
+        if ("ADE_CONTROL_MODELS_GONE" in window)
+          return reply(id, {
+            ...setup.localModels,
+            models: ["other", "another"].map((model) => ({
+              id: model,
+              context: 24000,
+              tools: true,
+            })),
+          });
+        return reply(id, setup.localModels);
       case "account.detect":
         if (!setup.clients) break;
+        // A case can leave what the system has outstanding from here on.
+        if ("ADE_CONTROL_HOLD_DETECT" in window) return;
         Object.assign(window, { ADE_CONTROL_DETECTIONS: ++detections });
         return reply(id, {
           clients: setup.clients,
@@ -1529,6 +1575,11 @@ function controlBridge(setup: BridgeSetup) {
             until: launch.held,
           });
         // recovery.md: the wait the restart answers has gone meanwhile.
+        if (launch === "local_server")
+          return refuse(id, "unavailable", {
+            what: "local_role",
+            reason: "local_server",
+          });
         if (launch === "wait_over")
           return refuse(id, "conflict", { reason: "wait_over" });
         if (launch !== "started" && launch !== "spawn_failed")
@@ -1549,18 +1600,41 @@ function controlBridge(setup: BridgeSetup) {
         const source = before ?? template;
         if (!source?.agent) return refuse(id, "not_found");
         const next = `01a254bc-f780-7009-8009-${String(ev).padStart(12, "0")}`;
-        const role = start
+        const role: Common_AdapterRole | undefined = start
           ? {
               ...roles[0]!,
               ...start.role,
               id: next,
               project_id: start.project_id,
               client: start.client ?? "claude_code",
+              ...(start.local && { local: start.local }),
               terminal_id: next,
               state: "starting" as const,
             }
           : roles.find((item) => item.id === args.role_id);
         if (!role) return refuse(id, "not_found");
+        if (start && setup.available) {
+          const key = start.role.key;
+          const existing = roles.find(
+            (item) =>
+              item.project_id === start.project_id &&
+              item.key === key &&
+              item.removed_at === null,
+          );
+          role.control = {
+            ...(role.control ?? {
+              started_by: { kind: "owner" },
+              keep: null,
+              launch: null,
+            }),
+            set:
+              existing?.control?.set ??
+              start.control?.set ??
+              (key === "pm" || key === "lead" || key === "agent"
+                ? key
+                : "worker"),
+          };
+        }
         const inherited = source.agent.notes.includes("managed_dialogue");
         const managed = args.managed ?? (before ? inherited : false);
         const terminal: Common_Terminal = {
@@ -1679,6 +1753,12 @@ function controlBridge(setup: BridgeSetup) {
       case "agent.handover_pack": {
         const files = setup.handoverFiles;
         if (!files) break;
+        if (
+          args.target &&
+          typeof args.target === "object" &&
+          "local" in args.target
+        )
+          requests.push({ op, args });
         return reply(
           id,
           args.handover_id

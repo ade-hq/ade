@@ -144,6 +144,7 @@ import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
 import { createAnswerView, LiftHoldLink, type AnswerView } from "./parts";
 import { comesBack, comesBackLabel, comesBackNote } from "./comes-back";
 import type { RoleTask } from "./CoreRoster";
+import { onlyPm } from "./sent-role";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
@@ -396,11 +397,22 @@ export function RoleTabHeader(props: {
   accountPlan?: ReturnType<typeof useRoleAccountPlan>;
 }) {
   const heading = createUniqueId();
+  const local = () =>
+    props.controls.savedModel(props.terminal.agent!.role_id).local;
+  const server = strings.terminal.single.local;
+  const refusal = () => {
+    const reason = agent().last_error;
+    if (!local() || !reason) return;
+    if (reason === "local_turn") return server.turn;
+    if (reason === "local_key") return server.keyError;
+    if (reason === "local_load") return server.load(local()!.model);
+    if (reason === "local_server") return server.stopped;
+  };
   const accountPlan =
     props.accountPlan ??
     useRoleAccountPlan({
       actions: props.controls.accounts,
-      terminal: () => (props.sandbox ? undefined : props.terminal),
+      terminal: () => (props.sandbox || local() ? undefined : props.terminal),
       refusal: () => props.controls.operationError(),
     });
   const planHref = () =>
@@ -1118,7 +1130,9 @@ export function RoleTabHeader(props: {
     createLaunchPreview({
       actions: props.controls.accounts,
       args: () =>
-        accountPlan.enabled() && (session === "new" || !resumeReason())
+        !local() &&
+        accountPlan.enabled() &&
+        (session === "new" || !resumeReason())
           ? {
               project_id: props.controls.projectId(),
               role_id: agent().role_id,
@@ -1140,10 +1154,12 @@ export function RoleTabHeader(props: {
   const launchPreviews = { new: previewOf("new"), resume: previewOf("resume") };
   /** The core has not named the account yet: a press starts nothing until it has. */
   const naming = (session: LaunchSession) =>
-    accountPlan.mode() === "loading" || launchPreviews[session].loading()
+    !local() &&
+    (accountPlan.mode() === "loading" || launchPreviews[session].loading())
       ? strings.accounts.plan.checking
       : undefined;
   const launchAccount = (session: LaunchSession) => {
+    if (local()) return undefined;
     const shown = launchPreviews[session].preview();
     const line = launchLine(shown, session, currentAccount(), nameOf);
     // A chosen account that cannot start starts nothing.
@@ -1157,7 +1173,7 @@ export function RoleTabHeader(props: {
       : line;
   };
   const shownNow = (session: LaunchSession) =>
-    accountPlan.mode() !== "none"
+    !local() && accountPlan.mode() !== "none"
       ? shownArgs(launchPreviews[session].preview())
       : restoreLimit() && currentAccount()
         ? { account_id: currentAccount() }
@@ -1543,6 +1559,14 @@ export function RoleTabHeader(props: {
     closeMenu();
     run();
   };
+  const askRemoval = () => {
+    setRemoving(true);
+    onSettled(() =>
+      focusQuietly(
+        section?.querySelector<HTMLElement>(".role-tab-remove button"),
+      ),
+    );
+  };
   const managedFallback = () =>
     props.controls.managedLaunchFor(props.terminal)?.run;
   const managedNoteId = createUniqueId();
@@ -1689,6 +1713,16 @@ export function RoleTabHeader(props: {
   const warnings = createMemo(() => {
     const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
     if (!props.compact) return lines;
+    const choice = local();
+    if (choice && agent().last_error === "local_server_retry")
+      lines.push({ words: server.retrying, tone: "warn" });
+    const refused = refusal();
+    if (refused) lines.push({ words: refused, tone: "danger" });
+    if (choice?.context != null && choice.context < 32000)
+      lines.push({
+        words: server.small(choice.model, choice.context),
+        tone: "warn",
+      });
     const mark = taskMark();
     if (mark)
       lines.push({ ...mark, words: `${props.task?.key} ${mark.words}` });
@@ -2075,12 +2109,7 @@ export function RoleTabHeader(props: {
           return true;
         }
         case "role.remove":
-          setRemoving(true);
-          onSettled(() =>
-            focusQuietly(
-              section?.querySelector<HTMLElement>(".role-tab-remove button"),
-            ),
-          );
+          askRemoval();
           return true;
       }
     },
@@ -2170,16 +2199,50 @@ export function RoleTabHeader(props: {
         </Show>
         {stateChip(false)}
       </div>
+      <Show when={local()}>
+        {(choice) => (
+          <div class="role-tab-local">
+            <div translate="no" class="role-tab-notice">
+              {server.source} · {choice().model}
+            </div>
+            <div
+              class={
+                (choice().context ?? Infinity) < 32000
+                  ? "role-tab-notice local-warning"
+                  : "role-tab-notice"
+              }
+            >
+              {choice().context == null
+                ? server.unknownContext
+                : choice().context! < 32000
+                  ? server.small(choice().model, choice().context!)
+                  : server.context(choice().context!)}
+            </div>
+            <Show when={agent().last_error === "local_server_retry"}>
+              <p class="role-tab-notice local-warning" role="status">
+                {server.retrying}
+              </p>
+            </Show>
+            <Show when={refusal()}>
+              <p class="core-error" role="alert">
+                {refusal()}
+              </p>
+            </Show>
+          </div>
+        )}
+      </Show>
       <dl class="role-tab-facts">
         <Show when={!props.compact || !limitNote()}>{account()}</Show>
-        <div>
-          <dt>{text.model}</dt>
-          <dd {...modelIdAttributes(agent().model)}>
-            {modelName(agent().model ?? "") || text.default}
-          </dd>
-        </div>
+        <Show when={!local()}>
+          <div>
+            <dt>{text.model}</dt>
+            <dd {...modelIdAttributes(agent().model)}>
+              {modelName(agent().model ?? "") || text.default}
+            </dd>
+          </div>
+        </Show>
         {/* ADE-23b N8: the stand-in has no effort to show. */}
-        <Show when={!props.sandbox}>
+        <Show when={!props.sandbox && !local()}>
           <div>
             <dt>{text.effort}</dt>
             <dd>{effortLabel(agent().effort ?? "")}</dd>
@@ -2482,7 +2545,7 @@ export function RoleTabHeader(props: {
                   icon={<TrashIcon />}
                   unavailable={Boolean(busyReason())}
                   describedBy={busyLineId()}
-                  run={closeThen(() => setRemoving(!removing()))}
+                  run={closeThen(askRemoval)}
                   expanded={removing()}
                 />
               </div>
@@ -2959,7 +3022,19 @@ export function RoleTabHeader(props: {
       </Show>
       <Show when={removing()}>
         <div class="core-confirm role-tab-remove">
-          <p>{text.removeConfirm}</p>
+          <p>
+            {text.removeConfirm}
+            <Show
+              when={
+                !props.single &&
+                props.controls.roleControl() &&
+                onlyPm(props.controls.projectRoles() ?? [], agent().role_id)
+              }
+            >
+              {" "}
+              {text.lastPm}
+            </Show>
+          </p>
           <button
             type="button"
             class="danger"

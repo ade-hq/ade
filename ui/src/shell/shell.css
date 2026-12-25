@@ -1331,6 +1331,12 @@ article.project-page:has(> .project-head[data-compact]) {
   border-block-start: 1px solid var(--glass-edge);
 }
 
+/* It holds its place until the system says whether there is an own server to
+   switch to, so that nothing under it moves then. */
+.settings-switch.local-pending {
+  visibility: hidden;
+}
+
 .settings-row-text,
 .settings-switch-text {
   display: grid;

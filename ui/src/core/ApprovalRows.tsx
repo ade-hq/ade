@@ -317,7 +317,16 @@ function ApprovalFacts(props: {
           </Fact>
         )}
       </Show>
-      <Show when={"model" in terms()}>
+      <Show when={terms().local}>
+        {(choice) => (
+          <Fact label={strings.terminal.single.local.source}>
+            <span translate="no">
+              {choice().address} · {choice().model}
+            </span>
+          </Fact>
+        )}
+      </Show>
+      <Show when={!terms().local && "model" in terms()}>
         <Fact label={facts.model}>
           <span translate="no" {...modelIdAttributes(terms().model)}>
             {(() => {
