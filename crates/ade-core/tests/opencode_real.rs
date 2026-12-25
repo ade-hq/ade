@@ -2940,7 +2940,7 @@ fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
     bench.finished(&project, "GREEN", 1);
     assert_eq!(bench.session(&project), session);
     assert_eq!(bench.role(&project)["local"]["id"], first["local"]["id"]);
-    assert_eq!(bench.tab(&project)["accounts"], json!([]));
+    assert!(bench.tab(&project).get("accounts").is_none());
     assert_eq!(bench.sent()[1]["model"], "chosen");
 
     server.0.kill().unwrap();
@@ -2953,7 +2953,7 @@ fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
     let stopped = bench.tab(&project);
     assert_eq!(stopped["agent"]["last_error"], "local_server", "{stopped}");
     assert_eq!(stopped["agent"]["limit"], Value::Null);
-    assert_eq!(stopped["accounts"], json!([]));
+    assert!(stopped.get("accounts").is_none());
     assert_eq!(
         bench.sent().len(),
         2,
