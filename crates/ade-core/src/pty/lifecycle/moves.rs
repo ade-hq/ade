@@ -2733,6 +2733,9 @@ impl Run {
         if self.record.state != MoveState::RollingBack {
             self.enter(MoveState::Verifying)?;
         }
+        #[cfg(test)]
+        self.manager()
+            .pass_gate(&format!("{}/check", self.record.terminal_id));
         let deadline = Instant::now() + self.service.accounts.moves.confirm;
         loop {
             self.begin_step()?;

@@ -1134,31 +1134,27 @@ fn ends_at_its_start(core: &Core, silent: Option<usize>) -> Starts {
     starts
 }
 
-/// Takes the store as soon as generation 2 has ended and holds it until the core is stopping, so
-/// that the move does not get past that end. Says whether the stop came.
-fn holds_the_store_from_the_end(core: &Core, terminal: &Value) -> std::thread::JoinHandle<bool> {
+/// Opens the gate once the core is stopping, so that a move which waits there sees the stop before
+/// anything else. Whatever stops the core opens it, the drop of a case that failed too, and its own
+/// bound, counted from the move's arrival, opens it in any case. Says whether the stop came.
+fn opens_as_the_core_stops(
+    core: &Core,
+    gate: Arc<crate::pty::tests_hook::Gate>,
+) -> std::thread::JoinHandle<bool> {
     let service = core.service.clone();
-    let shared = core.service().store_handle().unwrap();
-    let terminal = terminal["id"].as_str().unwrap().to_owned();
     std::thread::spawn(move || {
+        gate.parks_within(BOUND);
         let until = Instant::now() + BOUND;
         let stops = || {
             let service = service.upgrade();
             service.is_none_or(|service| service.pty.check_stopping().is_err())
         };
-        while Instant::now() < until {
-            let store = shared.lock().unwrap();
-            let second = store.generation(&terminal, 2).unwrap();
-            if second.is_some_and(|one| one.ended_at.is_some()) {
-                while !stops() && Instant::now() < until {
-                    thread::sleep(Duration::from_millis(2));
-                }
-                return stops();
-            }
-            drop(store);
-            thread::sleep(Duration::from_millis(1));
+        while !stops() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(2));
         }
-        false
+        let stopped = stops();
+        gate.open();
+        stopped
     })
 }
 
@@ -1173,18 +1169,23 @@ async fn a_move_cut_short_by_the_end_of_the_core_is_told_at_the_next_start() {
     let reset = now() + 60 * MINUTE;
     under_lock(&core, || pair.first.reading(&core, 60, reset));
     let share = [(&pair.first, Some(50)), (&pair.second, None)];
-    let mut holds = None;
+    // The move does not look at the new start before the core is stopping.
+    let terminal = worker.terminal["id"].as_str().unwrap();
+    let gate = core.service().pty.park_check_of(terminal);
+    let opens = opens_as_the_core_stops(&core, gate.clone());
     let ends = (NoStart::ClientEnds, reset);
-    let check = fails_the_start(&core, &pair, &worker.terminal, &share, ends, || {
-        holds = Some(holds_the_store_from_the_end(&core, &worker.terminal));
-    });
+    let check = fails_the_start(&core, &pair, &worker.terminal, &share, ends, || {});
+    assert!(
+        gate.parks_within(BOUND),
+        "the move has not come to its look"
+    );
     wait_blocking("the end of the client", || {
         second_end(&core, &worker.terminal) == Some(Some("exited".into()))
     });
     let moving = counted_rows(&core, "account_moves WHERE finished_at IS NULL");
     assert_eq!(moving, 1, "the move is not over");
     stop_core(&mut core);
-    assert!(holds.unwrap().join().unwrap(), "the core did not stop");
+    assert!(opens.join().unwrap(), "the core did not stop");
     check.join().unwrap();
     let (program, aside) = client(&core);
     core.machine.move_program(&aside, &program);
