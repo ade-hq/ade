@@ -131,7 +131,7 @@ const newRole: RoleValues = {
   permission: undefined,
   managed: false,
   named: undefined,
-  kind: undefined,
+  kind: "worker",
   task: null,
 };
 

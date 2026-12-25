@@ -51,12 +51,18 @@ export function roleChoice(
   picked: Introduced | undefined,
 ) {
   const kinds: Introduced[] = ["lead", "worker", "reviewer"];
-  if (!team.some((role) => hasSet(role, "pm"))) kinds.unshift("pm");
+  if (!team.some((role) => role.key === "pm")) kinds.push("pm");
   const automatic =
-    area === "development" && !team.some((role) => hasSet(role, "lead"))
+    area === "development" && team.some((role) => hasSet(role, "lead"))
       ? "lead"
       : "worker";
-  return { kinds, kind: picked && kinds.includes(picked) ? picked : automatic };
+  return {
+    kinds,
+    kind:
+      picked && kinds.includes(picked) && area !== "development"
+        ? picked
+        : automatic,
+  };
 }
 
 /** The owner gets the set of the key, or worker for a generated key (control.md 282). */

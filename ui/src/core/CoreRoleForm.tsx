@@ -201,8 +201,6 @@ export function CoreRoleForm(props: {
   const teamChoice = () => roleChoice(team(), draft.area[0](), draft.kind[0]());
   const choose = (kind: Introduced) => {
     draft.kind[1](kind);
-    if (kind === "pm" && !draft.name[0]().trim())
-      draft.name[1](strings.control.sets.pm);
   };
   const [prompt, setPrompt] = draft.task;
   const [confirmed, setConfirmed] = createSignal(false);
