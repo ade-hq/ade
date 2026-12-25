@@ -770,9 +770,29 @@ pub struct GeneratorHandover {
 #[derive(Serialize, Deserialize)]
 pub struct GeneratorOptions {
     pub evidence: Vec<String>,
+    /// The kind of each line of `evidence`, in its order. A core before them sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signs: Option<Vec<GeneratorSign>>,
     pub sources: Vec<String>,
     pub layer: Option<GeneratorLayerPlan>,
     pub layer_on: bool,
+}
+
+wire_enum!(GeneratorSignKind {
+    Source,
+    Fence,
+    HooksLock,
+    HomeLink,
+    OutsideLink
+});
+
+#[derive(Serialize, Deserialize)]
+pub struct GeneratorSign {
+    pub kind: GeneratorSignKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

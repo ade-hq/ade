@@ -4,6 +4,7 @@ import type {
   Common_AccountLimitGate,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { standingCeiling } from "./unmeasured";
 
 const text = strings.accounts.gate;
 
@@ -14,7 +15,12 @@ const text = strings.accounts.gate;
 export function ceilingText(account: Common_Account): string {
   const limit = account.limit_ceiling_percent;
   if (limit == null) return strings.accounts.ceiling.none;
-  return gateLine("ceiling", limit, account.ceiling) ?? `${limit}%`;
+  const standing = standingCeiling(account);
+  if (standing !== null && account.ceiling?.state !== "at")
+    return strings.accounts.unmeasured.ceiling(standing);
+  return (
+    gateLine("ceiling", limit, account.ceiling) ?? strings.percentOf(limit)
+  );
 }
 
 /**
@@ -25,8 +31,12 @@ export function gateLine(
   kind: "ceiling" | "share",
   limit: number | null | undefined,
   gate: Common_AccountLimitGate | null | undefined,
+  /** The account is one whose use is never measured. */
+  never = false,
 ): string | null {
   if (limit == null || !gate || gate.state === "none") return null;
+  if (gate.state === "unknown" && kind === "ceiling" && never)
+    return strings.accounts.unmeasured.ceiling(limit);
   if (gate.state === "at")
     return kind === "ceiling"
       ? text.ceilingReached(limit, gate.resets_at)
@@ -45,6 +55,9 @@ export function shareText(
 ): string {
   const line = gateLine("share", limit, gate);
   if (line) return line;
+  // A share that is set has no state only where use cannot be measured.
+  if (limit != null && gate.state === "none")
+    return strings.accounts.unmeasured.notCounted;
   return gate.percent == null
     ? text.unknown
     : text.used(gate.percent, limit ?? null);
@@ -55,6 +68,8 @@ export type RoleGate = {
   kind: "ceiling" | "share";
   limit: number | null | undefined;
   gate: Common_AccountLimitGate | null | undefined;
+  /** The account is one whose use is never measured. */
+  never?: boolean;
 };
 
 /** A reset time that has passed by `now` (ms): the window restarted. */
@@ -105,7 +120,9 @@ export function roleGateLine(
   const shown =
     gates.find((gate) => holds(gate, now)) ??
     gates.find((gate) => gate.gate?.state === "unknown");
-  return shown ? gateLine(shown.kind, shown.limit, shown.gate) : null;
+  return shown
+    ? gateLine(shown.kind, shown.limit, shown.gate, shown.never)
+    : null;
 }
 
 /**

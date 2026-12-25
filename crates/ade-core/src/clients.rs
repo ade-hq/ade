@@ -106,6 +106,9 @@ pub struct ClientCapabilities {
     /// the person (control.md 5.1), and no work goes on there without a person (accounts.md 1.4).
     /// The kind that its account is stored with changes none of this.
     pub plan_may_choose: bool,
+    /// ADE can tell how much of a subscription of this client is used, so a ceiling and a share
+    /// can be checked. Not so for Qwen Code and OpenCode (accounts.md 4.4).
+    pub use_measured: bool,
 }
 
 pub(crate) enum WindowsInstall {
@@ -351,6 +354,7 @@ const CLAUDE_CODE: ClientDefinition = ClientDefinition {
         sandbox_replay: true,
         role_profile: true,
         plan_may_choose: true,
+        use_measured: true,
     },
 };
 
@@ -388,6 +392,7 @@ const CODEX: ClientDefinition = ClientDefinition {
         sandbox_replay: false,
         role_profile: true,
         plan_may_choose: true,
+        use_measured: true,
     },
 };
 
@@ -415,6 +420,7 @@ const QWEN_CODE: ClientDefinition = ClientDefinition {
         sandbox_replay: false,
         role_profile: true,
         plan_may_choose: true,
+        use_measured: false,
     },
 };
 
@@ -442,6 +448,7 @@ const ANTIGRAVITY: ClientDefinition = ClientDefinition {
         sandbox_replay: false,
         role_profile: true,
         plan_may_choose: true,
+        use_measured: true,
     },
 };
 
@@ -475,6 +482,7 @@ const OPENCODE_2: ClientDefinition = ClientDefinition {
         sandbox_replay: false,
         role_profile: true,
         plan_may_choose: false,
+        use_measured: false,
     },
 };
 

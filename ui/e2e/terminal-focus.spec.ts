@@ -2,7 +2,10 @@
 // takes the focus, and so does an agent a person starts, unless the person has
 // moved on. The core holds each start's reply, so a case acts in between.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { Common_Terminal } from "../src/ipc/wire.generated";
+import type {
+  Common_AgentQuestion,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   accounts,
@@ -51,6 +54,9 @@ type Fixture = {
   release?: () => void;
   /** The core adds or changes a terminal without a request of this window. */
   publish(terminal: Common_Terminal): void;
+  /** The question the core has open, and every answer it was sent. */
+  question: Common_AgentQuestion | null;
+  answers: { id: string; choice: string }[];
 };
 
 function bridge(
@@ -62,6 +68,8 @@ function bridge(
     accounts: typeof accounts;
     epoch: string;
     output: string;
+    /** The core takes answers to an agent's question (waiting.md 6). */
+    answers?: boolean;
   },
 ) {
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -115,6 +123,8 @@ function bridge(
   const fixture: Fixture = {
     input: {},
     attached: [],
+    question: null,
+    answers: [],
     publish(terminal) {
       const at = list.findIndex((item) => item.id === terminal.id);
       if (at < 0) list.push(terminal);
@@ -169,6 +179,8 @@ function bridge(
             role_id?: string;
             stream?: number;
             data?: string;
+            id?: string;
+            choice?: string;
           };
         };
         if (frame.t === "hello")
@@ -177,7 +189,11 @@ function bridge(
             protocol: 1,
             core,
             limits,
-            features: ["agents", "accounts"],
+            features: [
+              "agents",
+              "accounts",
+              ...(setup.answers ? ["agent_answer"] : []),
+            ],
             principal: { kind: "owner", via: "peer" },
             grants: [{ ops: ["*"], scope: { kind: "all" } }],
           });
@@ -285,6 +301,32 @@ function bridge(
           case "terminal.resize":
           case "terminal.detach":
             return reply({});
+          case "agent.question":
+            if (!setup.answers) break;
+            return reply({ question: fixture.question });
+          case "agent.answer": {
+            if (!setup.answers) break;
+            const { id, choice } = frame.args;
+            fixture.answers.push({ id: id!, choice: choice! });
+            if (fixture.question?.id !== id) {
+              send({
+                t: "res",
+                id: frame.id,
+                ev,
+                ok: false,
+                error: {
+                  code: "conflict",
+                  message: "The question is answered",
+                  retryable: false,
+                  admitted: false,
+                  details: { reason: "question_answered" },
+                },
+              });
+              return null;
+            }
+            fixture.question = null;
+            return reply({});
+          }
           case "dialogue.read":
             if (!target?.agent) break;
             return reply({
@@ -780,6 +822,279 @@ test.describe("the keys under a question on a phone", () => {
       await publish(page, works);
       await expect(keys).toHaveCount(0);
       expect(await sent(page, asks)).toBe("1");
+    },
+  );
+
+  // ADE-723: an answer names the question it was read with.
+  test(
+    "a button answers the question it stands under, and says what comes next",
+    { tag: "@webkit" },
+    async ({ page }, info) => {
+      const works: Common_Terminal = {
+        ...role,
+        size: { cols: 38, rows: 33 },
+        agent: { ...role.agent!, client: "open_code2", state: "running" },
+      };
+      const stands: Common_Terminal = {
+        ...works,
+        agent: { ...works.agent!, state: "waiting_input" },
+      };
+      const permission: Common_AgentQuestion = {
+        id: "permission:1:one",
+        kind: "permission",
+        tool: "read",
+        text: ".env",
+        cut: false,
+        others: 0,
+        choices: [{ id: "once" }, { id: "reject" }],
+      };
+      await addCoreBridge(page, bridge, {
+        project: teamProject,
+        terminals: [works],
+        created: claude,
+        roles,
+        accounts,
+        epoch,
+        output: "\x1b[?25l┃ △ Permission required",
+        answers: true,
+      });
+      await page.goto(`/?project=${teamProject.id}&tab=terminals`);
+      await shown(page, works);
+
+      const keys = page.getByRole("group", { name: "Клавиши", exact: true });
+      const strip = page.locator(".terminal-answer");
+      const line = page.locator(".terminal-answer-line");
+      const button = (name: string | RegExp) =>
+        strip.getByRole("button", { name });
+      /** A press of its own, not the second tap of the one before it. */
+      const press = async (name: string | RegExp) => {
+        await page.waitForTimeout(600);
+        await button(name).tap();
+      };
+      const answers = () =>
+        page.evaluate(
+          () =>
+            (window as unknown as { ADE_FOCUS_FIXTURE: Fixture })
+              .ADE_FOCUS_FIXTURE.answers,
+        );
+      const waiting = (question: Common_AgentQuestion): Common_Terminal => ({
+        ...works,
+        agent: { ...works.agent!, state: "waiting_approval" },
+        waits: { id: question.id, reason: question.kind, since: ago(1) },
+      });
+      /** The agent asks; the tab waits with this question. */
+      const asks = async (question: Common_AgentQuestion) => {
+        await page.evaluate((question) => {
+          (
+            window as unknown as { ADE_FOCUS_FIXTURE: Fixture }
+          ).ADE_FOCUS_FIXTURE.question = question;
+        }, question);
+        await publish(page, waiting(question));
+        await expect(strip).toBeVisible();
+      };
+      const frame = async (name: string) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(`ade-723-${name}-ru-390.png`),
+          animations: "disabled",
+        });
+      };
+      // The person reads the terminal's end as the question comes.
+      await screen(page).evaluate((field) =>
+        field.scrollIntoView({ block: "end" }),
+      );
+
+      await asks(permission);
+      await expect(strip).toHaveAccessibleName("Прочитать файл?");
+      await expect(strip).toBeInViewport({ ratio: 1 });
+      await expect(keys).toBeInViewport({ ratio: 1 });
+      await expect(button("Показать целиком")).toHaveCount(0);
+      await frame("one-request");
+      await press("Разрешить один раз");
+      await expect(line).toHaveText("Ответ отправлен");
+      await publish(page, works);
+      await expect(keys).toHaveCount(0);
+
+      // The number of the others changes while the finger is down. The button
+      // under it stays, and the tap counts.
+      const held = { ...permission, id: "permission:1:held", others: 1 };
+      await asks(held);
+      await page.waitForTimeout(600);
+      const under = (await button("Разрешить один раз").boundingBox())!;
+      await page.mouse.move(
+        under.x + under.width / 2,
+        under.y + under.height / 2,
+      );
+      await page.mouse.down();
+      await asks({ ...held, others: 2 });
+      await expect(strip).toContainText("Отказ закроет и другие запросы: 2");
+      await page.mouse.up();
+      await expect(line).toHaveText("Ответ отправлен");
+      await page.mouse.move(0, 0);
+      await publish(page, works);
+
+      // What the strip is for: a double tap, and by the second tap the next
+      // request has its button in the same place. The page makes both taps, so
+      // no step of this case comes between them.
+      const tapped = { ...permission, id: "permission:1:tapped" };
+      const next = { ...permission, id: "permission:1:next", text: ".npmrc" };
+      await asks(tapped);
+      await page.waitForTimeout(600);
+      const place = (await button("Разрешить один раз").boundingBox())!;
+      const apart = await page.evaluate(
+        async ({ x, y, next, tab }) => {
+          const fixture = (window as unknown as { ADE_FOCUS_FIXTURE: Fixture })
+            .ADE_FOCUS_FIXTURE;
+          const there = () => document.elementFromPoint(x, y)!;
+          const tap = () => {
+            for (const event of [
+              new PointerEvent("pointerdown", { bubbles: true }),
+              new MouseEvent("click", { bubbles: true }),
+            ])
+              there().dispatchEvent(event);
+            return performance.now();
+          };
+          const until = async (ready: () => boolean) => {
+            while (!ready())
+              await new Promise((frame) => requestAnimationFrame(frame));
+          };
+          const before = fixture.answers.length;
+          const first = tap();
+          await until(() => fixture.answers.length > before);
+          fixture.question = next;
+          fixture.publish(tab);
+          await until(
+            () =>
+              document.querySelector(".terminal-answer-text")?.textContent ===
+                next.text &&
+              there().closest("button:enabled")?.textContent ===
+                "Разрешить один раз",
+          );
+          return tap() - first;
+        },
+        {
+          x: place.x + place.width / 2,
+          y: place.y + place.height / 2,
+          next,
+          tab: waiting(next),
+        },
+      );
+      expect(apart, "ms between the two taps").toBeLessThan(500);
+      // By now a second answer would have come in.
+      await page.waitForTimeout(600);
+      expect((await answers()).map(({ id }) => id)).toEqual([
+        "permission:1:one",
+        "permission:1:held",
+        "permission:1:tapped",
+      ]);
+      await press("Разрешить один раз");
+      await expect(line).toHaveText("Ответ отправлен");
+      await publish(page, works);
+
+      // Two requests more, and a command whose end the strip leaves out.
+      const command = `npm run build && ${"rsync -a dist/ files/ && ".repeat(15)}rm -rf dist`;
+      const long = { ...permission, id: "permission:1:two", others: 2 };
+      await asks({ ...long, tool: "shell", text: command });
+      await expect(strip).toContainText("Отказ закроет и другие запросы: 2");
+      await expect(button("Показать целиком")).toBeVisible();
+      await expect(keys).toBeInViewport({ ratio: 1 });
+      await frame("long-command");
+      // A double tap here opens nothing and sends nothing.
+      await page.waitForTimeout(600);
+      const allow = (await button("Разрешить один раз").boundingBox())!;
+      for (const _ of [1, 2])
+        await page.touchscreen.tap(
+          allow.x + allow.width / 2,
+          allow.y + allow.height / 2,
+        );
+      const hint = strip.getByRole("alert");
+      await expect(hint).toHaveText(
+        "Чтобы разрешить запрос, сначала откройте его целиком.",
+      );
+      for (const part of [
+        hint,
+        button("Отклонить"),
+        button("Разрешить один раз"),
+      ])
+        await expect(part).toBeInViewport({ ratio: 1 });
+      const said = (await hint.boundingBox())!;
+      expect(
+        (await keys.boundingBox())!.y,
+        "the row of keys does not cover the sentence",
+      ).toBeGreaterThanOrEqual(said.y + said.height);
+      await frame("open-first");
+      await expect(button("Показать целиком")).toBeVisible();
+      await expect(strip.locator("pre")).toHaveAttribute("data-folded", "");
+      expect(await answers()).toHaveLength(4);
+      await press("Показать целиком");
+      await expect(button("Показать целиком")).toHaveCount(0);
+      await press("Отклонить");
+      await expect(line).toHaveText(
+        "Отказ отправлен, агент остановился. В терминале мог остаться закрытый вопрос: нажмите Enter ниже, потом пишите.",
+      );
+      await publish(page, stands);
+      await expect(strip).toHaveCount(0);
+      await expect(keys).toBeInViewport({ ratio: 1 });
+      await frame("refused-several");
+      // Enter keeps to the half second after the answer as well.
+      await page.waitForTimeout(600);
+      await keys.getByRole("button", { name: "Enter", exact: true }).tap();
+      await expect.poll(() => sent(page, works)).toBe("\r");
+      await expect(line).toHaveText("");
+      await expect(keys).toHaveCount(0);
+
+      const colour: Common_AgentQuestion = {
+        id: "permission:1:three",
+        kind: "question",
+        text: "Каким цветом выделить кнопку оплаты?",
+        cut: false,
+        others: 0,
+        choices: [
+          { id: "option_1", label: "Синий", detail: "Как остальные кнопки" },
+          { id: "option_2", label: "Зелёный", detail: "Заметнее на белом" },
+        ],
+      };
+      await asks(colour);
+      await expect(strip).toHaveAccessibleName("Агент задаёт вопрос");
+      await frame("question");
+      await press(/Зелёный/);
+      await expect(line).toHaveText("Ответ отправлен");
+      await publish(page, works);
+
+      await asks({ ...permission, id: "permission:1:four" });
+      await press("Отклонить");
+      const refused =
+        "Отказ отправлен. Агент остановился, напишите ему, что делать дальше.";
+      await expect(line).toHaveText(refused);
+      // The refused turn runs for a moment more, and only then stands.
+      await publish(page, works);
+      await publish(page, stands);
+      await expect(line).toHaveText(refused);
+      await frame("refused-one");
+      await publish(page, works);
+      await expect(line).toHaveText("");
+
+      // Somebody answers at the computer, and the update is still on its way.
+      await asks({ ...permission, id: "permission:1:five" });
+      await page.evaluate(() => {
+        (
+          window as unknown as { ADE_FOCUS_FIXTURE: Fixture }
+        ).ADE_FOCUS_FIXTURE.question = null;
+      });
+      await press("Разрешить один раз");
+      await expect(line).toHaveText("На этот вопрос уже ответили");
+      await expect(strip).toHaveCount(0);
+      expect(await answers()).toEqual([
+        { id: "permission:1:one", choice: "once" },
+        { id: "permission:1:held", choice: "once" },
+        { id: "permission:1:tapped", choice: "once" },
+        { id: "permission:1:next", choice: "once" },
+        { id: "permission:1:two", choice: "reject" },
+        { id: "permission:1:three", choice: "option_2" },
+        { id: "permission:1:four", choice: "reject" },
+        // It was sent and came too late.
+        { id: "permission:1:five", choice: "once" },
+      ]);
     },
   );
 });

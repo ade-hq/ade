@@ -693,6 +693,16 @@ export type Wire = {
       result: Common_agent_client_prompts_result;
       idempotent: false;
     };
+    "agent.question": {
+      args: Common_agent_question_args;
+      result: Common_agent_question_result;
+      idempotent: false;
+    };
+    "agent.answer": {
+      args: Common_agent_answer_args;
+      result: Common_agent_answer_result;
+      idempotent: false;
+    };
     "role.list": {
       args: Common_adapter_role_list_args;
       result: Common_adapter_role_list_result;
@@ -731,6 +741,8 @@ export type Wire = {
       };
       result: {
         phone: boolean;
+        step?: Common_TaskMailText;
+        text?: string;
       };
       idempotent: false;
     };
@@ -739,6 +751,7 @@ export type Wire = {
         terminal_id: Common_Uuid7;
         generation: number;
         session_id: string;
+        prompt_id?: string;
       };
       result: {
         text?: string;
@@ -2403,6 +2416,22 @@ export type Common_agent_client_prompts_result = {
   prompts: "asks" | "does_not_ask" | "reviews" | "unknown";
 };
 
+export type Common_agent_question_args = {
+  terminal_id: Common_Uuid7;
+};
+
+export type Common_agent_question_result = {
+  question: Common_AgentQuestion | null;
+};
+
+export type Common_agent_answer_args = {
+  terminal_id: Common_Uuid7;
+  id: string;
+  choice: Common_AgentChoiceId;
+};
+
+export type Common_agent_answer_result = Record<string, unknown>;
+
 export type Common_adapter_role_list_args = {
   project_id?: Common_Uuid7;
   include_removed?: boolean;
@@ -2462,6 +2491,8 @@ export type Common_adapter_handover_confirm_result = {
   role: Common_AdapterRole;
   handover: Common_AdapterHandover;
 };
+
+export type Common_TaskMailText = string;
 
 export type Common_account_plan_get_args = {
   project_id?: Common_Uuid7;
@@ -2657,6 +2688,11 @@ export type Common_account_generator_get_args = {
 
 export type Common_account_generator_get_result = {
   evidence: string[];
+  signs?: {
+    kind: "source" | "fence" | "hooks_lock" | "home_link" | "outside_link";
+    file?: string;
+    folder?: Common_DisplayPath;
+  }[];
   sources: Common_DisplayPath[];
   layer: Common_GeneratorLayerPlan | null;
   layer_on: boolean;
@@ -3520,6 +3556,7 @@ export type Common_strictness_get_args = {
 export type Common_strictness_get_result = {
   places: Common_StrictnessPlace[];
   makers: Common_TaskVendor[];
+  unread?: Common_Uuid7[];
 };
 
 export type Common_strictness_set_args = {
@@ -3599,6 +3636,7 @@ export type Common_event_wait_result = {
     message?: Common_TaskMail;
   }[];
   messages: Common_TaskMail[];
+  note?: string;
   now: Common_Timestamp;
 };
 
@@ -4792,6 +4830,18 @@ export type Common_DialogueItem =
 
 export type Common_AnswerLanguage = "ru" | "en";
 
+export type Common_AgentQuestion = {
+  id: string;
+  kind: "permission" | "question";
+  tool?: string;
+  text: string;
+  cut: boolean;
+  others: number;
+  choices: Common_AgentQuestionChoice[];
+};
+
+export type Common_AgentChoiceId = string;
+
 export type Common_RecoveryAuthority = "none" | "ade" | "duty" | "outside";
 
 export type Common_RecoveryHistoryEntry = {
@@ -5569,6 +5619,7 @@ export type Local_models_managed = {
   staged_failed?: boolean;
   storage_path?: string;
   can_rollback: boolean;
+  can_stop?: boolean;
   process: Local_models_managed_process;
   transition: ("starting" | "stopping" | "rolling_back") | null;
   install: Local_models_managed_install | null;
@@ -5586,6 +5637,7 @@ export type Local_models_llama = {
     name: string;
     installed: boolean;
   }[];
+  starting_model?: string;
   loaded_model: string | null;
   download: {
     name: string;
@@ -6134,8 +6186,6 @@ export type Common_TaskMailTo =
   | {
       kind: "dispatcher" | "owner";
     };
-
-export type Common_TaskMailText = string;
 
 export type Common_ExpectedTask = {
   assignment_id: Common_Uuid7;
@@ -7277,6 +7327,12 @@ export type Common_DialogueSender =
       kind: "core";
     };
 
+export type Common_AgentQuestionChoice = {
+  id: Common_AgentChoiceId;
+  label?: string;
+  detail?: string;
+};
+
 export type Common_RecoveryCause = "reboot" | "reset" | "crash";
 
 export type Common_AdapterHandoverTarget = {
@@ -7527,6 +7583,7 @@ export type Common_UsageLimitsReading =
       state: "fresh" | "stale";
       source: Common_AccountLimitSource;
       read_at: Common_Timestamp;
+      no_new_data?: boolean;
       completeness: "complete" | "incomplete" | "unknown";
       headline: string | null;
       windows: Common_UsageLimitWindow[];
@@ -7544,6 +7601,7 @@ export type Common_UsageNoneWhy =
   | "claude_plan_unsupported"
   | "claude_output_unrecognised"
   | "claude_probe_failed"
+  | "claude_no_answer"
   | "claude_model_call"
   | "claude_capture_incomplete"
   | "codex_no_windows"
@@ -7843,6 +7901,7 @@ export type Common_ControlRequester =
 export type Common_ControlApprovalReason =
   | "api_account"
   | "overage_account"
+  | "unmeasured_limit"
   | "standing_role"
   | "external_worktree"
   | "ignored_files"
@@ -8236,7 +8295,8 @@ export type Common_TaskNotice = {
     | "closed"
     | "mail_failed"
     | "recovered"
-    | "recovery_failed";
+    | "recovery_failed"
+    | "strictness_changed";
   message_id?: Common_Uuid7;
   n: number | null;
   assignment_id: Common_Uuid7 | null;

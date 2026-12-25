@@ -15,9 +15,9 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            AccountClient, AccountGateStop, AccountKind, AccountLimitGate, AccountLimitReading,
-            AccountLimitWindow, AccountProjectShare, LimitGateState, LimitVerdict,
-            parse_limit_timestamp,
+            Account, AccountClient, AccountGateStop, AccountKind, AccountLimitGate,
+            AccountLimitReading, AccountLimitWindow, AccountProjectShare, LimitGateState,
+            LimitVerdict, parse_limit_timestamp,
         },
         common::{Error, ErrorCode},
         projects::ProjectOrigin,
@@ -370,6 +370,40 @@ pub(crate) fn output_weight(client: AccountClient) -> i64 {
     }
 }
 
+/// Whether ADE can never tell how much of the account's subscription is used: a Qwen Code or an
+/// OpenCode subscription (accounts.md 4.4).
+pub(crate) fn unmeasured(account: &Account) -> bool {
+    account.kind == AccountKind::Subscription
+        && !account.client.definition().capabilities.use_measured
+}
+
+/// The gate of a share that can never be measured: it does not count. A share of 0 needs no
+/// reading and holds.
+pub(crate) fn uncounted_share(account: &Account, limit: Option<u8>) -> Option<AccountLimitGate> {
+    (limit != Some(0) && unmeasured(account)).then(|| gate(LimitGateState::None))
+}
+
+/// The bound above 0 that `project` sets on the account, if any: a share of its entry in the
+/// project's plan or the maximum of its overflow entry, or the one share of a project without a
+/// plan. They are the bounds that `checks` reads.
+pub(crate) fn project_limit(
+    store: &Store,
+    row: &AccountRecord,
+    project: &str,
+) -> std::result::Result<Option<GateKind>, StoreError> {
+    // Which bounds stand depends on neither the reading nor the time of the check.
+    Ok(checks(store, row, Some(project), now(), 0)?
+        .into_iter()
+        .find(|check| {
+            check.limit > 0
+                && matches!(
+                    check.kind,
+                    GateKind::ProjectShare | GateKind::FiveHourShare | GateKind::OverflowMaximum
+                )
+        })
+        .map(|check| check.kind))
+}
+
 /// The project's share gate on one account, computed from the ledger.
 pub(crate) fn project_share(
     store: &Store,
@@ -378,6 +412,9 @@ pub(crate) fn project_share(
     limit: Option<u8>,
     at: i64,
 ) -> std::result::Result<AccountLimitGate, StoreError> {
+    if let Some(uncounted) = uncounted_share(&row.account, limit) {
+        return Ok(uncounted);
+    }
     let weight = output_weight(row.account.client);
     share(
         limit,

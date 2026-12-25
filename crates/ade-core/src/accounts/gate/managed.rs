@@ -1,8 +1,8 @@
 //! Managed plan gates shared by admission, safe stops and both account views.
 
 use super::{
-    Current, Usage, attributed_share, ceiling, floor_percent, gate, largest, lifting, window_class,
-    windows,
+    Current, Usage, attributed_share, ceiling, floor_percent, gate, largest, lifting, unmeasured,
+    window_class, windows,
 };
 use crate::supervisor::timestamp;
 use crate::{
@@ -158,6 +158,19 @@ pub(crate) fn evaluate(
             limits.push(overflow_maximum(maximum, &current.current));
         }
         Entry::Overflow(None) => {}
+    }
+    if unmeasured(account) {
+        // A share or a maximum above 0 that can never be measured does not count.
+        for item in limits.iter_mut().filter(|item| {
+            matches!(
+                item.kind,
+                LimitGateKind::ProjectShare
+                    | LimitGateKind::FiveHourShare
+                    | LimitGateKind::OverflowMaximum
+            ) && item.limit_percent.is_some_and(|limit| limit > 0)
+        }) {
+            item.gate = gate(LimitGateState::None);
+        }
     }
     result.gates = limits;
     Ok(result)

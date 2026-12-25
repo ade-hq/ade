@@ -11,6 +11,7 @@ import type { AccountActions } from "../data/projects-source";
 import { notConnected } from "../data/start-reason";
 import { CoreError } from "../ipc/client";
 import { agentPrograms, agents } from "../terminal/agents";
+import { choiceReason } from "../core/launch-account";
 import type {
   Common_AccountBinding,
   Common_AccountClient,
@@ -19,6 +20,7 @@ import type {
 import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
 import { NoAccount } from "./NoAccount";
+import { clientFacts } from "./clients";
 import "./accounts.css";
 
 const text = strings.accounts;
@@ -207,6 +209,13 @@ function buttonLabel(client: Common_AccountClient): string {
     : text.clients[client];
 }
 
+/** Why the account's start is skipped, in words. */
+function unusableReason(client: Common_AccountClient, reason: string): string {
+  if (reason === "ceiling_unknown" && !clientFacts[client].useMeasured)
+    return strings.accounts.unmeasured.startReason;
+  return text.start.reasons[reason] ?? choiceReason(reason, undefined, client);
+}
+
 /** What a new tab of the client gets, as one line that names the client. */
 export function startLine(client: Common_AccountClient, start: Start): string {
   const name = text.clients[client];
@@ -225,7 +234,7 @@ export function startLine(client: Common_AccountClient, start: Start): string {
       return text.start.unusable(
         name,
         start.label,
-        text.start.reasons[start.reason] ?? start.reason,
+        unusableReason(client, start.reason),
       );
     case "failed":
       return text.start.failed(name);
@@ -334,7 +343,7 @@ export function TabAccountsMenu(props: {
       return text.tabSkipped(
         name,
         start.label,
-        text.start.reasons[start.reason] ?? start.reason,
+        unusableReason(client, start.reason),
       );
     if (start?.kind === "account") return text.tabLater(name, start.label);
     return text.tabNone(name);

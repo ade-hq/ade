@@ -323,11 +323,15 @@ impl Service {
             .transpose()?
             .flatten();
         let target = target::named(self, &store, caller, op, request)?;
-        if let Request::StrictnessSet(call) = request
-            && let Some(branch) = &call.args.branch
-            && call.args.step.is_some()
-        {
-            target::known(self, &store, caller, op, &call.args.project_id, branch)?;
+        if let Request::StrictnessSet(call) = request {
+            let project = &call.args.project_id;
+            // The lines for the roles at work go by the policy too (strictness.md 5).
+            let _ = policy::keep(self, &store, caller, op, project);
+            if let Some(branch) = &call.args.branch
+                && call.args.step.is_some()
+            {
+                target::known(self, &store, caller, op, project, branch)?;
+            }
         }
         let mut store = store.lock().expect("store poisoned");
         if let Some(receipt) = &receipt
@@ -826,6 +830,12 @@ impl Service {
         if !matches!(request, Request::TaskReturn(_)) {
             tasks::require_planner(caller, op)?;
         }
+        let checks = match request {
+            Request::TaskDispatch(call) => {
+                strictness::checks_of_task(self, shared, &call.args.task_id)
+            }
+            _ => true,
+        };
         for _ in 0..3 {
             let mut store = shared.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -1081,6 +1091,7 @@ impl Service {
                                 launch: Some(terminal),
                                 subject,
                                 review_pool: review_pool.as_ref(),
+                                checks,
                                 at,
                             },
                         )?;
@@ -1118,6 +1129,7 @@ impl Service {
                             launch: None,
                             subject,
                             review_pool: review_pool.as_ref(),
+                            checks,
                             at,
                         },
                     )?;

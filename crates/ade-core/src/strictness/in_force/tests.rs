@@ -1,6 +1,8 @@
 use super::*;
 use crate::wire::tasks::{TaskActor, TaskCiRequirement, TaskHandin};
 
+mod texts;
+
 fn policy(independence: TaskIndependence, rounds: u64, ci: TaskCiChecks) -> TaskPolicy {
     TaskPolicy {
         prefix: "SHOP".into(),

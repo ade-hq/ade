@@ -140,6 +140,8 @@ pub(crate) struct Dispatch<'a> {
     pub(crate) launch: Option<&'a TerminalRecord>,
     pub(crate) subject: Option<TaskSubject>,
     pub(crate) review_pool: Option<&'a super::independence::Pool>,
+    /// The checks can be read that the task's step asks for.
+    pub(crate) checks: bool,
     pub(crate) at: Millis,
 }
 
@@ -164,6 +166,7 @@ pub(crate) fn dispatch(
         launch,
         subject,
         review_pool,
+        checks,
         at,
     } = request;
     let purpose = match args.purpose {
@@ -337,7 +340,10 @@ pub(crate) fn dispatch(
         generations: Vec::new(),
         started_at: timestamp(at),
     };
-    let InForce { step, policy, .. } = strictness::in_force(store, task)?;
+    let judged = strictness::in_force(store, task)?;
+    let told = strictness::in_brief(store, task, &judged, purpose, checks);
+    let told = told.map_err(|_| internal())?;
+    let InForce { step, policy, .. } = judged;
     let project = store
         .project(&task.summary.project_id)
         .map_err(|_| internal())?
@@ -388,6 +394,7 @@ pub(crate) fn dispatch(
             prior: prior_title.as_deref(),
             review_round,
             words: words.as_deref(),
+            step: told.as_deref(),
         },
     );
     let mut mutation = TaskMutation::default();
@@ -482,6 +489,8 @@ struct Brief<'a> {
     prior: Option<&'a str>,
     review_round: u64,
     words: Option<&'a str>,
+    /// The lines of the step in force.
+    step: Option<&'a str>,
 }
 
 fn prompt(
@@ -497,6 +506,7 @@ fn prompt(
         prior,
         review_round,
         words,
+        step,
     } = *brief;
     let key = &task.summary.key;
     let mut prompt = format!(
@@ -526,6 +536,9 @@ fn prompt(
         "{}",
         text::brief(assignment.purpose, words.is_some())
     );
+    if let Some(step) = step {
+        let _ = writeln!(prompt, "{step}");
+    }
     match &assignment.subject {
         Some(TaskSubject::Commit { head, base }) => {
             let _ = writeln!(

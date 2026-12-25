@@ -17,6 +17,7 @@ import type {
   Common_ProjectCreationRef,
   Common_Error,
 } from "../ipc/wire.generated";
+import { refusedCeiling } from "../accounts/unmeasured";
 import { describeError } from "../core/errors";
 import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
@@ -341,7 +342,10 @@ function detailString(
 }
 
 /** A problem of the plan in words (projects.md 2.2 check 3). */
-export function problemText(problem: Common_ProjectCreateProblem): string {
+export function problemText(
+  problem: Common_ProjectCreateProblem,
+  accounts: readonly Common_Account[] = [],
+): string {
   const { code, details } = problem;
   const reason = detailString(details, "reason");
   if (code === "invalid_argument" && problem.pointer === "/key")
@@ -356,6 +360,8 @@ export function problemText(problem: Common_ProjectCreateProblem): string {
         strings.accounts.clients[client as Common_AccountClient],
       );
   }
+  const ceiling = refusedCeiling(code, details, accounts);
+  if (ceiling) return ceiling;
   if (code === "account_unusable" && reason)
     return (
       strings.core.unusable[reason] ?? strings.core.errors.account_unusable!
@@ -573,7 +579,12 @@ export function failedLine(creation: Common_ProjectCreation): string | null {
  * A failed step's error in words (projects.md 7.2): an unusable account names
  * its reason, signed out or expired, as the accounts screens do.
  */
-export function failureText(error: Common_Error): string {
+export function failureText(
+  error: Common_Error,
+  accounts: readonly Common_Account[] = [],
+): string {
+  const ceiling = refusedCeiling(error.code, error.details, accounts);
+  if (ceiling) return ceiling;
   const reason = error.details.reason;
   if (
     (error.code === "git_failed" &&

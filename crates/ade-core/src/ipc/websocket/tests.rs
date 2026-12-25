@@ -571,6 +571,8 @@ fn control_sets_mode_and_consent_over_the_owner_connection() {
                     let status =
                         json!({"configDirectory":config_directory,"authMethod":"claude.ai"});
                     process.write_out(status.to_string().as_bytes()).unwrap();
+                } else if crate::claude_answers::asked(&args) {
+                    crate::claude_answers::answer(&process);
                 } else {
                     let _ = process.sleep(Duration::from_secs(60));
                 }

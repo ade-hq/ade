@@ -27,7 +27,23 @@ export function createFormatters(locale: string, justNow: string) {
     currency: "USD",
     maximumFractionDigits: 0,
   });
-  const percentOf = (value: number) => percent.format(value / 100);
+  /**
+   * Every percentage on a screen: «50 %» with a no-break space, "50%". A
+   * whole number unless `digits` says otherwise.
+   */
+  const percentOf = (
+    value: number,
+    digits?: Pick<
+      Intl.NumberFormatOptions,
+      | "minimumFractionDigits"
+      | "maximumFractionDigits"
+      | "maximumSignificantDigits"
+    >,
+  ) =>
+    (digits
+      ? new Intl.NumberFormat(locale, { style: "percent", ...digits })
+      : percent
+    ).format(value / 100);
   const cents = new Intl.NumberFormat(locale, {
     style: "currency",
     currency: "USD",
@@ -156,7 +172,6 @@ export function createFormatters(locale: string, justNow: string) {
     pluralRules,
     numbers,
     compact,
-    percent,
     gigabytes,
     gibibytes,
     dollars,

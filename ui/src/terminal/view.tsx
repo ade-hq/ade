@@ -17,13 +17,15 @@ import {
 } from "solid-js";
 import type { CoreClient } from "../ipc/client";
 import { utf8 } from "../ipc/wire";
-import type { Common_Waits } from "../ipc/wire.generated";
+import type { Common_AdapterState, Common_Waits } from "../ipc/wire.generated";
 import { OutputActions } from "../output/OutputActions";
 import type { OutputAction } from "../output/detect";
 import { ListIcon, UnplugIcon } from "../shell/icons";
+import { TOUCH_PHONE_QUERY, createMedia } from "../shell/phone";
 import { activeTheme } from "../shell/themes";
 import { strings } from "../strings";
 import type { AgentProgram } from "./agents";
+import { AnswerStrip, offersAnswers, type Refused } from "./AnswerStrip";
 import { TerminalAttachment } from "./attachment";
 import { copyText, copyUnasked, programCopy } from "./clipboard";
 import { adoptRefusedStyles } from "./dom-styles";
@@ -90,6 +92,7 @@ export function TerminalView(props: {
   agentRuns?: boolean;
   /** What the tab waits for the person with. */
   waits?: Common_Waits;
+  agentState?: Common_AdapterState;
   client: CoreClient;
   label: string;
   focusRequested?: boolean;
@@ -111,6 +114,8 @@ export function TerminalView(props: {
   const [copyNotice, setCopyNotice] = createSignal<
     { kind: "offer" | "failed"; text: string } | { kind: "tooLarge" | "copied" }
   >();
+  // What the person refused by the strip, while its line stands.
+  const [refused, setRefused] = createSignal<Refused>();
   const offeredText = () => {
     const notice = copyNotice();
     return notice && "text" in notice ? notice.text : undefined;
@@ -559,6 +564,8 @@ export function TerminalView(props: {
           /^(?:<\d+;\d+;\d+[Mm]|\d+;\d+;\d+M)$/.test(data.slice(2)))
       )
         return;
+      // Either closes a question that the client still shows (waiting.md 6.3).
+      if (data === "\r" || data === "\x1b") setRefused(undefined);
       send(utf8.encode(data));
     });
     const binary = terminal.onBinary((data) => {
@@ -639,6 +646,7 @@ export function TerminalView(props: {
     (status() === "attached" || status() === "attaching");
 
   const taps = questionTaps();
+  const touchPhone = createMedia(TOUCH_PHONE_QUERY);
   /** ADE-722: a key of the phone's row goes the way of a typed one. */
   function pressKey(key: QuestionKey, at: number) {
     if (!taps.goesOut(key, props.waits?.id, at)) return;
@@ -698,6 +706,7 @@ export function TerminalView(props: {
       clearActions();
       programCopies++;
       setCopyNotice(undefined);
+      setRefused(undefined);
       const { terminal, scheduleFit } = emulator;
       const display = {
         reset() {
@@ -1017,7 +1026,32 @@ export function TerminalView(props: {
           </aside>
         </Show>
       </div>
-      <Show when={asksInTerminal(props.waits)}>
+      <Show
+        when={
+          touchPhone() &&
+          !ended() &&
+          offersAnswers(props.client) &&
+          props.terminalId
+        }
+        keyed
+      >
+        {(id) => (
+          <AnswerStrip
+            client={props.client}
+            terminalId={id}
+            waits={props.waits}
+            agentState={props.agentState}
+            taps={taps}
+            refused={refused()}
+            onRefused={setRefused}
+          />
+        )}
+      </Show>
+      <Show
+        when={
+          asksInTerminal(props.waits) || (!ended() && refused() === "several")
+        }
+      >
         <QuestionKeys
           disabled={!takesKeys()}
           begin={(key) => taps.begin(key, props.waits?.id)}

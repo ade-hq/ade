@@ -761,7 +761,7 @@ fn append_history(connection: &Connection, row: &HistoryRow) -> Result<(), Store
 }
 
 /// A notice outside the task journal: no task, journal number, assignment or receipt.
-fn put_mail(connection: &Connection, mail: &RecoveryMail) -> Result<(), StoreError> {
+pub(super) fn put_mail(connection: &Connection, mail: &RecoveryMail) -> Result<(), StoreError> {
     let notice = TaskNotice {
         queued_dispatch_id: None,
         error: None,

@@ -1594,7 +1594,7 @@ fn quota_only_does_not_prove_a_share_and_metered_or_removed_accounts_stay_unavai
     let quota = projected(&usage, "qwen", "project");
     assert_eq!(
         managed_gate(quota, ProjectShare).gate.state,
-        LimitGateState::Unknown
+        LimitGateState::None
     );
     assert_eq!(
         managed_gate(quota, VendorLimit).gate.state,
@@ -1625,6 +1625,7 @@ fn qwen_without_a_reading_can_start_on_an_unlimited_primary_row() {
     let fixture = Fixture::new();
     fixture.project("unlimited", 1, false);
     fixture.project("capped", 2, false);
+    fixture.project("zero", 3, false);
     fixture.account(AccountSpec::new("qwen", AccountClient::QwenCode, 1));
     manage(
         &fixture,
@@ -1638,6 +1639,12 @@ fn qwen_without_a_reading_can_start_on_an_unlimited_primary_row() {
         vec![primary("qwen", Some(50), None)],
         vec![],
     );
+    manage(
+        &fixture,
+        "zero",
+        vec![primary("qwen", Some(0), None)],
+        vec![],
+    );
     fixture.with(|store| {
         let row = store.account("qwen").unwrap().unwrap();
         assert!(
@@ -1645,14 +1652,29 @@ fn qwen_without_a_reading_can_start_on_an_unlimited_primary_row() {
                 .unwrap()
                 .is_none()
         );
-        let refusal = gate::start_refusal(store, &row, Some("capped"), AS_OF, FRESH)
-            .unwrap()
-            .unwrap();
-        assert_eq!(refusal.details["reason"], "share_unknown");
+        assert!(
+            gate::start_refusal(store, &row, Some("capped"), AS_OF, FRESH)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             fixture.service.recovery_verdict(&row),
             LimitVerdict::Unknown
         );
+        // A share of 0 and a ceiling that stands still hold.
+        let refused = gate::start_refusal(store, &row, Some("zero"), AS_OF, FRESH)
+            .unwrap()
+            .unwrap();
+        assert_eq!(refused.details["reason"], "share_reached");
+        store
+            .connection()
+            .execute("UPDATE accounts SET limit_ceiling_percent = 50", [])
+            .unwrap();
+        let row = store.account("qwen").unwrap().unwrap();
+        let refused = gate::start_refusal(store, &row, Some("capped"), AS_OF, FRESH)
+            .unwrap()
+            .unwrap();
+        assert_eq!(refused.details["reason"], "ceiling_unknown");
     });
 }
 
@@ -1688,6 +1710,8 @@ fn opencode_in_a_plan_starts_whatever_ade_does_not_know_of_its_limit() {
     let rows = |share| all.map(|id| primary(id, share, None)).to_vec();
     manage(&fixture, "unlimited", rows(None), vec![]);
     manage(&fixture, "capped", rows(Some(50)), vec![]);
+    fixture.project("zero", 3, false);
+    manage(&fixture, "zero", rows(Some(0)), vec![]);
     fixture.with(|store| {
         let reason = |id: &str, project| {
             let row = store.account(id).unwrap().unwrap();
@@ -1697,10 +1721,20 @@ fn opencode_in_a_plan_starts_whatever_ade_does_not_know_of_its_limit() {
         };
         for id in ["never", "fresh", "stale"] {
             assert_eq!(reason(id, "unlimited"), None, "{id}");
-            // The person's own share still needs a reading.
-            assert_eq!(reason(id, "capped").unwrap(), "share_unknown", "{id}");
+            // The person's share does not hold what cannot be measured; a share of 0 does.
+            assert_eq!(reason(id, "capped"), None, "{id}");
+            assert_eq!(reason(id, "zero").unwrap(), "share_reached", "{id}");
         }
         assert_eq!(reason("full", "unlimited").unwrap(), "vendor_limit_reached");
+        assert_eq!(reason("full", "capped").unwrap(), "vendor_limit_reached");
+        // A ceiling that stands still holds.
+        store
+            .connection()
+            .execute("UPDATE accounts SET limit_ceiling_percent = 50", [])
+            .unwrap();
+        for id in ["never", "fresh", "stale"] {
+            assert_eq!(reason(id, "capped").unwrap(), "ceiling_unknown", "{id}");
+        }
     });
 }
 
@@ -1719,10 +1753,11 @@ fn qwen_without_a_reading_can_start_on_an_overflow_row_without_a_maximum() {
                 .unwrap()
                 .is_none()
         );
-        let refusal = gate::start_refusal(store, &row, Some("capped"), AS_OF, FRESH)
-            .unwrap()
-            .unwrap();
-        assert_eq!(refusal.details["reason"], "overflow_maximum_unknown");
+        assert!(
+            gate::start_refusal(store, &row, Some("capped"), AS_OF, FRESH)
+                .unwrap()
+                .is_none()
+        );
     });
 }
 

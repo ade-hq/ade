@@ -1,7 +1,7 @@
 //! Reconcile the volatile event feed with the owned server's session history.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
     sync::{Arc, Mutex, mpsc},
@@ -22,6 +22,7 @@ use crate::{
 
 use super::{
     choice::Model,
+    question::{self, Answered, NotSent, Question, Reply},
     server::{Attached, Endpoint, SHOWN},
     valid_id,
 };
@@ -43,6 +44,8 @@ enum Turn {
     Succeeded,
     Failed,
     Interrupted,
+    /// Interrupted by the person's "no" to a request of the agent.
+    Refused,
 }
 
 /// What the client keeps open until the person answers it there.
@@ -70,6 +73,14 @@ struct Snapshot {
     state: Option<AdapterState>,
     /// What the state waits for, as the last look found it.
     unanswered: Option<Unanswered>,
+    /// What that asks, for an answer from the page.
+    question: Option<Question>,
+    /// The question has changed since the tab was last published.
+    asks_anew: bool,
+    /// Requests with an answer from the page on its way.
+    answering: BTreeSet<String>,
+    /// Requests that are settled. OpenCode says so before it takes them from its list.
+    settled: BTreeSet<String>,
     confirmed: bool,
     /// The end of a turn as its event told it, until a look finds nothing left open.
     heard: Option<(Turn, i64)>,
@@ -100,6 +111,10 @@ struct Snapshot {
     retitled: bool,
     /// The last event of any of the tab's sessions, a subagent's included.
     worked: Option<i64>,
+    /// The session where the person last said no to a request, until the agent goes on there.
+    refused: Option<String>,
+    /// When the last turn ended, if such a "no" ended it.
+    cut: Option<i64>,
 }
 
 /// A session of the tab that its client does not show now.
@@ -142,9 +157,25 @@ impl Snapshot {
         waits.or_else(|| forms.first().map(|form| Unanswered::read(form, true)))
     }
 
+    /// Leave out what is settled, and remember that only while the list still has it.
+    fn without_settled(&mut self, mut open: [Vec<Value>; 2]) -> [Vec<Value>; 2] {
+        let settled = std::mem::take(&mut self.settled);
+        for list in &mut open {
+            list.retain(|request| {
+                let id = request["id"].as_str().unwrap_or_default();
+                let over = settled.contains(id);
+                if over {
+                    self.settled.insert(id.to_owned());
+                }
+                !over
+            });
+        }
+        open
+    }
+
     /// Take in what a look found open, and whether a session of the tab works.
-    fn stands(&mut self, permissions: &[Value], forms: &[Value], works: bool) {
-        self.unanswered = self.waits_for_person(permissions, forms, Instant::now());
+    fn stands(&mut self, waits: Option<Unanswered>, works: bool) {
+        self.unanswered = waits;
         self.state = Some(if self.unanswered.is_some() {
             AdapterState::WaitingApproval
         } else if works {
@@ -152,6 +183,27 @@ impl Snapshot {
         } else {
             AdapterState::WaitingInput
         });
+    }
+
+    /// Keep what the open request asks. It may have been settled while it was read.
+    fn asks(&mut self, question: Option<Question>) {
+        let question = question.filter(|question| !self.settled.contains(&question.id));
+        self.asks_anew |= self.question != question;
+        self.question = question;
+    }
+
+    /// This request is over, and its question goes with it, before the next look.
+    fn settle(&mut self, id: &str) {
+        self.settled.insert(id.to_owned());
+        let question = self.question.clone();
+        self.asks(question);
+    }
+
+    /// The question while the tab waits with it.
+    fn open_question(&self) -> Option<&Question> {
+        self.question
+            .as_ref()
+            .filter(|_| self.state == Some(AdapterState::WaitingApproval))
     }
 
     fn shown<'a>(&'a self, launch: &'a str) -> &'a str {
@@ -228,8 +280,12 @@ pub(crate) struct Monitor {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     drain: tokio::sync::mpsc::UnboundedSender<mpsc::SyncSender<()>>,
     first: tokio::sync::mpsc::UnboundedSender<String>,
+    answers: tokio::sync::mpsc::UnboundedSender<Answer>,
     pub endpoint: Endpoint,
 }
+
+/// The person's answer from the page, and who hears what came of it.
+type Answer = (Reply, tokio::sync::oneshot::Sender<Answered>);
 
 impl Drop for Monitor {
     fn drop(&mut self) {
@@ -256,6 +312,8 @@ impl Monitor {
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (drain, drainage) = tokio::sync::mpsc::unbounded_channel();
         let (first, message) = tokio::sync::mpsc::unbounded_channel();
+        let (answers, given) = tokio::sync::mpsc::unbounded_channel();
+        let looks = drain.clone();
         let endpoint_task = endpoint.clone();
         let session_task = session.clone();
         let snapshot_task = Arc::clone(&snapshot);
@@ -266,6 +324,7 @@ impl Monitor {
             stop: Some(stop),
             drain,
             first,
+            answers,
             endpoint,
         };
         std::thread::Builder::new()
@@ -280,6 +339,7 @@ impl Monitor {
                 runtime.block_on(async move {
                     let sending =
                         send_first(&endpoint_task, &session_task, &snapshot_task, message);
+                    let answering = send_answers(&endpoint_task, &snapshot_task, given, looks);
                     let following = follow(
                         endpoint_task.clone(),
                         session_task.clone(),
@@ -290,7 +350,7 @@ impl Monitor {
                     );
                     tokio::select! {
                         _ = stopped => {}
-                        _ = async { tokio::join!(sending, following) } => {}
+                        _ = async { tokio::join!(sending, answering, following) } => {}
                     }
                 });
             })?;
@@ -368,10 +428,50 @@ impl Monitor {
         snapshot.worked
     }
 
+    /// When the person's "no" to a request ended the last turn. `None`: it ended otherwise.
+    pub(crate) fn cut_by_a_refusal(&self) -> Option<i64> {
+        let snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        snapshot.cut
+    }
+
     /// What the person has to answer in the client, while the state waits for that.
     pub(crate) fn unanswered(&self) -> Option<Unanswered> {
         let snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
         snapshot.unanswered.clone()
+    }
+
+    /// The question that the tab's wait stands for.
+    pub(crate) fn question(&self) -> Option<Question> {
+        let snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        snapshot.open_question().cloned()
+    }
+
+    /// Whether the question has changed since this was last asked.
+    pub(crate) fn asks_anew(&self) -> bool {
+        let mut snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        std::mem::take(&mut snapshot.asks_anew)
+    }
+
+    /// Send the person's answer to the request `id`, if that is the open question and nobody has
+    /// answered it. The sender outlives a page that goes away meanwhile.
+    pub(crate) fn answer(
+        &self,
+        id: &str,
+        choice: &str,
+    ) -> Result<tokio::sync::oneshot::Receiver<Answered>, NotSent> {
+        let mut snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        let reply = snapshot
+            .open_question()
+            .filter(|question| question.id == id && !snapshot.answering.contains(id))
+            .ok_or(NotSent::Gone)?
+            .reply(choice)
+            .ok_or(NotSent::NoSuchChoice)?;
+        let (done, answered) = tokio::sync::oneshot::channel();
+        // Without a reader the generation has ended, and `done` is dropped with the answer.
+        if self.answers.send((reply, done)).is_ok() {
+            snapshot.answering.insert(id.to_owned());
+        }
+        Ok(answered)
     }
 
     /// A monitor with no server, for a running tab of another client.
@@ -383,14 +483,29 @@ impl Monitor {
             stop: None,
             drain: tokio::sync::mpsc::unbounded_channel().0,
             first: tokio::sync::mpsc::unbounded_channel().0,
+            answers: tokio::sync::mpsc::unbounded_channel().0,
             endpoint: Endpoint::fixture("http://127.0.0.1:9", std::path::PathBuf::new()),
         }
+    }
+
+    /// The monitor of a launch on a stand-in for its private server.
+    #[cfg(test)]
+    pub(crate) fn of_standin(url: &str, cwd: std::path::PathBuf) -> Self {
+        let model = Model::picked(Some("standin/chosen"), None);
+        Self::start(Attached {
+            endpoint: Endpoint::fixture(url, cwd),
+            session: "ses_fixture".into(),
+            model: model.unwrap().unwrap(),
+            auto: false,
+        })
+        .unwrap()
     }
 
     #[cfg(test)]
     pub(crate) fn finds(&self, permissions: &[Value], forms: &[Value]) {
         let mut snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
-        snapshot.stands(permissions, forms, true);
+        let waits = snapshot.waits_for_person(permissions, forms, Instant::now());
+        snapshot.stands(waits, true);
     }
 
     /// Ask for a look without waiting for it.
@@ -490,16 +605,17 @@ impl Snapshot {
                 continue;
             }
             generation.binding.idle_confirmed_at = Some(timestamp(at));
+            snapshot.cut = matches!(turn, Turn::Refused).then_some(at);
             let outcome = match turn {
                 Turn::Failed => TurnOutcome::Failed,
-                Turn::Interrupted => TurnOutcome::Interrupted,
+                Turn::Interrupted | Turn::Refused => TurnOutcome::Interrupted,
                 _ => TurnOutcome::Done,
             };
             // It says nothing about background work.
             generation.turn.ended(at, outcome, None, Named::default());
             generation.binding.last_error = match turn {
                 Turn::Failed => Some("OpenCode execution failed".into()),
-                Turn::Interrupted => Some("OpenCode execution interrupted".into()),
+                Turn::Interrupted | Turn::Refused => Some("OpenCode execution interrupted".into()),
                 _ => None,
             };
         }
@@ -544,6 +660,30 @@ async fn send_first(
         && endpoint.prompt(id, &message).await.is_err()
     {
         snapshot.lock().expect("OpenCode reports poisoned").unsent = true;
+    }
+}
+
+/// Give OpenCode the person's answers. The first to a request closes it, whoever gave it.
+async fn send_answers(
+    endpoint: &Endpoint,
+    snapshot: &Mutex<Snapshot>,
+    mut given: tokio::sync::mpsc::UnboundedReceiver<Answer>,
+    looks: tokio::sync::mpsc::UnboundedSender<mpsc::SyncSender<()>>,
+) {
+    while let Some((reply, done)) = given.recv().await {
+        let answered = endpoint.reply(&reply.route, &reply.body).await;
+        let settled = matches!(answered, Answered::Taken | Answered::Gone);
+        {
+            let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+            snapshot.answering.remove(&reply.id);
+            if settled {
+                snapshot.settle(&reply.id);
+            }
+        }
+        if settled {
+            let _ = looks.send(mpsc::sync_channel(1).0);
+        }
+        let _ = done.send(answered);
     }
 }
 
@@ -651,6 +791,16 @@ fn for_each_event(buffer: &mut Vec<u8>, mut consume: impl FnMut(Value)) {
     buffer.drain(..offset);
 }
 
+/// Whether the event says that the person refused a request or dismissed a question. That ends the
+/// turn, and its step fails. With a reason beside it the agent goes on, and the step ends well.
+fn refuses(event: &Value) -> bool {
+    match event["type"].as_str() {
+        Some("permission.replied") => event["data"]["reply"] == "reject",
+        Some("form.cancelled") => true,
+        _ => false,
+    }
+}
+
 /// Whether the person did this in the client: began a session, wrote in one, or saw its answer.
 /// Going back to an old session to read it leaves no event; the terminal's title tells that.
 fn by_the_person(event: &Value) -> bool {
@@ -671,9 +821,20 @@ fn agent_asks(event: &Value) -> bool {
     )
 }
 
+/// The request that the event says is settled, wherever its answer came from.
+fn settles(event: &Value) -> Option<&str> {
+    let data = &event["data"];
+    match event["type"].as_str()? {
+        "permission.replied" => data["requestID"].as_str(),
+        "form.replied" | "form.cancelled" => data["id"].as_str(),
+        _ => None,
+    }
+}
+
 /// Whether the event asks for a look at once: it ends a turn, and only the look says whether it
 /// left something open, or it can mean that the client shows another session, or the agent asks
-/// something, in a subagent's session too. The server lists a request before it tells of it.
+/// something or has its answer, in a subagent's session too. The server lists a request before it
+/// tells of it.
 fn receive_event(
     endpoint: &Endpoint,
     launch: &str,
@@ -692,6 +853,11 @@ fn receive_event(
         return false;
     }
     let mut look = agent_asks(event);
+    if let Some(id) = settles(event) {
+        let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+        snapshot.settle(id);
+        look = true;
+    }
     // A form names its session inside.
     let Some(id) = data["sessionID"].as_str() else {
         return look;
@@ -702,6 +868,17 @@ fn receive_event(
     let mut state = snapshot.lock().expect("OpenCode reports poisoned");
     let state = &mut *state;
     state.worked = state.worked.max(Some(at));
+    let refused_here = state.refused.as_deref() == Some(id);
+    if refuses(event) {
+        state.refused = Some(id.to_owned());
+    } else if refused_here
+        && matches!(
+            event["type"].as_str(),
+            Some("session.execution.started" | "session.step.ended")
+        )
+    {
+        state.refused = None;
+    }
     let shown = state.shown(launch) == id;
     if by_the_person(event) && state.going_to(launch) != id && valid_id(id) {
         state.opened.push(id.to_owned());
@@ -732,6 +909,7 @@ fn receive_event(
         Some("session.execution.started") => Turn::Started,
         Some("session.execution.succeeded") => Turn::Succeeded,
         Some("session.execution.failed") => Turn::Failed,
+        Some("session.execution.interrupted") if refused_here => Turn::Refused,
         Some("session.execution.interrupted") => Turn::Interrupted,
         Some("session.step.ended" | "session.step.failed") => {
             if let (Some(id), Some(usage)) = (
@@ -829,6 +1007,41 @@ async fn askers(endpoint: &Endpoint, requests: &[&Value]) -> io::Result<Vec<Opti
     Ok(askers)
 }
 
+/// The requests of one of the server's lists. `None`: it could not be read.
+fn listed(read: io::Result<Value>) -> Option<Vec<Value>> {
+    match read.ok()?.get_mut("data")?.take() {
+        Value::Array(requests) => Some(requests),
+        _ => None,
+    }
+}
+
+/// What the person has to answer now, and what it asks.
+async fn what_is_asked(
+    endpoint: &Endpoint,
+    snapshot: &Mutex<Snapshot>,
+    permissions: &[Value],
+    forms: &[Value],
+) -> (Option<Unanswered>, Option<Question>) {
+    let (waits, had) = {
+        let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+        let waits = snapshot.waits_for_person(permissions, forms, Instant::now());
+        (waits, snapshot.question.clone())
+    };
+    let Some(Unanswered {
+        id: Some(id),
+        question: form,
+    }) = &waits
+    else {
+        return (waits, None);
+    };
+    let requests = if *form { forms } else { permissions };
+    let question = match requests.iter().find(|request| request["id"] == *id) {
+        Some(request) => question::read(endpoint, request, *form, permissions, had).await,
+        None => None,
+    };
+    (waits, question)
+}
+
 async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>, boundary: i64) {
     find_shown(endpoint, launch, snapshot).await;
     let shown = snapshot
@@ -872,16 +1085,23 @@ async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>
         let read = messages(endpoint, &id, boundary, &steps).await;
         answers.push((id, read));
     }
+    let open = match (listed(permissions), listed(forms)) {
+        (Some(permissions), Some(forms)) => {
+            let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+            Some(snapshot.without_settled([permissions, forms]))
+        }
+        _ => None,
+    };
     // With one session every open request is its own.
     let mut asked_by = Ok(Vec::new());
-    if others && let (Ok(permissions), Ok(forms)) = (&permissions, &forms) {
-        let requests: Vec<_> = [permissions, forms]
-            .into_iter()
-            .filter_map(|list| list["data"].as_array())
-            .flatten()
-            .collect();
+    if others && let Some(open) = &open {
+        let requests: Vec<_> = open.iter().flatten().collect();
         asked_by = askers(endpoint, &requests).await;
     }
+    let (waits, question) = match &open {
+        Some([permissions, forms]) => what_is_asked(endpoint, snapshot, permissions, forms).await,
+        None => (None, None),
+    };
     let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
     let snapshot = &mut *snapshot;
     for (id, read) in answers {
@@ -902,15 +1122,11 @@ async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>
     if session.model.is_some() {
         snapshot.model = session.model;
     }
-    if let (Ok(active), Ok(permissions), Ok(forms)) = (active, permissions, forms)
-        && let (Some(active), Some(permissions), Some(forms)) = (
-            active["data"].as_object(),
-            permissions["data"].as_array(),
-            forms["data"].as_array(),
-        )
+    if let (Ok(active), Some(requests)) = (active, open)
+        && let Some(active) = active["data"].as_object()
     {
         let runs = active.contains_key(id);
-        let mut open = !permissions.is_empty() || !forms.is_empty();
+        let mut open = requests.iter().any(|list| !list.is_empty());
         let mut goes_on = false;
         if others {
             // While the session of one request could not be read, no turn ends.
@@ -934,7 +1150,8 @@ async fn reconcile(endpoint: &Endpoint, launch: &str, snapshot: &Mutex<Snapshot>
                 }
             }
         }
-        snapshot.stands(permissions, forms, runs || goes_on);
+        snapshot.stands(waits, runs || goes_on);
+        snapshot.asks(question);
         // A subagent or an MCP server can still ask after the session's own turn has ended.
         if !runs && !open && snapshot.heard.is_some() {
             snapshot.finished = snapshot.heard.take();
@@ -1294,6 +1511,8 @@ mod tests {
                         "/api/permission/request" if told.is_none() && !form => json!([asked]),
                         "/api/form" if told.is_none() && form => json!([asked]),
                         "/api/permission/request" | "/api/form" => json!([]),
+                        // The call that asks. Its input is not told yet.
+                        _ if route.ends_with("/message/msg_complete") => json!({"content": []}),
                         _ => panic!("unexpected OpenCode request: {route}"),
                     };
                     let body = json!({"data": data}).to_string();
@@ -1416,7 +1635,9 @@ mod tests {
             let data = match route {
                 "/api/session/ses_fixture" => &session,
                 "/api/session/active" => &active,
-                "/api/session/ses_fixture/message" => &messages,
+                // The list, and the call that asks: its input is not told yet.
+                "/api/session/ses_fixture/message"
+                | "/api/session/ses_fixture/message/msg_complete" => &messages,
                 "/api/permission/request" | "/api/form" => {
                     assert!(query.starts_with("location%5Bdirectory%5D="), "{query}");
                     if route == "/api/form" {
@@ -1515,6 +1736,69 @@ mod tests {
                     finished.then(|| timestamp(2000))
                 );
             }
+        }
+    }
+
+    /// Event: the person answers at the computer, and the phone goes on showing the question until
+    /// the next look. OpenCode tells of the answer before it takes the request from its list.
+    #[tokio::test]
+    async fn an_answer_at_the_computer_ends_the_wait_while_the_list_still_has_the_request() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let records = pending();
+        let [read, form] = ["read", "question"].map(|name| records[name].clone());
+        let reply = json!({"sessionID": "ses_fixture", "requestID": read["id"], "reply": "reject"});
+        let closed = json!({"sessionID": "ses_fixture", "id": form["id"]});
+        for (kind, data, asked) in [
+            ("permission.replied", &reply, &read),
+            ("form.replied", &closed, &form),
+            ("form.cancelled", &closed, &form),
+        ] {
+            let (permissions, forms) = if kind == "permission.replied" {
+                (json!([asked]), json!([]))
+            } else {
+                (json!([]), json!([asked]))
+            };
+            let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let endpoint = Endpoint::fixture(
+                &format!("http://{}", listener.local_addr().unwrap()),
+                cwd.clone(),
+            );
+            let active = json!({"ses_fixture": {}});
+            let server = tokio::spawn(serve(listener, cwd.clone(), active, permissions, forms));
+            let monitor = Monitor::alone();
+            let snapshot = &monitor.snapshot;
+            reconcile(&endpoint, "ses_fixture", snapshot, 1000).await;
+            {
+                let snapshot = snapshot.lock().unwrap();
+                assert_eq!(
+                    snapshot.state,
+                    Some(AdapterState::WaitingApproval),
+                    "{kind}"
+                );
+            }
+            let id = asked["id"].as_str().unwrap();
+            assert_eq!(monitor.question().unwrap().id, id, "{kind}");
+            assert!(monitor.asks_anew(), "{kind}");
+            let event = json!({"type": kind, "created": 2000, "data": data});
+            let looks = receive_event(&endpoint, "ses_fixture", snapshot, 1000, &event);
+            assert!(looks, "{kind}");
+            // A press before that look finds nothing to answer.
+            assert!(monitor.question().is_none(), "{kind}");
+            assert!(monitor.asks_anew(), "{kind}");
+            let press = monitor.answer(id, "once").err();
+            assert_eq!(press, Some(NotSent::Gone), "{kind}");
+            // The list has it for more than one look.
+            for _ in 0..2 {
+                reconcile(&endpoint, "ses_fixture", snapshot, 1000).await;
+                let snapshot = snapshot.lock().unwrap();
+                assert_eq!(snapshot.state, Some(AdapterState::Running), "{kind}");
+                assert!(snapshot.unanswered.is_none(), "{kind}");
+                assert!(snapshot.question.is_none(), "{kind}");
+            }
+            server.abort();
         }
     }
 
@@ -1714,6 +1998,7 @@ mod tests {
             stop: Some(stop),
             drain,
             first,
+            answers: tokio::sync::mpsc::unbounded_channel().0,
             endpoint: Endpoint::fixture("http://127.0.0.1:9", root.path().to_owned()),
         };
         monitor.detach();

@@ -3,6 +3,7 @@
 pub(crate) mod choice;
 mod files;
 pub(crate) mod monitor;
+pub(crate) mod question;
 pub(crate) mod quota;
 pub(crate) mod server;
 

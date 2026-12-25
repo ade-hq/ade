@@ -1947,6 +1947,7 @@ export function ProjectTerminals(props: {
                       role={isRole()}
                       agentRuns={agentRuns()}
                       waits={terminal()?.waits}
+                      agentState={terminal()?.agent?.state}
                       label={text.screen}
                       focusRequested={
                         shellToFocus() === current().id ||

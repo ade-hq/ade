@@ -9,7 +9,7 @@ use std::{
 
 use ade_platform::{Environment, HostOs, Paths, Platform, host_os};
 use serde::{Deserialize, Serialize};
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, sync::watch};
 
 use crate::runtime_packages::{
     Failure, InstallJob, InstallPhase, InstallProgress, PackagePin, ProcessState, Qualification,
@@ -161,6 +161,22 @@ pub(super) enum Transition {
     RollingBack,
 }
 
+/// Stop during a transition: ends a start or rollback, and changes nothing while a stop runs.
+/// False without a transition, when Stop is an ordinary command.
+pub(super) fn stop_start(
+    transition: &mut Option<Transition>,
+    stop: &mut Option<watch::Sender<bool>>,
+) -> bool {
+    if transition.is_none() {
+        return false;
+    }
+    if let Some(stop) = stop.take() {
+        let _ = stop.send(true);
+        *transition = Some(Transition::Stopping);
+    }
+    true
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct ManagedView {
     pub(super) pin_version: String,
@@ -175,6 +191,8 @@ pub struct ManagedView {
     pub(super) can_rollback: bool,
     pub(super) process: ProcessState,
     pub(super) transition: Option<Transition>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) can_stop: bool,
     pub(super) install: Option<InstallProgress>,
     pub(super) failure: Option<Failure>,
 }
@@ -192,6 +210,8 @@ impl ManagedView {
 #[derive(Default)]
 struct Activity {
     transition: Option<Transition>,
+    /// Ends the start in progress. Taken by the first Stop.
+    stop: Option<watch::Sender<bool>>,
     install: Option<InstallJob>,
     failure: Option<Failure>,
     failed_staged_version: Option<String>,
@@ -244,6 +264,7 @@ impl Managed {
     pub(super) fn snapshot(&self) -> ManagedView {
         let activity = self.activity.lock().expect("managed Ollama activity");
         let transition = activity.transition;
+        let can_stop = activity.stop.is_some();
         let install = activity.install.as_ref().map(InstallJob::progress);
         let failure = activity.failure;
         let process = if transition.is_some() {
@@ -282,6 +303,7 @@ impl Managed {
             can_rollback: inventory.previous.is_some(),
             process,
             transition,
+            can_stop,
             install,
             failure,
         }
@@ -296,6 +318,12 @@ impl Managed {
                     InstallPhase::Installed | InstallPhase::Cancelled | InstallPhase::Failed
                 )
             })
+    }
+
+    pub(super) fn stop_start(&self) -> bool {
+        let mut activity = self.activity.lock().expect("managed Ollama activity");
+        let activity = &mut *activity;
+        stop_start(&mut activity.transition, &mut activity.stop)
     }
 
     pub(super) fn cancel_install(&self) {
@@ -365,6 +393,8 @@ impl Managed {
         // A staged download is now represented by inventory, not the completed progress card.
         activity.install = None;
         activity.transition = Some(transition);
+        let (stop_sender, stop) = watch::channel(false);
+        activity.stop = package.is_some().then_some(stop_sender);
         drop(activity);
 
         let activity = self.activity.clone();
@@ -381,11 +411,11 @@ impl Managed {
                 stopped = true;
                 package
                     .map(|which| {
-                        handle.block_on(start(&mut supervisor, which, paths.as_ref(), &home))
+                        handle.block_on(start(&mut supervisor, which, &stop, paths.as_ref(), &home))
                     })
                     .transpose()
             });
-            let mut failure = result.as_ref().err().copied();
+            let first_failure = result.as_ref().err().copied();
             let failed_update =
                 restore_active && stopped && matches!(result, Err(Failure::Readiness));
             if failed_update {
@@ -393,14 +423,30 @@ impl Managed {
                     .block_on(start(
                         &mut supervisor,
                         StartPackage::Active,
+                        &stop,
                         paths.as_ref(),
                         &home,
                     ))
                     .map(Some);
-                failure = result.as_ref().err().copied().or(failure);
             }
+            // The lock settles a Stop that meets the end of the start: it is seen here, or it
+            // finds no transition and is an ordinary stop.
+            let mut current = activity.lock().expect("managed Ollama activity");
+            if *stop.borrow() {
+                drop(current);
+                result = supervisor.end_start(result);
+                current = activity.lock().expect("managed Ollama activity");
+            }
+            let mut activity = current;
             drop(supervisor);
-            let mut activity = activity.lock().expect("managed Ollama activity");
+            let failure = match &result {
+                Err(Failure::Cancelled) => {
+                    stopped = true;
+                    None
+                }
+                Err(failure) => Some(*failure),
+                Ok(_) => first_failure,
+            };
             let mut state = state.lock().expect("local models state");
             match result {
                 Ok(Some((api, probe))) => {
@@ -414,6 +460,7 @@ impl Managed {
                 _ => {}
             }
             activity.transition = None;
+            activity.stop = None;
             activity.failure = failure;
             if failed_update {
                 activity.failed_staged_version = snapshot.staged_version;
@@ -449,6 +496,7 @@ type Probe = (String, Vec<crate::wire::local_models::InstalledModel>);
 async fn start(
     supervisor: &mut Supervisor,
     which: StartPackage,
+    stop: &watch::Receiver<bool>,
     paths: &dyn Paths,
     home: &Path,
 ) -> Result<(Ollama, Probe), Failure> {
@@ -468,7 +516,8 @@ async fn start(
     let response = &mut probe;
     let api = &client;
     supervisor
-        .start(
+        .start_until(
+            stop,
             which,
             vec!["serve".into()],
             env,

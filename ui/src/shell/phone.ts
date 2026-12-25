@@ -1,2 +1,16 @@
+import { createSignal, onCleanup } from "solid-js";
+
 /** The width up to which the styles give a phone its own layout. */
 export const PHONE_QUERY = "(max-width: 43.99rem)";
+/** A phone under a finger, which gets keys under a question (terminal.css). */
+export const TOUCH_PHONE_QUERY = `(pointer: coarse) and ${PHONE_QUERY}`;
+
+/** Whether the window matches the query now. */
+export function createMedia(query: string): () => boolean {
+  const media = window.matchMedia(query);
+  const [matches, setMatches] = createSignal(media.matches);
+  const change = () => setMatches(media.matches);
+  media.addEventListener("change", change);
+  onCleanup(() => media.removeEventListener("change", change));
+  return matches;
+}

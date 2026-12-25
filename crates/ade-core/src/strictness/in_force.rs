@@ -26,12 +26,21 @@ pub(crate) struct InForce {
     pub(crate) policy: TaskPolicy,
     /// Whether the task or a parent names the target.
     own_target: bool,
+    /// The branch whose step counts, when it is a branch's. A part can keep the step of its
+    /// parent's branch and be merged elsewhere.
+    pub(super) branch: String,
 }
 
 impl InForce {
     pub(crate) fn show(self, summary: &mut TaskSummary) {
         summary.target = self.own_target.then_some(self.policy.target);
         summary.strictness = self.step;
+    }
+
+    /// Whether the step itself asks for them, whatever the policy says.
+    pub(super) fn asks_for_all_checks(&self) -> bool {
+        let step = self.step.as_ref();
+        step.is_some_and(|step| step.values.ci == StrictnessCi::All)
     }
 
     /// Whether any value asks for less than it did in `before`.
@@ -103,15 +112,35 @@ impl Steps {
     ) -> Result<InForce, StoreError> {
         let mut judged = self.under(store, task.parent_id.as_deref(), own)?;
         if task.kind == TaskKind::Critical
+            && self.critical_apart(store, &task.project_id, &judged)?
             && let Some(step) = &mut judged.step
-            && step.values.review == StrictnessReview::Session
-            && step.values.care >= StrictnessCare::Ask
-            && self.two_makers(store, &task.project_id)?
         {
             step.values.review = StrictnessReview::Vendor;
             judged.policy.independence = TaskIndependence::Vendor;
         }
         Ok(judged)
+    }
+
+    pub(super) fn of(&self, store: &Store, task: &TaskRecord) -> Result<InForce, StoreError> {
+        let own = Link {
+            target: task.own_target.clone(),
+            strictness: task.own_strictness.clone(),
+        };
+        self.task(store, &task.summary, own)
+    }
+
+    /// Whether a critical task gets a reviewer of another maker here and the others do not.
+    pub(super) fn critical_apart(
+        &self,
+        store: &Store,
+        project: &str,
+        judged: &InForce,
+    ) -> Result<bool, StoreError> {
+        let asks = judged.step.as_ref().is_some_and(|step| {
+            step.values.review == StrictnessReview::Session
+                && step.values.care >= StrictnessCare::Ask
+        });
+        Ok(asks && self.two_makers(store, project)?)
     }
 
     /// The same for whoever asks about no review: a commit, a folder, a task to be made.
@@ -138,6 +167,7 @@ impl Steps {
     pub(crate) fn in_force(&self, line: Vec<Link>) -> Result<InForce, StoreError> {
         let mut target = self.policy.target.clone();
         let mut own_target = false;
+        let mut branch = target.branch.clone();
         let mut step = None;
         for (depth, link) in line.into_iter().enumerate() {
             let moved = link
@@ -160,6 +190,9 @@ impl Steps {
                     above
                 }
             };
+            if depth == 0 || step == self.place(&target.branch)? {
+                branch.clone_from(&target.branch);
+            }
         }
         let mut policy = self.policy.clone();
         policy.target = target;
@@ -170,7 +203,22 @@ impl Steps {
             step,
             policy,
             own_target,
+            branch,
         })
+    }
+
+    /// For a role without a task, by the branch checked out in its folder.
+    pub(super) fn folder(&self, branch: Option<&str>) -> Result<InForce, StoreError> {
+        let target = branch
+            .filter(|branch| self.branches.iter().any(|(name, _)| name == branch))
+            .map(|branch| TaskTarget {
+                branch: branch.into(),
+                remote: None,
+            });
+        self.in_force(vec![Link {
+            target,
+            strictness: None,
+        }])
     }
 
     fn place(&self, branch: &str) -> Result<Option<StrictnessInForce>, StoreError> {
@@ -236,14 +284,9 @@ pub(crate) fn show(store: &Store, task: &mut TaskRecord) -> Result<(), StoreErro
 
 /// None as long as the project has no policy.
 pub(crate) fn judge(store: &Store, task: &TaskRecord) -> Result<Option<InForce>, StoreError> {
-    let Some(steps) = Steps::load(store, &task.summary.project_id)? else {
-        return Ok(None);
-    };
-    let own = Link {
-        target: task.own_target.clone(),
-        strictness: task.own_strictness.clone(),
-    };
-    steps.task(store, &task.summary, own).map(Some)
+    Steps::load(store, &task.summary.project_id)?
+        .map(|steps| steps.of(store, task))
+        .transpose()
 }
 
 /// The checks a task itself asks for before a merge, by the step its summary shows.

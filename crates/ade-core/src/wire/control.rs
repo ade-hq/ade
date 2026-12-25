@@ -52,6 +52,7 @@ wire_enum!(ControlLaunchReason { NoReport, NoSource });
 wire_enum!(ControlApprovalReason {
     ApiAccount,
     OverageAccount,
+    UnmeasuredLimit,
     StandingRole,
     ExternalWorktree,
     IgnoredFiles,

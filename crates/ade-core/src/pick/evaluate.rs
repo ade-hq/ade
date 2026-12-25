@@ -753,6 +753,10 @@ fn unavailable(row: &AccountRecord, verified: bool) -> Option<&'static str> {
         _ => None,
     };
     let sign_in = &account.sign_in;
+    if verified && method.is_some() && sign_in.state == SignInState::Unknown {
+        // The client has not answered, which says nothing of who pays.
+        return Some("vendor_limit_unknown");
+    }
     let billed = verified
         && (method.is_none()
             || sign_in.state == SignInState::SignedIn && sign_in.method.as_deref() == method);
@@ -2087,7 +2091,10 @@ impl Pick<'_> {
         windows: &[&AccountLimitWindow],
         new_session: bool,
     ) -> Vec<Blocker> {
-        let mut blockers: Vec<_> = account.gates.iter().filter_map(gate_blocker).collect();
+        let mut blockers: Vec<_> = (account.gates.iter())
+            .filter_map(gate_blocker)
+            .filter(|blocker| Some(blocker.reason) != account.unavailable)
+            .collect();
         let known: Vec<_> = (windows.iter())
             .filter(|window| reset(window).is_none_or(|reset| reset > self.snapshot.at))
             .filter_map(|window| Some((gate::percent(window)?, reset(window))))

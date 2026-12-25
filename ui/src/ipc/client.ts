@@ -279,6 +279,8 @@ export class CoreClient {
         "owner_pages",
         "worktree_cleanup",
         "not_done",
+        // waiting.md 6: a phone answers an agent's question by its id.
+        "agent_answer",
       ],
       ...(auth ? { auth } : {}),
     };

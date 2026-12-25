@@ -2,8 +2,8 @@
 //! person typed and from the client's reports. Where these leave a doubt, a line stands.
 
 use crate::{
-    agents::{client_began, managed::QUESTION_TOOL},
-    wire::agents::ReportArgs,
+    agents::{antigravity, client_began, managed::QUESTION_TOOL},
+    wire::agents::{AdapterReportSource, ReportArgs},
 };
 
 const PASTE_END: &[u8] = b"\x1b[201~";
@@ -21,6 +21,12 @@ pub(super) struct Line {
     /// The agent's own question is on the screen. It can have several parts and a field for text,
     /// so over an empty line every key is for it.
     question: bool,
+    /// Antigravity's status line shows a permission dialog. It says when the dialog is gone, so until
+    /// then every key over an empty line is for it: a digit answers without an Enter.
+    dialog: bool,
+    /// Antigravity's own question is on the screen, until its report says that it ended. Escape skips
+    /// it, which is reported too, or leaves the field for own words and goes back to the choices.
+    asks: bool,
     /// Inside a bracketed paste, with this many bytes of its end seen. A long paste comes in
     /// several writes.
     paste: Option<usize>,
@@ -70,6 +76,7 @@ impl Line {
                 // Escape closes the question. Claude Code before 2.1.335 reports nothing then,
                 // and the next key begins a line.
                 _ if self.question && !self.text => self.question = !matches!(key, Key::Escape),
+                _ if (self.dialog || self.asks) && !self.text => {}
                 Key::Digit | Key::Enter | Key::Escape if answers => self.requests -= 1,
                 Key::Text | Key::Digit => self.text = true,
                 Key::Enter => self.sent |= std::mem::take(&mut self.text),
@@ -126,9 +133,20 @@ impl Line {
 
     /// A report of the generation's own session. A cut one keeps only its name.
     pub fn report(&mut self, report: &ReportArgs) {
+        let own_dialogs = report.source == AdapterReportSource::AntigravityHook;
+        let asks = own_dialogs && antigravity::asks_person(&report.payload);
         let tool = report.payload.get("tool_name");
         let question = tool.is_some_and(|tool| tool == QUESTION_TOOL);
         match report.event.as_deref() {
+            Some("statusline") if own_dialogs => {
+                self.dialog = antigravity::dialog_open(&report.payload);
+                // No question outlives a turn that was cut, and only this line shows the cut.
+                let state = report.payload.get("agent_state");
+                self.asks &= state.is_none_or(|state| state != "idle");
+            }
+            // Antigravity asks for no permission to ask.
+            Some("PreToolUse") if asks => self.asks = true,
+            Some("PostToolUse") if asks || own_dialogs && report.truncated => self.asks = false,
             Some("PermissionRequest") if question => self.question = true,
             Some("PermissionRequest") => self.requests += 1,
             // A cut report does not say whose tool ended.
@@ -139,6 +157,7 @@ impl Line {
             // notice took nothing from the line.
             Some("UserPromptSubmit" | "PreInvocation") => {
                 let turn = std::mem::replace(&mut self.turn, true);
+                self.asks = false;
                 if !client_began(report) {
                     // With no line sent, the keys went to a question that is gone.
                     self.question &= std::mem::take(&mut self.sent);
@@ -151,6 +170,8 @@ impl Line {
             Some("Stop" | "StopFailure" | "Interrupt") => {
                 self.requests = 0;
                 self.question = false;
+                self.dialog = false;
+                self.asks = false;
                 self.turn = false;
             }
             _ => {}
@@ -347,6 +368,117 @@ mod tests {
             line.typed(b"1");
             assert!(line.stands(), "{answer:?}");
         }
+    }
+
+    fn antigravity(line: &mut Line, event: &str, payload: serde_json::Value) {
+        line.report(&ReportArgs {
+            terminal_id: "fixture".into(),
+            generation: 1,
+            source: AdapterReportSource::AntigravityHook,
+            event: Some(event.into()),
+            payload: crate::ipc::object(payload),
+            truncated: false,
+            payload_bytes: 0,
+            host: None,
+        });
+    }
+
+    /// Antigravity's own status line, with its permission dialog open or not.
+    fn status(line: &mut Line, open: bool) {
+        let state = if open { "tool_use" } else { "working" };
+        let shown = json!({"agent_state": state, "tool_confirmation_pending": open});
+        antigravity(line, "statusline", shown);
+    }
+
+    fn tool(line: &mut Line, event: &str, name: &str) {
+        antigravity(line, event, json!({"toolCall": {"name": name}}));
+    }
+
+    #[test]
+    fn a_key_at_antigravitys_dialog_is_its_answer() {
+        for answer in [&b"1"[..], b"\x1b[B\r", b"\x1b"] {
+            let mut line = Line::default();
+            status(&mut line, true);
+            line.typed(answer);
+            assert!(!line.stands(), "{answer:?}");
+            status(&mut line, false);
+            assert!(!line.stands(), "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn text_without_an_open_dialog_of_antigravity_is_a_line() {
+        let mut line = Line::default();
+        status(&mut line, false);
+        line.typed(b"1");
+        assert!(line.stands(), "no dialog");
+
+        let mut line = Line::default();
+        status(&mut line, true);
+        status(&mut line, false);
+        line.typed(b"1");
+        assert!(line.stands(), "the dialog is gone");
+
+        let mut line = typed(&[b"And the "]);
+        status(&mut line, true);
+        line.typed(b"1");
+        status(&mut line, false);
+        assert!(line.stands(), "the line was begun before the dialog");
+    }
+
+    #[test]
+    fn an_answer_to_antigravitys_question_leaves_no_line() {
+        let answers: [&[&[u8]]; 4] = [
+            &[b"2"],
+            &[b"\x1b[B\r"],
+            &[b"3", b"In my own words\r"],
+            // Escape leaves the field for own words and goes back to the choices.
+            &[b"3", b"\x1b", b"2"],
+        ];
+        for answer in answers {
+            let mut line = Line::default();
+            tool(&mut line, "PreToolUse", "ask_question");
+            // The status line shows no dialog under a question.
+            status(&mut line, false);
+            // The end of another tool is not the question's.
+            tool(&mut line, "PostToolUse", "read_file");
+            for keys in answer {
+                line.typed(keys);
+            }
+            assert!(!line.stands(), "{answer:?}");
+            tool(&mut line, "PostToolUse", "ask_question");
+            assert!(!line.stands(), "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn text_around_antigravitys_question_is_a_line() {
+        let mut line = typed(&[b"And the "]);
+        tool(&mut line, "PreToolUse", "ask_question");
+        line.typed(b"2");
+        tool(&mut line, "PostToolUse", "ask_question");
+        assert!(line.stands(), "the line was begun before the question");
+
+        for (event, name) in [("PostToolUse", "ask_question"), ("Stop", "")] {
+            let mut line = Line::default();
+            tool(&mut line, "PreToolUse", "ask_question");
+            // A skipped question reports its end like an answered one.
+            line.typed(b"\x1b");
+            tool(&mut line, event, name);
+            line.typed(b"And the ");
+            assert!(line.stands(), "{event} {name}");
+        }
+
+        let mut line = Line::default();
+        tool(&mut line, "PreToolUse", "ask_question");
+        antigravity(&mut line, "statusline", json!({"agent_state": "idle"}));
+        line.typed(b"And the ");
+        assert!(line.stands(), "the turn was cut");
+
+        let mut line = Line::default();
+        tool(&mut line, "PreToolUse", "read_file");
+        line.typed(b"2");
+        assert!(line.stands(), "another tool asks nothing");
     }
 
     #[test]

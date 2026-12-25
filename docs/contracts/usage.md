@@ -14,7 +14,7 @@ Read on main on 2026-12-12 (section 9).
 
 | Part | What is merged | Where |
 | --- | --- | --- |
-| Readings | One stored reading per account, the latest only (`account_readings`); `Account.limits`; `account.read_limits`, which reads at most once per `reading_min_interval_ms` (60 s); `account.updated` on a new reading. Readers: Claude Code from the status line of a running session and the idle `/usage` probe on a qualified CLI; Codex from the app-server probe; Antigravity from `agy usage --json`; Qwen Code only from the subscription's quota error, which never goes stale until a successful turn clears it. What a read leaves behind differs by reader (2.2): some failures store a reading without windows, others delete the stored reading, and none stores why. | accounts 4.1-4.3, 7; `crates/ade-core/src/accounts/limits.rs`, `claude_usage.rs`, `sign_in.rs` |
+| Readings | One stored reading per account, the latest only (`account_readings`); `Account.limits`; `account.read_limits`, which reads at most once per `reading_min_interval_ms` (60 s); `account.updated` on a new reading. Readers: Claude Code from the status line of a running session and, without a session, from one question to the client (accounts 4.1); Codex from the app-server probe; Antigravity from `agy usage --json`; Qwen Code only from the subscription's quota error, which never goes stale until a successful turn clears it. What a read leaves behind differs by reader (2.2): some failures store a reading without windows, others delete the stored reading, and none stores why. | accounts 4.1-4.3, 7; `crates/ade-core/src/accounts/limits.rs`, `claude_usage.rs`, `sign_in.rs` |
 | Gates | The subscription ceiling (`Account.ceiling`) and each project's share (`account.project.get` → `shares`, one per live subscription, also when the project sets no share), computed when read. | accounts 4.4; `accounts/gate.rs` |
 | Project accounts | The allowed list in order (`project_accounts`), roles' saved accounts (`role_accounts`), each running generation's account (`generations.launch`). | accounts 3.1, 3.4, 7 |
 | Usage | `usage_buckets` and `usage_records`, kept 400 days; written for role tabs of Claude Code, Qwen Code and Antigravity CLI with a verified binding. Codex writes none: its usage intake is not built (adapters 7 rule 1). `cost_usd_estimate` is null in every bucket: no adapter reads a client's own estimate. `agent.usage` pages raw buckets. | core-ipc 13.4; adapters 7, 8; `crates/ade-core/src/store/claude.rs` |
@@ -55,7 +55,7 @@ For a Qwen subscription, the console state of 2.6 supplies `why` when neither th
 
 1. `signed_out`: the account's `sign_in.state` is `signed_out` or `expired`. A changed sign-in deletes the reading (accounts 4.3).
 2. `quota_only`: a Qwen Code account outside the console subscription path. The CLI quota error is its available source (accounts 4.1).
-3. For Claude Code without a live session on Windows, `claude_platform_unsupported` says that the reader is not built there (accounts 4.1). On supported platforms the last idle probe failure holds the reason from accounts 4.1. The codes are `claude_client_missing`, `claude_version_unsupported`, `claude_auth_unverified`, `claude_plan_unsupported`, `claude_output_unrecognised`, `claude_probe_failed`, `claude_model_call`, and `claude_capture_incomplete`. A legacy block without a saved reason gives `probe_blocked` until the next idle attempt checks the installed version. A live session is a terminal with a role in `starting` or `running` bound to the account in its current launch.
+3. For Claude Code without a live session on Windows, `claude_platform_unsupported` says that the reader is not built there (accounts 4.1). On supported platforms the last idle probe failure holds the reason from accounts 4.1. The codes are `claude_client_missing`, `claude_version_unsupported`, `claude_auth_unverified`, `claude_plan_unsupported`, `claude_output_unrecognised`, `claude_probe_failed`, `claude_no_answer`, `claude_model_call`, and `claude_capture_incomplete`. A legacy block without a saved reason gives `probe_blocked` until the next idle attempt checks the installed version. A live session is a terminal with a role in `starting` or `running` bound to the account in its current launch.
 4. `probe_not_eligible`: a Claude Code account with no live session on Linux or macOS for which the idle reader requires a subscription signed in through `claude.ai`, a usable home, and no managed settings files (accounts 4.1). The core runs the same check; it reads file existence and nothing else. The reader deletes the stored reading in this case too.
 5. `agy_no_windows`: an Antigravity account whose `sign_in.state` is `unknown` with a `checked_at`. Its sign-in check tries `agy usage --json` and sets `signed_in` and stores the windows only when that gives a complete report; anything else sets `unknown` with `checked_at` and deletes the reading (`accounts/sign_in.rs` `agy_probe`, `agy_usage::read`, accounts 1.5). So a check was tried at `checked_at` and no usable window came back. That covers a client that is missing or older than the reader's minimum, a home the reader does not accept, a run that did not start or failed, and an incomplete report; in several of these `agy usage` never ran. The store does not tell them apart. `checked_at` is returned, and the source is `agy_usage` by the client.
 6. `no_reading`: the account is waiting for a limits reading and the core has no specific failure reason.
@@ -67,6 +67,8 @@ For a Qwen subscription, the console state of 2.6 supplies `why` when neither th
 - `unknown`: anything else. Except for partial Claude `get_usage` readings, the reader can set `full` before it checks completeness. A window without a percent is shown as such on the window itself (2.3).
 
 Knowing more needs the reader to store its completeness flag with the reading (O-6).
+
+`no_new_data` on a `fresh` or `stale` reading says that the client was asked again after `read_at` and gave nothing newer (accounts 4.1). The reading then shows its own time and says so (6.5). It is absent when false.
 
 ### 2.3 Windows
 
@@ -534,7 +536,8 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
           "read_at": { "$ref": "#/$defs/Timestamp" },
           "completeness": { "enum": ["complete", "incomplete", "unknown"] },
           "headline": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
-          "windows": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "$ref": "#/$defs/UsageLimitWindow" } }
+          "windows": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "$ref": "#/$defs/UsageLimitWindow" } },
+          "no_new_data": { "description": "The client was asked again after read_at and gave nothing newer.", "type": "boolean" }
         }
       }
     ]
@@ -1164,6 +1167,8 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | `none`, `claude_plan_unsupported` | «Claude Code не показывает лимиты для этого тарифа. Менять тариф не нужно.» |
 | `none`, `claude_output_unrecognised` | «Claude Code вернул лимиты в неизвестном формате. Обновите adehq или Claude Code и нажмите «Обновить».» |
 | `none`, `claude_probe_failed` | «Не удалось прочитать лимиты Claude Code. Подождите и нажмите «Обновить».» |
+| `none`, `claude_no_answer` | no new data, Claude Code has not answered yet: `why.claude_no_answer` in the interface's texts |
+| `fresh` or `stale` with `no_new_data` | «Прочитано {время}, новых данных нет»; {время} begins with the day when the reading is not of today |
 | `none`, `claude_model_call` | «Проверка остановлена после попытки вызова модели. Запустите сессию на этом аккаунте или обновите Claude Code.» |
 | `none`, `claude_capture_incomplete` | «Claude Code вернул неполный ответ. Запустите сессию на этом аккаунте или обновите Claude Code.» |
 | `empty`, `codex_no_windows` | «Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».» |

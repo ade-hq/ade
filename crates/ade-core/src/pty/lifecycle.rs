@@ -1057,7 +1057,11 @@ impl Manager {
             launch: Mutex::new(launch),
             last_task_report: std::sync::atomic::AtomicI64::new(0),
             turn_processes: Default::default(),
-            open_wait: Mutex::default(),
+            open_wait: Mutex::new(super::open_wait::OpenWait::new(
+                role.as_ref()
+                    .is_some_and(|plan| plan.generation.prompt_passed()),
+            )),
+            mail_wake: Default::default(),
             gate_pending: false.into(),
             sign_in_account,
         });
@@ -2338,9 +2342,17 @@ fn update_adapter(
         .expect("PTY launch poisoned")
         .as_mut()
         .is_some_and(|launch| launch.expire(Instant::now()));
+    // One request can follow another with the state unchanged.
+    let asks_anew = process
+        .opencode
+        .lock()
+        .expect("OpenCode monitor poisoned")
+        .as_ref()
+        .is_some_and(crate::agents::opencode::monitor::Monitor::asks_anew);
     if process
         .adapter_dirty
         .swap(false, std::sync::atomic::Ordering::AcqRel)
+        || asks_anew
         || adapter.binding != before.binding
         || adapter.session_model != before.session_model
         || reread_changed
@@ -2359,6 +2371,7 @@ fn update_adapter(
         crate::tasks::mail::flush(service, &store);
     }
     observe_task_turn(service, &mut store, session, process, &adapter, now())?;
+    super::mail_wake::tick(service, &store, session, process, &adapter, now());
     let (known, grown) = {
         let mut dialogue = process.dialogue.lock().expect("PTY dialogue poisoned");
         (dialogue.known(), dialogue.grown(&adapter, now()))

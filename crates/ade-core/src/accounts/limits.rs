@@ -8,7 +8,7 @@ use std::{
 use chrono::DateTime;
 use serde_json::{Number, Value};
 
-use super::{Result, claude_usage, codex, get, store_error};
+use super::{Result, claude_usage, codex, get, sign_in::After, store_error};
 use crate::{
     ipc::internal,
     pick::{Purpose, Room},
@@ -203,77 +203,49 @@ impl Service {
 
     fn read_limits(&self, id: &str, beside: bool) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
-        if !beside {
-            // A move reads its source at the limit. It gets the session's own reading, and does
-            // not wait behind a slow probe of a role that stands there.
+        {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
-            if row.account.client == AccountClient::ClaudeCode
-                && self.check_account_home(&row).is_ok()
-                && store.has_live_claude_account(id).map_err(store_error)?
-            {
-                return Ok(self.limit_result(id, row.account.limits, now()));
+            if row.account.client == AccountClient::ClaudeCode {
+                // A move reads its source at the limit. It gets the session's own reading, and
+                // does not wait behind a slow probe of a role that stands there.
+                if !beside
+                    && self.check_account_home(&row).is_ok()
+                    && store.has_live_claude_account(id).map_err(store_error)?
+                {
+                    return Ok(self.limit_result(id, row.account.limits, now()));
+                }
+                drop(store);
+                return self.read_claude_limits(id, beside);
             }
         }
         let lock = self.accounts.limits.probe_lock(id);
         let _probe = lock.lock().expect("account probe poisoned");
         let (row, source) = {
-            let mut store = handle.lock().expect("store poisoned");
-            let mut row = get(&store, id)?;
+            let store = handle.lock().expect("store poisoned");
+            let row = get(&store, id)?;
             let at = now();
             let Some(source) = row.account.client.definition().capabilities.limit_probe else {
                 return Ok(self.limit_result(id, row.account.limits, at));
             };
             self.require_account_home(&row)?;
-            if source == LimitSource::ClaudeUsageCommand
-                && !beside
-                && store.has_live_claude_account(id).map_err(store_error)?
-            {
-                return Ok(self.limit_result(id, row.account.limits, at));
-            }
-            let failure_age = match source {
-                LimitSource::ClaudeUsageCommand => row.limit_failure.map(|(_, checked)| checked),
-                // A failed agy read stores only the sign-in attempt's time.
-                LimitSource::AgyUsage if row.account.sign_in.state == SignInState::Unknown => row
-                    .account
-                    .sign_in
-                    .checked_at
-                    .as_deref()
-                    .and_then(parse_limit_timestamp),
-                _ => None,
-            }
-            .map(|checked| at.saturating_sub(checked));
-            let claude_unavailable = source == LimitSource::ClaudeUsageCommand
-                && claude_usage::unavailable(&row).is_some();
+            // A failed agy read stores only the sign-in attempt's time.
+            let failure_age = (source == LimitSource::AgyUsage
+                && row.account.sign_in.state == SignInState::Unknown)
+                .then(|| parse_limit_timestamp(row.account.sign_in.checked_at.as_deref()?))
+                .flatten()
+                .map(|checked| at.saturating_sub(checked));
             let reading_age = row
                 .account
                 .limits
                 .as_ref()
-                .filter(|reading| {
-                    !claude_unavailable
-                        && (reading.source == source
-                            || (source == LimitSource::ClaudeUsageCommand
-                                && reading.source == LimitSource::ClaudeUsageControl))
-                })
+                .filter(|reading| reading.source == source)
                 .and_then(|reading| reading.age_ms(at));
             if failure_age
                 .or(reading_age)
                 .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
             {
                 return Ok(self.limit_result(id, row.account.limits, at));
-            }
-            if claude_unavailable && beside {
-                return Ok(self.limit_result(id, row.account.limits, at));
-            }
-            if claude_unavailable {
-                self.require_account_home(&row)?;
-                if store
-                    .save_account_limits(&mut row, None, at)
-                    .map_err(store_error)?
-                {
-                    self.publish_account(row, false);
-                }
-                return Ok(self.limit_result(id, None, at));
             }
             (row, source)
         };
@@ -284,53 +256,14 @@ impl Service {
         if source == LimitSource::AgyUsage {
             // The one run that checks the sign-in also gives the reading, and both are stored
             // together under the sign-in check's own stale-result rules (accounts.md 1.5, 4.1).
-            let result = self.probe_sign_in(row, None, false)?;
+            let result = self.probe_sign_in(row, None, After::Request)?;
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
-        let timeout = self.accounts.vendor_timeout;
-        let idle_claude = source == LimitSource::ClaudeUsageCommand;
         let mut credits = None;
         let mut reset_grants = None;
         self.require_account_home(&row)?;
-        let (source, windows, failure, block_version) = if idle_claude {
-            let (outcome, version) = match claude_usage::prepare(&self.platform, &row, timeout) {
-                Ok(probe) => {
-                    let version = probe.version.clone();
-                    let blocked = handle
-                        .lock()
-                        .expect("store poisoned")
-                        .claude_usage_probe_blocked(id, &version)
-                        .map_err(store_error)?;
-                    let outcome = if blocked {
-                        let why = row
-                            .limit_failure
-                            .map(|(why, _)| why)
-                            .filter(|why| {
-                                matches!(
-                                    why,
-                                    UsageNoneWhy::ClaudeModelCall
-                                        | UsageNoneWhy::ClaudeCaptureIncomplete
-                                )
-                            })
-                            .unwrap_or(UsageNoneWhy::ProbeBlocked);
-                        claude_usage::Outcome::Unavailable(why)
-                    } else {
-                        self.require_account_home(&row)?;
-                        probe.read(&self.platform, &row)
-                    };
-                    (outcome, Some(version))
-                }
-                Err(why) => (claude_usage::Outcome::Unavailable(why), None),
-            };
-            match outcome {
-                claude_usage::Outcome::Reading(source, windows) => {
-                    (source, Some(windows), None, None)
-                }
-                claude_usage::Outcome::Unavailable(why) => (source, None, Some(why), None),
-                claude_usage::Outcome::Block(why) => (source, None, Some(why), version),
-            }
-        } else {
-            let windows = codex::read_report(&self.platform, &row, timeout).and_then(|reading| {
+        let windows = codex::read_report(&self.platform, &row, self.accounts.vendor_timeout)
+            .and_then(|reading| {
                 let windows = reading.windows;
                 credits = reading.credits;
                 reset_grants = reading.reset_grants;
@@ -340,54 +273,35 @@ impl Service {
                     }))
                 .then_some(windows)
             });
-            (source, windows, None, None)
-        };
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, id)?;
         self.require_account_home(&row)?;
         self.require_account_home(&current)?;
-        // A status-line update can supersede a reading while the block still applies.
-        if let Some(version) = block_version
-            && current.file_id == row.file_id
-            && current.canonical == row.canonical
-        {
-            store
-                .block_claude_usage_probe(id, &version)
-                .map_err(store_error)?;
-        }
         let at = now();
         // A reading taken across a sign-in change belongs to neither sign-in.
         let same_home = current.file_id == row.file_id
             && current.canonical == row.canonical
             && current.account.sign_in.state == row.account.sign_in.state
             && current.account.sign_in.identity == row.account.sign_in.identity;
-        let superseded = idle_claude
-            && (current.account.kind != row.account.kind
-                || current.account.sign_in != row.account.sign_in
-                || current.account.limits != row.account.limits
-                || beside && failure.is_some()
-                || !beside && store.has_live_claude_account(id).map_err(store_error)?);
-        if same_home && !superseded {
-            let changed = if let Some(why) = failure {
-                store.save_claude_limit_failure(&mut current, why, at)
-            } else {
-                let complete = windows.is_some();
-                let mut reading =
-                    self.accounts
-                        .limits
-                        .reading(source, windows.unwrap_or_default(), complete, at);
-                reading.codex_credits = credits;
-                reading.codex_reset_grants = reset_grants;
-                store.save_account_limits(&mut current, Some(reading), at)
-            };
-            if changed.map_err(store_error)? {
+        if same_home {
+            let complete = windows.is_some();
+            let mut reading =
+                self.accounts
+                    .limits
+                    .reading(source, windows.unwrap_or_default(), complete, at);
+            reading.codex_credits = credits;
+            reading.codex_reset_grants = reset_grants;
+            if store
+                .save_account_limits(&mut current, Some(reading), at)
+                .map_err(store_error)?
+            {
                 self.publish_account(current.clone(), false);
             }
         }
         Ok(self.limit_result(id, current.account.limits, at))
     }
 
-    fn limit_result(
+    pub(super) fn limit_result(
         &self,
         id: &str,
         mut reading: Option<AccountLimitReading>,
