@@ -3037,7 +3037,7 @@ const frameScenes = {
       "Сборка прошла, ошибок нет.",
     ],
     beside: "Почему это висит на экране от моего имени?",
-    answer: "Это записка клиента рядом с вашими словами.",
+    answer: "Эту записку добавил Claude Code, а слова здесь ваши.",
   },
   en: {
     views: "What to show for the role",
@@ -3049,7 +3049,7 @@ const frameScenes = {
       "The build passed without errors.",
     ],
     beside: "Why does this stand on the screen under my name?",
-    answer: "It is the program's note beside your own words.",
+    answer: "Claude Code added that note; the words are yours.",
   },
 } as const;
 const noticeKinds = [
