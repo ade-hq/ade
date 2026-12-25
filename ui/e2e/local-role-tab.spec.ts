@@ -458,7 +458,7 @@ test("@chromium frame of a waiting server", async ({ page }, info) => {
     client: session.client,
     model: "ade-local/work",
     effort: null,
-    state: "working" as const,
+    state: "running" as const,
     session,
     last_error: "local_server_retry",
   };
