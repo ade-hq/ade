@@ -636,11 +636,25 @@ test("the steps are read again when an account goes or comes, and name the place
   await expect.poll(lost).toEqual(["ready"]);
 
   const own = 3;
+  const antigravity = (group: string) => ({
+    account: {
+      id: "a3",
+      client: "antigravity",
+      limits: { windows: [{ name: `${group}.weekly` }] },
+    },
+  });
   one_maker = true;
   core.publish("account.removed", { account_id: "a1" }, own);
   await expect.poll(lost).toEqual(["ready", [null]]);
   one_maker = false;
   core.publish("account.added", { account: { id: "a2" } }, own);
+  await expect.poll(lost).toEqual(["ready"]);
+  // Antigravity alone has both makers once its limits name the second group.
+  one_maker = true;
+  core.publish("account.removed", { account_id: "a2" }, own);
+  await expect.poll(lost).toEqual(["ready", [null]]);
+  one_maker = false;
+  core.publish("account.updated", antigravity("Claude and GPT models"), own);
   await expect.poll(lost).toEqual(["ready"]);
 
   // The accounts another project may use are none of this one's.
@@ -648,6 +662,7 @@ test("the steps are read again when an account goes or comes, and name the place
   const allows = (project_id: string) =>
     core.publish("account.project.updated", { settings: { project_id } }, own);
   allows("another");
+  core.publish("account.updated", antigravity("Claude and GPT models"), own);
   await new Promise((resolve) => setTimeout(resolve));
   expect(asked()).toBe(before);
   one_maker = true;

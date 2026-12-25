@@ -99,6 +99,9 @@ export const addSteps = (
               ...frame,
               features: [...(frame.features ?? []), "strictness"],
             });
+          // One count for both cores: the page drops an event with a lower one.
+          else if (frame?.t === "evt" && "sub" in frame)
+            send({ ...frame, ev: ++event });
           else callback({ index: index++, message });
         };
       };

@@ -12,7 +12,7 @@ import type {
   Owner_pages_proposal,
 } from "../ipc/wire.generated";
 import { lostPlaces } from "../overview/strictness";
-import { changesMakers } from "../team/core-team-source";
+import { watchMakers } from "../team/core-team-source";
 import { TaskActionBlocked } from "../team/task-actions";
 import { createTaskJournalActions } from "../team/task-actions-core";
 import { raisedToOwner } from "./raised";
@@ -385,8 +385,9 @@ export function openProjectReads(
     });
   }
 
+  const changesMakers = watchMakers(projectId);
   const unlisten = client.onEvent((event) => {
-    if (changesMakers(event, projectId)) lostProvider?.refresh();
+    if (changesMakers(event)) lostProvider?.refresh();
     if (!("sub" in event) || sub === undefined || event.sub !== sub) return;
     if (event.name === "events.lagged") {
       sub = undefined;

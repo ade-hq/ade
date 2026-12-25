@@ -78,17 +78,39 @@ export function offersTasks(client: CoreClient): boolean {
   return client.welcome.features.includes(TASKS_FEATURE);
 }
 
+/** The group of its limits that Antigravity's Claude and GPT models share, as the core names it. */
+const HOSTED_MODELS = "Claude and GPT models";
+
 /**
- * Whether the project's accounts may have models of other makers now. The core
- * sends no `strictness.updated` for that, and the event comes on the window's
- * own subscription, so whoever reads the steps looks at every event for it.
+ * Says of each event whether the project's accounts may have models of other
+ * makers since. The core sends no `strictness.updated` for that, and the event
+ * comes on the window's own subscription, so whoever reads the steps looks at
+ * every event for it.
  */
-export const changesMakers = (event: EventFrame, projectId: string): boolean =>
-  "sub" in event &&
-  (event.name === "account.added" ||
-    event.name === "account.removed" ||
-    (event.name === "account.project.updated" &&
-      event.data.settings.project_id === projectId));
+export function watchMakers(projectId: string) {
+  /** The Antigravity accounts whose limits name that group. */
+  const hosted = new Set<string>();
+  return (event: EventFrame): boolean => {
+    if (!("sub" in event)) return false;
+    if (event.name === "account.removed") return true;
+    if (event.name === "account.project.updated")
+      return event.data.settings.project_id === projectId;
+    if (event.name !== "account.added" && event.name !== "account.updated")
+      return false;
+    // Antigravity counts as Anthropic too only once its limits have the group
+    // (strictness.md 2), which is after the account was added.
+    const { id, client, limits } = event.data.account;
+    const had = hosted.has(id);
+    const has =
+      client === "antigravity" &&
+      Boolean(
+        limits?.windows.some(({ name }) => name.startsWith(HOSTED_MODELS)),
+      );
+    if (has) hosted.add(id);
+    else hosted.delete(id);
+    return event.name === "account.added" || (has && !had);
+  };
+}
 
 /** Whether the connection of `client` has ended. */
 function closed(client: CoreClient): boolean {
@@ -223,7 +245,7 @@ interface Feed {
     Accessor<number>,
     (update: (value: number) => number) => void,
   ];
-  /** Rises when a notice of a changed step was stored, read or closed, and with `changesMakers`. */
+  /** Rises when a notice of a changed step was stored, read or closed, and when `watchMakers` says so. */
   toldRevision: [Accessor<number>, (update: (value: number) => number) => void];
   mergeObservations: Map<string, { key: string | null; revision: number }>;
   taskActions: TaskJournalActions;
@@ -862,8 +884,9 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
               return resync(client, feed);
             })
             .catch(() => undefined);
+        const changesMakers = watchMakers(feed.projectId);
         const unlisten = client.onEvent((event) => {
-          if (changesMakers(event, feed.projectId))
+          if (changesMakers(event))
             feed.toldRevision[1]((revision) => revision + 1);
           if (!("sub" in event) || sub === undefined || event.sub !== sub)
             return;

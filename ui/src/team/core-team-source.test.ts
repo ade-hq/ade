@@ -818,12 +818,25 @@ describe("the core-backed team source", () => {
     expect(steps()).toBe(1);
     await say("account.added", { account: { id: "a2" } });
     expect(steps()).toBe(2);
+    // Antigravity has the second maker once its limits name the group, and
+    // the readings after that change nothing.
+    for (const [group, revision] of [
+      ["Gemini Models", 2],
+      ["Claude and GPT models", 3],
+      ["Claude and GPT models", 3],
+    ] as const) {
+      const limits = { windows: [{ name: `${group}.weekly` }] };
+      await say("account.updated", {
+        account: { id: "a3", client: "antigravity", limits },
+      });
+      expect(steps()).toBe(revision);
+    }
     const allows = (project_id: string) =>
       say("account.project.updated", { settings: { project_id } });
     await allows("01a254bc-f780-7001-8001-0000000000a2");
-    expect(steps()).toBe(2);
-    await allows(projectId);
     expect(steps()).toBe(3);
+    await allows(projectId);
+    expect(steps()).toBe(4);
     expect(source.policyRevision?.(projectId)).toBe(0);
   });
 
