@@ -3,8 +3,7 @@
 import type { ProjectState, Worktree } from "./projects-source";
 
 export type FolderHead =
-  | { kind: "branch"; name: string }
-  | { kind: "detached" | "unread" | "gone" };
+  { kind: "branch"; name: string } | { kind: "detached" | "unread" | "gone" };
 
 export function folderHead(
   _state: ProjectState,
