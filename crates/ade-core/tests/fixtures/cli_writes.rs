@@ -116,6 +116,112 @@ fn cli_tab(root: &Root, name: &str, args: &[&str], code: i32) -> Value {
     serde_json::from_str(reply[output].as_str().unwrap().lines().last().unwrap()).unwrap()
 }
 
+/// The PM's first task names the same command for a missing lead and the lead
+/// the wizard left waiting. Run it in the PM's own tab, through the real CLI.
+#[test]
+fn a_pm_starts_a_missing_or_waiting_lead_with_lead_rights() {
+    if !waiting::in_delegated_scope(
+        "writes::a_pm_starts_a_missing_or_waiting_lead_with_lead_rights",
+    ) {
+        return;
+    }
+    for waiting in [false, true] {
+        let root = Root::new();
+        let core = start_core(&root, None);
+        let mut owner = core.owner();
+        let account = owner.call(
+            "account.create",
+            json!({"client":"claude_code","label":"Main","kind":"subscription"}),
+            Some(Uuid::now_v7()),
+        )["account"]["id"]
+            .clone();
+        owner.call("account.check_sign_in", json!({"account_id":account}), None);
+        owner.call(
+            "account.update",
+            json!({"account_id":account,"overage":"none"}),
+            None,
+        );
+        let mut roles = vec![json!({
+            "key":"pm","title":"PM","client":"claude_code","account_id":account,"start":"now"
+        })];
+        if waiting {
+            roles.push(json!({
+                "key":"lead","title":"Development","client":"claude_code",
+                "account_id":account,"start":"later"
+            }));
+        }
+        let args = json!({
+            "name":"Team","key":"team","code":{"kind":"new"},"agent_mode":"team","roles":roles
+        });
+        let runtime = runtime();
+        let stream = runtime
+            .block_on(root.platform.ipc.connect(BOUND))
+            .unwrap()
+            .stream;
+        let mut wizard = Owner {
+            stream,
+            runtime,
+            id: 0,
+        };
+        wizard.send(&json!({
+            "t":"hello","protocol":{"versions":[1]},
+            "client":{"name":"ade-test","version":"1"},
+            "features":["agents","accounts","create_project"],"auth":{"scheme":"peer"}
+        }));
+        assert_eq!(wizard.receive()["t"], "welcome");
+        let plan = wizard.call("project.plan", json!({"args":args}), None);
+        assert_eq!(plan["plan"]["problems"], json!([]), "{plan}");
+        let created = wizard.call(
+            "project.create",
+            json!({"args":args,"plan_hash":plan["plan_hash"]}),
+            Some(Uuid::now_v7()),
+        );
+        assert_eq!(created["creation"]["state"], "done", "{created}");
+        let project = &created["project"]["id"];
+        let listed = owner.call("role.list", json!({"project_id":project}), None);
+        let before = listed["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["key"] == "lead");
+        assert_eq!(before.is_some(), waiting, "{listed}");
+        if let Some(lead) = before {
+            assert_eq!(lead["state"], "never_started", "{lead}");
+            assert_eq!(lead["control"]["set"], "lead", "{lead}");
+        }
+        let brief = root.temp.path().join("brief.txt");
+        fs::write(&brief, "Lead the team.\n").unwrap();
+        let started = cli_tab(
+            &root,
+            "pm",
+            &[
+                "role",
+                "start",
+                "lead",
+                "--as",
+                "lead",
+                "--main",
+                "--brief",
+                brief.to_str().unwrap(),
+                "--client",
+                "claude_code",
+                "--json",
+            ],
+            0,
+        );
+        let lead = &started["role"];
+        assert_eq!(lead["key"], "lead", "{started}");
+        assert_eq!(lead["control"]["set"], "lead", "{started}");
+        assert_eq!(
+            lead["control"]["launch"]["state"], "brief_running",
+            "{started}"
+        );
+        if let Some(waiting) = before {
+            assert_eq!(lead["id"], waiting["id"], "{started}");
+        }
+    }
+}
+
 #[test]
 fn journal_reap_keeps_protected_roles_and_task_close_survives_a_failed_stop() {
     use rusqlite::{Connection, params};
