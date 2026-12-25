@@ -15,6 +15,7 @@ use crate::{
     wire::{
         accounts::parse_limit_timestamp,
         agents::{AccountClient, AdapterSessionMode, AdapterState, AdapterVerification},
+        control::ControlApprovalLetter,
         tasks::{TaskMail, TaskRaisedTo},
         terminals::Waits,
     },
@@ -45,6 +46,27 @@ fn went_up(letter: &TaskMail) -> bool {
 /// there with a letter that nothing is about to bring.
 #[derive(Default)]
 pub(super) struct Unwoken(Option<Standing>);
+
+/// Who brings a letter to an agent that stands idle (tasks.md 3.3).
+enum Waker {
+    /// The wait that the agent keeps open.
+    ItsWait,
+    Core,
+    Nobody,
+}
+
+fn waker(adapter: &Generation) -> Waker {
+    let binding = &adapter.binding;
+    if managed(adapter) || binding.client == AccountClient::OpenCode2 {
+        Waker::Core
+    } else if open_wait::wakes(binding.client).is_some()
+        && binding.session.verification == AdapterVerification::Verified
+    {
+        Waker::ItsWait
+    } else {
+        Waker::Nobody
+    }
+}
 
 /// Since when the agent stands in no turn.
 fn idle_since(process: &Running, adapter: &Generation) -> Option<i64> {
@@ -117,21 +139,14 @@ impl Unwoken {
                 }
             });
             let due = || {
-                let binding = &adapter.binding;
-                let managed = managed(adapter);
-                if !managed
-                    && open_wait::wakes(binding.client).is_some()
-                    && binding.session.verification == AdapterVerification::Verified
-                {
-                    return deaf;
-                }
                 // Where the core itself wakes the agent, it has had the time to.
-                let from = if binding.client == AccountClient::OpenCode2 {
-                    idle.max(sent).max(mail_wake::person_acted(process))
-                } else if managed {
-                    idle.max(sent)
-                } else {
-                    idle
+                let from = match waker(adapter) {
+                    Waker::ItsWait => return deaf,
+                    Waker::Core if adapter.binding.client == AccountClient::OpenCode2 => {
+                        idle.max(sent).max(mail_wake::person_acted(process))
+                    }
+                    Waker::Core => idle.max(sent),
+                    Waker::Nobody => idle,
                 };
                 at.saturating_sub(from) >= BOUND_MS
             };
@@ -148,6 +163,53 @@ impl Unwoken {
 }
 
 impl Manager {
+    /// How a letter written now reaches this role's agent (control.md 5.2). Asked before the
+    /// letter stands in the mailbox, since an open wait takes it at once.
+    pub(crate) fn letter_reader(
+        &self,
+        service: &Service,
+        store: &Store,
+        role: &str,
+    ) -> ControlApprovalLetter {
+        use ControlApprovalLetter as Reader;
+        let running =
+            store
+                .live_generation(role)
+                .ok()
+                .flatten()
+                .and_then(|(terminal, generation)| {
+                    let process = self.get(&terminal)?.running()?;
+                    (process.generation == generation).then_some((terminal, process))
+                });
+        let Some((terminal, process)) = running else {
+            return Reader::Stopped;
+        };
+        let Ok(Some(adapter)) = store.claude_generation(&terminal, process.generation) else {
+            return Reader::Unwoken;
+        };
+        let state = adapter.binding.state;
+        if matches!(state, AdapterState::WaitingApproval | AdapterState::AtLimit) {
+            return Reader::Later;
+        }
+        let woken = match waker(&adapter) {
+            // A running turn ends with a `Stop`, which asks for the wait.
+            Waker::ItsWait => {
+                state == AdapterState::Running
+                    || service
+                        .mail
+                        .waits
+                        .takes_mail_now(role, &terminal, process.generation)
+            }
+            Waker::Core => managed(&adapter) || mail_wake::wakes_now(&process, &adapter),
+            Waker::Nobody => false,
+        };
+        if woken {
+            Reader::Woken
+        } else {
+            Reader::Unwoken
+        }
+    }
+
     /// Whether the person is to be told of this wait now: five minutes after its row, and once. It
     /// is noted with the stored turn first, so nobody is told again after a restart. Not at all while
     /// each unread letter has gone up to the person already or they were told of it this way: that

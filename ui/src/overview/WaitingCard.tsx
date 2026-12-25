@@ -18,8 +18,8 @@ import {
 import { pendingApprovals } from "../core/approvals";
 import {
   ApprovalRows,
-  KeptConsents,
-  keptConsents,
+  KeptNotes,
+  keptNotes,
   useControlActions,
 } from "../core/ApprovalRows";
 import { strings } from "../strings";
@@ -251,7 +251,7 @@ export function WaitingCard(props: {
     unread().length +
     blocked().length +
     waits().length;
-  const hasConsents = () => keptConsents(props.projectId).length > 0;
+  const hasConsents = () => keptNotes(props.projectId).length > 0;
   const shown = () =>
     Boolean(props.session) || props.hasRoster || count() > 0 || hasConsents();
   return (
@@ -324,7 +324,7 @@ export function WaitingCard(props: {
               </For>
             </ul>
           </Show>
-          <KeptConsents projectId={props.projectId} />
+          <KeptNotes projectId={props.projectId} />
           <Show when={control()}>
             {(actions) => (
               <Show when={approvals().length > 0}>

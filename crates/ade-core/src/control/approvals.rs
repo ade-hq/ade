@@ -1,5 +1,6 @@
 //! In-memory owner decisions. Callers check and consume under the store lock
-//! that admits the operation, after the operation's own preconditions.
+//! that admits the operation, after the operation's own preconditions. A role
+//! whose command has ended hears the answer by mail (control.md 5.2).
 
 use std::{
     collections::HashMap,
@@ -14,20 +15,22 @@ use uuid::Uuid;
 use crate::{
     events::ConnectionId,
     ipc::{Caller, Fault, error, internal, not_found, receipts::requester},
-    store::{Change, Millis, OperationRequest, Store, hash_arguments},
+    store::{Change, Millis, OperationRequest, Store, hash_arguments, tasks::NewMail},
     strictness,
     supervisor::{Service, now, timestamp},
     wire::{
         JsonObject,
         common::{Error, ErrorCode, Principal},
         control::{
-            ApprovalDecideArgs, ApprovalInvalidDetails, ApprovalListArgs, ApprovalListResult,
-            ApprovalRequiredDetails, ApprovalResult, ApprovalWaitArgs, ControlApproval,
-            ControlApprovalInvalidReason as Invalid, ControlApprovalReason as Reason,
-            ControlApprovalState as State, ControlApprovalSubject, ControlDecision,
-            ControlReceiptRequester, ControlRequester, ControlStrictness, ControlTerms,
+            ApprovalDecideArgs, ApprovalDecideResult, ApprovalInvalidDetails, ApprovalListArgs,
+            ApprovalListResult, ApprovalRequiredDetails, ApprovalResult, ApprovalWaitArgs,
+            ControlApproval, ControlApprovalInvalidReason as Invalid,
+            ControlApprovalReason as Reason, ControlApprovalState as State, ControlApprovalSubject,
+            ControlDecision, ControlReceiptRequester, ControlRequester, ControlStrictness,
+            ControlTerms,
         },
         events::SubscriptionData,
+        tasks::{TaskActor, TaskMailKind, TaskMailbox},
     },
 };
 
@@ -113,6 +116,51 @@ struct Entry {
     card: ControlApproval,
     expires: Millis,
     decided: Option<Millis>,
+    /// The connections of the commands that were told to wait here. `ade` holds one for its whole
+    /// run, so nobody waits once none of them is open. Empty: no command ever waited, as with a
+    /// queued dispatch, which the core carries out itself.
+    asked: Vec<ConnectionId>,
+    /// The command as `ade` quotes it for the shell it runs in.
+    command: Option<String>,
+    /// A command came back for the answer.
+    heard: bool,
+    /// The role has its letter of the answer.
+    written: bool,
+    /// The yes ran out unused.
+    lapsed: bool,
+    lapse_written: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Letter {
+    Allowed,
+    Denied,
+    /// The yes to a proposed step, which set it at once.
+    Set,
+    Lapsed,
+}
+
+impl Entry {
+    /// The letter the role is owed now. One place says it, so a command gets its answer or the
+    /// role its letter. `open` says whether a connection is still there.
+    fn due(&self, open: impl Fn(ConnectionId) -> bool) -> Option<Letter> {
+        if self.asked.is_empty() || !matches!(self.key.caller, ControlReceiptRequester::Role { .. })
+        {
+            return None;
+        }
+        if self.lapsed {
+            return (!self.lapse_written).then_some(Letter::Lapsed);
+        }
+        if self.written || self.heard || self.asked.iter().any(|id| open(*id)) {
+            return None;
+        }
+        match self.card.state {
+            State::Approved => Some(Letter::Allowed),
+            State::Denied => Some(Letter::Denied),
+            State::Used if self.card.subject.terms.strictness.is_some() => Some(Letter::Set),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -331,6 +379,12 @@ impl Approvals {
                 card,
                 expires,
                 decided: None,
+                asked: Vec::new(),
+                command: None,
+                heard: false,
+                written: false,
+                lapsed: false,
+                lapse_written: false,
             },
         );
         drop(entries);
@@ -342,13 +396,17 @@ impl Approvals {
                 if let Some(service) = service.upgrade() {
                     let _ = tokio::task::spawn_blocking(move || {
                         if let Some(store) = service.store_handle() {
-                            let _store = store.lock().expect("store poisoned");
-                            let mut entries = service
-                                .approvals
-                                .entries
-                                .lock()
-                                .expect("approvals poisoned");
-                            refresh(&service, &mut entries, now());
+                            let store = store.lock().expect("store poisoned");
+                            refresh(
+                                &service,
+                                &mut service
+                                    .approvals
+                                    .entries
+                                    .lock()
+                                    .expect("approvals poisoned"),
+                                now(),
+                            );
+                            service.approvals.post(&service, &store, false);
                         }
                     })
                     .await;
@@ -458,7 +516,7 @@ impl Approvals {
         service: &Service,
         principal: &Principal,
         args: &ApprovalDecideArgs,
-    ) -> Result<ApprovalResult> {
+    ) -> Result<ApprovalDecideResult> {
         let store = service.store_handle().ok_or_else(internal)?;
         let mut store = store.lock().expect("store poisoned");
         let _pass = service
@@ -480,19 +538,149 @@ impl Approvals {
                 json!({"state": entry.card.state}),
             ));
         }
-        let state = match (args.decision, &entry.card.subject.terms.strictness) {
-            (ControlDecision::Deny, _) => State::Denied,
-            (ControlDecision::Approve, None) => State::Approved,
+        match (args.decision, &entry.card.subject.terms.strictness) {
+            (ControlDecision::Deny, _) => transition(service, entry, State::Denied, at),
+            (ControlDecision::Approve, None) => transition(service, entry, State::Approved, at),
             (ControlDecision::Approve, Some(proposed)) => {
                 let (proposed, project) = (proposed.clone(), entry.card.project_id.clone());
                 let project = project.ok_or_else(internal)?;
-                return press(service, &mut store, entry, &project, &proposed, at);
+                press(service, &mut store, entry, &project, &proposed, at)?;
             }
+        }
+        let card = entry.card.clone();
+        let told = match (entry.due(|id| service.hub.is_open(id)), &entry.key.caller) {
+            (Some(Letter::Allowed), ControlReceiptRequester::Role { role_id }) => {
+                Some(role_id.clone())
+            }
+            _ => None,
         };
-        transition(service, entry, state, at);
-        Ok(ApprovalResult {
-            approval: entry.card.clone(),
+        drop(entries);
+        // Read before the letter is written: an open wait takes it at once.
+        let letter = told.map(|role| service.pty.letter_reader(service, &store, &role));
+        self.post(service, &store, false);
+        Ok(ApprovalDecideResult {
+            approval: card,
+            letter,
         })
+    }
+
+    /// A command was told to wait for the owner here.
+    pub(crate) fn listens(&self, service: &Service, id: &str, connection: ConnectionId) {
+        let Some(store) = service.store_handle() else {
+            return;
+        };
+        let store = store.lock().expect("store poisoned");
+        if let Some(entry) = self.entries.lock().expect("approvals poisoned").get_mut(id)
+            && !entry.asked.contains(&connection)
+        {
+            entry.asked.push(connection);
+        }
+        self.post(service, &store, false);
+    }
+
+    fn quoted(&self, id: &str, command: &str) {
+        if let Some(entry) = self.entries.lock().expect("approvals poisoned").get_mut(id) {
+            entry.command = Some(command.to_owned());
+        }
+    }
+
+    /// A command has its answer once its request comes again after it. One whose connection is
+    /// gone by now is refused, since its role reads the letter instead. Takes no store lock.
+    pub(crate) fn came_back(
+        &self,
+        service: &Service,
+        request: &Request,
+        connection: ConnectionId,
+    ) -> Result<()> {
+        let Some(key) = &request.key else {
+            return Ok(());
+        };
+        let mut entries = self.entries.lock().expect("approvals poisoned");
+        for entry in entries.values_mut().filter(|entry| {
+            &entry.key == key
+                && entry.card.state != State::Pending
+                && request.id.as_ref().is_none_or(|id| *id == entry.card.id)
+        }) {
+            if !service.hub.is_open(connection) {
+                return Err(Fault::ShuttingDown.into_error());
+            }
+            entry.heard = true;
+        }
+        Ok(())
+    }
+
+    /// A connection closed: what it waited for goes by mail.
+    pub(crate) fn gone(&self, service: &Service, connection: ConnectionId) {
+        let waited = self
+            .entries
+            .lock()
+            .expect("approvals poisoned")
+            .values()
+            .any(|entry| entry.asked.contains(&connection));
+        if waited && let Some(store) = service.store_handle() {
+            let store = store.lock().expect("store poisoned");
+            self.post(service, &store, false);
+        }
+    }
+
+    /// The core is about to close every connection, and forgets the approvals with its memory.
+    pub(crate) fn stopping(&self, service: &Service) {
+        if let Some(store) = service.store_handle() {
+            let store = store.lock().expect("store poisoned");
+            self.post(service, &store, true);
+        }
+    }
+
+    /// Writes the letters that are due. The caller holds the store lock.
+    fn post(&self, service: &Service, store: &Store, stopping: bool) {
+        let mut due = Vec::new();
+        for entry in self
+            .entries
+            .lock()
+            .expect("approvals poisoned")
+            .values_mut()
+        {
+            let open = |id| !stopping && service.hub.is_open(id);
+            let Some(letter) = entry.due(open) else {
+                continue;
+            };
+            let ControlReceiptRequester::Role { role_id } = &entry.key.caller else {
+                continue;
+            };
+            match letter {
+                Letter::Lapsed => entry.lapse_written = true,
+                _ => entry.written = true,
+            }
+            let text = letter_text(letter, &entry.card, entry.command.as_deref());
+            due.push((entry.card.id.clone(), role_id.clone(), text));
+        }
+        if due.is_empty() {
+            return;
+        }
+        due.sort_unstable();
+        for (_, role_id, text) in due {
+            let written = store.role(&role_id).and_then(|role| {
+                let Some(role) = role.filter(|role| role.removed_at.is_none()) else {
+                    return Ok(());
+                };
+                store.put_mail(&NewMail {
+                    id: Uuid::now_v7().to_string(),
+                    project_id: role.project_id,
+                    task_id: None,
+                    from: TaskActor::Core,
+                    owner_source: None,
+                    to: TaskMailbox::Role { role_id: role.id },
+                    kind: TaskMailKind::Note,
+                    text,
+                    reply_to: None,
+                    sent_at: now(),
+                })
+            });
+            if written.is_err() {
+                service.trace("approval.letter_failed");
+            }
+        }
+        crate::tasks::mail::flush(service, store);
     }
 
     fn status(
@@ -539,6 +727,9 @@ impl Wait {
         service
             .approvals
             .status(service, &caller, &args.approval_id)?;
+        if let Some(command) = &args.command {
+            service.approvals.quoted(&args.approval_id, command);
+        }
         let store = service.store_handle().ok_or_else(internal)?;
         let store = store.lock().expect("store poisoned");
         Ok(Self {
@@ -552,6 +743,10 @@ impl Wait {
     }
 
     pub(crate) async fn finish(self, connection: ConnectionId) -> Result<ApprovalResult> {
+        // A command that lost its connection asks again from a new one.
+        self.service
+            .approvals
+            .listens(&self.service, &self.id, connection);
         loop {
             let changed = self.service.pty.wait_changed.notified();
             tokio::pin!(changed);
@@ -593,7 +788,7 @@ fn press(
     project: &str,
     proposed: &ControlStrictness,
     at: Millis,
-) -> Result<ApprovalResult> {
+) -> Result<()> {
     let branch = proposed.branch.as_str();
     let now = strictness::proposed(store, project, branch, proposed.step);
     if now.map_err(|_| internal())? != *proposed {
@@ -619,9 +814,7 @@ fn press(
         },
         None,
     );
-    Ok(ApprovalResult {
-        approval: entry.card.clone(),
-    })
+    Ok(())
 }
 
 fn token<'a>(
@@ -657,6 +850,7 @@ fn refresh(service: &Service, entries: &mut HashMap<String, Entry>, at: Millis) 
                 .is_some_and(|decided| at.saturating_sub(decided) < DENIED_MS);
         }
         if at >= entry.expires && matches!(entry.card.state, State::Pending | State::Approved) {
+            entry.lapsed = entry.card.state == State::Approved;
             transition(service, entry, State::Expired, at);
         }
         true
@@ -701,6 +895,62 @@ fn publish(service: &Service, card: &ControlApproval) {
                 .into(),
         },
     );
+}
+
+/// What the role reads. The command is quoted as the agent's own shell reads it, or not at all.
+fn letter_text(letter: Letter, card: &ControlApproval, command: Option<&str>) -> String {
+    if matches!(letter, Letter::Set) {
+        return "The owner allowed your proposal and adehq has set the step. Do not run the \
+                command again."
+            .into();
+    }
+    let subject = &card.subject;
+    let strictness = subject.terms.strictness.as_ref();
+    let about = subject
+        .role_key
+        .as_deref()
+        .or_else(|| strictness.map(|proposed| proposed.branch.as_str()))
+        .or(subject.worktree_path.as_deref());
+    let what = about.map_or_else(|| card.op.clone(), |about| format!("{} ({about})", card.op));
+    let line = command.map_or_else(String::new, |line| format!("\n{line}"));
+    match letter {
+        Letter::Allowed => {
+            let again = match command {
+                None => "Run exactly the same command again.\n".into(),
+                // `ade` marks a command that it had to cut.
+                Some(cut) if cut.ends_with('…') => format!(
+                    "Run the same command with the same brief. It is long and cut here:\n{cut}\n"
+                ),
+                Some(line) => {
+                    let stdin = line
+                        .lines()
+                        .any(|line| line.ends_with(" --brief -") || line.contains(" --brief - "));
+                    let brief = if stdin {
+                        "Run it with the same brief on standard input.\n"
+                    } else {
+                        ""
+                    };
+                    format!("Run exactly this command again:\n{line}\n{brief}")
+                }
+            };
+            format!(
+                "The owner allowed your request: {what}. Your command has ended, so nothing has \
+                 happened yet. {again}A changed text or brief is a new request and asks the owner \
+                 again. The yes holds until {}. If adehq has restarted since, the owner is asked \
+                 again.",
+                card.expires_at
+            )
+        }
+        Letter::Denied => format!(
+            "The owner did not allow your request: {what}. Do not run this command again unless \
+             the owner asks you to.{line}"
+        ),
+        Letter::Lapsed => format!(
+            "The owner's yes for {what} expired unused. Running this command would ask the owner \
+             again.{line}"
+        ),
+        Letter::Set => unreachable!("returned above"),
+    }
 }
 
 fn required(card: &ControlApproval) -> Error<ErrorCode> {

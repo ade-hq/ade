@@ -96,8 +96,8 @@ import {
 import { minutesSince, pendingApprovals } from "./approvals";
 import {
   ApprovalRows,
-  KeptConsents,
-  keptConsents,
+  KeptNotes,
+  keptNotes,
   useControlActions,
 } from "./ApprovalRows";
 import {
@@ -215,7 +215,7 @@ export function SingleAgent(props: {
     waiting() !== null ||
     approvals().length > 0 ||
     Boolean(proposals()?.rows.length || proposals()?.failed.length) ||
-    keptConsents(props.controls.projectId()).length > 0;
+    keptNotes(props.controls.projectId()).length > 0;
   let top: HTMLDivElement | undefined;
   const noteFocus = keepFocus(
     () => top,
@@ -870,7 +870,7 @@ function AgentWaiting(props: {
           </>
         )}
       </Show>
-      <KeptConsents projectId={props.projectId} />
+      <KeptNotes projectId={props.projectId} />
       <Show when={props.approvals.length > 0 && props.actions}>
         {(actions) => (
           <ApprovalRows

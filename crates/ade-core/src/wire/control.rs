@@ -61,6 +61,13 @@ wire_enum!(ControlApprovalReason {
     LocalServer,
     Strictness
 });
+// How a role that no command waits for comes to read its letter (control.md 5.2).
+wire_enum!(ControlApprovalLetter {
+    Woken,
+    Stopped,
+    Unwoken,
+    Later
+});
 wire_enum!(ControlApprovalState {
     Pending,
     Approved,
@@ -399,7 +406,9 @@ wire_struct!(ControlOperation {
 wire_struct!(ContextResult { principal: Principal, project: Option<ControlProject>, role: Option<AdapterRole>, operations: Vec<ControlOperation> });
 wire_struct!(ApprovalWaitArgs {
     approval_id: Uuid7,
-    wait_ms: u32
+    wait_ms: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<String>
 });
 wire_struct!(ApprovalListArgs { #[serde(skip_serializing_if = "Option::is_none")] project_id: Option<Uuid7> });
 wire_struct!(ApprovalDecideArgs {
@@ -408,6 +417,11 @@ wire_struct!(ApprovalDecideArgs {
 });
 wire_struct!(ApprovalResult {
     approval: ControlApproval
+});
+wire_struct!(ApprovalDecideResult {
+    approval: ControlApproval,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    letter: Option<ControlApprovalLetter>
 });
 wire_struct!(ApprovalListResult { approvals: Vec<ControlApproval> });
 wire_struct!(OverageListArgs { project_id: Uuid7 });

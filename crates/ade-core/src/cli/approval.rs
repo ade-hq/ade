@@ -49,7 +49,18 @@ pub(super) async fn call(
                     );
                     announced = true;
                 }
-                approval_id = wait(client, op, &id, deadline, failure).await?;
+                approval_id = match wait(client, op, &id, deadline, failure).await {
+                    Ok(next) => next,
+                    Err(refused) => {
+                        if refused.error.details.get("reason") == Some(&json!("denied")) {
+                            // The command comes back for its answer, so its role gets no letter
+                            // (control.md 5.2). `strictness.set` takes no approval.
+                            let proof = (op != strictness::SET_OP).then_some(id.as_str());
+                            let _ = client.request(op, args.clone(), op_id, proof, bound).await;
+                        }
+                        return Err(refused);
+                    }
+                };
             }
             "approval_invalid"
                 if failure.error.details.get("reason") == Some(&json!("terms_changed"))
@@ -85,14 +96,12 @@ async fn wait(
         let remaining = deadline.saturating_duration_since(Instant::now());
         let wait_ms = remaining.as_millis().min(60_000) as u32;
         let bound = Duration::from_millis(u64::from(wait_ms)) + Duration::from_secs(2);
+        let mut input = json!({"approval_id":id,"wait_ms":wait_ms});
+        if let Some(command) = &client.command {
+            input["command"] = json!(command);
+        }
         let result = client
-            .request(
-                "control.approval.wait",
-                json!({"approval_id":id,"wait_ms":wait_ms}),
-                None,
-                None,
-                Some(bound),
-            )
+            .request("control.approval.wait", input, None, None, Some(bound))
             .await;
         match result {
             Ok(result) => match result["approval"]["state"].as_str() {

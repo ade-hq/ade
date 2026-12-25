@@ -7592,6 +7592,14 @@ export const en = {
         `Approves this request and consents to spending past the plan for “${account}” in this project, so later starts with this account do not ask. You can take the consent back in the project's settings.`,
       approved: (what: string) => `Approved: ${what}.`,
       denied: (what: string) => `Denied: ${what}.`,
+      letter: {
+        woken: "Allowed. The agent got the letter and will repeat the command.",
+        stopped:
+          "Allowed. The agent is not running now and will repeat the command after it starts.",
+        unwoken:
+          "Allowed. Write to the agent to go on: it does not notice the letter by itself.",
+        later: "Allowed. The agent reads the letter when it goes on working.",
+      },
       allowed: (what: string, account: string) =>
         `Approved: ${what}. Spending past the plan for “${account}” is allowed in the project.`,
       gone: "The request was already decided or has expired.",

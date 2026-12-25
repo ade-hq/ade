@@ -12,7 +12,7 @@ import {
   onCleanup,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { ApprovalRows, KeptConsents } from "../core/ApprovalRows";
+import { ApprovalRows, KeptNotes } from "../core/ApprovalRows";
 import { strings } from "../strings";
 import { agentWait } from "./agent-wait";
 import {
@@ -83,7 +83,7 @@ export function WaitingOverview(props: {
       // Safari gives a pressed button no focus.
       onClick={noteFocus}
     >
-      <KeptConsents projectName={nameOf} />
+      <KeptNotes projectName={nameOf} />
       <For each={shown()}>
         {(kind) => (
           <Kind

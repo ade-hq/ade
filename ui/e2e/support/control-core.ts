@@ -13,6 +13,7 @@ import type {
   Common_AdapterHandoverFile,
   Common_AdapterRole,
   Common_ControlApproval,
+  Common_ControlApprovalLetter,
   Common_ControlConsent,
   Common_ControlSession,
   Common_Project,
@@ -642,6 +643,11 @@ export type ControlSetup = {
    * core commits. The core stays out of reach until `controlOnline`.
    */
   loseDecideReply?: boolean;
+  /**
+   * control.md 5.2: the yes to these approvals, by id, goes to a letter, and
+   * the reply says how the role comes to read it.
+   */
+  letters?: Partial<Record<string, Common_ControlApprovalLetter>>;
   /** The core offers the owner's pages: «Агенты» has its sections. */
   ownerPages?: boolean;
   /** The answer to `project.ci`; without it the core refuses the request. */
@@ -1724,7 +1730,8 @@ function controlBridge(setup: BridgeSetup) {
           return drop();
         }
         publish("control.approval.updated", { approval: found });
-        return reply(id, { approval: found });
+        const letter = setup.letters?.[found.id];
+        return reply(id, { approval: found, ...(letter && { letter }) });
       }
       case "control.overage.list":
         return reply(id, { consents });

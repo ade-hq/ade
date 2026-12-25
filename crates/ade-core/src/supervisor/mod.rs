@@ -1438,6 +1438,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         if meeting.is_err() {
             service.trace("meeting.stop_timeout");
         }
+        let telling = service.clone();
+        tokio::task::spawn_blocking(move || telling.approvals.stopping(&telling))
+            .await
+            .map_err(|_| StartError::internal())?;
         service.hub.shutdown();
         let _ = tokio::time::timeout(Duration::from_secs(1), async {
             while clients.join_next().await.is_some() {}

@@ -442,6 +442,23 @@ The approval of a proposed step goes from `pending` to `used` with the owner's y
 
 Approvals live in the core's memory. A restart ends the role tabs that asked, and a caller from outside asks again.
 
+**A command that has ended.** `ade` holds one connection for as long as it runs, so nobody waits any more for an answer once every connection that was told `approval_required` for it, or that waited for it, has closed. An ordered stop of the core closes them all. A role that nobody waits for reads the answer in one letter, a `note` from the core (tasks 3.1), which reaches it as other mail does (tasks 3.3), at its next start when it does not run:
+
+| Answer | The letter says |
+| --- | --- |
+| allowed | the request; the command to run again; that a changed text or brief is a new request; until when the yes holds, and that after a restart of adehq the owner is asked again |
+| denied | the request, and not to run it again unless the owner asks |
+| a yes that expired unused | that it expired, and that the command would ask again. Also told to a role that had the letter of the yes |
+| a proposed step, allowed | that adehq has set the step, and not to run the command again |
+
+The command is the one `ade` sends with its wait (`command`), quoted for the shell it runs in and at most 2,000 characters. A longer one is cut, and the letter says to run the same command with the same brief. None is quoted when a shell would change an argument, or when an argument holds the value of an environment variable named as a token, key, secret or password.
+
+A command gets its answer, or its role gets the letter, never both. `ade` comes for the answer by sending the request again: with the approval, after "denied" too, and `strictness.set` without one. A request from a connection that has closed by then is refused, and the letter stands. A command that ends between the decision and that request gets the letter. A queued `task.dispatch` that no command asked for, a session and a caller from outside get no letter, and neither does a request that expired without an answer. The letter is mail, so it survives a restart of the core; the yes does not.
+
+When a yes goes to a letter, `control.approval.decide` says in `letter` how the role comes to read it, by the same judgement as the wake of an idle agent (tasks 3.3): `woken`, `stopped` (no live generation), `unwoken` (it stands and mail does not wake it, so the owner writes to it) or `later` (it has an open request or is at its limit). The window says which in the place of the card, until «Понятно».
+
+Event: an agent's shell gives up after two minutes, the owner allows the request an hour later, and nobody tells the agent.
+
 A queued `task.dispatch` applies this flow before resume admission. The core uses the original dispatcher's identity and request for the approval and checks the same terms again before spawn. While approval is pending the queue stays visible and no assignment is given to the recipient. The approval decision advances or refuses the queued launch without another dispatch from the lead. After restart, ask for any required approval again under the original dispatcher's identity (tasks 6.2).
 
 ### 5.3 What the owner sees
@@ -494,9 +511,9 @@ The family is `control` (`control.schema.json`). Definitions are `control_<name>
 | Operation | Class | Target | Idempotency | Request | Result | Errors |
 | --- | --- | --- | --- | --- | --- | --- |
 | `control.context` | read | none | none needed | `{}` | `{principal, project, role, operations}` | none |
-| `control.approval.wait` | read | approval | none needed | `{approval_id, wait_ms}` (0 to 60,000) | `{approval}`, after the decision or the wait | `not_found` |
+| `control.approval.wait` | read | approval | none needed | `{approval_id, wait_ms, command?}` (0 to 60,000) | `{approval}`, after the decision or the wait | `not_found` |
 | `control.approval.list` | read | none | none needed | `{project_id?}` | `{approvals}`: pending ones, and up to 50 decided since the core started | `not_found` |
-| `control.approval.decide` | write | approval | by value | `{approval_id, decision: "approve" \| "deny"}` | `{approval}` | `not_found`, `conflict` (`state` when it is no longer pending) |
+| `control.approval.decide` | write | approval | by value | `{approval_id, decision: "approve" \| "deny"}` | `{approval, letter?}` (5.2) | `not_found`, `conflict` (`state` when it is no longer pending) |
 | `control.overage.list` | read | project | none needed | `{project_id}` | `{consents}`: `account_id`, `overage`, `consented_at`, `in_force` | `not_found` |
 | `control.overage.set` | write | project | by value | `{project_id, account_id, allowed}` | `{consents}` | `not_found`, `invalid_argument` |
 | `control.session.open` | write | project | by value | `{name, project_id, set}` | `{session, proof}` | `not_found` |

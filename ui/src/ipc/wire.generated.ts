@@ -3207,6 +3207,7 @@ export type Common_control_context_result = {
 export type Common_control_approval_wait_args = {
   approval_id: Common_Uuid7;
   wait_ms: number;
+  command?: string;
 };
 
 export type Common_control_approval_wait_result = {
@@ -3228,6 +3229,7 @@ export type Common_control_approval_decide_args = {
 
 export type Common_control_approval_decide_result = {
   approval: Common_ControlApproval;
+  letter?: Common_ControlApprovalLetter;
 };
 
 export type Common_control_overage_list_args = {
@@ -5894,6 +5896,9 @@ export type Common_ControlApproval = {
   expires_at: Common_Timestamp;
   decided_at: Common_Timestamp | null;
 };
+
+export type Common_ControlApprovalLetter =
+  "woken" | "stopped" | "unwoken" | "later";
 
 export type Common_ControlConsent = {
   account_id: Common_Uuid7;
