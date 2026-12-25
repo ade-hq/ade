@@ -158,6 +158,8 @@ export const ru: typeof en = {
     projectsFolder: "Папка проектов",
     projectFolder: "Папка проекта",
   },
+  startAtLoginOtherBuild:
+    "Ядро от другой сборки. Нажмите «Перезапустить ядро» вверху окна.",
   locale,
   appName,
   documentTitle: (project: string | null) =>

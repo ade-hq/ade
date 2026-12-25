@@ -157,6 +157,8 @@ export const en = {
     projectsFolder: "Projects folder",
     projectFolder: "Project folder",
   },
+  startAtLoginOtherBuild:
+    "The core is from a different build. Click “Restart core” at the top of the window.",
   locale,
   appName,
   documentTitle: (project: string | null) =>

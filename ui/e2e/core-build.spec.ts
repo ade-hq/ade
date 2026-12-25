@@ -21,6 +21,7 @@ interface FakeDesktop {
   folders: { initial: string; next: string };
   unreadableProjects?: boolean;
   folderPicked?: string | null;
+  autostartUnavailable?: boolean;
   skipFolderTrust?: boolean;
   restoreSummary?: Session_RestoreEntry[];
   /** An unsent line keeps the role as the window closes, and nothing reached it. */
@@ -35,6 +36,7 @@ function fakeDesktop({
   folders,
   unreadableProjects,
   folderPicked,
+  autostartUnavailable,
   skipFolderTrust,
   restoreSummary,
   draft,
@@ -86,6 +88,9 @@ function fakeDesktop({
     state: "running",
   });
   const results: Record<string, () => object> = {
+    ...(autostartUnavailable && {
+      "core.autostart": () => ({ state: "unavailable" }),
+    }),
     "core.status": () => ({
       ...coreData,
       projects_root: root,
@@ -662,6 +667,31 @@ test.describe("native folder chooser", () => {
     await choose.click();
     await expect(choose).toBeEnabled();
     await expect(input).toHaveValue(`${folders.initial}/typed draft`);
+  });
+});
+
+test.describe("start at login with an older core", () => {
+  test.use({ locale: "ru-RU", viewport: { width: 800, height: 600 } });
+
+  test("points to the header restart when the older core answers unavailable @chromium", async ({
+    page,
+  }) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old,
+      running: 0,
+      folders,
+      autostartUnavailable: true,
+    });
+    await page.goto("./?section=settings&settings=general");
+    await expect(
+      page.getByRole("button", { name: "Перезапустить ядро", exact: true }),
+    ).toBeVisible();
+    const setting = page.locator(".start-at-login-settings");
+    await expect(setting.getByRole("switch")).toBeDisabled();
+    await expect(setting.getByRole("status")).toHaveText(
+      "Ядро от другой сборки. Нажмите «Перезапустить ядро» вверху окна.",
+    );
   });
 });
 
