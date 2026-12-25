@@ -204,6 +204,69 @@ fn codex_login_tabs_clear_the_former_reading_even_without_an_answer() {
 }
 
 #[test]
+fn a_codex_login_without_an_identity_drops_the_former_reading() {
+    let mut fx = Fixture::new();
+    let home = fx.dir("codex-home");
+    fx.fake_codex(|ctx, args| {
+        if args == ["login"] {
+            ctx.exit(0);
+            return;
+        }
+        assert_eq!(args, ["app-server"]);
+        match codex_request(&ctx)["method"].as_str().unwrap() {
+            "account/read" => codex_reply(
+                &ctx,
+                json!({
+                    "account":{"type":"chatgpt","planType":"plus"}, "requiresOpenaiAuth":true
+                }),
+            ),
+            "account/rateLimits/read" => codex_reply(
+                &ctx,
+                json!({"rateLimits":{
+                    "limitId":"codex",
+                    "primary":{"usedPercent":17,"windowDurationMins":300,"resetsAt":4102444800_i64}
+                }}),
+            ),
+            other => panic!("Unexpected Codex request {other}"),
+        }
+    });
+    let account = fx.register("codex", &home);
+    let id = account_id(&account);
+    let args = json!({"account_id":id});
+    let reading = ok(fx.read("account.read_limits", args.clone()))["reading"].clone();
+    assert_eq!(reading["source"], "codex_app_server");
+    next_check(&account);
+    let before = checked(&mut fx, &account);
+    assert_eq!(before["sign_in"]["state"], "signed_in");
+    assert!(before["sign_in"]["identity"].is_null());
+    assert_eq!(before["limits"], reading);
+    next_check(&before);
+    let (mut events, _) = fx.watch(&["accounts"]);
+    ok(fx.write("account.sign_in", args));
+    let event = statusline_event(&fx, &mut *events, id);
+    let after = listed(&mut fx, &before);
+    assert_eq!(after["sign_in"], event["sign_in"]);
+    assert_eq!(after["sign_in"]["state"], "signed_in");
+    assert_eq!(after["sign_in"]["method"], "chatgpt");
+    assert!(after["sign_in"]["identity"].is_null());
+    assert_ne!(
+        after["sign_in"]["checked_at"],
+        before["sign_in"]["checked_at"]
+    );
+    assert!(
+        event["limits"].is_null(),
+        "the identity-free login left the former reading"
+    );
+    home_moves::wait_until(|| listed(&mut fx, &before)["limits"]["read_at"].is_string());
+    let updated = statusline_event(&fx, &mut *events, id);
+    let renewed = &updated["limits"];
+    assert_eq!(updated["sign_in"], event["sign_in"]);
+    assert_eq!(renewed["source"], "codex_app_server");
+    assert_ne!(renewed["read_at"], reading["read_at"]);
+    assert_eq!(listed(&mut fx, &before)["limits"], *renewed);
+}
+
+#[test]
 fn first_failed_checks_record_unknown_once_for_both_clients() {
     for (client, path) in [
         ("codex", "codex-home"),
