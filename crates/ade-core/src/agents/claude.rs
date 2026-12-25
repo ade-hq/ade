@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 use self::limit_stop::LimitStop;
 use super::{
+    continuation::Cut,
     managed::Permission,
     overload::{FailedTurn, Overload},
     turn_end::{Named, Turn, TurnOutcome},
@@ -327,6 +328,9 @@ pub struct Generation {
     /// Claude Code: its last stop at a limit, while nothing of its own has come after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) limit_stop: Option<LimitStop>,
+    /// What the core cut when it ended this generation for another account.
+    #[serde(default, skip_serializing_if = "Cut::nothing")]
+    pub(crate) cut: Cut,
     /// The state the generation ended in; `None` when an older core ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ended_in: Option<AdapterState>,
@@ -411,6 +415,7 @@ impl Generation {
             limit_input: None,
             quota_mark: None,
             limit_stop: None,
+            cut: Cut::default(),
             ended_in: None,
             continuation: None,
             session_model: None,

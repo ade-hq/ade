@@ -5,6 +5,7 @@ use super::{
     *,
 };
 
+mod limit_move;
 mod missing_package;
 mod restart;
 mod stopped_work;

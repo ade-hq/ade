@@ -80,6 +80,33 @@ fn plain_refusal() -> crate::wire::common::Error<ErrorCode> {
     )
 }
 
+/// In the details of a skip: the client on the account did not answer in time.
+const UNANSWERED: &str = "unanswered";
+
+/// Whether an account was left out only because its client did not answer.
+pub(crate) fn unanswered(
+    store: &crate::store::Store,
+    skip: &crate::wire::accounts::AccountMoveSkip,
+    refusal: Option<&crate::wire::common::Error<ErrorCode>>,
+) -> Result<bool> {
+    use crate::wire::usage::UsageNoneWhy;
+    if skip.reason != MoveSkipReason::ReadingUnknown {
+        return Ok(false);
+    }
+    if refusal.is_some_and(|refusal| refusal.details.contains_key(UNANSWERED)) {
+        return Ok(true);
+    }
+    let account = store
+        .account(&skip.account_id)
+        .map_err(super::store_error)?;
+    Ok(account.is_some_and(|account| {
+        matches!(
+            account.limit_failure,
+            Some((UsageNoneWhy::ClaudeNoAnswer, _))
+        )
+    }))
+}
+
 pub(crate) fn skipped(
     account: &str,
     reason: MoveSkipReason,
@@ -308,7 +335,12 @@ impl Service {
                         LimitVerdict::Full => MoveSkipReason::ReadingFull,
                         _ => MoveSkipReason::ReadingUnknown,
                     };
-                    return Err(skipped(id, reason));
+                    let mut refusal = skipped(id, reason);
+                    // Only the core itself reads this, to ask such an account again (5.3).
+                    if start == Start::Automatic && reason == MoveSkipReason::ReadingUnknown {
+                        refusal.details.insert(UNANSWERED.into(), json!(true));
+                    }
+                    return Err(refusal);
                 }
             }
         }

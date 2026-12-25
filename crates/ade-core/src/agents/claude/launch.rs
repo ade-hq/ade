@@ -553,6 +553,7 @@ impl LaunchPlan {
                 limit_input: None,
                 quota_mark: None,
                 limit_stop: None,
+                cut: Default::default(),
                 ended_in: None,
                 continuation: None,
                 session_model: None,

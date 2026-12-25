@@ -1,0 +1,497 @@
+//! Claude Code at its usage limit goes on with another checked account, or keeps its own wait for
+//! the reset (docs/contracts/accounts.md 5.2 and 5.3).
+use super::*;
+use crate::{
+    agents::{continuation, open_wait},
+    notifications::Language,
+    wire::agents::RecoveryCause,
+};
+
+/// What Claude Code reported in its own scenes at a limit (tests/fixtures/claude/README.md).
+const RECORDED: &str = include_str!("../../../../../../tests/fixtures/claude/recorded-limit.jsonl");
+
+/// Longer than the quiet that a stop needs in these cases, and several looks at the tab.
+const LONG_ENOUGH: Duration = Duration::from_millis(2_500);
+
+/// A reset as the status line gives it, in whole seconds.
+fn in_an_hour() -> i64 {
+    now() / 1_000 * 1_000 + 60 * MINUTE
+}
+
+/// A verified worker of the first account.
+async fn worker(core: &Core, owner: &mut Client, pair: &Pair, key: &str) -> Role {
+    let (started, launch) = core
+        .launch(owner, &pair.project, &pair.first.id, key, "worker")
+        .await;
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(core, &terminal, &launch, false).await;
+    Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    }
+}
+
+async fn status_line(role: &mut Role, mut payload: Value) {
+    payload["session_id"] = json!(role.launch.session);
+    let line = json!({"t": "ntf", "op": "adapter.report", "args": {
+        "terminal_id": role.terminal["id"], "generation": role.terminal["generation"],
+        "source": "claude_statusline", "event": null, "payload": payload,
+        "truncated": false, "payload_bytes": payload.to_string().len(),
+    }});
+    role.peer.send(&line).await;
+}
+
+/// The tab gets the reports of a recorded scene, with the reset of its limit at `reset`.
+async fn play(role: &mut Role, scene: &str, reset: i64) {
+    let rows = RECORDED
+        .lines()
+        .map(|row| serde_json::from_str::<Value>(row).unwrap());
+    let mut played = 0;
+    for mut row in rows.filter(|row| row["scene"] == scene) {
+        let event = row["event"].as_str().unwrap().to_owned();
+        let mut input = row["input"].take();
+        if let Some(limits) = input.get_mut("rate_limits") {
+            let later = reset / 1_000 - limits["five_hour"]["resets_at"].as_i64().unwrap();
+            for window in limits.as_object_mut().unwrap().values_mut() {
+                window["resets_at"] = json!(window["resets_at"].as_i64().unwrap() + later);
+            }
+        }
+        match event.as_str() {
+            // The case gives the session's own start, and the scene's end is no part of the stop.
+            "SessionStart" | "SessionEnd" => continue,
+            "status_line" => status_line(role, input).await,
+            _ => role.reports(&event, input).await,
+        }
+        played += 1;
+    }
+    assert!(played > 0, "{scene} is recorded");
+}
+
+/// A turn begins, `during` happens in it, and the limit cuts it.
+async fn stops(core: &Core, role: &mut Role, turn: &str, during: impl FnOnce(&Role)) {
+    let prompt = json!({"prompt_id": turn, "prompt": "Go on"});
+    role.reports("UserPromptSubmit", prompt).await;
+    wait("the turn", || (role.state(core) == "running").then_some(())).await;
+    during(role);
+    let stop = json!({"prompt_id": turn, "error": "rate_limit"});
+    role.reports("StopFailure", stop).await;
+    wait("the stop at the limit", || {
+        (limit_stop(core, role)["prompt"] == turn).then_some(())
+    })
+    .await;
+}
+
+/// The status line of this turn shows the window used up.
+async fn shows_full(role: &mut Role, turn: &str, reset: i64) {
+    let window = json!({"used_percentage": 100, "resets_at": reset / 1_000});
+    let line = json!({"prompt_id": turn, "rate_limits": {"five_hour": window}});
+    status_line(role, line).await;
+}
+
+fn limit_stop(core: &Core, role: &Role) -> Value {
+    adapter(core, &role.terminal).unwrap()["limit_stop"].clone()
+}
+
+fn presses(core: &Core, role: &Role, keys: &[u8]) {
+    let terminal = role.terminal["id"].as_str().unwrap();
+    core.service().pty.test_type(terminal, keys);
+}
+
+/// The first message on the other account. A worker keeps its wait for the mail open.
+fn told_to_go_on(core: &Core, command: bool) -> String {
+    let language = Language::chosen(&core.service());
+    let cut = match (command, language) {
+        (false, _) => "",
+        (true, Language::English) => {
+            " A command of yours that was still running was stopped by the move: check how far it \
+             got, and start it again if you still need it."
+        }
+        (true, Language::Russian) => {
+            " При переносе остановлена команда терминала, которая ещё работала: проверь, что она \
+             успела сделать, и запусти её снова, если она нужна."
+        }
+    };
+    let line = continuation::line(RecoveryCause::Reset, language);
+    format!("{line}{cut} {}", open_wait::addition(language))
+}
+
+fn stays_where_it_is(core: &Core, role: &Role) {
+    let key = &role.id;
+    assert!(
+        terminal_generation(core, &role.terminal, 1).is_some(),
+        "{key}"
+    );
+    assert_eq!(role.state(core), "at_limit", "{key}");
+    let moves = move_states(core, &role.terminal);
+    assert!(moves.is_empty(), "{key}: {moves:?}");
+}
+
+/// What the core recorded each time it found no account for this tab, and whether that still stands.
+fn blocks(core: &Core, role: &Role) -> Vec<(Value, bool)> {
+    let db = core.db();
+    let mut rows = db
+        .prepare(
+            "SELECT skipped, cleared_at IS NULL FROM account_move_blocks
+             WHERE terminal_id = ?1 ORDER BY created_at",
+        )
+        .unwrap();
+    rows.query_map([role.terminal["id"].as_str()], |row| {
+        let skipped: String = row.get(0)?;
+        Ok((serde_json::from_str(&skipped).unwrap(), row.get(1)?))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+/// The account that was left out, once the core has found none.
+async fn left_out(core: &Core, role: &Role) -> (Value, Value) {
+    let found = || Some(blocks(core, role).pop()?.0);
+    let skipped = wait("the reason why nothing moved", found).await;
+    assert_eq!(skipped.as_array().unwrap().len(), 1, "{skipped}");
+    let skip = &skipped[0];
+    (skip["account_id"].clone(), skip["reason"].clone())
+}
+
+/// Claude Code reports the same beside its open menu and in its own wait for the reset. A letter in
+/// that wait begins one more turn, which stops at the limit as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_at_its_limit_goes_on_with_the_other_account_and_is_told_to() {
+    for scene in ["menu_open", "waits", "letter_in_the_wait"] {
+        let core = looks_often("");
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let mut role = worker(&core, &mut owner, &pair, "worker").await;
+        play(&mut role, scene, in_an_hour()).await;
+
+        let next = last_launch(&core);
+        assert_resume(&next, &pair.second, &role.launch);
+        let told = told_to_go_on(&core, false);
+        assert_eq!(first_message(&next), Some(told.as_str()), "{scene}");
+        let current = json!({"id": role.terminal["id"], "generation": 2});
+        let _peer = verified_claude(&core, &current, &next, true).await;
+        wait("the end of the move", || {
+            (move_states(&core, &role.terminal) == ["done"]).then_some(())
+        })
+        .await;
+        let lost: String = core
+            .db()
+            .query_row("SELECT lost FROM account_moves", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(lost, r#"["pending_continuation"]"#, "{scene}");
+        untyped(&role);
+        assert_no_launch(&core);
+    }
+}
+
+/// The last worker has nothing against its move, and it reached its limit after all the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_stays_where_its_person_has_acted_or_nothing_proves_its_limit() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut roles = Vec::new();
+    for key in ["esc", "row", "cancelled", "draft", "earlier", "moved"] {
+        roles.push(worker(&core, &mut owner, &pair, key).await);
+    }
+    let [esc, row, cancelled, draft, earlier, moved] = roles.as_mut_slice() else {
+        unreachable!("six workers");
+    };
+    let reset = in_an_hour();
+    play(esc, "menu_closed_esc", reset).await;
+    play(row, "menu_closed_row", reset).await;
+
+    // Claude Code reports nothing when its wait is cancelled: only the key tells it.
+    stops(&core, cancelled, "turn", |_| {}).await;
+    presses(&core, cancelled, b"\x1b");
+    shows_full(cancelled, "turn", reset).await;
+
+    stops(&core, draft, "turn", |role| presses(&core, role, b"Fix")).await;
+    shows_full(draft, "turn", reset).await;
+
+    // The numbers of the turn before the stop can be older than it.
+    shows_full(earlier, "turn", reset).await;
+    stops(&core, earlier, "turn", |_| {}).await;
+
+    play(moved, "menu_open", reset).await;
+    let next = last_launch(&core);
+    assert_resume(&next, &pair.second, &moved.launch);
+    for role in [esc, row, cancelled, draft, earlier] {
+        stays_where_it_is(&core, role);
+        assert!(blocks(&core, role).is_empty(), "{}", role.id);
+    }
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_is_moved_from_its_limit_only_while_the_project_moves_its_agents() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    plan(&core, &pair.project, &accounts, &[], false);
+    play(&mut role, "menu_open", in_an_hour()).await;
+    tokio::time::sleep(LONG_ENOUGH).await;
+    stays_where_it_is(&core, &role);
+    assert_no_launch(&core);
+
+    plan(&core, &pair.project, &accounts, &[], true);
+    assert_resume(&last_launch(&core), &pair.second, &role.launch);
+}
+
+/// Claude Code goes on by itself then, or its person tells it to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_that_comes_before_the_move_ends_it() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    stops(&core, &mut role, "turn", |_| {}).await;
+    // Resets are whole seconds. At the beginning of one the next still lies ahead, and it comes
+    // before the quiet is over.
+    tokio::time::sleep(Duration::from_millis(
+        1_000 - now().rem_euclid(1_000) as u64,
+    ))
+    .await;
+    let reset = (now() / 1_000 + 1) * 1_000;
+    shows_full(&mut role, "turn", reset).await;
+    wait("the full window", || {
+        (!limit_stop(&core, &role)["read_at"].is_null()).then_some(())
+    })
+    .await;
+    tokio::time::sleep(LONG_ENOUGH).await;
+    stays_where_it_is(&core, &role);
+    assert!(blocks(&core, &role).is_empty());
+    assert_no_launch(&core);
+}
+
+/// Its own wait goes on, so the agent is not stopped, and its person reads why once for a limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_without_another_account_waits_on_and_its_limit_is_told_once() {
+    for goes_on in [true, false] {
+        let core = looks_often("");
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let mut role = worker(&core, &mut owner, &pair, "worker").await;
+        pair.second.reading(&core, 100, in_an_hour());
+        let reset = if goes_on {
+            in_an_hour()
+        } else {
+            now() / 1_000 * 1_000 + 10_000
+        };
+        play(&mut role, "menu_open", reset).await;
+        let full = (json!(pair.second.id), json!("reading_full"));
+        assert_eq!(left_out(&core, &role).await, full);
+        let notices = || traced(&core, "notifications.owner_move_blocked");
+        wait("the person's notice", || (notices() == 1).then_some(())).await;
+
+        stops(&core, &mut role, "letter", |_| {}).await;
+        shows_full(&mut role, "letter", reset).await;
+        tokio::time::sleep(LONG_ENOUGH).await;
+        stays_where_it_is(&core, &role);
+        assert_eq!(blocks(&core, &role).len(), 1);
+        assert_eq!(notices(), 1);
+        assert_eq!(traced(&core, "notifications.gate_stop"), 0);
+        assert!(adapter(&core, &role.terminal).unwrap()["binding"]["gate_stop"].is_null());
+
+        // The reason leaves the tab with the limit.
+        if goes_on {
+            role.reports("UserPromptSubmit", json!({"prompt": "Go on"}))
+                .await;
+            role.reports("Stop", json!({})).await;
+        }
+        wait("the end of the reason", || {
+            (!blocks(&core, &role)[0].1).then_some(())
+        })
+        .await;
+        assert!(terminal_generation(&core, &role.terminal, 1).is_some());
+        assert_no_launch(&core);
+    }
+}
+
+/// The fixture's Claude, whose client can stay silent and whose agent can run a command.
+#[derive(Default)]
+struct ClaudeCode {
+    silent: AtomicBool,
+    runs: AtomicBool,
+    ran: AtomicBool,
+}
+
+impl ClaudeCode {
+    fn install(core: &mut Core) -> Arc<Self> {
+        let client = Arc::new(Self::default());
+        let (send, launches) = mpsc::channel();
+        core.launches = launches;
+        let build = client.clone();
+        core.machine.register_program(
+            "build",
+            Arc::new(move |ctx: ProcCtx, _| {
+                build.ran.store(true, Ordering::Release);
+                while build.runs.load(Ordering::Acquire) {
+                    if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
+                        return;
+                    }
+                }
+                ctx.exit(0);
+            }),
+        );
+        let double = client.clone();
+        core.machine.register_program(
+            core.root.path().canonicalize().unwrap().join("bin/claude"),
+            Arc::new(move |ctx: ProcCtx, args| {
+                let words: Vec<_> = args.iter().map(String::as_str).collect();
+                match words.as_slice() {
+                    ["--version"] => ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap(),
+                    ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                        let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                        let status = json!({"authMethod": "claude.ai", "subscriptionType": "max",
+                                            "configDirectory": home.map(PathBuf::from)});
+                        ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    }
+                    ["--safe-mode", ..] => {
+                        while double.silent.load(Ordering::Acquire) {
+                            if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
+                                return;
+                            }
+                        }
+                        let limits = claude_answers::Limits {
+                            given: now(),
+                            five_hour: (20, in_an_hour()),
+                            seven_day: None,
+                        };
+                        claude_answers::answer_with(&ctx, limits);
+                    }
+                    _ => {
+                        let session = args
+                            .windows(2)
+                            .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
+                            .unwrap()[1]
+                            .clone();
+                        let launch = Launch {
+                            pid: ctx.pid(),
+                            env: ctx.environment().clone(),
+                            session,
+                            args,
+                            input_bytes: Default::default(),
+                        };
+                        send.send(launch).unwrap();
+                        let mut builds = false;
+                        loop {
+                            if !builds && double.runs.load(Ordering::Acquire) {
+                                builds = true;
+                                ctx.spawn_child("build".into(), Vec::new(), false).unwrap();
+                            }
+                            match ctx.next_event(true, Duration::from_millis(20)) {
+                                Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) => {}
+                                Ok(Event::Eof | Event::Signal(_)) | Err(_) => break,
+                            }
+                        }
+                    }
+                }
+            }),
+        );
+        client
+    }
+}
+
+/// The question comes with the choice when the numbers are old, and else with the check of the
+/// chosen account. A session of its own there would not bring the agent's conversation along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_whose_client_was_silent_takes_the_agent_once_it_answers() {
+    if !has_a_probe() {
+        return;
+    }
+    for age in [3 * MINUTE, 10 * MINUTE] {
+        let mut core =
+            looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
+        let client = ClaudeCode::install(&mut core);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let mut role = worker(&core, &mut owner, &pair, "worker").await;
+        client.silent.store(true, Ordering::Release);
+        pair.second.reading_at(&core, 20, in_an_hour(), now() - age);
+        play(&mut role, "menu_open", in_an_hour()).await;
+        let silent = (json!(pair.second.id), json!("reading_unknown"));
+        assert_eq!(left_out(&core, &role).await, silent);
+        stays_where_it_is(&core, &role);
+        assert_no_launch(&core);
+
+        client.silent.store(false, Ordering::Release);
+        assert_resume(&last_launch(&core), &pair.second, &role.launch);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_from_a_limit_waits_for_a_command_and_names_one_that_it_cut() {
+    for ends in [true, false] {
+        let bound = if ends {
+            ""
+        } else {
+            "move_turn_wait_ms = 4000\n"
+        };
+        let mut core = looks_often(bound);
+        let client = ClaudeCode::install(&mut core);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let mut role = worker(&core, &mut owner, &pair, "worker").await;
+        stops(&core, &mut role, "turn", |_| {
+            client.runs.store(true, Ordering::Release);
+            wait_blocking("the command", || client.ran.load(Ordering::Acquire));
+        })
+        .await;
+        shows_full(&mut role, "turn", in_an_hour()).await;
+        if ends {
+            tokio::time::sleep(LONG_ENOUGH).await;
+            stays_where_it_is(&core, &role);
+            assert_no_launch(&core);
+            client.runs.store(false, Ordering::Release);
+        }
+        let next = last_launch(&core);
+        // The command of the first session is no work of the next one.
+        client.runs.store(false, Ordering::Release);
+        assert_resume(&next, &pair.second, &role.launch);
+        let told = told_to_go_on(&core, !ends);
+        assert_eq!(first_message(&next), Some(told.as_str()), "ends: {ends}");
+    }
+}
+
+/// A command holds a ceiling for an hour at most (accounts.md 4.4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_moved_at_a_ceiling_is_told_of_its_command_only_when_that_was_cut() {
+    for runs in [true, false] {
+        let core = looks_often("");
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let mut role = worker(&core, &mut owner, &pair, "worker").await;
+        let mut tasks = vec![
+            json!({"id": "b1", "type": "shell", "status": "running", "command": "gh run watch"}),
+        ];
+        tasks.retain(|_| runs);
+        let push = json!({"prompt": "Push and wait for the checks"});
+        role.reports("UserPromptSubmit", push).await;
+        let end = json!({"background_tasks": tasks, "session_crons": []});
+        role.reports("Stop", end).await;
+        idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+        under_lock(&core, || {
+            let earlier = "UPDATE generations
+                SET launch = json_set(launch, '$.adapter.turn.named.tasks[0].since', ?2)
+                WHERE terminal_id = ?1 AND ?3";
+            let since = now() - 60 * MINUTE;
+            let id = role.terminal["id"].as_str();
+            let changed = core.db().execute(earlier, params![id, since, runs]);
+            assert_eq!(changed.unwrap(), usize::from(runs));
+            let ceiling = "UPDATE accounts SET limit_ceiling_percent = 50 WHERE id = ?1";
+            let changed = core.db().execute(ceiling, [&pair.first.id]);
+            assert_eq!(changed.unwrap(), 1);
+        });
+        pair.first.reading(&core, 60, in_an_hour());
+        check_gates(&core, &pair.project);
+        let next = last_launch(&core);
+        assert_resume(&next, &pair.second, &role.launch);
+        let told = runs.then(|| told_to_go_on(&core, true));
+        assert_eq!(first_message(&next), told.as_deref(), "{runs}");
+    }
+}

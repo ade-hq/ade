@@ -1505,6 +1505,7 @@
                       "single_account",
                       "client_not_yet",
                       "continuation_pending",
+                      "limit_just_reached",
                       "no_session_id",
                       "no_resume",
                       "history_conflict",
@@ -4116,7 +4117,7 @@
       }
     },
     "AccountMoveLosses": {
-      "description": "What a move could not bring along or back (5.4): pending_continuation (a continuation the client had scheduled; never for moved), prompt_input (text typed but not sent).",
+      "description": "What a move could not bring along or back (5.4): pending_continuation (Claude Code may have been waiting for the reset, and that wait ended with its process), prompt_input (text typed but not sent).",
       "type": "array",
       "maxItems": 2,
       "uniqueItems": true,

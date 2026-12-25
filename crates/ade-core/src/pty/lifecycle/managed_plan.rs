@@ -728,6 +728,8 @@ pub(super) struct Apart {
     pub(super) waited: BTreeSet<String>,
     /// The try's download, which is for all of them.
     pub(super) fetch: crate::claude::managed_package::Fetch,
+    /// Set when the try left an account out only because its client did not answer.
+    pub(super) unanswered: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, or

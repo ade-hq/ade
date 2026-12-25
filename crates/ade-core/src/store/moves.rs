@@ -204,6 +204,16 @@ impl Store {
         Ok(())
     }
 
+    /// The agent that a block told of, and that kept running, needs no other account any more.
+    pub(crate) fn clear_move_block(&self, terminal: &str, at: Millis) -> Result<bool, StoreError> {
+        let cleared = self.connection.execute(
+            "UPDATE account_move_blocks SET cleared_at = ?2
+             WHERE terminal_id = ?1 AND cleared_at IS NULL",
+            params![terminal, at],
+        )?;
+        Ok(cleared > 0)
+    }
+
     /// Whether ADE moves a role of this project off a limited account by itself.
     pub(crate) fn moves_by_itself(&self, project: &str) -> Result<bool, StoreError> {
         let saved = self.project_account_plan(project)?;
