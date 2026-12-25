@@ -2,9 +2,17 @@
 // (accounts.md 3.4). Its row in the project's list and in the common one say the same.
 import { createEffect, createSignal, onSettled } from "solid-js";
 import { usePlanMode } from "../accounts/AccountPlanStatus";
-import type { Common_AdapterRole } from "../ipc/wire.generated";
+import { reportedKind } from "../accounts/clients";
+import type { AccountActions, CoreActions } from "../data/projects-source";
+import { CoreError } from "../ipc/client";
+import type {
+  Common_Account,
+  Common_AccountClient,
+  Common_AdapterRole,
+} from "../ipc/wire.generated";
 import type { Hold } from "../shell/press";
 import { strings } from "../strings";
+import { signedIn } from "../wizard/creation";
 import {
   accountName,
   createLaunchPreview,
@@ -19,10 +27,104 @@ import {
   shownArgs,
   unnamedReason,
 } from "./launch-account";
+import { useCore } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { rosterModel } from "./roster-model";
 
 export type WaitingLaunch = ReturnType<typeof createWaitingLaunch>;
+
+/** By account, the last sign-in tab opened from a card's panel. */
+const [signIns, setSignIns] = createSignal<ReadonlyMap<string, string>>(
+  new Map(),
+);
+const watched = new WeakMap<AccountActions, AccountActions>();
+
+/** The accounts as a card's panel gets them: the same, with its sign-in tabs remembered. */
+export function watchSignIns(accounts: AccountActions) {
+  const known = watched.get(accounts);
+  if (known) return known;
+  const note = (account: string, tab: unknown) => {
+    if (typeof tab === "string")
+      setSignIns((tabs) => new Map(tabs).set(account, tab));
+  };
+  const wrapped: AccountActions = {
+    ...accounts,
+    async signIn(account, track) {
+      try {
+        const tab = await accounts.signIn(account, track);
+        note(account, tab);
+        return tab;
+      } catch (error) {
+        // The tab is already running: the panel shows that one.
+        if (error instanceof CoreError && error.code === "conflict")
+          note(account, error.payload.details.terminal_id);
+        throw error;
+      }
+    },
+  };
+  watched.set(accounts, wrapped);
+  return wrapped;
+}
+
+/**
+ * The person went through a sign-in and its tab has ended. Whatever the client then says, or if it
+ * says nothing, the account is like any other nobody has checked.
+ */
+function wentThroughSignIn(core: CoreActions | undefined, account: string) {
+  const tab = signIns().get(account);
+  const state = tab ? core?.terminal(tab)?.state : undefined;
+  return state === "exited" || state === "lost" || state === "closed";
+}
+
+/** A client's accounts as they were when a card first opened its account panel. */
+const beforeAdding = new WeakMap<
+  AccountActions,
+  Map<Common_AccountClient, ReadonlySet<string>>
+>();
+
+/** Called as a card opens its panel: what comes to the client after this was added here. */
+export function rememberAccounts(
+  accounts: AccountActions,
+  client: Common_AccountClient,
+) {
+  const known = beforeAdding.get(accounts) ?? new Map();
+  beforeAdding.set(accounts, known);
+  // The first time counts: the panel opens again for the account it added.
+  if (!known.has(client))
+    known.set(
+      client,
+      new Set(
+        accounts
+          .list()
+          .filter((account) => account.client === client)
+          .map((account) => account.id),
+      ),
+    );
+}
+
+/**
+ * Added here, and its sign-in is still to be done (ADE-809). An older account nobody has checked
+ * may well be signed in and starts. So does OpenCode's, whose local models need no sign-in
+ * (accounts.md 1.5), and an account with no sign-in to offer: a key, or Antigravity.
+ */
+export function awaitsSignIn(
+  core: CoreActions | undefined,
+  accounts: AccountActions,
+  account: Common_Account,
+) {
+  const before = beforeAdding.get(accounts)?.get(account.client);
+  return (
+    !!before &&
+    !before.has(account.id) &&
+    !signedIn(account) &&
+    !wentThroughSignIn(core, account.id) &&
+    (account.client === "claude_code" ||
+      account.client === "codex" ||
+      account.client === "qwen_code") &&
+    account.kind === "subscription" &&
+    reportedKind(account.sign_in) === "subscription"
+  );
+}
 
 /** Start a saved, waiting role from any of its launch controls. */
 export function startWaitingRole(
@@ -176,9 +278,10 @@ export function createWaitingLaunch(
 
 /**
  * The launch of a row in the project's list. `asks`: the row asks for an account before the first
- * start, as the PM's always does. Another's does once the registry has none for its client and the
- * plan names none either: a role without a model of its own can start on another client's. It then
- * stays so, and the account panel outlives the account it adds. `place`: the row on the screen.
+ * start, as the PM's always does. Another's does once no account can start it: the plan names
+ * none, of any client, and the registry has none for its client, or what there is still awaits the
+ * sign-in. It then stays so, and the account panel outlives the account it adds. `place`: the row
+ * on the screen.
  */
 export function createListLaunch(
   controls: ProjectTerminalActions,
@@ -186,18 +289,21 @@ export function createListLaunch(
   hold: Hold,
   place: () => HTMLElement | undefined,
 ) {
+  const core = useCore();
   const [asks, setAsks] = createSignal(role().key === "pm");
   const launch = createWaitingLaunch(controls, role, hold, asks);
   createEffect(
     () => {
       const accounts = controls.accounts();
-      return (
-        !!accounts &&
-        !asks() &&
-        !launch.naming() &&
-        !launch.account() &&
-        !accounts.list().some((account) => account.client === role().client)
-      );
+      if (!accounts || asks() || launch.naming()) return false;
+      const named = launch.account();
+      return !accounts
+        .list()
+        .some(
+          (account) =>
+            (named ? account.id === named : account.client === role().client) &&
+            !awaitsSignIn(core, accounts, account),
+        );
     },
     (lacks) => {
       if (!lacks) return;
