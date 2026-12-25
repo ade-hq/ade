@@ -165,6 +165,13 @@ fn moving_with_resolve_hook(
     confirm_ms: u64,
     before_resolve: Option<Arc<ResolveHook>>,
 ) -> Option<(Fixture, Arc<Claude>)> {
+    moving_with(format!("move_confirm_ms = {confirm_ms}\n"), before_resolve)
+}
+
+fn moving_with(
+    lines: String,
+    before_resolve: Option<Arc<ResolveHook>>,
+) -> Option<(Fixture, Arc<Claude>)> {
     if std::env::consts::OS != "linux" {
         return None;
     }
@@ -176,7 +183,7 @@ fn moving_with_resolve_hook(
             fs::create_dir_all(&dir).unwrap();
             fs::write(
                 dir.join("config.toml"),
-                format!("reading_min_interval_ms = 1\nmove_confirm_ms = {confirm_ms}\n"),
+                format!("reading_min_interval_ms = 1\n{lines}"),
             )
             .unwrap();
         },
@@ -555,7 +562,11 @@ fn at_limit() -> Option<Setup> {
 }
 
 fn at_limit_with_resolve_hook(before_resolve: Option<Arc<ResolveHook>>) -> Option<Setup> {
-    let (mut fixture, claude) = moving_with_resolve_hook(120_000, before_resolve)?;
+    at_limit_in(moving_with_resolve_hook(120_000, before_resolve))
+}
+
+fn at_limit_in(moving: Option<(Fixture, Arc<Claude>)>) -> Option<Setup> {
+    let (mut fixture, claude) = moving?;
     let source = fixture.account();
     let (target, target_home) = fixture.mv_account("claude-second", "none");
     let first = fixture.start();
@@ -1204,6 +1215,30 @@ fn a_copy_that_is_newer_than_the_stored_reading_counts_for_a_move() {
     setup.claude.says(&setup.target_home, Usage::Copy);
     setup.fixture.mv_reading(&setup.target, 10, 8 * 60);
     assert_eq!(setup.start_move()["state"], "waiting_turn_end");
+}
+
+/// A client without an answer can be renewing the sign-in. So nothing runs beside it, and the room
+/// that a stored reading still shows does not count.
+#[test]
+fn a_move_by_hand_to_an_account_with_a_silent_client_is_refused() {
+    let lines = "move_confirm_ms = 120000\nvendor_command_timeout_ms = 3000\n";
+    let Some(mut setup) = at_limit_in(moving_with(lines.into(), None)) else {
+        return;
+    };
+    let (target, home) = (setup.target.clone(), setup.target_home.clone());
+    let generation = setup.generation();
+    setup.fixture.mv_reading(&target, 10, 3 * 60);
+    let ran = setup.claude.statuses(&home);
+    let hold = setup.claude.hold(&home, Held::Usage);
+    let reply = setup.fixture.mv_move(&setup.first, generation, &target);
+    let skipped = failed(reply, "no_move_target", false)["skipped"].clone();
+    let refused = json!({"account_id": target, "reason": "reading_unknown"});
+    assert_eq!(skipped, refused);
+    assert!(hold.reached(), "the client was asked");
+    assert_eq!(setup.claude.statuses(&home), ran);
+    assert_eq!(setup.fixture.mv_tab(&setup.tab())["state"], "running");
+    assert_eq!(setup.claude.launches(), 1);
+    hold.release();
 }
 
 /// The client that answered from its copy can still be renewing the sign-in, and ends soon.
