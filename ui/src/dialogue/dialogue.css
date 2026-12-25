@@ -573,8 +573,13 @@
   min-block-size: 2.75rem;
 }
 
-.previous-messages .managed-actions {
-  grid-column: 1 / -1;
+.previous-messages li:has(> .managed-actions) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.previous-messages .managed-actions > span {
+  flex-basis: 100%;
 }
 
 .previous-messages li > span {
@@ -590,7 +595,8 @@
   }
 
   .managed-waiting li[data-previous] > span,
-  .previous-messages li > span {
+  .previous-messages li > span,
+  .previous-messages .managed-actions {
     grid-column: 1 / -1;
   }
 }

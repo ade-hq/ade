@@ -2113,7 +2113,8 @@ export const en = {
         previous: "From earlier sessions",
         previousHint:
           "In a new session the agent can’t see the previous conversation. Choose what to send.",
-        previousCount: (count: number) => `From earlier sessions: ${count}`,
+        previousCount: (count: number) =>
+          `Unsent messages from past sessions: ${count}`,
         copyWaiting: "Copy",
         removeWaiting: "Remove",
         confirmRemove:

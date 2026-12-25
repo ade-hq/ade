@@ -671,13 +671,21 @@ for (const locale of ["ru", "en"] as const) {
           true,
         );
         const list = terminal.locator(".previous-messages");
-        await list.locator("summary").click();
+        await list
+          .getByText("Неотправленные сообщения из прошлых сессий: 1")
+          .click();
         await list.getByRole("button", { name: "Убрать", exact: true }).click();
         await expect(
           list.getByText(
             "Убрать сообщение из очереди? Вернуть его будет нельзя.",
           ),
         ).toBeVisible();
+        await expect(
+          list.getByRole("button", { name: "Отмена" }),
+        ).toBeInViewport({ ratio: 1 });
+        await expect(
+          list.getByRole("button", { name: "Убрать сообщение" }),
+        ).toBeInViewport({ ratio: 1 });
         await shot(terminal, {
           path: info.outputPath(`ade-796-terminal-ru-${width}.png`),
           animations: "disabled",
@@ -1005,7 +1013,9 @@ test(
       true,
     );
     const list = page.locator(".previous-messages");
-    await list.getByText("Из прошлых сессий: 1").click();
+    await list
+      .getByText("Неотправленные сообщения из прошлых сессий: 1")
+      .click();
     await list.getByRole("button", { name: "Скопировать" }).click();
     await expect(list.getByText("Скопировано")).toBeVisible();
     expect(await page.evaluate(() => sessionStorage.getItem("copied"))).toBe(

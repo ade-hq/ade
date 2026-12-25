@@ -95,52 +95,85 @@ export function PreviousMessages(props: {
         <summary>{text.previousCount(messages().length)}</summary>
         <ul class="managed-waiting">
           <For each={messages()} keyed={(item) => item.id}>
-            {(item) => (
-              <li>
-                <span id={`${prefix}-${item().id}`}>
-                  {item().full_text ?? item().text}
-                  {item().cut && !item().full_text ? "…" : ""}
-                </span>
-                <button
-                  type="button"
-                  class="quiet"
-                  aria-describedby={`${prefix}-${item().id}`}
-                  onClick={() => void copy(item())}
-                >
-                  {text.copyWaiting}
-                </button>
-                <button
-                  type="button"
-                  class="quiet"
-                  aria-describedby={`${prefix}-${item().id}`}
-                  disabled={busy()}
-                  onClick={() => setRemoving(item().id)}
-                >
-                  {text.removeWaiting}
-                </button>
-                <Show when={removing() === item().id}>
-                  <div class="managed-actions">
-                    <span>{text.confirmRemove}</span>
-                    <button
-                      type="button"
-                      class="quiet"
-                      disabled={busy()}
-                      onClick={() => setRemoving(undefined)}
-                    >
-                      {text.cancel}
-                    </button>
-                    <button
-                      type="button"
-                      class="quiet"
-                      disabled={busy()}
-                      onClick={() => void read(item().id)}
-                    >
-                      {text.confirm}
-                    </button>
-                  </div>
-                </Show>
-              </li>
-            )}
+            {(item) => {
+              let remove: HTMLButtonElement | undefined;
+              let cancel: HTMLButtonElement | undefined;
+
+              function ask() {
+                setRemoving(item().id);
+                queueMicrotask(() => {
+                  if (!cancel?.isConnected) return;
+                  cancel.parentElement?.scrollIntoView({ block: "nearest" });
+                  cancel.focus({ preventScroll: true });
+                });
+              }
+
+              function keep() {
+                setRemoving(undefined);
+                queueMicrotask(() => {
+                  if (remove?.isConnected) remove.focus();
+                });
+              }
+
+              return (
+                <li>
+                  <span id={`${prefix}-${item().id}`}>
+                    {item().full_text ?? item().text}
+                    {item().cut && !item().full_text ? "…" : ""}
+                  </span>
+                  <Show
+                    when={removing() === item().id}
+                    fallback={
+                      <>
+                        <button
+                          type="button"
+                          class="quiet"
+                          aria-describedby={`${prefix}-${item().id}`}
+                          onClick={() => void copy(item())}
+                        >
+                          {text.copyWaiting}
+                        </button>
+                        <button
+                          ref={(button) => {
+                            remove = button;
+                          }}
+                          type="button"
+                          class="quiet"
+                          aria-describedby={`${prefix}-${item().id}`}
+                          disabled={busy()}
+                          onClick={ask}
+                        >
+                          {text.removeWaiting}
+                        </button>
+                      </>
+                    }
+                  >
+                    <div class="managed-actions">
+                      <span>{text.confirmRemove}</span>
+                      <button
+                        ref={(button) => {
+                          cancel = button;
+                        }}
+                        type="button"
+                        class="quiet"
+                        disabled={busy()}
+                        onClick={keep}
+                      >
+                        {text.cancel}
+                      </button>
+                      <button
+                        type="button"
+                        class="quiet"
+                        disabled={busy()}
+                        onClick={() => void read(item().id)}
+                      >
+                        {text.confirm}
+                      </button>
+                    </div>
+                  </Show>
+                </li>
+              );
+            }}
           </For>
         </ul>
         <Show when={notice()}>

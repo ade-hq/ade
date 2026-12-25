@@ -2111,7 +2111,8 @@ export const ru: typeof en = {
         previous: "Из прошлых сессий",
         previousHint:
           "В новой сессии агент не видит прошлый разговор. Выберите, что ему отправить.",
-        previousCount: (count: number) => `Из прошлых сессий: ${count}`,
+        previousCount: (count: number) =>
+          `Неотправленные сообщения из прошлых сессий: ${count}`,
         copyWaiting: "Скопировать",
         removeWaiting: "Убрать",
         confirmRemove: "Убрать сообщение из очереди? Вернуть его будет нельзя.",
