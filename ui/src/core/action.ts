@@ -39,6 +39,8 @@ export function createAction(core: CoreActions | undefined): Action {
     began: CoreClient | undefined;
     /** Untrue or needless once there is a connection again. */
     passes: boolean;
+    /** The page has shown since then that it is not connected. */
+    away: boolean;
   } | null>(null);
   // «Нет связи» is untrue once there is a connection again (ADE-658). What had
   // gone out may have been done: unless the page shows it, that line stays
@@ -48,7 +50,13 @@ export function createAction(core: CoreActions | undefined): Action {
       const failed = error();
       if (!failed?.passes) return false;
       const now = core?.terminalClient();
-      return now !== undefined && now !== failed.began;
+      if (now === undefined) return false;
+      if (now !== failed.began) return true;
+      // The same connection may prove to live after it was in doubt (ADE-676).
+      // One that breaks may refuse a press while the page still calls it live.
+      const live = core?.connection().state === "live";
+      if (!live) failed.away = true;
+      return live && failed.away;
     },
     (connected) => {
       if (connected) setError(null);
@@ -82,6 +90,7 @@ export function createAction(core: CoreActions | undefined): Action {
           setError({
             cause,
             began,
+            away: false,
             passes:
               neverSent(cause) || (outcome === "shown" && cutShort(cause)),
           });

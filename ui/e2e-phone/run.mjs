@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { startRealCore } from "./core.mjs";
+import { startLink } from "./link.mjs";
 
 const [fixtureBinary, project, build, coreBinary, suite] =
   process.argv.slice(2);
@@ -18,6 +19,7 @@ const suites = [
   "size-owner",
   "control",
   "owner-pages",
+  "return",
 ];
 if (
   !fixtureBinary ||
@@ -26,7 +28,7 @@ if (
   (suite !== undefined && (!suites.includes(suite) || !coreBinary))
 )
   throw new Error(
-    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control|owner-pages]]",
+    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control|owner-pages|return]]",
   );
 
 const site = resolve(".tmp/phone-site");
@@ -41,6 +43,8 @@ const contentTypes = {
 };
 
 let core;
+/** ADE-676: the phone's way to the relay, where a test cuts it. */
+let link;
 const server = createServer(async (request, response) => {
   try {
     const pathname = decodeURIComponent(
@@ -52,6 +56,15 @@ const server = createServer(async (request, response) => {
       core
     ) {
       await core.revoke();
+      response.writeHead(204).end();
+      return;
+    }
+    if (request.method === "POST" && pathname === "/_phone-e2e/link" && link) {
+      const { searchParams } = new URL(request.url, "http://localhost");
+      const cut = searchParams.get("cut");
+      const trip = searchParams.get("round-trip");
+      if (trip !== null) link.setRoundTrip(Number(trip));
+      if (cut !== null) link.cut(cut);
       response.writeHead(204).end();
       return;
     }
@@ -245,6 +258,7 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
+  if (!coreBinary || suite === "return") link = await startLink(relay);
   if (coreBinary) {
     core = await startRealCore(coreBinary, origin, relay, {
       accounts:
@@ -268,7 +282,8 @@ try {
         ...(suite ? { suite } : {}),
       }
     : { endpoint, secret };
-  await writeFile(input, JSON.stringify({ origin, relay, build, ...pairing }), {
+  const phone = { origin, relay: link?.origin ?? relay, build, ...pairing };
+  await writeFile(input, JSON.stringify(phone), {
     mode: 0o600,
   });
   const test = spawn(
@@ -290,6 +305,7 @@ try {
   ready.close();
   fixture.kill();
   server.close();
+  link?.close();
   await core?.close();
   await rm(input, { force: true });
 }

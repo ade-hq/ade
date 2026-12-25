@@ -1,8 +1,10 @@
+use std::cell::{Cell, RefCell};
+
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey,
+    Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey, Watcher as _,
     endpoint::{Connection, RecvStream, RelayMode, SendStream, presets::Minimal},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use wasm_bindgen::{JsError, prelude::wasm_bindgen};
 use wasm_bindgen_futures::spawn_local;
 
@@ -10,8 +12,13 @@ const ALPN: &[u8] = b"adehq/core/1";
 
 #[wasm_bindgen]
 pub struct PhoneEndpoint {
-    endpoint: Endpoint,
+    /// None once the page has closed it.
+    endpoint: RefCell<Option<Endpoint>>,
     relay: RelayUrl,
+    /// Ends the dial under way.
+    stop: Notify,
+    /// A connection to the core was up, so the core has to hear of its end.
+    connected: Cell<bool>,
 }
 
 #[wasm_bindgen]
@@ -40,25 +47,43 @@ impl PhoneEndpoint {
             .bind()
             .await
             .map_err(|_| JsError::new("Could not start phone endpoint"))?;
-        Ok(Self { endpoint, relay })
+        Ok(Self {
+            endpoint: RefCell::new(Some(endpoint)),
+            relay,
+            stop: Notify::new(),
+            connected: Cell::new(false),
+        })
     }
 
     pub async fn connect(&self, endpoint_id: &str) -> Result<PhoneStream, JsError> {
         let remote: EndpointId = endpoint_id
             .parse()
             .map_err(|_| JsError::new("Invalid core endpoint id"))?;
-        let connection = self
+        let endpoint = self
             .endpoint
-            .connect(
-                EndpointAddr::new(remote).with_relay_url(self.relay.clone()),
-                ALPN,
-            )
-            .await
-            .map_err(|_| JsError::new("Could not connect to ADE"))?;
-        let (send, receive) = connection
-            .open_bi()
-            .await
-            .map_err(|_| JsError::new("Could not open ADE stream"))?;
+            .borrow()
+            .clone()
+            .ok_or_else(|| JsError::new("Phone endpoint is closed"))?;
+        let dial = async {
+            let connection = endpoint
+                .connect(
+                    EndpointAddr::new(remote).with_relay_url(self.relay.clone()),
+                    ALPN,
+                )
+                .await
+                .map_err(|_| JsError::new("Could not connect to ADE"))?;
+            let (send, receive) = connection
+                .open_bi()
+                .await
+                .map_err(|_| JsError::new("Could not open ADE stream"))?;
+            Ok::<_, JsError>((connection, send, receive))
+        };
+        let (connection, send, receive) = tokio::select! {
+            biased;
+            () = self.stop.notified() => return Err(JsError::new("Phone endpoint is closed")),
+            dialled = dial => dialled?,
+        };
+        self.connected.set(true);
         Ok(PhoneStream {
             connection,
             send: Mutex::new(send),
@@ -66,9 +91,37 @@ impl PhoneEndpoint {
         })
     }
 
+    /// Resolves once iroh has lost its connection to the relay, which it then dials again by
+    /// itself, or once the endpoint is gone.
+    pub async fn relay_lost(&self) {
+        let status = self
+            .endpoint
+            .borrow()
+            .as_ref()
+            .map(Endpoint::home_relay_status);
+        let Some(mut status) = status else { return };
+        // The list is empty until iroh has chosen the relay, which says nothing of a loss.
+        while status.get().iter().all(|relay| relay.is_connected()) {
+            if status.updated().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// A connection that was up is closed in good order. A dial is dropped at once: iroh's own
+    /// close waits up to 3 s for the unfinished handshake and goes on dialling the relay
+    /// meanwhile, and the relay delivers only to the newest socket of a key. The dropped dial
+    /// would silence the phone's other connection (ADE-676).
     pub fn close(&self) {
-        let endpoint = self.endpoint.clone();
-        spawn_local(async move { endpoint.close().await });
+        let Some(endpoint) = self.endpoint.take() else {
+            return;
+        };
+        if self.connected.get() {
+            spawn_local(async move { endpoint.close().await });
+        } else {
+            // The dial holds the other handle; without both iroh stops all its tasks.
+            self.stop.notify_one();
+        }
     }
 }
 

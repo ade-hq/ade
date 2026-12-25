@@ -165,6 +165,12 @@ export interface CoreSource extends ProjectsSource {
   liveRoles?(projectId: string): readonly Common_AdapterRole[] | null;
   projectCi(projectId: string): Promise<Result<"project.ci">>;
   projectCiUpdates(): ReadonlyMap<string, Projects_ci_status>;
+  /**
+   * The page has come back and its connection has not answered yet (ADE-676):
+   * the pages show it as connecting and a press is refused. Nothing is closed,
+   * and `false` takes it back.
+   */
+  doubt(on: boolean): void;
   /** Connects; the window calls it after it reported ready. */
   start(): void;
   stop(): void;
@@ -266,6 +272,14 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     state: "connecting",
     last: null,
   });
+  const [doubted, setDoubted] = createSignal(false);
+  /** What the pages see: a live connection in doubt is one that connects. */
+  const seen = (): CoreConnection => {
+    const now = connection();
+    return now.state === "live" && doubted()
+      ? { state: "connecting", last: null }
+      : now;
+  };
   const [startupStore, setStartupStore] = createSignal<StoreStartup | null>(
     null,
   );
@@ -585,6 +599,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
             ? ended
             : problem;
         connected?.close();
+        setDoubted(false);
         dropAhead();
         if (client === connected) client = undefined;
         // The replacement did start, and then it failed: that is a window
@@ -876,7 +891,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         creation_id: creationId,
       });
     },
-    live: () => connection().state === "live",
+    live: () => seen().state === "live",
     roleControl,
     async outcome(opId) {
       return (await live().request("operation.get", { op_id: opId })).operation;
@@ -1004,7 +1019,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       return messages.find((message) => message.id === id) ?? null;
     },
     liveRoles,
-    connection,
+    connection: seen,
     coreState() {
       const startup = startupStore();
       if (startup) return startup.core;
@@ -1296,6 +1311,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     listProjects: () => whenLive(() => projectList(store.projects())),
     listWorktrees: (projectId) =>
       whenLive(() => projectWorktrees(store.worktrees(), projectId)),
+    doubt(on) {
+      client?.hold(on);
+      setDoubted(on && client !== undefined);
+    },
     start() {
       if (started) return;
       started = true;

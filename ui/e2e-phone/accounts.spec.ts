@@ -148,6 +148,8 @@ async function openDetails(item: Locator) {
   const toggle = item.getByRole("button", { name: /^Подробнее: / });
   if ((await toggle.getAttribute("aria-expanded")) !== "true")
     await toggle.click();
+  // Whether the button took the press, apart from what the details then show.
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
 }
 
 async function openCreate(section: Locator) {

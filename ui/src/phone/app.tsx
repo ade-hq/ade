@@ -17,7 +17,15 @@ import "../styles.css";
 export const phoneMountVersion = 1;
 
 export const { mountPhoneApp, openPhoneApp } = createPhoneApp({
-  connect: (core, key, early) => remoteSession(irohCarrier(core, key), early),
+  link(core, key) {
+    const carrier = irohCarrier(core, key);
+    return {
+      dial: carrier.dial,
+      connect: (early) => remoteSession(carrier, early),
+      onLost: carrier.onLost,
+      close: carrier.close,
+    };
+  },
   lastWelcome: readWelcome,
   keepWelcome,
   render(root, source, path) {

@@ -67,6 +67,67 @@ const EARLY: ReadonlySet<Operation> = new Set<Operation>([
   "account.resolve",
 ]);
 
+/**
+ * What a press of the pages does without an `op_id`. While nobody knows whether
+ * the connection lives (`hold`), these and every operation with an `op_id` are
+ * refused; reads go on, since one that is refused would not be asked again if
+ * the connection turns out to live. An operation missing here goes out, and if
+ * the connection has ended its outcome is not known. `dialogue.turn` also asks
+ * for its state, every second.
+ */
+const ACTS: ReadonlySet<Operation> = new Set<RequestOperation>([
+  "account.import.cancel",
+  "account.import.confirm",
+  "account.own_skills.set",
+  "account.plan.set",
+  "account.profile.cancel",
+  "account.project.set",
+  "account.projection.apply",
+  "account.projection.resolve",
+  "account.set_default",
+  "account.update",
+  "agent.answer",
+  "control.approval.decide",
+  "control.overage.set",
+  "control.session.end",
+  "control.session.open",
+  "core.cancel_window_close",
+  "core.dismiss_restore_summary",
+  "core.reload_environment",
+  "core.set_autostart",
+  "core.set_close_behavior",
+  "core.set_folder_trust",
+  "core.set_projects_root",
+  "device.pair",
+  "device.revoke",
+  "dialogue.configure_codex",
+  "dialogue.turn",
+  "lan.configure",
+  "lan.pairing_code",
+  "local_models.action",
+  "meeting.cancel",
+  "meeting.delete",
+  "meeting.edit",
+  "meeting.import",
+  "notifications.configure",
+  "notifications.connect_telegram",
+  "notifications.disconnect_telegram",
+  "owner_pages.import_cancel",
+  "project.creation_dismiss",
+  "project.set_agent_mode",
+  "remote.pair",
+  "remote.pairing_offer",
+  "role.apply_permission_default",
+  "role.recovery.set",
+  "role.set_control",
+  "role.set_profile",
+  "role.set_sandbox",
+  "settings.set",
+  "task.policy.set",
+  "terminal.input",
+  "worktree.pin",
+]);
+
 /** A return to a core that is known: its first reads go out behind the hello. */
 export interface EarlyReads {
   /** The welcome before this one; it stands until the new one is here. */
@@ -78,7 +139,7 @@ export interface EarlyReads {
 }
 
 /** How long the core may take from an open connection to its `welcome`. */
-const WELCOME_BOUND_MS = 15_000;
+export const WELCOME_BOUND_MS = 15_000;
 
 type EventFrame =
   Wire["streamEvent"] | Wire["subscriptionEvent"] | Wire["lagged"];
@@ -158,6 +219,7 @@ export class CoreClient {
   private negotiated?: Wire["welcome"];
   private early?: EarlyReads;
   private failure?: Error;
+  private held = false;
   private sends = Promise.resolve();
   private nextId = 0;
   private readonly pending = new Map<number, Pending>();
@@ -278,6 +340,14 @@ export class CoreClient {
     this.fail(new ClosedHere("Core connection closed by client"));
   }
 
+  /**
+   * While held, a press is refused at once and has not gone out: nobody knows
+   * whether the connection lives. Reads and the core's events go on (ADE-676).
+   */
+  hold(held: boolean) {
+    this.held = held;
+  }
+
   /** Apply attach/subscribe responses before the next frame can be delivered. */
   request<K extends RequestOperation>(
     op: K,
@@ -307,6 +377,8 @@ export class CoreClient {
     accept?: Listener<Result<K>>,
   ): Promise<Result<K>> {
     if (this.failure) return Promise.reject(unanswered(this.failure, false));
+    if (this.held && (opId !== undefined || ACTS.has(op)))
+      return Promise.reject(new ClosedHere("The core does not answer"));
     if (!this.negotiated && (opId !== undefined || !EARLY.has(op)))
       return Promise.reject(
         new Error(`${op} has to wait for the core's welcome`),
