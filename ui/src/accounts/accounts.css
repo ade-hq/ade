@@ -217,7 +217,6 @@
   /* The button's box reaches 12px or so below its line: this keeps it off the
      card under the head. It stands in every state, so it moves nothing. */
   .accounts:not(.wizard-setup) .accounts-client-head {
-    margin-block-end: calc(var(--space-1) * 1.5);
   }
 }
 
