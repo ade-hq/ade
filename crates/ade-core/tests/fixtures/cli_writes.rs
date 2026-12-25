@@ -232,6 +232,13 @@ fn a_pm_starts_a_missing_or_waiting_lead_with_lead_rights() {
         }
         let reply = answer(&root, title);
         assert_eq!(reply["status"], 0, "{reply}");
+        if approval.is_some() {
+            assert!(
+                reply["stderr"].as_str().unwrap().lines().any(|line| line
+                    == "ade: waiting for the owner to approve agent.start. If this command ends first, tell the owner that the request waits in adehq, and after the approval run exactly the same command again; a changed text or brief is a new request."),
+                "{reply}"
+            );
+        }
         let started: Value =
             serde_json::from_str(reply["stdout"].as_str().unwrap().lines().last().unwrap())
                 .unwrap();

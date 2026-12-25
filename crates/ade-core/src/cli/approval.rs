@@ -44,7 +44,9 @@ pub(super) async fn call(
                     return Err(failure);
                 };
                 if !announced {
-                    eprintln!("ade: waiting for the owner to approve {op}");
+                    eprintln!(
+                        "ade: waiting for the owner to approve {op}. If this command ends first, tell the owner that the request waits in adehq, and after the approval run exactly the same command again; a changed text or brief is a new request."
+                    );
                     announced = true;
                 }
                 approval_id = wait(client, op, &id, deadline, failure).await?;
