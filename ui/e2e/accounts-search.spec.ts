@@ -343,6 +343,46 @@ for (const [width, height] of [
 
       // A version that does not fit opens on a press, and by keyboard.
       if (width !== 390) return;
+
+      // The button's frame crosses into the box of «⋯» on the name's line. A
+      // press there is the button's, and the middle of «⋯» is still its own.
+      const hit = await screen
+        .locator(
+          'section.accounts-client[data-client="claude_code"] .accounts-client-head',
+        )
+        .evaluate((head) => {
+          const button = head.querySelector(".accounts-install > button");
+          const menu = head.querySelector(".more-menu-toggle");
+          if (!button || !menu) throw new Error("Not on the page");
+          button.scrollIntoView({ block: "center" });
+          const seen = button.getBoundingClientRect();
+          const under = menu.getBoundingClientRect();
+          const inBoth =
+            (Math.max(seen.left, under.left) +
+              Math.min(seen.right, under.right)) /
+            2;
+          return {
+            crossed:
+              seen.left < under.right &&
+              under.left < seen.right &&
+              seen.top + 2 < under.bottom,
+            upperEdge: button.contains(
+              document.elementFromPoint(inBoth, seen.top + 2),
+            ),
+            middleOfMenu: menu.contains(
+              document.elementFromPoint(
+                under.x + under.width / 2,
+                under.y + under.height / 2,
+              ),
+            ),
+          };
+        });
+      expect(hit).toEqual({
+        crossed: true,
+        upperEdge: true,
+        middleOfMenu: true,
+      });
+
       const version = screen.getByRole("button", {
         name: longSentence,
         exact: true,
@@ -424,58 +464,3 @@ test(
     });
   },
 );
-
-// Probe only: geometry and frames at more widths. Not part of the change.
-for (const [width, height] of [
-  [360, 780],
-  [375, 812],
-  [390, 844],
-  [800, 600],
-  [830, 600],
-  [880, 700],
-  [1024, 768],
-  [1200, 800],
-  [1440, 900],
-] as const)
-  test(`probe ${String(width)}`, { tag: "@webkit" }, async ({ page }, info) => {
-    const { screen } = await openMixed(page, width, height);
-    const measure = () =>
-      screen.evaluate((root) =>
-        [...root.querySelectorAll("section.accounts-client")].map((section) => {
-          const box = (element: Element) => {
-            const r = element.getBoundingClientRect();
-            return [r.x, r.y, r.width, r.height].map((n) => +n.toFixed(2));
-          };
-          const head = section.querySelector(".accounts-client-head")!;
-          return {
-            client: section.getAttribute("data-client"),
-            card: box(section),
-            head: box(head),
-            parts: [...head.querySelectorAll("h4, a, button, span")].map(
-              (e) =>
-                `${e.tagName}:${(e.textContent ?? "").slice(0, 14)}:${box(e).join(",")}`,
-            ),
-            rows: [...section.querySelectorAll(".account-toggle")].map(box),
-          };
-        }),
-      );
-    const log = async (when: string) =>
-      console.log(
-        `ADE815 ${String(width)} ${when} ${JSON.stringify(await measure())}`,
-      );
-    await log("before");
-    await shot(page, {
-      path: info.outputPath(`probe-before-${String(width)}.png`),
-      fullPage: true,
-    });
-    await releaseAnswers(page);
-    await expect(
-      screen.getByText("Не установлен", { exact: true }),
-    ).toHaveCount(2);
-    await page.waitForTimeout(500);
-    await log("after");
-    await shot(page, {
-      path: info.outputPath(`probe-after-${String(width)}.png`),
-      fullPage: true,
-    });
-  });

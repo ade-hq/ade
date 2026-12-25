@@ -25,6 +25,7 @@ interface Scenario {
   found?: "claude.ai" | "api_key";
   /** Its first two checks fail, or its check waits for `answered`. */
   checks?: "fail first" | "wait";
+  long?: string;
 }
 
 type Setup = FixtureBuild & { scenario: Scenario };
@@ -162,7 +163,7 @@ function coreBridge(setup: Setup) {
       client,
       installed,
       program: installed ? `/home/owner/.local/bin/${client}` : null,
-      version: null,
+      version: setup.scenario.long ?? null,
       home_variable: null,
       default_home: `/home/owner/.${client}`,
       multi_account: client !== "antigravity",
@@ -794,3 +795,37 @@ test("a plan that failed while an account was missing is asked again once the ac
   // One change, one question: the failure itself asked nothing.
   expect(await asked(page, "project.plan")).toHaveLength(plans + 1);
 });
+
+for (const width of [390, 600, 640, 680, 720])
+  test(
+    `probe wizard ${String(width)}`,
+    { tag: "@webkit" },
+    async ({ page }, info) => {
+      const box = await openPlan(page, width, {
+        installed: true,
+        account: false,
+        long: `2.1.0-nightly.${"1234567890".repeat(5)}`,
+      });
+      await box.getByRole("button", { name: "Добавить аккаунт" }).click();
+      const accounts = box.getByRole("region", {
+        name: "Аккаунты Claude Code",
+      });
+      await expect(accounts.locator(".accounts-install")).toContainText(
+        "Установлен",
+      );
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await page.waitForTimeout(500);
+      const found = await accounts.evaluate((root) =>
+        [
+          ...root.querySelectorAll(
+            ".accounts-client, .accounts-client-head h4, .accounts-install",
+          ),
+        ].map((e) => {
+          const r = e.getBoundingClientRect();
+          return `${e.tagName}.${e.className}:${[r.x, r.y, r.width, r.height].map((n) => +n.toFixed(2)).join(",")}`;
+        }),
+      );
+      console.log(`ADE815W ${String(width)} ${found.join(" | ")}`);
+      await frame(page, info, "probe-wizard");
+    },
+  );
