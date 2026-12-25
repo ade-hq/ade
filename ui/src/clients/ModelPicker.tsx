@@ -76,17 +76,11 @@ export function ModelPicker(props: {
   live?: ReturnType<typeof createModelOptions> & { hold?: Hold };
   anchored?: boolean;
   onCustom?: (custom: boolean) => void;
-  /**
-   * ADE-817: for a form where «Default» starts nothing. With no models to list, the identifier is
-   * typed at once, with this line under it, and no list or footer stands beside it.
-   */
-  typedHint?: string;
 }) {
   const modelId = createUniqueId();
   const customId = createUniqueId();
   const effortId = createUniqueId();
   const planId = createUniqueId();
-  const typedHintId = createUniqueId();
   const [typing, setEditing] = createSignal(false);
   const editing = () => typing() && !props.planned;
   const chosen = () => (props.planned ? "" : props.model);
@@ -111,8 +105,6 @@ export function ModelPicker(props: {
     !props.live || source() ? options() : undefined;
   const models = () => sourcedOptions()?.models ?? [];
   const defaultModel = () => sourcedOptions()?.default_model;
-  const typedOnly = () =>
-    props.typedHint !== undefined && models().length === 0;
   const canRefresh = () =>
     !!props.live &&
     !!catalog()?.refreshable &&
@@ -244,35 +236,8 @@ export function ModelPicker(props: {
     const model = namedDefault();
     return model ? text.namedDefault(modelName(model)) : text.default;
   };
-  const identifier = (describedBy?: string) => (
-    <input
-      ref={(element) => (input = element)}
-      id={customId}
-      class="role-input"
-      name={props.modelName}
-      value={chosen()}
-      maxlength={200}
-      autocomplete="off"
-      autocapitalize="off"
-      spellcheck={false}
-      required
-      disabled={disabled()}
-      aria-describedby={describedBy}
-      onInput={(event) => props.onModel(event.currentTarget.value)}
-    />
-  );
-  /** The identifier alone, under its own name. */
-  const typed = () => (
-    <div class="single-agent-field">
-      <label for={customId}>{text.custom}</label>
-      {identifier(typedHintId)}
-      <small id={typedHintId} class="muted">
-        {props.typedHint}
-      </small>
-    </div>
-  );
   return (
-    <Show when={!typedOnly()} fallback={typed()}>
+    <>
       <div class="single-agent-field">
         <label for={modelId}>{text.model}</label>
         <Dropdown
@@ -342,7 +307,20 @@ export function ModelPicker(props: {
         </Show>
         <Show when={editing()}>
           <label for={customId}>{text.custom}</label>
-          {identifier()}
+          <input
+            ref={(element) => (input = element)}
+            id={customId}
+            class="role-input"
+            name={props.modelName}
+            value={chosen()}
+            maxlength={200}
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck={false}
+            required
+            disabled={disabled()}
+            onInput={(event) => props.onModel(event.currentTarget.value)}
+          />
         </Show>
         <Show when={!editing() && props.modelName}>
           <input type="hidden" name={props.modelName} value={chosen()} />
@@ -382,6 +360,6 @@ export function ModelPicker(props: {
           />
         </div>
       </Show>
-    </Show>
+    </>
   );
 }

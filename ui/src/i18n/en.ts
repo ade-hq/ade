@@ -1613,9 +1613,6 @@ export const en = {
     other: "Other model…",
     notListed: "not in this account's list",
     custom: "Model ID",
-    /** The line under an identifier typed where no list exists (ADE-817). */
-    identifierForm:
-      "Provider and model with a slash, for example anthropic/claude-sonnet-5-6.",
     samePrice: "Same price",
     free: "Free",
     paid: "Paid, default is free",
