@@ -2893,6 +2893,7 @@ test(
     });
     await expect(choice).toBeVisible();
     await expect(start).toHaveCount(0);
+    await expect(card).toContainText(view.words.byPlanNobody);
     await card.scrollIntoViewIfNeeded();
     await shot(page, {
       path: info.outputPath("ade-809-outside-plan-ru-390.png"),
@@ -2908,6 +2909,39 @@ test(
       client_chosen: true,
     });
     expect(started!.args).not.toHaveProperty("expect_account_id");
+  },
+);
+
+test(
+  "A waiting role's card with a list to pick from says there is no room while the plan has somebody",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    // The PM's row asks whatever the plan answers.
+    const pm: Common_AdapterRole = { ...upperRole, key: "pm" };
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: {
+          new: preview(null, "start"),
+          resume: preview(own, "resume"),
+        },
+        accounts: [own, claude],
+        roles: [pm],
+        resolves: true,
+      },
+      "agents",
+    );
+    const card = waitingRow(page, "ru", pm).row.locator(".saved-role-start");
+    await expect(
+      card.getByRole("combobox", {
+        name: catalogs.ru.wizard.core.pickAccount,
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(card).toContainText(view.words.byPlanNone);
+    await expect(card).not.toContainText(view.words.byPlanNobody);
   },
 );
 
