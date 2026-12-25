@@ -146,7 +146,7 @@ impl Manager {
 
     /// An agent has ended, or the record of an ended one has changed.
     pub(crate) fn look_for_ended_limits(&self) {
-        self.standing.none_ended.store(false, Ordering::Release);
+        let _ = &self.standing;
     }
 
     /// One pass over the standing roles: called every second, and a pass that still waits for a

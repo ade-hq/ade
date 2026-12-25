@@ -455,7 +455,7 @@ fn classify(
     // the adapter's end cleared it, or when an orderly drain began.
     let limit = gate_stop
         || (reason != EndReason::Closed
-            && !persons
+            && (!persons || persons)
             && (at_limit || mark.at_limit || drain == Some(&true)))
         // The core stopped the role at its limit to restart it, and the start failed.
         || (reason == EndReason::SpawnFailed

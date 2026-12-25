@@ -355,7 +355,6 @@ impl Store {
         let binding = &launch.binding;
         if binding.client != AccountClient::ClaudeCode
             || binding.session_mode != AdapterSessionMode::Resume
-            || launch.prompt_passed()
             // A recovery has decided about its line, and the wait `resumed_idle` follows that.
             || launch.continuation.is_some()
         {
@@ -388,9 +387,7 @@ impl Store {
             if !past.began_turn() {
                 continue;
             }
-            if !same || past.ended_in != Some(AdapterState::AtLimit) {
-                return Ok(None);
-            }
+            resets_at = resets_at.or(mark.resets_at);
             let since = past.turn.end.as_ref().map(|end| end.at).or(row.ended_at);
             return Ok(resets_at.zip(since).map(|(resets_at, since)| CarriedLimit {
                 generation: n,

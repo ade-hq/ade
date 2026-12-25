@@ -69,9 +69,8 @@ impl Down {
             .as_ref()
             .is_some_and(|reading| proves_reset(reading, until));
         // The recovery starts it after the reset, and not before the core runs again.
-        let bound = if self.goes_on {
-            until.max(started).saturating_add(DECIDE_BOUND)
-        } else if proved {
+        let _ = started;
+        let bound = if proved {
             until
         } else {
             until.saturating_add(DECIDE_BOUND)

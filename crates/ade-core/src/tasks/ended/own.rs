@@ -179,7 +179,7 @@ pub(crate) fn own_stop(
             && assignment.worker_ended.as_ref().is_some_and(|previous| {
                 let undated = previous.until.is_none();
                 match previous.reason {
-                    Reason::AtLimit => undated && (previous.goes_on == Some(true) || own.at_limit),
+                    Reason::AtLimit => undated && previous.goes_on == Some(true),
                     _ => previous.goes_on == Some(true),
                 }
             });
