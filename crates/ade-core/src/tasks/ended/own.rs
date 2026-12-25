@@ -126,6 +126,7 @@ impl OwnStop {
         };
         // A reset that has passed is no time to show. The recovery can wait for the next one.
         let until = match until {
+            _ if waits_for_sign_in(store, &role, ended.n)? => None,
             Some(until) if millis(&until).is_ok_and(|until| until > now()) => Some(until),
             Some(_) => next_reset(store, &role, ended.n)?,
             None => None,
@@ -334,6 +335,13 @@ fn stands_again(service: &Service, store: &mut Store, episode: &Episode) -> Resu
     }
     let removed = left_the_plan(store, episode).map_err(|_| internal())?;
     let goes_on = duty::brings_back(store, &episode.role_id, &tried).map_err(|_| internal())?;
+    // While the account that a move left is signed out no reset of it is waited for, so no time is
+    // promised; a wait for its sign-in promises no return either.
+    let waits = waits_for_sign_in(store, &episode.role_id, n).map_err(|_| internal())?;
+    let signed_out = match duty::left_bound(store, episode).map_err(|_| internal())? {
+        Some(left) => duty::signed_out(store, &left.account).map_err(|_| internal())?,
+        None => false,
+    };
     for id in store
         .task_open_for_role(&episode.role_id)
         .map_err(|_| internal())?
@@ -372,8 +380,8 @@ fn stands_again(service: &Service, store: &mut Store, episode: &Episode) -> Resu
             _ => before.until.clone(),
         };
         let record = TaskWorkerEnded {
-            until,
-            goes_on: goes_on.then_some(true),
+            until: until.filter(|_| !waits && !signed_out),
+            goes_on: (goes_on && !waits).then_some(true),
             ..before
         };
         write(service, store, &task, assignment, Some(record))?;
@@ -413,6 +421,14 @@ fn left_the_plan(store: &Store, episode: &Episode) -> Result<bool, StoreError> {
         && managed::entry(&saved.plan, &account.account_id).is_none())
 }
 
+/// Whether the recovery of the agent which ended as generation `n` waits for a sign-in: no time is
+/// promised then.
+fn waits_for_sign_in(store: &Store, role: &str, n: u64) -> Result<bool, StoreError> {
+    Ok(store.open_episode(role)?.is_some_and(|episode| {
+        episode.current_generation == n && episode.wait_reason.as_deref() == Some("sign_in")
+    }))
+}
+
 /// The reset that the recovery of the agent which ended as generation `n` waits for.
 fn next_reset(store: &Store, role: &str, n: u64) -> Result<Option<Timestamp>, StoreError> {
     let episode = store.open_episode(role)?.filter(|episode| {
@@ -441,9 +457,20 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
     ) else {
         return Ok(());
     };
-    let Some(until) = next_reset(store, &role, row.generation).map_err(|_| internal())? else {
+    // A wait for a sign-in has no time, so the record of the stop promises none.
+    let timeless = waits_for_sign_in(store, &role, row.generation).map_err(|_| internal())?;
+    let until = next_reset(store, &role, row.generation).map_err(|_| internal())?;
+    if until.is_none() && !timeless {
         return Ok(());
-    };
+    }
+    // After the sign-in the time comes back to the record that gave it up.
+    let signed_in_again = !timeless
+        && match store.open_episode(&role).map_err(|_| internal())? {
+            Some(episode) => store
+                .waited_for_sign_in(&role, &episode.id)
+                .map_err(|_| internal())?,
+            None => false,
+        };
     for id in store.task_open_for_role(&role).map_err(|_| internal())? {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let assignments = chain::assignments(store, &task)?;
@@ -453,16 +480,26 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
                 && matches!(&one.holder, TaskHolder::Role { role_id } if *role_id == role);
             let ended = one.worker_ended.as_ref().filter(|_| mine)?;
             let passed = ended.until.as_deref().and_then(|until| millis(until).ok());
-            // One without a time lost it to a try that failed.
-            (ended.reason == TaskWorkerEndedReason::GateStop
-                && passed.is_none_or(|passed| passed <= now()))
-            .then_some((one, ended))
+            let follows = match passed {
+                _ if timeless => passed.is_some(),
+                Some(passed) => ended.reason == TaskWorkerEndedReason::GateStop && passed <= now(),
+                // One without a time lost it to a try that failed or to a wait for a sign-in. A
+                // limit of the vendor's own takes it back after the latter: without a time its
+                // notice would never come.
+                None => {
+                    ended.reason == TaskWorkerEndedReason::GateStop
+                        || signed_in_again
+                            && ended.wait_over != Some(true)
+                            && ended.reason == TaskWorkerEndedReason::AtLimit
+                }
+            };
+            follows.then_some((one, ended))
         });
         let Some((assignment, previous)) = told else {
             continue;
         };
         let ended = TaskWorkerEnded {
-            until: Some(until.clone()),
+            until: until.clone(),
             ..previous.clone()
         };
         write(service, store, &task, assignment, Some(ended))?;

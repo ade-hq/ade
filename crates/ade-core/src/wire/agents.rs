@@ -613,6 +613,9 @@ pub struct RoleRecovery {
     /// When adehq last restarted the role by itself because it stood after a limit reset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restarted_at: Option<Timestamp>,
+    /// The account whose sign-in the waiting recovery needs, present only with `sign_in`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_account_id: Option<Uuid7>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -13,8 +13,10 @@ import {
   comesBackLabel,
   comesBackNote,
   comesBackShort,
+  nameAccounts,
 } from "./comes-back";
 import { rosterTone } from "./CoreRoster";
+import { recoveryStatus } from "./RoleRecovery";
 import { roleStateLabel } from "./RoleTabHeader";
 
 const now = new Date(2026, 11, 24, 12, 0);
@@ -157,6 +159,37 @@ describe("the core tries again by itself", () => {
   test("just stopped, before the first look", () => {
     expect(shown(waits(null, at(0))).state).toBe(text.starting);
   });
+});
+
+describe("a wait for a sign-in", () => {
+  const signIn = (account?: string) => ({
+    ...waits("sign_in", null),
+    ...(account ? { waiting_account_id: account } : {}),
+  });
+  afterEach(() => nameAccounts(() => undefined));
+
+  test("names the account and no time", () => {
+    nameAccounts((id) => (id === "first" ? "Work" : undefined));
+    expect(shown(signIn("first"))).toEqual({
+      state: words.waitingFor(words.waitingSignIn("Work")),
+      tone: "warn",
+      note: text.signInTo("Work"),
+    });
+    expect(recoveryStatus(signIn("first"))).toBe(
+      words.waitingFor(words.waitingSignIn("Work")),
+    );
+  });
+
+  test.each(["removed", undefined])(
+    "goes without a name for an account that is not in the list (%s)",
+    (account) => {
+      expect(shown(signIn(account))).toEqual({
+        state: words.waitingFor(words.waiting.sign_in!),
+        tone: "warn",
+        note: text.act.sign_in,
+      });
+    },
+  );
 });
 
 describe("nothing goes on without the person", () => {
