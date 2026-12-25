@@ -6,6 +6,7 @@ import { For, Show, createEffect, createSignal, useContext } from "solid-js";
 import { ClientMark } from "../clients/ClientMark";
 import { modelIdAttributes } from "../clients/model-name";
 import { strings } from "../strings";
+import { LocalUsage } from "./LocalUsage";
 import { SpendMatrix } from "./SpendMatrix";
 import {
   Answer,
@@ -197,6 +198,7 @@ function Breakdown(props: {
                       <PartRows rows={result().unallocated} by={asked().by} />
                     </ul>
                   </Show>
+                  <LocalUsage rows={result().local} />
                   <Show when={missingLaunches(result().coverage) > 0}>
                     <p class="muted">
                       {strings.usage.list([
@@ -721,10 +723,15 @@ export function SpendView(props: {
                   <>
                     <Show
                       when={matrix().columns.length > 0}
-                      fallback={<p class="muted">{text.empty}</p>}
+                      fallback={
+                        <Show when={!result().local?.length}>
+                          <p class="muted">{text.empty}</p>
+                        </Show>
+                      }
                     >
                       <SpendMatrix matrix={matrix()} result={result()} />
                     </Show>
+                    <LocalUsage rows={result().local} />
                     <Coverage coverage={result().coverage} wide={props.wide} />
                   </>
                 )}
@@ -751,10 +758,12 @@ export function SpendView(props: {
                 <Show
                   when={hasRows(result())}
                   fallback={
-                    <p class="section-empty">
-                      <span class="section-empty-title">{text.empty}</span>
-                      <span>{text.emptyText}</span>
-                    </p>
+                    <Show when={!result().local?.length}>
+                      <p class="section-empty">
+                        <span class="section-empty-title">{text.empty}</span>
+                        <span>{text.emptyText}</span>
+                      </p>
+                    </Show>
                   }
                 >
                   <Show
@@ -794,6 +803,7 @@ export function SpendView(props: {
                     wide={props.wide}
                   />
                 </Show>
+                <LocalUsage rows={result().local} />
                 <Coverage coverage={result().coverage} wide={props.wide} />
               </>
             );

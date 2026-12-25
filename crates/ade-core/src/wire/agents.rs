@@ -976,6 +976,8 @@ pub struct UsageBucket {
     pub account_id: Option<Uuid7>,
     pub session_id: Option<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_engine: Option<String>,
     pub hour: Timestamp,
     pub tokens: AdapterTokens,
     pub cost_usd_estimate: Option<f64>,

@@ -283,6 +283,27 @@ impl LaunchPlan {
         Self::build_for(request, env, at, None)
     }
 
+    /// Record the exact OpenCode provider/model before saving a launch on an engine adehq
+    /// started here or a server explicitly chosen by the person.
+    pub fn record_local_model(&mut self, engine: &str, model: &str) -> io::Result<()> {
+        if self.generation.binding.client != AccountClient::OpenCode2
+            || engine.trim().is_empty()
+            || engine.chars().any(char::is_control)
+            || model.len() > 200
+            || model.chars().any(char::is_control)
+            || model
+                .split_once('/')
+                .is_none_or(|(provider, id)| provider.is_empty() || id.is_empty())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid local model launch",
+            ));
+        }
+        self.recorded["local_model"] = json!({"engine": engine, "model": model});
+        Ok(())
+    }
+
     pub(crate) fn use_managed_dialogue(&mut self, prompt: Option<&str>) -> io::Result<()> {
         let recorded = self.recorded["args"]
             .as_array_mut()
