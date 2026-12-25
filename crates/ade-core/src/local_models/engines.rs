@@ -515,6 +515,9 @@ enum Ended {
     Stopped,
 }
 
+/// The lengths that `served_context` may carry (`local_models.schema.json`). Another length that
+/// the server reports, such as 0, leaves the row without one (local-engines.md 11.5).
+const SERVED_CONTEXT: std::ops::RangeInclusive<u64> = 1..=16_777_216;
 /// The model folders of an engine slot: one folder for each reviewed catalogue name.
 const MODELS: &str = "models";
 /// The Strata run configuration in a model's folder (local-models.md, Strata serving bridge).
@@ -986,9 +989,9 @@ impl Adapter for VllmServing {
     fn read(&mut self, activity: &mut Activity) {
         activity.process = Some(self.process());
         activity.model = self.settings().map(|running| running.model.clone());
-        // A length beyond the wire's range is no context the page can show (11.5).
         activity.served_context = self
             .context_tokens()
+            .filter(|tokens| SERVED_CONTEXT.contains(tokens))
             .and_then(|tokens| u32::try_from(tokens).ok());
     }
 }
