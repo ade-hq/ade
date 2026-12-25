@@ -424,6 +424,10 @@
           "items": {
             "$ref": "#/$defs/device"
           }
+        },
+        "gpu_kept_free": {
+          "description": "local-engines.md 11.4. Older cores omit it.",
+          "$ref": "#/$defs/gpu_kept_free"
         }
       },
       "required": [
@@ -1749,8 +1753,8 @@
           "$ref": "#/$defs/managed_install"
         },
         "failure": {
-          "description": "Why the last failed command of this row failed.",
-          "$ref": "#/$defs/managed_failure"
+          "description": "Why the last failed command of this row failed: a failure of the package store or the supervisor, or a memory refusal (local-engines.md 11.3).",
+          "$ref": "#/$defs/engine_failure"
         },
         "transition": {
           "enum": [
@@ -1764,6 +1768,12 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256
+        },
+        "served_context": {
+          "description": "The context in tokens that the running launch serves, as `/v1/models` reports it; absent while stopped or unreported (local-engines.md 11.5).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16777216
         }
       },
       "required": [
@@ -2008,6 +2018,134 @@
           "additionalProperties": false
         }
       ]
+    },
+    "engine_failure": {
+      "description": "local-engines.md 11.3.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/managed_failure"
+        },
+        {
+          "$ref": "#/$defs/gpu_memory_refusal"
+        }
+      ]
+    },
+    "gpu_memory_refusal": {
+      "description": "A card launch that core refuses for card memory (local-engines.md 5.1 and 11.3).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "const": "gpu_memory_shortage"
+            },
+            "device": {
+              "description": "The id of the card that lacks the most (local-engines.md 2.2).",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": {
+              "description": "What has to be free on the card, with what is kept free at the start.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "required_is_estimate": {
+              "description": "The words say \"about\" before `required` while this is true.",
+              "type": "boolean"
+            },
+            "available": {
+              "description": "The free memory read for this launch.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "code",
+            "device",
+            "required",
+            "required_is_estimate",
+            "available",
+            "total"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "const": "gpu_memory_unknown"
+            },
+            "device": {
+              "description": "The id of a chosen card without a reading.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "code",
+            "device"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "gpu_kept_free": {
+      "description": "What a card launch keeps free at the start, in bytes, from the two settings of local-engines.md 11.4.",
+      "type": "object",
+      "properties": {
+        "with_screen_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 68719476736
+        },
+        "without_screen_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 68719476736
+        }
+      },
+      "required": [
+        "with_screen_bytes",
+        "without_screen_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "engine_unsupported_details": {
+      "description": "The `details` of an `unsupported` answer to the `engine` action (local-engines.md 11.2).",
+      "type": "object",
+      "properties": {
+        "what": {
+          "enum": [
+            "local_engine",
+            "gpu_verification"
+          ]
+        },
+        "engine": {
+          "$ref": "#/$defs/serving_engine"
+        },
+        "backend": {
+          "$ref": "#/$defs/engine_backend"
+        },
+        "refusal": {
+          "description": "The row's refusal code; only with `what: local_engine`.",
+          "$ref": "#/$defs/engine_refusal/properties/code"
+        }
+      },
+      "required": [
+        "what",
+        "engine",
+        "backend"
+      ],
+      "additionalProperties": false
     }
   }
 }

@@ -464,6 +464,182 @@
         "job": null,
         "problem": null
       }
+    },
+    {
+      "name": "Snapshot response with real engine rows, a card start refused for memory and the memory kept free at the start",
+      "ref": "local_models.schema.json#/$defs/get_response",
+      "message": {
+        "t": "res",
+        "id": 801,
+        "ok": true,
+        "ev": 200,
+        "result": {
+          "runtime": "ollama",
+          "state": "unavailable",
+          "version": null,
+          "models": [],
+          "catalogue": [],
+          "job": null,
+          "problem": null,
+          "ram_available_bytes": null,
+          "vram_available_bytes": null,
+          "engines": [
+            {
+              "engine": "vllm",
+              "platform": "linux-x86_64",
+              "backend": "rocm",
+              "install": "installed",
+              "version": "0.34.0+rocm100",
+              "process": "stopped",
+              "cpu_fallback": false,
+              "gpu": "verified",
+              "refusal": null,
+              "placement": {
+                "requested": {
+                  "devices": [
+                    "pci:0000:03:00.0"
+                  ],
+                  "tensor_parallel": 1
+                },
+                "effective": null,
+                "refusal": null
+              },
+              "failure": {
+                "code": "gpu_memory_shortage",
+                "device": "pci:0000:03:00.0",
+                "required": 15032385536,
+                "required_is_estimate": true,
+                "available": 12884901888,
+                "total": 17163091968
+              }
+            },
+            {
+              "engine": "strata",
+              "platform": "linux-x86_64",
+              "backend": "hip",
+              "install": "installed",
+              "version": "0.2.32",
+              "process": "stopped",
+              "cpu_fallback": false,
+              "gpu": "verification_pending",
+              "refusal": null
+            },
+            {
+              "engine": "llama_server",
+              "platform": "linux-x86_64",
+              "backend": "vulkan",
+              "install": "not_installed",
+              "version": null,
+              "process": "stopped",
+              "cpu_fallback": true,
+              "gpu": "verification_pending",
+              "refusal": null
+            },
+            {
+              "engine": "ollama",
+              "platform": "linux-x86_64",
+              "backend": "cpu",
+              "install": "installed",
+              "version": "0.40.22",
+              "process": "running",
+              "cpu_fallback": false,
+              "gpu": "none",
+              "refusal": null
+            }
+          ],
+          "devices": [],
+          "gpu_kept_free": {
+            "with_screen_bytes": 4294967296,
+            "without_screen_bytes": 1073741824
+          }
+        }
+      }
+    },
+    {
+      "name": "View with a vLLM row that serves a shorter context than the model's own",
+      "ref": "local_models.schema.json#/$defs/view",
+      "message": {
+        "runtime": "ollama",
+        "state": "unavailable",
+        "version": null,
+        "models": [],
+        "catalogue": [],
+        "job": null,
+        "problem": null,
+        "ram_available_bytes": null,
+        "vram_available_bytes": null,
+        "engines": [
+          {
+            "engine": "vllm",
+            "platform": "linux-x86_64",
+            "backend": "rocm",
+            "install": "installed",
+            "version": "0.34.0+rocm100",
+            "process": "running",
+            "cpu_fallback": false,
+            "gpu": "verified",
+            "refusal": null,
+            "placement": {
+              "requested": {
+                "devices": [
+                  "pci:0000:03:00.0"
+                ],
+                "tensor_parallel": 1
+              },
+              "effective": null,
+              "refusal": null
+            },
+            "model": "Gemma 4 12B",
+            "served_context": 8192
+          }
+        ],
+        "gpu_kept_free": {
+          "with_screen_bytes": 2147483648,
+          "without_screen_bytes": 0
+        }
+      }
+    },
+    {
+      "name": "View with a card start refused because the card gives no memory reading",
+      "ref": "local_models.schema.json#/$defs/view",
+      "message": {
+        "runtime": "ollama",
+        "state": "unavailable",
+        "version": null,
+        "models": [],
+        "catalogue": [],
+        "job": null,
+        "problem": null,
+        "ram_available_bytes": null,
+        "vram_available_bytes": null,
+        "engines": [
+          {
+            "engine": "vllm",
+            "platform": "linux-x86_64",
+            "backend": "rocm",
+            "install": "installed",
+            "version": "0.34.0+rocm100",
+            "process": "stopped",
+            "cpu_fallback": false,
+            "gpu": "verified",
+            "refusal": null,
+            "placement": {
+              "requested": {
+                "devices": [
+                  "pci:0000:03:00.0"
+                ],
+                "tensor_parallel": 1
+              },
+              "effective": null,
+              "refusal": null
+            },
+            "failure": {
+              "code": "gpu_memory_unknown",
+              "device": "pci:0000:03:00.0"
+            }
+          }
+        ]
+      }
     }
   ]
 }
