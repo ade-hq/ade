@@ -3,7 +3,7 @@
 //! of every account a role runs on at the reading interval (accounts.md 4.4).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Condvar, Weak},
 };
 
@@ -37,6 +37,8 @@ const CLOCK_NAP: Duration = Duration::from_secs(60);
 pub(crate) struct GateClock {
     state: Mutex<Clock>,
     wake: Condvar,
+    /// The terminals that a stop of a gate is moving now.
+    moving: Mutex<HashSet<String>>,
     #[cfg(test)]
     queued_turns: Mutex<Option<Vec<GateScope>>>,
 }
@@ -46,6 +48,16 @@ struct Clock {
     /// When each watched account's next check is due, in ms.
     due: HashMap<String, i64>,
     running: bool,
+}
+
+/// The move that follows a stop of a gate, for as long as this is held.
+struct GateMove(Arc<GateClock>, String);
+
+impl Drop for GateMove {
+    fn drop(&mut self) {
+        let mut moving = self.0.moving.lock().expect("gate moves poisoned");
+        moving.remove(&self.1);
+    }
 }
 
 /// The tries of one generation to go back to the account that it left, while that account does not
@@ -667,6 +679,8 @@ impl Manager {
                         .unwrap_or("account_removed_from_plan"),
                     "account.gate_stop",
                 );
+                // The move comes after the stop: until it is over, the agent is down on purpose.
+                let moving = switching.then(|| self.gate_move(&session.id));
                 self.stop_role_process(service, store, session, None, None)?;
                 drop(_fence);
                 drop(_order);
@@ -687,6 +701,7 @@ impl Manager {
                         }
                     }
                 }
+                drop(moving);
                 let after = self.told_down(service, store, &session.id, none_free);
                 if let Some(agent) = &process.agent {
                     let label = label.as_deref();
@@ -1007,7 +1022,25 @@ impl Manager {
         if crate::tasks::ended::own_stop(service, &mut store, terminal, true).is_err() {
             service.trace("tasks.own_stop_failed");
         }
+        // A start that ran nobody has no end that asks recovery to look, and a move may be all
+        // that kept it from looking before.
+        service.recovery.ended();
         after_stop(service, &store, terminal, none_free).unwrap_or_default()
+    }
+
+    /// Whether a stop of a gate is moving this agent now.
+    pub(crate) fn gate_moves(&self, terminal: &str) -> bool {
+        self.gate_clock
+            .moving
+            .lock()
+            .expect("gate moves poisoned")
+            .contains(terminal)
+    }
+
+    fn gate_move(&self, terminal: &str) -> GateMove {
+        let mut moving = self.gate_clock.moving.lock().expect("gate moves poisoned");
+        moving.insert(terminal.to_owned());
+        GateMove(self.gate_clock.clone(), terminal.to_owned())
     }
 }
 
