@@ -470,7 +470,14 @@ async fn a_new_session_that_finds_no_account_leaves_the_share_as_the_reason() {
 
 /// A core whose recovery looks often, so that a reset a few seconds ahead is soon acted on.
 fn recovering() -> Core {
-    let config = format!("{RECOVERY}move_confirm_ms = 5000\n");
+    recovering_with(5000)
+}
+
+/// The same, where a start of the recovery has `confirm_ms` to show its session.
+fn recovering_with(confirm_ms: u32) -> Core {
+    let confirm = format!("recovery_confirm_ms = {confirm_ms}");
+    let config = RECOVERY.replace("recovery_confirm_ms = 5000", &confirm);
+    let config = format!("{config}move_confirm_ms = 5000\n");
     Core::start_fixture(
         FakeContainment::Cgroup,
         &config,
@@ -609,11 +616,17 @@ async fn an_agent_whose_new_session_finds_no_account_comes_back_after_the_reset(
     comes_back_after_the_reset(Some(NoStart::AccountFull), true).await;
 }
 
-/// The recovery after a reset is on, the plan's move finds that the client ends at every start, and
-/// the three tries are spent on the second account before the first one resets. The client is well
-/// again after that. Returns the reset of the first account.
-async fn tries_spent_on_the_second_account() -> (Core, Pair, Worker, i64) {
-    let core = recovering();
+/// The home of each start of a session, in order.
+type Starts = Arc<Mutex<Vec<Option<PathBuf>>>>;
+
+/// The recovery after a reset is on, and the plan's move finds that the client ends at every start
+/// but the start `silent`: counted from one, the move's own among them. The first account resets in
+/// ten seconds. Returns that reset.
+async fn moved_to_a_failing_client(
+    confirm_ms: u32,
+    silent: Option<usize>,
+) -> (Core, Pair, Worker, i64, Starts) {
+    let core = recovering_with(confirm_ms);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
@@ -624,30 +637,40 @@ async fn tries_spent_on_the_second_account() -> (Core, Pair, Worker, i64) {
     let ends = (NoStart::ClientEnds, reset);
     let mut starts = None;
     let check = fails_the_start(&core, &pair, &worker.terminal, &share, ends, || {
-        starts = Some(ends_at_its_start(&core));
+        starts = Some(ends_at_its_start(&core, silent));
     });
     check.join().unwrap();
+    (core, pair, worker, reset, starts.unwrap())
+}
+
+/// Puts the client back that was moved aside.
+fn works_again(core: &Core) {
+    let (program, aside) = client(core);
+    core.machine.move_program(&aside, &program);
+}
+
+/// The same, with the three tries spent on the second account before the first one resets.
+async fn tries_spent_on_the_second_account() -> (Core, Pair, Worker, i64, Starts) {
+    let (core, pair, worker, reset, starts) = moved_to_a_failing_client(5000, None).await;
     wait("three tries that failed", || {
         (counted_rows(&core, "recovery_history WHERE kind = 'proof'") >= 3).then_some(())
     })
     .await;
     two_looks(&core).await;
     assert!(now() < reset, "the tries were spent before the reset");
-    // Only the second account was tried: the start that works again is on the first one.
-    let starts = starts.unwrap().lock().unwrap().clone();
+    // Only the second account was tried, by the move and three times after it.
+    let tried = starts.lock().unwrap().clone();
     let second = Some(pair.second.home.clone());
-    assert!(starts.len() >= 3, "{starts:?}");
-    assert!(starts.iter().all(|home| *home == second), "{starts:?}");
-    let (program, aside) = client(&core);
-    core.machine.move_program(&aside, &program);
-    (core, pair, worker, reset)
+    assert_eq!(tried, vec![second; 4]);
+    (core, pair, worker, reset, starts)
 }
 
 /// Event: every start on the second account fails until the first account has reset. The tries
 /// spent there do not use up the one after that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_client_keeps_failing_on_the_second_account_comes_back_after_the_reset() {
-    let (core, pair, worker, reset) = tries_spent_on_the_second_account().await;
+    let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    works_again(&core);
     reset_passes(&core, &pair, reset, 20).await;
     assert_resume(&last_launch(&core), &pair.first, &worker.launch);
 }
@@ -656,14 +679,54 @@ async fn an_agent_whose_client_keeps_failing_on_the_second_account_comes_back_af
 /// window. With no other account to take it, the agent is tried again where the move put it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_left_account_stays_full_is_tried_again_where_the_move_put_it() {
-    let (core, pair, worker, reset) = tries_spent_on_the_second_account().await;
+    let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    works_again(&core);
     reset_passes(&core, &pair, reset, 100).await;
     assert_resume(&last_launch(&core), &pair.second, &worker.launch);
 }
 
-/// A client that answers what it is asked and ends at every start of a session. Records the home of
-/// each start.
-fn ends_at_its_start(core: &Core) -> Arc<Mutex<Vec<Option<PathBuf>>>> {
+/// Event: the third try begins before the reset and is written off after it, its client having shown
+/// no session. It was a try from before the reset: the one after it is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_third_try_is_written_off_after_the_reset_still_comes_back() {
+    // The move's start and two tries end at once; the third try stays and says nothing.
+    let (core, pair, worker, reset, starts) = moved_to_a_failing_client(15_000, Some(4)).await;
+    wait("the third try", || {
+        (starts.lock().unwrap().len() == 4).then_some(())
+    })
+    .await;
+    let written_off = "recovery_history WHERE kind = 'proof'";
+    assert!(now() < reset, "the third try began before the reset");
+    works_again(&core);
+    reset_passes(&core, &pair, reset, 20).await;
+    assert_eq!(
+        counted_rows(&core, written_off),
+        2,
+        "the third try still waits"
+    );
+    assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+}
+
+/// Event: the try that was kept fails as well, on the second account, the first one still full. It
+/// began after the reset: the recovery ends, and there is no further try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_kept_try_fails_too_is_tried_no_more() {
+    let (core, pair, _worker, reset, starts) = tries_spent_on_the_second_account().await;
+    reset_passes(&core, &pair, reset, 100).await;
+    let ended = "recovery_episodes WHERE state = 'failed' AND reason = 'attempts'";
+    wait("the end of the recovery", || {
+        (counted_rows(&core, ended) == 1).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let tried = starts.lock().unwrap().clone();
+    let second = Some(pair.second.home.clone());
+    assert_eq!(tried, vec![second; 5]);
+}
+
+/// A client that answers what it is asked and ends at every start of a session but the start
+/// `silent`, which runs and reports none. Records the home of each start.
+fn ends_at_its_start(core: &Core, silent: Option<usize>) -> Starts {
     let starts = Arc::new(Mutex::new(Vec::new()));
     let seen = starts.clone();
     let (program, _) = client(core);
@@ -680,8 +743,19 @@ fn ends_at_its_start(core: &Core) -> Arc<Mutex<Vec<Option<PathBuf>>>> {
             } else if claude_answers::asked(&args) {
                 claude_answers::answer(&ctx);
             } else {
-                seen.lock().unwrap().push(home);
-                ctx.exit(1);
+                let start = {
+                    let mut seen = seen.lock().unwrap();
+                    seen.push(home);
+                    seen.len()
+                };
+                if Some(start) != silent {
+                    ctx.exit(1);
+                    return;
+                }
+                while !matches!(
+                    ctx.next_event(true, BOUND),
+                    Ok(Event::Eof | Event::Signal(_)) | Err(_)
+                ) {}
             }
         }),
     );
@@ -911,7 +985,7 @@ async fn an_agent_lost_in_a_move_off_a_full_account_is_told_once_at_that_limit()
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     let reset = now() + 60 * MINUTE;
-    pair.first.reading(&core, 100, reset);
+    under_lock(&core, || pair.first.reading(&core, 100, reset));
     check_gates(&core, &pair.project);
     assert_resume(&last_launch(&core), &pair.second, &worker.launch);
     assert!(worker.work.told(&core).is_empty());

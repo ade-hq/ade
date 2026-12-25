@@ -1005,12 +1005,18 @@ fn attempt_failed(
     row.reason = Some(reason.into());
     row.op_id = episode.op_id.clone();
     if episode.attempts >= MAX_ATTEMPTS {
-        let reset = left_bound_reset(store, &episode)?.filter(|reset| *reset > at);
+        // By when the launch that failed began: it can be written off after the reset that it
+        // began before. One that began after the reset ends the episode.
+        let began = store
+            .generation(&episode.terminal_id, episode.current_generation)?
+            .map(|launched| launched.started_at);
+        let reset = left_bound_reset(store, &episode)?
+            .filter(|reset| began.is_some_and(|began| began < *reset));
         let Some(reset) = reset else {
             return finish_failed(service, store, &mut episode, "attempts", vec![row], at);
         };
         // The tries are spent on the account that a move chose. One stays for the reset of the
-        // account that it left.
+        // account that it left, due at once if that is over.
         episode.attempts = MAX_ATTEMPTS - 1;
         episode.state = EpisodeState::Waiting;
         episode.op_id = None;
