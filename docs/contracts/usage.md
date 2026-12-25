@@ -289,6 +289,8 @@ Every bucket has a project and a role (core-ipc 13.4), so those dimensions have 
 
 ### 3.4 Price equivalents
 
+Confirmed local usage is token-only. It never takes a rate, a subscription equivalent, or a place in `unpriced_tokens`. The existing price rules still apply when execution location is unknown.
+
 Basis. An equivalent is what a bucket's tokens would cost at the list price that the maker of the model publishes for its own API, standard tier, for the model id the bucket records, in force at the bucket hour's UTC date. It is a comparison: not what a subscription paid, and not what another provider serving the same model charges. Spend rows name the API basis in the table heading or phone legend. Standalone prices include «по ценам API» or its short form (6.4, 6.5), and the detail names the maker's site and the date.
 
 What can be priced. These rules decide which entries the rate table (5.11) may hold; the core only matches:
@@ -427,6 +429,8 @@ Args: `period`, `by`, `filter` (optional), `limit` (optional, 1 to 1,000, defaul
 Reads: `usage_buckets`, `projects`, `accounts` (removed included, for labels), `roles` (removed included), `generations` and `terminals` (coverage), and the rate table of 5.11.
 
 ### 5.5 `usage.models`
+
+ADE-783 adds optional `local` rows to both `usage.spend` and `usage.models`. Each carries `client`, `engine`, `model`, `tokens`, `counted_tokens` and `sessions`. These are confirmed runs on this computer, grouped by client, engine and model after applying the request filter. They have no price fields. The existing spend totals, rows, unallocated rows and project-by-account matrix cover the other buckets, as do the existing model breakdown and its outcome attribution. Coverage and observed hours describe recorded usage across both groups. Both results omit `local` when empty. Older windows can still read the original fields and their existing row shapes.
 
 Args: `period`, `filter` (optional, `project_id` only). Result: `as_of`, `period`, `from`, `to`, `models`, `coverage`, `outcomes` and `rates` (section 4).
 
@@ -1056,6 +1060,10 @@ The kinds add up: sessions 10 + 4 = 14, tokens and counted tokens to the model's
 | `usage.changed` with `hour` in place of `first_hour` and `last_hour` | `events.schema.json#/$defs/usage_changed` | an event covers a range of hours |
 
 ### 5.9 Store, configuration and sizes
+
+ADE-783 adds schema 37. An OpenCode generation's saved launch can include `local_model: { engine, model }`. Set it when constructing the launch, before persisting the generation, only when the core knows that the model runs on this computer. Both names are non-empty strings. The engine is an open name and the model is the exact selected model id. Missing `local_model` means execution location is unknown. Client, model name and endpoint provide no inference. ADE-784 supplies the field for actual local starts.
+
+Schema 37 adds nullable `usage_buckets.local_engine` and rewrites no rows. New local OpenCode usage copies the launch engine to this column and uses the launch model in the existing `model` column. It has no account binding or cost estimate. The generation stays part of the bucket key. A null engine means unknown location, including all pre-37 rows. It retains the previous attribution, pricing and grouping.
 
 No new table and no migration. The reads use the existing `usage_buckets_project_hour` index for a project and scan `usage_buckets` by `hour` for the global view. That scan is bounded by the retention of core-ipc 13.4: a team of ten roles busy twelve hours a day with two models each writes about 240 rows a day, under 100,000 rows in 400 days. A migration adding an index on `hour` would pay off only well above that; it is not part of these cards. These row counts are my estimate, not a measurement.
 
