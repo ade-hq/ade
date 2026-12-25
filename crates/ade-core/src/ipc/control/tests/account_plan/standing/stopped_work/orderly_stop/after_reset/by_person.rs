@@ -71,7 +71,10 @@ async fn a_persons_stop_that_the_core_had_not_told_is_told_at_the_next_start() {
     stopped(&mut team.owner, &role).await;
     let (record, notice) = stopped_by_person(&team.core, &role, &work, false);
     let told = |core: &Core| work.told(core).into_iter().map(|(_, text)| text);
-    assert_eq!(told(&team.core).collect::<Vec<_>>(), [notice.clone()]);
+    assert_eq!(
+        told(&team.core).collect::<Vec<_>>(),
+        slice::from_ref(&notice)
+    );
     team.restarts_after(|saved| {
         let untold = "UPDATE task_assignments SET worker_ended = NULL
              WHERE task_id = ?1 AND purpose = 'work'";
@@ -325,7 +328,7 @@ async fn an_agent_that_a_person_removes_is_told_once_as_removed_by_them() {
         );
         for _ in 0..2 {
             two_looks(&team.core).await;
-            assert_eq!(taken_back(&team, &work), [line.clone()]);
+            assert_eq!(taken_back(&team, &work), slice::from_ref(&line));
             assert_eq!(work.told(&team.core), stops, "the line of the stop stays");
             team.restarts().await;
         }
