@@ -19,6 +19,7 @@ import type {
 import { strings } from "../strings";
 import type { Task } from "../team/team-source";
 import { terminalName } from "../terminal/agents";
+import { useControlActions } from "./ApprovalRows";
 import { rosterTone } from "./CoreRoster";
 import { roleStateLabel } from "./RoleTabHeader";
 import {
@@ -151,6 +152,9 @@ function NowLine(props: {
   links: FolderLinks;
 }) {
   const labelId = createUniqueId();
+  const actions = useControlActions();
+  const recovery = (item: Common_Terminal) =>
+    item.agent && actions()?.recovery(item.agent.role_id);
   return (
     <div class="wt-line">
       <span id={labelId} class="wt-label">
@@ -171,9 +175,12 @@ function NowLine(props: {
                   <span class="muted">{strings.terminal.standalone}</span>
                 }
               >
-                <span class="agent-state" data-tone={rosterTone(item())}>
+                <span
+                  class="agent-state"
+                  data-tone={rosterTone(item(), recovery(item()))}
+                >
                   <span class="state-dot" aria-hidden="true" />
-                  <span>{roleStateLabel(item())}</span>
+                  <span>{roleStateLabel(item(), recovery(item()))}</span>
                 </span>
               </Show>
             </li>

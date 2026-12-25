@@ -247,6 +247,20 @@ A role whose conversation the person has open in a plain terminal ([adapters I4]
 - On success or give-up, enqueue one core-authored `notice` in the configured project's PM role mailbox in the terminal-outcome transaction. Add *recovered* and *recovery_failed* to the Rust `TaskNoticeEvent` enum and the `event` property of `TaskNotice` in the common schema. For both, set `task_id`, `n`, `assignment_id` and `receipt_id` to null and leave `subject` and `result` absent. The event carries the outcome and the message text names the role, cause and blocking reason when there is one. The notice is about the role's recovery episode, which lives in recovery history. A stopped PM can read it on resume, including when the PM was the role that failed. If the PM was removed or the project has none, record the missing recipient. Add this recipient and payload rule to the tasks contract.
 - On give-up, write one persistent owner-facing outcome in recovery history for the window and enqueue its delivery on the owner's enabled notification channels. Use the tasks contract's owner convention and create no owner role-mail row. Store the allocated mail and owner notification IDs with the episode and recipient. A core restart after the commit and before publishing therefore cannot create another logical notice. The owner notification points to the role tab when available. Voluntary cancellations produce a history event. Delivery uses the existing mailbox states and notification channel behavior.
 
+## What the interface shows
+
+Every place that names a role's state shows, for a stopped agent, what the recovery does in place of the bare state (`ui/src/core/comes-back.ts`). The tab adds a line with the reason and with what the person has to do.
+
+| Recovery | State | Tone |
+| --- | --- | --- |
+| `starting`, `verifying` | adehq is starting the agent again | as a start |
+| `waiting` under the authority `ade` | adehq will start the agent again, with the time of the next try while it is still to come | amber |
+| `waiting` for `project_paused`, `invalid_pick_policy` or `session_open`, or under a duty role | the reason alone | amber |
+| `idle`, the last episode `failed` | the agent could not be started again | red |
+| `idle`, the last episode `cancelled` with `policy_off`, `authority_changed` or `core_restart` | the bare state; the tab says the reason | as the state |
+
+The second row is a promise, so it stands only where the core's next try can succeed without the person. In the third row the core looks again too, but each look is refused until somebody has acted. An outcome older than the agent's last start or stop is not shown, and neither is anything under an outside launcher.
+
 ## One recovery authority during cutover
 
 The core persists one owner-assigned recovery lease per registered role, using the role ID and its vendor client and session ID. These are the existing role and binding identities (`crates/ade-core/src/wire/agents.rs:124-136,175-187`). The lease controls who can initiate unattended recovery. The vendor session lease in the launch path still controls which process may hold the session.

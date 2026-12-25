@@ -1,0 +1,155 @@
+// What adehq does about an agent that has stopped, in place of the bare state
+// of its tab (recovery.md): it is starting the agent again, waits for the next
+// try, waits for somebody, or has given up.
+import { createSignal } from "solid-js";
+import type {
+  Common_RoleRecovery,
+  Common_Terminal,
+} from "../ipc/wire.generated";
+import { strings } from "../strings";
+
+export type ComesBack =
+  | { kind: "starting" }
+  /** The core tries again by itself; `at` is null once that time has come. */
+  | { kind: "waiting"; at: string | null; reason: string | null }
+  /** No try succeeds before somebody has acted. */
+  | { kind: "held"; reason: string }
+  | { kind: "failed"; reason: string | null }
+  /** The recovery was called off, and nobody else starts the agent. */
+  | { kind: "off"; reason: string };
+
+/**
+ * The waits that end only when a person acts. The core looks at them again as
+ * at every other wait (`schedule_wait` in supervisor/duty.rs), but each look
+ * is refused until then, and after a day it gives up.
+ */
+const personActs = new Set([
+  "project_paused",
+  "invalid_pick_policy",
+  "session_open",
+]);
+
+/** Ends of a recovery that leave the agent down though nobody stopped it. */
+const calledOff = new Set(["policy_off", "authority_changed", "core_restart"]);
+
+/**
+ * What setTimeout can take; a longer wait would end at once, over and over.
+ * The core looks again within eight days (`deadline_at`), but by its own
+ * clock, and a phone's can be far behind.
+ */
+const longest = 2 ** 31 - 1;
+
+/** Moments of a next try that a shown state still waits for. */
+const awaited = new Set<string>();
+const [passed, setPassed] = createSignal(0);
+
+/**
+ * The time of a try that is still to come. Every state that shows it is drawn
+ * again when it comes: the core takes the agents one after another and says
+ * nothing about one until its own try has ended, which can take minutes.
+ */
+function toCome(next: string | null): string | null {
+  passed();
+  if (!next) return null;
+  const left = Date.parse(next) - Date.now();
+  if (!(left > 0)) return null;
+  if (!awaited.has(next)) {
+    awaited.add(next);
+    setTimeout(
+      () => {
+        awaited.delete(next);
+        setPassed((count) => count + 1);
+      },
+      Math.min(left, longest),
+    );
+  }
+  return next;
+}
+
+/** Nothing when the agent runs, or when its plain state says it all. */
+export function comesBack(
+  terminal: Common_Terminal,
+  recovery: Common_RoleRecovery | undefined,
+): ComesBack | undefined {
+  const agent = terminal.agent;
+  // A launcher outside adehq owns the session: adehq refuses even its person.
+  if (!agent || !recovery || recovery.authority === "outside") return undefined;
+  const launches =
+    recovery.state === "starting" || recovery.state === "verifying";
+  if (terminal.state === "running")
+    return launches && agent.state === "starting"
+      ? { kind: "starting" }
+      : undefined;
+  if (launches) return { kind: "starting" };
+  if (recovery.state === "waiting") {
+    const { next_check_at: next, waiting: reason } = recovery;
+    // Under a duty role the core only keeps the deadline.
+    if (recovery.authority !== "ade")
+      return reason ? { kind: "held", reason } : undefined;
+    if (reason && personActs.has(reason)) return { kind: "held", reason };
+    const at = toCome(next);
+    return at || reason
+      ? { kind: "waiting", at, reason }
+      : { kind: "starting" };
+  }
+  // An outcome from before the last start or stop says nothing about this one.
+  const last = recovery.last;
+  if (
+    recovery.state !== "idle" ||
+    !last ||
+    Date.parse(last.at) < Date.parse(agent.state_since)
+  )
+    return undefined;
+  if (last.outcome === "failed") return { kind: "failed", reason: last.reason };
+  return last.outcome === "cancelled" &&
+    last.reason &&
+    calledOff.has(last.reason)
+    ? { kind: "off", reason: last.reason }
+    : undefined;
+}
+
+/** «Ждёт сброса лимита», in the words of the role's «Восстановление». */
+function waitsFor(reason: string): string | undefined {
+  const words = strings.control.recovery;
+  const known = words.waiting[reason];
+  return known ? words.waitingFor(known) : undefined;
+}
+
+/** The state in every list; nothing where the plain state stays. */
+export function comesBackLabel(back: ComesBack): string | undefined {
+  const words = strings.control.recovery;
+  switch (back.kind) {
+    case "waiting":
+      return back.at ? words.comesBack.next(back.at) : words.comesBack.later;
+    case "held":
+      return waitsFor(back.reason) ?? words.states.waiting;
+    case "off":
+      return undefined;
+    default:
+      return words.comesBack[back.kind];
+  }
+}
+
+/** Under the state in the tab: why, and what the person has to do. */
+export function comesBackNote(back: ComesBack): string | undefined {
+  const words = strings.control.recovery;
+  const { act, because, press } = words.comesBack;
+  switch (back.kind) {
+    case "starting":
+      return undefined;
+    case "waiting":
+      return back.reason ? waitsFor(back.reason) : undefined;
+    case "held":
+      return act[back.reason];
+    default: {
+      const why = back.reason ? words.reasons[back.reason] : undefined;
+      const todo = [
+        back.reason ? act[back.reason] : undefined,
+        press(strings.terminal.role.start),
+      ];
+      return [why ? because(why) : undefined, ...todo]
+        .filter((part) => part !== undefined)
+        .join(" ");
+    }
+  }
+}
