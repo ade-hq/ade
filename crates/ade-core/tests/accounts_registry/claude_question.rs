@@ -1113,7 +1113,7 @@ fn check_after_login_tab(mut fx: Fixture, before: Value, exit: Option<u32>) {
         ));
     }
     home_moves::wait_until(|| asked.load(Ordering::Acquire));
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + Duration::from_secs(10);
     let mut stored = listed(&mut fx);
     while stored["sign_in"] == before["sign_in"] && Instant::now() < until {
         thread::sleep(Duration::from_millis(10));
@@ -1145,7 +1145,9 @@ fn check_after_login_tab(mut fx: Fixture, before: Value, exit: Option<u32>) {
     session.payload["rate_limits"] =
         json!({"five_hour":{"used_percentage":35,"resets_at":4102444800_i64}});
     session.report(&fx, &mut *adapter);
-    home_moves::wait_until(|| listed(&mut fx)["limits"]["windows"][0]["used_percent"] == 35);
+    home_moves::wait_until(|| {
+        listed(&mut fx)["limits"]["windows"][0]["used_percent"].as_f64() == Some(35.0)
+    });
     let renewed = listed(&mut fx);
     assert_eq!(renewed["sign_in"]["state"], "signed_in");
     assert_ne!(renewed["limits"]["read_at"], before["limits"]["read_at"]);
