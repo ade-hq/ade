@@ -503,7 +503,7 @@ The state is for display. Operations that must not interrupt work use confirmed 
 | --- | --- | --- |
 | `starting` | Spawned; no report or record yet. | spinner |
 | `running` | A turn is in progress. | "working" |
-| `waiting_input` | The session's start was reported and no turn has begun yet, or the last turn's end was reported. It does not prove idle: another `Stop` hook can continue the turn. It is no wait (waiting.md 3). A Claude Code session that is resumed at its usage limit without a message is `at_limit` instead (recovery.md, "After a restart of the session"). | "idle" |
+| `waiting_input` | The session's start was reported and no turn has begun yet, or the last turn's end was reported. It does not prove idle: another `Stop` hook can continue the turn. It is no wait (waiting.md 3). A Claude Code session that is resumed at its usage limit without a message is `at_limit` instead (recovery.md, "After a restart of the session"). | "idle", or the work that goes on in the background (tasks.md 9.2) |
 | `waiting_approval` | The agent CLI asks the owner to approve a tool call or answer a form. | "needs approval", listed in «Ждёт вас» by waiting.md |
 | `at_limit` | A limit stopped the turn. `limit` carries its kind and, when known, the reset time; the account record's limit reading (ADE-14) supplies the reset time when the agent CLI's report has none. | "limit, resets at …", listed in «Ждёт вас» unless the work goes on by itself (waiting.md 2) |
 | `ended` | The process exited. The tab is `exited` or `lost` (I3). | "stopped" |

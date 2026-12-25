@@ -187,6 +187,7 @@ fn task(row: &Value, at: i64) -> OwnTask {
         },
         since: at,
         listens: wait.is_some_and(open_wait::listens),
+        awaits_more: wait.is_some_and(|wait| !open_wait::listens(wait)),
     }
 }
 

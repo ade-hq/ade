@@ -2123,6 +2123,22 @@
         "args": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 0, "maxLength": 4096 } }
       }
     },
+    "Background": {
+      "description": "The turn of a running role is over, and its client named work of the agent's own that goes on (tasks.md 9.2). For the person's eyes only: no rule of the core reads it. Absent while the tab has a wait of waiting.md other than unread, without the agents feature and from a core older than the field.",
+      "type": "object",
+      "required": ["kind", "since"],
+      "properties": {
+        "kind": {
+          "description": "command: a command in the background. unknown: other work, or work whose kind the client does not say.",
+          "enum": ["command", "unknown"]
+        },
+        "since": {
+          "description": "When the client first named it. It may have begun earlier.",
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "additionalProperties": false
+    },
     "TerminalState": { "enum": ["starting", "running", "exited", "lost", "closed"] },
     "Terminal": {
       "type": "object",
@@ -2169,6 +2185,7 @@
           "description": "A reached ceiling or share waits for a command of the agent's own and stops the agent at this time at the latest (accounts.md 4.4). Present only while it waits, with the accounts feature.",
           "$ref": "#/$defs/Timestamp"
         },
+        "background": { "$ref": "#/$defs/Background" },
         "accounts": {
           "description": "S10 accounts feature (accounts.md 3.3): the account per client this tab exports in its environment and shows. Absent without the feature.",
           "type": "array",

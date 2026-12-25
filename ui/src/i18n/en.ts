@@ -1824,6 +1824,13 @@ export const en = {
       idle: "Idle",
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Waiting for the first message",
+      /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
+      background: {
+        command: "Waiting for its background command",
+        commandFor: (minutes: number) =>
+          `Waiting for its background command, ${numbers.format(minutes)} min`,
+        unknown: "Background work is running",
+      },
       /** ADE-413: the consequence first, then the cause, then what to do. */
       hookStatus: {
         chip: "Work not visible",
@@ -4408,6 +4415,11 @@ export const en = {
       noBranch: "no branch",
       noAgent: "no agent running",
       firstMessage: "waiting for the first message",
+      /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
+      background: {
+        command: "waiting for its background command",
+        unknown: "background work is running",
+      },
       agentState: {
         starting: "starting",
         running: "working",
