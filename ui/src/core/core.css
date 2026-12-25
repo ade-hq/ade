@@ -1524,6 +1524,23 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   flex-wrap: nowrap;
 }
 
+.terminal-head[data-compact] [data-standalone] .role-tab-title {
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+}
+
+.terminal-head[data-compact] [data-standalone] .client-name {
+  white-space: nowrap;
+}
+
+.terminal-head[data-compact] [data-standalone] .role-tab-state {
+  flex: none;
+}
+
+.terminal-head[data-compact] [data-standalone] .role-tab-lead {
+  inline-size: var(--touch-target);
+}
+
 .role-tab-action > button.primary .role-action-label {
   white-space: nowrap;
 }

@@ -22,7 +22,7 @@ import type {
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
 import { MoreMenu } from "../shell/MoreMenu";
-import { ChevronDown, PlusIcon } from "../shell/icons";
+import { ChevronDown, PlusIcon, StopIcon } from "../shell/icons";
 import { createReplaceDraft } from "./start-draft";
 import { submittedAt } from "../terminal/submitted";
 import { awaitsFirstMessage } from "../data/projects-source";
@@ -1605,6 +1605,8 @@ export function ProjectTerminals(props: {
   };
   const standaloneHeader = (current: () => Common_Terminal) => {
     const heading = createUniqueId();
+    const standaloneLabel = () =>
+      props.single ? strings.team.global.handStarted : text.standalone;
     const shellName = () => {
       const program = current().shell.program;
       return program.split(/[\\/]/).at(-1) || program;
@@ -1639,18 +1641,22 @@ export function ProjectTerminals(props: {
                   <ClientName client={mark()}>{clientNames[mark()]}</ClientName>
                 )}
               </Show>
-              <span class="role-tab-state" data-state={current().state}>
+              <span
+                class="role-tab-state"
+                data-state={current().state}
+                title={compact() && detected() ? standaloneLabel() : undefined}
+              >
                 {state()}
               </span>
               <span
-                class="terminal-standalone"
+                class={
+                  compact() && detected()
+                    ? "visually-hidden"
+                    : "terminal-standalone"
+                }
                 title={detected() ? undefined : current().shell.program}
               >
-                {detected()
-                  ? props.single
-                    ? strings.team.global.handStarted
-                    : text.standalone
-                  : shellName()}
+                {detected() ? standaloneLabel() : shellName()}
               </span>
             </div>
             <Show when={detectedAccount()?.label}>
@@ -1680,6 +1686,7 @@ export function ProjectTerminals(props: {
               <RoleAction
                 label={text.close}
                 shortLabel={text.closeShort}
+                icon={<StopIcon class="role-action-short-icon" />}
                 reason={
                   busy()
                     ? client()

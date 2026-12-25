@@ -755,7 +755,7 @@ async function open(
     readError?: Common_Error;
     output?: string;
     sizeOwner?: boolean;
-    shell?: boolean;
+    shell?: true | "hand-started" | "long-folder";
     acceptInput?: boolean;
     role?: Common_AdapterRole;
     projectRun?: boolean;
@@ -787,6 +787,13 @@ async function open(
     terminal.accounts = undefined;
     terminal.shell = { program: "/bin/bash", args: [] };
     terminal.title = terminal.title_user = "Рабочий проект";
+    if (options.shell === "hand-started")
+      terminal.hand_session = { client: "claude_code" };
+    if (options.shell === "long-folder") {
+      terminal.cwd =
+        "/projects/" + "AccessibilityRegressionVerification".repeat(3);
+      terminal.title = terminal.title_user = terminal.cwd.split("/").at(-1)!;
+    }
   }
   if (options.phone) {
     await page.route("**/*", async (route) => {
@@ -2646,6 +2653,83 @@ test("ADE-800 fits the plain shell owner's grid at 800×600 @webkit", async ({
   });
   await expectFullGrid(page);
 });
+
+for (const shell of ["hand-started", "long-folder"] as const) {
+  test(`ADE-800 fits the ${shell} header and the whole terminal at 800×600 @webkit`, async ({
+    page,
+  }) => {
+    await open(page, {
+      width: 800,
+      height: 600,
+      lines: [],
+      output: lowWindowOutput,
+      sizeOwner: true,
+      shell,
+    });
+    const head = page.locator(".terminal-head[data-compact]");
+    const title = head.locator(".role-tab-title");
+    const name = title.locator(
+      shell === "hand-started" ? ".client-name" : ".terminal-folder",
+    );
+    const state = title.locator(".role-tab-state");
+    await expect(name).toBeVisible();
+    await expect(state).toHaveText("Работает");
+    const screen = page.locator(".terminal-screen");
+    await expect(screen).toHaveAttribute("data-size-owner", "true");
+    await expect(screen).not.toHaveAttribute("data-cols", "32");
+    await expect(head.locator(".terminal-attach")).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const bounds = await head.evaluate((header) => {
+      const box = (selector: string) =>
+        header.querySelector(selector)!.getBoundingClientRect();
+      const tabs = box(".terminal-tabs-row");
+      const card = header.getBoundingClientRect();
+      const row = box(".role-tab-row");
+      const title = box(".role-tab-title");
+      const items = [
+        ...header.querySelectorAll(
+          ".role-tab-title > :not(.visually-hidden), .role-tab-actions, .terminals-bar",
+        ),
+      ].map((item) => item.getBoundingClientRect());
+      return {
+        tabsBottom: tabs.bottom,
+        titleTop: title.top,
+        titleBottom: title.bottom,
+        headerBottom: card.bottom,
+        oneLine:
+          Math.max(...items.map((item) => item.top)) <
+          Math.min(...items.map((item) => item.bottom)),
+        inside: items.every(
+          (item) =>
+            item.top >= tabs.bottom &&
+            item.bottom <= card.bottom &&
+            item.left >= card.left &&
+            item.right <= card.right,
+        ),
+        titleFits: title.top >= row.top && title.bottom <= row.bottom,
+      };
+    });
+    console.log("ADE-800 standalone", shell, bounds);
+    expect(bounds).toMatchObject({
+      oneLine: true,
+      inside: true,
+      titleFits: true,
+    });
+    await expect(screen).toBeInViewport({ ratio: 1 });
+    await expectFullGrid(page);
+    if (shell === "hand-started") {
+      await expect(state).toHaveAttribute("title", "Запущен вручную");
+      expect(
+        await name.evaluate((item) => item.scrollWidth <= item.clientWidth),
+      ).toBe(true);
+    } else {
+      await expect(name).toHaveAttribute(
+        "title",
+        /AccessibilityRegressionVerification/,
+      );
+    }
+  });
+}
 
 test("ADE-800 keeps keyboard focus on Attach after detaching at 800×600 @webkit", async ({
   page,
