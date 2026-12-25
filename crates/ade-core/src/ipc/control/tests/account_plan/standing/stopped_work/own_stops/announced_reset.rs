@@ -119,7 +119,7 @@ async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
         let _ = row;
         let db = core.db();
         let mut all = db.prepare("SELECT * FROM account_moves").unwrap();
-        let names: Vec<String> = all.column_names().iter().map(|one| (*one).into()).collect();
+        let names: Vec<String> = all.column_names().map(String::from).collect();
         let mut rows = all.query([]).unwrap();
         while let Some(row) = rows.next().unwrap() {
             for (at, name) in names.iter().enumerate() {
