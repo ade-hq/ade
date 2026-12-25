@@ -910,8 +910,10 @@ fn a_team_at_its_limit_goes_on_with_the_second_account() {
         core.types(id, "\r");
     }
     for (set, id) in &roles {
+        // A move that goes back starts the second generation on the first account.
         core.until("the role is on the second account", |core| {
-            (core.tab(id)["generation"] == 2).then_some(())
+            let tab = core.tab(id);
+            (tab["generation"] == 2 && tab["accounts"][0]["account_id"] == second).then_some(())
         });
         println!("the {set} moved {:?} after the limit", since.elapsed());
         assert!(since.elapsed() < Duration::from_secs(55), "{set}");
@@ -937,6 +939,16 @@ fn a_team_at_its_limit_goes_on_with_the_second_account() {
         (waits(&second_home) == roles.len()).then_some(())
     });
     assert_eq!(waits(&first_home), 0);
+    for (set, _) in &roles {
+        let turns = service.turns("team-second", &greeting(set));
+        let asked = (turns.iter()).any(|turn| news(turn).contains("You have no open wait"));
+        let how = if asked {
+            "asked at Stop"
+        } else {
+            "opened by our line"
+        };
+        println!("the {set} has its wait open again: {how}");
+    }
 }
 
 /// Both hold the same stop back: theirs with exit code 2, ours with a line for the agent
