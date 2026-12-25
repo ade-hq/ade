@@ -158,6 +158,20 @@ function bridge({
         },
       });
     },
+    ADE_MANAGED_PREVIOUS() {
+      queue = [
+        {
+          id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+          text: "Сверь вывод последнего запуска.",
+          previous: true,
+        },
+        {
+          id: "1f799c76-62a4-4bdf-8005-2d18e62a4b02",
+          text: "Запиши итог в отчёт.",
+          previous: true,
+        },
+      ];
+    },
     ADE_MANAGED_MAIL() {
       current = {
         id: "01a254bc-f780-7000-8000-5eed00000011",
@@ -448,6 +462,7 @@ for (const locale of ["ru", "en"] as const) {
   for (const width of [390, 1024, 1200, 1440]) {
     test(`managed dialogue at ${width}px (${locale})`, async ({
       page,
+      browserName,
     }, info) => {
       await open(page, width, locale);
       const draft = page.getByRole("textbox", {
@@ -474,6 +489,24 @@ for (const locale of ["ru", "en"] as const) {
         path: info.outputPath(`managed-dialogue-${locale}-${width}.png`),
         animations: "disabled",
       });
+
+      // ADE-796: the PM's Russian frames at the two ends of the existing screen case.
+      if (
+        browserName === "webkit" &&
+        locale === "ru" &&
+        (width === 390 || width === 1440)
+      ) {
+        await page.evaluate(() =>
+          (
+            window as unknown as { ADE_MANAGED_PREVIOUS: () => void }
+          ).ADE_MANAGED_PREVIOUS(),
+        );
+        await expect(page.locator(".managed-waiting li")).toHaveCount(2);
+        await shot(page, {
+          path: info.outputPath(`ade-796-previous-ru-${width}.png`),
+          animations: "disabled",
+        });
+      }
 
       await page.evaluate(() =>
         (
@@ -910,7 +943,7 @@ test(
       true,
     );
     const list = page.locator(".previous-messages");
-    await list.getByText("Из прошлых сеансов: 1").click();
+    await list.getByText("Из прошлых сессий: 1").click();
     await list.getByRole("button", { name: "Скопировать" }).click();
     await expect(list.getByText("Скопировано")).toBeVisible();
     expect(await page.evaluate(() => sessionStorage.getItem("copied"))).toBe(
