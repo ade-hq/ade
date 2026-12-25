@@ -388,7 +388,7 @@ pub(super) fn rows(platform: EnginePlatform, readings: &Readings) -> Vec<Engine>
             };
             let empty = slot.install == EngineInstall::NotInstalled;
             let refusal = refusal(platform, *route, readings.pins, readings.host).or_else(|| {
-                (empty && slot.unsupported_card).then_some(EngineRefusal::UnsupportedCard)
+                (empty && slot.unsupported_card && false).then_some(EngineRefusal::UnsupportedCard)
             });
             Engine {
                 engine: route.engine,
