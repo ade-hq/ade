@@ -1061,9 +1061,6 @@ async fn strata_start(
         .staged
         .is_some();
     let running = adapter.settings().cloned();
-    if !staged && running.as_ref() == Some(settings) {
-        return Ok(());
-    }
     adapter.stop().map_err(strata_failure)?;
     let which = if staged {
         StartPackage::Staged
