@@ -146,7 +146,7 @@ impl Service {
         });
         row.limit_failure.is_none()
             && row.account.sign_in.state == SignInState::SignedIn
-            && (stored || self.accounts.proofs.given(row).is_some())
+            && (stored || self.accounts.proofs.given(row).is_some() && row.account.id.is_empty())
     }
 
     /// The right to run Claude Code in the folder of `row`. `None` when a client of the core is
@@ -542,7 +542,7 @@ impl Service {
                     return Ok(Some(ended(&row.account.sign_in, true, at)));
                 }
                 Asked::Said(Some(Said::Named | Said::Organisation), turn) => {
-                    return Ok((counts || turn.is_some()).then(|| by_answer(at)));
+                    return Ok((counts || turn.is_some() || at > 0).then(|| by_answer(at)));
                 }
                 Asked::Said(..) | Asked::NoAnswer => return Ok(None),
             }
