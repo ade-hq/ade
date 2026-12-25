@@ -6,10 +6,22 @@ permissions:
   contents: read
 jobs:
   red:
-    name: Each rule broken once
+    name: Each rule broken once (${{ matrix.group }})
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: rules-1-to-6
+            packages: bun build keyring user-bus sandbox
+          - group: rules-7-to-13
+            packages: bun build keyring user-bus sandbox
+          - group: rules-14-to-19
+            packages: bun build keyring user-bus sandbox
+          - group: ui
+            packages: bun
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -24,85 +36,90 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bash scripts/ci/hosted-setup.sh ${{ matrix.packages }}
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Pull the browser image
+        if: matrix.group == 'ui'
+        run: bash scripts/browser-e2e.sh --pull-image
       - name: Keep the files of the Rust tests in memory
-        id: ready
+        if: matrix.group != 'ui'
         run: bash scripts/ci/tests-in-memory.sh
+      - name: Ready
+        id: ready
+        run: "true"
       - name: "m1: a list counts only of an answer that proves the sign-in"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-1-to-6' }}
         run: python3 -I probe/ade-818/probe.py m1
       - name: "m2: the entries stay in the program's order"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-1-to-6' }}
         run: python3 -I probe/ade-818/probe.py m2
       - name: "m3: the default entry is the default row and no entry"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-1-to-6' }}
         run: python3 -I probe/ade-818/probe.py m3
       - name: "m4: a part of a list is no list"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-1-to-6' }}
         run: python3 -I probe/ade-818/probe.py m4
       - name: "m5: the default row goes by the order of Claude Code"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-1-to-6' }}
         run: python3 -I probe/ade-818/probe.py m5
       - name: "m6: nothing is named where adehq cannot tell"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-1-to-6' }}
         run: python3 -I probe/ade-818/probe.py m6
       - name: "m7: a sign-out takes the list with it"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-7-to-13' }}
         run: python3 -I probe/ade-818/probe.py m7
       - name: "m8: a reading and a start never wait for the list"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-7-to-13' }}
         run: python3 -I probe/ade-818/probe.py m8
       - name: "m9: who wants the folder cuts the wait for the list short"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-7-to-13' }}
         run: python3 -I probe/ade-818/probe.py m9
       - name: "m10: the documented names stand before the first list"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-7-to-13' }}
         run: python3 -I probe/ade-818/probe.py m10
       - name: "m11: the default row reads the project's settings"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-7-to-13' }}
         run: python3 -I probe/ade-818/probe.py m11
       - name: "m12: a client that brought no list is not asked at every reading"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-7-to-13' }}
         run: python3 -I probe/ade-818/probe.py m12
       - name: "m13: a refresh asks such a client anyway"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-7-to-13' }}
         run: python3 -I probe/ade-818/probe.py m13
       - name: "m14: a kept list is asked for again when it is a day old"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-14-to-19' }}
         run: python3 -I probe/ade-818/probe.py m14
       - name: "m15: a client without the catalogue gets no list of the subscription"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-14-to-19' }}
         run: python3 -I probe/ade-818/probe.py m15
       - name: "m16: an account under a seen policy lists no model"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-14-to-19' }}
         run: python3 -I probe/ade-818/probe.py m16
       - name: "m17: an account that is not asked has the documented names, and nothing to refresh"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-14-to-19' }}
         run: python3 -I probe/ade-818/probe.py m17
       - name: "m18: a refused version is not offered the newest name"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-14-to-19' }}
         run: python3 -I probe/ade-818/probe.py m18
       - name: "m19: an account under a seen policy says whose the models are"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'rules-14-to-19' }}
         run: python3 -I probe/ade-818/probe.py m19
       - name: "u1: an entry is named by the version behind its launch name"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'ui' }}
         run: python3 -I probe/ade-818/probe.py u1
       - name: "u2: a model is found by the version behind a launch name"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'ui' }}
         run: python3 -I probe/ade-818/probe.py u2
       - name: "u3: the open list is polled while the documented names stand"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'ui' }}
         run: python3 -I probe/ade-818/probe.py u3
       - name: "u4: the form says that the organization sets the models"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'ui' }}
         run: python3 -I probe/ade-818/probe.py u4
       - name: "u5: the pick rule form says it too"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'ui' }}
         run: python3 -I probe/ade-818/probe.py u5
       - name: "u6: the documented names are said to be from the documentation, not to be old"
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.group == 'ui' }}
         run: python3 -I probe/ade-818/probe.py u6
