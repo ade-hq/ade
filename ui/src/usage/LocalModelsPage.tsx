@@ -90,8 +90,8 @@ function verdictLabel(fit: MemoryFit, needsVram: boolean) {
 function ReviewedModelItem(props: {
   model: ReviewedModel;
   result?: ReviewedFit;
-  /** Whether this model is the first choice of the catalogue order. */
-  first?: boolean;
+  /** Whether the catalogue order recommends this model for this computer. */
+  recommended?: boolean;
   actions?: JSX.Element;
 }) {
   const model = () => props.model;
@@ -102,8 +102,8 @@ function ReviewedModelItem(props: {
       <details class="local-models-review">
         <summary>
           <strong>{model().name}</strong>
-          <Show when={props.first}>
-            <span data-first-choice>{text.firstChoice}</span>
+          <Show when={props.recommended}>
+            <span data-recommended>{text.recommended}</span>
           </Show>
           <span class="local-models-metadata muted">
             <span>{model().variant}</span>
@@ -231,7 +231,7 @@ function ReviewedCatalogue(props: {
       <h3 id="reviewed-models">{text.catalogue}</h3>
       <Show when={count()}>
         <p class="muted">{text.fitEstimate}</p>
-        <Show when={order().first}>
+        <Show when={order().fitting > 0}>
           <p class="muted">{text.fitOrder}</p>
         </Show>
         <Show
@@ -264,7 +264,7 @@ function ReviewedCatalogue(props: {
               <ReviewedModelItem
                 model={model}
                 result={props.fit?.[model.name]}
-                first={order().first === model}
+                recommended={order().first === model}
                 actions={props.modelActions?.(model)}
               />
             )}

@@ -49,7 +49,7 @@ test("models that fit come first and each group keeps the catalogue order", () =
   expect(order.first?.name).toBe("Inkling-2-Mini");
 });
 
-test("a tight fit counts as a fit and keeps its catalogue place among them", () => {
+test("a tight fit keeps its catalogue place among the fits, and the recommendation goes to the first fit with room", () => {
   const order = orderModels(
     catalogue,
     estimates({
@@ -67,7 +67,29 @@ test("a tight fit counts as a fit and keeps its catalogue place among them", () 
     "Qwen4-35B-A3B",
     "Inkling-2-Mini",
   ]);
-  expect(order.first?.name).toBe("Qwen3.8-27B");
+  expect(order.first?.name).toBe("Gemma 4 E4B");
+});
+
+test("only tight fits keep their place at the head and leave no recommendation", () => {
+  const order = orderModels(
+    catalogue,
+    estimates({
+      "Qwen4-35B-A3B": "insufficient",
+      "Qwen3.8-27B": "tight",
+      "Inkling-2-Mini": "unknown",
+      "Gemma 4 E4B": "tight",
+      "Gemma 4 12B": "insufficient",
+    }),
+  );
+  expect(names(order.models)).toEqual([
+    "Qwen3.8-27B",
+    "Gemma 4 E4B",
+    "Qwen4-35B-A3B",
+    "Inkling-2-Mini",
+    "Gemma 4 12B",
+  ]);
+  expect(order.fitting).toBe(2);
+  expect(order.first).toBeUndefined();
 });
 
 test("unknown never counts as enough memory, so nothing fitting leaves no first choice", () => {

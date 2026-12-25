@@ -5207,7 +5207,7 @@ export const en = {
     fitEstimate:
       "Hardware estimates assume one request. Actual fit depends on the engine and its settings.",
     fitOrder: "Models that fit this computer come first.",
-    firstChoice: "First choice for this computer",
+    recommended: "Recommended for this computer",
     oneGpu: (memory: string) => `Needs 1 GPU with ${memory}`,
     severalGpus: (cards: number, memory: string) =>
       `Needs ${cards} GPUs with ${memory} each`,
