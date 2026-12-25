@@ -558,7 +558,6 @@ function AccountItem(props: {
 
     const { client, sign_in: after } = account();
     const { before } = attempt;
-    const hadSignIn = activeSignIn(before.state);
     const exit = tab.exit;
     const status = exit?.status;
     const exitedWell =
@@ -566,8 +565,10 @@ function AccountItem(props: {
       !exit.forced &&
       (status?.kind === "unix_code" || status?.kind === "windows_code") &&
       status.code === 0;
-    if (client === "open_code2" && exit)
-      return exitedWell ? "confirmed" : hadSignIn ? "previous" : "incomplete";
+    if (client === "open_code2" && exit) {
+      if (exitedWell) return "confirmed";
+      return activeSignIn(before.state) ? "previous" : "incomplete";
+    }
 
     // The account can still carry the check from before this attempt.
     if (
@@ -578,7 +579,12 @@ function AccountItem(props: {
     )
       return checkEnded() ? "incomplete" : "checking";
     if (!activeSignIn(after.state)) return "incomplete";
-    if (exitedWell || !hadSignIn) return "confirmed";
+    if (
+      exitedWell ||
+      before.state === "signed_out" ||
+      before.state === "expired"
+    )
+      return "confirmed";
     if (before.identity && after.identity)
       return before.identity === after.identity ? "previous" : "confirmed";
     return "active";
@@ -597,8 +603,11 @@ function AccountItem(props: {
     setSignInTab(undefined);
     accountRow?.focus();
   }
+  let checkDeadline: number | undefined;
   onReturn(() => {
-    if (signInResult() === "checking") setCheckEnded(true);
+    // A suspended page can return before its waiting timer gets to run.
+    if (checkDeadline !== undefined && Date.now() >= checkDeadline)
+      setCheckEnded(true);
   });
   createEffect(signInResult, (result) => {
     if (result === "confirmed") {
@@ -608,8 +617,12 @@ function AccountItem(props: {
       });
       closeSignIn();
     } else if (result === "checking") {
+      checkDeadline = Date.now() + signInWaitMs;
       const timer = setTimeout(() => setCheckEnded(true), signInWaitMs);
-      return () => clearTimeout(timer);
+      return () => {
+        checkDeadline = undefined;
+        clearTimeout(timer);
+      };
     } else if (result) {
       setCheckEnded(true);
     }
