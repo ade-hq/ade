@@ -893,7 +893,15 @@ impl Engines {
                 let packages = self.packages.clone();
                 self.strata
                     .run(runtime, Some(stop.clone()), move |adapter| {
-                        until_stop(&handle, &stop, strata_start(adapter, &packages, &settings))
+                        let ended =
+                            until_stop(&handle, &stop, strata_start(adapter, &packages, &settings));
+                        if matches!(ended, Ended::Stopped)
+                            && let Ok(Some(staged)) =
+                                packages.inventory().map(|inventory| inventory.staged)
+                        {
+                            let _ = packages.select_staged(&staged);
+                        }
+                        ended
                     });
             }
             Launch::StrataRollback(settings) => {
