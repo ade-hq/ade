@@ -176,7 +176,9 @@ export function createPhoneApp({
     /**
      * The page is seen again and its connection may still live (ADE-676). It is
      * asked, and a new one is dialled in the same moment: what answers first
-     * stays. No time limit decides, and a cut connection costs no trip.
+     * stays. No time limit decides, and a cut connection costs no trip. A dial
+     * that fails has not answered: the phone's network may only be late, and
+     * then the old connection goes on.
      */
     function ask({ client: old, link: before }: NonNullable<typeof active>) {
       let over = false;
@@ -206,7 +208,14 @@ export function createPhoneApp({
         stopWatching,
         old.onClose(() => take(dial)),
       );
-      const silent = setTimeout(() => source.doubt(true), SILENT_MS);
+      let failed = false;
+      let late = false;
+      const silent = setTimeout(() => {
+        late = true;
+        // Nobody dials any more, so the old one has had its chance.
+        if (failed) take(link(core, key));
+        else source.doubt(true);
+      }, SILENT_MS);
       // The same bound as for any connection, and the same word for its end.
       const bound = setTimeout(() => {
         dial.close();
@@ -232,9 +241,21 @@ export function createPhoneApp({
         // Its end is told by `onClose`.
         () => undefined,
       );
-      // A dial that failed says why once the source connects with it.
-      const up = () => take(dial);
-      dial.dial().then(up, up);
+      dial.dial().then(
+        () => take(dial),
+        () => {
+          if (over) return;
+          if (late) {
+            // It says why once the source connects with it.
+            take(dial);
+            return;
+          }
+          failed = true;
+          // Its endpoint would go on dialling the relay, which then delivers
+          // to that socket and no more to the old connection's.
+          dial.close();
+        },
+      );
     }
 
     return {

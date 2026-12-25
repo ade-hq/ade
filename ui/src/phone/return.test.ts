@@ -185,6 +185,38 @@ describe("a page that comes back", () => {
     ]);
   });
 
+  it("keeps the old connection when the dial fails and it answers after that", async () => {
+    const { links, first, page, source, state } = await phone();
+    const client = source.currentClient();
+    const held: (() => void)[] = (first.held = []);
+    page.resume();
+    await pass();
+    links[1]?.up.reject(new Error("no network yet"));
+    await pass(1_000);
+    expect(links.map(({ closed }) => closed)).toEqual([false, true]);
+    expect(state()).toBe("live");
+    held[0]?.();
+    await pass(20_000);
+    expect(links, "nothing more is dialled").toHaveLength(2);
+    expect(first.closed).toBe(false);
+    expect(state()).toBe("live");
+    expect(source.currentClient()).toBe(client);
+  });
+
+  it("dials anew 2 s after the return when the dial failed and the old connection is silent", async () => {
+    const { links, first, page, state } = await phone();
+    first.held = [];
+    page.resume();
+    await pass();
+    links[1]?.up.reject(new Error("no network yet"));
+    await pass(1_999);
+    expect(links).toHaveLength(2);
+    expect(first.closed).toBe(false);
+    await pass(1);
+    expect(links.map(({ closed }) => closed)).toEqual([true, true, false]);
+    expect(state()).toBe("live");
+  });
+
   it("goes on with the dial under way when the old connection is lost", async () => {
     const { links, first, page, state } = await phone();
     first.held = [];
