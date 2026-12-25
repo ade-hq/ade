@@ -32,7 +32,7 @@ use crate::{
         accounts::{
             AccountBinding, AccountLimitReading, AccountMoveBlocked, AccountMoveEvidence,
             AccountMoveSkip, LimitSource, MoveArgs, MoveLoss, MoveOutcome, MoveResult, MoveSignal,
-            MoveSkipReason, MoveState, MoveTrigger, parse_limit_timestamp,
+            MoveSkipReason, MoveState, MoveTrigger, ResolveArgs, parse_limit_timestamp,
         },
         agents::{
             AdapterLimitKind, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
@@ -2204,6 +2204,11 @@ impl Run {
         // The start would refuse this too, but then the agent has already ended.
         crate::agents::own_program::forwarder(&self.service).map_err(Exit::Failed)?;
         self.codex_rights = self.read_codex_rights().map_err(Exit::Failed)?;
+        // The turn can have gone on for minutes since the target was asked. From the stop on, no
+        // client is asked.
+        if self.record.trigger == MoveTrigger::Manual {
+            self.recheck_target(false)?;
+        }
         let operations = self.manager().project_role_operations(&self.project);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = self
@@ -2414,7 +2419,7 @@ impl Run {
         let target = if rollback {
             None
         } else {
-            Some(self.recheck_target()?)
+            Some(self.recheck_target(true)?)
         };
         // The planning resolves the account through the store: it runs
         // without the store's lock held.
@@ -2465,6 +2470,15 @@ impl Run {
         } else {
             None
         };
+        let gated = !rollback || self.unattended_pick();
+        if gated {
+            service.refresh_role_account(&ResolveArgs {
+                client: self.record.client,
+                account_id: Some(account.to_owned()),
+                role_id: None,
+                project_id: None,
+            });
+        }
         let mut launch = plan_role(
             &self.service,
             role,
@@ -2482,7 +2496,9 @@ impl Run {
                     .and_then(|launch| launch.prompt.as_deref())
                     .or(line.as_deref()),
                 resume: Some(&binding),
-                gated: !rollback || self.unattended_pick(),
+                // A gate that is unknown is read here, which can take the client's whole time. The
+                // agent has been stopped, so only the look right before the spawn is left.
+                gated: false,
                 codex_rights: if rollback {
                     self.codex_rights.source.as_ref()
                 } else {
@@ -2520,6 +2536,7 @@ impl Run {
         launch.saves_account = false;
         launch.by_person = self.by_person();
         launch.rollback = rollback;
+        launch.gated = gated;
         launch.non_metered = !rollback;
         launch.move_preferences = saved_preferences;
         launch.account_pick = plan_pick.cloned();
@@ -2594,9 +2611,9 @@ impl Run {
         Ok(())
     }
 
-    /// The whole rule of accounts.md 5.3 again, with a fresh reading. The
-    /// account may have changed since admission.
-    fn recheck_target(&self) -> Step<crate::store::AccountRecord> {
+    /// The whole rule of accounts.md 5.3 again, since the account may have changed since
+    /// admission. Once the agent has `stopped`, only by what the core knows.
+    fn recheck_target(&self, stopped: bool) -> Step<crate::store::AccountRecord> {
         self.check_automatic_setting()?;
         let (row, permission) = {
             let store = self.store.lock().expect("store poisoned");
@@ -2630,7 +2647,9 @@ impl Run {
             billing,
             permission,
         };
-        if self.plan_pick.is_some() {
+        if stopped {
+            self.service.recheck_move_target(&request)
+        } else if self.plan_pick.is_some() {
             self.service.admit_managed_move_target(&request)
         } else {
             self.service.admit_move_target(&request)

@@ -5,11 +5,13 @@
 //! it runs only where the question has shown that nothing is left to renew or to lose.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
-use ade_platform::Stage;
+use ade_platform::{FileId, Stage};
 
 use super::{
     Result,
@@ -108,17 +110,44 @@ pub(super) fn still_lost(stored: &AccountSignIn, told: AccountSignIn) -> Account
     }
 }
 
-/// Whether the stored numbers are the answer to a question of the last minute.
-fn proved(row: &AccountRecord) -> bool {
-    row.limit_failure.is_none()
-        && row.account.sign_in.state == SignInState::SignedIn
-        && row.account.limits.as_ref().is_some_and(|reading| {
-            reading.source == LimitSource::ClaudeUsageControl
-                && reading.age_ms(now()).is_some_and(|age| age <= PROOF_MS)
+/// When the numbers of each account's last answer were given, and in which folder. The status line
+/// of a session replaces the stored numbers, but it takes away no proof of the sign-in.
+#[derive(Default)]
+pub(crate) struct Proofs(Mutex<HashMap<String, (FileId, i64)>>);
+
+impl Proofs {
+    fn note(&self, row: &AccountRecord, given: i64) {
+        let proof = (row.file_id.clone(), given);
+        let mut proofs = self.0.lock().expect("proofs poisoned");
+        proofs.insert(row.account.id.clone(), proof);
+    }
+
+    fn stands(&self, row: &AccountRecord) -> bool {
+        let proofs = self.0.lock().expect("proofs poisoned");
+        proofs.get(&row.account.id).is_some_and(|(folder, given)| {
+            *folder == row.file_id && (0..=PROOF_MS).contains(&(now() - given))
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn age(&self, by: i64) {
+        let mut proofs = self.0.lock().expect("proofs poisoned");
+        proofs.values_mut().for_each(|(_, given)| *given -= by);
+    }
 }
 
 impl Service {
+    /// Whether an answer of the last minute proves the sign-in.
+    fn claude_proved(&self, row: &AccountRecord) -> bool {
+        let stored = row.account.limits.as_ref().is_some_and(|reading| {
+            reading.source == LimitSource::ClaudeUsageControl
+                && reading.age_ms(now()).is_some_and(|age| age <= PROOF_MS)
+        });
+        row.limit_failure.is_none()
+            && row.account.sign_in.state == SignInState::SignedIn
+            && (stored || self.accounts.proofs.stands(row))
+    }
+
     /// The right to run Claude Code in the folder of `row`. `None` when a client of the core is
     /// still there after the time a reading may take.
     pub(super) fn claude_turn(&self, row: &AccountRecord) -> Option<Turn> {
@@ -160,9 +189,18 @@ impl Service {
                 }
                 _ => None,
             };
-            if asked.is_some_and(|asked| {
-                at.saturating_sub(asked) < self.accounts.limits.min_interval_ms
-            }) {
+            // A session has brought newer numbers since the question. The client would only repeat
+            // its answer, and the core would have to hold it.
+            let repeats = unavailable.is_none()
+                && row.account.limits.as_ref().is_some_and(|reading| {
+                    reading.source != LimitSource::ClaudeUsageControl
+                        && self.accounts.proofs.stands(&row)
+                });
+            if repeats
+                || asked.is_some_and(|asked| {
+                    at.saturating_sub(asked) < self.accounts.limits.min_interval_ms
+                })
+            {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             if let Some(why) = unavailable {
@@ -370,6 +408,9 @@ impl Service {
             self.publish_account(current, false);
             return Ok(());
         }
+        if let (Outcome::Reading(..), Some(given)) = (&answer.outcome, answer.read_at) {
+            self.accounts.proofs.note(&current, given);
+        }
         if current.account.limits != row.account.limits
             || ask != Ask::Beside && store.has_live_claude_account(id).map_err(store_error)?
         {
@@ -430,7 +471,10 @@ impl Service {
         let Some(turn) = next_turn() else {
             return Ok(Live::NoAnswer);
         };
-        let asked = if proved(row) {
+        // What another check has learned while this one waited for the folder counts here too.
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let current = get(&handle.lock().expect("store poisoned"), &row.account.id)?;
+        let asked = if current.file_id == row.file_id && self.claude_proved(&current) {
             Asked::Said(Some(Said::Fresh), Some(turn))
         } else {
             self.ask_claude(row, turn, Ask::Beside)?
