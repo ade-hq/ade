@@ -160,6 +160,39 @@ async fn a_start_beside_an_idle_agent_is_refused_without_an_answer_that_counts()
     }
 }
 
+/// The plan gives the project a share of the account's week.
+fn weekly_share(core: &Core, pair: &Pair, percent: u8) {
+    let store = store(core);
+    let mut db = store.lock().unwrap();
+    let saved = db.project_account_plan(&pair.project).unwrap();
+    let mut plan = saved.plan;
+    plan.allowed[0].limit_share_percent = Some(percent);
+    db.replace_account_plan(&pair.project, saved.revision, plan)
+        .unwrap();
+}
+
+/// The figures of the last turn are fresh and show room, but only of the five hours. The client
+/// knows the week as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_that_needs_the_week_asks_beside_a_session_that_reports_five_hours_alone() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair, _one) = alone(looks_often("")).await;
+    weekly_share(&core, &pair, 50);
+    // The answer at the registration would count for a minute.
+    core.service().accounts.proofs.age(2 * MINUTE);
+    vendor.says(20, now() + 240 * MINUTE);
+    *vendor.seven_day.lock().unwrap() = Some((20, now() + 5 * 24 * 60 * MINUTE));
+    let before = stored(&core, &pair.first);
+    assert_eq!(before["verdict"], "room");
+    assert_eq!(before["windows"].as_array().unwrap().len(), 1, "{before}");
+    let answer = starts(&mut owner, &pair, "two", true).await;
+    assert_account(ok(&answer), &pair.first);
+    assert_home(&last_launch(&core), &pair.first);
+    assert_eq!(vendor.asked(), 1);
+}
+
 /// The idle agent itself is started again: its session goes on where it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_agent_is_restarted_on_its_own_account_after_one_question() {

@@ -23,6 +23,8 @@ struct Vendor {
     asked: Mutex<Vec<PathBuf>>,
     /// It is asked and says nothing until this ends.
     silent: AtomicBool,
+    /// The weekly window, without which it gives the other one alone.
+    seven_day: Mutex<Option<(u64, i64)>>,
     /// The client keeps no time of its numbers.
     undated: AtomicBool,
 }
@@ -85,6 +87,10 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         given: now(),
                         five_hour: (used.into(), reset),
                         seven_day: None,
+                    };
+                    let limits = claude_answers::Limits {
+                        seven_day: *double.seven_day.lock().unwrap(),
+                        ..limits
                     };
                     if double.undated.load(Ordering::SeqCst) {
                         claude_answers::reply(&ctx, &request, limits.told().0);

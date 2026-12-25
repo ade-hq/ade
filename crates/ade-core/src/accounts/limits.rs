@@ -232,7 +232,7 @@ impl Service {
         self.read_limits(id, Beside::Standing)
     }
 
-    /// For a start, or the choice of an account, that has no fresh reading to go by (4.3): the same
+    /// For a start, or the choice of an account, that has no reading to go by (4.3): the same
     /// probe beside a session that stands idle and reports nothing new.
     pub(crate) fn read_limits_for_start(&self, id: &str) -> Result<ReadLimitsResult> {
         self.read_limits(id, Beside::Start)
@@ -352,12 +352,10 @@ impl Service {
         let counts = if beside == Beside::Start {
             let handle = self.store_handle().ok_or_else(internal)?;
             let row = get(&handle.lock().expect("store poisoned"), id)?;
-            let reading = row.account.limits;
-            // What came in while another question was under way counts.
-            if limits.start_verdict(reading.as_ref(), at) != LimitVerdict::Unknown
-                || limits.asked_beside(id, at, interval)
-            {
-                return Ok(self.limit_result(id, reading, at));
+            // Whether the stored reading is enough is for the caller to say: one that shows room can
+            // lack the window that a share needs.
+            if limits.asked_beside(id, at, interval) {
+                return Ok(self.limit_result(id, row.account.limits, at));
             }
             true
         } else {
