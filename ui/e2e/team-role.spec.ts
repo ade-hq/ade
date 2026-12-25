@@ -505,7 +505,14 @@ for (const width of [390, 800, 1024, 1200, 1440]) {
         await frame(name + "-task", role.task);
         await frame(name + "-start", role.start);
       };
-      await open(page, { roles: noLead }, "");
+      await open(
+        page,
+        {
+          roles: roles.filter((role) => role.id !== leadRole),
+          launches: ["started", "started"],
+        },
+        "",
+      );
       await frame("overview", addPm(page));
       await addPm(page).click();
       await expect(role.who).toHaveText("ПМ");
