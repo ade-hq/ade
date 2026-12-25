@@ -20,7 +20,9 @@ import {
   type FixtureBuild,
 } from "./support/core-build";
 import { expectColumns } from "./support/columns";
+import { roles, workerRole } from "./support/control-core";
 import type {
+  Common_AdapterRole,
   Common_CodexDialogueSetup,
   Common_DialogueItem,
   Common_Error,
@@ -235,6 +237,7 @@ function coreBridge({
   readError,
   output,
   acceptInput,
+  role,
   phone,
   build,
   desktop,
@@ -250,6 +253,7 @@ function coreBridge({
   readError?: Common_Error;
   output?: string;
   acceptInput?: boolean;
+  role?: Common_AdapterRole;
   phone?: boolean;
 }) {
   const core = {
@@ -285,6 +289,7 @@ function coreBridge({
     environment: { source: "inherited", warning: null, read_at: at },
     git: { available: true, version: null },
     projects_root: "/projects",
+    ...(role ? { control: { available: true } } : {}),
   };
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
@@ -418,7 +423,7 @@ function coreBridge({
         t: "welcome",
         protocol: 1,
         core,
-        features: ["agents", "accounts"],
+        features: ["agents", "accounts", ...(role ? ["control"] : [])],
         limits,
         principal: phone
           ? { kind: "phone", via: "phone-session" }
@@ -461,6 +466,18 @@ function coreBridge({
         break;
       case "terminal.list":
         reply(frame.id, { terminals: [terminal] });
+        break;
+      case "role.list":
+        if (!role) return unsupported();
+        reply(frame.id, { roles: [role] });
+        break;
+      case "control.approval.list":
+        if (!role) return unsupported();
+        reply(frame.id, { approvals: [] });
+        break;
+      case "control.session.list":
+        if (!role) return unsupported();
+        reply(frame.id, { sessions: [] });
         break;
       case "worktree.list":
         reply(frame.id, { worktrees: [] });
@@ -664,6 +681,7 @@ async function open(
     readError?: Common_Error;
     output?: string;
     acceptInput?: boolean;
+    role?: Common_AdapterRole;
     phone?: boolean;
   },
 ) {
@@ -680,6 +698,10 @@ async function open(
     terminal.exit = null;
     terminal.agent.state = "running";
   }
+  if (options.role) {
+    terminal.title = options.role.title;
+    terminal.title_user = options.role.title;
+  }
   if (options.phone) {
     await page.route("**/*", async (route) => {
       if (route.request().resourceType() !== "document")
@@ -693,7 +715,8 @@ async function open(
     });
   }
   await addCoreBridge(page, coreBridge, {
-    project,
+    project: options.role ? { ...project, agent_mode: "team" } : project,
+    role: options.role,
     terminal,
     epoch,
     at,
@@ -1956,17 +1979,36 @@ const lowWindowOutput = Array.from({ length: 14 }, (_, row) =>
 ).join("\r\n");
 
 async function openRunningRole(page: Page, width: number, height: number) {
+  const worker = roles.find((role) => role.id === workerRole);
+  if (!worker?.control) throw new Error("Missing role fixture");
   await open(page, {
     width,
     height,
     lines: conversation(2),
     output: lowWindowOutput,
     acceptInput: true,
+    role:
+      width === 800
+        ? {
+            ...worker,
+            id: roleId,
+            project_id: projectId,
+            terminal_id: terminalId,
+            state: "running",
+            control: { ...worker.control, started_by: { kind: "owner" } },
+          }
+        : undefined,
   });
   const screen = page.locator(".terminal-screen");
   await expect(screen).toHaveAttribute("data-attachment", "attached");
   await expect(screen).toHaveAttribute("data-rows", "14");
   await expect(screen.locator(".xterm-screen")).toBeVisible();
+  await expect(screen.locator(".terminal-empty")).toBeHidden();
+  if (width === 800) {
+    await expect(page.locator(".role-summary .role-tab-state")).toHaveText(
+      "Запуск не подтверждён",
+    );
+  }
 }
 
 test("ADE-800 shows twelve complete terminal rows at 800×600 @webkit", async ({
@@ -2047,6 +2089,10 @@ test("ADE-800 opens both headers from the keyboard without resizing the grid @we
   await expect(field).toBeFocused();
   await expect(page.locator(".terminal-error")).toHaveCount(0);
   expect(await mount.boundingBox()).toEqual(before);
+  const selected = page.locator(".terminal-tab.is-active");
+  await expect(selected).toContainText("Разработчик 2");
+  await expect(selected).toHaveCSS("outline-width", "2px");
+  await shot(page, info, "ade-800-ru-terminal-800-focus");
   // Count intermediate changes too. The observer's first delivery is the baseline.
   const changes = await mount.evaluateHandle((element) => {
     const sizes: number[] = [];
@@ -2058,10 +2104,11 @@ test("ADE-800 opens both headers from the keyboard without resizing the grid @we
   });
   await expect.poll(() => changes.evaluate((sizes) => sizes.length)).toBe(1);
   for (const [name, content, frame] of [
-    ["Сведения о проекте", ".project-head-kind", "project"],
-    ["Сведения об агенте", ".terminal-head .role-tab-facts", "agent"],
+    ["О проекте", ".project-head-kind", "project"],
+    ["Об агенте", ".terminal-head .role-tab-facts", "agent"],
   ] as const) {
     const button = page.getByRole("button", { name, exact: true });
+    await expect(button).toHaveAttribute("title", name);
     await button.focus();
     await button.press("Enter");
     await expect(button).toHaveAttribute("aria-expanded", "true");
@@ -2076,11 +2123,21 @@ test("ADE-800 opens both headers from the keyboard without resizing the grid @we
   }
   expect(await changes.evaluate((sizes) => sizes.length)).toBe(1);
   const view = page.locator(".terminal-head .role-tab-dialog");
+  await expect(view).toHaveAccessibleName("Диалог");
+  await expect(view).toHaveAttribute("title", "Диалог");
+  await expect(view).toHaveAccessibleDescription("Терминал");
   await view.click();
   await expect(page.getByText("Готово (1): всё зелёное.")).toBeInViewport({
     ratio: 1,
   });
+  await expect(view).toHaveAccessibleName("Терминал");
+  await expect(view).toHaveAttribute("title", "Терминал");
+  await expect(view).toHaveAccessibleDescription("Диалог");
+  await expect(page.locator(".role-summary .role-tab-state")).toHaveText(
+    "Запуск не подтверждён",
+  );
   await shot(page, info, "ade-800-ru-dialogue-800");
   await view.click();
   await expect(field).toBeFocused();
+  await expect(view).toHaveAccessibleName("Диалог");
 });

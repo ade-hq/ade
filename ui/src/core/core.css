@@ -780,6 +780,10 @@
   margin-inline-end: var(--space-1);
 }
 
+.role-summary > .role-tab-state[data-launch="unverified"] {
+  --chip: var(--warn);
+}
+
 .role-details .more-menu-list {
   inline-size: min(22rem, calc(100vw - 1rem));
   max-inline-size: none;
@@ -1369,6 +1373,30 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 .terminal-head .role-tab-actions:has(> .role-tab-lead:empty) {
   --role-lead-width: 0px;
+}
+
+.terminal-head[data-compact] .role-tab-actions:has(.role-action-short-icon) {
+  --role-lead-width: var(--touch-target);
+}
+
+.terminal-head[data-compact] .role-tab-lead .role-action-short-icon {
+  display: block;
+}
+
+.terminal-head[data-compact]
+  .role-tab-lead
+  .role-action-short-icon
+  + .role-action-label {
+  display: none;
+}
+
+.terminal-head[data-compact] .role-tab-dialog[data-dialogue] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+}
+
+.terminal-head[data-compact] .role-tab-dialog[data-dialogue] .icon {
+  color: var(--accent-text);
 }
 
 .terminal-head [data-standalone] .role-tab-who {

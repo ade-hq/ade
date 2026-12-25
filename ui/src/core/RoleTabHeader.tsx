@@ -228,12 +228,20 @@ export function TerminalDialogueButton(props: {
 }) {
   const label = () =>
     props.back ? strings.terminal.dialogue.terminalView : text.dialog;
+  const currentView = () =>
+    props.back === undefined
+      ? undefined
+      : props.back
+        ? strings.terminal.dialogue.dialogueView
+        : strings.terminal.dialogue.terminalView;
   return (
     <button
       type="button"
       class="role-tab-dialog"
       title={label()}
       aria-label={label()}
+      aria-description={currentView()}
+      data-dialogue={props.back ? "" : undefined}
       onClick={() => props.open()}
     >
       <Show when={props.back} fallback={<ChatIcon />}>
@@ -422,6 +430,10 @@ export function RoleTabHeader(props: {
     () => control()?.set,
   );
   const launch = () => unverifiedLaunch(control(), props.terminal);
+  const launchWarning = () =>
+    explainsLaunch(props.terminal) ? null : launch();
+  const summary = () =>
+    launchWarning() ? strings.control.role.unverified : badge();
   const [setForm, setSetForm] = createSignal(false);
   const replaceDraft = untrack(() => props.controls.replaceDraft);
   // «Обзор» and «Терминалы» have a header each for the same role. An agent that
@@ -1704,7 +1716,7 @@ export function RoleTabHeader(props: {
           </p>
         )}
       </Show>
-      <Show when={explainsLaunch(props.terminal) ? null : launch()}>
+      <Show when={launchWarning()}>
         {(current) => (
           <LaunchNotice
             launch={current()}
@@ -2186,9 +2198,10 @@ export function RoleTabHeader(props: {
             <span
               class="role-tab-state"
               data-state={agent().state}
-              title={badge()}
+              data-launch={launchWarning()?.state}
+              title={summary()}
             >
-              {badge()}
+              {summary()}
             </span>
             <Show when={limitNote()}>
               <dl class="role-tab-facts">{account()}</dl>

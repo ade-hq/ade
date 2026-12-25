@@ -1184,10 +1184,10 @@ export function ProjectTerminals(props: {
   const wide = createWide();
   const short = createMedia(SHORT_TERMINALS);
   const compact = () => !props.sandbox && short();
-  // A new tab or a selection from the palette can be beyond the strip's edge.
-  // Move just the strip, even if the user has scrolled the pane to a notice.
+  // A selection from the address or palette can land on another row or
+  // beyond the edge of the short window's single horizontal strip.
   createEffect(
-    () => (props.open && compact() ? terminal()?.id : undefined),
+    () => (props.open ? terminal()?.id : undefined),
     (id) => {
       if (!id) return;
       onSettled(() => {
@@ -1197,10 +1197,14 @@ export function ProjectTerminals(props: {
         const item = tab.getBoundingClientRect();
         const { scrollPaddingLeft, scrollPaddingRight } =
           getComputedStyle(tablist);
-        const left = item.left - strip.left - parseFloat(scrollPaddingLeft);
-        const right = item.right - strip.right + parseFloat(scrollPaddingRight);
+        const left =
+          item.left - strip.left - (parseFloat(scrollPaddingLeft) || 0);
+        const right =
+          item.right - strip.right + (parseFloat(scrollPaddingRight) || 0);
         if (left < 0) tablist.scrollLeft += left;
         else if (right > 0) tablist.scrollLeft += right;
+        if (!compact())
+          revealQuietly(tab, { block: "nearest", inline: "nearest" });
       });
     },
   );
@@ -1268,7 +1272,8 @@ export function ProjectTerminals(props: {
     !managed() && (props.sandbox || wide() || selectedView() === "terminal");
   const dialogueShown = () =>
     managed() || wide() || selectedView() === "dialogue";
-  const backToTerminal = () => compact() && !wide() && dialogueShown();
+  const backToTerminal = () =>
+    compact() && !wide() ? dialogueShown() : undefined;
   // ADE-506: a started agent asks for the focus only while its terminal is on
   // its way here. With «Терминалы» left, another tab chosen or the dialogue in
   // its place, the request is dropped, so a later visit finds none.

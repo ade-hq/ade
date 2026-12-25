@@ -59,6 +59,12 @@ test("ADE-800 shows the last reply and keeps the draft in view at 800×600 @webk
   page,
 }, info) => {
   await openDialogue(page, 800, 600);
+  const warning = page.locator(".role-summary .role-tab-state");
+  await expect(warning).toHaveText("Запуск не подтверждён");
+  await expect(warning).toBeInViewport({ ratio: 1 });
+  expect(
+    await warning.evaluate((chip) => chip.scrollWidth <= chip.clientWidth),
+  ).toBe(true);
   const field = page.getByRole("textbox", { name: "Сообщение агенту" });
   const reply = page.getByText("Проверка 10 завершена.");
   await expect(reply).toBeInViewport({ ratio: 1 });
@@ -76,12 +82,20 @@ test("ADE-800 shows the last reply and keeps the draft in view at 800×600 @webk
     animations: "disabled",
   });
   for (const [name, frame] of [
-    ["Сведения о проекте", "project"],
-    ["Сведения об агенте", "agent"],
+    ["О проекте", "project"],
+    ["Об агенте", "agent"],
   ] as const) {
     const button = page.getByRole("button", { name, exact: true });
     await button.click();
     await expect(button).toHaveAttribute("aria-expanded", "true");
+    if (frame === "agent") {
+      const notice = page.locator(".role-details .role-launch-title");
+      await expect(notice).toBeVisible();
+      await expect(warning).toHaveCSS(
+        "color",
+        await notice.evaluate((title) => getComputedStyle(title).color),
+      );
+    }
     await shot(page, {
       path: info.outputPath(`ade-800-ru-managed-800-${frame}.png`),
       animations: "disabled",
@@ -92,4 +106,41 @@ test("ADE-800 shows the last reply and keeps the draft in view at 800×600 @webk
     expect(await field.boundingBox()).toEqual(initial);
   }
   await expect(reply).toBeInViewport({ ratio: 1 });
+});
+
+test("ADE-800 reveals the selected terminal among wrapped tabs on a phone @webkit", async ({
+  page,
+}) => {
+  const role = terminals.find((item) => item.id === workerTerminal);
+  if (!role?.agent) throw new Error("Missing role fixture");
+  // An address can select a tab several rows below the fold without a click.
+  const shells = Array.from({ length: 40 }, (_, position) => ({
+    ...role,
+    id: `01a254bc-f780-7002-8002-${String(position).padStart(12, "0")}`,
+    shell: { program: "/bin/bash", args: [] },
+    position,
+    title: "Локальный терминал",
+    title_user: "Локальный терминал",
+    accounts: undefined,
+    agent: undefined,
+  }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    terminals: [...shells, { ...role, position: shells.length }],
+  });
+  await page.goto(
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+  );
+  const strip = page.locator(".terminal-tabs");
+  const selected = strip.getByRole("tab", { selected: true });
+  await expect(selected).toHaveAttribute("data-terminal", workerTerminal);
+  await expect(strip.getByRole("tab")).toHaveCount(shells.length + 1);
+  expect(
+    await strip.evaluate((row) => row.getBoundingClientRect().height),
+  ).toBeGreaterThan(844);
+  await expect(selected).toBeInViewport({ ratio: 1 });
 });
