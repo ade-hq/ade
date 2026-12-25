@@ -44,6 +44,28 @@
   margin-inline-start: auto;
 }
 
+/* The clock of a running search has its room at all times, and the same room
+   on the other side keeps the words in the middle. */
+.accounts-detect {
+  position: relative;
+  padding-inline: 1.75rem;
+}
+
+.accounts-detect > .status-glyph {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0.5rem;
+  inline-size: 1rem;
+  block-size: 1rem;
+  margin-block: auto;
+  color: var(--accent-text);
+  visibility: hidden;
+}
+
+.accounts-detect[data-status="running"] > .status-glyph {
+  visibility: visible;
+}
+
 .accounts-client-head > h4 {
   margin-inline-end: auto;
 }
