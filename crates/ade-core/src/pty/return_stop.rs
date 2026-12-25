@@ -383,7 +383,11 @@ impl Manager {
             // Armed once the hand-in is committed and answered.
             evidence.armed = false;
             evidence.kept = Some(Kept {
-                at: now(),
+                at: {
+                    let accepted = now();
+                    eprintln!("ADE861 accepted {accepted}");
+                    accepted
+                },
                 untold,
                 given_up: false,
             });
@@ -548,6 +552,12 @@ impl Manager {
         match found {
             Next::Waits => return None,
             Next::GivesUp => {
+                eprintln!(
+                    "ADE861 gives up: accepted {at} person {} typed {:?} unsent {} at {time}",
+                    super::mail_wake::person_acted(process),
+                    process.writer.typed(),
+                    process.writer.line_begun()
+                );
                 process.stop_evidence().kept.as_mut()?.given_up = true;
                 return None;
             }

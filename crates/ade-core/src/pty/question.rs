@@ -96,6 +96,7 @@ impl Manager {
         let monitor = monitor.as_ref().ok_or_else(answered)?;
         match monitor.answer(request, &args.choice) {
             Ok(wait) => {
+                eprintln!("ADE861 answered-on-page {}", now());
                 process.mail_wake.person_answered(now());
                 Ok(AnswerWait(wait))
             }

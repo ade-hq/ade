@@ -65,6 +65,7 @@ impl Queue {
         self.owner.submitted = None;
         if self.line.typed(data) {
             self.typed = Some(crate::supervisor::now());
+            eprintln!("ADE861 key {:?}", self.typed);
         }
         // Escape and Enter together make a new line, not a message.
         if data.ends_with(b"\r") && !data.ends_with(b"\x1b\r") {

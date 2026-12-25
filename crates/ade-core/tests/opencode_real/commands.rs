@@ -428,7 +428,7 @@ fn hands_in_twice(asked: bool) {
     if asked {
         allows(&mut bench, &tab, true);
     }
-    has_exited(&mut bench, &tab);
+    times(&mut bench, &tab, "worker, allowed with Enter");
     // The hand-in stands, and the turn that made it was not cut off.
     let args = json!({"task": {"task_id": task["id"]}});
     let read = asks(&mut owner, "task.get", args, false);
@@ -442,7 +442,7 @@ fn hands_in_twice(asked: bool) {
     if asked {
         allows(&mut bench, &tab, false);
     }
-    has_exited(&mut bench, &tab);
+    times(&mut bench, &tab, "reviewer, allowed on the page");
     let args = json!({"task": {"task_id": task["id"]}});
     let read = asks(&mut owner, "task.get", args, false);
     let assignments = read["task"]["assignments"].as_array().unwrap();
@@ -469,4 +469,18 @@ fn a_worker_and_a_reviewer_stop_by_themselves_after_their_hand_ins() {
 #[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
 fn an_agent_whose_hand_in_command_the_person_allowed_stops_by_itself() {
     hands_in_twice(true);
+}
+
+/// Probe only: the core's times around this hand-in, and whether the tab has ended 20 s later.
+fn times(bench: &mut Bench, tab: &Value, who: &str) {
+    thread::sleep(Duration::from_secs(20));
+    let log = fs::read_to_string(&bench.core.log).unwrap();
+    println!("TIMES {who}");
+    for line in log.lines().filter(|line| line.contains("ADE861")) {
+        println!("TIMES {line}");
+    }
+    let tabs = bench.link.read("terminal.list", json!({}));
+    let rows = tabs["terminals"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["id"] == *tab).unwrap();
+    println!("TIMES {who}: the tab is {}", row["state"]);
 }

@@ -243,6 +243,7 @@ pub(super) fn tick(
     if current == AdapterState::WaitingApproval {
         // It ends with the person's answer, so the clock starts there, also after an answer in the
         // client's own window.
+        eprintln!("ADE861 waiting-mark {at}");
         process.mail_wake.person_answered(at);
     }
     if !state.settle(service, at)
