@@ -112,13 +112,11 @@ async fn the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in() {
         .owner
         .mutation("task.create", task, Uuid::now_v7())
         .await;
+    // The owner's task goes to the project's live lead by itself (tasks.md, `task.create`).
+    let held = &ok(&created)["task"]["holder"];
+    assert_eq!(held["holder"]["role_id"], boss["role"]["id"], "{created}");
+    assert_eq!(held["purpose"], "lead", "{created}");
     let task = ok(&created)["task"]["id"].clone();
-    let to_boss = json!({"task_id": task, "purpose": "lead",
-        "to": {"kind": "role", "role_id": boss["role"]["id"]}});
-    ok(&lead
-        .owner
-        .mutation("task.dispatch", to_boss, Uuid::now_v7())
-        .await);
     let to_worker = json!({"task_id": task, "purpose": "work", "note": "Write the report",
         "to": {"kind": "role", "role_id": lead.role}});
     ok(&boss_ade
