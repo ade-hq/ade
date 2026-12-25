@@ -4,7 +4,7 @@ name: probe ADE-818 default
 on:
   push:
     branches: ["DXVSI/probe-ade-818-lists"]
-    paths: [probe-ade-818/default.py]
+    paths: [probe-ade-818/twice.py]
 
 permissions:
   contents: read
@@ -29,4 +29,4 @@ jobs:
       - name: Stand-in and namespace
         run: bash probe-ade-818/setup.sh
       - name: Ask
-        run: python3 probe-ade-818/default.py
+        run: python3 probe-ade-818/twice.py
