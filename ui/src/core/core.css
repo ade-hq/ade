@@ -750,6 +750,9 @@
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: thin;
+  /* Leave the 2px focus outline and its 1px offset inside the scrollport. */
+  padding: 3px;
+  scroll-padding-inline: 3px;
 }
 
 .terminal-head[data-compact] .role-tab-row {

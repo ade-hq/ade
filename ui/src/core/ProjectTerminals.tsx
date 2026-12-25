@@ -1195,10 +1195,12 @@ export function ProjectTerminals(props: {
         if (!tablist || !tab) return;
         const strip = tablist.getBoundingClientRect();
         const item = tab.getBoundingClientRect();
-        if (item.left < strip.left)
-          tablist.scrollLeft += item.left - strip.left;
-        else if (item.right > strip.right)
-          tablist.scrollLeft += item.right - strip.right;
+        const { scrollPaddingLeft, scrollPaddingRight } =
+          getComputedStyle(tablist);
+        const left = item.left - strip.left - parseFloat(scrollPaddingLeft);
+        const right = item.right - strip.right + parseFloat(scrollPaddingRight);
+        if (left < 0) tablist.scrollLeft += left;
+        else if (right > 0) tablist.scrollLeft += right;
       });
     },
   );
