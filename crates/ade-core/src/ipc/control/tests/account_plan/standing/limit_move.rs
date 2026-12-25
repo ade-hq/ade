@@ -67,6 +67,10 @@ async fn play(role: &mut Role, scene: &str, reset: i64) {
             "status_line" => status_line(role, input).await,
             _ => role.reports(&event, input).await,
         }
+        // The probe keeps the gap between the stop and its full window open for several looks.
+        if event == "StopFailure" {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
         played += 1;
     }
     assert!(played > 0, "{scene} is recorded");
@@ -336,6 +340,14 @@ async fn a_stopped_agent_waits_for_no_client() {
     // Before anything can fail: the core cannot stop while the move is held.
     gate.open();
     assert!(stopped.unwrap(), "waiting for the stopped agent");
+    let all = vendor.asked.lock().unwrap().clone();
+    let who = |folder: &PathBuf| match folder {
+        one if *one == pair.first.home => "the agent's own account",
+        one if *one == pair.second.home => "the target",
+        _ => "another folder",
+    };
+    let named: Vec<_> = all.iter().map(who).collect();
+    assert_eq!(all.len(), 1, "asked before the stop: {named:?}");
 
     let next = last_launch(&core);
     assert_resume(&next, &pair.second, &role.launch);
