@@ -959,6 +959,8 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
+      byPlanNobody:
+        "В плане проекта нет аккаунта для этой роли. Выберите аккаунт в списке.",
       byPlanNoneUntil: (until: string) =>
         `По плану проекта: сейчас нет аккаунта с запасом.${startable(until)}`,
       /** ADE-620: the person picked the client, and the plan cannot start it. */
@@ -1710,6 +1712,7 @@ export const ru: typeof en = {
         }),
       remove: "Удалить роль",
       more: "Ещё действия",
+      details: "Об агенте",
       /** ADE-539: opens «Код» at the folder the agent works in. */
       viewChanges: "Посмотреть изменения",
       dialog: "Диалог",
@@ -4606,6 +4609,7 @@ export const ru: typeof en = {
     },
     header: {
       openIde: "Открыть в IDE",
+      details: "О проекте",
       run: "Запустить",
       more: "Ещё действия",
       defaultBranch: (branch: string | null) =>

@@ -164,6 +164,14 @@ function bridge({
         },
       });
     },
+    /** The tab is told anew: the same tab, another state of its agent. */
+    ADE_MANAGED_UPDATE() {
+      if (!terminal.agent) throw new Error("Missing Claude tab fixture");
+      updateTerminal({
+        ...terminal,
+        agent: { ...terminal.agent, state: "running" },
+      });
+    },
     ADE_MANAGED_MAIL() {
       current = {
         id: "01a254bc-f780-7000-8000-5eed00000011",
@@ -1121,6 +1129,48 @@ test(
     await list.getByRole("button", { name: "Убрать", exact: true }).click();
     await list.getByRole("button", { name: "Убрать сообщение" }).click();
     await expect(list).toHaveCount(0);
+  },
+);
+
+// ADE-823. An update of the tab is not a new session of it.
+test(
+  "a pending removal in the terminal stays through an update of the tab (ADE-823)",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const message = "Сверь отчёт с журналом.";
+    await open(
+      page,
+      390,
+      "ru",
+      false,
+      false,
+      [
+        {
+          id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+          text: message,
+          previous: true,
+        },
+      ],
+      true,
+    );
+    const list = page.locator(".previous-messages");
+    await list
+      .getByText("Неотправленные сообщения из прошлых сессий: 1")
+      .click();
+    await list.getByRole("button", { name: "Убрать", exact: true }).click();
+    const confirm = list.getByRole("button", { name: "Убрать сообщение" });
+    await expect(confirm).toBeVisible();
+    await page.evaluate(() =>
+      (
+        window as unknown as { ADE_MANAGED_UPDATE: () => void }
+      ).ADE_MANAGED_UPDATE(),
+    );
+    await expect(page.locator(".role-tab-state")).toHaveAttribute(
+      "data-state",
+      "running",
+    );
+    await expect(list.getByText(message)).toBeVisible();
+    await expect(confirm).toBeVisible();
   },
 );
 

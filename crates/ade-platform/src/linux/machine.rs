@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use crate::portable::names::DESKTOP_EXE;
 use crate::unix::machine::disk_space;
 use crate::{
-    BootId, CardDriver, CardMemory, Containment, CpuCounters, GpuMemory, InferenceMemory,
-    MachineCounters, MachineLoadSource, PlatformError, ProcessCounters, ProcessSample,
-    ProcessTicks, RecordedTree, RocmHost,
+    BootId, CardDriver, CardMemory, Containment, CpuCounters, GpuBackend, GpuDevice, GpuMemory,
+    InferenceMemory, MachineCounters, MachineLoadSource, PlatformError, ProcessCounters,
+    ProcessSample, ProcessTicks, RecordedTree, RocmHost,
 };
 
 use super::{
@@ -464,6 +464,129 @@ async fn nvidia_readings(fields: &str) -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
+/// The GPUs of this machine for the device list (local-engines.md 2.2, ADE-26).
+pub(crate) async fn gpu_devices() -> Vec<GpuDevice> {
+    let nvidia = nvidia_readings("pci.bus_id,name,memory.total,memory.free").await;
+    drm_devices(
+        Path::new("/sys/class/drm"),
+        nvidia.as_deref().unwrap_or_default(),
+    )
+}
+
+/// The cards below `drm`, which is `/sys/class/drm`, in the order of their index, then the NVIDIA
+/// cards that only `nvidia-smi` lists; `nvidia` holds its CSV lines of address, name, total and free
+/// MiB. The id is the one `card_memory` gives the same card. A card of a driver no engine runs on is
+/// left out, and so is one removed while it is read.
+fn drm_devices(drm: &Path, nvidia: &str) -> Vec<GpuDevice> {
+    let mut nvidia: Vec<GpuDevice> = nvidia.lines().filter_map(nvidia_device).collect();
+    let mut cards: Vec<(u32, PathBuf)> = fs::read_dir(drm)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            // Connector entries (card0-DP-1, etc.) are not separate GPUs.
+            let index = name.to_str()?.strip_prefix("card")?.parse::<u32>().ok()?;
+            Some((index, entry.path().join("device")))
+        })
+        .collect();
+    cards.sort_unstable_by_key(|(index, _)| *index);
+    let mut devices: Vec<GpuDevice> = Vec::new();
+    for (_, device) in cards {
+        let Some(card) = drm_device(&device, &mut nvidia) else {
+            continue;
+        };
+        if !devices.iter().any(|known| known.id == card.id) {
+            devices.push(card);
+        }
+    }
+    nvidia.retain(|reading| !devices.iter().any(|known| known.id == reading.id));
+    devices.extend(nvidia);
+    devices
+}
+
+/// One card of `drm` by its driver. An NVIDIA card takes the `nvidia-smi` reading of its address
+/// out of `nvidia`, or lists without memory when the tool gave none.
+fn drm_device(device: &Path, nvidia: &mut Vec<GpuDevice>) -> Option<GpuDevice> {
+    let address = fs::canonicalize(device).ok()?;
+    let id = pci_id(address.file_name()?.to_str()?)?;
+    let driver = fs::read_link(device.join("driver")).ok()?;
+    let card = match driver.file_name()?.to_str()? {
+        "amdgpu" => {
+            let memory = amdgpu_memory(device);
+            GpuDevice {
+                backends: vec![GpuBackend::Rocm, GpuBackend::Hip, GpuBackend::Vulkan],
+                name: card_name(device, "AMD"),
+                total_bytes: memory.map(|memory| memory.total_bytes),
+                available_bytes: memory.map(|memory| memory.available_bytes),
+                unified: false,
+                id,
+            }
+        }
+        "nvidia" => match nvidia.iter().position(|reading| reading.id == id) {
+            Some(position) => nvidia.remove(position),
+            None => GpuDevice {
+                backends: vec![GpuBackend::Cuda13, GpuBackend::Vulkan],
+                name: card_name(device, "NVIDIA"),
+                total_bytes: None,
+                available_bytes: None,
+                unified: false,
+                id,
+            },
+        },
+        // Intel's two kernel drivers; the kernel gives no memory reading for either.
+        "i915" | "xe" => GpuDevice {
+            backends: vec![GpuBackend::Vulkan],
+            name: card_name(device, "Intel"),
+            total_bytes: None,
+            available_bytes: None,
+            unified: false,
+            id,
+        },
+        _ => return None,
+    };
+    Some(card)
+}
+
+/// The card's `product_name`, which amdgpu writes when the board names itself, or else the maker
+/// and the PCI vendor and device ids, such as `AMD GPU 1002:744c`.
+fn card_name(device: &Path, maker: &str) -> String {
+    let read = |field: &str| fs::read_to_string(device.join(field)).ok();
+    if let Some(name) = read("product_name")
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+    {
+        return name;
+    }
+    let number = |field: &str| {
+        let text = read(field)?;
+        u16::from_str_radix(text.trim().strip_prefix("0x")?, 16).ok()
+    };
+    match (number("vendor"), number("device")) {
+        (Some(vendor), Some(product)) => format!("{maker} GPU {vendor:04x}:{product:04x}"),
+        _ => format!("{maker} GPU"),
+    }
+}
+
+/// One line of `nvidia-smi --query-gpu=pci.bus_id,name,memory.total,memory.free` in MiB. The name
+/// may hold a comma, so the numbers are taken from the end. Total and free read each for itself:
+/// a card whose free memory reads `[N/A]` keeps its total.
+fn nvidia_device(line: &str) -> Option<GpuDevice> {
+    let (address, rest) = line.split_once(',')?;
+    let (rest, free) = rest.rsplit_once(',')?;
+    let (name, total) = rest.rsplit_once(',')?;
+    let mib = |value: &str| value.trim().parse::<u64>().ok()?.checked_mul(1024 * 1024);
+    let name = name.trim();
+    Some(GpuDevice {
+        id: pci_id(address)?,
+        backends: vec![GpuBackend::Cuda13, GpuBackend::Vulkan],
+        name: if name.is_empty() { "NVIDIA GPU" } else { name }.to_owned(),
+        total_bytes: mib(total).filter(|bytes| *bytes > 0),
+        available_bytes: mib(free),
+        unified: false,
+    })
+}
+
 /// The prerequisites of the vLLM ROCm package as this process meets them now (local-engines.md
 /// 11.1): the C library, the amdgpu module, and read and write access to the compute and render
 /// nodes the ROCm runtime opens.
@@ -897,6 +1020,189 @@ mod tests {
                 .iter()
                 .all(|card| card.may_have_screen)
         );
+    }
+
+    /// A `drm` class folder of cards, each a link to its PCI device folder as the kernel has it.
+    struct DrmFixture {
+        root: ProcFixture,
+        drm: PathBuf,
+    }
+
+    impl DrmFixture {
+        fn named(name: &str) -> Self {
+            let root = ProcFixture::named(name);
+            let drm = root.0.join("drm");
+            fs::create_dir_all(&drm).unwrap();
+            Self { root, drm }
+        }
+
+        /// `card<index>` on the device at `bus` with `driver` and the files of `fields`.
+        fn card(&self, index: u32, bus: &str, driver: &str, fields: &[(&str, &str)]) {
+            let device = self.root.0.join(format!("0000:{bus}:00.0"));
+            fs::create_dir_all(&device).unwrap();
+            let link = device.join("driver");
+            if fs::symlink_metadata(&link).is_err() {
+                std::os::unix::fs::symlink(format!("/sys/bus/pci/drivers/{driver}"), link).unwrap();
+            }
+            for (field, contents) in fields {
+                fs::write(device.join(field), contents).unwrap();
+            }
+            let card = self.drm.join(format!("card{index}"));
+            fs::create_dir_all(&card).unwrap();
+            if fs::symlink_metadata(card.join("device")).is_err() {
+                std::os::unix::fs::symlink(&device, card.join("device")).unwrap();
+            }
+        }
+
+        /// The card is unplugged: the kernel drops its folder and its device.
+        fn remove(&self, index: u32, bus: &str) {
+            fs::remove_dir_all(self.drm.join(format!("card{index}"))).unwrap();
+            fs::remove_dir_all(self.root.0.join(format!("0000:{bus}:00.0"))).unwrap();
+        }
+
+        fn ids(&self, nvidia: &str) -> Vec<String> {
+            drm_devices(&self.drm, nvidia)
+                .into_iter()
+                .map(|device| device.id)
+                .collect()
+        }
+    }
+
+    const RADEON_MEMORY: [(&str, &str); 4] = [
+        ("mem_info_vram_total", "25753026560\n"),
+        ("mem_info_vram_used", "1073741824\n"),
+        ("vendor", "0x1002\n"),
+        ("device", "0x744c\n"),
+    ];
+
+    #[test]
+    fn gpu_devices_list_in_card_index_order_with_ids_backends_names_and_memory() {
+        let fixture = DrmFixture::named("gpu-devices-order");
+        fixture.card(10, "43", "amdgpu", &RADEON_MEMORY);
+        fixture.card(2, "03", "amdgpu", &RADEON_MEMORY);
+        fixture.card(
+            2,
+            "03",
+            "amdgpu",
+            &[("product_name", "AMD Radeon RX 7900 XTX\n")],
+        );
+        fs::create_dir_all(fixture.drm.join("card2-DP-1")).unwrap();
+        fs::create_dir_all(fixture.drm.join("renderD128")).unwrap();
+        let radeon = |id: &str, name: &str| GpuDevice {
+            id: id.into(),
+            backends: vec![GpuBackend::Rocm, GpuBackend::Hip, GpuBackend::Vulkan],
+            name: name.into(),
+            total_bytes: Some(25_753_026_560),
+            available_bytes: Some(24_679_284_736),
+            unified: false,
+        };
+        assert_eq!(
+            drm_devices(&fixture.drm, ""),
+            [
+                radeon("pci:0000:03:00.0", "AMD Radeon RX 7900 XTX"),
+                radeon("pci:0000:43:00.0", "AMD GPU 1002:744c"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_gpu_device_has_the_id_card_memory_gives_the_same_card() {
+        let fixture = DrmFixture::named("gpu-devices-same-id");
+        fixture.card(1, "c3", "amdgpu", &RADEON_MEMORY);
+        let card = amd_cards(&fixture.drm).remove(0);
+        let device = drm_devices(&fixture.drm, "").remove(0);
+        assert_eq!(device.id, card.id);
+        assert_eq!(device.id, "pci:0000:c3:00.0");
+    }
+
+    #[test]
+    fn nvidia_gpus_take_the_reading_of_their_address_in_card_order_then_the_rest() {
+        const MIB: u64 = 1024 * 1024;
+        let fixture = DrmFixture::named("gpu-devices-nvidia");
+        fixture.card(0, "01", "nvidia", &[]);
+        fixture.card(1, "03", "amdgpu", &RADEON_MEMORY);
+        fixture.card(
+            2,
+            "02",
+            "nvidia",
+            &[("vendor", "0x10de\n"), ("device", "0x2684\n")],
+        );
+        let readings = "00000000:81:00.0, NVIDIA RTX A4000, 16376, [N/A]\n\
+                        00000000:01:00.0, NVIDIA GeForce RTX 4090, 24564, 23000\n";
+        let devices = drm_devices(&fixture.drm, readings);
+        let ids: Vec<&str> = devices.iter().map(|device| device.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "pci:0000:01:00.0",
+                "pci:0000:03:00.0",
+                "pci:0000:02:00.0",
+                "pci:0000:81:00.0"
+            ]
+        );
+        assert_eq!(
+            devices[0],
+            GpuDevice {
+                id: "pci:0000:01:00.0".into(),
+                backends: vec![GpuBackend::Cuda13, GpuBackend::Vulkan],
+                name: "NVIDIA GeForce RTX 4090".into(),
+                total_bytes: Some(24_564 * MIB),
+                available_bytes: Some(23_000 * MIB),
+                unified: false,
+            }
+        );
+        // nvidia-smi gave no reading for this card: it lists, and unknown is never enough.
+        assert_eq!(devices[2].name, "NVIDIA GPU 10de:2684");
+        assert_eq!(devices[2].total_bytes, None);
+        assert_eq!(devices[3].name, "NVIDIA RTX A4000");
+        assert_eq!(devices[3].total_bytes, Some(16_376 * MIB));
+        assert_eq!(devices[3].available_bytes, None);
+    }
+
+    #[test]
+    fn a_removed_gpu_is_gone_from_the_next_list_and_the_others_keep_their_ids() {
+        let fixture = DrmFixture::named("gpu-devices-removed");
+        fixture.card(0, "03", "amdgpu", &RADEON_MEMORY);
+        fixture.card(1, "43", "amdgpu", &RADEON_MEMORY);
+        fixture.card(2, "83", "amdgpu", &RADEON_MEMORY);
+        assert_eq!(
+            fixture.ids(""),
+            ["pci:0000:03:00.0", "pci:0000:43:00.0", "pci:0000:83:00.0"]
+        );
+        fixture.remove(1, "43");
+        assert_eq!(fixture.ids(""), ["pci:0000:03:00.0", "pci:0000:83:00.0"]);
+        // The kernel numbers a card plugged back in anew; its slot gives it the same id.
+        fixture.card(7, "43", "amdgpu", &RADEON_MEMORY);
+        assert_eq!(
+            fixture.ids(""),
+            ["pci:0000:03:00.0", "pci:0000:83:00.0", "pci:0000:43:00.0"]
+        );
+        // A card whose device is gone between the listing and the read is left out.
+        fs::remove_dir_all(fixture.root.0.join("0000:83:00.0")).unwrap();
+        assert_eq!(fixture.ids(""), ["pci:0000:03:00.0", "pci:0000:43:00.0"]);
+    }
+
+    #[test]
+    fn intel_gpus_run_vulkan_and_other_drivers_are_left_out() {
+        let fixture = DrmFixture::named("gpu-devices-drivers");
+        fixture.card(
+            0,
+            "00",
+            "i915",
+            &[("vendor", "0x8086\n"), ("device", "0xa780\n")],
+        );
+        fixture.card(1, "05", "simpledrm", &[]);
+        fixture.card(2, "06", "virtio-pci", &[]);
+        fixture.card(3, "07", "amdgpu", &[]);
+        let devices = drm_devices(&fixture.drm, "");
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].backends, [GpuBackend::Vulkan]);
+        assert_eq!(devices[0].name, "Intel GPU 8086:a780");
+        assert_eq!(devices[0].total_bytes, None);
+        // An amdgpu card without a memory reading still lists, with none.
+        assert_eq!(devices[1].name, "AMD GPU");
+        assert_eq!(devices[1].total_bytes, None);
+        assert_eq!(devices[1].available_bytes, None);
     }
 
     #[test]

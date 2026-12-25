@@ -954,6 +954,8 @@ export const en = {
     launchAccount: {
       byPlan: (account: string) => `By the project plan: “${account}”`,
       byPlanNone: "By the project plan: no account has room now",
+      byPlanNobody:
+        "The project plan has no account for this role. Pick one from the list.",
       byPlanNoneUntil: (until: string) =>
         `By the project plan: no account has room now.${startable(until)}`,
       byPlanNoAccountOf: (client: string) =>
@@ -1707,6 +1709,7 @@ export const en = {
         }),
       remove: "Remove role",
       more: "More actions",
+      details: "About the agent",
       viewChanges: "View changes",
       dialog: "Dialogue",
       cancel: "Cancel",
@@ -4556,6 +4559,7 @@ export const en = {
     },
     header: {
       openIde: "Open in IDE",
+      details: "About the project",
       run: "Start",
       more: "More actions",
       defaultBranch: (branch: string | null) =>

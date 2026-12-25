@@ -119,6 +119,8 @@ struct Snapshot {
     partial_reply: bool,
     /// The first failed connect to that server since it last answered, by the event's time.
     unreached: Option<i64>,
+    /// When it said that it has it, until the launch has been told.
+    taken: Option<i64>,
     /// The session the client shows, once it is not the one of the launch.
     shown: Option<String>,
     /// The sessions in which the person did something, in that order, until a look says what they
@@ -402,6 +404,12 @@ impl Monitor {
     /// Send the person's first message, once the client runs that answers for it and shows it.
     pub(crate) fn send_first(&self, message: String) {
         let _ = self.first.send(message);
+    }
+
+    /// When OpenCode took the first message, once.
+    pub(crate) fn took_first(&self) -> Option<i64> {
+        let mut snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
+        snapshot.taken.take()
     }
 
     pub(crate) fn reconcile_at_exit(&self) {
@@ -716,13 +724,17 @@ async fn send_first(
     snapshot: &Mutex<Snapshot>,
     mut message: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) {
-    if let Some(message) = message.recv().await
-        && endpoint.prompt(id, &message).await.is_err()
-    {
+    if let Some(message) = message.recv().await {
+        let sent = endpoint.prompt(id, &message).await;
         let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
-        snapshot.unsent = true;
-        if snapshot.local {
-            snapshot.local_failure = Some("local_server");
+        match sent {
+            Ok(()) => snapshot.taken = Some(now()),
+            Err(_) => {
+                snapshot.unsent = true;
+                if snapshot.local {
+                    snapshot.local_failure = Some("local_server");
+                }
+            }
         }
     }
 }
