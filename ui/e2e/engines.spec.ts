@@ -22,6 +22,7 @@ type Scenario =
   | "choice"
   | "firstGpuStart"
   | "vllmInstall"
+  | "vllmShortage"
   | "vllmRefused"
   | "older";
 
@@ -134,6 +135,17 @@ function vllmRows(vllm: Partial<Row>): Row[] {
   ];
 }
 
+/** What an RX 7900 XTX (gfx1100) takes of the pinned vLLM files. */
+const vllmDownload = {
+  download_bytes: 3_206_716_301,
+  installed_bytes: 11_829_678_080,
+};
+const vllmShortage = {
+  code: "disk_shortage",
+  required: vllmDownload.download_bytes + vllmDownload.installed_bytes,
+  available: 11_000_000_000,
+} as const;
+
 const scenarios: Record<
   Exclude<Scenario, "older">,
   Pick<View, "engines" | "devices" | "managed" | "using_managed">
@@ -150,17 +162,33 @@ const scenarios: Record<
     devices: [radeonCard(radeon)],
   },
   vllmInstall: {
+    engines: vllmRows({ download: vllmDownload }),
+    devices: [radeonCard(radeon)],
+  },
+  vllmShortage: {
     engines: vllmRows({
-      download: {
-        download_bytes: 8_350_962_158,
-        installed_bytes: 20_339_331_072,
+      download: vllmDownload,
+      progress: {
+        phase: "failed",
+        downloaded_bytes: 0,
+        total_bytes: vllmDownload.download_bytes,
+        failure: vllmShortage,
       },
+      failure: vllmShortage,
     }),
     devices: [radeonCard(radeon)],
   },
+  // A card that the pinned list does not cover.
   vllmRefused: {
     engines: vllmRows({ refusal: { code: "unsupported_card" } }),
-    devices: [radeonCard(radeon)],
+    devices: [
+      {
+        ...radeonCard(radeon),
+        name: "AMD Radeon RX 6900 XT",
+        total_bytes: 16 * gib,
+        available_bytes: 15 * gib,
+      },
+    ],
   },
   // Ollama under adehq is installed and stopped, as its row says, so the page
   // shows it once, in its own block (ADE-24).
@@ -363,6 +391,7 @@ function bridge(
     scenario === "staged" ||
     scenario === "firstGpuStart" ||
     scenario === "vllmInstall" ||
+    scenario === "vllmShortage" ||
     scenario === "vllmRefused" ||
     scenario === "choice"
       ? setup.scenarios[scenario]
@@ -964,22 +993,33 @@ test(
     });
     const vllm = engineRow(block, "vLLM");
     const install = vllm.getByRole("button", {
-      name: "Установить, 8,4 ГБ",
+      name: "Установить, 3,2 ГБ",
       exact: true,
     });
     const space =
-      "На диске займёт 20 ГБ, во время установки нужно 29 ГБ свободного места.";
+      "На диске займёт 12 ГБ, во время установки нужно 16 ГБ свободного места.";
     await expect(install).toHaveAccessibleDescription(space);
     await expect(vllm.locator(".engines-space")).toHaveText(space);
     await wordsIntact(block);
     await install.click();
     await expect(vllm.getByRole("progressbar")).toHaveAttribute(
       "max",
-      "8350962158",
+      "3206716301",
     );
     await expect(vllm.getByRole("button")).toHaveText([words.ru.cancel]);
     await expect(vllm.locator(".engines-space")).toHaveCount(0);
     await wordsIntact(block);
+
+    // Core refuses a press with too little space before the first byte: the
+    // row names what has to be free in the figure that Install names.
+    const short = engineRow(await visit(page, "vllmShortage"), "vLLM");
+    await expect(short.getByRole("alert")).toHaveText(
+      "Для загрузки нужно 16 ГБ свободного места. На диске есть 11 ГБ.",
+    );
+    await expect(short.locator(".engines-space")).toHaveText(space);
+    await expect(
+      short.getByRole("button", { name: "Установить, 3,2 ГБ", exact: true }),
+    ).toBeVisible();
 
     const refused = await visit(page, "vllmRefused");
     const other = engineRow(refused, "vLLM");

@@ -82,8 +82,15 @@ function failureText(
         row.version === null
         ? text.pendingReadinessFailed
         : text.failures.readiness;
-    case "disk_shortage":
-      return text.diskShortage(size(failure.required), size(failure.available));
+    case "disk_shortage": {
+      // The vLLM row says before Install what has to be free, in whole
+      // gigabytes rounded up, so its refusal rounds the same way.
+      const required =
+        row.engine === "vllm"
+          ? wholeGigabytes(failure.required)
+          : failure.required;
+      return text.diskShortage(size(required), size(failure.available));
+    }
     // The two memory refusals of a card launch (local-engines.md 11.3, 11.6).
     case "gpu_memory_shortage":
       return text.gpuMemoryShortage({
@@ -248,6 +255,11 @@ function RowRefusal(props: {
   );
 }
 
+/** Bytes of free disk as whole gigabytes, rounded up. */
+function wholeGigabytes(bytes: number) {
+  return Math.ceil(bytes / 1e9) * 1e9;
+}
+
 /**
  * What Install takes on disk and asks to be free: whole gigabytes, the free
  * space rounded up. The downloads stay until the build is saved.
@@ -256,14 +268,9 @@ function installSpace(
   download: NonNullable<EngineRow["download"]>,
   size: (bytes: number) => string,
 ) {
-  const gigabyte = 1e9;
   return text.installSpace(
-    size(Math.round(download.installed_bytes / gigabyte) * gigabyte),
-    size(
-      Math.ceil(
-        (download.download_bytes + download.installed_bytes) / gigabyte,
-      ) * gigabyte,
-    ),
+    size(Math.round(download.installed_bytes / 1e9) * 1e9),
+    size(wholeGigabytes(download.download_bytes + download.installed_bytes)),
   );
 }
 
