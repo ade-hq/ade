@@ -83,7 +83,7 @@ fn nowhere_to_go(core: &Core, pair: &Pair, moves: bool, share: Option<u8>) {
     let accounts = [(&pair.first, share), (&pair.second, None)];
     plan(core, &pair.project, &accounts, &[], moves);
     if moves {
-        pair.second.reading(core, 100, now() + 60 * MINUTE);
+        under_lock(core, || pair.second.reading(core, 100, now() + 60 * MINUTE));
     }
 }
 
@@ -244,7 +244,7 @@ async fn an_agent_stopped_at_the_projects_share_is_told_once() {
         let pair = Pair::claude(&core, &mut owner, false).await;
         let worker = Worker::idle(&core, &mut owner, &pair).await;
         let reset = now() + 60 * MINUTE;
-        pair.first.reading(&core, 60, reset);
+        under_lock(&core, || pair.first.reading(&core, 60, reset));
         nowhere_to_go(&core, &pair, moves, Some(50));
         check_gates(&core, &pair.project);
         let record =
