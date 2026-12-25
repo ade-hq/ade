@@ -2223,7 +2223,10 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     return None;
                 }
                 drop(_fence);
-                if adapter_tick && exit.is_none() {
+                if adapter_tick
+                    && exit.is_none()
+                    && !stopped_by_a_person(&store, &session, &process)
+                {
                     service.pty.observe_automatic_move(
                         &service,
                         &store,
@@ -2405,6 +2408,16 @@ fn update_adapter(
         .claude_account(&session.id, process.generation)
         .map_err(store_failure)?
         .map(|binding| binding.account_id))
+}
+
+/// Whether the agent stands at a limit at which a person had stopped it. The plan leaves it there.
+fn stopped_by_a_person(store: &Mutex<Store>, session: &Session, process: &Running) -> bool {
+    let store = store.lock().expect("store poisoned");
+    store
+        .claude_generation(&session.id, process.generation)
+        .ok()
+        .flatten()
+        .is_some_and(|adapter| adapter.carried().is_some_and(|one| one.by_person))
 }
 
 /// Counts the calls that the session's own record has got (tasks.md 2.4). Only this tick reads

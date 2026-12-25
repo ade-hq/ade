@@ -47,6 +47,8 @@ A limit after which work goes on without the person is not a wait:
 
 A turn that Claude Code began by itself because a background command ended (tasks.md 2.4) can fail at the same limit. The limit then keeps its `id` and `since`, so the person is not told twice: its reset is the same, or neither is known. Event: a lead stands at its limit with its wait open, and a worker hands in. ADE-527.
 
+A session that was resumed at its limit keeps the `id` and `since` of its `limit_reset` too: the `id` names the generation that came to the limit. Event: adehq restarts while an agent stands after its reset. ADE-742.
+
 With `limit_reset` two rules join these. A limit in a managed dialogue does not wait when the core knows the reset and will send its line. And from the reset until the core has decided, at most 10 minutes, no new `limit` wait begins, so one reset gives one notice. Its words:
 
 | Place | Russian | English |
@@ -63,7 +65,7 @@ Below 2.1.335, and where the version is not known, ADE leaves the hook out: an o
 ## 3. What is not a wait
 
 - A finished turn (`waiting_input`), however long ago it ended. No row, no number. When the role holds a task that it has not returned, whoever gave the task is told instead (section 5).
-- A role that ADE brought back after its last turn had ended, or that the person or the window's restore resumed.
+- A role that ADE brought back after its last turn had ended, or that the person or the window's restore resumed, unless its session stood at a usage limit: that one stands there still, and waits as before (recovery.md, "After a restart of the session").
 - A start that failed: whoever started it gets the error.
 - Codex without a first message, Antigravity and OpenCode saying nothing after the start: they report only from the first message on.
 - Claude Code or Qwen Code with its hooks known to be off (`hooks_disabled`, `unsupported_version`): the tab says so itself.

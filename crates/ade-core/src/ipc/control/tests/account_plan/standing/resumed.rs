@@ -1,0 +1,257 @@
+//! A session that stood at its limit and was resumed without a word still stands there, also after a
+//! restart of the core and when the reset fell into a time without one (docs/contracts/recovery.md, a
+//! role that stands at its limit).
+use super::*;
+
+/// The client's status line shows its five-hour window as used up.
+async fn used_up(core: &Core, role: &mut Role, resets_at: i64) {
+    let shown = json!({"session_id": role.launch.session, "prompt_id": "fixture-limit",
+        "rate_limits": {"five_hour": {"used_percentage": 100, "resets_at": resets_at / 1000}}});
+    let status = json!({"t": "ntf", "op": "adapter.report", "args": {
+        "terminal_id": role.terminal["id"], "generation": role.terminal["generation"],
+        "source": "claude_statusline", "event": null, "payload": shown, "truncated": false,
+        "payload_bytes": shown.to_string().len()}});
+    role.peer.send(&status).await;
+    wait("the limit with its date", || {
+        let limit = &adapter(core, &role.terminal)?["binding"]["limit"];
+        (limit["kind"] == "usage_limit").then_some(())
+    })
+    .await;
+}
+
+/// A role at a limit with a date. No check of the account stops it there.
+async fn stands(core: &Core, owner: &mut Client, pair: &Pair, key: &str) -> Role {
+    core.service().pty.test_queue_turn_gates();
+    let mut role = Role::limited(core, owner, pair, key).await;
+    used_up(core, &mut role, now() + 60 * MINUTE).await;
+    role
+}
+
+/// Moves the stored times of the ended first generation instead of waiting: it came to the limit two
+/// hours ago, and the reset was half an hour ago.
+fn long_ago(core: &Core, pair: &Pair, role: &Role) -> (i64, i64) {
+    let (since, reset) = (now() - 120 * MINUTE, now() - 30 * MINUTE);
+    under_lock(core, || {
+        let db = core.db();
+        let terminal = role.terminal["id"].as_str();
+        let ended = "UPDATE generations SET launch = json_set(launch, '$.adapter.turn.end.at', ?2)
+                     WHERE terminal_id = ?1 AND n = 1";
+        assert_eq!(db.execute(ended, params![terminal, since]).unwrap(), 1);
+        let marked = "UPDATE recovery_marks SET resets_at = ?2
+                      WHERE terminal_id = ?1 AND generation = 1 AND at_limit = 1";
+        assert_eq!(db.execute(marked, params![terminal, reset]).unwrap(), 1);
+        pair.first
+            .reading_at(core, 100, reset, now() - 110 * MINUTE);
+    });
+    (since, reset)
+}
+
+/// The person starts the session again, with these arguments beside the usual ones.
+async fn resumed(core: &Core, owner: &mut Client, role: Role, more: Value) -> Role {
+    let mut args = json!({"role_id": role.id, "expect_generation": role.terminal["generation"],
+        "session": "resume", "grace_ms": 0});
+    args.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let terminal = ok(&answer)["terminal"].clone();
+    let launch = last_launch(core);
+    assert_eq!(launch.session, role.launch.session);
+    let peer = verified_claude(core, &terminal, &launch, true).await;
+    Role {
+        terminal,
+        launch,
+        peer,
+        ..role
+    }
+}
+
+async fn stopped(owner: &mut Client, role: &Role) {
+    let args = json!({"role_id": role.id, "expect_generation": role.terminal["generation"],
+        "grace_ms": 0});
+    let answer = owner.mutation("agent.stop", args, Uuid::now_v7()).await;
+    assert_eq!(ok(&answer)["terminal"]["state"], "exited", "{answer}");
+}
+
+/// The account has room again, and the agent has had its minute since that was read.
+async fn has_room_now(core: &Core, pair: &Pair) {
+    let proved = traced(core, PROVED);
+    five_hour(core, &pair.first, (2, now() + 300 * MINUTE), now());
+    is_proved(core, proved).await;
+}
+
+/// One proof more than `proved`, and the minute after it.
+async fn is_proved(core: &Core, proved: usize) {
+    wait("the proof", || {
+        (traced(core, PROVED) > proved).then_some(())
+    })
+    .await;
+    core.service().pty.age_reset_proofs(MINUTE);
+}
+
+/// Event: the agent stops at its limit, adehq restarts, the reset comes while nothing runs, and the
+/// person opens the session again. A second restart changes nothing, and any turn ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_resumed_after_its_reset_waits_as_one_that_did_not_go_on() {
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let mut role = stands(&core, &mut owner, &pair, "worker").await;
+    let mut since = None;
+    for generation in [2, 3] {
+        core.restart();
+        owner = core.owner().await;
+        if since.is_none() {
+            since = Some(long_ago(&core, &pair, &role));
+        }
+        let proved = traced(&core, PROVED);
+        // What the vendor said since has replaced the figures of the limit.
+        five_hour(&core, &pair.first, (2, now() + 300 * MINUTE), now());
+        role = resumed(&core, &mut owner, role, json!({})).await;
+        assert_eq!(role.terminal["generation"], generation);
+        assert_eq!(role.state(&core), "at_limit");
+        is_proved(&core, proved).await;
+        let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+        let (since, reset) = since.unwrap();
+        // One limit is one wait, so nobody is told of it twice.
+        assert_eq!(wait["id"], format!("limit_reset:1:{since}"), "{wait}");
+        assert_eq!(wait["since"], timestamp(since), "{wait}");
+        assert_eq!(awaited(&core, &role), Some((reset, true)));
+        assert_no_launch(&core);
+    }
+    role.reports("UserPromptSubmit", json!({"prompt": "Go on"}))
+        .await;
+    wait("the turn", || {
+        (role.state(&core) == "running").then_some(())
+    })
+    .await;
+    assert_eq!(waits(&mut owner, &pair, &role).await, Value::Null);
+    role.reports("Stop", json!({"background_tasks": []})).await;
+    wait("the end of the turn", || {
+        (role.state(&core) == "waiting_input").then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    assert_eq!(waits(&mut owner, &pair, &role).await, Value::Null);
+}
+
+/// The same button as for an agent that was never stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_person_makes_a_session_resumed_after_its_reset_go_on() {
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let role = stands(&core, &mut owner, &pair, "worker").await;
+    core.restart();
+    owner = core.owner().await;
+    let (_, reset) = long_ago(&core, &pair, &role);
+    let role = resumed(&core, &mut owner, role, json!({})).await;
+    has_room_now(&core, &pair).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    let pressed = owner
+        .mutation("agent.relaunch", go_on(&role, &wait["id"]), Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&pressed)["terminal"]["generation"], 3, "{pressed}");
+    let launch = last_launch(&core);
+    assert_eq!(launch.session, role.launch.session);
+    let line = launch.args.iter().any(|arg| arg.starts_with("adehq: "));
+    assert!(line, "{:?}", launch.args);
+    let sent = lines(&core, &role);
+    assert_eq!((sent[0].0.as_str(), sent[0].1), ("sent", Some(reset)));
+}
+
+/// adehq restarts an agent that ended with adehq itself, once the person allows that. What a person
+/// stopped it only shows, whatever ended the agent after that (recovery.md, qualifying stops).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adehq_makes_a_resumed_session_go_on_only_when_no_person_had_stopped_it() {
+    for by_person in [false, true] {
+        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let mut role = stands(&core, &mut owner, &pair, "worker").await;
+        if by_person {
+            stopped(&mut owner, &role).await;
+        } else {
+            core.restart();
+            owner = core.owner().await;
+        }
+        let (_, reset) = long_ago(&core, &pair, &role);
+        role = resumed(&core, &mut owner, role, json!({})).await;
+        if by_person {
+            // The person's stop is remembered through an end that was not theirs.
+            core.restart();
+            owner = core.owner().await;
+            role = resumed(&core, &mut owner, role, json!({})).await;
+        }
+        allow(&mut owner, &role, "ade", &["reset"], 0).await;
+        has_room_now(&core, &pair).await;
+        if !by_person {
+            wait("the restart by adehq", || {
+                (traced(&core, "recovery.standing_restart") > 0).then_some(())
+            })
+            .await;
+            super::restart::restarted(&core, role, reset).await;
+            continue;
+        }
+        let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+        assert_eq!(wait["obstacle"], Value::Null, "{wait}");
+        two_looks(&core).await;
+        assert_eq!(role.state(&core), "at_limit");
+        untyped(&role);
+        assert_no_launch(&core);
+        assert!(reasons(&core, &role).is_empty());
+    }
+}
+
+/// adehq stops with such an agent running. Its own recovery after a reset does not take it up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_of_the_core_leaves_an_agent_that_a_person_stopped_at_its_limit() {
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let role = stands(&core, &mut owner, &pair, "worker").await;
+    stopped(&mut owner, &role).await;
+    long_ago(&core, &pair, &role);
+    let role = resumed(&core, &mut owner, role, json!({})).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    five_hour(&core, &pair.first, (2, now() + 300 * MINUTE), now());
+    drop(owner);
+    core.restart();
+    let _owner = core.owner().await;
+    two_looks(&core).await;
+    let episodes = "SELECT count(*) FROM recovery_episodes";
+    let episodes: i64 = core.db().query_row(episodes, [], |row| row.get(0)).unwrap();
+    assert_eq!(episodes, 0);
+    assert_no_launch(&core);
+}
+
+/// What the agent does after the resume is no longer about the limit, or the limit is not its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_with_a_message_on_another_account_or_past_its_limit_stands_at_none() {
+    for case in ["message", "account", "worked"] {
+        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let mut role = stands(&core, &mut owner, &pair, "worker").await;
+        if case == "worked" {
+            // The binding keeps the old limit, and the end of the generation marks it.
+            role.reports("UserPromptSubmit", json!({"prompt": "Go on"}))
+                .await;
+            role.reports("Stop", json!({"background_tasks": []})).await;
+            wait("the end of the turn", || {
+                (role.state(&core) == "waiting_input").then_some(())
+            })
+            .await;
+        }
+        core.restart();
+        owner = core.owner().await;
+        long_ago(&core, &pair, &role);
+        let more = match case {
+            "message" => json!({"prompt": "Do something else"}),
+            "account" => json!({"account_id": pair.second.id}),
+            _ => json!({}),
+        };
+        let role = resumed(&core, &mut owner, role, more).await;
+        let shown = if case == "message" {
+            "running"
+        } else {
+            "waiting_input"
+        };
+        assert_eq!(role.state(&core), shown, "{case}");
+        five_hour(&core, &pair.first, (2, now() + 300 * MINUTE), now());
+        two_looks(&core).await;
+        assert_eq!(awaited(&core, &role), None, "{case}");
+        let shown = waits(&mut owner, &pair, &role).await;
+        assert_eq!(shown, Value::Null, "{case}");
+    }
+}

@@ -6,7 +6,7 @@ use crate::{
     agents::{
         claude::Generation,
         turn_end::{Left, OwnWork, TurnEnd, TurnOutcome},
-        waits::{self, Asked, OWN_MOVE_BOUND, Tab},
+        waits::{self, Asked, DECIDE_BOUND, OWN_MOVE_BOUND, Tab},
     },
     ipc::{Caller, internal},
     store::{
@@ -152,6 +152,8 @@ struct Look<'a> {
     wait: Option<Waits>,
     /// When this generation got the assignment.
     started: Millis,
+    /// The time of this look.
+    at: Millis,
     state_since: Millis,
     /// The end of the last wait of this generation other than the one that it keeps open for its
     /// mail.
@@ -280,27 +282,37 @@ impl Look<'_> {
         };
         let by_client = binding.client == AccountClient::ClaudeCode
             && !binding.notes.contains(&AdapterNote::ManagedDialogue)
-            && binding.idle_confirmed_at.is_none();
+            && binding.idle_confirmed_at.is_none()
+            // A resumed client knows nothing of the limit it stood at.
+            && self.adapter.carried().is_none();
         let by_core = matches!(
             binding.client,
             AccountClient::ClaudeCode | AccountClient::Codex
         ) && store
             .recovery_policy(&binding.role_id)?
             .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset));
+        let until = match self.asked.reset {
+            Some(reset) => Some(reset.at),
+            None => binding
+                .limit
+                .as_ref()
+                .and_then(|limit| limit.resets_at.as_deref())
+                .map(millis)
+                .transpose()?,
+        };
+        // Once the reset has passed, the core first finds out whether the agent stands after it.
+        let due = match until.filter(|until| *until <= self.at) {
+            Some(until) => until.max(self.started).saturating_add(DECIDE_BOUND),
+            None => self.state_since.saturating_add(own_move),
+        };
         Ok(Stop {
-            until: match self.asked.reset {
-                Some(reset) => Some(timestamp(reset.at)),
-                None => binding
-                    .limit
-                    .as_ref()
-                    .and_then(|limit| limit.resets_at.clone()),
-            },
+            until: until.map(timestamp),
             goes_on: by_client || by_core,
             ..Stop::new(
                 TaskWorkerEndedReason::AtLimit,
                 TaskWorkerEndedEvidence::AdapterState,
                 self.state_since,
-                self.state_since.saturating_add(own_move),
+                due,
             )
         })
     }
@@ -389,7 +401,7 @@ impl Look<'_> {
     /// by its id, one limit, or one ended turn.
     fn stands(&self, previous: &TaskWorkerEnded) -> bool {
         use TaskWorkerEndedReason as Reason;
-        if self.keeps_limit(previous) {
+        if self.keeps_limit(previous) || self.keeps_reset(previous) {
             return true;
         }
         if let Some(id) = &previous.wait {
@@ -406,6 +418,15 @@ impl Look<'_> {
             Some(end) => end.at <= recorded,
             None => self.last <= recorded,
         }
+    }
+
+    /// The session was resumed at the limit that this record is about, and the core has not found
+    /// out again that it stands after the reset.
+    fn keeps_reset(&self, previous: &TaskWorkerEnded) -> bool {
+        previous.reason == TaskWorkerEndedReason::LimitReset
+            && self.adapter.carried().is_some()
+            && previous.wait.as_deref()
+                == Some(self.adapter.limit_reset_id(self.state_since).as_str())
     }
 
     /// A turn that the client began itself at its limit has told nothing new yet.
@@ -490,6 +511,7 @@ pub(crate) fn observe(
             asked: &asked,
             wait,
             started,
+            at,
             state_since,
             last_wait_end: work_waits.last_end,
             last: activity
@@ -510,7 +532,7 @@ pub(crate) fn observe(
             continue;
         }
         if let Some(previous) = previous.filter(|_| stands) {
-            if look.keeps_limit(previous) {
+            if look.keeps_limit(previous) || look.keeps_reset(previous) {
                 continue;
             }
             if let Some(stop) = stop.as_ref().filter(|stop| stop.reason == previous.reason) {
