@@ -818,7 +818,10 @@
 }
 
 /* The attached controls share the launchers' row on a short desktop. */
-.project-terminals .terminal-display[data-tools-in-header] {
+.terminal-panel
+  > .role-view
+  > .role-view-terminal
+  > .terminal-display[data-tools-in-header] {
   --terminal-tools: 0px;
   grid-template-rows: minmax(0, 1fr);
   row-gap: 0;
@@ -861,6 +864,11 @@
 
 .role-summary > .role-tab-state[data-launch="unverified"] {
   --chip: var(--warn);
+  padding-inline: var(--space-1);
+}
+
+.role-summary > .role-tab-state[data-launch="unverified"]::before {
+  content: none;
 }
 
 .terminal-head[data-compact] .role-warning {

@@ -2186,6 +2186,10 @@ async function expectFullGrid(page: Page) {
     const screen = element.closest<HTMLElement>(".terminal-screen")!;
     const mount = element.closest(".terminal-mount")!.getBoundingClientRect();
     const pane = element.closest(".pane")!.getBoundingClientRect();
+    const scrollable = [".project-body", ".pane"].filter((selector) => {
+      const container = element.closest(selector)!;
+      return container.scrollHeight > container.clientHeight;
+    });
     const top = Math.max(0, mount.top, pane.top);
     const bottom = Math.min(innerHeight, mount.bottom, pane.bottom);
     const rows = Number(screen.dataset.rows);
@@ -2201,6 +2205,7 @@ async function expectFullGrid(page: Page) {
         box.top >= top &&
         box.bottom <= bottom,
       scroll: screen.closest(".pane")!.scrollTop,
+      scrollable,
     };
   });
   console.log("ADE-800 grid", grid);
@@ -2208,6 +2213,7 @@ async function expectFullGrid(page: Page) {
   expect(grid.visible).toBe(grid.rows);
   expect(grid.fits).toBe(true);
   expect(grid.scroll).toBe(0);
+  expect(grid.scrollable.length).toBeLessThanOrEqual(1);
 }
 
 test("ADE-800 shows twelve complete terminal rows at 800×600 @webkit", async ({
@@ -2215,6 +2221,10 @@ test("ADE-800 shows twelve complete terminal rows at 800×600 @webkit", async ({
 }, info) => {
   await openRunningRole(page, 800, 600);
   await expect(page.locator(".role-warning")).toHaveCount(0);
+  const chip = page.locator(".role-summary > .role-tab-state");
+  expect(
+    await chip.evaluate((item) => item.scrollWidth <= item.clientWidth),
+  ).toBe(true);
   await shot(page, info, "ade-800-ru-terminal-800");
   await expectFullGrid(page);
 });
@@ -2557,14 +2567,21 @@ test("ADE-800 fits the owner's rows at a fixed font size as a warning comes and 
   await expect(warning).toHaveCount(0);
   await page.evaluate(() => document.fonts.ready);
   const measure = () =>
-    screen.evaluate((element) => ({
-      fontSize: parseFloat(
-        getComputedStyle(element.querySelector(".xterm-rows")!).fontSize,
-      ),
-      rows: Number(element.getAttribute("data-rows")),
-      pitch: element.querySelector(".xterm-rows > div")!.getBoundingClientRect()
-        .height,
-    }));
+    screen.evaluate((element) => {
+      const lines = element.querySelector(".xterm-rows")!;
+      const mount = element
+        .querySelector(".terminal-mount")!
+        .getBoundingClientRect();
+      return {
+        fontSize: parseFloat(getComputedStyle(lines).fontSize),
+        rows: Number(element.getAttribute("data-rows")),
+        pitch: lines.firstElementChild!.getBoundingClientRect().height,
+        mountHeight: mount.height,
+        mountBottom: mount.bottom,
+        lastRowBottom: lines.lastElementChild!.getBoundingClientRect().bottom,
+        paneBottom: element.closest(".pane")!.getBoundingClientRect().bottom,
+      };
+    });
   const hooksOff = (off: boolean) =>
     page.evaluate((value) => {
       const fixture = window as unknown as {
@@ -2574,22 +2591,29 @@ test("ADE-800 fits the owner's rows at a fixed font size as a warning comes and 
     }, off);
 
   const before = await measure();
+  console.log("ADE-800 size owner before", before);
   expect(before.fontSize).toBe(13.5);
   expect(before.pitch).toBe(18);
   await expectFullGrid(page);
   await hooksOff(true);
   await expect(warning).toContainText("выключены хуки");
-  await expect
-    .poll(async () => (await measure()).rows)
-    .toBeLessThan(before.rows);
+  try {
+    await expect
+      .poll(async () => (await measure()).rows)
+      .toBeLessThan(before.rows);
+  } finally {
+    console.log("ADE-800 size owner during", await measure());
+    await shot(page, info, "ade-800-ru-owner-hooks-800");
+  }
   await expect(screen).toHaveAttribute("data-size-owner", "true");
   const during = await measure();
-  console.log("ADE-800 size owner", { before, during });
   expect(during.fontSize).toBe(before.fontSize);
   expect(during.pitch).toBe(before.pitch);
   expect(during.rows).toBeGreaterThanOrEqual(12);
+  expect(during.mountHeight).toBeLessThan(before.mountHeight);
+  expect(during.lastRowBottom).toBeLessThanOrEqual(during.mountBottom);
+  expect(during.lastRowBottom).toBeLessThanOrEqual(during.paneBottom);
   await expectFullGrid(page);
-  await shot(page, info, "ade-800-ru-owner-hooks-800");
 
   await hooksOff(false);
   await expect(warning).toHaveCount(0);
@@ -2621,6 +2645,23 @@ test("ADE-800 fits the plain shell owner's grid at 800×600 @webkit", async ({
     ratio: 1,
   });
   await expectFullGrid(page);
+});
+
+test("ADE-800 keeps keyboard focus on Attach after detaching at 800×600 @webkit", async ({
+  page,
+}) => {
+  await openRunningRole(page, 800, 600);
+  const detach = page.getByRole("button", { name: "Отключить", exact: true });
+  await expect(page.locator(".terminal-head .terminal-attach")).toBeVisible();
+  await detach.focus();
+  await expect(detach).toBeFocused();
+  await page.keyboard.press("Enter");
+  const attach = page.getByRole("button", { name: "Подключить", exact: true });
+  await expect(attach).toBeFocused();
+  await expect(page.locator(".terminal-screen")).toHaveAttribute(
+    "data-attachment",
+    "detached",
+  );
 });
 
 test("ADE-800 closes agent details before focusing the terminal from Dialogue at 800×600 @webkit", async ({

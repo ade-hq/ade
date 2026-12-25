@@ -872,6 +872,22 @@ export function TerminalView(props: {
 
   const toolsInHeader = () =>
     status() === "attached" && !ended() ? props.toolbarHost : undefined;
+  // Capture focus before the portal changes parents. A session that ends
+  // while the plug is focused leaves the status as the toolbar's target.
+  createEffect(
+    () => ({
+      mount: toolsInHeader(),
+      focused: statusText?.parentElement?.contains(document.activeElement),
+    }),
+    ({ mount, focused }, previous) => {
+      if (!focused || previous?.mount === mount) return;
+      onSettled(() => {
+        const target = toolbarFocus();
+        if (target.isConnected && document.activeElement === document.body)
+          target.focus({ preventScroll: true });
+      });
+    },
+  );
   const toolbar = (
     <div
       class="terminal-toolbar"
