@@ -101,6 +101,46 @@ async fn the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in() {
     );
     assert_eq!(ok(&waited)["messages"][0]["text"], LETTER, "{waited}");
 
+    let (mut boss_ade, _) = hands_in(&mut lead, &mut ade).await;
+
+    // OpenCode reports no end of a turn (tasks.md 2.2): the lead is told that the worker runs on,
+    // and an ordinary stop ends it at once.
+    let key = lead.started["role"]["key"].as_str().unwrap().to_owned();
+    hears_that_it_runs_on(&mut boss_ade, &key).await;
+    // What `ade role list` reads for its line: who runs on, and that it holds no task.
+    let roles = boss_ade
+        .req("role.list", json!({"project_id": lead.project}))
+        .await;
+    let named: Vec<_> = crate::cli::run_on(ok(&roles))
+        .map(|(role, _)| role["id"].clone())
+        .collect();
+    assert_eq!(named, [json!(lead.role)], "{roles}");
+    let holder = json!({"kind": "role", "role_id": lead.role});
+    let held = boss_ade
+        .req(
+            "task.list",
+            json!({"project_id": lead.project, "holder": holder, "limit": 1}),
+        )
+        .await;
+    assert_eq!(ok(&held)["tasks"], json!([]), "{held}");
+    let args = stop(&lead.started);
+    let stopped = lead
+        .owner
+        .mutation("agent.stop", args, Uuid::now_v7())
+        .await;
+    assert_ne!(ok(&stopped)["outcome"], "pending", "{stopped}");
+    assert_eq!(ade.read().await["code"], "capability_revoked");
+    assert!(!control_file(&shell).exists());
+    let (_, bye) = lead
+        .core
+        .hello(lead.core.owner_pid, capability(&proof), FEATURES)
+        .await;
+    assert_eq!(bye["details"]["reason"], "capability_unknown", "{bye}");
+}
+
+/// A lead gives the worker on OpenCode a task, and the worker hands it in. Gives the lead's
+/// connection and the task.
+async fn hands_in(lead: &mut Lead, ade: &mut Client) -> (Client, Value) {
     let account = lead.core.account(&mut lead.owner).await;
     let (boss, launch) = lead
         .core
@@ -125,46 +165,37 @@ async fn the_shell_of_an_opencode_worker_reads_its_mail_waits_and_hands_in() {
     let hand_in = json!({"task_id": task, "result": "ready", "summary": "Ready",
         "report": "Report"});
     ok(&ade.mutation("task.return", hand_in, Uuid::now_v7()).await);
+    (boss_ade, task)
+}
 
-    // OpenCode reports no end of a turn (tasks.md 2.2): the lead is told that the worker runs on,
-    // and the next dispatch and an ordinary stop reach it at once.
-    let key = lead.started["role"]["key"].as_str().unwrap().to_owned();
-    hears_that_it_runs_on(&mut boss_ade, &key).await;
-    // What `ade role list` reads for its line: who runs on, and that it holds no task.
-    let roles = boss_ade
-        .req("role.list", json!({"project_id": lead.project}))
-        .await;
-    let named: Vec<_> = crate::cli::run_on(ok(&roles))
-        .map(|(role, _)| role["id"].clone())
-        .collect();
-    assert_eq!(named, [json!(lead.role)], "{roles}");
-    let holder = json!({"kind": "role", "role_id": lead.role});
-    let held = boss_ade
-        .req(
-            "task.list",
-            json!({"project_id": lead.project, "holder": holder, "limit": 1}),
-        )
-        .await;
-    assert_eq!(ok(&held)["tasks"], json!([]), "{held}");
+/// Event: the hand-in has fixes to come. The next dispatch must not wait for a stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_next_dispatch_reaches_a_worker_on_opencode_that_has_handed_in() {
+    if !starts() {
+        return;
+    }
+    let mut lead = Lead::of("worker").await;
+    let shell = lead.server.process(0);
+    let (mut ade, _) = lead.core.capability(&shell).await;
+    let (mut boss_ade, task) = hands_in(&mut lead, &mut ade).await;
+
     let again = json!({"task_id": task, "purpose": "work", "note": "Once more",
         "to": {"kind": "role", "role_id": lead.role}});
     let again = boss_ade
         .mutation("task.dispatch", again, Uuid::now_v7())
         .await;
     assert!(ok(&again)["queued_dispatch"].is_null(), "{again}");
-
-    let args = stop(&lead.started);
-    ok(&lead
-        .owner
-        .mutation("agent.stop", args, Uuid::now_v7())
-        .await);
-    assert_eq!(ade.read().await["code"], "capability_revoked");
-    assert!(!control_file(&shell).exists());
-    let (_, bye) = lead
-        .core
-        .hello(lead.core.owner_pid, capability(&proof), FEATURES)
+    let read = boss_ade
+        .req("task.get", json!({"task": {"task_id": task}}))
         .await;
-    assert_eq!(bye["details"]["reason"], "capability_unknown", "{bye}");
+    let given = ok(&read)["task"]["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|assignment| assignment["id"] == ok(&again)["assignment_id"])
+        .unwrap_or_else(|| panic!("no assignment: {again} {read}"));
+    assert_eq!(given["state"], "open", "{read}");
+    assert_eq!(given["holder"]["role_id"], lead.role, "{read}");
 }
 
 /// The notice of the hand-in, in the mail of whoever gave the task out.

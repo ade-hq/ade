@@ -92,9 +92,6 @@ impl Evidence {
         state: AdapterState,
         completed_turn_started: impl FnOnce(&str) -> Option<i64>,
     ) {
-        if !report.source.client().reports_turn_end() {
-            return;
-        }
         let matches_prompt = |text: &str| {
             input
                 .submitted
