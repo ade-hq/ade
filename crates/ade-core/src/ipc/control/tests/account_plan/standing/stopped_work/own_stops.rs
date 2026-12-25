@@ -784,6 +784,7 @@ async fn an_agent_whose_third_try_is_written_off_after_the_reset_still_comes_bac
         })
         .await;
     }
+    assert_eq!(starts.lock().unwrap().len(), 4);
     let written_off = "recovery_history WHERE kind = 'proof'";
     assert!(now() < reset, "the third try began before the reset");
     works_again(&core);
