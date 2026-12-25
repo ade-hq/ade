@@ -177,18 +177,19 @@ async fn a_signed_out_account_is_not_tried_whatever_the_time_says() {
 async fn a_reading_of_another_session_decides_before_the_time_does() {
     for &settings in ways() {
         let (core, pair, _, reset) = stopped_with_nowhere_to_go(settings).await;
-        // The project is paused, so that the recovery cannot look before the numbers are there.
-        core.pause_project(&pair.project);
+        // The recovery does not look until the case says so: the numbers are there first.
+        under_lock(&core, || {
+            let later = "UPDATE recovery_episodes SET due_at = ?1, wait_due_at = NULL
+                         WHERE state = 'waiting'";
+            let held = core.db().execute(later, [now() + 60 * MINUTE]);
+            assert_eq!(held.unwrap(), 1);
+        });
         reset_comes(&core, reset);
-        wait("the wait for the pause", || {
-            (waiting(&core).1.as_deref() == Some("project_paused")).then_some(())
-        })
-        .await;
         let next = now() + 30 * MINUTE;
-        under_lock(&core, || pair.first.reading(&core, 100, next));
-        let release = crate::pick::ActivePolicy::release();
-        core.write_pick_policy(&serde_json::to_string(&*release).unwrap());
-        under_lock(&core, || looks_again(&core));
+        under_lock(&core, || {
+            pair.first.reading(&core, 100, next);
+            looks_again(&core);
+        });
         wait("the wait for that time", || {
             (waiting(&core).2 == Some(next)).then_some(())
         })
