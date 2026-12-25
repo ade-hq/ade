@@ -11,13 +11,13 @@ export function modelEntry(
   if (!model) return;
   return (
     models.find((entry) => entry.id === model) ??
-    models.find((entry) => entry.resolved_id === model)
+    models.find((entry) => entry.id === model)
   );
 }
 
 /** The version tells more than the name that starts it, which follows the newest one. */
 export function entryName(entry: Entry): string {
-  const version = entry.resolved_id;
+  const version = entry.id;
   if (version && modelName(version) !== version) return modelName(version);
   return entry.display_name ?? modelName(entry.id);
 }

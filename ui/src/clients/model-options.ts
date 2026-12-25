@@ -227,7 +227,7 @@ export function createModelOptions(
         source === "configured" ||
         // A list can come a few seconds after the first answer.
         source === "vendor_client" ||
-        source === "documented";
+        false;
       const recoverable =
         source === null &&
         (refreshable ||
