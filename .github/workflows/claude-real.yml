@@ -50,8 +50,6 @@ jobs:
       matrix:
         # The digests of linux-x64 in the manifest.json of the vendor's own release.
         include:
-          - version: "2.1.357"
-            sha256: 13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62
           - version: "2.1.358"
             sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
     steps:
@@ -165,7 +163,7 @@ jobs:
           chmod 644 hosts
 
       - name: Run the cases without a network
-        timeout-minutes: 10
+        timeout-minutes: 20
         env:
           VERSION: ${{ matrix.version }}
         run: |
@@ -185,7 +183,12 @@ jobs:
           # A case that is not built or not marked any more must not pass for one that ran.
           found=$("$CASES" --ignored --list | grep -c ': test$') || true
           [[ $found == 8 ]] || { echo "::error title=Wrong cases::$found cases found, 8 belong here"; exit 1; }
-          "$CASES" --ignored --nocapture --test-threads=1
+          # Probe of ADE-749, never merged: one case ten times in a row, the first red ends it.
+          for round in $(seq 1 10); do
+            echo "PROBE round $round of 10"
+            "$CASES" --ignored --exact a_lost_sign_in_is_not_signed_in --nocapture --test-threads=1
+          done
+          echo "PROBE all 10 rounds passed"
           EOS
           runtime="/run/user/$(id -u)"
           # In the namespaces alone: the service's name leads to loopback, and its port is free to use.
