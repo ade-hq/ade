@@ -444,9 +444,29 @@ impl Service {
                 }
                 Ok(Request::AdapterPromptContext(request)) if call.agents => {
                     let args = &request.args;
-                    let phone = binding.admits_generation(&args.terminal_id, args.generation)
-                        && self.pty.prompt_phone_hint(self, args, binding.peer_parent);
-                    Ok(object(crate::wire::agents::PromptContextResult { phone }))
+                    let admitted = binding.admits_generation(&args.terminal_id, args.generation);
+                    let context = if admitted {
+                        let knows_step = call.features.strictness;
+                        self.pty
+                            .prompt_context(self, args, binding.peer_parent, knows_step)
+                    } else {
+                        Default::default()
+                    };
+                    let text = admitted
+                        .then(|| self.pty.begin_request(self, args))
+                        .flatten();
+                    let (step, delivery) = context.step.unzip();
+                    let result = object(crate::wire::agents::PromptContextResult {
+                        phone: context.phone,
+                        step,
+                        text,
+                    });
+                    if let Some(delivery) = delivery {
+                        let written = Some(delivery.after_write(self));
+                        self.finish_answer(connection, id, call.trace, result, written);
+                        return;
+                    }
+                    Ok(result)
                 }
                 Ok(Request::AdapterStopContext(request)) if call.agents => {
                     let args = &request.args;
@@ -748,12 +768,18 @@ impl Service {
         };
         let service = self.clone();
         tokio::spawn(async move {
-            let tab = wait.tab();
-            let result = wait.finish(connection).await;
+            let (tab, listens) = (wait.tab(), wait.listens());
+            let mut result = wait.finish(connection).await;
             // Before the answer: the client can be through its turn within a moment after it.
-            if let (Some((terminal, generation)), Ok((answer, _))) = (tab, &result)
+            if let (Some((terminal, generation)), Ok((answer, _))) = (tab, &mut result)
                 && answer.state != crate::wire::tasks::EventWaitResultState::Timeout
             {
+                if listens && answer.state == crate::wire::tasks::EventWaitResultState::Met {
+                    let letters = answer.messages.len();
+                    answer.note = service
+                        .pty
+                        .wait_note(&service, &terminal, generation, letters);
+                }
                 service.pty.wait_ended(&service, &terminal, generation);
             }
             service.mail.waits.settle(ticket, result);

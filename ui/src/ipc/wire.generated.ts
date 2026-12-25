@@ -741,6 +741,8 @@ export type Wire = {
       };
       result: {
         phone: boolean;
+        step?: Common_TaskMailText;
+        text?: string;
       };
       idempotent: false;
     };
@@ -2490,6 +2492,8 @@ export type Common_adapter_handover_confirm_result = {
   handover: Common_AdapterHandover;
 };
 
+export type Common_TaskMailText = string;
+
 export type Common_account_plan_get_args = {
   project_id?: Common_Uuid7;
 };
@@ -3552,6 +3556,7 @@ export type Common_strictness_get_args = {
 export type Common_strictness_get_result = {
   places: Common_StrictnessPlace[];
   makers: Common_TaskVendor[];
+  unread?: Common_Uuid7[];
 };
 
 export type Common_strictness_set_args = {
@@ -3631,6 +3636,7 @@ export type Common_event_wait_result = {
     message?: Common_TaskMail;
   }[];
   messages: Common_TaskMail[];
+  note?: string;
   now: Common_Timestamp;
 };
 
@@ -6181,8 +6187,6 @@ export type Common_TaskMailTo =
       kind: "dispatcher" | "owner";
     };
 
-export type Common_TaskMailText = string;
-
 export type Common_ExpectedTask = {
   assignment_id: Common_Uuid7;
   base: Common_CommitId;
@@ -8289,7 +8293,8 @@ export type Common_TaskNotice = {
     | "closed"
     | "mail_failed"
     | "recovered"
-    | "recovery_failed";
+    | "recovery_failed"
+    | "strictness_changed";
   message_id?: Common_Uuid7;
   n: number | null;
   assignment_id: Common_Uuid7 | null;

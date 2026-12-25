@@ -102,6 +102,12 @@ const PROPOSE: &str = "When the person says in the chat how careful to be on a b
 pub(super) const BRIEF_FIRST: &str =
     "The brief of a task names that task's own step, which goes before this one.";
 
+const FROM_NOW: &str = "It counts from now on, also for work you have begun. Do not redo what is finished, and stop waiting for what it no longer asks for.";
+const OWN_RULES: &str =
+    "The project's own rules count again from now on, also for work you have begun.";
+/// What a role does in its folder, beside the tasks it holds.
+pub(super) const WITHOUT_A_TASK: &str = "your work without a task";
+
 /// Who reads the lines of a step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reader {
@@ -120,6 +126,45 @@ pub(super) struct Told<'a> {
     pub(super) checks: bool,
     /// Critical tasks get a reviewer of another maker, unlike the others.
     pub(super) critical_apart: bool,
+}
+
+/// How the notice of a change begins. `pressed`: the person chose for this place, and the step came
+/// from there or comes from there now. `now` none: no step counts any more.
+pub(super) fn changed(pressed: Option<&str>, was: Option<Step>, now: Option<Step>) -> String {
+    let Some(now) = now else {
+        let step = match was {
+            Some(Step::Own) => "step of its own".into(),
+            Some(was) => format!("step {}", name(was)),
+            None => "step".to_owned(),
+        };
+        return match pressed {
+            Some(place) if was == Some(Step::Own) => {
+                format!("The person removed the {step} that was set for {place}. {OWN_RULES}")
+            }
+            Some(place) => format!("The person took the {step} for {place} away. {OWN_RULES}"),
+            None => format!("The {step} does not hold for your work any more. {OWN_RULES}"),
+        };
+    };
+    let begins = match pressed {
+        Some(place) => format!("The person changed how strict to work for {place}"),
+        None if was == Some(now) => "The step for your work asks for something else now".into(),
+        None => "The step for your work has changed".to_owned(),
+    };
+    let was = was.filter(|was| *was != now);
+    let was = was.map_or_else(String::new, |was| format!(", was {}", called(was)));
+    format!("{begins}: {}{was}. {FROM_NOW}", called(now))
+}
+
+/// What a part of such a notice is about, for a role that does more than one thing.
+pub(super) fn about(work: &[&str]) -> String {
+    format!("For {}:", work.join(", "))
+}
+
+pub(super) fn place(branch: Option<&str>) -> String {
+    branch.map_or_else(
+        || "this project".into(),
+        |branch| format!("the branch {branch}"),
+    )
 }
 
 /// None: no step was chosen, so nothing is said of one.
@@ -192,8 +237,8 @@ fn head(judged: &InForce, step: &StrictnessInForce) -> String {
     };
     let date = step.at.get(..10).unwrap_or(&step.at);
     let place = match step.source {
-        Source::Project => "this project".into(),
-        Source::Branch => format!("the branch {}", judged.branch),
+        Source::Project => place(None),
+        Source::Branch => place(Some(&judged.branch)),
         Source::Task => "this task".into(),
         Source::Parent | Source::Mixed => "the task above this one".to_owned(),
     };
@@ -214,10 +259,7 @@ fn head(judged: &InForce, step: &StrictnessInForce) -> String {
 }
 
 fn reviewed(step: &StrictnessInForce) -> String {
-    let author = match step.step {
-        Step::Own => "a step of its own",
-        named => name(named),
-    };
+    let author = called(step.step);
     let asked = match step.values.tests {
         Tests::None => "Ask for no tests and no extra guards.".into(),
         _ => format!(
@@ -226,6 +268,14 @@ fn reviewed(step: &StrictnessInForce) -> String {
         ),
     };
     format!("The author worked at {author}. {asked}")
+}
+
+/// In a sentence.
+fn called(step: Step) -> &'static str {
+    match step {
+        Step::Own => "a step of its own",
+        named => name(named),
+    }
 }
 
 fn name(step: Step) -> &'static str {

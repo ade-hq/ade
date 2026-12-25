@@ -1,9 +1,13 @@
 //! Each launch names the step in force (strictness.md 5, adapters.md 4.6).
 
 use super::*;
-use crate::wire::{
-    strictness::{Strictness, StrictnessStep},
-    tasks::TaskActor,
+use crate::{
+    agents::HOOK_FEATURES,
+    wire::{
+        agents::PROMPT_CONTEXT_OP,
+        strictness::{Strictness, StrictnessStep},
+        tasks::TaskActor,
+    },
 };
 
 const ENDS: &str = "\nThe brief of a task names that task's own step, which goes before this one.";
@@ -115,6 +119,59 @@ async fn a_worker_is_told_the_step_of_the_task_it_works_on() {
     assert_resume(&resumed, &pair.first, &first);
     let old = ["Strictness draft", "Strictness usual"];
     assert_told(&resumed, &[FAST_ON_TRY, ENDS], &old);
+}
+
+/// Events: the person presses Draft and writes "go on" in the tab, first with a forwarder from
+/// before this; then they press Fast, and the agent is started again before it read of that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_next_prompt_brings_a_changed_step_once_and_a_new_launch_closes_the_notice() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    set(&core, &pair.project, None, Some(StrictnessStep::Usual));
+    let project = json!({"project_id": pair.project});
+    ok(&owner.req("task.policy.get", project).await);
+    let started = start_pm(&mut owner, &pair.project, json!({"client":"claude_code"})).await;
+    let first = last_launch(&core);
+    let terminal = &started["terminal"];
+    let _peer = verified_claude(&core, terminal, &first, false).await;
+    let args = json!({"terminal_id": terminal["id"], "generation": terminal["generation"],
+        "session_id": first.session});
+    let (mut older, _) = core.hello(first.pid, None, &["agents"]).await;
+    let (mut hook, _) = core.hello(first.pid, None, HOOK_FEATURES).await;
+    let unread = || -> i64 {
+        let unread = "SELECT count(*) FROM messages WHERE state IN ('queued', 'delivered')
+            AND json_extract(notice, '$.event') = 'strictness_changed'";
+        core.db().query_row(unread, [], |row| row.get(0)).unwrap()
+    };
+    let nothing = json!({"phone": false});
+    let answer = hook.req(PROMPT_CONTEXT_OP, args.clone()).await;
+    assert_eq!(ok(&answer), &nothing);
+
+    set(&core, &pair.project, None, Some(StrictnessStep::Draft));
+    let answer = older.req(PROMPT_CONTEXT_OP, args.clone()).await;
+    assert_eq!(ok(&answer), &nothing);
+    assert_eq!(unread(), 1);
+    let answer = hook.req(PROMPT_CONTEXT_OP, args.clone()).await;
+    let step = ok(&answer)["step"].as_str().unwrap();
+    let begins =
+        "The person changed how strict to work for this project: draft, was usual. It counts";
+    assert!(step.starts_with(begins), "{step}");
+    assert!(step.contains("\nWrite and run no tests. "), "{step}");
+    let answer = hook.req(PROMPT_CONTEXT_OP, args).await;
+    assert_eq!(ok(&answer), &nothing);
+    wait("the notice is read", || (unread() == 0).then_some(())).await;
+
+    set(&core, &pair.project, None, Some(StrictnessStep::Fast));
+    assert_eq!(unread(), 1);
+    relaunch(&mut owner, &started, "new").await;
+    assert_told(
+        &last_launch(&core),
+        &["\nStrictness fast, "],
+        &["Strictness draft"],
+    );
+    assert_eq!(unread(), 0);
 }
 
 /// Git answers as in the fixture, but not where the project's origin is.

@@ -11,6 +11,7 @@ use crate::{
     wire::{
         agents::AdapterState,
         control::ControlSet,
+        strictness::{Strictness, StrictnessStep},
         tasks::{TaskActor, TaskMailKind, TaskMailbox},
     },
 };
@@ -409,6 +410,55 @@ async fn a_letter_wakes_the_agent_once_its_turn_is_over_and_stays_in_the_mailbox
         .query_row(queued, [], |row| row.get(0))
         .unwrap();
     assert_eq!(queued, 2);
+}
+
+/// Event: the person presses Draft, then Fast, then Usual, while the lead has nothing to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn three_presses_in_a_row_wake_the_agent_once() {
+    if !starts() {
+        return;
+    }
+    let mut lead = Lead::idle().await;
+    let project = json!({"project_id": lead.project});
+    ok(&lead.owner.req("task.policy.get", project).await);
+    let press = |step| {
+        let chosen = Strictness {
+            step,
+            own: None,
+            by: TaskActor::Owner,
+            at: timestamp(now()),
+        };
+        let shared = lead.core.service().store_handle().unwrap();
+        let mut store = shared.lock().unwrap();
+        let change = Change::SetStrictness {
+            project: &lead.project,
+            branch: None,
+            strictness: Some(&chosen),
+        };
+        store.apply(&[change]).unwrap();
+        store.role_queued_mail(&lead.role).unwrap()
+    };
+    let mut ids = Vec::new();
+    for (step, name) in [
+        (StrictnessStep::Draft, "draft"),
+        (StrictnessStep::Fast, "fast"),
+        (StrictnessStep::Usual, "usual"),
+    ] {
+        let queued = press(step);
+        let [letter] = queued.as_slice() else {
+            panic!("{queued:?}")
+        };
+        let begins =
+            format!("The person changed how strict to work for this project: {name}. It counts");
+        assert!(letter.text.starts_with(&begins), "{}", letter.text);
+        ids.push(letter.id.clone());
+        assert_eq!(lead.hears(1).await["text"], ONE);
+        lead.hears_no_more_than(1).await;
+    }
+    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+    // The agent went on without reading it.
+    lead.turn("succeeded").await;
+    lead.hears_no_more_than(1).await;
 }
 
 /// Event: the computer is overloaded, the server's answer does not come, and a second letter comes

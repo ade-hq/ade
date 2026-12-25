@@ -736,7 +736,7 @@ Result: `{reaped, kept, more}`. `reaped` has `role_id`, `key`, `worktree_id` and
 | `owner_started`, `no_task` | unnamed and automatic only |
 | `working`, `draft_possible`, `needs_owner` | not at rest (7.1) |
 | `no_source` | the client gives no evidence of rest and the generation still runs |
-| `waiting` | the role has a `terminal.wait`, `control.approval.wait` or `event.wait` (tasks 4) open; unnamed and automatic only. The wait for its mail that a role in the terminal of Claude Code or Qwen Code keeps open does not count: it stands open also when the work is over (tasks 3.3) |
+| `waiting` | the role has a `terminal.wait`, `control.approval.wait` or `event.wait` (tasks 4) open; unnamed and automatic only. The wait for its mail that a role in the terminal of Claude Code, Qwen Code or Antigravity CLI keeps open does not count: it stands open also when the work is over (tasks 3.3) |
 | `background` | named only: a command of the agent's own still runs (7.1); `command_since`, and `until` when it stops counting. `ade role reap` prints both, and `ade role stop` as the way to end the agent on purpose |
 | `busy` | a handover or a move runs |
 | `failed` | the stop failed; `error` |

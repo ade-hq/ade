@@ -291,26 +291,49 @@ async fn hook_output<S: AsyncRead + AsyncWrite + Send + Unpin>(
             None => {}
         }
     }
-    let phone = tokio::time::timeout(FORWARD_BOUND, async {
+    let prompt = tokio::time::timeout(FORWARD_BOUND, async {
         let wire = match wire {
             Some(wire) => wire,
             None => connect().await?,
         };
         forward(wire, report).await
     });
-    let phone = phone.await.ok().flatten().unwrap_or(false);
-    phone.then(phone_hook_output)
+    prompt_hook_output(prompt.await.ok().flatten()?)
 }
 
-fn prompt_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
-    matches!(
-        report.source,
-        AdapterReportSource::ClaudeHook | AdapterReportSource::CodexHook
-    )
-    .then(|| root_hook_args(report, "UserPromptSubmit"))?
+pub(crate) fn prompt_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
+    match report.source {
+        AdapterReportSource::ClaudeHook | AdapterReportSource::CodexHook => {
+            root_hook_args(report, "UserPromptSubmit")
+        }
+        AdapterReportSource::AntigravityHook => antigravity_begin_args(report),
+        _ => None,
+    }
+}
+
+/// The first call of the model in a turn of the session's own agent (docs/contracts/adapters.md
+/// 6.5). What a hook adds stays in the conversation, so the later calls of the turn add nothing.
+fn antigravity_begin_args(report: &ReportArgs) -> Option<PromptContextArgs> {
+    let said = |name: &str| report.payload.get(name);
+    let session_id = said("conversationId")?.as_str()?;
+    if report.truncated
+        || report.event.as_deref() != Some("PreInvocation")
+        || said("invocationNum")?.as_u64()? != 0
+        || said("rootConversationId")?.as_str()? != session_id
+    {
+        return None;
+    }
+    uuid::Uuid::parse_str(session_id).ok()?;
+    Some(PromptContextArgs {
+        terminal_id: report.terminal_id.clone(),
+        generation: report.generation,
+        session_id: session_id.into(),
+        prompt_id: None,
+    })
 }
 
 /// A `Stop` that names the agent's open wait has nothing to ask the core for (tasks.md 3.3).
+/// Antigravity's never asks: after an answer the client runs no other `Stop` hook.
 pub(crate) fn stop_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
     let wakes = open_wait::wakes(report.source.client())?;
     if open_wait::named(&report.payload) {
@@ -347,14 +370,35 @@ fn root_hook_args(report: &ReportArgs, event: &str) -> Option<PromptContextArgs>
     })
 }
 
+/// What the core has for the agent beside the person's words. The changed step stands first. Only
+/// Antigravity CLI gets a `text`, and it gets nothing else.
+fn prompt_hook_output(prompt: PromptContextResult) -> Option<Value> {
+    match (prompt.step, prompt.phone) {
+        (Some(step), true) => Some(prompt_output(&format!("{step}\n\n{}", phone_context()))),
+        (Some(step), false) => Some(prompt_output(&step)),
+        (None, true) => Some(phone_hook_output()),
+        (None, false) => prompt.text.as_deref().map(begin_hook_output),
+    }
+}
+
 fn phone_hook_output() -> Value {
+    prompt_output(&phone_context())
+}
+
+fn phone_context() -> String {
     let guidance = crate::tasks::mail::PHONE_GUIDANCE;
-    json!({
-        "hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit",
-            "additionalContext": format!("Recent owner mail came from a phone. For this reply, the owner may be on a phone. {guidance}")
-        }
-    })
+    format!(
+        "Recent owner mail came from a phone. For this reply, the owner may be on a phone. {guidance}"
+    )
+}
+
+fn prompt_output(context: &str) -> Value {
+    json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}})
+}
+
+/// Antigravity's form of a text for the agent before the call of the model.
+fn begin_hook_output(text: &str) -> Value {
+    json!({"injectSteps": [{"systemMessage": {"systemMessage": text}}]})
 }
 
 fn stop_hook_output(text: &str) -> Value {
@@ -379,7 +423,7 @@ async fn stop_context<S: AsyncRead + AsyncWrite + Send + Unpin>(
 async fn forward<S: AsyncRead + AsyncWrite + Send + Unpin>(
     mut wire: Local<S>,
     report: &ReportNotification,
-) -> Option<bool> {
+) -> Option<PromptContextResult> {
     let prompt = prompt_context_args(&report.args);
     // Claude's prompt report supplies lifecycle evidence. Codex's prompt hook
     // only asks for context and does not produce an adapter state report.
@@ -395,8 +439,7 @@ async fn forward<S: AsyncRead + AsyncWrite + Send + Unpin>(
         if answer["ok"] != true {
             return None;
         }
-        let result: PromptContextResult = serde_json::from_value(answer["result"].take()).ok()?;
-        return Some(result.phone);
+        return serde_json::from_value(answer["result"].take()).ok();
     }
     // The core handles a notification before it reads the connection's next frame, so the answer
     // to this request is the report's disposition: the forwarder, whose parent admits a Codex
@@ -406,7 +449,7 @@ async fn forward<S: AsyncRead + AsyncWrite + Send + Unpin>(
         json!({"t": "req", "id": 1, "op": "core.status", "args": {}}),
     )
     .await?;
-    Some(false)
+    None
 }
 
 #[cfg(test)]
@@ -465,7 +508,39 @@ mod prompt_context_tests {
                 .contains("may be on a phone")
         );
     }
+
+    /// Event: the person pressed Draft at the computer or on a phone, and sends the next prompt.
+    #[test]
+    fn a_changed_step_stands_before_the_guidance_for_the_phone() {
+        let added = |phone, step: Option<&str>| {
+            let step = step.map(Into::into);
+            prompt_hook_output(PromptContextResult {
+                phone,
+                step,
+                text: None,
+            })
+        };
+        assert_eq!(added(false, None), None);
+        assert_eq!(added(true, None), Some(phone_hook_output()));
+        let alone = added(false, Some("The step changed.")).unwrap();
+        let expected = json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+            "additionalContext": "The step changed."}});
+        assert_eq!(alone, expected);
+        let both = added(true, Some("The step changed.")).unwrap();
+        let both = both["hookSpecificOutput"]["additionalContext"].as_str();
+        assert!(
+            both.unwrap()
+                .starts_with("The step changed.\n\nRecent owner mail came from a phone.")
+        );
+    }
 }
+
+/// The core gives the notice of a changed step only to a hook that knows the steps.
+pub(crate) const HOOK_FEATURES: &[&str] = &[
+    FEATURE,
+    crate::wire::tasks::FEATURE,
+    crate::wire::strictness::FEATURE,
+];
 
 async fn hook_connection(feature: &str) -> Option<Local> {
     let config = PlatformConfig::default();
@@ -481,7 +556,7 @@ async fn hook_connection(feature: &str) -> Option<Local> {
     let features = if feature == control::FEATURE {
         &[FEATURE, crate::wire::accounts::FEATURE, control::FEATURE][..]
     } else {
-        &[FEATURE][..]
+        HOOK_FEATURES
     };
     wire.send(
         &json!({
