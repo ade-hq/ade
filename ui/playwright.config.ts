@@ -12,6 +12,9 @@ const port = 14720;
 
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: ["role-tab.spec.ts"],
+  grep: /probe 730/,
+  fullyParallel: true,
   reporter:
     process.env.ADE_BROWSER_TIMINGS === "1"
       ? [

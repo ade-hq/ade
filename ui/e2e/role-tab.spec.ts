@@ -2897,6 +2897,103 @@ test.describe("starting a stopped role", () => {
       ).toHaveCount(0);
     },
   );
+
+  for (const width of [390, 1280])
+    test(
+      `probe 730 lifted ${width}`,
+      { tag: "@chromium" },
+      async ({ page }, info) => {
+        await page.clock.setFixedTime(now);
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        const agent = stopped.agent!;
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: {
+            ...stopped,
+            accounts: [
+              {
+                client: "qwen_code",
+                account_id: accountId,
+                resolved_by: "role",
+              },
+            ],
+            agent: {
+              ...agent,
+              client: "qwen_code",
+              session: { ...agent.session, client: "qwen_code" },
+            },
+          },
+          epoch,
+          at,
+          accounts: [
+            {
+              ...subscription,
+              client: "qwen_code",
+              limit_ceiling_percent: 50,
+              ceiling: {
+                state: "unknown",
+                percent: null,
+                window: null,
+                resets_at: null,
+              },
+            },
+          ],
+          relaunchRefusal: {
+            account_id: accountId,
+            reason: "ceiling_unknown",
+            limit_percent: 50,
+          },
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+        );
+        await page
+          .locator(".stopped-role")
+          .getByRole("button", { name: "Запустить", exact: true })
+          .click();
+        const refusal = page.getByRole("alert").filter({
+          hasText:
+            "На аккаунте стоит потолок 50 %, а расход Qwen Code adehq измерить не может: новые сессии не запускаются.",
+        });
+        const remove = refusal.getByRole("button", {
+          name: "Убрать потолок",
+          exact: true,
+        });
+        await expect(remove).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        await remove.scrollIntoViewIfNeeded();
+        await shot(page, {
+          path: info.outputPath(`ade-730-refused-ru-${width}.png`),
+          animations: "disabled",
+        });
+        await remove.click();
+        await expect
+          .poll(() => roleRequests(page))
+          .toEqual([
+            { role_id: roleId, expect_generation: 1, session: "resume" },
+            { account_id: accountId, limit_ceiling_percent: null },
+          ]);
+        // The ceiling is gone: the refusal says so and offers no button.
+        await expect(
+          page
+            .getByRole("alert")
+            .filter({ hasText: "Потолок убран. Запустите ещё раз." }),
+        ).toBeVisible();
+        await expect(refusal).toHaveCount(0);
+        await expect(
+          page.getByRole("button", { name: "Убрать потолок", exact: true }),
+        ).toHaveCount(0);
+        const said = page.getByText("Потолок убран. Запустите ещё раз.");
+        await said.scrollIntoViewIfNeeded();
+        await shot(page, {
+          path: info.outputPath(`ade-730-refusal-lifted-ru-${width}.png`),
+          animations: "disabled",
+        });
+      },
+    );
 });
 
 // ADE-75: a subscription ceiling and a project share that hold a role
