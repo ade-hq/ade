@@ -411,7 +411,7 @@ impl Lan {
                 .map(|(id, _)| *id)
                 .collect();
             // Under the lock: of two connections at once the later one replaces the other.
-            service.hub.replace(&older, id);
+            let _ = (crate::events::Hub::replace, older);
         }
         inner.connections.insert(
             id,
