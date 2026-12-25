@@ -21,7 +21,7 @@ use suite::harness::{Env, bounded, native_own_paths};
 
 contract_group!(paths, crate::suite::harness::native_own_paths, paths:
     paths_dirs_private, paths_root_override, git_hooks_path_empty, paths_canonical_links,
-    paths_file_id_aliases, paths_case_probe);
+    paths_file_id_aliases, paths_case_probe, paths_durable_rename_directory);
 contract_group!(shell, crate::suite::harness::native_own_paths, shell: shell_default_found, shell_resolve_program);
 contract_group!(core_log, crate::suite::harness::native, lifetime: lifetime_core_log_bounded);
 
