@@ -947,6 +947,8 @@ pub struct ModelCatalog {
     pub refreshable: bool,
     pub status: ModelCatalogStatus,
     pub error: Option<ModelCatalogError>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_by_organization: bool,
 }
 
 args!(ModelOptionsArgs { client: AccountClient } optional {

@@ -583,6 +583,33 @@
       }
     },
     {
+      "name": "catalogue of an account under a policy of an organisation",
+      "ref": "accounts.schema.json#/$defs/model_options_response",
+      "message": {
+        "t": "res",
+        "id": 146,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "default_model": null,
+          "efforts": ["low", "high"],
+          "models": [],
+          "catalog": {
+            "account_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "account_kind": "subscription",
+            "source": null,
+            "fetched_at": null,
+            "stale_at": null,
+            "published_on": null,
+            "refreshable": false,
+            "status": "unavailable",
+            "error": "unsupported",
+            "set_by_organization": true
+          }
+        }
+      }
+    },
+    {
       "name": "account detect request",
       "ref": "accounts.schema.json#/$defs/detect_request",
       "message": {

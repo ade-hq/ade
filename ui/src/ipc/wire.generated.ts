@@ -5445,6 +5445,7 @@ export type Common_AccountModelCatalog = {
     | "profile_not_directory"
     | "profile_unreadable"
     | null;
+  set_by_organization?: true;
 };
 
 export type Common_AccountLimitReading = {

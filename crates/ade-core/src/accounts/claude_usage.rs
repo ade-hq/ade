@@ -1,6 +1,12 @@
 //! One question to Claude Code about the limits of an account, and what its answer tells.
 
-use std::{ffi::OsStr, fs::File, io::Read, path::Path, time::Duration};
+use std::{
+    ffi::OsStr,
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use ade_platform::{Environment, HostOs, LaunchSpec, Platform, host_os};
 use chrono::DateTime;
@@ -109,18 +115,23 @@ pub(super) fn list_follow_up(early: bool) -> FollowUp {
     }
 }
 
-/// Whether settings that an organisation manages can be in force in this folder. On Windows where
-/// they are is not looked up, so there it cannot be said that none are.
-pub(super) fn managed(home: &Path) -> bool {
-    let managed = Path::new(match host_os() {
-        HostOs::Linux => "/etc/claude-code",
-        HostOs::Macos => "/Library/Application Support/ClaudeCode",
-        HostOs::Windows => return true,
-    });
+/// Whether a policy of an organisation is seen for this folder: its files on this machine, or what
+/// the service has saved in the folder. `program_files` counts on Windows alone, where the files of
+/// the machine are under it; its registry is not read. A file that cannot be looked for counts as
+/// seen.
+pub(super) fn policy_seen(home: &Path, program_files: Option<&OsStr>) -> bool {
+    let machine = match host_os() {
+        HostOs::Linux => PathBuf::from("/etc/claude-code"),
+        HostOs::Macos => PathBuf::from("/Library/Application Support/ClaudeCode"),
+        HostOs::Windows => match program_files {
+            Some(root) => Path::new(root).join("ClaudeCode"),
+            None => return true,
+        },
+    };
     ![
-        managed.join("managed-settings.json"),
-        managed.join("managed-settings.d"),
-        managed.join("managed-mcp.json"),
+        machine.join("managed-settings.json"),
+        machine.join("managed-settings.d"),
+        machine.join("managed-mcp.json"),
         home.join("remote-settings.json"),
         home.join("remote-settings-consent.json"),
     ]
@@ -134,9 +145,15 @@ pub(super) fn managed(home: &Path) -> bool {
             )
 }
 
+/// Whether settings that an organisation manages can be in force in this folder. On Windows its
+/// registry is not read, so there it cannot be said that none are.
+pub(super) fn managed(home: &Path) -> bool {
+    host_os() == HostOs::Windows || policy_seen(home, None)
+}
+
 /// Why Claude Code is never asked in this folder, whoever is signed in there.
 pub(super) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
-    // Not built: where Windows keeps the managed settings is not looked up, and the probe's short
+    // Not built: the managed settings of the Windows registry are not read, and the probe's short
     // environment has no SystemRoot.
     if host_os() == HostOs::Windows {
         return Some(UsageNoneWhy::ClaudePlatformUnsupported);
@@ -152,11 +169,25 @@ pub(super) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     (!askable).then_some(UsageNoneWhy::ProbeNotEligible)
 }
 
-/// Whether adehq does not ask Claude Code about the account at all: under a managed policy, on
-/// Windows, for a plan of an organisation or with a version that it refuses.
-pub(super) fn never_asked(row: &AccountRecord) -> bool {
-    let version = UsageNoneWhy::ClaudeVersionUnsupported;
-    unaskable(row).is_some() || row.limit_failure.is_some_and(|(why, _)| why == version)
+/// Whether Claude Code is not asked about the account, whatever its folder holds: on Windows, for a
+/// plan of an organisation, or with a version that is refused or blocked.
+pub(super) fn not_asked(row: &AccountRecord) -> bool {
+    unaskable(row).is_some()
+        || row.limit_failure.is_some_and(|(why, _)| {
+            matches!(
+                why,
+                UsageNoneWhy::ClaudeVersionUnsupported
+                    | UsageNoneWhy::ClaudeModelCall
+                    | UsageNoneWhy::ClaudeCaptureIncomplete
+                    | UsageNoneWhy::ProbeBlocked
+            )
+        })
+}
+
+/// Whether the client of the account was found older than the question.
+pub(super) fn version_refused(row: &AccountRecord) -> bool {
+    let refused = UsageNoneWhy::ClaudeVersionUnsupported;
+    row.limit_failure.is_some_and(|(why, _)| why == refused)
 }
 
 /// Why the account gets no reading while no session runs on it.

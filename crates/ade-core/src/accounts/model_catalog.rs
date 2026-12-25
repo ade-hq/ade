@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{CanonicalPath, FileId, Paths, same_file_revision};
+use ade_platform::{CanonicalPath, FileId, HostOs, Paths, host_os, same_file_revision};
 use serde_json::Value;
 
 use self::claude_list::Named;
@@ -430,6 +430,8 @@ struct Catalogue {
     error: Option<Why>,
     refreshable: bool,
     throttled: bool,
+    /// A policy of an organisation is seen for the account's folder.
+    set_by_organization: bool,
     /// How long after its reading a list is ready, where that is not `STALE_MS`.
     fresh_ms: Option<i64>,
 }
@@ -457,6 +459,7 @@ impl Catalogue {
             refreshable: true,
             throttled,
             fresh_ms: None,
+            set_by_organization: false,
         }
     }
 
@@ -994,12 +997,12 @@ impl Service {
         let project = project.as_ref().map(|directory| directory.cwd.as_path());
         Ok(match claude_list::named(home, project, launch.as_deref()) {
             Named::Model(model) => Some(model),
-            Named::ListDefault => {
+            Named::ListDefault if !claude_usage::not_asked(row) => {
                 let paths = self.platform.paths.as_ref();
                 let kept = self.accounts.model_catalogs.lists.kept(paths, row);
                 kept.and_then(|kept| kept.default)
             }
-            Named::Unknown => None,
+            Named::ListDefault | Named::Unknown => None,
         })
     }
 
@@ -1114,29 +1117,54 @@ impl Service {
 
     /// The list that Claude Code gave for the account, or the names of its documentation.
     fn claude_listed(&self, row: &AccountRecord) -> Catalogue {
-        // Nothing is asked of such an account, so it has no list, as before there was one: under a
-        // policy a list or the documented names could hold models that are not allowed.
-        if claude_usage::never_asked(row) {
-            return Catalogue::local(Err(Why::Unsupported), false);
+        // A policy may forbid a model, so nothing is offered where one is seen.
+        if self.claude_policy_seen(row) {
+            return Catalogue {
+                set_by_organization: true,
+                ..Catalogue::local(Err(Why::Unsupported), false)
+            };
         }
+        let not_asked = claude_usage::not_asked(row);
         let paths = self.platform.paths.as_ref();
-        let kept = self.accounts.model_catalogs.lists.kept(paths, row);
+        let lists = &self.accounts.model_catalogs.lists;
+        let kept = (!not_asked).then(|| lists.kept(paths, row)).flatten();
         let snapshot = match kept {
             Some(kept) => Snapshot {
                 rows: kept.models,
                 source: Source::VendorClient,
                 fetched_at: Some(kept.read_at),
             },
-            None => Snapshot {
-                rows: claude_list::documented(),
-                source: Source::Documented,
-                fetched_at: None,
-            },
+            None => {
+                let mut rows = claude_list::documented();
+                // Which version that is, is not kept: it may not know the newest name.
+                if claude_usage::version_refused(row) {
+                    rows.retain(|model| model.id != claude_list::NEWEST);
+                }
+                Snapshot {
+                    rows,
+                    source: Source::Documented,
+                    fetched_at: None,
+                }
+            }
         };
+        let askable = !not_asked && claude_usage::unavailable(row).is_none();
         Catalogue {
             fresh_ms: Some(claude_list::FRESH_MS),
-            ..Catalogue::local(Ok(snapshot), claude_usage::unavailable(row).is_none())
+            ..Catalogue::local(Ok(snapshot), askable)
         }
+    }
+
+    fn claude_policy_seen(&self, row: &AccountRecord) -> bool {
+        // Only Windows needs the variable, and elsewhere reading the environment costs a shell.
+        let program_files = (host_os() == HostOs::Windows)
+            .then(|| {
+                let base = self.platform.shells.base_environment(false).ok()?;
+                base.env
+                    .get(OsStr::new("ProgramFiles"))
+                    .map(ToOwned::to_owned)
+            })
+            .flatten();
+        claude_usage::policy_seen(row.canonical.as_path(), program_files.as_deref())
     }
 
     fn model_catalog_result(
@@ -1193,6 +1221,7 @@ impl Service {
                 refreshable: catalogue.refreshable,
                 status,
                 error: catalogue.error,
+                set_by_organization: catalogue.set_by_organization,
             }),
             refresh_throttled: catalogue.throttled.then_some(true),
             codex_hooks_question: None,

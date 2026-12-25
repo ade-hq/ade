@@ -121,6 +121,7 @@ export function ModelPicker(props: {
   const catalogLabel = () => {
     const list = catalog();
     if (!list) return props.live?.unavailable() ? text.unavailable : "";
+    if (list.set_by_organization) return text.organization;
     const from = source();
     if (!from) return text.unavailable;
     if (from === "documented") return text.documented;
@@ -138,7 +139,11 @@ export function ModelPicker(props: {
       <div class="model-catalog-status">
         <span role="status">
           <span>{catalogLabel()}</span>
-          <Show when={!source() && catalogLabel()}>{`. ${text.fallback}`}</Show>
+          <Show
+            when={
+              !source() && catalogLabel() && !catalog()?.set_by_organization
+            }
+          >{`. ${text.fallback}`}</Show>
         </span>
         <Show when={canRefresh() || refreshKept()}>
           {/* The documented names have a sentence, and no dot stands after one. */}

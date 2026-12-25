@@ -162,7 +162,13 @@ function coreBridge({
   relaunchRefusal?: object;
   modelWithoutEffort?: boolean;
   catalogState?:
-    "current" | "refreshing" | "offline" | "built-in" | "configured";
+    | "current"
+    | "refreshing"
+    | "offline"
+    | "built-in"
+    | "configured"
+    | "documented"
+    | "organization";
   terminalSnapshot?: string;
   worktreeSandbox?: boolean;
 }) {
@@ -456,6 +462,38 @@ function coreBridge({
                   accounts?.[0]?.id ??
                   terminal.accounts?.[0]?.account_id ??
                   null;
+                // The names of the documentation, and an account under a seen policy.
+                if (
+                  catalogState === "documented" ||
+                  catalogState === "organization"
+                ) {
+                  const named = catalogState === "documented";
+                  reply(frame.id, {
+                    default_model: null,
+                    models: (named
+                      ? ["opus", "sonnet", "haiku", "fable"]
+                      : []
+                    ).map((id) => ({
+                      id,
+                      output_micros_per_mtok: null,
+                      efforts: null,
+                    })),
+                    efforts: ["low", "medium", "high", "xhigh", "max"],
+                    catalog: {
+                      account_id: accountId,
+                      account_kind: "subscription",
+                      source: named ? "documented" : null,
+                      fetched_at: null,
+                      stale_at: null,
+                      published_on: null,
+                      refreshable: named,
+                      status: named ? "stale" : "unavailable",
+                      error: named ? null : "unsupported",
+                      ...(named ? {} : { set_by_organization: true }),
+                    },
+                  });
+                  break;
+                }
                 reply(frame.id, {
                   default_model: "claude-opus-5-5",
                   models: [
@@ -5909,6 +5947,100 @@ for (const language of ["ru", "en"] as const) {
             animations: "disabled",
           });
         }
+      }
+    });
+  }
+}
+
+for (const language of ["ru", "en"] as const) {
+  for (const catalogState of ["documented", "organization"] as const) {
+    test(`says where the names come from, ${catalogState}, in ${language}`, async ({
+      page,
+    }, info) => {
+      const ru = language === "ru";
+      const named = catalogState === "documented";
+      const sentence = named
+        ? ru
+          ? "Названия из описания Claude Code: каждое означает новейшую модель"
+          : "Names from Claude Code's documentation: each stands for the newest model"
+        : ru
+          ? "Модели этого аккаунта задаёт организация"
+          : "The organization sets the models for this account";
+      await page.addInitScript((locale) => {
+        localStorage.setItem("ade.ui.language.v1", locale);
+      }, language);
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: {
+          ...terminal,
+          state: "running",
+          exit: null,
+          agent: { ...terminal.agent!, state: "waiting_input" },
+        },
+        epoch,
+        at,
+        accounts: [subscription],
+        catalogState,
+      });
+      for (const [width, height] of [
+        [1440, 900],
+        [800, 600],
+        [390, 844],
+      ] as const) {
+        await page.setViewportSize({ width, height });
+        await page.goto(
+          `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+        );
+        const header = page.getByRole("region", {
+          name: terminal.title,
+          exact: true,
+        });
+        await header
+          .getByRole("button", { name: ru ? "Ещё действия" : "More actions" })
+          .click();
+        await header
+          .getByRole("button", {
+            name: ru ? "Заменить агента…" : "Replace agent…",
+          })
+          .click();
+        const form = page.getByRole("form", {
+          name: ru ? "Заменить агента" : "Replace agent",
+          exact: true,
+        });
+        const footer = form.locator(".model-catalog-footer");
+        await expect(footer.getByText(sentence, { exact: true })).toBeVisible();
+        // The core calls these names stale; the person is not told that they are old.
+        await expect(footer).not.toContainText(
+          ru
+            ? /устар|Нет связи|Список моделей недоступен|Используйте модель/i
+            : /out of date|stale|Offline|unavailable|Use Default/i,
+        );
+        await expect(
+          footer.getByRole("button", {
+            name: ru ? "Обновить" : "Refresh",
+            exact: true,
+          }),
+        ).toHaveCount(named ? 1 : 0);
+        const name = ru ? "Модель" : "Model";
+        await form.getByRole("combobox", { name }).click();
+        const list = form.getByRole("listbox", { name });
+        for (const alias of ["Opus", "Sonnet", "Haiku", "Fable"]) {
+          await expect(
+            list.getByRole("option", { name: `Claude ${alias}`, exact: true }),
+          ).toHaveCount(named ? 1 : 0);
+        }
+        await expect(
+          list.getByRole("option", {
+            name: ru ? "Другая модель…" : "Other model…",
+          }),
+        ).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        await shot(page, {
+          path: info.outputPath(
+            `ade-818-${language}-${width}-${catalogState}.png`,
+          ),
+          animations: "disabled",
+        });
       }
     });
   }

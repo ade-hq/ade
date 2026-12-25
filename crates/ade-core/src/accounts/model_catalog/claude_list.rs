@@ -29,6 +29,8 @@ const MAX_MODELS: usize = 512;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// What Claude Code's documentation names, each for the newest model of its family.
 const DOCUMENTED: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+/// The newest of them. A version of the client that is refused may not know it.
+pub(super) const NEWEST: &str = "fable";
 
 /// What one answer says: the entries in the program's own order, and the model behind its default.
 #[derive(Clone, Debug, PartialEq, Eq)]

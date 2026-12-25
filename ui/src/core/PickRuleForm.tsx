@@ -84,12 +84,12 @@ function createRuleSuggestions(
   const suggestions = createMemo(() => {
     const options = live.options();
     const catalog = options?.catalog;
-    if (
-      !options ||
-      !catalog?.source ||
-      catalog.source === "ade_builtin" ||
-      catalog.status === "unavailable"
-    )
+    // Without a list there is still the reason why an organisation's account has none.
+    const listed =
+      !!catalog?.source &&
+      catalog.source !== "ade_builtin" &&
+      catalog.status !== "unavailable";
+    if (!options || !catalog || !(listed || catalog.set_by_organization))
       return;
 
     const account = accounts()
@@ -103,8 +103,9 @@ function createRuleSuggestions(
       );
     if (!account) return;
     // These names are of no account.
-    const label =
-      catalog.source === "documented"
+    const label = catalog.set_by_organization
+      ? strings.modelPicker.organization
+      : catalog.source === "documented"
         ? strings.modelPicker.documented
         : catalog.status === "ready"
           ? text.defaultSuggestions(account.label)

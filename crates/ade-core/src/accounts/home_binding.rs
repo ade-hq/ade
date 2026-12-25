@@ -416,6 +416,7 @@ impl Service {
             refreshable: false,
             status: ModelCatalogStatus::Unavailable,
             error: Some(error),
+            set_by_organization: false,
         };
         result.default_model = None;
         result.models.clear();

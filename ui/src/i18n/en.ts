@@ -1638,6 +1638,7 @@ export const en = {
     client: "From the client",
     documented:
       "Names from Claude Code's documentation: each stands for the newest model",
+    organization: "The organization sets the models for this account",
     unavailable: "Model list unavailable",
     fallback: "Use Default or enter a model ID.",
     refresh: "Refresh",
