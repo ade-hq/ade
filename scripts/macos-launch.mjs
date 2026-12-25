@@ -673,7 +673,7 @@ async function windowsOf(pid) {
         height: each.kCGWindowBounds.Height,
       })));`;
   return (await automation(script))
-    .filter(({ width, height }) => width >= 360 && height >= 320)
+    .filter(({ width, height }) => width >= 800 && height >= 600)
     .sort((a, b) => b.width * b.height - a.width * a.height);
 }
 
@@ -1506,7 +1506,7 @@ try {
       writeFileSync(shot, whole.subarray(0, whole.length / 2));
     }
     const { width, height } = readPng(readFileSync(shot));
-    if (width < 360 || height < 320)
+    if (width < 800 || height < 600)
       throw new Error(`window.png is only ${width} by ${height} pixels`);
     say(`window.png is ${width} by ${height} pixels`);
   });
