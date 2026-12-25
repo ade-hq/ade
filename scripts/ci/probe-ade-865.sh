@@ -33,21 +33,15 @@ run() {
 }
 
 wakes=account_plan::room_wakes::
-terminal=a_wait_for_an_open_conversation_goes_on_when_its_terminal_ends
+silent=a_wait_for_a_silent_codex_goes_on_when_another_account_gets_room
 duty="$src/supervisor/duty.rs"
 build
 for round in 1 2 3; do
   run "head-$round" "$wakes"
 done
+run head-codex-rights account_plan::codex_rights::
 
-without() {
-  git checkout -q -- "$duty"
-  perl -pi -e "s/\Q$1\E/$2/" "$duty"
-  grep -qF "$2" "$duty" || exit 1
-  build
-  run "$3" "$wakes$terminal"
-}
-
-without 'let own = closed.contains(&Some(episode.project_id.clone()));' 'let own = true;' \
-  no-project-scope
-without 'let anywhere = closed.contains(&None);' 'let anywhere = false;' no-unowned-terminal
+perl -pi -e 's/\Q} else if reason != Some("busy") {\E/} else {/' "$duty"
+grep -qF 'reason != Some("busy")' "$duty" && exit 1
+build
+run no-busy "$wakes$silent"
