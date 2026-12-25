@@ -108,6 +108,10 @@ test("@chromium the server sets the choices, only explicit refusals block a star
   await choose(page, "work");
   await expect(fields.getByText(/быстро забывать/)).toBeVisible();
   await expect(fields.getByText(/не сообщил, умеет ли/)).toBeVisible();
+  await expect(start).toBeEnabled();
+  await check.click();
+  await expect(fields.getByText(/быстро забывать/)).toBeVisible();
+  await expect(start).toBeEnabled();
   await start.click();
   await expect
     .poll(

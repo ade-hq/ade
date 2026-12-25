@@ -248,6 +248,7 @@ fn catalogue(url: &Url, secret: Option<&SecretValue>) -> Result<Option<Vec<Local
                             context: item["context_length"]
                                 .as_u64()
                                 .or_else(|| item["context_window"].as_u64())
+                                .or_else(|| item["max_model_len"].as_u64())
                                 .or_else(|| item["limit"]["context"].as_u64()),
                             tools: item["capabilities"]["tools"]
                                 .as_bool()
@@ -529,7 +530,7 @@ mod tests {
                 ("200 OK", r#"{"data":[]}"#),
                 (
                     "200 OK",
-                    r#"{"data":[{"id":"model/x","context_window":16384}]}"#,
+                    r#"{"data":[{"id":"model/x","context_window":16384},{"id":"tiny","max_model_len":6043}]}"#,
                 ),
                 ("401 Unauthorized", "{}"),
                 ("302 Found", "{}"),
@@ -561,6 +562,11 @@ mod tests {
         let listed = fetch().unwrap().unwrap();
         assert_eq!(listed[0].id, "model/x");
         assert_eq!(listed[0].context, Some(16384));
+        assert_eq!(listed[1].context, Some(6043));
+        assert_eq!(
+            admit(&listed, "tiny").unwrap_err().details["reason"],
+            "local_context"
+        );
         assert_eq!(fetch().unwrap_err().details["reason"], "local_key");
         assert_eq!(fetch().unwrap_err().details["reason"], "local_server");
         assert_eq!(fetch().unwrap_err().details["reason"], "local_server");
