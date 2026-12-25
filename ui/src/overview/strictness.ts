@@ -2,6 +2,7 @@
 // steps with their descriptions, which of them cannot be chosen and why, and
 // the one line of the closed row.
 import type { ErrorTexts } from "../core/errors";
+import { CoreError } from "../ipc/client";
 import type {
   Common_AccountClient,
   Common_Strictness,
@@ -13,7 +14,7 @@ import type { DropdownOption } from "../shell/Dropdown";
 import { strings } from "../strings";
 
 const text = strings.overview.strictness;
-const { steps } = strings.control.waiting.strictness;
+const { steps, what } = strings.control.waiting.strictness;
 
 export type NamedStep = Exclude<Common_StrictnessStep, "own">;
 
@@ -107,10 +108,24 @@ export const projectPlace = (
 ): Common_StrictnessPlace | undefined =>
   read.places.find(({ branch }) => branch === null);
 
-/** The places whose tasks nobody can review now, so none is merged. */
+/**
+ * The places whose tasks nobody can review now, so none is merged. A project
+ * with one agent has neither a review nor a merge, so none there.
+ */
 export const lostPlaces = (
   read: Common_strictness_get_result,
-): Common_StrictnessPlace[] => read.places.filter((place) => place.one_maker);
+  alone = false,
+): Common_StrictnessPlace[] =>
+  alone ? [] : read.places.filter((place) => place.one_maker);
+
+/** A place's step, for a line that names the project already. */
+export const placeStep = ({
+  branch,
+  strictness,
+}: Common_StrictnessPlace): string => {
+  const step = stepName(strictness.step);
+  return branch === null ? step : what(branch, step);
+};
 
 export function whoChose(
   { by, at }: Common_Strictness,
@@ -123,8 +138,11 @@ export function whoChose(
 }
 
 /** The closed row has one line: what is wrong first, who chose it last. */
-export function strictnessSummary(read: Common_strictness_get_result): string {
-  if (lostPlaces(read).length) return text.lostShort;
+export function strictnessSummary(
+  read: Common_strictness_get_result,
+  alone = false,
+): string {
+  if (lostPlaces(read, alone).length) return text.lostShort;
   const unread = read.unread?.length ?? 0;
   if (unread) return text.unreadShort(unread);
   const branches = read.places.filter(({ branch }) => branch !== null).length;
@@ -171,12 +189,29 @@ export function unreadLine(
   return text.unread(who, unread.length);
 }
 
-/** What a refused press on a branch's step says (tasks.md 7.5). */
+const lacksBranch: (...refusal: Parameters<ErrorTexts>) => boolean = (
+  code,
+  details,
+) => code === "not_found" && details.kind === "branch";
+
+/**
+ * The branch is gone. The core takes its step away when it is asked for the
+ * steps (strictness.md 3), so whoever shows them reads them again, and says
+ * the refusal only where the branch is still listed.
+ */
+export const isBranchGone = (cause: unknown) =>
+  cause instanceof CoreError && lacksBranch(cause.code, cause.payload.details);
+
+/**
+ * What a refused press on a branch's step says (tasks.md 7.5). Only a name
+ * that the person typed is theirs to check.
+ */
 export const branchRefusal =
-  (branch: string): ErrorTexts =>
+  (branch: string | null, typed = false): ErrorTexts =>
   (code, details) => {
-    if (code === "not_found" && details.kind === "branch")
-      return text.noBranch(branch);
+    if (branch === null) return undefined;
+    if (lacksBranch(code, details))
+      return typed ? text.noTypedBranch(branch) : text.noBranch(branch);
     if (code === "unavailable" && details.dependency === "git")
       return text.gitSilent(branch);
     return undefined;

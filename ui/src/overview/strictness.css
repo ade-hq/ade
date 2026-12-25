@@ -83,6 +83,10 @@
   font-size: var(--text-sm);
 }
 
+.ov-strictness-lost-lines {
+  display: contents;
+}
+
 .ov-strictness-lost {
   display: grid;
   gap: var(--space-1);

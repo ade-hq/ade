@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { minutesSince } from "../core/approvals";
+import { AddMakerLink, ErrorMessage, createAnswerView } from "../core/parts";
 import type {
   Common_TaskMail,
   Common_TaskSummary,
@@ -26,6 +27,7 @@ import {
   InboxIcon,
   ListIcon,
   QuestionIcon,
+  ReviewIcon,
   ShieldIcon,
   TerminalIcon,
   UnplugIcon,
@@ -33,6 +35,7 @@ import {
 import { keepRow } from "../shell/list-place";
 import { strings } from "../strings";
 import { ManagedRequest } from "../dialogue/ManagedApproval";
+import { branchRefusal, placeStep, stepName } from "../overview/strictness";
 import { AnswerForm } from "../team/TaskParts";
 import { ProposalCard } from "../team/ProposalCard";
 import { KeyText } from "../team/parts";
@@ -44,11 +47,13 @@ import {
 } from "../core/moves";
 import { restartObstacle, waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
+import type { LostProvider } from "./project-reads";
 import { raisedToOwner, saysHowLong, type UnreadCase } from "./raised";
 import { answeredInDialogue, waitsSince, type Waiting } from "./waiting";
 import "./waiting.css";
 
 const text = strings.waiting;
+const strictness = strings.overview.strictness;
 
 /** Where a row leads that is not answered in place. */
 export interface WaitingOpeners {
@@ -115,7 +120,8 @@ function PanelRow(props: {
   where: readonly (string | undefined | null | false)[];
   /** `where` says for how long already. */
   timed?: boolean;
-  at: string;
+  /** Not where the core keeps no time. */
+  at?: string;
   children: JSX.Element;
 }) {
   const panelId = createUniqueId();
@@ -142,10 +148,15 @@ function PanelRow(props: {
           whole={props.whole && open()}
           where={props.where}
           marked={marked()}
-          minutes={props.whole && open() && minutesSince(props.at)}
+          minutes={
+            props.whole &&
+            open() &&
+            props.at !== undefined &&
+            minutesSince(props.at)
+          }
           timed={props.timed}
         />
-        <Since at={props.at} />
+        <Show when={props.at}>{(at) => <Since at={at()} />}</Show>
         <span class="chevron" aria-hidden="true">
           <ChevronDown />
         </span>
@@ -517,6 +528,110 @@ export function NotDoneRow(props: {
   );
 }
 
+/**
+ * A project whose tasks nobody can review, since the second provider is gone.
+ * One row for all its steps: one account ends it for each of them.
+ */
+export function StrictnessRow(props: {
+  row: LostProvider;
+  waiting: Waiting;
+  project?: string;
+  open: WaitingOpeners;
+}) {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const answer = createAnswerView(error, busy);
+  const places = () => props.row.places;
+  let body: HTMLDivElement | undefined;
+  const noteFocus = keepFocus(
+    () => body,
+    () => places().map(({ branch }) => branch ?? ""),
+    () => undefined,
+    ".waiting-place",
+  );
+  const setUsual = async (branch: string | null) => {
+    if (busy()) return;
+    answer.pressed(branch ?? "");
+    setBusy(true);
+    setError(null);
+    try {
+      await props.waiting.setUsual(props.row.id, branch);
+    } catch (cause) {
+      setError({ cause });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <PanelRow
+      id={props.row.id}
+      waiting={props.waiting}
+      icon={<ReviewIcon />}
+      title={strictness.lost}
+      whole
+      where={[
+        props.project,
+        ...(props.waiting.isOpen(props.row.id)
+          ? []
+          : [
+              ...places().slice(0, 1).map(placeStep),
+              places().length > 1 && text.andMore(places().length - 1),
+            ]),
+      ]}
+    >
+      <div
+        class="ov-question-body"
+        ref={(element) => (body = element)}
+        onFocusIn={noteFocus}
+        // Safari gives a pressed button no focus.
+        onClick={noteFocus}
+      >
+        <For each={places()} keyed={({ branch }) => branch}>
+          {(place) => (
+            <div class="waiting-place">
+              <p>
+                {place().branch === null
+                  ? strictness.saidProject(stepName(place().strictness.step))
+                  : `${placeStep(place())}.`}
+              </p>
+              <button
+                type="button"
+                class="ov-button"
+                aria-disabled={busy() ? "true" : undefined}
+                onClick={() => void setUsual(place().branch)}
+              >
+                {strictness.setUsual}
+              </button>
+              <Show when={answer.at(place().branch ?? "") && error()}>
+                {(failure) => (
+                  <ErrorMessage
+                    error={failure().cause}
+                    place={answer.place}
+                    texts={branchRefusal(place().branch)}
+                  />
+                )}
+              </Show>
+            </div>
+          )}
+        </For>
+        <div class="waiting-left-out-actions">
+          <AddMakerLink />
+          <button
+            type="button"
+            class="ov-button quiet"
+            onClick={(event) => {
+              keepRow(event.currentTarget);
+              props.open.project(props.row.id);
+            }}
+          >
+            {text.now.openProject}
+          </button>
+        </div>
+      </div>
+    </PanelRow>
+  );
+}
+
 export function MergeRow(props: {
   task: Common_TaskSummary;
   project?: string;
@@ -569,16 +684,16 @@ export function ReadFailed(props: { said: string; onRetry: () => void }) {
 /**
  * Keeps the keyboard in the list: when the row that had the focus leaves,
  * answered here or in another window, the row now in its place takes it,
- * else the one before it, else what `fallback` names.
+ * else the one before it, else what `fallback` names. `row` tells what a row
+ * of the list is.
  */
 export function keepFocus(
   list: () => HTMLElement | undefined,
   ids: () => readonly string[],
   fallback: () => HTMLElement | null | undefined,
+  row = "[data-waiting]",
 ) {
-  const rows = () => [
-    ...(list()?.querySelectorAll<HTMLElement>("[data-waiting]") ?? []),
-  ];
+  const rows = () => [...(list()?.querySelectorAll<HTMLElement>(row) ?? [])];
   let last: { row: HTMLElement; index: number } | undefined;
   createEffect(ids, () => {
     if (!last) return;
@@ -595,15 +710,16 @@ export function keepFocus(
     const next = left[Math.min(index, left.length - 1)];
     const target = next?.querySelector<HTMLElement>("button") ?? fallback();
     if (!target) return;
-    if (!next && !target.hasAttribute("tabindex")) target.tabIndex = -1;
+    // A heading takes the focus only so; a button stays in the Tab order.
+    if (target.tabIndex < 0) target.tabIndex = -1;
     target.focus();
   });
   return (event: Event) => {
-    const row =
+    const left =
       event.target instanceof Element
-        ? event.target.closest<HTMLElement>("[data-waiting]")
+        ? event.target.closest<HTMLElement>(row)
         : null;
-    last = row ? { row, index: rows().indexOf(row) } : undefined;
+    last = left ? { row: left, index: rows().indexOf(left) } : undefined;
   };
 }
 

@@ -2424,6 +2424,7 @@ export const en = {
       permissions: "Agents waiting for you",
       approvals: "Permissions: actions in adehq",
       moves: "Blocked account moves",
+      strictness: "Strictness",
       notDone: "Not done",
       merges: "Ready to merge",
       ci: "Checks that need you",
@@ -2439,6 +2440,8 @@ export const en = {
       permissions: () => "Could not read what agents ask permission for.",
       approvals: () => "Could not read the approval requests.",
       moves: () => "Could not read the blocked account moves.",
+      strictness: (project: string) =>
+        `Could not read the strictness of “${project}”.`,
       notDone: (project: string) =>
         `Could not check what is not done in “${project}”.`,
       merges: (project: string) =>
@@ -3265,7 +3268,7 @@ export const en = {
         alibaba: "Alibaba",
         deepseek: "DeepSeek",
         zhipu: "Zhipu",
-        unknown: "unknown maker",
+        unknown: "unknown provider",
       } satisfies Record<Maker, string>,
       makers: (names: string) => `model: ${names}`,
       stale: (commit: string) => `for the older commit ${commit}`,
@@ -3279,7 +3282,7 @@ export const en = {
       },
       outside: (files: string) => `files outside the reviewed change: ${files}`,
       whyBounded: (why: string) => `why the fix is still bounded: ${why}`,
-      sameMaker: (why: string) => `same model maker: ${why}`,
+      sameMaker: (why: string) => `same model provider: ${why}`,
       reported: (ids: string) => `findings: ${ids}`,
       filesNamed: "every changed file named in the report",
       filesUnnamed: (files: string) => `not named in the report: ${files}`,
@@ -3358,7 +3361,7 @@ export const en = {
         head_is_tip: "commit is the branch tip",
         worktree_clean: "everything saved in the working folder",
         review_approved: "review approved",
-        review_independent: "a model from another maker",
+        review_independent: "a model from another provider",
         findings_settled: "all findings settled",
         files_named: "files named in the report",
         no_attribution: "no AI signature in commits",
@@ -3394,8 +3397,8 @@ export const en = {
         changes: "review requests changes",
         other_content: "what merged is not what was approved",
         same_role: "the reviewer wrote the task",
-        same_vendor: "a model from the same maker",
-        unknown_vendor: "the model's maker is unknown",
+        same_vendor: "a model from the same provider",
+        unknown_vendor: "the model's provider is unknown",
         open: "findings not settled",
         unnamed: "not every file named in the report",
         found: "an AI signature in a commit",
@@ -4570,7 +4573,8 @@ export const en = {
       addLabel: "A branch with its own strictness",
       addHint:
         "For example, a test server's branch. It counts for tasks merged into this branch.",
-      noBranch: (branch: string) =>
+      noBranch: (branch: string) => `The project has no branch “${branch}”.`,
+      noTypedBranch: (branch: string) =>
         `The project has no branch “${branch}”. Check the name.`,
       gitSilent: (branch: string) =>
         `Git did not answer, so the branch “${branch}” could not be checked. The strictness stays as it was; try again.`,
@@ -4799,14 +4803,14 @@ export const en = {
         save: "Save",
         review: "Who reviews",
         independence: {
-          vendor: "A model from another maker",
+          vendor: "A model from another provider",
           role: "Another role",
           none: "Review not required",
         } satisfies Record<Independence, string>,
         reviewHint: {
           vendor:
-            "The reviewer did not write the task, and its model comes from another maker.",
-          role: "The reviewer did not write the task; the model's maker does not matter.",
+            "The reviewer did not write the task, and its model comes from another provider.",
+          role: "The reviewer did not write the task; the model's provider does not matter.",
           none: "The lead may merge a task without an independent review.",
         } satisfies Record<Independence, string>,
         rounds: "Review rounds",

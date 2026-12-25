@@ -9,6 +9,7 @@ import {
   ago,
   agentRole,
   leadRole,
+  nightAccount,
   roles,
   singleId,
   teamId,
@@ -16,8 +17,10 @@ import {
 } from "./support/control-core";
 import {
   addSteps,
+  changeAccounts,
   changeSteps,
   cutCore,
+  everShown,
   failReads,
   stepsSet,
 } from "./support/strictness-core";
@@ -321,5 +324,115 @@ test(
       path: info.outputPath("open-one-agent-390.png"),
       animations: "disabled",
     });
+  },
+);
+
+// Event: the page stands open in the window, and the account of the second
+// provider is removed on the phone. The core names no project then.
+test(
+  "an account that goes while the page is open is said there",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { row, steps } = await open(page, careful);
+    await expect(steps).toHaveText("Тщательно");
+    await expect(row).not.toContainText("Проверять некому");
+    await changeAccounts(
+      page,
+      { name: "account.removed", data: { account_id: nightAccount } },
+      { [teamId]: lost },
+    );
+    await expect(row).toContainText("Проверять некому");
+    await expect(row).toContainText("нужен второй поставщик");
+  },
+);
+
+// Event: the same in a project with one agent, where nothing is reviewed or
+// merged, so nothing has stopped.
+test(
+  "a project with one agent is not told that nobody can review",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { row, steps } = await open(page, lost, singleId);
+    await expect(steps).toHaveText("Тщательно");
+    await expect(row).toContainText("своя у 1 ветки");
+    await expect(row).not.toContainText("Проверять некому");
+    await expect(row).not.toContainText("нужен второй поставщик");
+  },
+);
+
+/** The second provider is gone, and the project has these branches too. */
+const lostWith = (
+  branches: Record<string, boolean>,
+): Common_strictness_get_result => ({
+  ...lost,
+  places: [
+    ...lost.places.filter((place) => place.branch === null),
+    ...Object.entries(branches).map(([branch, one_maker]) => ({
+      branch,
+      strictness: { step: "careful" as const, by, at: ago(20) },
+      one_maker,
+    })),
+  ],
+});
+
+// Event: branches with a step of their own were deleted after the last reading,
+// so every press on them is refused.
+test(
+  "a deleted branch leaves the page without a word once the core has refused it",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { row, toggle, option } = await open(
+      page,
+      lostWith({ "old-server": true, "old-try": false }),
+    );
+    const setUsual = row.getByRole("button", { name: "Поставить «Обычно»" });
+    await expect(setUsual).toHaveCount(2);
+    const refused = await everShown(page, "» в проекте нет.");
+    await setUsual.nth(1).click();
+    await expect(setUsual).toHaveCount(1);
+    await expect(row).not.toContainText("old-server");
+    await expect(setUsual).toBeFocused();
+
+    await setUsual.click();
+    await expect(setUsual).toHaveCount(0);
+    await expect(row.getByRole("button", { name: "Строгость" })).toBeFocused();
+
+    await toggle();
+    const listed = row.getByRole("combobox", { name: "old-try" });
+    await listed.click();
+    await page
+      .getByRole("listbox")
+      .getByRole("option", option("Обычно"))
+      .click();
+    await expect(listed).toHaveCount(0);
+    await expect(row.getByLabel("Ветка со своей строгостью")).toBeFocused();
+    expect(await refused()).toBe(false);
+  },
+);
+
+// Event: the same while the core cannot read the steps, so the line stays and
+// the press needs its answer.
+test(
+  "the refusal of a deleted branch stands on the page while the steps cannot be read",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { row } = await open(page, lostWith({ "old-server": true }));
+    const setUsual = row.getByRole("button", { name: "Поставить «Обычно»" });
+    await expect(setUsual).toHaveCount(2);
+    await failReads(page, true);
+    await setUsual.nth(1).click();
+    await expect(
+      row.getByText("Не удалось прочитать строгость."),
+    ).toBeVisible();
+    await expect(setUsual.nth(1)).not.toHaveAttribute("aria-disabled");
+    await expect(
+      row.getByText("Ветки «old-server» в проекте нет.", { exact: true }),
+    ).toBeVisible();
+    await expect(setUsual).toHaveCount(2);
+
+    await failReads(page, false);
+    await row.getByRole("button", { name: "Повторить" }).click();
+    await expect(setUsual).toHaveCount(1);
+    await expect(row).not.toContainText("» в проекте нет.");
   },
 );

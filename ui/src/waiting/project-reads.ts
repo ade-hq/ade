@@ -5,10 +5,14 @@
 import { createSignal, type Accessor } from "solid-js";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type {
+  Common_StrictnessPlace,
   Common_TaskMail,
   Common_TaskSummary,
+  Common_Terminal,
   Owner_pages_proposal,
 } from "../ipc/wire.generated";
+import { lostPlaces } from "../overview/strictness";
+import { watchMakers } from "../team/core-team-source";
 import { TaskActionBlocked } from "../team/task-actions";
 import { createTaskJournalActions } from "../team/task-actions-core";
 import { raisedToOwner } from "./raised";
@@ -26,6 +30,13 @@ interface Check {
   verdict: Verdict;
 }
 
+/** A project whose steps ask for a second provider it no longer has. */
+export interface LostProvider {
+  /** The project's. */
+  id: string;
+  places: readonly Common_StrictnessPlace[];
+}
+
 export interface ProjectReads {
   projectId: string;
   /** Null where the core or the project's mode has no such list. */
@@ -36,6 +47,8 @@ export interface ProjectReads {
   tasks: Reader<Common_TaskSummary> | null;
   /** Tasks with something left out that the person has not seen, closed ones too. */
   notDone: Reader<Common_TaskSummary> | null;
+  /** One row or none. */
+  lostProvider: Reader<LostProvider> | null;
   checks: Accessor<ReadonlyMap<string, Check>>;
   /** Reads what failed again. */
   retry(): void;
@@ -73,6 +86,22 @@ export function ciAwaitsOwner(
 }
 
 /**
+ * Whether work in the project can wait for a review: it has an open task or an
+ * agent at work. In a quiet project nothing waits, whatever its step asks for.
+ */
+export const inUse = (
+  tasks: readonly Common_TaskSummary[],
+  terminals: readonly Common_Terminal[],
+): boolean =>
+  tasks.some(({ state, board }) => state === "open" && !board?.archived_at) ||
+  terminals.some(
+    ({ agent, state }) =>
+      agent &&
+      agent.state !== "ended" &&
+      (state === "running" || state === "starting"),
+  );
+
+/**
  * What a return left out and the person has not seen (strictness.md 6). A
  * press names the list by its `at`, so the same items of a later return differ.
  */
@@ -83,7 +112,7 @@ const leftOut = (task: Common_TaskSummary | undefined): string =>
 
 /**
  * What of a task «Обзор» shows from the list as it was read: its CI, who
- * holds it, its title, and whether it is open.
+ * holds it, its title, and whether it is open and not put away.
  */
 const shownPart = (task: Common_TaskSummary) =>
   JSON.stringify([
@@ -92,6 +121,7 @@ const shownPart = (task: Common_TaskSummary) =>
     task.holder?.holder,
     task.title,
     task.state,
+    Boolean(task.board?.archived_at),
   ]);
 
 async function readPages<Row, Cursor>(
@@ -112,7 +142,12 @@ async function readPages<Row, Cursor>(
 export function openProjectReads(
   client: CoreClient,
   projectId: string,
-  offers: { proposals: boolean; tasks: boolean; notDone?: boolean },
+  offers: {
+    proposals: boolean;
+    tasks: boolean;
+    notDone?: boolean;
+    strictness?: boolean;
+  },
   queues: { lists: Queue; checks: Queue },
   /** The same on the connection before: its rows stand until the new answers. */
   before?: ProjectReads,
@@ -239,6 +274,21 @@ export function openProjectReads(
         )
       : null;
 
+  const lostProvider =
+    offers.tasks && offers.strictness
+      ? createReader(
+          queues.lists,
+          async () => {
+            const read = await client.request("strictness.get", {
+              project_id: projectId,
+            });
+            const places = lostPlaces(read);
+            return places.length ? [{ id: projectId, places }] : [];
+          },
+          before?.lostProvider?.latest().rows,
+        )
+      : null;
+
   // The task's own view asks the same way before its «approve» (tasks.md 5.4).
   const merges = createTaskJournalActions({
     projectId,
@@ -285,9 +335,14 @@ export function openProjectReads(
     putChecks(next);
   }
 
-  const readers = [proposals, questions, unread, tasks, notDone].filter(
-    (reader) => reader !== null,
-  );
+  const readers = [
+    proposals,
+    questions,
+    unread,
+    tasks,
+    notDone,
+    lostProvider,
+  ].filter((reader) => reader !== null);
 
   function leave(id: number) {
     void client
@@ -330,7 +385,9 @@ export function openProjectReads(
     });
   }
 
+  const changesMakers = watchMakers(projectId);
   const unlisten = client.onEvent((event) => {
+    if (changesMakers(event)) lostProvider?.refresh();
     if (!("sub" in event) || sub === undefined || event.sub !== sub) return;
     if (event.name === "events.lagged") {
       sub = undefined;
@@ -341,6 +398,8 @@ export function openProjectReads(
         event.data.section !== "decisions"
       )
         proposals?.refresh();
+    } else if (event.name === "strictness.updated") {
+      if (event.data.project_id === projectId) lostProvider?.refresh();
     } else if (event.name === "mail.updated") {
       const message = event.data?.message;
       if (message?.project_id !== projectId) return;
@@ -389,6 +448,7 @@ export function openProjectReads(
     unread,
     tasks,
     notDone,
+    lostProvider,
     checks,
     retry() {
       if (sub === undefined) {
