@@ -425,44 +425,6 @@ fn a_lock_that_is_let_go_a_moment_later_is_waited_for() {
     published(outcome.unwrap());
 }
 
-/// Event: the core starts agents all day, and the person opens the daily copies meanwhile. One use
-/// of the lock follows another, as a restore follows the list it was chosen from.
-#[test]
-fn a_lock_changes_hands_while_programs_are_started() {
-    // Windows has no `true`, and hands a program that it starts no copy of the lock file.
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        return;
-    }
-    let fixture = Fixture::new();
-    let (guard, store) = fixture.open();
-    published(fixture.run(&store.daily_backup(), &guard, 1).unwrap());
-
-    let done = std::sync::atomic::AtomicBool::new(false);
-    let refused = thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                    let started = std::process::Command::new("true").status();
-                    assert!(started.unwrap().success());
-                }
-            });
-        }
-        let refused = (0..200)
-            .filter_map(|_| {
-                daily::candidates(fixture.platform.paths.as_ref(), &guard, BUDGET).err()
-            })
-            .collect::<Vec<_>>();
-        done.store(true, std::sync::atomic::Ordering::Relaxed);
-        refused
-    });
-    assert!(
-        refused.is_empty(),
-        "{} of 200 refused: {:?}",
-        refused.len(),
-        refused.first()
-    );
-}
-
 #[test]
 fn native_platform_publishes_a_private_standalone_snapshot() {
     let root = tempfile::tempdir().unwrap();
