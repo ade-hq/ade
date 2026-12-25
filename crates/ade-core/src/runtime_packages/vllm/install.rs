@@ -96,7 +96,6 @@ fn run(
     runtime.block_on(async {
         tokio::select! {
             biased;
-            () = job.cancel.notified() => Err(Failure::Cancelled),
             result = fetch_all(slot, &downloads, selection, job) => result,
         }
     })?;
