@@ -9,80 +9,21 @@ mkdirSync(logs, { recursive: true });
 
 const src = "crates/ade-core/src/";
 const local = src + "agents/opencode/local.rs";
-const monitor = src + "agents/opencode/monitor.rs";
-const roles = src + "pty/lifecycle/roles.rs";
-const review = src + "tasks/vendors.rs";
 const client = "crates/ade-core/tests/opencode_real.rs";
-const field = "ui/src/core/LocalServerField.tsx";
-const ui = "ui/e2e/local-server.spec.ts";
-const choice = "the server sets the choices";
-const list = "a_list_is_authoritative_and_only_explicit_refusals_prevent_start";
 const keys =
   "only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy";
 const move =
   "a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session";
-const work = "await expect(heading).toHaveText(/OpenCode 2 · work/);";
-const localTest = (name, before, after, needle, offset = 0) => [
-  name,
-  list,
-  local,
-  needle,
-  [[local, before, after]],
-  offset,
-];
-const change = (name, before, after, needle, count = 0) => [
-  name,
-  choice,
-  ui,
-  needle,
-  [[field, before, after]],
-  0,
-  count,
-];
 const cases = {
   rust: [
     [
-      localTest(
-        "no-tools",
-        "model.tools == Some(false)",
-        "false",
-        "check(None, Some(false))",
-      ),
-    ],
-    [
       [
-        "bare-address",
-        "a_bare_host_or_ip_uses_http",
+        "root-error-body",
+        "a_root_error_body_can_lead_to_a_versioned_catalogue",
         local,
-        "assert_eq!(base(&address(raw).unwrap())",
-        [[local, 'Url::parse(&format!("http://{raw}"))', "Url::parse(raw)"]],
+        "let models = discover_models(&mut url, Some(&key)).unwrap().unwrap();",
+        [[local, 'return if url.path() == "/" {', "return if false {"]],
       ],
-    ],
-  ],
-  browser: [
-    [
-      change(
-        "unknown-tools",
-        "item ? usable(item, answer.minimum)",
-        "item ? usable(item, answer.minimum) && item.tools === true",
-        work,
-      ),
-    ],
-    [
-      change(
-        "confirm-tools",
-        "item ? usable(item, answer.minimum)",
-        "item ? usable(item, answer.minimum) && (item.tools !== null || window.confirm('Tools?'))",
-        work,
-      ),
-    ],
-    [
-      change(
-        "small-window",
-        "item ? usable(item, answer.minimum)",
-        "item ? usable(item, 32000)",
-        work,
-      ),
     ],
   ],
   real: [

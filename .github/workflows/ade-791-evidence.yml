@@ -24,7 +24,7 @@ jobs:
           sparse-checkout: evidence/ade-791
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 280ea4ff9893e4dfeb439426e6d39ddd030dd7cb
+          ref: 165af1ef69facf7ec02762df286817990d4d16f9
           path: product
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -62,52 +62,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  red-browser:
-    name: Deliberate breaks (Chromium)
-    if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: evidence/ade-791
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 280ea4ff9893e4dfeb439426e6d39ddd030dd7cb
-          path: product
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Install pinned Bun
-        working-directory: product
-        run: bash scripts/ci/hosted-setup.sh bun
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('product/bun.lock') }}
-      - name: Install locked dependencies
-        working-directory: product
-        run: bun install --frozen-lockfile
-      - name: Pull the pinned Playwright image
-        working-directory: product
-        run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run both Chromium cases before and after their separate breaks
-        run: node evidence/ade-791/red.mjs browser
-      - name: Upload assertion logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-791-red-${{ github.job }}
-          path: receipts/
-          if-no-files-found: ignore
-          retention-days: 7
-
   red-client:
     name: Deliberate breaks (OpenCode 2.5.1)
     if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
@@ -132,7 +86,7 @@ jobs:
           sparse-checkout: evidence/ade-791
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 280ea4ff9893e4dfeb439426e6d39ddd030dd7cb
+          ref: 165af1ef69facf7ec02762df286817990d4d16f9
           path: product
           persist-credentials: false
 
