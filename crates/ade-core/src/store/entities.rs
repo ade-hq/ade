@@ -68,8 +68,8 @@ impl Store {
                 local.context = self.connection.query_row(
                     "SELECT json_extract(launch, '$.local_context') FROM generations
                      WHERE terminal_id = ?1 AND json_extract(launch, '$.local.id') = ?2 ORDER BY n DESC LIMIT 1",
-                    params![terminal, local.id], |row| row.get(0),
-                ).optional()?.flatten();
+                    params![terminal, local.id], |row| row.get::<_, Option<i64>>(0),
+                ).optional()?.flatten().map(unsigned).transpose()?;
             }
         }
         if let Some(session) = &mut role.session

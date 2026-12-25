@@ -1082,7 +1082,11 @@ fn plan_roles(
                 })
             };
             if let Err(failure) = result {
-                push(problems, failure, Some(&format!("/roles/{index}/local")))?;
+                push(
+                    problems,
+                    super::plain(failure),
+                    Some(&format!("/roles/{index}/local")),
+                )?;
             }
             None
         } else if role.start == CreateStart::Now && !happened {
