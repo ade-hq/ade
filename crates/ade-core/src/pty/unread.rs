@@ -136,7 +136,7 @@ impl Unwoken {
                 at.saturating_sub(from) >= BOUND_MS
             };
             known.or_else(|| {
-                due().then(|| Standing {
+                due().then_some(Standing {
                     idle,
                     row: at,
                     letter: oldest.id,
