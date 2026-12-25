@@ -55,6 +55,8 @@ impl Store {
             connection.execute_batch(super::tasks::MAIL_WATCH)?;
             super::owner_pages::clean_media(paths, &connection)?;
             super::control::prune_expired_sessions(&connection, crate::supervisor::now())?;
+            // The store is open and ready: from here a writer of the core waits.
+            connection.busy_timeout(WRITE_LOCK_WAIT)?;
             Ok((connection, installation_id))
         })
         .map_err(|cause| StoreError::Open {
@@ -304,11 +306,16 @@ fn inspect(path: &Path) -> Result<Option<(i64, u64, bool)>, StoreError> {
     Ok(Some((application_id, version, has_schema)))
 }
 
+/// How long the open store waits for another connection's write lock, on Linux, macOS and Windows.
+/// Without a wait, a program that holds the lock for a moment costs an agent's hook report, which
+/// nobody sends again. The wait stays short because the core holds its store mutex through it.
+/// SQLite does not wait in a transaction that has read before it writes.
+const WRITE_LOCK_WAIT: Duration = Duration::from_millis(250);
+
+/// A connection that does not wait for a lock: the supervisor repeats a whole open itself.
 pub(super) fn connect(path: &Path, mode: OpenFlags) -> Result<Connection, StoreError> {
     let path = sqlite_nofollow_path(path)?;
     let connection = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-    // A second writer is an error in ADE. Do not occupy the core's store
-    // mutex while SQLite retries a write lock for its default five seconds.
     connection.busy_timeout(Duration::ZERO)?;
     Ok(connection)
 }
