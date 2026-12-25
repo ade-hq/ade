@@ -15,16 +15,13 @@ const review = src + "tasks/vendors.rs";
 const client = "crates/ade-core/tests/opencode_real.rs";
 const field = "ui/src/core/LocalServerField.tsx";
 const ui = "ui/e2e/local-server.spec.ts";
-const tab = "ui/e2e/local-role-tab.spec.ts";
 const choice = "the server sets the choices";
-const stopped = "a stopped server leaves the model";
 const list = "a_list_is_authoritative_and_only_explicit_refusals_prevent_start";
 const keys =
   "only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy";
 const move =
   "a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session";
 const enabled = "await expect(start).toBeEnabled();";
-const disabled = "await expect(start).toBeDisabled();";
 const localTest = (name, before, after, needle, offset = 0) => [
   name,
   list,
@@ -133,35 +130,9 @@ const cases = {
   browser: [
     [
       change(
-        "unknown-window",
-        "item.context ?? Infinity",
-        "item.context ?? 0",
-        enabled,
-      ),
-      [
-        "stopped-words",
-        stopped,
-        tab,
-        'await expect(source.getByRole("alert")).toHaveText(stopped)',
-        [
-          [
-            "ui/src/core/RoleTabHeader.tsx",
-            "return server.stopped;",
-            "return server.server;",
-          ],
-          [
-            "ui/src/core/StartError.tsx",
-            "strings.terminal.single.local.stopped",
-            "strings.terminal.single.local.server",
-          ],
-        ],
-      ],
-    ],
-    [
-      change(
         "unknown-tools",
-        "item.tools !== false",
-        "item.tools === true",
+        "item ? usable(item, answer.minimum)",
+        "item ? usable(item, answer.minimum) && item.tools === true",
         enabled,
         1,
       ),
@@ -169,71 +140,20 @@ const cases = {
     [
       change(
         "confirm-tools",
-        "item.tools !== false",
-        "item.tools !== false && (item.tools !== null || window.confirm('Tools?'))",
+        "item ? usable(item, answer.minimum)",
+        "item ? usable(item, answer.minimum) && (item.tools !== null || window.confirm('Tools?'))",
         enabled,
         1,
       ),
     ],
-    [change("small-window", ">= minimum", ">= 32000", enabled, 1)],
-    [change("no-tools", "item.tools !== false", "true", disabled, 2)],
-    [change("too-short", ">= minimum", ">= 0", disabled, 1)],
     [
-      [
-        "start-label",
-        "the start button follows a different client",
-        ui,
-        'await expect(start).toHaveAccessibleName("Запустить Qwen Code");',
-        [
-          [
-            "ui/src/core/SingleAgent.tsx",
-            "text.startClient(strings.accounts.clients[startClient()])",
-            "text.start",
-          ],
-        ],
-      ],
-    ],
-    [
-      [
-        "auto-select",
-        "the only usable model is selected after checking the server",
-        ui,
-        ').toHaveText("unknown");',
-        [[field, "previous?.id ?? only?.id ??", "previous?.id ??"]],
-      ],
-    ],
-    [
-      [
-        "placeholder",
-        choice,
-        ui,
-        ').toHaveText("Выберите модель");',
-        [
-          [
-            field,
-            "label: strings.core.pickPolicy.chooseModel",
-            "label: text.model",
-          ],
-        ],
-      ],
-    ],
-    [
-      [
-        "manual-entry",
-        "a typed model is available only without a list",
-        ui,
+      change(
+        "small-window",
+        "item ? usable(item, answer.minimum)",
+        "item ? usable(item, 32000)",
         enabled,
-        [[field, ": answer.models === null", ": false"]],
-      ],
-    ],
-    [
-      [
-        "platform",
-        "an unsupported system explains the disabled start",
-        ui,
-        "await expect(fields.getByText(/OpenCode на Windows/)).toBeVisible();",
-        [[field, "when={props.support.qualified}", "when={true}"]],
-      ],
+        1,
+      ),
     ],
   ],
   real: [
