@@ -1974,6 +1974,7 @@ export const en = {
         start_unconfirmed: "The agent's start is not confirmed",
         resumed_idle: "Session resumed, write to the agent",
         limit_reset: "Limit reset, write to the agent",
+        try_failed: "the try after the limit reset failed, start the agent",
       },
       limits: "Agent limits",
       limitsLoading: "Finding the account…",
