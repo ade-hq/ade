@@ -135,7 +135,7 @@ impl Turn {
             // The record keeps what came before it, and the excerpt reads that.
             DialogueItem::Compaction { .. } => return,
             // The client's own note: nobody's words, and no turn of the person's.
-            DialogueItem::Notice { .. } => return,
+            DialogueItem::Notice { .. } => ("User", String::new(), 1),
         };
         if self.items.len() >= MAX_ITEMS {
             return;
