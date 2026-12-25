@@ -316,6 +316,10 @@ impl Manager {
             .name("ade-limit-gates".into())
             .spawn(move || {
                 let _context = runtime.as_ref().map(tokio::runtime::Handle::enter);
+                #[cfg(test)]
+                if let GateScope::Account(account) = &scope {
+                    worker.pty.pass_gate(account);
+                }
                 worker.pty.enforce_gates(&worker, scope);
             });
         if spawned.is_err() {

@@ -408,10 +408,31 @@ async fn moved_and_back(core: &Core, owner: &mut Client, pair: &Pair, mut role: 
 async fn a_move_that_went_back_is_no_stop_of_a_person_and_their_relaunch_is_one() {
     for moved in [true, false] {
         let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let check = core.service().pty.park_restart_of(&pair.first.id);
         let mut role = stands(&core, &mut owner, &pair, "worker").await;
         role = if moved {
+            assert!(check.parks_within(BOUND), "waiting for the account check");
+            report_idle(&mut role.peer, &role.terminal, &role.launch).await;
+            wait("the mark before the account check", || {
+                let binding = &adapter(&core, &role.terminal)?["binding"];
+                (!binding["idle_confirmed_at"].is_null()).then_some(())
+            })
+            .await;
+            check.open();
+            let ended = wait("the account check to end the generation", || {
+                let binding = adapter(&core, &role.terminal)?["binding"].clone();
+                (binding["state"] == "ended" && binding["gate_stop"]["gate"] == "vendor_limit")
+                    .then_some(binding)
+            })
+            .await;
+            assert!(ended["idle_confirmed_at"].is_null());
+            eprintln!(
+                "The account check cleared the idle mark. Session resumable: {}",
+                ended["session"]["resumable"]
+            );
             moved_and_back(&core, &mut owner, &pair, role).await
         } else {
+            check.open();
             resumed(&core, &mut owner, &pair, role, json!({})).await
         };
         assert_eq!(
