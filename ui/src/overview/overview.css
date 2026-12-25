@@ -487,7 +487,7 @@
 }
 
 .ov-pm-account > span {
-  display: block;
+  display: inline;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -495,11 +495,7 @@
 /* In the gap before the account. On a line of its own that is outside the
    state, which clips it. */
 .ov-pm-account::before {
-  content: "·";
-  position: absolute;
-  inset-inline-end: 100%;
-  inline-size: 0.75rem;
-  text-align: center;
+  content: "· ";
 }
 
 @container ov-pm (max-width: 21rem) {

@@ -1,7 +1,7 @@
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useControlActions } from "../core/ApprovalRows";
-import { comesBack, comesBackShort } from "../core/comes-back";
+import { comesBack } from "../core/comes-back";
 import { FirstRun } from "../core/FirstRun";
 import { NewProjectButton } from "../core/NewProject";
 import { useAway, useCore, useCut } from "../core/parts";
@@ -133,7 +133,7 @@ function ProjectLine(props: { project: Project }) {
     const back =
       named?.agent &&
       comesBack(named, actions()?.recovery(named.agent.role_id));
-    return back && comesBackShort(back);
+    return back && undefined;
   };
   // The client shows as its mark, its name is read; the state is the words.
   return (
