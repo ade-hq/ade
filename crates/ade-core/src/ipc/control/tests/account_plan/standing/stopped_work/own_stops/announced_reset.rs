@@ -203,8 +203,10 @@ async fn observed_the_lead_starts_the_worker_whose_one_try_failed() {
     let core = recovering();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
-    let mut lead = lead(&core, &mut owner, &pair, "lead").await;
-    let lead_launch = last_launch(&core);
+    let (seated, lead_launch) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+        .await;
+    let mut lead = Lead::of(&core, &pair.project, &seated, &lead_launch).await;
     let (started, launch) = core
         .launch(
             &mut owner,
@@ -254,14 +256,14 @@ async fn observed_the_lead_starts_the_worker_whose_one_try_failed() {
     let answer = hand.req("agent.relaunch", relaunch).await;
     eprintln!("835C role relaunch --resume {answer}");
     two_looks(&core).await;
-    let next = last_launch(&core);
-    eprintln!(
-        "835C starts={} same_session={} on_first={} resume={}",
-        starts.lock().unwrap().len(),
-        next.session == launch.session,
-        next.env.get(OsStr::new("CLAUDE_CONFIG_DIR")) == Some(pair.first.home.as_os_str()),
-        next.args.iter().any(|arg| arg == "--resume")
-    );
+    eprintln!("835C starts={:?}", starts.lock().unwrap());
+    let row = "SELECT n || ' ' || COALESCE(end_reason, '-') || ' ' || launch FROM generations
+               WHERE terminal_id = ?1 ORDER BY n DESC LIMIT 1";
+    let last: String = core
+        .db()
+        .query_row(row, [terminal["id"].as_str()], |row| row.get(0))
+        .unwrap();
+    eprintln!("835C session {} last generation {last}", launch.session);
     eprintln!("835C record after the command {}", work.ended(&core));
 }
 
