@@ -444,21 +444,8 @@ async fn a_refused_new_session_of_a_persons_own_gives_no_account_to_resume_on() 
         assert_eq!(changed.unwrap(), 1);
     });
     assert_eq!(resume_account(&core, &worker), None);
-<<<<<<< ours
-    let answer = resumed_by_the_person(&core, &pair, &worker).await;
-    eprintln!("PROBE PERSON answer ok={} {}", answer["ok"], answer);
-    eprintln!("PROBE PERSON first home {}", pair.first.home.display());
-    eprintln!("PROBE PERSON second home {}", pair.second.home.display());
-    two_looks(&core).await;
-    let launch = last_launch(&core);
-    let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
-    eprintln!("PROBE PERSON launch home {home:?}");
-    eprintln!("PROBE PERSON launch args {:?}", launch.args);
-    dump(&core, "after the resume", &Value::Null);
-=======
     ok(&resumed_by_the_person(&core, &pair, &worker).await);
     assert_resume(&last_launch(&core), &pair.first, &worker.launch);
->>>>>>> theirs
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
