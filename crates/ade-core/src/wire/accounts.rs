@@ -457,6 +457,8 @@ pub struct AccountLimitWindow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountClientInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_server: Option<LocalServerSupport>,
     pub client: AccountClient,
     pub installed: bool,
     pub program: Option<String>,
@@ -473,6 +475,13 @@ pub struct AccountClientInfo {
     /// is not installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<AccountInstallPlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalServerSupport {
+    pub platform: InstallPlatform,
+    pub qualified: bool,
+    pub versions: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

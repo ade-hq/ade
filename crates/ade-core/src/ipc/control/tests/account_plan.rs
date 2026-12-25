@@ -1189,6 +1189,19 @@ impl Pair {
     }
 }
 
+/// A role as a run on a server of the person's own leaves it, the ID of its history included.
+fn kept_on_server(core: &Core, started: &Value, local: &Value) {
+    let mut local = local.clone();
+    local["id"] = json!(Uuid::now_v7());
+    let model = format!("ade-local/{}", local["model"].as_str().unwrap());
+    let kept = "UPDATE roles SET client = 'open_code2', model = ?1, local = ?2 WHERE id = ?3";
+    let role = started["role"]["id"].as_str();
+    let changed = core
+        .db()
+        .execute(kept, params![model, local.to_string(), role]);
+    assert_eq!(changed.unwrap(), 1);
+}
+
 fn assert_home(launch: &Launch, account: &Account) {
     assert_eq!(
         launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")),

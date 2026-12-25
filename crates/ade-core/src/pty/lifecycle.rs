@@ -821,7 +821,21 @@ impl Manager {
                         crate::agents::opencode::monitor::Monitor::start(attached)
                             .map_err(Into::into)
                     })
-                    .map_err(roles::opencode_refused)?;
+                    .map_err(|cause| {
+                        use crate::agents::opencode::server::Refusal;
+                        match plan.recorded["local"]["model"].as_str() {
+                            // Neither says anything of the model.
+                            Some(model)
+                                if !matches!(cause, Refusal::LocalKey | Refusal::Server) =>
+                            {
+                                crate::agents::opencode::local::route(model)
+                            }
+                            _ => roles::opencode_refused(cause),
+                        }
+                    })?;
+                    if plan.recorded.get("local").is_some() {
+                        attached.watch_local();
+                    }
                     opencode = Some(attached);
                 }
                 let mut spawn = |spec: &LaunchSpec| {
@@ -2240,7 +2254,14 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 {
                     agent.observe(&service, session.ring.head(), time);
                 }
-                if process.writer.unsettled()
+                let local_failed = process
+                    .opencode
+                    .lock()
+                    .expect("OpenCode monitor poisoned")
+                    .as_ref()
+                    .is_some_and(crate::agents::opencode::monitor::Monitor::failed_locally);
+                if local_failed
+                    || process.writer.unsettled()
                     || exit
                         .as_ref()
                         .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed())

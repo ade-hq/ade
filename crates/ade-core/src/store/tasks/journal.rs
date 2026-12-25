@@ -893,6 +893,12 @@ pub(in crate::store) fn observe_vendor(
         return Ok(());
     }
     let number = integer(generation)?;
+    let local: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM generations WHERE terminal_id = ?1 AND n = ?2 AND json_type(launch, '$.local') = 'object')",
+        params![terminal,number], |row| row.get(0))?;
+    if local {
+        return Ok(());
+    }
     let rows = read_many(
         connection,
         "SELECT assignment_id, vendors FROM assignment_generations

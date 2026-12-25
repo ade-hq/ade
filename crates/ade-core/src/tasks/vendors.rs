@@ -23,6 +23,9 @@ pub(crate) fn vendor(client: AccountClient, model: Option<&str>) -> TaskVendor {
             AccountClient::QwenCode | AccountClient::OpenCode2 => TaskVendor::Unknown,
         };
     };
+    if client == AccountClient::OpenCode2 && model.starts_with("ade-local/") {
+        return TaskVendor::Unknown;
+    }
     let name = model
         .rsplit('/')
         .next()
@@ -42,6 +45,14 @@ pub(crate) fn vendor(client: AccountClient, model: Option<&str>) -> TaskVendor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_name_does_not_identify_a_review_provider() {
+        assert_eq!(
+            vendor(AccountClient::OpenCode2, Some("ade-local/claude-opus")),
+            TaskVendor::Unknown
+        );
+    }
 
     #[test]
     fn model_maker_takes_precedence_over_client() {

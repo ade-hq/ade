@@ -99,6 +99,7 @@ pub(crate) fn capture(
         let Some(role) = roles.get(&row.id) else {
             continue;
         };
+        // The window close stops local agents too. Only explicit resume may start them again.
         let stopped = if matches!(row.state, State::Running | State::Starting) {
             None
         } else if let Some(rested) = manager.replaced(&row.id, row.generation) {
@@ -404,6 +405,9 @@ impl Manager {
             else {
                 return Ok(Some(RestoreOutcome::Removed));
             };
+            if role.local.is_some() {
+                return Ok(None);
+            }
             let Some(project) = store
                 .project(&entry.project_id)
                 .map_err(store_failure)?

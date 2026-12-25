@@ -21,6 +21,7 @@ pub(crate) const OPS: &[&str] = &[
     "agent.stop",
     "agent.usage",
     "agent.client_prompts",
+    "agent.local_models",
     "role.list",
     "role.set_sandbox",
     "role.set_profile",
@@ -365,6 +366,36 @@ wire_enum!(ClientPrompts {
     Unknown,
 });
 
+/// Owner-only discovery. The key is never part of a role, action receipt or trace.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalModelsArgs {
+    pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalModel {
+    pub id: String,
+    pub context: Option<u64>,
+    pub tools: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalModelsResult {
+    /// The address to use when discovery normalised or extended the supplied one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// None means the server has no catalogue. An empty catalogue is a real answer.
+    pub models: Option<Vec<LocalModel>>,
+    pub minimum: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<Uuid7>,
+}
+
 /// One start as the person set it up, with nothing pressed yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -472,6 +503,8 @@ pub struct SetSandboxArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdapterRole {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalDestination>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxMode>,
     #[serde(skip)]
@@ -691,6 +724,19 @@ pub enum AdapterCwd {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct LocalDestination {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+    pub address: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<Uuid7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RoleName {
     pub key: String,
     pub title: String,
@@ -718,6 +764,8 @@ pub struct PastSessionRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalDestination>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -764,6 +812,8 @@ pub struct StartArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelaunchArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalDestination>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1329,6 +1379,8 @@ pub struct AdapterHandoverRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdapterHandoverFrom {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalDestination>,
     pub generation: u64,
     pub client: AccountClient,
     pub model: Option<String>,
@@ -1339,6 +1391,8 @@ pub struct AdapterHandoverFrom {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdapterHandoverTo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalDestination>,
     pub generation: Option<u64>,
     pub client: AccountClient,
     pub model: Option<String>,
@@ -1559,6 +1613,8 @@ pub struct AdapterHandover {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdapterHandoverTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalDestination>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<AccountClient>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -674,6 +674,25 @@
 }
 
 @media (max-width: 30rem) {
+  .terminal-head .role-tab-header[data-folded]:has(.role-tab-local) {
+    .role-tab-row {
+      display: contents;
+    }
+
+    .role-tab-who {
+      grid-area: 1 / 1 / 2 / -1;
+    }
+
+    .role-tab-actions {
+      grid-area: 2 / 1;
+      justify-self: end;
+    }
+
+    > .terminals-bar {
+      grid-area: 2 / 2;
+    }
+  }
+
   .terminal-tabs {
     flex-basis: 100%;
   }
@@ -1813,6 +1832,43 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
   gap: var(--space-2) var(--space-3);
+}
+
+.local-server-fields {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.role-tab-local {
+  flex-basis: 100%;
+}
+
+.local-warning {
+  color: var(--warn);
+}
+
+.local-server-fields p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.local-server-fields p:not(.local-warning, .core-error) {
+  color: var(--text-muted);
+}
+
+.local-server-fields > button {
+  justify-self: start;
+}
+
+/* While it checks it cannot be pressed and keeps the keyboard's place. */
+.local-server-fields > button[aria-disabled="true"] {
+  background: color-mix(in srgb, var(--accent-primary) 28%, var(--surface));
+  color: var(--text-muted);
+  cursor: not-allowed;
+  filter: none;
 }
 
 .single-agent-field {

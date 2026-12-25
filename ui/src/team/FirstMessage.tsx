@@ -1,5 +1,5 @@
 // The fields of a role's first message (projects.md 1.1), in the wizard and in «Добавить роль».
-import { createUniqueId } from "solid-js";
+import { Show, createUniqueId } from "solid-js";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import {
@@ -62,7 +62,53 @@ export function FirstTaskField(props: {
   );
 }
 
-/** Whose introduction an added role starts from. It gives the role no rights. */
+/** The role's rights and the introduction its first task starts from. */
+export function TeamRoleField(props: {
+  kind: Introduced | undefined;
+  kinds: readonly Introduced[];
+  disabled: boolean;
+  failed: boolean;
+  onRetry: () => void;
+  onKind: (kind: Introduced) => void;
+}) {
+  const label = strings.team.roleForm.who;
+  const live = strings.team.roster.live;
+  const id = createUniqueId();
+  const hint = createUniqueId();
+  return (
+    <div class="single-agent-field team-role-field">
+      <label for={id}>{label}</label>
+      <Dropdown
+        id={id}
+        label={label}
+        value={props.kind ?? ""}
+        describedBy={hint}
+        disabled={props.disabled}
+        options={props.kinds.map((value) => ({
+          value,
+          label: strings.control.sets[value],
+        }))}
+        onChange={(kind) => {
+          if (kind) props.onKind(kind);
+        }}
+      />
+      <p id={hint} class="role-hint" role="status">
+        {props.kind
+          ? strings.control.setHints[props.kind]
+          : props.failed
+            ? live.failed
+            : live.loading}
+      </p>
+      <Show when={!props.kind && props.failed}>
+        <button type="button" class="ov-button" onClick={props.onRetry}>
+          {strings.team.global.retry}
+        </button>
+      </Show>
+    </div>
+  );
+}
+
+/** Whose introduction an added role in the wizard starts from. It gives the role no rights. */
 export function IntroductionField(props: {
   kind: AddedKind;
   disabled?: boolean;

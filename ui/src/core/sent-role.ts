@@ -3,17 +3,78 @@
 // next press: the core would start it again under its first name, with the choices
 // the person has taken back since (ADE-689).
 import { createEffect } from "solid-js";
-import { prepareOperation, type CoreClient } from "../ipc/client";
+import { CoreError, prepareOperation, type CoreClient } from "../ipc/client";
 import type {
   Common_AdapterRole,
   Common_Terminal,
 } from "../ipc/wire.generated";
+import type { Introduced } from "../team/first-message";
+import type { RoleArea } from "../team/team-source";
 
 type Roles = readonly Pick<Common_AdapterRole, "id" | "key" | "removed_at">[];
 type Terminals = readonly Pick<
   Common_Terminal,
   "agent" | "state" | "exit" | "generation"
 >[];
+
+type TeamRole = Pick<
+  Common_AdapterRole,
+  "id" | "key" | "control" | "removed_at"
+>;
+
+export function hasSet(role: TeamRole, set: Introduced) {
+  return role.removed_at === null && (role.control?.set ?? role.key) === set;
+}
+
+export function onlyPm(roles: readonly TeamRole[], id: string) {
+  const pms = roles.filter((role) => hasSet(role, "pm"));
+  return pms.length === 1 && pms[0]?.id === id;
+}
+
+/** A failed first start frees its name, key and place in the team together. */
+export function availableTeam<T extends TeamRole>(
+  key: string | undefined,
+  roles: readonly T[],
+  terminals: Terminals,
+) {
+  const sent = sentRole(key, roles, terminals);
+  return roles.filter(
+    (role) =>
+      role.removed_at === null &&
+      !(sent?.state === "neverRan" && sent.id === role.id),
+  );
+}
+
+export function roleChoice(
+  team: readonly TeamRole[],
+  area: RoleArea,
+  picked: Introduced | undefined,
+) {
+  const kinds: Introduced[] = ["lead", "worker", "reviewer"];
+  if (!team.some((role) => hasSet(role, "pm"))) kinds.unshift("pm");
+  const automatic =
+    area === "development" && !team.some((role) => hasSet(role, "lead"))
+      ? "lead"
+      : "worker";
+  return { kinds, kind: picked && kinds.includes(picked) ? picked : automatic };
+}
+
+/** The owner gets the set of the key, or worker for a generated key (control.md 282). */
+export function roleKey(
+  kind: Introduced,
+  team: readonly TeamRole[],
+  generated: () => string,
+) {
+  return (kind === "pm" || kind === "lead") &&
+    !team.some((role) => role.key === kind)
+    ? kind
+    : generated();
+}
+
+export function roleRights(key: string, set: Introduced) {
+  const implied = key === "pm" || key === "lead" ? key : "worker";
+  return set === implied ? {} : { control: { set } };
+}
 
 /** The role that stands under `key`, as the page shows it now. */
 export function sentRole(
@@ -42,13 +103,21 @@ export function teamAround(
   roles: readonly (Roles[number] & Pick<Common_AdapterRole, "title">)[],
   terminals: Terminals,
 ) {
-  const sent = sentRole(key, roles, terminals);
-  return roles.flatMap((role) =>
-    role.removed_at === null &&
-    !(sent?.state === "neverRan" && sent.id === role.id)
-      ? [{ name: role.title, state: "idle" as const }]
-      : [],
-  );
+  return availableTeam(key, roles, terminals).map((role) => ({
+    name: role.title,
+    state: "idle" as const,
+  }));
+}
+
+/** A refusal before admission made no role. A lost reply may have made one. */
+export function keyAfterRefusal(key: string, roles: Roles, error: unknown) {
+  if (
+    error instanceof CoreError &&
+    !error.payload.admitted &&
+    !roles.some((role) => role.key === key && role.removed_at === null)
+  )
+    return undefined;
+  return key;
 }
 
 /** The key of the next press, and the role to remove before its start. */

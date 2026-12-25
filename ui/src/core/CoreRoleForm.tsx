@@ -1,6 +1,7 @@
 import {
   Show,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   onSettled,
@@ -22,14 +23,14 @@ import type {
   Common_AccountClient,
   Common_AdapterRole,
 } from "../ipc/wire.generated";
+import { LocalServerField } from "./LocalServerField";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
 import { strings } from "../strings";
-import { FirstTaskField, IntroductionField } from "../team/FirstMessage";
-import { firstMessage } from "../team/first-message";
+import { FirstTaskField, TeamRoleField } from "../team/FirstMessage";
+import { firstMessage, type Introduced } from "../team/first-message";
 import { RoleForm } from "../team/RoleForm";
-import type { RoleMember } from "../team/roles";
 import { clientNames } from "../terminal/agents";
 import { ClientSetup } from "../wizard/ClientSetup";
 import {
@@ -71,7 +72,15 @@ import {
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
 import type { ErrorTexts } from "./errors";
-import { nextPress } from "./sent-role";
+import {
+  availableTeam,
+  keyAfterRefusal,
+  nextPress,
+  roleChoice,
+  roleKey,
+  roleRights,
+  teamAround,
+} from "./sent-role";
 import { askedModel, lacksModel } from "./waiting-launch";
 import { StartError } from "./StartError";
 import { createAnswerView, PressNote, Progress } from "./parts";
@@ -121,7 +130,6 @@ export const adoptionReason = (error: unknown) =>
 
 export function CoreRoleForm(props: {
   controls: ProjectTerminalActions;
-  team: readonly RoleMember[];
   defaults?: RoleLaunchDefaults;
   single?: boolean;
   /** The surrounding roster shows the project's operation state. */
@@ -199,7 +207,18 @@ export function CoreRoleForm(props: {
   /** ADE-628: a new session of a team's role gets a first message; another one has had its own. */
   const introduces = () => !resume() && !props.single;
   const roleControl = () => props.controls.roleControl();
-  const [introduced, setIntroduced] = draft.kind;
+  const [sentKey, setSentKey] = draft.key;
+  const roles = () => props.roles ?? props.controls.projectRoles();
+  const team = () =>
+    availableTeam(sentKey(), roles() ?? [], props.controls.terminals());
+  const teamChoice = createMemo(() =>
+    roles() ? roleChoice(team(), draft.area[0](), draft.kind[0]()) : undefined,
+  );
+  const choose = (kind: Introduced) => {
+    draft.kind[1](kind);
+    if (kind === "pm" && !draft.name[0]().trim())
+      draft.name[1](strings.control.sets.pm);
+  };
   const [prompt, setPrompt] = draft.task;
   const [confirmed, setConfirmed] = createSignal(false);
   const busy = () => props.controls.busy();
@@ -214,7 +233,15 @@ export function CoreRoleForm(props: {
   const planGivesClient = () => planned() && !resume() && !picked();
   /** The client that a start from here keeps for the role. */
   const stays = () => (planned() && !resume() ? picked() : undefined);
-  const choice = createClientChoice(props.controls.accounts);
+  const choice = createClientChoice(
+    props.controls.accounts,
+    () => !resume(),
+    true,
+  );
+  const [useLocal, setUseLocal] = createSignal(false);
+  const [destination, setDestination] =
+    createSignal<Args<"agent.start">["local"]>();
+  const local = () => useLocal() && !resume();
   /** The client field stands on «По плану». */
   const onPlan = () => planGivesClient() && !selectedAccount();
   const clientLine = () => clientAtLimit(atLimit(), stays(), onPlan());
@@ -228,7 +255,7 @@ export function CoreRoleForm(props: {
   const selectedAccount = (listed = accounts()) =>
     pickedAccount(listed)?.id ?? "";
   const unoffered = () =>
-    resume()
+    resume() || local()
       ? undefined
       : goneAccount(ownAccount(), props.controls.accounts()?.list(), {
           known: planMode() !== "loading",
@@ -245,7 +272,8 @@ export function CoreRoleForm(props: {
         );
   const gone = () => Boolean(unoffered() || goneFolder());
   /** The client of the form's own fields: an account picked by name brings its client. */
-  const client = () => pickedAccount()?.client ?? ownClient();
+  const client = () =>
+    local() ? "open_code2" : (pickedAccount()?.client ?? ownClient());
   const named = createNamedModel(
     client,
     props.defaults,
@@ -254,7 +282,7 @@ export function CoreRoleForm(props: {
   const launch = createLaunchPreview({
     actions: props.controls.accounts,
     args: () =>
-      planned() && !resume()
+      !local() && planned() && !resume()
         ? {
             project_id: props.controls.projectId(),
             target: "new_agent",
@@ -270,6 +298,7 @@ export function CoreRoleForm(props: {
   });
   /** The first item has no account yet, so the form starts nothing on it. */
   const naming = () =>
+    !local() &&
     !resume() &&
     !selectedAccount() &&
     (planMode() === "loading" || launch.loading());
@@ -309,25 +338,28 @@ export function CoreRoleForm(props: {
       : undefined,
   );
   /** On the plan's item the plan sets the model, the effort and a client that nobody picked. */
-  const byPlan = press.hold(() => planned() && !resume() && !selectedAccount());
+  const byPlan = press.hold(
+    () => !local() && planned() && !resume() && !selectedAccount(),
+  );
   /** The client a press starts, which the rest of the form follows. */
-  const startClient = press.hold(
-    () =>
-      picked() ||
-      (byPlan() &&
-        planClient(
-          launch.preview()?.next,
-          planAccount(),
-          props.controls.accounts()?.list(),
-        )) ||
-      client(),
+  const startClient = press.hold(() =>
+    local()
+      ? "open_code2"
+      : picked() ||
+        (byPlan() &&
+          planClient(
+            launch.preview()?.next,
+            planAccount(),
+            props.controls.accounts()?.list(),
+          )) ||
+        client(),
   );
   // ADE-550: what «Как у клиента» means for the start that a press would make.
   const clientPrompts = press.hold(
     createClientPrompts({
       client: props.controls.client,
       args: () => {
-        if (naming()) return undefined;
+        if (local() || naming()) return undefined;
         const account = resume()
           ? props.defaults?.account_id
           : selectedAccount() || shownPlanAccount();
@@ -349,25 +381,28 @@ export function CoreRoleForm(props: {
   // A session taken over keeps its account; its models are not chosen here.
   const options = heldModelOptions(
     createModelOptions(props.controls.accounts, () =>
-      resume()
-        ? props.defaults?.account_id
-          ? { client: client(), account_id: props.defaults.account_id }
-          : undefined
-        : {
-            ...(byPlan() && shownPlanAccount()
-              ? { client: startClient(), account_id: shownPlanAccount() }
-              : {
-                  client: client(),
-                  account_id: selectedAccount() || undefined,
-                }),
-            project_id: props.controls.projectId(),
-          },
+      local()
+        ? undefined
+        : resume()
+          ? props.defaults?.account_id
+            ? { client: client(), account_id: props.defaults.account_id }
+            : undefined
+          : {
+              ...(byPlan() && shownPlanAccount()
+                ? { client: startClient(), account_id: shownPlanAccount() }
+                : {
+                    client: client(),
+                    account_id: selectedAccount() || undefined,
+                  }),
+              project_id: props.controls.projectId(),
+            },
     ),
     press.hold,
   );
   // ADE-817: a new OpenCode role is asked for its model once there is an account to start it on.
   const modelAsked = press.hold(() => {
-    if (props.single || resume()) return undefined;
+    // A role on a person's own server has its model with the server.
+    if (props.single || resume() || local()) return undefined;
     const startable =
       !!selectedAccount() ||
       (planMode() === "none"
@@ -395,8 +430,6 @@ export function CoreRoleForm(props: {
   });
   const accountLabel = () =>
     accounts().find((entry) => entry.id === props.defaults?.account_id)?.label;
-  // Keep the key if a start reply is lost and the owner retries this form.
-  const [sentKey, setSentKey] = draft.key;
   let heading: HTMLHeadingElement | undefined;
   onSettled(() => heading?.focus());
   // The project's other operations run on the same action, so only this form's
@@ -425,6 +458,8 @@ export function CoreRoleForm(props: {
       account.client === details.client &&
       (details.reason !== "no_default" || account.is_default);
   const lacking = () => {
+    // A role on a person's own server needs no account.
+    if (local()) return undefined;
     const details =
       refusedForAccount() ??
       (!props.single && unnamed.waiting() && !naming() && picked()
@@ -487,34 +522,36 @@ export function CoreRoleForm(props: {
       <RoleForm
         place="live"
         labelledBy={title}
-        team={props.team}
+        team={teamAround(sentKey(), roles() ?? [], props.controls.terminals())}
         busy={busy()}
         fixedName={props.single ? strings.terminal.role.title : undefined}
         submitLabel={submitLabel()}
         submitDisabled={
-          sandboxBlocked() || gone() || naming() || modelAsked()?.missing
+          sandboxBlocked() ||
+          gone() ||
+          naming() ||
+          (local() ? !destination() : modelAsked()?.missing) ||
+          (introduces() && roleControl() && !roles())
         }
         submitDescribedBy={modelAsked()?.empty ? modelWhyId : undefined}
         onCancel={props.onClose}
         identity={{ area: draft.area, name: draft.name }}
         onSubmit={({ area, name }) => {
           const source = resume();
-          const { key, instead } = nextPress(
-            sentKey(),
-            // A session that is taken over brings a tab of its own.
-            source || props.single ? [] : (props.roles ?? []),
-            props.controls.terminals(),
-            () => `role-${area}-${newOpId()}`,
-          );
-          // Until the earlier role is removed, the form stays with its key.
-          if (!instead) setSentKey(key);
           if (source && !confirmed()) return;
+          if (local() && !destination()) return;
           // A pause that came during the press is drawn after it.
-          if (isPaused(launch.preview()) && !shownPaused()) return;
+          if (!local() && isPaused(launch.preview()) && !shownPaused()) return;
           const id = selectedAccount(shownAccounts());
           const expected = shownPlanAccount();
           // The plan may give an account by now, with a client nobody saw: this press only asks.
-          if (!source && !id && planMode() !== "none" && !expected) {
+          if (
+            !local() &&
+            !source &&
+            !id &&
+            planMode() !== "none" &&
+            !expected
+          ) {
             setAsked((times) => times + 1);
             unnamed.made();
             return;
@@ -522,14 +559,29 @@ export function CoreRoleForm(props: {
           const chosenModel =
             byPlan() && !modelAsked()?.asked ? "" : named.model().trim();
           const chosenEffort = byPlan() ? "" : named.effort();
+          const controlled = introduces() && roleControl();
+          const selection = teamChoice();
+          if (controlled && !selection) return;
+          const kind = selection?.kind ?? "worker";
+          const generated = () => `role-${area}-${newOpId()}`;
+          const { key, instead } = nextPress(
+            sentKey(),
+            // A session that is taken over brings a tab of its own.
+            source || props.single ? [] : (roles() ?? []),
+            props.controls.terminals(),
+            () => (controlled ? roleKey(kind, team(), generated) : generated()),
+          );
+          // Keep the sent key on a lost reply. A replacement takes it only after removal.
+          if (!instead) setSentKey(key);
           answer.pressed();
           props.controls.mutateRole(
             "agent.start",
             {
               project_id: props.controls.projectId(),
               role: { key: props.single ? "agent" : key, title: name },
+              ...(controlled ? roleRights(key, kind) : {}),
               client: startClient(),
-              ...(picked() && planMode() !== "none"
+              ...(!local() && picked() && planMode() !== "none"
                 ? { client_chosen: true }
                 : {}),
               ...(sandbox() ? { sandbox: mode() } : {}),
@@ -543,23 +595,36 @@ export function CoreRoleForm(props: {
                     cwd: folder()
                       ? { kind: "worktree", worktree_id: folder() }
                       : { kind: "project" },
-                    ...(id
-                      ? { account_id: id }
-                      : expected
-                        ? { expect_account_id: expected }
-                        : {}),
-                    ...(chosenModel ? { model: chosenModel } : {}),
-                    ...(chosenEffort ? { effort: chosenEffort } : {}),
+                    ...(local()
+                      ? { local: destination() }
+                      : {
+                          ...(id
+                            ? { account_id: id }
+                            : expected
+                              ? { expect_account_id: expected }
+                              : {}),
+                          ...(chosenModel ? { model: chosenModel } : {}),
+                          ...(chosenEffort ? { effort: chosenEffort } : {}),
+                        }),
                     ...(managed() && writesInDialogue(startClient())
                       ? { managed: true }
                       : {}),
                     ...(introduces()
-                      ? firstMessage(introduced(), prompt(), roleControl())
+                      ? firstMessage(kind, prompt(), roleControl())
                       : {}),
                   }),
             },
             () => props.onClose(),
-            undefined,
+            () => {
+              if (controlled && sentKey() === key)
+                setSentKey(
+                  keyAfterRefusal(
+                    key,
+                    roles() ?? [],
+                    props.controls.startRefusal(key),
+                  ),
+                );
+            },
             false,
             instead
               ? { roleId: instead, removed: () => setSentKey(key) }
@@ -604,7 +669,31 @@ export function CoreRoleForm(props: {
           </div>
         </Show>
         <div class="single-agent-fields">
-          <Show when={!resume()}>
+          <Show when={!resume() && (choice.local() || choice.localPending())}>
+            <SettingsSwitch
+              class={choice.local() ? undefined : "local-pending"}
+              label={text.local.source}
+              checked={local()}
+              onChange={(enabled) => {
+                setDestination(undefined);
+                setUseLocal(enabled);
+                unnamed.forget();
+                setSettingUp(undefined);
+              }}
+              disabled={busy()}
+            />
+            <Show when={local() && choice.local()}>
+              {(support) => (
+                <LocalServerField
+                  support={support()}
+                  client={props.controls.client}
+                  busy={busy()}
+                  change={setDestination}
+                />
+              )}
+            </Show>
+          </Show>
+          <Show when={!resume() && !local()}>
             <div class="single-agent-field">
               <label for={clientId}>{text.client}</label>
               <Dropdown
@@ -690,7 +779,9 @@ export function CoreRoleForm(props: {
               onEffort={named.setEffort}
             />
           </Show>
-          <HooksQuestion live={options} />
+          <Show when={!local()}>
+            <HooksQuestion live={options} />
+          </Show>
           <div class="worktree-sandbox-row">
             <WorktreeSandboxField
               value={mode()}
@@ -776,18 +867,21 @@ export function CoreRoleForm(props: {
           </Show>
           <Show when={introduces()}>
             <Show when={roleControl()}>
-              <IntroductionField
-                kind={introduced()}
-                disabled={busy()}
-                onKind={setIntroduced}
+              <TeamRoleField
+                kind={teamChoice()?.kind}
+                kinds={teamChoice()?.kinds ?? []}
+                disabled={busy() || !roles()}
+                failed={props.controls.rolesFailed()}
+                onRetry={props.controls.retryRoles}
+                onKind={choose}
               />
             </Show>
             <FirstTaskField
-              kind={introduced()}
-              control={roleControl()}
+              kind={teamChoice()?.kind ?? "worker"}
+              control={roleControl() && !!roles()}
               prompt={prompt()}
               hint={live.firstTaskNow}
-              emptyHint={live.firstTaskNone}
+              emptyHint={roleControl() && !roles() ? "" : live.firstTaskNone}
               onPrompt={setPrompt}
             />
           </Show>

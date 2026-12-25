@@ -145,6 +145,7 @@ requests! {
     AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";
     AgentUsage(Call<agents::UsageArgs>) => "agent.usage", "agents", "usage_request";
+    AgentLocalModels(Call<agents::LocalModelsArgs>) => "agent.local_models", "agents", "local_models_request";
     AgentClientPrompts(Call<agents::ClientPromptsArgs>) => "agent.client_prompts", "agents", "client_prompts_request";
     AgentQuestion(Call<agents::QuestionArgs>) => "agent.question", "agents", "question_request";
     AgentAnswer(Call<agents::AnswerArgs>) => "agent.answer", "agents", "answer_request";

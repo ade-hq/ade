@@ -10,11 +10,12 @@ import type { RoleLaunchDefaults } from "./CoreRoleForm";
 import type {
   Common_Account,
   Common_AccountClient,
+  Common_LocalDestination,
   Common_RolePermission,
   Terminals_PastSession,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import type { AddedKind } from "../team/first-message";
+import type { Introduced } from "../team/first-message";
 import type { RoleArea } from "../team/team-source";
 import type { RoleLanguage } from "./answer-language";
 
@@ -60,6 +61,8 @@ const valuesOf = <Values extends object>(draft: Draft<Values>) =>
   ) as Values;
 
 type StartValues = {
+  local: boolean;
+  destination: Common_LocalDestination | undefined;
   opened: boolean;
   client: ClientPick | undefined;
   planAsked: boolean;
@@ -76,6 +79,8 @@ type StartValues = {
 export const createStartDraft = (saved?: Partial<StartValues>) =>
   createDraft<StartValues>(
     {
+      local: false,
+      destination: undefined,
       opened: false,
       client: undefined,
       planAsked: false,
@@ -108,7 +113,8 @@ type RoleValues = {
   permission: Common_RolePermission | undefined;
   managed: boolean;
   named: ModelNames | undefined;
-  kind: AddedKind;
+  /** A manual pick. Without one, the area and the current team decide. */
+  kind: Introduced | undefined;
   task: string | null;
 };
 
@@ -125,7 +131,7 @@ const newRole: RoleValues = {
   permission: undefined,
   managed: false,
   named: undefined,
-  kind: "worker",
+  kind: undefined,
   task: null,
 };
 

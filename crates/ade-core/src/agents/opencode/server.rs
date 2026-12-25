@@ -160,6 +160,7 @@ pub(crate) enum Refusal {
     NotTaken(String),
     /// ADE cannot read the settings text in the person's environment.
     Unreadable,
+    LocalKey,
     Server,
 }
 
@@ -333,15 +334,17 @@ fn start_for(
     })
 }
 
-fn local_client() -> io::Result<Client> {
+pub(super) fn direct_client() -> reqwest::ClientBuilder {
     #[allow(
         deprecated,
         reason = "reqwest initializes TLS even for loopback HTTP and ADE ships the ring provider"
     )]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    Client::builder()
-        .no_proxy()
-        .redirect(Policy::none())
+    Client::builder().no_proxy().redirect(Policy::none())
+}
+
+fn local_client() -> io::Result<Client> {
+    direct_client()
         .local_address(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST))
         .connect_timeout(REQUEST_TIMEOUT)
         .read_timeout(QUOTA_TIMEOUT)
@@ -389,7 +392,10 @@ pub(crate) fn settle(plan: &mut LaunchPlan, running: Option<&Endpoint>) -> Resul
         Err(Refusal::Server) => return Err(Refusal::NotChosen),
         Err(refusal) => return Err(refusal),
     }
-    let switches = files.settings().switches(pick.as_ref());
+    let mut switches = files.settings().switches(pick.as_ref());
+    if plan.recorded.get("local").is_some() {
+        switches.free = false;
+    }
     super::settle(plan, &switches)
 }
 
@@ -424,12 +430,20 @@ pub(crate) fn attach(
         .and_then(Value::as_object)
         .cloned()
         .ok_or_else(unavailable)?;
-    let mut endpoint = start_for(platform, spec, server, Some(role))?;
+    let local = plan.recorded.get("local").is_some();
+    let mut private = spec.clone();
+    if local {
+        super::local::private_environment(platform, &mut private.env, &plan.recorded["local"])?;
+    }
+    let mut endpoint = start_for(platform, &private, server, Some(role))?;
     endpoint.picked = pick.is_some();
     let pid = server.as_ref().ok_or_else(unavailable)?.tree.identity().pid;
     let (session, model) = runtime()?.block_on(async {
         endpoint.owned(version, pid).await?;
-        let choice = endpoint.choose(pick).await?;
+        let mut choice = endpoint.choose(pick).await?;
+        if local {
+            choice.disable_title();
+        }
         choice.write(&mut settings);
         save_json(platform.paths.as_ref(), &file, &settings).map_err(|_| unavailable())?;
         endpoint.takes(&choice, TAKEN_BOUND).await?;
@@ -438,6 +452,26 @@ pub(crate) fn attach(
             .await?;
         // A client that starts on a half-loaded list takes the first model on it.
         endpoint.lists(&choice.model).await?;
+        if local {
+            let seen = endpoint.seen().await?;
+            let current = endpoint.session(&session).await?.and_then(|s| s.model);
+            if Model::read(&seen.default).as_ref() != Some(&choice.model)
+                || current.as_ref() != Some(&choice.model)
+                || seen
+                    .all
+                    .agents
+                    .iter()
+                    .any(|agent| agent["id"] == "title" && agent["disabled"] != true)
+                || !super::local::accepts(
+                    &Value::Object(settings),
+                    &seen.all.entries,
+                    &endpoint.list("/api/model").await?,
+                    &choice.model.name,
+                )
+            {
+                return Err(Refusal::NotTaken(choice.model.name));
+            }
+        }
         Ok::<_, Refusal>((session, choice.model))
     })?;
     spec.args.extend([
@@ -965,7 +999,7 @@ async fn decode_body(response: Response) -> io::Result<Value> {
     decode(response, MAX_BODY).await
 }
 
-async fn decode(mut response: Response, bound: usize) -> io::Result<Value> {
+pub(super) async fn decode(mut response: Response, bound: usize) -> io::Result<Value> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
         if bytes.len().saturating_add(chunk.len()) > bound {

@@ -280,6 +280,12 @@ export function StartError(props: {
   };
   const texts: ErrorTexts = (code, details) =>
     lifted(details) ??
+    (details.what === "local_role" &&
+    details.reason === "local_server" &&
+    attempted()?.op === "agent.relaunch" &&
+    !running()
+      ? strings.terminal.single.local.stopped
+      : undefined) ??
     refusedCeiling(code, details, listed()) ??
     // A note says by itself that the earlier agent works on.
     (running() && !props.note
