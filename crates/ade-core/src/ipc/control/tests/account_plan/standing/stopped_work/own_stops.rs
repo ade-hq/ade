@@ -501,6 +501,13 @@ pub(super) fn far_reset() -> i64 {
 /// The announced reset comes now. Every place where the product reads that time says so, and the
 /// wait for it is due. Returns the time.
 pub(super) fn reset_comes(core: &Core, reset: i64) -> i64 {
+    // A look can still be writing the old time after it lets the store go.
+    let service = core.service();
+    let mut turn = None;
+    wait_blocking("the recovery writer", || {
+        turn = service.recovery.try_writer();
+        turn.is_some()
+    });
     under_lock(core, || {
         let db = core.db();
         let at = now();
@@ -545,7 +552,13 @@ async fn reset_passes(core: &Core, pair: &Pair, reset: i64, first: u8) {
     under_lock(core, || {
         pair.first.reading(core, first, later);
         pair.second.reading(core, 20, later);
-        let due = "UPDATE recovery_episodes SET due_at = 0 WHERE state = 'waiting'";
+        let asked = if std::env::var_os("W864_NOW").is_some() {
+            now()
+        } else {
+            0
+        };
+        let due = format!("UPDATE recovery_episodes SET due_at = {asked} WHERE state = 'waiting'");
+        let due = due.as_str();
         core.db().execute(due, []).unwrap();
     });
 }
@@ -821,7 +834,13 @@ async fn past_reset(core: &Core, reset: i64, readings: impl FnOnce()) -> i64 {
 
 /// The recovery looks now. Call it under the store's lock.
 fn looks_again(core: &Core) {
-    let due = "UPDATE recovery_episodes SET due_at = 0 WHERE state = 'waiting'";
+    let asked = if std::env::var_os("W864_NOW").is_some() {
+        now()
+    } else {
+        0
+    };
+    let due = format!("UPDATE recovery_episodes SET due_at = {asked} WHERE state = 'waiting'");
+    let due = due.as_str();
     core.db().execute(due, []).unwrap();
 }
 

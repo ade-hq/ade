@@ -98,6 +98,11 @@ impl Duty {
         self.scan.store(true, Ordering::Release);
     }
 
+    #[cfg(test)]
+    pub(crate) fn try_writer(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        self.running.try_lock().ok()
+    }
+
     fn retry_delay(&self, attempts: u32) -> i64 {
         if attempts <= 1 {
             self.retry_ms
@@ -994,7 +999,9 @@ fn schedule_wait(
     // A look asked for while this one was at work stands. A time that did not change is the one
     // this pass came for.
     let due = match episode.due_at {
-        Some(asked) if Some(asked) != read => due.min(asked),
+        Some(asked) if Some(asked) != read && std::env::var_os("W864_OFF").is_none() => {
+            due.min(asked)
+        }
         _ => due,
     };
     episode.due_at = Some(due.min(episode.deadline_at));
