@@ -155,6 +155,9 @@ impl Screen {
         // The last character has no mark of its link yet. It gets one when the
         // characters that join it are through.
         let mut unmarked = false;
+        // Where a row can be full at the earliest, if only text comes until
+        // then: no character takes more cells than bytes. 0 is not known.
+        let mut near = 0;
         for (index, &byte) in bytes.iter().enumerate() {
             // Most of the output is text without a link, which changes nothing
             // here.
@@ -170,7 +173,8 @@ impl Screen {
             if self.boundary == Boundary::Ground {
                 end = index + 1;
             }
-            match self.read_sign(before, byte) {
+            let sign = self.read_sign(before, byte);
+            match sign {
                 Some(sign) if links::is_mark(sign) => {
                     self.pending.extend_from_slice(&bytes[done..=index]);
                     self.pending.truncate(self.pending.len() - sign.len_utf8());
@@ -191,6 +195,20 @@ impl Screen {
                     done = index;
                     unmarked = false;
                 }
+                _ => {}
+            }
+            match sign {
+                Some(sign) if links::is_wide(sign) => {
+                    let length = sign.len_utf8();
+                    if near == 0 || index + 1 >= near + length {
+                        self.pending.extend_from_slice(&bytes[done..=index]);
+                        done = index + 1;
+                        near = index + self.make_room(length);
+                    } else {
+                        near += length - 2;
+                    }
+                }
+                None if !matches!(self.boundary, Boundary::Utf8(_)) => near = 0,
                 _ => {}
             }
             match (before, byte) {
@@ -260,6 +278,25 @@ impl Screen {
             }
             _ => None,
         }
+    }
+
+    /// Puts a gap into the last column if the wide character of `length` bytes
+    /// that is held back last has no room there: see `links::GAP`. xterm empties
+    /// that column too. Gives the cells that are free behind the character.
+    fn make_room(&mut self, length: usize) -> usize {
+        let start = self.pending.len() - length;
+        self.parser.process(&self.pending[..start]);
+        self.pending.drain(..start);
+        let screen = self.parser.screen();
+        let cols = screen.size().1.get();
+        let mut column = screen.cursor_position().1;
+        if column > 0 && column + 1 == cols {
+            self.parser.process(links::GAP.as_bytes());
+        }
+        if column + 2 > cols {
+            column = 0;
+        }
+        usize::from(cols.saturating_sub(column + 2))
     }
 
     /// Holds text back for the emulator and marks the end of it as a link.
@@ -374,6 +411,7 @@ impl Screen {
         } else {
             active_state
         };
+        let drawn = links::draw_gaps(drawn);
         let linked = self.links.write(&drawn, limit).map(|drawn| {
             let mut linked = drawn.into_owned();
             self.links.write_open(&mut linked);
@@ -397,7 +435,14 @@ impl Screen {
         let home = if plain_viewport { HOME } else { "" };
         let flush = usize::from(rows.get() - 1);
         let mut budget =
-            (limit - viewport.len()).saturating_sub(flush + home.len() + CONTINUED.len());
+            (limit - viewport.len()).saturating_sub(flush + home.len() + CONTINUED_WIDE.len());
+        // Whether the row below the one that is read starts with a wide
+        // character.
+        let starts_wide = |screen: &vt100::Screen, row| {
+            let first = screen.cell(row, 0);
+            first.is_some_and(vt100::Cell::is_wide)
+        };
+        let mut wide_below = starts_wide(normal.screen(), 0);
         let history = normal.screen_mut();
         history.set_size(rows, NonZeroU16::MIN);
         // From the newest row on, of which the first ones have their looks.
@@ -409,7 +454,8 @@ impl Screen {
             let count = remaining.min(usize::from(rows.get()));
             history.set_scrollback(newest_offset + count);
             for index in (0..rows.get()).take(count).rev() {
-                let mut row = HistoryRow::read(history, index, cols.get());
+                let mut row = HistoryRow::read(history, index, cols.get(), wide_below);
+                wide_below = starts_wide(history, index);
                 // After the first row without looks no older one has them.
                 let fits = styled == output.len()
                     && match self.links.write(&row.text, budget) {
@@ -467,7 +513,7 @@ impl Screen {
                 continue;
             }
             let end = if row.wrapped && continued {
-                CONTINUED
+                if row.gap { CONTINUED_WIDE } else { CONTINUED }
             } else if background && !row.filled {
                 LINE_END
             } else {
@@ -493,6 +539,9 @@ const HOME: &str = "\x1b[H";
 const CLEAR: &str = "\x1b[H\x1b[J";
 /// Wraps to the next row and leaves it empty, with the cursor at its start.
 pub(super) const CONTINUED: &str = " \x08\x1b[X";
+/// The same from the last column, which stays empty: only a wide character
+/// wraps there.
+const CONTINUED_WIDE: &str = "\u{4e00}\x08\x08\x1b[2X";
 /// The newest rows of the history that keep their looks in a snapshot even when
 /// older rows have no room for that.
 const STYLED_ROWS: usize = 1_000;
@@ -516,17 +565,21 @@ struct HistoryRow {
     cells: usize,
     /// The line goes on in the next row.
     wrapped: bool,
+    /// It does so with a wide character that had no room in the last column.
+    /// The text ends before that column.
+    gap: bool,
     background: bool,
     /// The row ends in a background that runs to the edge of the screen.
     filled: bool,
 }
 
 impl HistoryRow {
-    fn read(screen: &vt100::Screen, index: u16, cols: u16) -> Self {
+    fn read(screen: &vt100::Screen, index: u16, cols: u16, wide_below: bool) -> Self {
         let mut row = Self {
             text: String::new(),
             cells: 0,
             wrapped: screen.row_wrapped(index),
+            gap: false,
             background: false,
             filled: false,
         };
@@ -534,7 +587,10 @@ impl HistoryRow {
         // Cells without text wait here until something follows them.
         let mut blank = (Style::default(), 0);
         let mut wide = false;
-        for cell in (0..=u16::MAX).map_while(|column| screen.cell(index, column)) {
+        let mut cells = (0..=u16::MAX)
+            .map_while(|column| screen.cell(index, column))
+            .peekable();
+        while let Some(cell) = cells.next() {
             row.cells += 1;
             // The second half of a wide character has no text of its own.
             if std::mem::replace(&mut wide, cell.is_wide()) {
@@ -543,14 +599,25 @@ impl HistoryRow {
             }
             let look = Style::of(cell);
             row.background |= look.background != vt100::Color::Default;
-            if !cell.has_contents() && look == blank.0 {
+            let mut text = cell.contents();
+            if text == links::GAP {
+                let wraps = row.wrapped && cells.peek().is_none();
+                if wraps && wide_below {
+                    row.push_blank(&mut style, blank);
+                    blank = (Style::default(), 0);
+                    row.gap = true;
+                    continue;
+                }
+                text = if wraps { " " } else { "" };
+            }
+            if text.is_empty() && look == blank.0 {
                 blank.1 += 1;
                 continue;
             }
             row.push_blank(&mut style, blank);
-            if cell.has_contents() {
+            if !text.is_empty() {
                 look.follow(&mut style, &mut row.text);
-                row.text.push_str(cell.contents());
+                row.text.push_str(text);
                 blank = (Style::default(), 0);
             } else {
                 blank = (look, 1);
@@ -1037,6 +1104,138 @@ mod tests {
                         case["name"]
                     );
                 }
+            }
+        }
+    }
+
+    /// The text of the lines and of the rows on the screen, as
+    /// ui/src/terminal/wide-wrap.test.ts reads them from the page's terminal: a
+    /// cell in which a wide character had no room is not text of its line.
+    fn wide_lines(screen: &vt100::Screen) -> (Vec<String>, Vec<String>) {
+        let rows: Vec<(String, bool)> = rows(screen.clone())
+            .into_iter()
+            .map(|(cells, wrapped)| (cells.into_iter().map(|cell| cell.0).collect(), wrapped))
+            .collect();
+        let text = |row: &str| row.replace(links::GAP, " ").trim_end().to_owned();
+        let shown = &rows[screen.scrollback_len()..];
+        let shown = shown.iter().map(|(row, _)| text(row)).collect();
+        let mut lines = vec![String::new()];
+        for (index, (row, wrapped)) in rows.iter().enumerate() {
+            let next = rows.get(index + 1).and_then(|(row, _)| row.chars().next());
+            let part = row
+                .strip_suffix(links::GAP)
+                .filter(|_| *wrapped && next.is_some_and(links::is_wide))
+                .unwrap_or(row);
+            lines.last_mut().unwrap().push_str(part);
+            if !wrapped {
+                lines.push(String::new());
+            }
+        }
+        let mut lines: Vec<String> = lines.iter().map(|line| text(line)).collect();
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        (lines, shown)
+    }
+
+    /// ui/src/terminal/wide-wrap.test.ts takes the page's terminal through the
+    /// same steps.
+    #[test]
+    fn a_wide_character_without_room_wraps_as_in_the_page() {
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../tests/fixtures/terminal/wide-wrap.json"))
+                .unwrap();
+        for case in &cases {
+            let mut size: Size = serde_json::from_value(case["size"].clone()).unwrap();
+            let mut screen = Screen::new(size, MAX_HISTORY);
+            for (index, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+                if let Ok(new) = serde_json::from_value(step["size"].clone()) {
+                    size = new;
+                    screen.resize(size);
+                }
+                if let Some(output) = step["output"].as_str() {
+                    let head = screen.scan() + output.len() as u64;
+                    screen.render(0, head, output.as_bytes(), size);
+                }
+                // The page's terminal wraps like this one, not like vt100.
+                let replay = String::from_utf8(screen.snapshot(MAX_HISTORY, LIMIT)).unwrap();
+                assert!(!replay.contains(links::is_mark));
+                if let Some(snapshot) = step["snapshot"].as_str() {
+                    assert_eq!(replay, snapshot);
+                }
+                for (place, shown) in [
+                    ("the core", screen.parser.screen()),
+                    ("a return", printed(size, &replay).parser.screen()),
+                ] {
+                    let (lines, rows) = wide_lines(shown);
+                    let shows = serde_json::json!({
+                        "lines": lines,
+                        "screen": rows,
+                        "cursor": shown.cursor_position(),
+                    });
+                    assert_eq!(
+                        shows, step["shows"],
+                        "{}, step {index}, {place}",
+                        case["name"]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_character_without_room_keeps_its_looks_through_a_return() {
+        // Two of its four rows are history, and every row but the last ends in
+        // such a gap.
+        let size = Size { cols: 7, rows: 2 };
+        let line = format!("ab{}", "\u{4f60}".repeat(11));
+        let screen = printed(size, &format!("\x1b[1;44m{line}\x1b[m"));
+        let replay = String::from_utf8(screen.snapshot(MAX_HISTORY, LIMIT)).unwrap();
+        let returned = printed(size, &replay);
+        let [mut before, mut after] =
+            [&screen, &returned].map(|screen| rows(screen.parser.screen().clone()));
+        for shown in [&mut before, &mut after] {
+            for row in [0, 2] {
+                let last = shown[row].0.last().unwrap();
+                let blue = vt100::Color::Idx(4);
+                assert_eq!((last.0.as_str(), last.2), (links::GAP, blue), "row {row}");
+            }
+            // The one on the border comes back without its background.
+            assert_eq!(shown[1].0.pop().unwrap().0, links::GAP);
+        }
+        assert_eq!(after, before);
+        assert_eq!(before.iter().filter(|(_, wrapped)| *wrapped).count(), 3);
+    }
+
+    #[test]
+    fn a_resize_inside_a_wide_character_leaves_no_gap_behind() {
+        let size = Size { cols: 7, rows: 4 };
+        let sign = "\u{4f60}".as_bytes();
+        for (cols, shown) in [
+            (6, ["abcde", "\u{4f60}"]),
+            (7, ["abcdef", "\u{4f60}"]),
+            (8, ["abcdef\u{4f60}", ""]),
+        ] {
+            for split in 1..sign.len() {
+                let mut screen = printed(size, "abcdef");
+                let print = |screen: &mut Screen, bytes: &[u8], size| {
+                    let head = screen.scan() + bytes.len() as u64;
+                    screen.render(0, head, bytes, size);
+                };
+                print(&mut screen, &sign[..split], size);
+                let gaps = |screen: &Screen| {
+                    let cells = rows(screen.parser.screen().clone());
+                    let mut cells = cells.iter().flat_map(|(row, _)| row);
+                    cells.any(|cell| cell.0 == links::GAP)
+                };
+                assert!(!gaps(&screen), "{split} bytes");
+                let size = Size { cols, rows: 4 };
+                screen.resize(size);
+                assert!(!gaps(&screen), "{split} bytes at {cols} columns");
+                print(&mut screen, &sign[split..], size);
+                let (_, rows) = wide_lines(screen.parser.screen());
+                assert_eq!(rows[..2], shown, "{split} bytes at {cols} columns");
+                assert_eq!(gaps(&screen), cols < 8);
             }
         }
     }

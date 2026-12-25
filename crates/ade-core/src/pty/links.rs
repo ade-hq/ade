@@ -7,6 +7,9 @@
 //! over. They never leave the core: whatever reads text from the screen takes
 //! it through `Links::write` or `bare`. A program's own ones are dropped before
 //! the screen, so it cannot make a link with them.
+//!
+//! One of these characters alone, behind a blank, marks a cell of the last
+//! column that a wide character had no room in (`GAP`).
 
 use std::{
     borrow::Cow,
@@ -33,6 +36,12 @@ const HIGH: u32 = 0xe_0200;
 const LOW: u32 = 0xe_0800;
 const END: u32 = 0xe_1000;
 const LOWS: u32 = END - LOW;
+
+/// What stands in the last column of a row where a wide character had no room
+/// and went to the next one. xterm leaves that cell empty and joins the rows.
+/// vt100 joins them only after text in that column, so the core puts this there
+/// before the character. For every reader the cell is empty, as in xterm.
+pub(super) const GAP: &str = " \u{e0fff}";
 
 const CLOSE: &str = "\x1b]8;;\x1b\\";
 
@@ -216,13 +225,70 @@ pub(super) fn joins(sign: char) -> bool {
     sign.width() == Some(0)
 }
 
-/// Text without the marks of links.
+/// Whether a character takes two cells. None before Hangul does.
+pub(super) fn is_wide(sign: char) -> bool {
+    sign >= '\u{1100}' && sign.width() > Some(1)
+}
+
+pub(super) fn is_gap(cell: &vt100::Cell) -> bool {
+    cell.contents() == GAP
+}
+
+/// Text without the marks of links and the gaps before wide characters.
 pub(super) fn bare(text: String) -> String {
-    if text.contains(is_mark) {
-        text.replace(is_mark, "")
-    } else {
-        text
+    if !text.contains(is_mark) {
+        return text;
     }
+    let text = fill_gaps(&text, |rest| {
+        let next = rest.chars().next();
+        // Between other characters it holds a column.
+        if next.is_none_or(|sign| sign == '\n' || is_wide(sign)) {
+            ""
+        } else {
+            " "
+        }
+    });
+    text.replace(is_mark, "")
+}
+
+/// Sequences of vt100 that draw cells, with its gaps as empty cells. A wide
+/// character after one wraps by itself. Another one needs the blank to wrap.
+pub(super) fn draw_gaps(drawn: String) -> String {
+    if !drawn.contains(GAP) {
+        return drawn;
+    }
+    fill_gaps(&drawn, |rest| {
+        let next = after_styles(rest).chars().next();
+        if next.is_some_and(|sign| !sign.is_control() && !is_wide(sign)) {
+            " "
+        } else {
+            // In the last column the cursor stays where it is.
+            "\x1b[X\x1b[C"
+        }
+    })
+}
+
+/// Text with every gap as `fill` has it for the text behind the gap.
+fn fill_gaps(text: &str, fill: impl Fn(&str) -> &'static str) -> String {
+    let mut filled = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(GAP) {
+        filled.push_str(before);
+        filled.push_str(fill(after));
+        rest = after;
+    }
+    filled.push_str(rest);
+    filled
+}
+
+fn after_styles(mut drawn: &str) -> &str {
+    while let Some(rest) = drawn.strip_prefix("\x1b[").and_then(|sequence| {
+        let codes = sequence.trim_start_matches(|sign: char| matches!(sign, '0'..=';'));
+        codes.strip_prefix('m')
+    }) {
+        drawn = rest;
+    }
+    drawn
 }
 
 #[cfg(test)]
@@ -469,6 +535,42 @@ mod tests {
         for (row, (shown, text)) in (ROWS - links.len()..).zip(links) {
             assert_eq!((shown, text), (&*address(row), format!("report {row:04}")));
         }
+    }
+
+    #[test]
+    fn a_gap_before_a_wide_character_reaches_no_reader() {
+        // The second wide character of both lines has no room in the last
+        // column. The first line is history but for its end, and the blank a
+        // program printed before the gap is its own.
+        let line = "a label with \u{4f60} words, \u{597d} in it";
+        let output = format!("{line}\r\n{}\r\n$ ", label(NOTES, line));
+        let rows = [
+            "a label with \u{4f60} words, ",
+            "\u{597d} in it",
+            "a label with \u{4f60} words, ",
+            "\u{597d} in it",
+            "$ ",
+        ];
+        for piece in [1, 2, 3, 1_000] {
+            let mut screen = Screen::new(SIZE, 1_000);
+            for bytes in output.as_bytes().chunks(piece) {
+                let head = screen.scan() + bytes.len() as u64;
+                screen.render(0, head, bytes, SIZE);
+            }
+            assert_eq!(screen.plain_lines(10).1, rows, "pieces of {piece}");
+            let snapshot = snapshot(&screen);
+            assert_eq!(printed(&snapshot).plain_lines(10).1, rows);
+            assert_eq!(links(&snapshot), [(NOTES, line.to_owned())]);
+        }
+    }
+
+    #[test]
+    fn a_plain_snapshot_has_no_gap() {
+        let line = "a label with \u{4f60} words, \u{597d} in it";
+        let screen = printed(&format!("\x1b[31m{line}\r\n\x1b[32mend"));
+        let plain = format!("{line}\r\nend");
+        let snapshot = String::from_utf8(screen.snapshot(1_000, plain.len())).unwrap();
+        assert_eq!(snapshot, plain);
     }
 
     #[test]
