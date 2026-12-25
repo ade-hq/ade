@@ -195,7 +195,10 @@ export function createPhoneApp({
         next = dialled;
         replace(old);
       };
-      const stopWatching = before.onLost(() => take(dial));
+      let failed = false;
+      /** The old one is gone or silent. A dial that has failed is spent. */
+      const goOn = () => take(failed ? link(core, key) : dial);
+      const stopWatching = before.onLost(goOn);
       if (!stopWatching) {
         replace(old);
         return;
@@ -204,16 +207,12 @@ export function createPhoneApp({
       drop = () => {
         if (end()) dial.close();
       };
-      ends.push(
-        stopWatching,
-        old.onClose(() => take(dial)),
-      );
-      let failed = false;
+      ends.push(stopWatching, old.onClose(goOn));
       let late = false;
       const silent = setTimeout(() => {
         late = true;
         // Nobody dials any more, so the old one has had its chance.
-        if (failed) take(link(core, key));
+        if (failed) goOn();
         else source.doubt(true);
       }, SILENT_MS);
       // The same bound as for any connection, and the same word for its end.

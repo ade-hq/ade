@@ -217,6 +217,21 @@ describe("a page that comes back", () => {
     expect(state()).toBe("live");
   });
 
+  it("dials anew at once when the dial failed and the old connection is lost after that", async () => {
+    const { links, first, page, state } = await phone();
+    first.held = [];
+    page.resume();
+    await pass();
+    links[1]?.up.reject(new Error("no network yet"));
+    await pass(500);
+    first.lose();
+    await pass();
+    expect(links.map(({ closed }) => closed)).toEqual([true, true, false]);
+    expect(state()).toBe("live");
+    await pass(20_000);
+    expect(links, "one new try").toHaveLength(3);
+  });
+
   it("goes on with the dial under way when the old connection is lost", async () => {
     const { links, first, page, state } = await phone();
     first.held = [];
