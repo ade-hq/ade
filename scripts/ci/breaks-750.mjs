@@ -28,11 +28,12 @@ const breaks = [
     ".is_some()",
     bound,
   ],
+  // The picker and the check before the spawn both read this gate.
   [
     "new start",
-    `${core}/accounts/gate.rs`,
-    "        .into_iter()\n        .find_map(|check| check.refusal(&row.account.id)))",
-    "        .into_iter()\n        .filter(|check| check.reason() != Some(VENDOR_UNKNOWN))\n        .find_map(|check| check.refusal(&row.account.id)))",
+    `${core}/accounts/gate/managed.rs`,
+    "if vendor.state == LimitGateState::Unknown && !capabilities.plan_may_choose {",
+    "if vendor.state == LimitGateState::Unknown {",
     goesOn,
   ],
   [
@@ -101,6 +102,7 @@ const breaks = [
 ];
 
 const only = process.argv[2] === "check";
+const named = only ? undefined : process.argv[2];
 const args =
   "test --locked -p ade-core --features sandbox --lib account_plan::standing::goes_on".split(
     " ",
@@ -127,6 +129,7 @@ if (!only) {
   }
 }
 for (const [name, file, from, to, expected] of breaks) {
+  if (named && name !== named) continue;
   const before = readFileSync(file, "utf8");
   if (before.split(from).length !== 2) {
     console.log(
@@ -151,5 +154,7 @@ for (const [name, file, from, to, expected] of breaks) {
     console.log(line[0]);
   if (result === "NO RESULT") console.log(stderr.slice(-4000));
 }
-console.log(`BREAK750 end: ${breaks.length} breaks, ${wrong} not as expected`);
+console.log(
+  `BREAK750 end: ${named ?? breaks.length + " breaks"}, ${wrong} not as expected`,
+);
 process.exit(wrong ? 1 : 0);

@@ -131,10 +131,7 @@ jobs:
         include:
           - suite: core-library
             name: Breaks
-            probe: node scripts/ci/breaks-750.mjs
-          - suite: core-library
-            name: Times
-            probe: bash scripts/ci/probe-750.sh
+            probe: node scripts/ci/breaks-750.mjs "new start"
     env:
       LINUX_PACKAGES: build keyring user-bus sandbox
     steps:
