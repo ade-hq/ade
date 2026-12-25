@@ -128,6 +128,8 @@ interface Scenario {
   moveAtRegister?: boolean;
   /** The `run`-th run of the steps waits at `step` until the test releases it. */
   holdAt?: { step: "repository" | "register" | "start"; run: number };
+  /** Leave the completed steps on screen before the wizard opens the project. */
+  holdCompletedSteps?: boolean;
   /** The core offers role control (control.md 3.3), so roles are introduced. */
   control?: boolean;
   /** The first `project.register` finds the repository in the list already. */
@@ -824,6 +826,8 @@ function coreBridge(setup: Setup) {
       step.state = "done";
       update(creation);
     }
+    if (scenario.holdCompletedSteps)
+      await new Promise<void>((done) => (release = done));
     if (cancelling(creation)) return cancelled(creation);
     creation.state = "done";
     update(creation);
@@ -1844,6 +1848,7 @@ test("@chromium a folder dialog error stays beside the typed path", async ({
 test("@webkit the deferred plan can be reviewed from the keyboard and fits the project frames", async ({
   context,
 }, info) => {
+  test.setTimeout(90_000);
   // The PM needs the same state at these sizes and in both interface languages.
   for (const { width, height, language, desktopFrame } of [
     { width: 1440, height: 900, language: "ru", desktopFrame: false },
@@ -1851,24 +1856,11 @@ test("@webkit the deferred plan can be reviewed from the keyboard and fits the p
     { width: 800, height: 600, language: "ru", desktopFrame: true },
     { width: 1440, height: 900, language: "en", desktopFrame: false },
   ] as const) {
-    const page = await context.newPage();
-    const { button, box, words } = await openSingleAgent(
-      page,
-      language,
-      width,
-      false,
-      { noAccounts: true, desktopFrame },
-    );
-    await page.setViewportSize({ width, height });
-    const defer = button(
-      language === "ru"
-        ? "Создать без запуска агента"
-        : "Create without starting the agent",
-    );
-    const frame = async (stage: string) => {
+    const frame = async (page: Page, stage: string, area: Locator) => {
       await page.evaluate(async () => {
         await document.fonts.ready;
       });
+      await area.scrollIntoViewIfNeeded();
       expect
         .soft(
           await horizontalOverflow(page),
@@ -1882,25 +1874,110 @@ test("@webkit the deferred plan can be reviewed from the keyboard and fits the p
         animations: "disabled",
       });
     };
+    const ru = language === "ru";
+    const deferName = ru
+      ? "Создать без запуска агента"
+      : "Create without starting the agent";
+    const setupName = ru ? "Добавить аккаунт" : "Add an account";
+    const startName = (title: string) =>
+      ru ? `Запустить «${title}»` : `Start “${title}”`;
+    const frameAccount = ru ? account : { ...account, label: "Work" };
+
+    const single = await context.newPage();
+    const { button, box, words } = await openSingleAgent(
+      single,
+      language,
+      width,
+      false,
+      { noAccounts: true, desktopFrame, holdCompletedSteps: true },
+    );
+    await single.setViewportSize({ width, height });
+    const defer = button(deferName);
     await button(words.next).click();
     await expect(defer).toBeVisible();
-    await box.locator(".wizard-problems").scrollIntoViewIfNeeded();
+    const problems = box.locator(".wizard-problems");
+    await problems.scrollIntoViewIfNeeded();
     await expect(box.locator(".wizard-defer p")).toBeInViewport({ ratio: 1 });
-    await frame("plan");
+    await frame(single, "plan", problems);
     await defer.press("Enter");
-    const create = button(language === "ru" ? "Да, создать" : "Yes, create");
+    const create = button(words.create);
     await expect(create).toBeEnabled();
     await expect(box.locator(".wizard-writes h4")).toBeFocused();
     await create.click();
-    await expect(page.locator("#project-title")).toHaveText("Shop");
-    const setup = page.locator(".single-agent-card").getByRole("button", {
-      name: language === "ru" ? "Добавить аккаунт" : "Add an account",
-      exact: true,
+    await held(single);
+    const progress = box.locator(".wizard-progress");
+    await expect(
+      progress.locator('.wizard-progress-steps > li[data-state="done"]'),
+    ).toHaveCount(4);
+    await frame(single, "completed-steps", progress);
+    await release(single);
+    await expect(single.locator("#project-title")).toHaveText("Shop");
+    const card = single.locator(".single-agent-card");
+    await expect(
+      card.getByRole("button", { name: setupName, exact: true }),
+    ).toBeVisible();
+    await frame(single, "single-no-account", card);
+    await addFixtureAccount(single, frameAccount);
+    await expect(
+      card.getByRole("button", { name: startName(agentWords[language].agent) }),
+    ).toBeEnabled();
+    await frame(single, "single-account-ready", card);
+    await single.close();
+
+    const team = await context.newPage();
+    const teamStep = await openAgentsStep(team, language, width, {
+      noAccounts: true,
+      desktopFrame,
+      control: false,
     });
-    await expect(setup).toBeVisible();
-    await setup.scrollIntoViewIfNeeded();
-    await frame("project");
-    await page.close();
+    await team.setViewportSize({ width, height });
+    await teamStep.button(words.next).click();
+    await teamStep.button(deferName).click();
+    await teamStep.button(words.create).click();
+    await expect(team.locator("#project-title")).toHaveText("Shop");
+    const pm = team.getByRole("group", { name: words.pm, exact: true });
+    await expect(
+      pm.getByRole("button", { name: setupName, exact: true }),
+    ).toBeVisible();
+    await frame(team, "pm-no-account", pm);
+    await addFixtureAccount(team, frameAccount);
+    await expect(
+      pm.getByRole("button", { name: startName(words.pm) }),
+    ).toBeEnabled();
+    await frame(team, "pm-account-ready", pm);
+    await team.close();
+
+    const folder = await context.newPage();
+    const folderStep = await openAgentsStep(folder, language, width, {
+      desktopFolderError: true,
+      desktopFrame,
+    });
+    await folder.setViewportSize({ width, height });
+    await folderStep.button(words.back).click();
+    await folderStep.box
+      .getByRole("radio", {
+        name: ru ? /Уже есть репозиторий/ : /Existing repository/,
+      })
+      .check();
+    const path = folderStep.box.getByLabel(
+      ru ? "Папка репозитория" : "Repository folder",
+      { exact: true },
+    );
+    await path.fill("/home/owner/project/shop");
+    await folderStep.button(ru ? "Выбрать…" : "Choose…").click();
+    await expect(
+      folderStep.box.getByRole("alert").filter({
+        hasText: ru
+          ? "Не удалось открыть окно выбора файла."
+          : "Could not open the file picker.",
+      }),
+    ).toBeVisible();
+    await frame(
+      folder,
+      "folder-error",
+      folderStep.box.locator(".wizard-source-entry").locator(".."),
+    );
+    await folder.close();
   }
 });
 
