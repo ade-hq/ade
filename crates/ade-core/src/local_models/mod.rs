@@ -184,7 +184,7 @@ impl Registry {
         gpus.sort_by_key(|gpu| std::cmp::Reverse(gpu.available_bytes));
         let vram_available_bytes = gpus.first().map(|gpu| gpu.available_bytes);
         let available = ram_available_bytes.max(vram_available_bytes);
-        let engines = engines::host_platform()
+        let mut engines = engines::host_platform()
             .map(|platform| {
                 engines::rows(
                     platform,
@@ -204,6 +204,7 @@ impl Registry {
                 )
             })
             .unwrap_or_default();
+        engines.pop();
         let mut catalogue = CATALOGUE.clone();
         for model in &mut catalogue {
             model.fit = fit::estimate(model.memory_bytes, available);

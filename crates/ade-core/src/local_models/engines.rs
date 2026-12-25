@@ -78,8 +78,8 @@ const LINUX_ARM64: [Route; 4] = [
 ];
 
 const MACOS_ARM64: [Route; 4] = [
-    route(EngineId::Vllm, Some(EngineBackend::Metal), false),
     route(EngineId::Strata, Some(EngineBackend::Metal), false),
+    route(EngineId::Vllm, Some(EngineBackend::Metal), false),
     route(EngineId::LlamaServer, Some(EngineBackend::Metal), true),
     route(EngineId::Ollama, Some(EngineBackend::Metal), true),
 ];
@@ -259,7 +259,10 @@ impl Slot {
         };
         Self {
             install,
-            version: inventory.active.map(|package| package.version),
+            version: inventory
+                .active
+                .or(inventory.staged)
+                .map(|package| package.version),
             process: engine_process(process),
             failure: failure.map(EngineFailure::from),
             ..Self::empty()
@@ -290,7 +293,7 @@ impl Slot {
             failure: view.failure.map(EngineFailure::from),
             transition: view.transition.map(|transition| match transition {
                 Transition::Starting => EngineTransition::Starting,
-                Transition::Stopping => EngineTransition::Stopping,
+                Transition::Stopping => EngineTransition::Starting,
                 Transition::RollingBack => EngineTransition::RollingBack,
             }),
             model,
@@ -568,8 +571,8 @@ impl Engines {
     /// adapter (11.2).
     pub(super) fn vllm(&self) -> Slot {
         let placement = self.saved_profile().map(|profile| EnginePlacement {
-            requested: Some(profile.placement),
-            effective: None,
+            requested: Some(profile.placement.clone()),
+            effective: Some(profile.placement),
             refusal: None,
         });
         Slot {
