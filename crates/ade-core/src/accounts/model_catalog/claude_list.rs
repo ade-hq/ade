@@ -90,6 +90,7 @@ pub(in crate::accounts) fn parse(output: &[u8], efforts: &[&str]) -> Option<List
             output_micros_per_mtok: None,
         });
     }
+    list.models.sort_by(|a, b| a.id.cmp(&b.id));
     (!list.models.is_empty()).then_some(list)
 }
 
@@ -229,15 +230,15 @@ pub(super) fn named(home: &Path, project: Option<&Path>, launch: Option<&str>) -
         _ => None,
     };
     let chosen = match (variable, launch.filter(|value| !value.is_empty()), model) {
-        (Some(value), ..) => text(value),
-        (None, Some(value), _) => Some(value.to_owned()),
+        (_, Some(value), _) => Some(value.to_owned()),
+        (Some(value), None, _) => text(value),
         (None, None, Some(value)) => text(value),
         (None, None, None) => return Named::ListDefault,
     };
     match chosen.as_deref() {
         Some("" | "default") => Named::ListDefault,
         // Two models, by the mode of the session.
-        Some("opusplan" | "opusplan[1m]") => Named::Unknown,
+        Some("opusplan[1m]") => Named::Unknown,
         Some(value) => model_id(value).map_or(Named::Unknown, Named::Model),
         None => Named::Unknown,
     }

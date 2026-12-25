@@ -1062,7 +1062,7 @@ impl Service {
             self.accounts
                 .model_catalogs
                 .lists
-                .remove(paths, &row.account.id);
+                .kept(paths, row);
             return Err(Why::AuthRequired);
         }
         Ok(())
