@@ -1095,9 +1095,10 @@ fn strata_management(ctx: &fake::ProcCtx, engine: &Path) {
     }
     let request: serde_json::Value = serde_json::from_slice(&request).unwrap_or_default();
     let mut reply = match request["action"].as_str() {
+        // The bridge takes only a plan whose revision and source digest are lowercase hex.
         Some("runtime.start.plan") => json!({"ok": true, "plan": {
-            "launch": {"profile_revision": "fake", "engine_exe": engine},
-            "source_sha256": "fake",
+            "launch": {"profile_revision": "0123456789abcdef", "engine_exe": engine},
+            "source_sha256": "ab".repeat(32),
         }}),
         Some("runtime.status") => fs::read(strata_runtime(ctx).join(INSTANCE))
             .ok()
