@@ -25,8 +25,8 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            AccountSignIn, HomeLocation, LimitSource, LimitVerdict, ReadLimitsResult, SignInSource,
-            SignInState, parse_limit_timestamp,
+            AccountLimitWindow, AccountSignIn, HomeLocation, LimitSource, LimitVerdict,
+            ReadLimitsResult, SignInSource, SignInState, parse_limit_timestamp,
         },
         usage::UsageNoneWhy,
     },
@@ -137,7 +137,61 @@ impl Proofs {
     }
 }
 
+/// An answer that named a plan with numbers of an unknown time.
+struct Named {
+    folder: FileId,
+    sign_in: AccountSignIn,
+    at: i64,
+    windows: Vec<AccountLimitWindow>,
+}
+
+/// The last such answer of each account. It serves only a role that goes on after a restart
+/// (accounts.md 4.4), and nothing of it is stored.
+#[derive(Default)]
+pub(crate) struct Answers(Mutex<HashMap<String, Named>>);
+
+impl Answers {
+    fn note(&self, row: &AccountRecord, windows: Vec<AccountLimitWindow>) {
+        let named = Named {
+            folder: row.file_id.clone(),
+            sign_in: row.account.sign_in.clone(),
+            at: now(),
+            windows,
+        };
+        let mut answers = self.0.lock().expect("answers poisoned");
+        answers.insert(row.account.id.clone(), named);
+    }
+
+    /// What `read` takes from the answer while it counts: as long as numbers prove a sign-in, for
+    /// the same folder and the sign-in that was stored then.
+    fn read<T>(&self, row: &AccountRecord, read: impl FnOnce(&Named) -> T) -> Option<T> {
+        let answers = self.0.lock().expect("answers poisoned");
+        let named = answers.get(&row.account.id)?;
+        let counts = named.folder == row.file_id
+            && named.sign_in == row.account.sign_in
+            && (0..=PROOF_MS).contains(&(now() - named.at));
+        counts.then(|| read(named))
+    }
+}
+
 impl Service {
+    /// What the numbers of an unknown time say of a session that goes on under its own account: the
+    /// verdict by the start bound, and when a full window resets.
+    pub(crate) fn undated_verdict(
+        &self,
+        row: &AccountRecord,
+    ) -> Option<(LimitVerdict, Option<i64>)> {
+        let windows = (self.accounts.answers).read(row, |named| named.windows.clone())?;
+        let (limits, at) = (&self.accounts.limits, now());
+        let reading = limits.reading(LimitSource::ClaudeUsageControl, windows, true, at);
+        let verdict = limits.start_verdict(Some(&reading), at);
+        Some((verdict, limits.closed_until(&reading)))
+    }
+
+    pub(crate) fn undated_room(&self, row: &AccountRecord) -> bool {
+        (self.undated_verdict(row)).is_some_and(|(verdict, _)| verdict == LimitVerdict::Room)
+    }
+
     /// Whether an answer of the last minute proves the sign-in.
     fn claude_proved(&self, row: &AccountRecord) -> bool {
         let stored = row.account.limits.as_ref().is_some_and(|reading| {
@@ -363,7 +417,7 @@ impl Service {
         version: Option<&str>,
         ask: Ask,
     ) -> Result<()> {
-        if answer.undated {
+        if answer.undated.is_some() {
             // The client has renamed the field or changed its shape: adehq has to follow.
             self.platform.trace.emit(
                 version.unwrap_or_default(),
@@ -412,6 +466,9 @@ impl Service {
         }
         if let (Outcome::Reading(..), Some(given)) = (&answer.outcome, answer.read_at) {
             self.accounts.proofs.note(&current, given);
+        }
+        if let Some(windows) = answer.undated {
+            self.accounts.answers.note(&current, windows);
         }
         if current.account.limits != row.account.limits
             || ask != Ask::Beside && store.has_live_claude_account(id).map_err(store_error)?
@@ -462,6 +519,12 @@ impl Service {
         // Nobody waits here for a folder that is never asked and whose stored state counts.
         if start != Start::ByHand && claude_usage::unaskable(row).is_some() {
             return Ok(stored());
+        }
+        // Its client is held in the folder, and would say the same to the next role.
+        if start == Start::Again
+            && let Some(at) = self.accounts.answers.read(row, |named| named.at)
+        {
+            return Ok(Live::SignIn(by_answer(at)));
         }
         let next_turn = || {
             self.claude_turn(row).or_else(|| {

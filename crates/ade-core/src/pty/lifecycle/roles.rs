@@ -2523,17 +2523,24 @@ impl Manager {
                 }
                 // The gates again right before the spawn: a limit or a reading
                 // can change while a relaunch waits (accounts.md 4.4).
-                if gated
-                    && let Some(refusal) = crate::accounts::gate::start_refusal(
-                        &store,
-                        &record,
-                        row.project_id.as_deref(),
-                        now(),
-                        service.accounts.limits.fresh_ms,
-                    )
-                    .map_err(store_failure)?
-                {
-                    return Err(refusal);
+                if gated {
+                    let project = row.project_id.as_deref();
+                    let refusal = match &recovery {
+                        Some(admission) => {
+                            admission.start_refusal(service, &store, &record, project)?
+                        }
+                        None => crate::accounts::gate::start_refusal(
+                            &store,
+                            &record,
+                            project,
+                            now(),
+                            service.accounts.limits.fresh_ms,
+                        )
+                        .map_err(store_failure)?,
+                    };
+                    if let Some(refusal) = refusal {
+                        return Err(refusal);
+                    }
                 }
             }
             if let Some(selection) = &past {

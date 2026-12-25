@@ -13,7 +13,7 @@ use crate::{
         AccountRecord, Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite,
         account_plan::EffectiveAccountPlan,
     },
-    supervisor::duty::MAX_ATTEMPTS,
+    supervisor::duty::{self, MAX_ATTEMPTS},
     wire::{
         JsonObject,
         accounts::{LimitVerdict, MoveSkipReason, SignInState, parse_limit_timestamp},
@@ -129,6 +129,8 @@ pub(in crate::pty::lifecycle) struct Admission {
     route: String,
     /// The launch carries the line that tells the agent to go on.
     line: bool,
+    /// Only numbers of an unknown time show room (accounts.md 4.4).
+    undated: bool,
 }
 
 struct ExactResume {
@@ -240,10 +242,32 @@ impl Admission {
             Purpose::Start => service.start_verdict(&account),
             Purpose::Move => service.recovery_verdict(&account),
         };
-        if verdict != LimitVerdict::Room {
+        let room = match verdict {
+            LimitVerdict::Room => true,
+            LimitVerdict::Unknown => self.undated && service.undated_room(&account),
+            LimitVerdict::Full => false,
+        };
+        if !room {
             return Err(refused("reading"));
         }
         Ok(account)
+    }
+
+    /// The gates of this launch, right before the spawn.
+    pub(in crate::pty::lifecycle) fn start_refusal(
+        &self,
+        service: &Service,
+        store: &Store,
+        account: &AccountRecord,
+        project: Option<&str>,
+    ) -> Result<Option<Failure>> {
+        let fresh_ms = service.accounts.limits.fresh_ms;
+        if self.undated {
+            gate::undated_refusal(store, account, project, now(), fresh_ms)
+        } else {
+            gate::start_refusal(store, account, project, now(), fresh_ms)
+        }
+        .map_err(store_failure)
     }
 
     /// Account settings or readings may change after the spawn intent commits.
@@ -256,14 +280,8 @@ impl Admission {
         if self.plan.is_some() {
             let account = self.check_account(service, store)?;
             gate::refuse_held(store, &self.account_id)?;
-            if let Some(refusal) = gate::start_refusal(
-                store,
-                &account,
-                Some(&self.episode.project_id),
-                now(),
-                service.accounts.limits.fresh_ms,
-            )
-            .map_err(store_failure)?
+            if let Some(refusal) =
+                self.start_refusal(service, store, &account, Some(&self.episode.project_id))?
             {
                 return Err(refusal);
             }
@@ -637,7 +655,17 @@ impl Manager {
             })
             .map_err(store_failure)
         };
-        if service.start_verdict(&account) == LimitVerdict::Unknown || unknown_gate(&account)? {
+        let ran = duty::ran_before_restart(
+            &store.lock().expect("store poisoned"),
+            episode,
+            episode.current_generation,
+        )
+        .map_err(store_failure)?;
+        let unknown = service.start_verdict(&account) == LimitVerdict::Unknown;
+        // The client whose numbers have no time is still held in the folder, and nothing newer
+        // comes from it.
+        let told = unknown && ran && service.undated_verdict(&account).is_some();
+        if !told && (unknown || unknown_gate(&account)?) {
             let _ = service.read_account_limits(&account.account.id);
             if let Some(fresh) = store
                 .lock()
@@ -660,8 +688,15 @@ impl Manager {
             .resets_at
             .filter(|reset| *reset > now());
         let verdict = service.start_verdict(&account);
+        let undated = verdict == LimitVerdict::Unknown && ran;
         if verdict == LimitVerdict::Unknown {
-            return replace(wait("reading", recorded_reset, recorded_reset.is_some()));
+            match service.undated_verdict(&account).filter(|_| undated) {
+                Some((LimitVerdict::Room, _)) => {}
+                Some((LimitVerdict::Full, reset)) => {
+                    return replace(wait("limit", reset, reset.is_some()));
+                }
+                _ => return replace(wait("reading", recorded_reset, recorded_reset.is_some())),
+            }
         }
         // Every blocker counts: the latest known reset among the full
         // windows and the gates schedules the wake when all of them have one
@@ -682,6 +717,7 @@ impl Manager {
             )
             .map_err(store_failure)?
             .into_iter()
+            .filter(|(reason, _)| !undated || *reason != gate::VENDOR_UNKNOWN)
             .map(|(_, reset)| ("gate", reset)),
         );
         if let Some((reason, _)) = blockers.first() {
@@ -752,7 +788,9 @@ impl Manager {
                 registered_role: true,
                 prompt: line.as_deref(),
                 resume: Some(binding),
-                gated: true,
+                // The gates were read above and are read again right before the spawn. Another
+                // look here would ask for the numbers that have no time.
+                gated: !undated,
                 codex_rights: None,
             },
         ) {
@@ -777,6 +815,7 @@ impl Manager {
         ) {
             return Ok(Attempt::GiveUp("billing_route".into()));
         }
+        launch.gated = true;
         // The saved account stays the role's preference; the binding's
         // account is used, as a manual resume uses it.
         launch.saves_account = false;
@@ -793,6 +832,7 @@ impl Manager {
             duty: duty.map(|(role, _)| role.to_owned()),
             route,
             line: line.is_some(),
+            undated,
         });
         let receipt = duty.map(|(_, receipt)| {
             role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
@@ -949,6 +989,7 @@ impl Manager {
                 duty: duty.map(|(role, _)| role.to_owned()),
                 route: route_key(&account),
                 line: false,
+                undated: false,
             };
             let resume =
                 if exact.resume_supported && pick.selected.tuple.client == exact.binding.client {
@@ -992,6 +1033,7 @@ impl Manager {
                                 duty: duty.map(|(role, _)| role.to_owned()),
                                 route: route_key(&account),
                                 line: false,
+                                undated: false,
                             }),
                             recovery_receipt: duty.map(|(_, receipt)| receipt),
                             recovery_op_id: Some(op_id),

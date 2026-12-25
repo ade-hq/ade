@@ -472,6 +472,22 @@ fn classify(
     Ok(policy.switch(cause).then_some(cause))
 }
 
+/// Whether the agent worked or stood idle in `generation` when adehq was restarted. One that a
+/// limit, a ceiling or a share had stopped keeps waiting: a restart is no way round them. The
+/// episode's own cause does not tell, since it stays when a later generation meets its limit.
+pub(crate) fn ran_before_restart(
+    store: &Store,
+    episode: &Episode,
+    generation: u64,
+) -> Result<bool> {
+    let terminal = &episode.terminal_id;
+    Ok(episode.cause == RecoveryCause::Reboot
+        && !store.recovery_mark(terminal, generation)?.at_limit
+        && store
+            .claude_generation(terminal, generation)?
+            .is_some_and(|adapter| !adapter.stopped_by_plan()))
+}
+
 /// An unexpected nonzero or signaled exit. An unknown status stays undecided.
 fn crashed(status: Option<&ExitStatus>) -> bool {
     match status {

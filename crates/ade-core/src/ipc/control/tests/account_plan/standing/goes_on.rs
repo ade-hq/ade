@@ -1,0 +1,369 @@
+//! Agents that go on after a restart of adehq although the client does not say when its numbers
+//! were given (docs/contracts/accounts.md 4.4).
+use super::*;
+use claude_answers::Limits;
+
+/// A client of that kind. It stays in its folder after the answer, as one that can be renewing the
+/// sign-in does, until it is let go.
+struct Undated {
+    five_hour: (u64, i64),
+    goes: AtomicBool,
+    asked: AtomicUsize,
+}
+
+impl Undated {
+    fn install(core: &mut Core, five_hour: (u64, i64)) -> Arc<Self> {
+        let client = Arc::new(Self {
+            five_hour,
+            goes: AtomicBool::new(false),
+            asked: AtomicUsize::new(0),
+        });
+        let (send, launches) = mpsc::channel();
+        core.launches = launches;
+        let double = client.clone();
+        core.machine.register_program(
+            core.root.path().canonicalize().unwrap().join("bin/claude"),
+            Arc::new(move |ctx: ProcCtx, args| {
+                let words: Vec<_> = args.iter().map(String::as_str).collect();
+                match words.as_slice() {
+                    ["--version"] => ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap(),
+                    ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                        let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                        let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
+                                            "configDirectory": home.map(PathBuf::from)});
+                        ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    }
+                    ["--safe-mode", ..] => double.answers(&ctx),
+                    _ => {
+                        let session = args
+                            .windows(2)
+                            .find(|arg| matches!(arg[0].as_str(), "--session-id" | "--resume"))
+                            .unwrap()[1]
+                            .clone();
+                        let launch = Launch {
+                            pid: ctx.pid(),
+                            env: ctx.environment().clone(),
+                            session,
+                            args,
+                            input_bytes: Default::default(),
+                        };
+                        send.send(launch).unwrap();
+                        while let Ok(Event::Input(_) | Event::Tick | Event::Resize(_)) =
+                            ctx.next_event(true, BOUND)
+                        {}
+                    }
+                }
+            }),
+        );
+        client
+    }
+
+    fn answers(&self, ctx: &ProcCtx) {
+        let Some(request) = claude_answers::request(ctx) else {
+            return;
+        };
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let limits = Limits {
+            given: now(),
+            five_hour: self.five_hour,
+            seven_day: None,
+        };
+        let (good, mut kept) = limits.told();
+        kept.as_object_mut().unwrap().remove("fetchedAtMs");
+        claude_answers::keep(ctx, kept);
+        claude_answers::reply(ctx, &request, good);
+        while !self.goes.load(Ordering::SeqCst) && ctx.sleep(Duration::from_millis(20)).is_ok() {}
+    }
+
+    /// Its client leaves. An ordered stop of the core would wait for it.
+    fn leaves(&self, core: &Core) {
+        self.goes.store(true, Ordering::SeqCst);
+        assert!(core.service().accounts.folders.wait_idle(BOUND));
+        self.goes.store(false, Ordering::SeqCst);
+    }
+}
+
+/// An idle agent on this account that comes back by itself after these stops.
+async fn idle_role(
+    core: &Core,
+    owner: &mut Client,
+    (project, account): (&str, &Account),
+    key: &str,
+    after: &[&str],
+) -> Role {
+    let (started, launch) = core
+        .launch(owner, project, &account.id, key, "worker")
+        .await;
+    let terminal = started["terminal"].clone();
+    let mut peer = verified_claude(core, &terminal, &launch, false).await;
+    idle(core, &mut peer, &terminal, &launch).await;
+    let role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    allow(owner, &role, "ade", after, 0).await;
+    role
+}
+
+/// The next agent that the core brings back: which one of `roles`, and its new generation.
+async fn comes_back(core: &Core, roles: &[Role]) -> (usize, Role) {
+    let launch = last_launch(core);
+    let known = roles.iter().position(|role| {
+        let resumed = launch.args.iter().any(|arg| arg == "--resume");
+        resumed && role.launch.session == launch.session
+    });
+    let known = known.expect("a session that ran before");
+    let mut terminal = roles[known].terminal.clone();
+    terminal["generation"] = json!(terminal["generation"].as_u64().unwrap() + 1);
+    let peer = verified_claude(core, &terminal, &launch, true).await;
+    let role = Role {
+        id: roles[known].id.clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    (known, role)
+}
+
+/// A field of the recovery of this role that is open.
+fn recovery<T: rusqlite::types::FromSql>(core: &Core, role: &Role, field: &str) -> Option<T> {
+    let open =
+        format!("SELECT {field} FROM recovery_episodes WHERE role_id = ?1 AND closed_at IS NULL");
+    let id = role.id.as_str();
+    core.db().query_row(&open, [id], |row| row.get(0)).ok()?
+}
+
+async fn waits_with(core: &Core, role: &Role, reason: &str) {
+    wait("the recovery to wait", || {
+        (recovery::<String>(core, role, "wait_reason")? == reason).then_some(())
+    })
+    .await;
+}
+
+/// Numbers of ten minutes ago, which show no room by themselves.
+fn old_figures(db: &Connection, account: &Account, reset: i64) {
+    let read_at = now() - 10 * MINUTE;
+    let reading = json!({
+        "source": "claude_usage_control", "read_at": timestamp(read_at), "verdict": "room",
+        "windows": [{"name": "five_hour", "used_percent": 20, "resets_at": timestamp(reset),
+                     "window_minutes": 300, "reached": false}],
+    });
+    let saved = db.execute(
+        "UPDATE account_readings SET reading = ?2, read_at = ?3 WHERE account_id = ?1",
+        params![account.id, reading.to_string(), read_at],
+    );
+    assert_eq!(saved.unwrap(), 1);
+}
+
+/// The core stops, `change` is saved, and the core starts again.
+async fn restarts_after(core: &mut Core, change: impl FnOnce(&Connection)) -> Client {
+    let saved = core.db().path().unwrap().to_owned();
+    stop_core(core);
+    change(&Connection::open(saved).unwrap());
+    let bin = core.root.path().canonicalize().unwrap().join("bin");
+    let settings = core.program_files.as_deref();
+    let next = core.machine.another_instance();
+    let (service, thread) = Core::serve(next, &bin, settings, false, None);
+    core.service = service;
+    core.thread = Some(thread);
+    core.owner().await
+}
+
+/// Event: an update of Claude Code has renamed the field with the time, and adehq is restarted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agents_go_on_after_a_restart_by_numbers_without_a_time() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Undated::install(&mut core, (30, reset));
+    let on = (pair.project.as_str(), &pair.first);
+    let mut roles = Vec::new();
+    for key in ["one", "two"] {
+        roles.push(idle_role(&core, &mut owner, on, key, &["reboot"]).await);
+    }
+    let change = |db: &Connection| old_figures(db, &pair.first, reset);
+    let mut owner = restarts_after(&mut core, change).await;
+    let before = stored(&core, &pair.first)["read_at"].clone();
+
+    // The client is still in the folder when the second one starts.
+    let one = comes_back(&core, &roles).await;
+    let other = comes_back(&core, &roles).await;
+    assert_ne!(one.0, other.0);
+    assert_eq!(client.asked.load(Ordering::SeqCst), 1);
+
+    // Nothing of the answer is stored, and it lets nobody else start.
+    let after = stored(&core, &pair.first);
+    assert_eq!(after["read_at"], before);
+    assert_eq!(after["windows"][0]["used_percent"].as_f64(), Some(20.0));
+    let start = json!({
+        "project_id": pair.project, "role": {"key": "new", "title": "new"},
+        "client": "claude_code", "account_id": pair.first.id, "cwd": {"kind": "project"},
+        "control": {"set": "worker"},
+    });
+    let refused = owner.mutation("agent.start", start, Uuid::now_v7()).await;
+    let reason = &refused["error"]["details"]["reason"];
+    assert_eq!(reason, "vendor_limit_unknown", "{refused}");
+    assert_no_launch(&core);
+    client.leaves(&core);
+}
+
+/// Event: one agent came to its limit and another one was stopped at the ceiling of its account
+/// while the recovery of the last restart still watched them, and adehq is restarted again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_brings_back_no_agent_that_waited_at_a_bound() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Undated::install(&mut core, (30, reset));
+    let (first, second) = (
+        (pair.project.as_str(), &pair.first),
+        (pair.project.as_str(), &pair.second),
+    );
+    let after = &["reboot", "reset"];
+    let roles = [
+        idle_role(&core, &mut owner, first, "limited", after).await,
+        idle_role(&core, &mut owner, first, "works", after).await,
+        idle_role(&core, &mut owner, second, "stopped", after).await,
+    ];
+    under_lock(&core, || {
+        pair.first.reading(&core, 20, reset);
+        pair.second.reading(&core, 20, reset);
+    });
+    core.restart();
+    let _owner = core.owner().await;
+    let mut up = Vec::new();
+    for _ in &roles {
+        up.push(comes_back(&core, &roles).await);
+    }
+    up.sort_by_key(|(known, _)| *known);
+    let mut up: Vec<Role> = up.into_iter().map(|(_, role)| role).collect();
+    for role in &up {
+        wait("the watch of the recovery", || {
+            (recovery::<String>(&core, role, "state")? == "watching").then_some(())
+        })
+        .await;
+    }
+
+    let [limited, works, stopped] = &mut up[..] else {
+        panic!("three agents");
+    };
+    let prompt = json!({"prompt": "Fix the build"});
+    limited.reports("UserPromptSubmit", prompt).await;
+    let cut = json!({"error": "rate_limit"});
+    limited.reports("StopFailure", cut).await;
+    wait("the limit", || {
+        (limited.state(&core) == "at_limit").then_some(())
+    })
+    .await;
+    for role in [works, stopped] {
+        idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    }
+    under_lock(&core, || {
+        let bound = "UPDATE accounts SET limit_ceiling_percent = 50 WHERE id = ?1";
+        assert_eq!(core.db().execute(bound, [&pair.second.id]).unwrap(), 1);
+        pair.second.reading(&core, 60, reset);
+    });
+    check_gates(&core, &pair.project);
+    wait("the stop at the ceiling", || {
+        let runs = terminal_generation(&core, &up[2].terminal, 2).is_some();
+        (!runs).then_some(())
+    })
+    .await;
+
+    client.leaves(&core);
+    // The person has taken the ceiling away meanwhile, and every recovery looks at once.
+    let _owner = restarts_after(&mut core, |db| {
+        old_figures(db, &pair.first, reset);
+        old_figures(db, &pair.second, reset);
+        let none = "UPDATE accounts SET limit_ceiling_percent = NULL";
+        db.execute(none, []).unwrap();
+        let due = "UPDATE recovery_episodes SET due_at = 0 WHERE state = 'waiting'";
+        db.execute(due, []).unwrap();
+    })
+    .await;
+    let (known, _role) = comes_back(&core, &up).await;
+    assert_eq!(known, 1);
+    for role in [&up[0], &up[2]] {
+        waits_with(&core, role, "reading").await;
+        // The recovery is still the one of the first restart.
+        assert_eq!(
+            recovery::<String>(&core, role, "cause").as_deref(),
+            Some("reboot")
+        );
+    }
+    assert_no_launch(&core);
+    client.leaves(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_window_without_a_time_makes_an_agent_wait_for_its_reset() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Undated::install(&mut core, (100, reset));
+    let on = (pair.project.as_str(), &pair.first);
+    let role = idle_role(&core, &mut owner, on, "worker", &["reboot"]).await;
+    let change = |db: &Connection| old_figures(db, &pair.first, reset);
+    let _owner = restarts_after(&mut core, change).await;
+    waits_with(&core, &role, "limit").await;
+    assert_eq!(recovery(&core, &role, "wait_due_at"), Some(reset));
+    assert_no_launch(&core);
+    client.leaves(&core);
+}
+
+/// An agent in adehq's dialogue gets the line only once its session is proved, and the account is
+/// looked at again for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_in_the_dialogue_that_goes_on_this_way_gets_its_line() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let reset = now() + 60 * MINUTE;
+    let client = Undated::install(&mut core, (30, reset));
+    let args = json!({
+        "project_id": pair.project, "client": "claude_code", "managed": true,
+        "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
+        "control": {"set": "worker"},
+    });
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let started = ok(&response).clone();
+    let launch = dialogue.launch();
+    assert_home(&launch, &pair.first);
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(&core, &terminal, &launch, false).await;
+    let mut role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    allow(&mut owner, &role, "ade", &["reboot"], 0).await;
+    let prompt = json!({"prompt": "Fix the build"});
+    role.reports("UserPromptSubmit", prompt).await;
+    wait("the turn", || {
+        (role.state(&core) == "running").then_some(())
+    })
+    .await;
+
+    let change = |db: &Connection| old_figures(db, &pair.first, reset);
+    let _owner = restarts_after(&mut core, change).await;
+    let next = dialogue.launch();
+    assert_resume(&next, &pair.first, &role.launch);
+    role.terminal["generation"] = json!(2);
+    let _peer = verified_claude(&core, &role.terminal, &next, true).await;
+    decided(&core, &role, &["delivered"]).await;
+    assert_eq!(dialogue.told(), 1);
+    client.leaves(&core);
+}
