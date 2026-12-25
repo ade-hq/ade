@@ -10,6 +10,8 @@ echo "parent_env_control_file=$(tr '\0' '\n' < /proc/$PPID/environ | grep -c '^A
 echo "shell_cgroup=$(cat /proc/self/cgroup)"
 ade --json mail inbox
 echo "inbox_exit=$?"
+ade --json --project one mail inbox
+echo "with_project_exit=$?"
 python3 peer.py
 echo "peer_exit=$?"
 "#;

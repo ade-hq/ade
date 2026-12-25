@@ -2813,3 +2813,5 @@ fn a_real_model_answers_a_turn_that_ends_and_is_counted_once() {
         "nothing for the stand-in"
     );
 }
+
+// Probe: starts the real run.
