@@ -64,6 +64,10 @@ function account(label: string, index: number): Common_Account {
 const own = account("Codex 1", 1);
 const planned = account("Codex 2", 2);
 const chosen = account("Codex 3", 3);
+const qwen: Common_Account = {
+  ...account("Qwen 1", 5),
+  client: "qwen_code",
+};
 
 function preview(
   next: Common_Account | null,
@@ -1900,20 +1904,24 @@ async function openPlanForm(
   kind: "new role" | "project agent",
   language: Language,
   scene: Pick<Setup, "previews" | "refusals" | "naming" | "secondPlanRead"> &
-    Pick<Setup, "byClient" | "past" | "planOf" | "planStays">,
+    Pick<Setup, "byClient" | "past" | "planOf" | "planStays"> & {
+      /** An account beside the ones that every such form has. */
+      also?: Common_Account;
+    },
   width = 390,
 ) {
   const words = catalogs[language];
   const single = kind === "project agent";
   await addLateAnswers(page);
+  const { also, ...setup } = scene;
   const view = await open(
     page,
     language,
     width,
     {
-      ...scene,
+      ...setup,
       models,
-      accounts: [own, planned, chosen, claude],
+      accounts: [own, planned, chosen, claude, ...(also ? [also] : [])],
       ...(single
         ? {
             project: { ...teamProject, agent_mode: "single" as const },
@@ -4010,6 +4018,7 @@ test.describe("a picked client", () => {
   }) => {
     const form = await openPlanForm(page, "new role", "ru", {
       previews: byPlan,
+      also: qwen,
       byClient: {
         qwen_code: {
           ...preview(null, "start"),
