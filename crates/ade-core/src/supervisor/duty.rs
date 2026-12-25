@@ -26,8 +26,8 @@ use crate::{
     pick::CAPACITY_BLOCK_MS,
     pty::{RecoveryAttempt as Attempt, SESSION_OPEN},
     store::{
-        AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord, HistoryRow,
-        RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
+        AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
+        HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
     tasks::ended::{account_follows, reset_follows},
     wire::{
@@ -70,6 +70,10 @@ pub(crate) struct Duty {
     /// How often the writer looks at its due episodes.
     pub(crate) tick_ms: i64,
     scan: AtomicBool,
+    /// A terminal ended since the last pass.
+    closed: AtomicBool,
+    /// The accounts that a start was admitted on in the running pass.
+    taken: Mutex<HashSet<String>>,
     ready: AtomicBool,
     running: Mutex<()>,
     /// The proved generations whose line is still on its way (recovery.md, going on with the
@@ -85,6 +89,8 @@ impl Default for Duty {
             retry_ms: 10_000,
             tick_ms: 1_000,
             scan: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            taken: Mutex::default(),
             ready: AtomicBool::new(false),
             running: Mutex::new(()),
             going_on: Mutex::default(),
@@ -96,6 +102,23 @@ impl Duty {
     /// A generation ended: the next tick looks for a qualifying end.
     pub(crate) fn ended(&self) {
         self.scan.store(true, Ordering::Release);
+    }
+
+    /// A terminal ended: what its session held is free, and a wait for it looks again.
+    pub(crate) fn terminal_closed(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn took(&self, account: &str) {
+        let mut taken = self.taken.lock().expect("recovery starts poisoned");
+        taken.insert(account.to_owned());
+    }
+
+    /// Whether a start was admitted on the account in this pass. Starts on one account go one
+    /// pass apart (recovery.md, account eligibility).
+    pub(crate) fn taken(&self, account: &str) -> bool {
+        let taken = self.taken.lock().expect("recovery starts poisoned");
+        taken.contains(account)
     }
 
     fn retry_delay(&self, attempts: u32) -> i64 {
@@ -143,6 +166,23 @@ pub(crate) fn tick(service: &Arc<Service>) {
     let Some(store) = service.store_handle() else {
         return;
     };
+    service
+        .recovery
+        .taken
+        .lock()
+        .expect("recovery starts poisoned")
+        .clear();
+    if service.recovery.closed.swap(false, Ordering::AcqRel) {
+        let woken = look_again_waiting(&mut store.lock().expect("store poisoned"), |_, episode| {
+            matches!(
+                episode.wait_reason.as_deref(),
+                Some(SESSION_OPEN | "busy" | "settling")
+            )
+        });
+        if woken.is_err() {
+            service.trace("recovery.write_failed");
+        }
+    }
     if service.recovery.scan.swap(false, Ordering::AcqRel) {
         let opened = {
             let mut guard = store.lock().expect("store poisoned");
@@ -184,7 +224,7 @@ pub(crate) fn tick(service: &Arc<Service>) {
             }
             EpisodeState::Waiting => {
                 episode.due_at.is_none_or(|due| due <= at)
-                    || newer_evidence(&store.lock().expect("store poisoned"), &episode)
+                    || newer_evidence(service, &store.lock().expect("store poisoned"), &episode)
             }
             EpisodeState::Starting | EpisodeState::Verifying | EpisodeState::Watching => true,
             _ => false,
@@ -204,10 +244,10 @@ pub(crate) fn tick(service: &Arc<Service>) {
     deliver_owner_notices(service, &store);
 }
 
-/// A wait on the account wakes before its due time when the account has a
-/// reading or an edit later than the ones its last attempt judged, and a wait
-/// on a hold when it is lifted (recovery.md, account eligibility).
-fn newer_evidence(store: &Store, episode: &Episode) -> bool {
+/// A wait wakes before its due time when an account of its plan has a reading or
+/// an edit later than the ones its last attempt judged, and a wait on a hold
+/// when it is lifted (recovery.md, account eligibility).
+fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
     // No overload lasts longer than its block: a clock that was ahead has been set back since.
     let latest = now().saturating_add(CAPACITY_BLOCK_MS);
     if episode.wait_reason.as_deref() == Some("model_overloaded")
@@ -218,16 +258,77 @@ fn newer_evidence(store: &Store, episode: &Episode) -> bool {
     let (Some(account), Some(checked)) = (episode.account_id.as_deref(), episode.checked_at) else {
         return false;
     };
-    if episode.wait_reason.as_deref() == Some("account_held") {
-        return matches!(crate::pick::Hold::on(store, account, now()), Ok(None));
-    }
-    if !matches!(
-        episode.wait_reason.as_deref(),
+    let reason = episode.wait_reason.as_deref();
+    let held = reason == Some("account_held");
+    if held {
+        if matches!(crate::pick::Hold::on(store, account, now()), Ok(None)) {
+            return true;
+        }
+    } else if !matches!(
+        reason,
         Some("limit" | "reading" | "gate" | "sign_in" | "sign_in_check" | "model_overloaded")
     ) {
         return false;
+    } else if matches!(store.account(account), Ok(Some(record)) if record.changed_at() > checked) {
+        return true;
     }
-    matches!(store.account(account), Ok(Some(record)) if record.changed_at() > checked)
+    // Another account of the plan, changed since and not known to be full.
+    other_accounts(store, &episode.project_id, account)
+        .iter()
+        .any(|other| {
+            other.changed_at() > checked && service.start_verdict(other) != LimitVerdict::Full
+        })
+}
+
+/// The accounts that the project's plan names, the default ones and the overflow.
+pub(crate) fn plan_accounts(store: &Store, project: &str) -> Vec<String> {
+    let Ok(plan) = store.effective_account_plan(project) else {
+        return Vec::new();
+    };
+    let allowed = plan
+        .plan
+        .allowed
+        .into_iter()
+        .map(|one| one.account.account_id);
+    let overflow = plan.plan.overflow.into_iter().map(|one| one.account_id);
+    allowed.chain(overflow).collect()
+}
+
+/// The other accounts of the plan, where the project moves its agents by itself.
+fn other_accounts(store: &Store, project: &str, own: &str) -> Vec<AccountRecord> {
+    if !matches!(store.moves_by_itself(project), Ok(true)) {
+        return Vec::new();
+    }
+    plan_accounts(store, project)
+        .iter()
+        .filter(|id| *id != own)
+        .filter_map(|id| store.account(id).ok().flatten())
+        .collect()
+}
+
+/// The newest change among those, as an attempt finds them before it picks: only a later one
+/// wakes its wait.
+pub(crate) fn others_changed_at(store: &Store, project: &str, own: &str) -> Option<i64> {
+    other_accounts(store, project, own)
+        .iter()
+        .map(AccountRecord::changed_at)
+        .max()
+}
+
+/// Makes the waiting episodes that `concerns` picks due now: something happened that can give
+/// them room, and no time of it is kept to compare with (recovery.md, account eligibility).
+pub(crate) fn look_again_waiting(
+    store: &mut Store,
+    concerns: impl Fn(&Store, &Episode) -> bool,
+) -> Result<()> {
+    let at = now();
+    for mut episode in store.open_episodes()? {
+        if episode.state == EpisodeState::Waiting && concerns(store, &episode) {
+            episode.due_at = Some(at);
+            write(store, &episode, Vec::new())?;
+        }
+    }
+    Ok(())
 }
 
 fn step(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
@@ -723,6 +824,9 @@ fn advance(
     let (result, seen) = service
         .pty
         .recover_role(service, store, &episode, &op_id, duty);
+    if matches!(result, Attempt::Later) {
+        return Ok(result);
+    }
     let mut guard = store.lock().expect("store poisoned");
     // The outcome belongs to the state this attempt read: its own admission
     // for a start or an admitted failure, the unchanged wait otherwise. Any
@@ -732,7 +836,7 @@ fn advance(
             current.state == EpisodeState::Starting
                 && current.op_id.as_deref() == Some(op_id.as_str())
         }
-        Attempt::Wait { .. } | Attempt::GiveUp(_) | Attempt::Cancel(_) => {
+        Attempt::Wait { .. } | Attempt::GiveUp(_) | Attempt::Cancel(_) | Attempt::Later => {
             current.state == EpisodeState::Waiting && current.attempts == episode.attempts
         }
     };
@@ -744,6 +848,8 @@ fn advance(
     };
     let at = now();
     match &result {
+        // Returned above: nothing of it is written.
+        Attempt::Later => {}
         Attempt::Started { target, .. } => {
             current.state = EpisodeState::Verifying;
             current.target_generation = Some(*target);
@@ -771,9 +877,13 @@ fn advance(
             publish_role(service, store, &episode);
         }
         Attempt::GiveUp(reason) => {
-            finish_failed(service, &mut guard, &mut current, reason, Vec::new(), at)?;
-            drop(guard);
-            publish_role(service, store, &episode);
+            // A due time that changed since this pass read it: somebody gave room while it
+            // judged, so the next pass judges again.
+            if duty.is_some() || current.due_at == episode.due_at {
+                finish_failed(service, &mut guard, &mut current, reason, Vec::new(), at)?;
+                drop(guard);
+                publish_role(service, store, &episode);
+            }
         }
         Attempt::Cancel(reason) => {
             finish_cancelled(service, &mut guard, &mut current, reason, at)?;
@@ -875,7 +985,7 @@ pub(crate) fn duty_relaunch(
         // writer; a newer account reading or an owner change wakes it sooner.
         if let Some(due) = episode.due_at
             && due > now()
-            && !newer_evidence(&guard, &episode)
+            && !newer_evidence(service, &guard, &episode)
         {
             return Err(conflict(
                 "recovery_waiting",
@@ -904,7 +1014,8 @@ pub(crate) fn duty_relaunch(
             result: Some(result),
             ..
         } => Ok(result),
-        Attempt::Started { result: None, .. } => Err(crate::ipc::internal()),
+        // A duty's request is never passed over.
+        Attempt::Started { result: None, .. } | Attempt::Later => Err(crate::ipc::internal()),
         Attempt::Wait { reason, until, .. } => Err(conflict(
             "recovery_waiting",
             true,

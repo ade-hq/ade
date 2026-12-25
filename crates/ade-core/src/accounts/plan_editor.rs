@@ -106,6 +106,10 @@ impl Service {
             .replace_account_plan(project, args.revision, plan)
             .map_err(plan_error)?;
         if saved.revision != args.revision {
+            crate::supervisor::duty::look_again_waiting(store, |_, episode| {
+                episode.project_id == project
+            })
+            .map_err(store_error)?;
             let settings = store.project_accounts(project).map_err(store_error)?;
             self.hub
                 .publish(SubscriptionData::AccountProjectUpdated { settings }, None);

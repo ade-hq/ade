@@ -1,0 +1,493 @@
+//! A person gives a waiting agent room, and its wait looks at once, not at its next time. Starts on
+//! one account go one look apart (docs/contracts/recovery.md, account eligibility).
+use ade_platform::Signal;
+
+use super::{
+    holds::{hold, lift, store},
+    *,
+};
+use crate::pty::tests_hook;
+
+/// Farther than any case waits: only a look that something brought comes this soon.
+const RESET: i64 = 10 * 60 * 1000;
+
+fn core(tick: u32) -> Core {
+    let config = format!(
+        "recovery_confirm_ms = 60000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n\
+         recovery_tick_ms = {tick}\n"
+    );
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        &config,
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    // The idle report starts a gate check of its own, and the cases check the gates themselves.
+    core.service().pty.test_queue_turn_gates();
+    core
+}
+
+/// Writes under the store's lock, later than every look made before the call.
+fn later<T>(core: &Core, write: impl FnOnce() -> T) -> T {
+    std::thread::sleep(Duration::from_millis(2));
+    let store = store(core);
+    let _held = store.lock().unwrap();
+    write()
+}
+
+fn read(core: &Core, account: &Account, percent: u8) {
+    later(core, || account.reading(core, percent, now() + RESET));
+}
+
+/// What its client says about the account.
+fn says(core: &Core, account: &Account, state: &str) {
+    let stored = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1), updated_at = ?2
+                  WHERE id = ?3";
+    let changed = later(core, || {
+        core.db()
+            .execute(stored, params![state, now(), account.id])
+            .unwrap()
+    });
+    assert_eq!(changed, 1);
+}
+
+fn ceiling(core: &Core, account: &Account, percent: u8) {
+    let set = "UPDATE accounts SET limit_ceiling_percent = ?1 WHERE id = ?2";
+    let set = core.db().execute(set, params![percent, account.id]);
+    assert_eq!(set.unwrap(), 1);
+}
+
+/// An idle agent that goes on after a reset.
+struct Agent {
+    started: Value,
+    launch: Launch,
+    _peer: Client,
+}
+
+async fn agent(
+    core: &Core,
+    owner: &mut Client,
+    (project, account): (&str, &Account),
+    key: &str,
+) -> Agent {
+    let (started, launch) = core
+        .launch(owner, project, &account.id, key, "worker")
+        .await;
+    counted(&launch);
+    let mut peer = verified_claude(core, &started["terminal"], &launch, false).await;
+    idle(core, &mut peer, &started["terminal"], &launch).await;
+    let policy = json!({"role_id":started["role"]["id"], "on_reboot":false, "on_crash":false,
+        "on_reset":true, "authority":"ade", "expect_revision":0});
+    ok(&owner.req("role.recovery.set", policy).await);
+    Agent {
+        started,
+        launch,
+        _peer: peer,
+    }
+}
+
+/// The session's record says what its answer used, so the project has a share of the account.
+fn counted(launch: &Launch) {
+    let path = transcript(launch);
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let answer = &mut lines[1]["message"];
+    answer["id"] = json!("answer");
+    answer["usage"] = json!({"input_tokens": 100, "output_tokens": 100});
+    fs::write(path, format!("{}\n{}\n", lines[0], lines[1])).unwrap();
+}
+
+/// The role's open wait: its reason, what it last judged and the attempts admitted.
+type Row = (String, Option<i64>, i64);
+
+fn wait_of(core: &Core, agent: &Agent) -> Option<Row> {
+    let row = "SELECT wait_reason, checked_at, attempts FROM recovery_episodes
+               WHERE role_id = ?1 AND closed_at IS NULL AND state = 'waiting'
+                 AND wait_reason IS NOT NULL";
+    let id = agent.started["role"]["id"].as_str().unwrap();
+    let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+    core.db().query_row(row, [id], read).ok()
+}
+
+async fn waits_because(core: &Core, agent: &Agent, reason: &str) -> Row {
+    wait(reason, || {
+        wait_of(core, agent).filter(|row| row.0 == reason)
+    })
+    .await
+}
+
+/// The account of the agents is used up, the gate stops them, and they wait for its reset.
+async fn at_its_limit(core: &Core, project: &str, account: &Account, agents: &[&Agent]) {
+    read(core, account, 100);
+    check_gates(core, project);
+    for agent in agents {
+        waits_because(core, agent, "limit").await;
+    }
+}
+
+/// The agent's conversation goes on on this account.
+fn goes_on(core: &Core, agent: &Agent, account: &Account) {
+    assert_resume(&last_launch(core), account, &agent.launch);
+}
+
+/// The person saves the project's plan on its screen.
+async fn save_plan(
+    owner: &mut Client,
+    project: &str,
+    auto_move: bool,
+    accounts: &[(&Account, Option<u8>)],
+) {
+    let shown = owner
+        .req("account.plan.get", json!({"project_id":project}))
+        .await;
+    let allowed: Vec<_> = accounts
+        .iter()
+        .map(|(account, share)| {
+            json!({"account_id":account.id, "client":account.client, "spend_cap":null,
+                "limit_share_percent":null, "five_hour_share_percent":share})
+        })
+        .collect();
+    let args = json!({"project_id":project, "revision":ok(&shown)["revision"],
+        "plan":{"auto_move":auto_move, "allowed":allowed, "overflow":[]}});
+    ok(&owner.req("account.plan.set", args).await);
+}
+
+/// Events: another account of the plan is read with room, somebody signs in on it, or the person
+/// raises its ceiling.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_goes_on_when_another_account_of_its_plan_gets_room() {
+    for event in ["reading", "sign_in", "ceiling"] {
+        let core = core(50);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        match event {
+            "reading" => read(&core, &pair.second, 100),
+            "sign_in" => says(&core, &pair.second, "signed_out"),
+            _ => {
+                ceiling(&core, &pair.second, 50);
+                read(&core, &pair.second, 60);
+            }
+        }
+        let on = (pair.project.as_str(), &pair.first);
+        let agent = agent(&core, &mut owner, on, "worker").await;
+        at_its_limit(&core, &pair.project, &pair.first, &[&agent]).await;
+        assert_no_launch(&core);
+
+        match event {
+            "reading" => read(&core, &pair.second, 20),
+            "sign_in" => says(&core, &pair.second, "signed_in"),
+            _ => {
+                let raised = json!({"account_id":pair.second.id, "limit_ceiling_percent":null});
+                ok(&owner.req("account.update", raised).await);
+            }
+        }
+        goes_on(&core, &agent, &pair.second);
+    }
+}
+
+/// Events: the person adds an account with room to the plan, or raises the project's share of the
+/// account that the agent stopped on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_goes_on_when_the_person_saves_a_plan_with_room() {
+    for event in ["added", "share"] {
+        let core = core(50);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let project = pair.project.as_str();
+        let (first, second) = (&pair.first, &pair.second);
+        let added = event == "added";
+        if added {
+            plan(&core, project, &[(first, None)], &[], true);
+        } else {
+            read(&core, second, 100);
+            plan(
+                &core,
+                project,
+                &[(first, Some(50)), (second, None)],
+                &[],
+                true,
+            );
+        }
+        let agent = agent(&core, &mut owner, (project, first), "worker").await;
+        if added {
+            at_its_limit(&core, project, first, &[&agent]).await;
+        } else {
+            read(&core, first, 60);
+            check_gates(&core, project);
+            wait("the wait at the share", || wait_of(&core, &agent)).await;
+        }
+        assert_no_launch(&core);
+
+        save_plan(&mut owner, project, true, &[(first, None), (second, None)]).await;
+        goes_on(&core, &agent, if added { second } else { first });
+    }
+}
+
+/// Event: the agent's account has room again while the project is paused, and later the person
+/// lifts the pause.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_of_a_paused_project_goes_on_when_the_pause_is_lifted() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    read(&core, &pair.second, 100);
+    let on = (pair.project.as_str(), &pair.first);
+    let agent = agent(&core, &mut owner, on, "worker").await;
+    at_its_limit(&core, &pair.project, &pair.first, &[&agent]).await;
+    core.pause_project(&pair.project);
+    read(&core, &pair.first, 20);
+    waits_because(&core, &agent, "project_paused").await;
+
+    for paused in [true, false] {
+        let shown = owner.req("pick.policy.get", json!({})).await;
+        let mut policy = ok(&shown)["policy"].clone();
+        if !paused {
+            let projects = policy["projects"].as_object_mut().unwrap();
+            assert!(projects.remove(&pair.project).is_some(), "{shown}");
+        }
+        let args = json!({"policy":policy, "expected_revision":ok(&shown)["revision"]});
+        ok(&owner
+            .mutation("pick.policy.replace", args, Uuid::now_v7())
+            .await);
+        if paused {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_no_launch(&core);
+        }
+    }
+    goes_on(&core, &agent, &pair.first);
+}
+
+/// Event: the other account is on hold, and the person lifts the hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_goes_on_when_the_hold_of_another_account_is_lifted() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let on = (pair.project.as_str(), &pair.first);
+    let agent = agent(&core, &mut owner, on, "worker").await;
+    let held = hold(&core, &pair.project, &pair.second).await;
+    at_its_limit(&core, &pair.project, &pair.first, &[&agent]).await;
+    assert_no_launch(&core);
+
+    lift(&core, &pair.project, &held).await;
+    goes_on(&core, &agent, &pair.second);
+}
+
+/// Event: a plain terminal has the agent's conversation open, and then its program ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_for_an_open_conversation_goes_on_when_its_terminal_ends() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    read(&core, &pair.second, 100);
+    let on = (pair.project.as_str(), &pair.first);
+    let agent = agent(&core, &mut owner, on, "worker").await;
+    at_its_limit(&core, &pair.project, &pair.first, &[&agent]).await;
+    let args = json!({"cwd":{"kind":"project","project_id":pair.project}});
+    let opened = owner
+        .mutation("terminal.create", args, Uuid::now_v7())
+        .await;
+    let tab = ok(&opened)["terminal"]["id"].as_str().unwrap().to_owned();
+    let changed = core.db().execute(
+        "UPDATE terminals SET shell_program = 'claude', shell_args = json_array('--resume', ?1)
+         WHERE id = ?2",
+        params![agent.launch.session, tab],
+    );
+    assert_eq!(changed.unwrap(), 1);
+    read(&core, &pair.first, 20);
+    waits_because(&core, &agent, "session_open").await;
+    assert_no_launch(&core);
+
+    tests_hook::tree(&core.service().pty, &tab)
+        .signal(Signal::Terminate)
+        .unwrap();
+    goes_on(&core, &agent, &pair.first);
+}
+
+/// Event: two projects share a subscription, and it is read with room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waits_of_two_projects_both_go_on_on_their_shared_account() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let other = core.project("other");
+    let third =
+        Account::register(&core, &mut owner, "third", AccountClient::ClaudeCode, false).await;
+    read(&core, &third, 20);
+    let shared = [(&third, None), (&pair.second, None)];
+    plan(&core, &other, &shared, &[], true);
+    read(&core, &pair.second, 100);
+    let on = (pair.project.as_str(), &pair.first);
+    let mine = agent(&core, &mut owner, on, "worker").await;
+    let theirs = agent(&core, &mut owner, (&other, &third), "worker").await;
+    at_its_limit(&core, &pair.project, &pair.first, &[&mine]).await;
+    at_its_limit(&core, &other, &third, &[&theirs]).await;
+
+    read(&core, &pair.second, 20);
+    let mut sessions = [(); 2].map(|()| {
+        let next = last_launch(&core);
+        assert_home(&next, &pair.second);
+        next.session
+    });
+    let mut stopped = [mine.launch.session.clone(), theirs.launch.session.clone()];
+    sessions.sort();
+    stopped.sort();
+    assert_eq!(sessions, stopped);
+}
+
+/// Events: readings that come by themselves and give the waiting agent nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reading_that_gives_no_room_brings_no_second_look() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    read(&core, &pair.second, 100);
+    let on = (pair.project.as_str(), &pair.first);
+    let agent = agent(&core, &mut owner, on, "worker").await;
+    at_its_limit(&core, &pair.project, &pair.first, &[&agent]).await;
+    let looks = || tokio::time::sleep(Duration::from_secs(1));
+
+    // Full: nothing to look at.
+    looks().await;
+    let (_, judged, _) = waits_because(&core, &agent, "limit").await;
+    read(&core, &pair.second, 100);
+    looks().await;
+    assert_eq!(wait_of(&core, &agent).unwrap().1, judged);
+
+    // Below its limit and at the person's ceiling: one look finds that out.
+    ceiling(&core, &pair.second, 50);
+    read(&core, &pair.second, 60);
+    let again = wait("the look", || {
+        let (_, at, _) = wait_of(&core, &agent)?;
+        (at != judged).then_some(at)
+    })
+    .await;
+    looks().await;
+    assert_eq!(wait_of(&core, &agent).unwrap().1, again);
+    assert_no_launch(&core);
+}
+
+/// Event: the person stops an agent that waits, and then an account gets room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_the_person_stopped_is_not_started_again() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    read(&core, &pair.second, 100);
+    let on = (pair.project.as_str(), &pair.first);
+    let agent = agent(&core, &mut owner, on, "worker").await;
+    at_its_limit(&core, &pair.project, &pair.first, &[&agent]).await;
+    let stop = json!({"role_id":agent.started["role"]["id"], "expect_generation":1,
+        "grace_ms":0});
+    ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
+
+    read(&core, &pair.second, 20);
+    save_plan(
+        &mut owner,
+        &pair.project,
+        true,
+        &[(&pair.second, None), (&pair.first, None)],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_no_launch(&core);
+}
+
+/// The time between two looks in the cases that count them.
+const LOOK: u32 = 3000;
+
+/// Three agents that wait at the limit of the first account while the second is full.
+async fn three_at_their_limit(core: &Core, owner: &mut Client) -> (Pair, [Agent; 3]) {
+    let pair = Pair::claude(core, owner, false).await;
+    read(core, &pair.second, 100);
+    let on = (pair.project.as_str(), &pair.first);
+    let agents = [
+        agent(core, owner, on, "one").await,
+        agent(core, owner, on, "two").await,
+        agent(core, owner, on, "three").await,
+    ];
+    let all = agents.each_ref();
+    at_its_limit(core, &pair.project, &pair.first, &all).await;
+    (pair, agents)
+}
+
+/// Event: the account that three agents wait for is read with room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agents_waiting_on_one_account_start_one_look_apart() {
+    let core = core(LOOK);
+    let mut owner = core.owner().await;
+    let (pair, agents) = three_at_their_limit(&core, &mut owner).await;
+    let before = agents.each_ref().map(|agent| wait_of(&core, agent));
+
+    read(&core, &pair.first, 20);
+    assert_home(&last_launch(&core), &pair.first);
+    // The two that were passed over used no attempt, and their rows stand as they were.
+    let unchanged = agents.iter().zip(&before).filter(|(agent, before)| {
+        let stands = wait_of(&core, agent);
+        stands.is_some() && stands == **before
+    });
+    assert_eq!(unchanged.count(), 2, "{before:?}");
+    for _ in 0..2 {
+        assert_home(&last_launch(&core), &pair.first);
+    }
+    let db = core.db();
+    let mut admitted = db
+        .prepare("SELECT at FROM recovery_history WHERE kind = 'attempt' ORDER BY at")
+        .unwrap();
+    let at: Vec<i64> = admitted
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(at.len(), 3, "{at:?}");
+    let apart = i64::from(LOOK / 2);
+    assert!(at.windows(2).all(|two| two[1] - two[0] >= apart), "{at:?}");
+}
+
+/// Event: the same, and the first start fills the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_passed_over_says_why_it_waits_when_nothing_is_left() {
+    let core = core(LOOK);
+    let mut owner = core.owner().await;
+    let (pair, agents) = three_at_their_limit(&core, &mut owner).await;
+
+    read(&core, &pair.first, 20);
+    assert_home(&last_launch(&core), &pair.first);
+    read(&core, &pair.first, 100);
+    tokio::time::sleep(Duration::from_millis(u64::from(LOOK) * 2 + 1000)).await;
+    assert_no_launch(&core);
+    let waiting = agents.iter().filter_map(|agent| wait_of(&core, agent));
+    let why: Vec<_> = waiting.map(|(reason, _, tried)| (reason, tried)).collect();
+    assert_eq!(why.len(), 2, "{why:?}");
+    assert!(why.iter().all(|one| *one == ("limit".into(), 0)), "{why:?}");
+}
+
+/// Event: the recovery finds that nothing allows the agent to go on, and before it writes that, the
+/// person gives its account back to the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_saved_while_the_recovery_gives_up_is_heard() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let project = pair.project.as_str();
+    let (first, second) = (&pair.first, &pair.second);
+    let both = [(first, None), (second, None)];
+    plan(&core, project, &both, &[], false);
+    let agent = agent(&core, &mut owner, (project, first), "worker").await;
+    at_its_limit(&core, project, first, &[&agent]).await;
+
+    // A later reading brings a look at a plan without the account, held once it has judged.
+    plan(&core, project, &[(second, None)], &[], false);
+    let role = agent.started["role"]["id"].as_str().unwrap();
+    let gate = core.service().pty.park_attempt_of(role);
+    read(&core, first, 100);
+    assert!(gate.parks_within(BOUND), "waiting for the recovery's look");
+    save_plan(&mut owner, project, false, &both).await;
+    gate.open();
+
+    waits_because(&core, &agent, "limit").await;
+    read(&core, first, 20);
+    goes_on(&core, &agent, first);
+}

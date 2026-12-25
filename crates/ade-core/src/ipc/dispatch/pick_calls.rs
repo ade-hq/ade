@@ -15,7 +15,7 @@ use crate::{
     store::{
         Change, Completion, OperationProgress, OperationRecord, Store, StoreError, hash_arguments,
     },
-    supervisor::{Service, now, timestamp},
+    supervisor::{Service, duty, now, timestamp},
     wire::{
         JsonObject,
         accounts::parse_limit_timestamp,
@@ -54,6 +54,10 @@ pub(super) fn dispatch(
                 &call.args,
             );
             service.publish_pauses(store, &paused);
+            // A pause lifted or a rule changed can let a waiting agent go on.
+            if reply.is_ok() {
+                duty::look_again_waiting(store, |_, _| true).map_err(|_| internal())?;
+            }
             reply
         }
         Request::PickHoldList(call) => {
@@ -390,13 +394,18 @@ fn lift(
         by: actor(caller)?,
         at: timestamp(at),
     });
-    complete(
+    let reply = complete(
         receipt,
         store,
         &args.project_id,
         object(json!({"hold":hold})),
         &[Change::LiftPickHold(&hold, at)],
-    )
+    )?;
+    duty::look_again_waiting(store, |store, episode| {
+        duty::plan_accounts(store, &episode.project_id).contains(&args.account_id)
+    })
+    .map_err(|_| internal())?;
+    Ok(reply)
 }
 
 fn record(
