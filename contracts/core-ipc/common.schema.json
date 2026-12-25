@@ -2783,7 +2783,7 @@
         "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
         "session_id": { "oneOf": [{ "$ref": "#/$defs/AdapterVendorSessionId" }, { "type": "null" }] },
         "model": { "type": ["string", "null"], "maxLength": 200 },
-        "local_engine": { "description": "Engine on this computer. Absent when execution location is unknown.", "type": "string", "minLength": 1 },
+        "local_engine": { "description": "Engine launched here by adehq or on the server chosen by the person. Omitted for other usage.", "type": "string", "minLength": 1 },
         "hour": { "$ref": "#/$defs/Timestamp" },
         "tokens": { "$ref": "#/$defs/AdapterTokens" },
         "cost_usd_estimate": { "description": "The agent CLI's own estimate, never computed by ADE.", "type": ["number", "null"], "minimum": 0 },

@@ -7,13 +7,12 @@ const text = strings.usage.local;
 
 export function LocalUsage(props: {
   rows: readonly Common_UsageLocalRow[] | undefined;
-  showUnknown?: boolean;
 }) {
   return (
     <Show when={props.rows?.length}>
       <section class="usage-under" data-local-usage aria-label={text.title}>
         <h3>{text.title}</h3>
-        <p class="muted">{text.noCharge}</p>
+        <p class="muted">{text.costNotCounted}</p>
         <ul class="usage-local-rows">
           <For each={props.rows}>
             {(row) => (
@@ -34,9 +33,6 @@ export function LocalUsage(props: {
             )}
           </For>
         </ul>
-        <Show when={props.showUnknown}>
-          <p class="muted">{text.otherLocation}</p>
-        </Show>
       </section>
     </Show>
   );

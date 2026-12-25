@@ -1376,10 +1376,10 @@ test.describe("local model usage in Spending", () => {
       await openCore(page, "section=resources&by=model", {
         spend: localAndPaidUsage,
       });
-      const local = page.getByRole("region", { name: "На этом компьютере" });
+      const local = page.getByRole("region", { name: "Локальные модели" });
       await expect(local).toContainText("Ollama Fork");
       await expect(local).toContainText("ollama/qwen3-coder");
-      await expect(local).toContainText("Без платы за токены");
+      await expect(local).toContainText("Стоимость не считается");
       await expect(local.locator("[data-price]")).toHaveCount(0);
       await expect(page.locator(".usage-spend-table tbody")).toContainText(
         "claude-fake",

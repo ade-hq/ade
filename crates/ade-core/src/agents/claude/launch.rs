@@ -283,7 +283,8 @@ impl LaunchPlan {
         Self::build_for(request, env, at, None)
     }
 
-    /// Record the exact OpenCode provider/model for a launch on this computer before saving it.
+    /// Record the exact OpenCode provider/model before saving a launch on an engine adehq
+    /// started here or a server explicitly chosen by the person.
     pub fn record_local_model(&mut self, engine: &str, model: &str) -> io::Result<()> {
         if self.generation.binding.client != AccountClient::OpenCode2
             || engine.trim().is_empty()

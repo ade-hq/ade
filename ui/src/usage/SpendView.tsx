@@ -198,10 +198,7 @@ function Breakdown(props: {
                       <PartRows rows={result().unallocated} by={asked().by} />
                     </ul>
                   </Show>
-                  <LocalUsage
-                    rows={result().local}
-                    showUnknown={hasRows(result())}
-                  />
+                  <LocalUsage rows={result().local} />
                   <Show when={missingLaunches(result().coverage) > 0}>
                     <p class="muted">
                       {strings.usage.list([
@@ -734,10 +731,7 @@ export function SpendView(props: {
                     >
                       <SpendMatrix matrix={matrix()} result={result()} />
                     </Show>
-                    <LocalUsage
-                      rows={result().local}
-                      showUnknown={hasRows(result())}
-                    />
+                    <LocalUsage rows={result().local} />
                     <Coverage coverage={result().coverage} wide={props.wide} />
                   </>
                 )}
@@ -809,10 +803,7 @@ export function SpendView(props: {
                     wide={props.wide}
                   />
                 </Show>
-                <LocalUsage
-                  rows={result().local}
-                  showUnknown={hasRows(result())}
-                />
+                <LocalUsage rows={result().local} />
                 <Coverage coverage={result().coverage} wide={props.wide} />
               </>
             );

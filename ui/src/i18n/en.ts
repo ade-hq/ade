@@ -5252,9 +5252,8 @@ export const en = {
         "Counted tokens and API list-price equivalents. Select a column title to sort projects.",
     },
     local: {
-      title: "On this computer",
-      noCharge: "No API charge",
-      otherLocation: "Execution location is unknown for the other usage.",
+      title: "Local models",
+      costNotCounted: "Cost is not counted",
     },
     taskKindSpend: {
       title: "Task kinds",
