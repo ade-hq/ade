@@ -12,17 +12,19 @@ mod suite;
 mod acl;
 
 use std::fs::{self, File};
+use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::process::Command;
 
-use ade_platform::{EnvSource, ShellKind, UserId};
+use ade_platform::{CaseSensitivity, EnvSource, PlatformError, ShellKind, UserId};
 use suite::harness::{Env, bounded, native_own_paths};
+use windows_sys::Win32::Foundation::{ERROR_PRIVILEGE_NOT_HELD, ERROR_SHARING_VIOLATION};
 use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
 use windows_sys::Win32::Security::{CONTAINER_INHERIT_ACE, OBJECT_INHERIT_ACE};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL,
+    FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, READ_CONTROL,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_EXPAND_SZ, RegDeleteKeyValueW, RegSetKeyValueW,
@@ -255,6 +257,106 @@ fn windows_junctions() {
             paths.ensure_private_dir(&in_link).is_err(),
             "a junction is refused"
         );
+    });
+}
+
+#[test]
+fn windows_rename_directory_links() {
+    bounded("windows_rename_directory_links", || {
+        let env = native_own_paths("windows_rename_directory_links");
+        let paths = &env.platform.paths;
+        let target = env.dir.join("target");
+        fs::create_dir(&target).expect("target");
+        fs::write(target.join("file"), b"kept").expect("target file");
+        let id = paths.file_id(&target).expect("target identity");
+        let from = env.dir.join("link");
+        let to = env.dir.join("renamed");
+        let check_rename = || {
+            paths.durable_rename(&from, &to).expect("rename link");
+            assert!(!from.exists());
+            assert_eq!(paths.file_id(&target).expect("original target"), id);
+            assert_eq!(paths.file_id(&to).expect("link target"), id);
+            assert_eq!(fs::read(target.join("file")).expect("file"), b"kept");
+        };
+
+        let text = target.to_str().expect("UTF-8");
+        let plain = text.strip_prefix(r"\\?\").unwrap_or(text);
+        let status = Command::new("cmd.exe")
+            .current_dir(&env.dir)
+            .args(["/d", "/c", "mklink", "/J", "link", plain])
+            .status()
+            .expect("mklink");
+        assert!(status.success());
+        check_rename();
+        let meta = fs::symlink_metadata(&to).expect("junction metadata");
+        assert!(ade_platform::is_junction(&to, &meta).expect("junction"));
+        fs::remove_dir(&to).expect("remove junction");
+
+        match paths.link_directory(&target, &from) {
+            Ok(()) => {
+                check_rename();
+                assert!(fs::symlink_metadata(&to).expect("symlink").is_symlink());
+                writeln!(std::io::stdout(), "Directory symbolic link renamed").expect("log");
+            }
+            Err(PlatformError::Io { source, .. })
+                if source.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD as i32) =>
+            {
+                writeln!(
+                    std::io::stdout(),
+                    "Cannot create directory symlink: {source}"
+                )
+                .expect("log");
+            }
+            Err(error) => panic!("create directory symlink: {error}"),
+        }
+    });
+}
+
+#[test]
+fn windows_rename_requires_shared_write_and_delete() {
+    bounded("windows_rename_requires_shared_write_and_delete", || {
+        let env = native_own_paths("windows_rename_requires_shared_write_and_delete");
+        let paths = &env.platform.paths;
+        let from = env.dir.join("file");
+        let to = env.dir.join("renamed");
+        fs::write(&from, b"kept").expect("file");
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&from)
+            .expect("reader");
+        assert!(paths.sync_file(&reader).is_err(), "writing is denied");
+        assert!(matches!(
+            paths.durable_rename(&from, &to),
+            Err(PlatformError::Io { op: "open the rename source", source })
+                if source.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+        ));
+        assert_eq!(fs::read(&from).expect("original"), b"kept");
+        assert!(!to.exists());
+        drop(reader);
+        paths
+            .durable_rename(&from, &to)
+            .expect("rename after close");
+        assert_eq!(fs::read(&to).expect("moved"), b"kept");
+    });
+}
+
+#[test]
+fn windows_case_probe_preserves_an_existing_file() {
+    bounded("windows_case_probe_preserves_an_existing_file", || {
+        let env = native_own_paths("windows_case_probe_preserves_an_existing_file");
+        let probe = env
+            .dir
+            .join(format!(".ade-case-probe-{}", std::process::id()));
+        fs::write(&probe, b"kept").expect("existing file");
+        assert_eq!(
+            env.platform
+                .paths
+                .case_sensitivity(&env.dir)
+                .expect("probe"),
+            CaseSensitivity::Unknown
+        );
+        assert_eq!(fs::read(probe).expect("existing file"), b"kept");
     });
 }
 
