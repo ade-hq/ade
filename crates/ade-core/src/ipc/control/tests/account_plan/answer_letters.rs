@@ -7,13 +7,14 @@
 use super::*;
 
 struct Team {
-    core: Core,
     owner: Client,
     project: String,
     account: String,
     pm: Value,
     launch: Launch,
     peer: Client,
+    /// Last, so it stops once the connections above have closed.
+    core: Core,
 }
 
 impl Team {
@@ -160,7 +161,7 @@ async fn silent(core: &Core, role: &str) {
     assert!(letters.is_empty(), "{letters:?}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cut_off_command_is_told_of_the_yes_in_one_letter_and_its_repeat_asks_nothing_again() {
     let mut team = Team::new().await;
     let args = team.lead("lead");
@@ -188,7 +189,7 @@ async fn a_cut_off_command_is_told_of_the_yes_in_one_letter_and_its_repeat_asks_
     team.told(1).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cut_off_command_is_told_of_the_no_in_one_letter() {
     let mut team = Team::new().await;
     let (command, approval) = team.asks("lead").await;
@@ -203,7 +204,7 @@ async fn a_cut_off_command_is_told_of_the_no_in_one_letter() {
     assert!(letter.contains("unless the owner asks you to"), "{letter}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_that_still_waits_gets_the_answer_and_no_letter() {
     let mut team = Team::new().await;
     for (key, decision, state) in [("yes", "approve", "approved"), ("no", "deny", "denied")] {
@@ -228,7 +229,7 @@ async fn a_command_that_still_waits_gets_the_answer_and_no_letter() {
 
 /// The moment of the press, held still: the answer is there, and the command has not come back for
 /// it yet. From here it either dies, and the letter goes, or comes back, and none does.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_cut_off_at_the_press_gets_the_letter_or_the_answer_and_never_both() {
     let mut team = Team::new().await;
     let (command, approval) = team.asks("dies").await;
@@ -246,7 +247,7 @@ async fn a_command_cut_off_at_the_press_gets_the_letter_or_the_answer_and_never_
     team.told(1).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_yes_that_expires_unused_is_told_once() {
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
@@ -271,7 +272,7 @@ async fn a_yes_that_expires_unused_is_told_once() {
     team.told(2).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_core_restart_between_the_answer_and_the_letter_still_tells_once() {
     let mut team = Team::new().await;
     // The command is still there at the press, so the core has not written yet.
@@ -285,7 +286,7 @@ async fn a_core_restart_between_the_answer_and_the_letter_still_tells_once() {
     told(&team.core, &role, 1).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_requests_of_one_agent_get_a_letter_each() {
     let mut team = Team::new().await;
     let (first, one) = team.asks("lead-a").await;
@@ -299,7 +300,7 @@ async fn two_requests_of_one_agent_get_a_letter_each() {
     assert!(letters[1].contains("did not allow your request: agent.start (lead-b)"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_letter_quotes_the_command_of_the_wait() {
     let mut team = Team::new().await;
     let cut = format!("ade agent start c --why '{}…", "x".repeat(100));
@@ -327,7 +328,7 @@ async fn the_letter_quotes_the_command_of_the_wait() {
     assert!(letters[2].contains(&cut));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_decision_says_how_the_agent_comes_to_read_the_letter() {
     let mut team = Team::new().await;
     let mut asked = Vec::new();
@@ -387,7 +388,7 @@ fn last_launch_of(core: &Core, what: &str) -> Launch {
         .unwrap_or_else(|_| panic!("the {what} agent started again"))
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_agent_that_stands_idle_is_not_woken_by_the_letter() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let launches = fake_codex(&core);
