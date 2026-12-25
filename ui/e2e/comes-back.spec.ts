@@ -14,6 +14,8 @@ import {
   addControlCore,
   ago,
   ahead,
+  mainAccount,
+  nightAccount,
   roles,
   teamId,
   terminals,
@@ -35,6 +37,9 @@ const stopped: Common_Terminal = {
     at: ago(10),
   },
   agent: { ...source.agent!, state: "ended", state_since: ago(10) },
+  accounts: [
+    { client: "claude_code", account_id: nightAccount, resolved_by: "role" },
+  ],
 };
 
 const recovery = (own: Partial<Common_RoleRecovery>): Common_RoleRecovery => ({
@@ -70,6 +75,15 @@ const cases = [
   {
     name: "held",
     own: recovery({ waiting: "project_paused", next_check_at: ahead(5) }),
+    color: "--warn",
+  },
+  {
+    name: "sign-in",
+    own: recovery({
+      waiting: "sign_in",
+      waiting_account_id: mainAccount,
+      next_check_at: null,
+    }),
     color: "--warn",
   },
   {
@@ -198,7 +212,7 @@ async function openCore(page: Page, own: Common_RoleRecovery, url: string) {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
-for (const width of [390, 1440] as const)
+for (const width of [800, 1440] as const)
   for (const language of ["ru", "en"] as const)
     for (const { name, own, color } of cases)
       test(
@@ -240,7 +254,7 @@ for (const width of [390, 1440] as const)
           };
           await page.setViewportSize({
             width,
-            height: width === 390 ? 844 : 900,
+            height: width === 800 ? 600 : 900,
           });
           await page.addInitScript(
             (value) => localStorage.setItem("ade.ui.language.v1", value),
@@ -285,7 +299,7 @@ for (const width of [390, 1440] as const)
           await frame(page, "card");
 
           // The list of projects, on a phone a page of its own (ADE-763).
-          if (width === 390) await open("/");
+          if (width < 1000) await open("/");
           const line = page.locator(
             `.project-item[data-project-id="${teamId}"] .project-item-state`,
           );
@@ -296,6 +310,7 @@ for (const width of [390, 1440] as const)
                 starting: agentState.starting,
                 waiting: words.control.recovery.comesBack.short,
                 held: agentState.ended,
+                "sign-in": agentState.ended,
                 failed: agentState.ended,
               }[name]
             }`,
