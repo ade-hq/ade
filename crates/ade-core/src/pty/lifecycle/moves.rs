@@ -1326,7 +1326,7 @@ impl Manager {
                             check_history(&account)?;
                             Ok(Some(account))
                         })
-                    } else if stays {
+                    } else if stays && generation == 0 {
                         Err(unsupported("no_resume"))
                     } else {
                         Ok(None)
