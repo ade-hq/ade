@@ -161,6 +161,16 @@ export function Dropdown<T extends string>(props: {
     });
   };
 
+  /** Marks the edges of the list that hide rows; the row there fades. */
+  const mark = () => {
+    if (!list) return;
+    // Less than this hidden is the list's own padding and no row.
+    const sliver = 6;
+    const below = list.scrollHeight - list.clientHeight - list.scrollTop;
+    list.toggleAttribute("data-more-start", list.scrollTop > sliver);
+    list.toggleAttribute("data-more-end", below > sliver);
+  };
+
   const reveal = (index: number) => {
     const option = list?.querySelector<HTMLElement>(
       `#${CSS.escape(optionId(index))}`,
@@ -170,15 +180,23 @@ export function Dropdown<T extends string>(props: {
     const top = list.getBoundingClientRect().top + list.clientTop;
     const bottom = top + list.clientHeight;
     const row = option.getBoundingClientRect();
+    // A row is revealed clear of the fade of an edge with more beyond it.
+    const fade =
+      Number.parseFloat(
+        getComputedStyle(list).getPropertyValue("--dropdown-fade"),
+      ) || 0;
+    const above = index > 0 ? fade : 0;
+    const under = index < props.options.length - 1 || props.tail ? fade : 0;
     // An option brings the heading of its group, which may be a warning, where
     // both have room.
     const group = option.closest(".dropdown-group")?.getBoundingClientRect();
     const start =
-      group && row.bottom - group.top <= list.clientHeight
+      group && row.bottom - group.top <= list.clientHeight - above - under
         ? group.top
         : row.top;
-    if (start < top) list.scrollTop += start - top;
-    else if (row.bottom > bottom) list.scrollTop += row.bottom - bottom;
+    if (start < top + above) list.scrollTop += start - top - above;
+    else if (row.bottom > bottom - under)
+      list.scrollTop += row.bottom - bottom + under;
   };
   const moveTo = (index: number) => {
     setActive(index);
@@ -203,19 +221,24 @@ export function Dropdown<T extends string>(props: {
       button.scrollIntoView({ block: "center", inline: "nearest" });
     }
     position();
-    const revealFrame = requestAnimationFrame(() => reveal(active()));
+    const revealFrame = requestAnimationFrame(() => {
+      reveal(active());
+      mark();
+    });
     let positionFrame: number | undefined;
     const schedulePosition = () => {
       if (positionFrame !== undefined) return;
       positionFrame = requestAnimationFrame(() => {
         positionFrame = undefined;
         position();
+        mark();
       });
     };
     const observer = new ResizeObserver(schedulePosition);
     observer.observe(root);
     observer.observe(button);
     observer.observe(popup);
+    if (list) observer.observe(list);
     // Font swaps can also move the field without resizing it.
     document.fonts.addEventListener("loadingdone", schedulePosition);
     const follow = (event: Event) => {
@@ -233,6 +256,15 @@ export function Dropdown<T extends string>(props: {
       window.removeEventListener("scroll", follow, true);
     };
   });
+  // A list that changes while open may keep its size and hide other rows.
+  createEffect(
+    () => [open(), props.options] as const,
+    ([shown]) => {
+      if (!shown) return;
+      const frame = requestAnimationFrame(mark);
+      return () => cancelAnimationFrame(frame);
+    },
+  );
   const close = (focus = true) => {
     if (!open()) return;
     setOpen(false);
@@ -464,6 +496,7 @@ export function Dropdown<T extends string>(props: {
           role="listbox"
           aria-label={props.label}
           tabindex="-1"
+          onScroll={mark}
         >
           <For each={groups()}>
             {(group) => {
