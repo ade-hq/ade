@@ -479,6 +479,10 @@ pub(in crate::ipc) fn local(
             binding.session = Some(digest);
         }
     }
+    eprintln!(
+        "ADE848 hello pid={pid} scheme={scheme:?} kind={:?} role={:?} set={:?}",
+        principal.kind, principal.role_id, principal.set
+    );
     Ok((principal, binding))
 }
 
