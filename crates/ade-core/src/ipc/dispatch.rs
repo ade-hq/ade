@@ -444,14 +444,13 @@ impl Service {
                 }
                 Ok(Request::AdapterPromptContext(request)) if call.agents => {
                     let args = &request.args;
-                    let context = binding
-                        .admits_generation(&args.terminal_id, args.generation)
-                        .then(|| {
-                            let knows_step = call.features.strictness;
-                            self.pty
-                                .prompt_context(self, args, binding.peer_parent, knows_step)
-                        })
-                        .unwrap_or_default();
+                    let context = if binding.admits_generation(&args.terminal_id, args.generation) {
+                        let knows_step = call.features.strictness;
+                        self.pty
+                            .prompt_context(self, args, binding.peer_parent, knows_step)
+                    } else {
+                        Default::default()
+                    };
                     let (step, delivery) = context.step.unzip();
                     let result = object(crate::wire::agents::PromptContextResult {
                         phone: context.phone,
