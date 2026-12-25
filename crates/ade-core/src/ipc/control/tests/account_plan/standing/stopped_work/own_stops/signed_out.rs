@@ -55,6 +55,7 @@ async fn an_agent_whose_left_account_signs_out_before_its_reset_goes_on_at_once(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_left_account_is_signed_out_after_its_reset_goes_on_on_the_other() {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    can_be_asked(&pair.first);
     works_again(&core);
     past_reset(&core, reset, || {
         says(&core, &pair.first, "signed_out");

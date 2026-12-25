@@ -127,6 +127,7 @@ async fn written_off_once(core: &Core) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_try_at_a_share_stop_says_that_stop_again() {
     let mut at = stopped_at(Bound::Share, 5000, false).await;
+    can_be_asked(&at.pair.first);
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
     written_off_once(&at.core).await;
@@ -141,6 +142,7 @@ async fn a_failed_try_at_a_share_stop_says_that_stop_again() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_try_that_shows_no_session_says_that_stop_again() {
     let mut at = stopped_at(Bound::Share, 1000, false).await;
+    can_be_asked(&at.pair.first);
     ends_at_its_start(&at.core, Some(1));
     at.reset_passes().await;
     written_off_once(&at.core).await;
@@ -151,6 +153,7 @@ async fn a_try_that_shows_no_session_says_that_stop_again() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_try_that_does_not_start_says_that_stop_again() {
     let at = stopped_at(Bound::Share, 5000, false).await;
+    can_be_asked(&at.pair.first);
     past_reset(&at.core, at.reset, || {}).await;
     let launch_lock = at.core.service().before_launch(&at.pair.first.id);
     {
@@ -204,6 +207,7 @@ async fn tries_before_the_reset_keep_the_reason_and_its_time() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_try_at_a_vendor_limit_says_the_limit_again() {
     let mut at = stopped_at(Bound::Vendor, 5000, false).await;
+    can_be_asked(&at.pair.first);
     assert_eq!(at.record["reason"], "at_limit", "{}", at.record);
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
@@ -232,6 +236,7 @@ async fn a_try_at_a_vendor_limit_cut_by_a_restart_says_the_limit_again() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_try_after_the_reset_was_told_tells_nothing_more() {
     let mut at = stopped_at(Bound::Vendor, 5000, false).await;
+    can_be_asked(&at.pair.first);
     under_lock(&at.core, || {
         let told = "UPDATE task_assignments
              SET worker_ended = json_set(worker_ended, '$.wait_over', json('true'))
@@ -251,6 +256,7 @@ async fn a_failed_try_after_the_reset_was_told_tells_nothing_more() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_try_of_an_agent_without_an_account_says_so_again() {
     let mut at = stopped_at(Bound::NoAccount, 5000, false).await;
+    can_be_asked(&at.pair.first);
     assert_eq!(at.record["reason"], "no_account", "{}", at.record);
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
@@ -386,6 +392,7 @@ async fn a_recovery_that_gives_up_says_the_stop_and_promises_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_that_gives_up_without_a_client_says_the_stop() {
     let mut at = stopped_at(Bound::Share, 5000, false).await;
+    can_be_asked(&at.pair.first);
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
     written_off_once(&at.core).await;
@@ -405,6 +412,7 @@ async fn a_recovery_that_gives_up_without_a_client_says_the_stop() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_time_learnt_after_a_failed_try_follows_into_the_record() {
     let mut at = stopped_at(Bound::Share, 5000, false).await;
+    can_be_asked(&at.pair.first);
     ends_at_its_start(&at.core, None);
     at.reset_passes().await;
     written_off_once(&at.core).await;
