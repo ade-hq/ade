@@ -165,7 +165,7 @@ test("a connection cut without a sign is replaced; until then a press is not los
   await expect.poll(() => open.length, { timeout: 20_000 }).toBe(1);
   expect(open[0]).not.toBe(old);
 
-  await test.step("no press while the line shows", async () => {
+  await test.step("a press while the line shows", async () => {
     await task.fill("typed-under-the-line");
     await hide(page);
     await link(request, "cut=silent");
@@ -173,13 +173,14 @@ test("a connection cut without a sign is replaced; until then a press is not los
     await expect(line(page)).toHaveAttribute("data-core", "connecting", {
       timeout: 10_000,
     });
-    await expect(create).toBeDisabled();
+    await create.click();
+    await expect(form).toContainText("No connection to the adehq core");
     await expect(line(page)).toHaveCount(0, { timeout: 20_000 });
-    await expect(create).toBeEnabled();
+    await expect(form).not.toContainText("No connection to the adehq core");
     await expect(task).toHaveValue("typed-under-the-line");
   });
 
-  // The press on the dead link was not sent again by the page.
+  // Neither press was sent again by the page.
   await expect(
     panel.locator('li.core-worktree[data-task^="typed-"]'),
   ).toHaveCount(0);
