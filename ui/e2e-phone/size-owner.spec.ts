@@ -61,13 +61,13 @@ async function pair(
     colorScheme: "dark",
   });
   const page = await context.newPage();
-  const offered = new URL(link);
   if (overLink) {
+    const offered = new URL(link);
     const fields = new URLSearchParams(offered.hash.slice(1));
     fields.set("r", new URL(fixture.relay).origin);
     offered.hash = fields.toString();
-  }
-  await page.goto(offered.href);
+    await page.goto(offered.href);
+  } else await page.goto(link);
   await expect(page).toHaveURL(`${fixture.origin}/`);
   await page
     .locator("#projects .project-item")

@@ -1041,13 +1041,14 @@ fn a_connection_takes_the_terminal_size_from_the_one_it_replaced_unless_a_deskto
         device_id: Some(uuid::Uuid::now_v7().to_string()),
         ..local.clone()
     };
-    // Each seat is a connection with one control attachment, stream 1. It may take the place
-    // of an older connection before it attaches.
-    let seat = |principal: &Principal, older: Option<u64>| {
+    // A connection may take the place of older ones before it attaches. Each has at most one
+    // control attachment, stream 1.
+    let arrive = |older: &[u64]| {
         let (connection, _) = service.hub.attach_with_features(false, false);
-        if let Some(older) = older {
-            service.hub.replace(&[older], connection);
-        }
+        service.hub.replace(older, connection);
+        connection
+    };
+    let attach = |connection, principal: &Principal| {
         service
             .pty
             .attach(
@@ -1064,6 +1065,10 @@ fn a_connection_takes_the_terminal_size_from_the_one_it_replaced_unless_a_deskto
                 principal,
             )
             .expect("attach");
+    };
+    let seat = |principal: &Principal, older: &[u64]| {
+        let connection = arrive(older);
+        attach(connection, principal);
         connection
     };
     let resize = |connection, principal: &Principal, cols, rows, claim: Option<bool>| {
@@ -1090,28 +1095,45 @@ fn a_connection_takes_the_terminal_size_from_the_one_it_replaced_unless_a_deskto
             .clone()
     };
 
-    let desktop = seat(&local, None);
+    let desktop = seat(&local, &[]);
     resize(desktop, &local, 120, 40, None);
-    let first = seat(&phone, None);
+    let first = seat(&phone, &[]);
     resize(first, &phone, 44, 30, Some(true));
     assert_eq!(published(&mut *owner, 3), json!({"cols": 44, "rows": 30}));
 
     // The phone comes back while its first connection is still open. It owns the size at once:
     // the size it asks for reaches the PTY without a claim.
-    let second = seat(&phone, Some(first));
+    let second = seat(&phone, &[first]);
     assert_eq!(published(&mut *owner, 4), json!({"cols": 44, "rows": 30}));
     resize(second, &phone, 60, 20, None);
     assert_eq!(published(&mut *owner, 5), json!({"cols": 60, "rows": 20}));
     // The end of the replaced connection gives the desktop nothing.
-    service.hub.close(first, Fault::SlowConsumer);
+    service.hub.close_replaced_by(second);
+    assert!(!service.hub.is_open(first));
     service.pty.disconnect(service, first);
     assert_eq!(published(&mut *owner, 6), json!({"cols": 60, "rows": 20}));
 
     // Someone uses the desktop, and only then the phone comes back: the desktop keeps the size.
     resize(desktop, &local, 120, 40, Some(true));
-    let third = seat(&phone, Some(second));
+    let third = seat(&phone, &[second]);
     resize(third, &phone, 60, 20, None);
     assert_eq!(published(&mut *owner, 7), json!({"cols": 120, "rows": 40}));
+
+    // The phone has the size and comes back twice in a moment. The connection in the middle ends
+    // before the newest one has attached: it closes nothing that the newest one replaces too, so
+    // the desktop gets nothing and the size waits for the phone.
+    resize(third, &phone, 44, 30, Some(true));
+    let middle = arrive(&[second, third]);
+    let newest = arrive(&[second, third, middle]);
+    service.hub.close_replaced_by(middle);
+    assert!(service.hub.is_open(third), "it is the newest one's to end");
+    service.pty.disconnect(service, middle);
+    assert_eq!(published(&mut *owner, 8), json!({"cols": 44, "rows": 30}));
+    attach(newest, &phone);
+    resize(newest, &phone, 60, 20, None);
+    assert_eq!(published(&mut *owner, 9), json!({"cols": 60, "rows": 20}));
+    service.hub.close_replaced_by(newest);
+    assert!(!service.hub.is_open(third));
 }
 
 #[test]

@@ -327,6 +327,16 @@ impl Hub {
             .is_some_and(|outbox| outbox.replaced_by == Some(by))
     }
 
+    /// Closes the connections whose place `by` still has. One that a later connection has
+    /// replaced meanwhile is that one's to close: its terminals may still pass their size on.
+    pub(crate) fn close_replaced_by(&self, by: ConnectionId) {
+        for outbox in self.lock().connections.values_mut() {
+            if outbox.replaced_by == Some(by) {
+                outbox.close(Fault::SlowConsumer, true);
+            }
+        }
+    }
+
     pub(crate) fn write_abort(&self, id: ConnectionId) -> Arc<Notify> {
         self.lock().connections[&id].abort_write.clone()
     }

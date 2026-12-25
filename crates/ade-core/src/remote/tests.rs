@@ -15,7 +15,9 @@ use ade_platform::{
 };
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl,
-    endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt, presets},
+    endpoint::{
+        Connection, ConnectionError, QuicTransportConfig, RecvStream, SendStream, VarInt, presets,
+    },
 };
 use iroh_relay::server::{RelayConfig, RelayUrls, Server, ServerConfig};
 use serde_json::{Value, json};
@@ -871,6 +873,58 @@ fn a_phones_new_connection_ends_its_older_one_after_a_while_or_with_itself() {
         let bye = second.read().await;
         assert!(since.elapsed() < REPLACED_BOUND, "{:?}", since.elapsed());
         second.refused(&bye, "slow_consumer", 4004).await;
+    });
+}
+
+#[test]
+fn a_replaced_connection_ends_while_the_core_waits_to_write_to_the_new_one() {
+    /// What the phone takes before it reads. A frame beyond it waits in the core's write.
+    const WINDOW: u32 = 1_024;
+    const ANSWERS: u32 = 40;
+
+    runtime().block_on(async {
+        let (_relay, url) = relay().await;
+        let core = Core::start(&url);
+        let mut owner = core.owner().await;
+        let offer = owner.call("remote.pairing_offer", json!({})).await;
+        let (endpoint, secret) = link_parts(offer["result"]["link"].as_str().unwrap());
+        let narrow = QuicTransportConfig::builder()
+            .stream_receive_window(VarInt::from_u32(WINDOW))
+            .build();
+        let phone = Phone {
+            endpoint: Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::custom([url.clone()]))
+                .transport_config(narrow)
+                .bind()
+                .await
+                .unwrap(),
+            core: EndpointAddr::new(EndpointId::from_str(&endpoint).unwrap())
+                .with_relay_url(url.clone()),
+        };
+        let mut pairing = phone.dial().await;
+        pairing.hello("remote-pairing").await;
+        let paired = pairing
+            .call("remote.pair", json!({"secret": secret, "name": "Телефон"}))
+            .await;
+        assert_eq!(paired["ok"], true, "{paired}");
+
+        let mut first = phone.dial().await;
+        first.hello("remote-session").await;
+        let mut second = phone.dial().await;
+        assert_eq!(second.hello("remote-session").await["t"], "welcome");
+        for id in 1..=ANSWERS {
+            second
+                .write(&json!({"t": "req", "id": id, "op": "core.status", "args": {}}))
+                .await;
+        }
+        // Nothing reads the answers until the first connection has got its end.
+        let bye = first.read().await;
+        first.refused(&bye, "slow_consumer", 4004).await;
+        let mut waited = 0;
+        for _ in 0..ANSWERS {
+            waited += second.read().await.to_string().len();
+        }
+        assert!(waited > 2 * WINDOW as usize, "only {waited} bytes waited");
     });
 }
 
