@@ -664,6 +664,25 @@ impl Fixture {
     }
 }
 
+/// How long the fake vLLM server tries to bind the port that the adapter chose.
+const BIND_BOUND: Duration = Duration::from_secs(5);
+
+/// Binds the port that the adapter chose for the fake vLLM server. The adapter finds a free
+/// port, releases it and launches the server, so a test running beside it can hold that port for
+/// a moment (`AddrInUse`); the bind is tried again until `BIND_BOUND`, then fails naming the port.
+fn bind_again(port: u16) -> TcpListener {
+    let deadline = std::time::Instant::now() + BIND_BOUND;
+    loop {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(listener) => return listener,
+            Err(error) if std::time::Instant::now() >= deadline => {
+                panic!("the fake vLLM server could not bind port {port}: {error}")
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
 fn wait_until(mut done: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + BOUND;
     while !done() {
@@ -1198,7 +1217,7 @@ impl Fixture {
                 }
                 let listener = (behaviour == Behaviour::Ready).then(|| {
                     let port: u16 = argument(&args, "--port").parse().unwrap();
-                    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap()
+                    bind_again(port)
                 });
                 let body = json!({"object": "list", "data": [{
                     "id": argument(&args, "--served-model-name"),

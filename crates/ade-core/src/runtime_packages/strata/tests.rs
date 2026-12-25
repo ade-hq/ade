@@ -191,7 +191,7 @@ async fn hosted_strata_packages_stage_select_rollback_and_relocate() {
         Ok(profile.platform)
     );
     println!(
-        "Strata {RELEASE} Control and Inkling {COMPONENT_VERSION} {} {}",
+        "Strata {RELEASE} Control {CONTROL_VERSION} and Inkling {ENGINE_VERSION} {} {}",
         profile.platform, profile.backend
     );
 

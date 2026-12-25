@@ -19,7 +19,8 @@ use super::*;
 use crate::runtime_packages::{
     InstallPhase,
     strata::{
-        ArchiveFormat, ArchivePin, COMPONENT_VERSION, CONTROL_MODULE, ENGINE, Profile, TAR_MARGIN,
+        ArchiveFormat, ArchivePin, CONTROL_MODULE, CONTROL_VERSION, ENGINE, ENGINE_VERSION,
+        Profile, TAR_MARGIN,
     },
 };
 
@@ -412,7 +413,7 @@ impl Fixture {
             "schema_version": 2,
             "id": "strata-inkling",
             "shape": "inkling2",
-            "version": COMPONENT_VERSION,
+            "version": ENGINE_VERSION,
             "platform": config.platform,
             "backend": config.backend,
             "variant": config.variant,
@@ -423,7 +424,7 @@ impl Fixture {
             archive_pin(
                 CONTROL,
                 archive(&[
-                    ("VERSION", COMPONENT_VERSION.as_bytes(), 0o644),
+                    ("VERSION", CONTROL_VERSION.as_bytes(), 0o644),
                     ("strata.py", b"", 0o644),
                     ("strata_control/management.py", b"", 0o644),
                     (python, script.as_bytes(), 0o755),
