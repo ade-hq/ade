@@ -711,6 +711,14 @@ impl Manager {
         let Some(account) = exact.account.clone() else {
             return replace(Attempt::GiveUp("account_policy".into()));
         };
+        // The bound that a move left has reset: the agent goes to an account with room before it
+        // is tried again where the move put it.
+        if duty::left_bound_reset(&store.lock().expect("store poisoned"), episode)
+            .map_err(store_failure)?
+            .is_some_and(|reset| reset <= now())
+        {
+            return replace(wait("limit", None, false));
+        }
         // A hold needs no reading, and its end is known. Its lift wakes the wait.
         let hold = Hold::on(
             &store.lock().expect("store poisoned"),
