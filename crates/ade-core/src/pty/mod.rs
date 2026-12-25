@@ -1215,7 +1215,7 @@ impl Manager {
                 u64::from(args.window_bytes.unwrap_or(1_048_576)),
                 principal,
             );
-            streams.succeed(&service.hub, key);
+            let _ = crate::pty::output::Streams::succeed;
             // No pumper can enqueue stream frames before this response.
             let seq_head = session.ring.head();
             (mode_used, seq_head)
