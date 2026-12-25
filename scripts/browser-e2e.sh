@@ -14,6 +14,9 @@ if [[ ${1:-} == --pull-image ]]; then
   esac
 fi
 
+# ADE-751, a probe, never merged: a browser job runs one file.
+if [[ -z ${ADE_PLAYWRIGHT_CONFIG:-} ]]; then set -- "$1" --repeat-each=3 accounts-search; fi
+
 # ADE_PLAYWRIGHT_CONFIG picks another suite: scripts/desktop-e2e.sh runs the second browser of its
 # LAN run (ui/e2e-lan) through this script.
 config=${ADE_PLAYWRIGHT_CONFIG:-ui/playwright.config.ts}
