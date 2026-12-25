@@ -651,6 +651,37 @@ impl Bench {
         Self::start_with(answers, None)
     }
 
+    /// The same scratch project and provider, with a new core and connection.
+    fn restart(self) -> Self {
+        let Self {
+            core,
+            link,
+            _provider,
+            provider_url,
+            client,
+            root,
+            home,
+            account,
+            account_home,
+            _scratch,
+        } = self;
+        drop(core);
+        drop(link);
+        let (core, link) = Core::start(&root, scratch_home(&root), None);
+        Self {
+            core,
+            link,
+            _provider,
+            provider_url,
+            client,
+            root,
+            home,
+            account,
+            account_home,
+            _scratch,
+        }
+    }
+
     /// `content`: settings of the person's own in the environment of their shell.
     fn start_with(answers: Vec<Value>, content: Option<Value>) -> Self {
         let mut bench = Self::without_account(answers, content);
@@ -2799,6 +2830,14 @@ fn only_the_private_server_gets_the_key_and_the_tool_keeps_the_owners_proxy() {
     }
     let started = bench.link.write("agent.start", args);
     assert!(!has_the_key(&started.to_string()));
+    bench.until(
+        "the keyed server received the turn or refused it",
+        |bench| !bench.requests("BLUE").is_empty() || bench.tab(&project)["state"] == "exited",
+    );
+    assert!(
+        !bench.requests("BLUE").is_empty(),
+        "the server accepted the key"
+    );
     bench.finished(&project, "BLUE", 2);
     assert!(
         project.path.join("tool-ok").exists(),
@@ -2836,6 +2875,142 @@ fn on_own_server(project: &Project, url: &str, model: &str) -> Value {
 
 #[test]
 #[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
+    let mut bench = Bench::start(vec![says("BLUE", "BLUE", FEW), says("GREEN", "GREEN", FEW)]);
+    let project = bench.project("local-resume");
+    let features = [&FEATURES[..], &["account_plan", "pick", "window_close"]].concat();
+    let mut owner = Link::open_with(&bench.core.platform, &features).unwrap();
+    let saved = owner.read("account.plan.get", json!({"project_id": project.id}));
+    owner.write(
+        "account.plan.set",
+        json!({
+            "project_id": project.id, "revision": saved["revision"],
+            "plan": {"auto_move": true, "overflow": [], "allowed": [{
+                "account_id": bench.account, "client": "open_code2", "spend_cap": null,
+                "limit_share_percent": null, "five_hour_share_percent": null
+            }]}
+        }),
+    );
+    let (mut server, url) = model_server(&bench, None);
+    let args = on_own_server(&project, &url, "chosen");
+    bench.link.write("agent.start", args);
+    bench.finished(&project, "BLUE", 1);
+    let session = bench.session(&project);
+    let first = bench.role(&project);
+    let generation = bench.tab(&project)["generation"].clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = listener.local_addr().unwrap();
+    drop(listener);
+    let refusal = bench.link.ask(
+        "agent.relaunch",
+        json!({
+            "role_id": first["id"], "expect_generation": generation,
+            "session": "new", "client": "open_code2",
+            "local": {"address": format!("http://{target}/v1"), "model": "chosen"},
+            "handover": {"note": "skip", "confirm": true}
+        }),
+        Some(Uuid::now_v7()),
+    );
+    assert_eq!(
+        refusal["error"]["details"]["reason"], "local_server",
+        "{refusal}"
+    );
+    assert_eq!(bench.tab(&project)["generation"], generation);
+    assert_eq!(bench.state(&project), "waiting_input");
+
+    owner.read("core.set_close_behavior", json!({"behavior":"stop"}));
+    let close = owner.write("core.prepare_window_close", json!({}));
+    assert_eq!(close["failures"], json!([]), "{close}");
+    assert_eq!(close["stopped"][0]["role_id"], first["id"], "{close}");
+    bench = bench.restart();
+    drop(owner);
+    let restored = bench.tab(&project);
+    assert_eq!(restored["state"], "exited", "{restored}");
+    assert_eq!(restored["generation"], generation);
+    assert_eq!(restored["agent"]["session"]["id"], session);
+    assert_eq!(bench.role(&project)["local"], first["local"]);
+    assert_eq!(bench.sent().len(), 1, "no request at restore");
+    let resume = bench.resume_args(&project, "Reply with GREEN", json!({}));
+    let resumed = bench
+        .link
+        .ask("agent.relaunch", resume, Some(Uuid::now_v7()));
+    assert_eq!(
+        resumed["ok"], true,
+        "local resume bypasses the plan: {resumed}"
+    );
+    bench.finished(&project, "GREEN", 1);
+    assert_eq!(bench.session(&project), session);
+    assert_eq!(bench.role(&project)["local"]["id"], first["local"]["id"]);
+    assert_eq!(bench.tab(&project)["accounts"], json!([]));
+    assert_eq!(bench.sent()[1]["model"], "chosen");
+
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    bench.types(&project, "Reply again");
+    bench.types(&project, "\r");
+    bench.until("the unavailable server leaves the role standing", |bench| {
+        bench.tab(&project)["state"] == "exited"
+    });
+    let stopped = bench.tab(&project);
+    assert_eq!(stopped["agent"]["last_error"], "local_server", "{stopped}");
+    assert_eq!(stopped["agent"]["limit"], Value::Null);
+    assert_eq!(stopped["accounts"], json!([]));
+    assert_eq!(
+        bench.sent().len(),
+        2,
+        "no fallback request on the plan's account"
+    );
+    let resume = bench.resume_args(&project, "Try once more", json!({}));
+    let refused = bench
+        .link
+        .ask("agent.relaunch", resume, Some(Uuid::now_v7()));
+    assert_eq!(
+        refused["error"]["details"]["reason"], "local_server",
+        "{refused}"
+    );
+    assert_eq!(bench.tab(&project)["generation"], stopped["generation"]);
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
+fn a_project_agent_cannot_send_a_turn_to_another_provider() {
+    let mut bench = Bench::without_account(
+        vec![says("BLUE", "BLUE", FEW), says("GREEN", "GREEN", FEW)],
+        None,
+    );
+    let project = bench.project("local-project-agent");
+    fs::write(
+        project.path.join("opencode.json"),
+        json!({"agents": {"plan": {"model": "anthropic/another-model"}}}).to_string(),
+    )
+    .unwrap();
+    let (_server, url) = model_server(&bench, None);
+    bench
+        .link
+        .write("agent.start", on_own_server(&project, &url, "chosen"));
+    bench.finished(&project, "BLUE", 1);
+    bench.presses(&project, "\x1b[Z", "Plan");
+    bench.types(&project, "Answer GREEN");
+    bench.types(&project, "\r");
+    bench.until(
+        "the project agent answers or its turn is refused",
+        |bench| !bench.requests("GREEN").is_empty() || bench.tab(&project)["state"] == "exited",
+    );
+    let requests = bench.sent();
+    assert!(requests.iter().all(|request| request["model"] == "chosen"));
+    if requests.len() == 1 {
+        let stopped = bench.tab(&project);
+        assert!(stopped["agent"]["last_error"].is_string(), "{stopped}");
+        tell("The project agent's turn was refused");
+    } else {
+        bench.finished(&project, "GREEN", 1);
+        tell("The project agent used the chosen model");
+        bench.stop(&project);
+    }
+}
+
+#[test]
+#[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
 fn an_accountless_role_gets_its_answer_from_the_chosen_server_and_model() {
     let mut bench = Bench::without_account(vec![says("BLUE", "BLUE from my server", FEW)], None);
     let project = bench.project("own-server");
@@ -2854,7 +3029,11 @@ fn an_accountless_role_gets_its_answer_from_the_chosen_server_and_model() {
     mixed["by_plan"] = json!(true);
     let refused = bench.link.ask("agent.start", mixed, Some(Uuid::now_v7()));
     assert_eq!(refused["error"]["details"]["reason"], "local_selection");
-    bench.link.write("agent.start", args);
+    let started = bench.link.ask("agent.start", args, Some(Uuid::now_v7()));
+    assert_eq!(
+        started["ok"], true,
+        "the chosen server must start: {started}"
+    );
     bench.finished(&project, "BLUE", 1);
     let role = bench.role(&project);
     assert_eq!(role["local"]["model"], "chosen");

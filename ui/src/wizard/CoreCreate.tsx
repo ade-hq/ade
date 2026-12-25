@@ -21,6 +21,8 @@ import {
   createModelOptions,
   heldModelOptions,
 } from "../clients/ModelPicker";
+import { SettingsSwitch } from "../components/SettingsSwitch";
+import { LocalServerField } from "../core/LocalServerField";
 import { createClientChoice, type ClientChoice } from "../clients/ClientChoice";
 import { ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
@@ -171,6 +173,7 @@ function AgentRow(props: {
   introduction: Introduced | null;
   control: boolean;
   pick: AgentPick;
+  busy: boolean;
   onPick: (patch: Partial<AgentPick>) => void;
   /** An added role can leave the team again. */
   onRemove?: () => void;
@@ -183,6 +186,11 @@ function AgentRow(props: {
   open?: boolean;
 }) {
   const [open, setOpen] = createSignal(untrack(() => props.open === true));
+  const [local, setLocal] = createSignal(
+    untrack(() => Boolean(props.pick.local)),
+  );
+  const source = strings.terminal.single.local.source;
+  const initial = untrack(() => props.pick.local);
   const ids = {
     fields: createUniqueId(),
     client: createUniqueId(),
@@ -195,7 +203,7 @@ function AgentRow(props: {
       () => props.actions,
       () =>
         // A closed row that starts Codex now still says what Codex will ask.
-        open() || (props.now && props.pick.client === "codex")
+        !local() && (open() || (props.now && props.pick.client === "codex"))
           ? {
               client: props.pick.client,
               account_id: props.pick.account || undefined,
@@ -233,9 +241,11 @@ function AgentRow(props: {
       >
         <ClientName client={props.pick.client}>
           <span>
-            {`${strings.accounts.clients[props.pick.client]}, ${
-              modelName(props.pick.model.trim()) || text.modelDefault
-            }, ${accountLabel()}`}
+            {local()
+              ? [source, props.pick.local?.model].filter(Boolean).join(" · ")
+              : `${strings.accounts.clients[props.pick.client]}, ${
+                  modelName(props.pick.model.trim()) || text.modelDefault
+                }, ${accountLabel()}`}
           </span>
         </ClientName>
       </span>
@@ -266,76 +276,114 @@ function AgentRow(props: {
           )}
         </Show>
       </span>
-      <HooksQuestion live={options} />
+      <Show when={!local()}>
+        <HooksQuestion live={options} />
+      </Show>
       <div id={ids.fields} class="wizard-agent-fields" hidden={!open()}>
-        <div class="single-agent-field">
-          <label for={ids.client}>{text.client}</label>
-          <Dropdown
-            id={ids.client}
-            label={text.client}
-            value={props.pick.client}
-            options={props.choice.options(props.pick.client)}
-            onChange={(client) =>
-              props.onPick({ client, account: "", model: "", effort: "" })
-            }
-          />
-        </div>
-        <div class="single-agent-field">
-          <label for={ids.account}>{text.account}</label>
-          <Dropdown
-            id={ids.account}
-            label={text.account}
-            value={props.pick.account}
-            options={[
-              { value: "", label: text.launchOrder },
-              ...own().map((account) => ({
-                value: account.id,
-                label: account.label,
-                hint: accountHint(account),
-              })),
-            ]}
-            onChange={(account) => props.onPick({ account })}
-          />
-          <Show when={own().length === 0}>
-            <p class="role-hint">
-              {text.problem.noAccount(
-                strings.accounts.clients[props.pick.client],
-              )}
-            </p>
-            <button
-              id={ids.add}
-              type="button"
-              class="ov-button wizard-add"
-              onClick={() => {
-                setSettingUp(props.pick.client);
-                focusOn(ids.setup);
-              }}
-            >
-              {text.setup.add}
-            </button>
-          </Show>
-        </div>
-        <Show when={setup()}>
-          <ClientSetup
-            id={ids.setup}
-            client={props.pick.client}
-            actions={props.actions}
-            onClose={() => {
-              setSettingUp(null);
-              focusOn(own().length === 0 ? ids.add : ids.account);
-            }}
-          />
-        </Show>
-        <Show when={props.pick.client} keyed>
-          {(_client) => (
-            <ModelPicker
-              live={options}
-              model={props.pick.model}
-              effort={props.pick.effort}
-              onModel={(model) => props.onPick({ model, effort: "" })}
-              onEffort={(effort) => props.onPick({ effort })}
-            />
+        <Show when={props.choice.local()}>
+          {(support) => (
+            <>
+              <SettingsSwitch
+                label={source}
+                checked={local()}
+                disabled={props.busy}
+                onChange={(enabled) => {
+                  setLocal(enabled);
+                  props.onPick({
+                    local: enabled ? { address: "", model: "" } : undefined,
+                    client: "open_code2",
+                    account: "",
+                    model: "",
+                    effort: "",
+                  });
+                }}
+              />
+              <Show when={local()}>
+                <LocalServerField
+                  support={support()}
+                  initial={initial}
+                  client={() => props.actions?.localServerClient?.()}
+                  busy={props.busy}
+                  change={(choice) =>
+                    props.onPick({
+                      local: choice ?? { address: "", model: "" },
+                    })
+                  }
+                />
+              </Show>
+            </>
           )}
+        </Show>
+        <Show when={!local()}>
+          <div class="single-agent-field">
+            <label for={ids.client}>{text.client}</label>
+            <Dropdown
+              id={ids.client}
+              label={text.client}
+              value={props.pick.client}
+              options={props.choice.options(props.pick.client)}
+              onChange={(client) =>
+                props.onPick({ client, account: "", model: "", effort: "" })
+              }
+            />
+          </div>
+          <div class="single-agent-field">
+            <label for={ids.account}>{text.account}</label>
+            <Dropdown
+              id={ids.account}
+              label={text.account}
+              value={props.pick.account}
+              options={[
+                { value: "", label: text.launchOrder },
+                ...own().map((account) => ({
+                  value: account.id,
+                  label: account.label,
+                  hint: accountHint(account),
+                })),
+              ]}
+              onChange={(account) => props.onPick({ account })}
+            />
+            <Show when={own().length === 0}>
+              <p class="role-hint">
+                {text.problem.noAccount(
+                  strings.accounts.clients[props.pick.client],
+                )}
+              </p>
+              <button
+                id={ids.add}
+                type="button"
+                class="ov-button wizard-add"
+                onClick={() => {
+                  setSettingUp(props.pick.client);
+                  focusOn(ids.setup);
+                }}
+              >
+                {text.setup.add}
+              </button>
+            </Show>
+          </div>
+          <Show when={setup()}>
+            <ClientSetup
+              id={ids.setup}
+              client={props.pick.client}
+              actions={props.actions}
+              onClose={() => {
+                setSettingUp(null);
+                focusOn(own().length === 0 ? ids.add : ids.account);
+              }}
+            />
+          </Show>
+          <Show when={props.pick.client} keyed>
+            {(_client) => (
+              <ModelPicker
+                live={options}
+                model={props.pick.model}
+                effort={props.pick.effort}
+                onModel={(model) => props.onPick({ model, effort: "" })}
+                onEffort={(effort) => props.onPick({ effort })}
+              />
+            )}
+          </Show>
         </Show>
         <Show
           when={props.introduction}
@@ -543,7 +591,11 @@ export function CoreAgentsStep(props: {
     form: createUniqueId(),
   };
   const accounts = props.hold(() => props.accounts?.list() ?? []);
-  const choice = createClientChoice(() => props.accounts);
+  const choice = createClientChoice(
+    () => props.accounts,
+    () => true,
+    true,
+  );
   const adding = createMemo(() => draft().adding !== null);
   // The rows follow the mode alone: rebuilt on every change of the draft,
   // they would lose the field being typed in and their open settings.
@@ -607,6 +659,7 @@ export function CoreAgentsStep(props: {
           <For each={team()}>
             {(member) => (
               <AgentRow
+                busy={props.busy}
                 agent={member.key}
                 name={member.name}
                 hint={member.hint}
@@ -628,6 +681,7 @@ export function CoreAgentsStep(props: {
             <For each={draft().added} keyed={false}>
               {(role, index) => (
                 <AgentRow
+                  busy={props.busy}
                   agent={`added-${index}`}
                   name={addedTitle(role())}
                   hint={text.standing(text.reasons[role().reason])}

@@ -95,6 +95,11 @@ struct Snapshot {
     model: Option<Model>,
     /// OpenCode did not say that it has the person's first message.
     unsent: bool,
+    /// Only a person-run server stands the tab on an inference failure. Keep the first
+    /// refusal through the final drain, even if the client retries and reports idle.
+    local: bool,
+    local_failure: Option<&'static str>,
+    partial_reply: bool,
     /// The session the client shows, once it is not the one of the launch.
     shown: Option<String>,
     /// The sessions in which the person did something, in that order, until a look says what they
@@ -360,6 +365,21 @@ impl Monitor {
         Ok(monitor)
     }
 
+    pub(crate) fn watch_local(&self) {
+        self.snapshot
+            .lock()
+            .expect("OpenCode reports poisoned")
+            .local = true;
+    }
+
+    pub(crate) fn failed_locally(&self) -> bool {
+        self.snapshot
+            .lock()
+            .expect("OpenCode reports poisoned")
+            .local_failure
+            .is_some()
+    }
+
     /// Send the person's first message, once the client runs that answers for it and shows it.
     pub(crate) fn send_first(&self, message: String) {
         let _ = self.first.send(message);
@@ -623,6 +643,9 @@ impl Snapshot {
             generation.binding.last_error =
                 Some("OpenCode did not confirm the first message".into());
         }
+        if let Some(reason) = snapshot.local_failure {
+            generation.binding.last_error = Some(reason.into());
+        }
         if let Some(model) = &snapshot.model {
             if generation
                 .session_model
@@ -659,7 +682,11 @@ async fn send_first(
     if let Some(message) = message.recv().await
         && endpoint.prompt(id, &message).await.is_err()
     {
-        snapshot.lock().expect("OpenCode reports poisoned").unsent = true;
+        let mut snapshot = snapshot.lock().expect("OpenCode reports poisoned");
+        snapshot.unsent = true;
+        if snapshot.local {
+            snapshot.local_failure = Some("local_server");
+        }
     }
 }
 
@@ -880,6 +907,27 @@ fn receive_event(
         state.refused = None;
     }
     let shown = state.shown(launch) == id;
+    if state.local && shown && !refused_here && state.local_failure.is_none() {
+        match event["type"].as_str() {
+            Some("session.execution.started") => state.partial_reply = false,
+            Some("session.text.delta" | "session.text.ended") => state.partial_reply = true,
+            Some("session.execution.failed" | "session.step.failed" | "session.error") => {
+                let error = &data["error"];
+                let code = error["code"]
+                    .as_str()
+                    .or_else(|| error["data"]["code"].as_str());
+                state.local_failure = Some(match code {
+                    Some("model_not_found" | "model_load_failed" | "model_not_loaded") => {
+                        "local_load"
+                    }
+                    Some("invalid_api_key" | "authentication_error") => "local_key",
+                    _ if state.partial_reply => "local_turn",
+                    _ => "local_server",
+                });
+            }
+            _ => {}
+        }
+    }
     if by_the_person(event) && state.going_to(launch) != id && valid_id(id) {
         state.opened.push(id.to_owned());
         if !shown {
@@ -1803,6 +1851,46 @@ mod tests {
     }
 
     /// The frames as OpenCode 2.4.1 and 2.5.1 send them, with made-up ids and times.
+    #[test]
+    fn only_the_shown_local_session_stands_and_keeps_its_first_refusal() {
+        let root = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::fixture("http://127.0.0.1:1", root.path().canonicalize().unwrap());
+        let snapshot = Mutex::new(Snapshot {
+            local: true,
+            ..Snapshot::default()
+        });
+        let hear = |id: &str, kind: &str, code: &str| {
+            receive_event(
+                &endpoint,
+                "ses_fixture",
+                &snapshot,
+                1000,
+                &json!({
+                    "created": 1001, "type": kind,
+                    "data": {"sessionID": id, "error": {"code": code}}
+                }),
+            );
+            snapshot.lock().unwrap().local_failure
+        };
+        assert_eq!(
+            hear("ses_neighbor", "session.step.failed", "model_load_failed"),
+            None
+        );
+        assert_eq!(hear("ses_fixture", "session.text.delta", ""), None);
+        assert_eq!(
+            hear("ses_fixture", "session.step.failed", ""),
+            Some("local_turn")
+        );
+        assert_eq!(
+            hear(
+                "ses_fixture",
+                "session.execution.failed",
+                "model_load_failed"
+            ),
+            Some("local_turn")
+        );
+    }
+
     #[test]
     fn a_turn_starts_and_ends_by_events_that_name_no_location() {
         let root = tempfile::tempdir().unwrap();

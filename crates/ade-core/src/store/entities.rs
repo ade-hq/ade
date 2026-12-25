@@ -64,13 +64,13 @@ impl Store {
             .map(|handover| handover.stored_view());
         if let Some(terminal) = &role.terminal_id {
             role.usage = self.generation_usage(terminal, None)?;
-            let local: Option<String> = self.connection.query_row(
-                "SELECT json_extract(launch, '$.local') FROM generations WHERE terminal_id = ?1 ORDER BY n DESC LIMIT 1",
-                [terminal], |row| row.get(0),
-            ).optional()?.flatten();
-            role.local = local
-                .map(|value| serde_json::from_str(&value))
-                .transpose()?;
+            if let Some(local) = &mut role.local {
+                local.context = self.connection.query_row(
+                    "SELECT json_extract(launch, '$.local_context') FROM generations
+                     WHERE terminal_id = ?1 AND json_extract(launch, '$.local.id') = ?2 ORDER BY n DESC LIMIT 1",
+                    params![terminal, local.id], |row| row.get(0),
+                ).optional()?.flatten();
+            }
         }
         if let Some(session) = &mut role.session
             && matches!(
@@ -445,13 +445,13 @@ pub(super) fn apply_changes(
                     .unwrap_or_else(|| ControlRole::owner(ControlSet::for_owner_key(&role.key)));
                 connection.execute(
                     "INSERT INTO roles (id, project_id, key, title, client, model, effort, worktree_id,
-                     state, created_at, updated_at, seat, started_by, keep)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'never_started', ?9, ?9, ?10, ?11, ?12)
+                     state, created_at, updated_at, seat, started_by, keep, local)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'never_started', ?9, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT(id) DO UPDATE SET client = excluded.client, model = excluded.model,
-                     effort = excluded.effort, worktree_id = excluded.worktree_id, updated_at = excluded.updated_at",
+                     effort = excluded.effort, worktree_id = excluded.worktree_id, local = excluded.local, updated_at = excluded.updated_at",
                     params![role.id, role.project_id, role.key, role.title, enum_text(role.client)?,
                         role.model, role.effort, role.worktree_id, at, enum_text(control.set)?,
-                        to_json(&control.started_by)?, to_optional_json(control.keep.as_ref())?],
+                        to_json(&control.started_by)?, to_optional_json(control.keep.as_ref())?, to_optional_json(role.local.as_ref())?],
                 )?;
             }
             Change::LinkRole { terminal, role } => {
@@ -641,7 +641,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
     let key: String = row.get("key")?;
     let set = optional_text(row, "seat")?.unwrap_or_else(|| ControlSet::for_owner_key(&key));
     Ok(AdapterRole {
-        local: None,
+        local: optional_json(row, "local")?,
         sandbox: Some(from_text(row, "sandbox")?),
         sandbox_by: optional_json(row, "sandbox_by")?,
         profile: None,

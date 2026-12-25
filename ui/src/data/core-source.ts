@@ -695,6 +695,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   }
 
   const accounts: AccountActions = {
+    localServerClient: () => core.terminalClient(),
     list: () => store.accounts(),
     async detect(rescan) {
       const prior = untrack(store.clientVersions);

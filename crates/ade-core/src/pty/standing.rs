@@ -360,6 +360,7 @@ impl Manager {
             return Err(look_again());
         }
         let args = RelaunchArgs {
+            local: None,
             sandbox: None,
             profile: None,
             managed: None,

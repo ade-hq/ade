@@ -49,6 +49,7 @@ export function SavedRoleStart(props: {
       const picked = accountChoice();
       return (
         props.open &&
+        !props.role.local &&
         accounts && {
           accounts,
           connected: controls.client(),
@@ -135,7 +136,7 @@ export function SavedRoleStart(props: {
   }
   return (
     <div class="saved-role-start" data-waiting-start="" tabindex="-1">
-      <Show when={offerChoice()}>
+      <Show when={!props.role.local && offerChoice()}>
         <Dropdown
           label={strings.wizard.core.pickAccount}
           value={accountChoice()}
@@ -157,6 +158,24 @@ export function SavedRoleStart(props: {
           </p>
         }
       >
+        <Match when={props.role.local}>
+          {(choice) => (
+            <>
+              <p class="muted" translate="no">
+                {strings.terminal.single.local.source} · {choice().model}
+              </p>
+              <button
+                type="button"
+                class="ov-button"
+                disabled={controls.busy()}
+                aria-label={strings.team.roster.live.start(props.role.title)}
+                onClick={() => launch.start()}
+              >
+                {strings.team.roster.live.startShort}
+              </button>
+            </>
+          )}
+        </Match>
         <Match when={ready()}>
           {(account) => (
             <>

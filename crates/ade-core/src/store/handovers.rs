@@ -29,6 +29,8 @@ pub const DEFAULT_NOTE_TIMEOUT_MS: u32 = 300_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HandoverSide {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<crate::wire::agents::LocalDestination>,
     pub client: AccountClient,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -171,6 +173,7 @@ impl HandoverRecord {
             input_held,
             confirm: self.request.confirm,
             from: AdapterHandoverFrom {
+                local: self.request.from.local.clone(),
                 generation: self.from_generation,
                 client: self.request.from.client,
                 model: self.request.from.model.clone(),
@@ -179,6 +182,7 @@ impl HandoverRecord {
                 session_id: self.request.from.session_id.clone(),
             },
             to: AdapterHandoverTo {
+                local: self.request.to.local.clone(),
                 generation: self.to_generation,
                 client: self.request.to.client,
                 model: self.request.to.model.clone(),

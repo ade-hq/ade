@@ -382,6 +382,9 @@ export function RoleTabHeader(props: {
   const refusal = () => {
     const reason = agent().last_error;
     if (!local() || !reason) return;
+    if (reason === "local_turn") return server.turn;
+    if (reason === "local_key") return server.keyError;
+    if (reason === "local_load") return server.load(local()!.model);
     if (reason === "local_server") return server.stopped;
   };
   const accountPlan =
@@ -2125,6 +2128,18 @@ export function RoleTabHeader(props: {
               <div class="role-tab-local">
                 <span translate="no">
                   {server.source} · {choice().model}
+                </span>
+                <span>
+                  {choice().context == null
+                    ? server.unknownContext
+                    : choice().context! < 32000
+                      ? server.small(
+                          choice().model,
+                          choice().context!.toLocaleString(strings.locale),
+                        )
+                      : server.context(
+                          choice().context!.toLocaleString(strings.locale),
+                        )}
                 </span>
                 <Show when={refusal()}>
                   <p role="alert">{refusal()}</p>

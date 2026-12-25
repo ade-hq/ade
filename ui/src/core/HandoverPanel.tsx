@@ -16,6 +16,8 @@ import {
   untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { SettingsSwitch } from "../components/SettingsSwitch";
+import { LocalServerField } from "./LocalServerField";
 import { createClientChoice } from "../clients/ClientChoice";
 import { ClientMark } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
@@ -165,6 +167,10 @@ export function HandoverPanel(props: {
   };
   const agent = () => props.terminal.agent!;
   const current = () => agent().client;
+  const [local, setLocal] = createSignal(false);
+  const [destination, setDestination] =
+    createSignal<Common_AdapterHandoverTarget["local"]>();
+  const source = strings.terminal.single.local;
   const running = () => props.terminal.state === "running";
   // The header names the model of OpenCode's session, which can differ from the person's choice.
   const chosen = () =>
@@ -242,6 +248,7 @@ export function HandoverPanel(props: {
   const choice = createClientChoice(
     props.controls.accounts,
     () => !props.sandbox,
+    true,
   );
   const targetOf = createReplaceTargets({
     connection: props.controls.client,
@@ -424,13 +431,16 @@ export function HandoverPanel(props: {
   // The core's estimate for the target, asked when it changes, at most once
   // per 500 ms (handover.md 4.2).
   const target = createMemo(
-    (): Common_AdapterHandoverTarget => ({
-      session: "new",
-      client: client(),
-      ...(estimated() ? { account_id: estimated() } : {}),
-      ...(!props.sandbox && model() ? { model: model() } : {}),
-      ...(!props.sandbox && effort() ? { effort: effort() } : {}),
-    }),
+    (): Common_AdapterHandoverTarget =>
+      local()
+        ? { session: "new", client: "open_code2", local: destination() }
+        : {
+            session: "new",
+            client: client(),
+            ...(estimated() ? { account_id: estimated() } : {}),
+            ...(!props.sandbox && model() ? { model: model() } : {}),
+            ...(!props.sandbox && effort() ? { effort: effort() } : {}),
+          },
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
   const [answered, setAnswered] = createSignal<Previewed>({
@@ -454,6 +464,10 @@ export function HandoverPanel(props: {
     }),
     ({ target, client: connected }) => {
       const turn = ++asked;
+      if (local() && !target.local) {
+        setAnswered({ state: "loading" });
+        return;
+      }
       if (!connected) {
         setAnswered({ state: "failed" });
         return;
@@ -497,7 +511,7 @@ export function HandoverPanel(props: {
   const resumeAvailable = () => {
     // No client continues another one's session (handover.md 1.4). It also ends here: the plan's
     // account for another client is asked by this answer, and the lines below ask for that account.
-    if (!sameClient()) return false;
+    if (local() || !sameClient()) return false;
     if (freshRegistration()) return false;
     const answer = preview();
     if (answer) return answer.resume.available;
@@ -524,7 +538,7 @@ export function HandoverPanel(props: {
   const launch = createLaunchPreview({
     actions: props.controls.accounts,
     args: () => {
-      if (!planned()) return undefined;
+      if (local() || !planned()) return undefined;
       const named = model().trim();
       return {
         project_id: props.controls.projectId(),
@@ -662,7 +676,10 @@ export function HandoverPanel(props: {
     noteOn() ||
     (note() !== false && preview()?.note.reason === "no_note_transport");
   const confirmDefault = () => preview()?.confirm_default ?? !sameClient();
-  const confirmOn = () => confirm() ?? confirmDefault();
+  const confirmOn = () =>
+    local() ||
+    Boolean(props.controls.savedModel(agent().role_id).local) ||
+    (confirm() ?? confirmDefault());
   props.draft.keep(
     () => ({
       generation: props.terminal.generation,
@@ -708,6 +725,12 @@ export function HandoverPanel(props: {
   const submitWhy = () => {
     const blocked = props.blocked();
     if (blocked) return blocked;
+    if (local()) {
+      if (!destination()) return source.selection;
+      if (previewed().state === "loading") return text.estimating;
+      if (previewed().state === "failed") return text.estimateFailed;
+      return undefined;
+    }
     if (toName() && !account()) return text.profile.chooseAccount;
     const resolved = account() || catalog()?.account_id;
     if (resolved ? recovering(resolved) : attemptedScope() === recoveryScope())
@@ -760,39 +783,51 @@ export function HandoverPanel(props: {
         : unread
           ? { expect_account_id: unread }
           : shownArgs(shown);
-    const args: HandoverSubmit["args"] = fresh()
+    const args: HandoverSubmit["args"] = local()
       ? {
           session: "new",
-          ...(sameClient() && !planned() ? {} : { client: client() }),
-          ...(planMode() !== "none"
-            ? planAccount
-            : account()
-              ? { account_id: account() }
-              : {}),
-          ...choice,
+          client: "open_code2",
+          local: destination(),
           ...wait,
           handover: {
             note: noteRequested() ? "request" : "skip",
             ...(owner ? { owner_note: owner } : {}),
-            confirm: confirmOn(),
+            confirm: true,
           },
         }
-      : {
-          session: "resume",
-          ...(planMode() !== "none"
-            ? planAccount
-            : accountMoves()
-              ? { account_id: account() }
-              : {}),
-          ...choice,
-          ...wait,
-        };
+      : fresh()
+        ? {
+            session: "new",
+            ...(sameClient() && !planned() ? {} : { client: client() }),
+            ...(planMode() !== "none"
+              ? planAccount
+              : account()
+                ? { account_id: account() }
+                : {}),
+            ...choice,
+            ...wait,
+            handover: {
+              note: noteRequested() ? "request" : "skip",
+              ...(owner ? { owner_note: owner } : {}),
+              confirm: confirmOn(),
+            },
+          }
+        : {
+            session: "resume",
+            ...(planMode() !== "none"
+              ? planAccount
+              : accountMoves()
+                ? { account_id: account() }
+                : {}),
+            ...choice,
+            ...wait,
+          };
     props.onSubmit({
       args,
       pack: fresh(),
       interrupts: running() && chosenWhen() === "now",
       refusal:
-        picked() === undefined
+        !local() && picked() === undefined
           ? refusedBeforePress(launch.preview(), agent().role_id)
           : undefined,
     });
@@ -893,122 +928,152 @@ export function HandoverPanel(props: {
       </div>
       <div class="handover-columns" data-place-scroll="">
         <div class="handover-fields">
-          <div class="single-agent-field">
-            <label for={ids.client}>{text.client}</label>
-            <div class="client-select">
-              <Dropdown
-                anchored
-                id={ids.client}
-                label={text.client}
-                describedBy={clientLine() ? ids.clientStays : undefined}
-                value={client()}
-                options={clientOptions()}
-                onChange={chooseClient}
-              />
-            </div>
-            <ClientStays id={ids.clientStays} line={clientLine()} />
-          </div>
-          <Show when={!props.sandbox && props.controls.accounts()}>
-            <div class="single-agent-field">
-              <label for={ids.account}>{text.account}</label>
-              <Dropdown
-                anchored
-                id={ids.account}
-                class="handover-account"
-                label={text.account}
-                value={shownOption()}
-                options={accountOptions()}
-                onChange={pickAccount}
-              />
-              <Show when={choiceLine()}>
-                {(line) => <small class="handover-why">{line()}</small>}
-              </Show>
-            </div>
+          <Show when={!props.sandbox && choice.local()}>
+            {(support) => (
+              <>
+                <SettingsSwitch
+                  label={source.source}
+                  checked={local()}
+                  disabled={props.controls.busy()}
+                  onChange={(enabled) => {
+                    setLocal(enabled);
+                    setDestination(undefined);
+                    if (enabled) setContext("new");
+                  }}
+                />
+                <Show when={local()}>
+                  <LocalServerField
+                    support={support()}
+                    client={props.controls.client}
+                    busy={props.controls.busy()}
+                    change={setDestination}
+                  />
+                </Show>
+              </>
+            )}
           </Show>
-          <Show when={!props.sandbox}>
-            <div class="handover-model">
-              <ModelPicker
-                live={modelOptions}
-                model={model()}
-                effort={effort()}
-                plan={planGives()}
-                anchored
-                describedBy={
-                  profileProblem(catalogError()) ? ids.profile : undefined
-                }
-                onModel={(value) => {
-                  setModel(value);
-                  setEffort("");
-                }}
-                onEffort={setEffort}
-              />
-              <Show when={recoveryScope()} keyed>
-                {(scope) => {
-                  const principal = scope.connection?.welcome.principal;
-                  const desktopOwner = isTauri() && principal?.kind === "owner";
-                  const supported = scope.connection?.welcome.features.some(
-                    (feature: string) => feature === "account_profile_recovery",
-                  );
-                  return (
-                    <ProfileRecovery
-                      headingId={ids.profile}
-                      code={catalogError()}
-                      resolvedId={catalog()?.account_id}
-                      client={scope.client}
-                      hasAlternative={hasProfileAlternative}
-                      target={recoveryAccount()?.id}
-                      targetLabel={recoveryAccount()?.label}
-                      desktopOwner={desktopOwner}
-                      actions={
-                        scope.client === "codex" && desktopOwner && supported
-                          ? (scope.actions?.profileRecovery?.() ?? null)
-                          : null
-                      }
-                      connected={() =>
-                        props.controls.client() === scope.connection
-                      }
-                      accountField={() => document.getElementById(ids.account)}
-                      attempted={recovering}
-                      markAttempt={(id, attempted) => {
-                        if (attempted) setAttemptedScope(scope);
-                        else if (attemptedScope() === scope)
-                          setAttemptedScope(undefined);
-                        const label =
-                          recoveryAccount()?.label ?? text.profile.attention;
-                        setAttemptedProfiles((previous) => {
-                          const next = new Map(previous);
-                          if (attempted)
-                            next.set(id, { label, status: "pending" });
-                          else next.delete(id);
-                          return next;
-                        });
-                      }}
-                      registered={(receipt) => {
-                        setFreshRegistrations(
-                          (ids) => new Set([...ids, receipt.new_account_id]),
-                        );
-                        setAttemptedProfiles((previous) => {
-                          const entry = previous.get(receipt.account_id);
-                          return entry
-                            ? new Map(previous).set(receipt.account_id, {
-                                ...entry,
-                                status: "registered",
-                              })
-                            : previous;
-                        });
-                      }}
-                      selectable={(id) =>
-                        accounts().some((row) => row.id === id)
-                      }
-                      select={selectRegistration}
-                    />
-                  );
-                }}
-              </Show>
+          <Show when={!local()}>
+            <div class="single-agent-field">
+              <label for={ids.client}>{text.client}</label>
+              <div class="client-select">
+                <Dropdown
+                  anchored
+                  id={ids.client}
+                  label={text.client}
+                  describedBy={clientLine() ? ids.clientStays : undefined}
+                  value={client()}
+                  options={clientOptions()}
+                  onChange={chooseClient}
+                />
+              </div>
+              <ClientStays id={ids.clientStays} line={clientLine()} />
             </div>
-            <HooksQuestion live={modelOptions} />
-            {props.worktreeSandbox}
-            {props.answerLanguage(client, clientPrompts)}
+            <Show when={!props.sandbox && props.controls.accounts()}>
+              <div class="single-agent-field">
+                <label for={ids.account}>{text.account}</label>
+                <Dropdown
+                  anchored
+                  id={ids.account}
+                  class="handover-account"
+                  label={text.account}
+                  value={shownOption()}
+                  options={accountOptions()}
+                  onChange={pickAccount}
+                />
+                <Show when={choiceLine()}>
+                  {(line) => <small class="handover-why">{line()}</small>}
+                </Show>
+              </div>
+            </Show>
+            <Show when={!props.sandbox}>
+              <div class="handover-model">
+                <ModelPicker
+                  live={modelOptions}
+                  model={model()}
+                  effort={effort()}
+                  plan={planGives()}
+                  anchored
+                  describedBy={
+                    profileProblem(catalogError()) ? ids.profile : undefined
+                  }
+                  onModel={(value) => {
+                    setModel(value);
+                    setEffort("");
+                  }}
+                  onEffort={setEffort}
+                />
+                <Show when={recoveryScope()} keyed>
+                  {(scope) => {
+                    const principal = scope.connection?.welcome.principal;
+                    const desktopOwner =
+                      isTauri() && principal?.kind === "owner";
+                    const supported = scope.connection?.welcome.features.some(
+                      (feature: string) =>
+                        feature === "account_profile_recovery",
+                    );
+                    return (
+                      <ProfileRecovery
+                        headingId={ids.profile}
+                        code={catalogError()}
+                        resolvedId={catalog()?.account_id}
+                        client={scope.client}
+                        hasAlternative={hasProfileAlternative}
+                        target={recoveryAccount()?.id}
+                        targetLabel={recoveryAccount()?.label}
+                        desktopOwner={desktopOwner}
+                        actions={
+                          scope.client === "codex" && desktopOwner && supported
+                            ? (scope.actions?.profileRecovery?.() ?? null)
+                            : null
+                        }
+                        connected={() =>
+                          props.controls.client() === scope.connection
+                        }
+                        accountField={() =>
+                          document.getElementById(ids.account)
+                        }
+                        attempted={recovering}
+                        markAttempt={(id, attempted) => {
+                          if (attempted) setAttemptedScope(scope);
+                          else if (attemptedScope() === scope)
+                            setAttemptedScope(undefined);
+                          const label =
+                            recoveryAccount()?.label ?? text.profile.attention;
+                          setAttemptedProfiles((previous) => {
+                            const next = new Map(previous);
+                            if (attempted)
+                              next.set(id, { label, status: "pending" });
+                            else next.delete(id);
+                            return next;
+                          });
+                        }}
+                        registered={(receipt) => {
+                          setFreshRegistrations(
+                            (ids) => new Set([...ids, receipt.new_account_id]),
+                          );
+                          setAttemptedProfiles((previous) => {
+                            const entry = previous.get(receipt.account_id);
+                            return entry
+                              ? new Map(previous).set(receipt.account_id, {
+                                  ...entry,
+                                  status: "registered",
+                                })
+                              : previous;
+                          });
+                        }}
+                        selectable={(id) =>
+                          accounts().some((row) => row.id === id)
+                        }
+                        select={selectRegistration}
+                      />
+                    );
+                  }}
+                </Show>
+              </div>
+              <HooksQuestion live={modelOptions} />
+              {props.worktreeSandbox}
+              {props.answerLanguage(client, clientPrompts)}
+            </Show>
           </Show>
           <fieldset class="handover-choice">
             <legend>{text.context}</legend>

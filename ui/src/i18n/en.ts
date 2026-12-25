@@ -1937,6 +1937,9 @@ export const en = {
           "The model server did not answer. Check that it is running and the address is right.",
         stopped:
           "The model server did not answer. Check it, then resume the agent.",
+        load: (model: string) =>
+          `Could not load ${model}. Try a smaller or more compressed one.`,
+        turn: "The connection broke during a reply. Check the last reply before retrying.",
         keyError: "Check the server key or unlock the key store.",
         missing: (model: string) =>
           `The server does not list ${model}. Choose a model it offers.`,
@@ -7451,6 +7454,7 @@ export const en = {
         external_worktree: "folder outside the adehq layout",
         ignored_files: "the folder holds ignored files",
         cli_write: "command line request without a session",
+        local_server: "your model server",
         cli_session: "command line access for a week",
         strictness: "changes how strictly agents work",
       } satisfies Record<Common_ControlApprovalReason, string>,
@@ -7463,6 +7467,7 @@ export const en = {
         external_worktree: "folder outside adehq",
         ignored_files: "ignored files",
         cli_write: "no session",
+        local_server: "your model server",
         cli_session: "week-long session",
         strictness: "strictness",
       } satisfies Record<Common_ControlApprovalReason, string>,

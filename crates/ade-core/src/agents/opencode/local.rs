@@ -88,13 +88,34 @@ pub(crate) fn validate(args: &StartArgs) -> Result<(), Failure> {
         || args.managed == Some(true)
         || args.resume_from_session.is_some()
         || args.resume_past.is_some()
-        || local.id.is_some()
     {
         return Err(selection());
     }
+    validate_destination(local)
+}
+
+pub(crate) fn validate_destination(local: &LocalDestination) -> Result<(), Failure> {
     address(&local.address)?;
     model(local)?;
+    if local.id.is_some() || local.context.is_some() {
+        return Err(selection());
+    }
     Ok(())
+}
+
+/// A key can be replaced without losing the history of this server and model.
+pub(crate) fn destination(
+    input: &LocalDestination,
+    saved: Option<&LocalDestination>,
+) -> Result<LocalDestination, Failure> {
+    validate_destination(input)?;
+    let url = address(&input.address)?;
+    let mut selected = input.clone();
+    selected.id = saved
+        .filter(|old| old.model == input.model && address(&old.address).ok().as_ref() == Some(&url))
+        .and_then(|old| old.id.clone())
+        .or_else(|| Some(uuid::Uuid::now_v7().to_string()));
+    Ok(selected)
 }
 
 fn address(raw: &str) -> Result<Url, Failure> {
@@ -263,7 +284,10 @@ fn catalogue(url: &Url, secret: Option<&SecretValue>) -> Result<Option<Vec<Local
         })
 }
 
-fn preflight(platform: &Platform, local: &LocalDestination) -> Result<Option<u64>, Failure> {
+pub(crate) fn preflight(
+    platform: &Platform,
+    local: &LocalDestination,
+) -> Result<Option<u64>, Failure> {
     let url = address(&local.address)?;
     let secret = read_key(
         platform,
@@ -419,7 +443,10 @@ pub(crate) fn bind(
         "providers": settings["providers"]
     });
     plan.spec.env.set(CONTENT, content.to_string());
+    plan.record_local_model("unknown", &name)
+        .map_err(|_| internal())?;
     plan.recorded["local"] = json!(local);
+    plan.recorded["local"]["context"] = json!(reported);
     plan.recorded["local_context"] = json!(reported);
     Ok(())
 }
@@ -460,6 +487,26 @@ pub(super) fn accepts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_belongs_to_the_address_and_model_even_after_a_key_change() {
+        let mut input = LocalDestination {
+            address: "http://nas:11434/v1/".into(),
+            model: "work".into(),
+            key_id: None,
+            id: None,
+            context: None,
+        };
+        let saved = destination(&input, None).unwrap();
+        input.address = "http://NAS:11434/v1".into();
+        input.key_id = Some(uuid::Uuid::now_v7().to_string());
+        assert_eq!(destination(&input, Some(&saved)).unwrap().id, saved.id);
+        input.model = "other".into();
+        assert_ne!(destination(&input, Some(&saved)).unwrap().id, saved.id);
+        input.model.clone_from(&saved.model);
+        input.address = "http://nas:11435/v1".into();
+        assert_ne!(destination(&input, Some(&saved)).unwrap().id, saved.id);
+    }
 
     #[test]
     fn a_server_can_have_a_name_or_address_without_embedded_credentials() {

@@ -64,7 +64,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(37));
+    assert_eq!(status.schema_version, Some(38));
     let backup = Connection::open(Path::new(&status.last_backup.unwrap())).unwrap();
     let after = Connection::open(&database).unwrap();
     for (table, query, expected) in records {
@@ -120,6 +120,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
             vec![Value::Integer(34), Value::Integer(35)],
             vec![Value::Integer(35), Value::Integer(36)],
             vec![Value::Integer(36), Value::Integer(37)],
+            vec![Value::Integer(37), Value::Integer(38)],
         ]
     );
 }
@@ -160,7 +161,7 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(37));
+    assert_eq!(status.schema_version, Some(38));
     let current = Connection::open(db).unwrap();
     let backup_name_for = |version| -> String {
         current
@@ -290,9 +291,14 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
                 Value::Integer(36)
             ],
             vec![
-                Value::Text(latest_name.into()),
+                Value::Text(backup_name_for(36)),
                 Value::Integer(36),
                 Value::Integer(37)
+            ],
+            vec![
+                Value::Text(latest_name.into()),
+                Value::Integer(37),
+                Value::Integer(38)
             ],
         ]
     );
@@ -543,7 +549,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(37));
+    assert_eq!(status.schema_version, Some(38));
     let after = Connection::open(database).unwrap();
     let v11_backup: String = after
         .query_row(
@@ -591,6 +597,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
             vec![Value::Integer(34), Value::Integer(35)],
             vec![Value::Integer(35), Value::Integer(36)],
             vec![Value::Integer(36), Value::Integer(37)],
+            vec![Value::Integer(37), Value::Integer(38)],
         ]
     );
     assert!(rows(&after, "PRAGMA foreign_key_check").is_empty());

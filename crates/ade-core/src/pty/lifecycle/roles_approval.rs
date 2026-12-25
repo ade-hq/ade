@@ -133,6 +133,14 @@ impl LaunchApproval {
                 terms.reasons.push(ControlApprovalReason::Strictness);
             }
         }
+        if let Some(local) = &role.local {
+            let mut choice = local.clone();
+            // The first start gets a fresh history ID on each attempt. Approval covers the destination.
+            choice.id = None;
+            choice.context = None;
+            subject.terms.local = Some(choice);
+            terms.reasons.push(ControlApprovalReason::LocalServer);
+        }
         if let Some(selection) = &self.selection {
             let (id, _) = crate::accounts::select(store, selection)?;
             let account = store

@@ -42,7 +42,15 @@ export function startWaitingRole(
       role: { key: role.key, title: role.title },
       client: role.client,
       cwd: { kind: "project" },
-      ...namedArgs(role),
+      ...(role.local
+        ? {
+            local: {
+              address: role.local.address,
+              model: role.local.model,
+              key_id: role.local.key_id,
+            },
+          }
+        : namedArgs(role)),
       ...shown,
     },
     undefined,
@@ -66,7 +74,7 @@ export function createWaitingLaunch(
   const launch = createLaunchPreview({
     actions: controls.accounts,
     args: () =>
-      planMode() === "managed"
+      !role().local && planMode() === "managed"
         ? {
             project_id: controls.projectId(),
             role_id: role().id,
@@ -82,7 +90,7 @@ export function createWaitingLaunch(
       asked(),
     ],
   });
-  const mode = hold(planMode);
+  const mode = hold(() => (role().local ? ("none" as const) : planMode()));
   const loading = hold(launch.loading);
   const preview = hold(launch.preview);
   /** The core has not named the account yet, so a press starts nothing. */
@@ -131,6 +139,7 @@ export function createWaitingLaunch(
     },
     /** The account cell of the row. */
     line: hold(() => {
+      if (role().local) return strings.terminal.single.local.source;
       if (naming()) return strings.accounts.plan.checking;
       const line = launchLine(
         preview(),

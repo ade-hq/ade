@@ -316,8 +316,29 @@ function approval(
  * its own cases in `approval-strictness.spec.ts`. It is left out by its name, so
  * that a new reason does not compile until it has a card.
  */
+export function serverApproval() {
+  return approval(1, {
+    requester: leadAsks,
+    op: "agent.start",
+    reasons: ["local_server"],
+    subject: {
+      terms: {
+        set: "worker",
+        client: "open_code2",
+        local: { address: "http://nas:11434/v1", model: "work" },
+      },
+      role_key: "dev-3",
+      role_title: "Разработчик 3",
+      worktree_path: "~/project/.worktrees/payments/f-412-card-form",
+    },
+  });
+}
+
 export function eachReason(): Record<
-  Exclude<Common_ControlApproval["reasons"][number], "strictness">,
+  Exclude<
+    Common_ControlApproval["reasons"][number],
+    "strictness" | "local_server"
+  >,
   Common_ControlApproval
 > {
   return {
@@ -1686,6 +1707,12 @@ function controlBridge(setup: BridgeSetup) {
       case "agent.handover_pack": {
         const files = setup.handoverFiles;
         if (!files) break;
+        if (
+          args.target &&
+          typeof args.target === "object" &&
+          "local" in args.target
+        )
+          requests.push({ op, args });
         return reply(
           id,
           args.handover_id
