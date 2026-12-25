@@ -76,32 +76,47 @@ test(
     const drawn = () =>
       listed.evaluate((words) => {
         const line = words.closest(".project-item-line")!;
-        return (
-          words.getBoundingClientRect().bottom <=
-            line.getBoundingClientRect().bottom + 0.5 &&
-          words.scrollWidth <= words.clientWidth
-        );
+        return {
+          onCard:
+            words.getClientRects().length > 0 &&
+            words.getBoundingClientRect().bottom <=
+              line.getBoundingClientRect().bottom + 0.5,
+          whole: words.scrollWidth <= words.clientWidth,
+        };
       });
+    const whole = { onCard: true, whole: true };
+    const shortened = { onCard: true, whole: false };
     // The list stands beside the page down to 800; on a phone it is behind
     // «Все проекты».
     const list = page.getByRole("list", { name: "Список проектов" });
     const back = page
       .getByRole("article")
       .getByRole("button", { name: "Все проекты", exact: true });
-    /** One state in the smallest window and on a phone, then back to 1440. */
-    const narrow = async (state: string, words: string, whole = true) => {
+    /**
+     * One state in the smallest window and on a phone, then back to 1440.
+     * `card`: how the card draws its words, `null` where it has none.
+     */
+    const narrow = async (
+      state: string,
+      words: string,
+      card: typeof whole | null = whole,
+    ) => {
+      const onCard = async () => {
+        if (!card) return expect(listed).toBeHidden();
+        await expect(listed).toBeVisible();
+        await expect.poll(drawn).toEqual(card);
+      };
       await page.setViewportSize({ width: 800, height: 600 });
       await expect(header).toContainText(words);
-      await expect(listed).toBeVisible();
-      if (whole) await expect.poll(drawn).toBe(true);
+      await onCard();
       await frame(page, info, `${state}-800`);
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(header).toContainText(words);
       await frame(page, info, `${state}-header-390`);
       await expect(list.or(back).first()).toBeVisible();
       if (!(await list.isVisible())) await back.click();
-      await expect(listed).toBeVisible();
-      if (whole) await expect.poll(drawn).toBe(true);
+      await expect(list).toBeVisible();
+      await onCard();
       await frame(page, info, `${state}-list-390`);
       // A press on the card, not the browser's back: a reload would lose the rows.
       await page.locator(`.project-item[data-project-id="${teamId}"]`).click();
@@ -115,7 +130,7 @@ test(
     });
     await expect(header).toContainText("ветка не прочитана");
     await expect(listed).toHaveText("ветка не прочитана");
-    await expect.poll(drawn).toBe(true);
+    await expect.poll(drawn).toEqual(whole);
     await frame(page, info, "unread-1440");
     await narrow("unread", "ветка не прочитана");
 
@@ -147,9 +162,14 @@ test(
     await publish("worktree.updated", {
       worktree: { ...folder, branch: long },
     });
+    // Shortened on the card, and whole in its tooltip and to a screen reader.
     await expect(listed).toHaveText(long);
+    await expect(listed).toHaveAttribute("title", long);
+    await expect.poll(drawn).toEqual(shortened);
+    const card = page.locator(`.project-item[data-project-id="${teamId}"]`);
+    expect(await card.ariaSnapshot()).toContain(long);
     await frame(page, info, "long-1440");
-    await narrow("long", `ветка ${long}`, false);
+    await narrow("long", `ветка ${long}`, shortened);
 
     const detached = { ...folder, branch: null };
     await publish("worktree.updated", {
@@ -158,13 +178,14 @@ test(
     await expect(listed).toHaveText("отдельный коммит");
     await publish("worktree.updated", { worktree: detached });
     await expect(header).toContainText("отдельный коммит 9a9b472");
-    await expect(listed).toHaveText("отдельный коммит 9a9b472");
+    // The card says it shorter than the header; its tooltip says it in full.
+    await expect(listed).toHaveText("коммит 9a9b472");
     await expect(listed).toHaveAttribute("title", "отдельный коммит 9a9b472");
     await expect(page.locator(".project-head-kind")).toHaveAttribute(
       "title",
       /отдельный коммит 9a9b472$/,
     );
-    await expect.poll(drawn).toBe(true);
+    await expect.poll(drawn).toEqual(whole);
     await frame(page, info, "detached-1440");
     await narrow("detached", "отдельный коммит 9a9b472");
 
@@ -173,15 +194,19 @@ test(
       worktree: { ...detached, head: "1c2d3e4".padEnd(40, "0") },
     });
     await expect(header).toContainText("отдельный коммит 1c2d3e4");
-    await expect(listed).toHaveText("отдельный коммит 1c2d3e4");
+    await expect(listed).toHaveText("коммит 1c2d3e4");
 
     await publish("project.updated", {
       project: { ...project, state: "missing" },
     });
-    await expect(header).toContainText("папки нет");
-    await expect(listed).toHaveText("папки нет");
+    // «Папка не найдена» says it: no second sentence beside it.
+    await expect(header).toContainText("Папка не найдена");
+    await expect(header).not.toContainText("папки нет");
+    await expect(listed).toBeHidden();
+    await expect(card).toContainText("Папка не найдена");
+    await expect(card).not.toContainText("папки нет");
     await frame(page, info, "gone-1440");
-    // The card's foot says the problem, so these words may give way.
-    await narrow("gone", "папки нет", false);
+    await narrow("gone", "Папка не найдена", null);
+    await expect(header).not.toContainText("папки нет");
   },
 );

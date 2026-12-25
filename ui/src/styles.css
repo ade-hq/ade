@@ -580,36 +580,19 @@ select {
   }
 }
 
-/* On a phone and above 1360px a card keeps to the state's own lines, and the
-   branch gives way: it shortens to 4rem, then leaves. The line fills from its
-   end, so it is the branch that wraps when both do not fit; its margin leaves
-   that second line without height, and the card clips it there. */
+/* On a phone and above 1360px the state shares the branch's line while that
+   leaves the branch 4rem, or all of a shorter name; where it does not, the
+   state takes the next line. The branch never leaves the card (ADE-851). */
 @media (width < 44rem), (width > 85rem) {
-  .project-item-line {
-    flex-direction: row-reverse;
-    justify-content: flex-end;
-  }
-
   .project-item-branch {
     flex: 1 1 4rem;
-    order: 1;
-    align-self: flex-start;
     max-inline-size: max-content;
-    margin-block-end: -1.25rem;
   }
 
-  /* The words for no branch do not give way: where both do not fit, the state
-     takes the next line (ADE-851). */
-  .project-item-line[data-no-branch] {
-    flex-direction: row;
-    justify-content: flex-start;
-  }
-
+  /* The words for no branch do not give way. */
   .project-item-line[data-no-branch] .project-item-branch {
     flex: 0 0 auto;
-    order: 0;
     max-inline-size: 100%;
-    margin-block-end: 0;
   }
 }
 

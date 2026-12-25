@@ -70,6 +70,8 @@ export function ProjectHeader(props: {
   const running = useRunning();
   const folderOf = useFolderHead();
   const branch = () => {
+    // «Папка не найдена» beside it says it already.
+    if (props.project.state === "missing") return "";
     const head = folderOf(props.project);
     return head.kind === "branch"
       ? text.folder.branch(head.name)
@@ -82,7 +84,9 @@ export function ProjectHeader(props: {
       props.project.path,
       projectStateText(props.project, running(props.project)),
       branch(),
-    ].join(" · ");
+    ]
+      .filter(Boolean)
+      .join(" · ");
   let head: HTMLDivElement | undefined;
   onSettled(() => {
     if (head) measureSticky(head, "--project-head-block-size");
@@ -101,12 +105,14 @@ export function ProjectHeader(props: {
         <span class="project-head-part">
           <ProjectStateLine project={props.project} />
         </span>
-        <span class="project-head-part" translate="no">
-          <span class="project-head-sep" aria-hidden="true">
-            ·
-          </span>{" "}
-          {branch()}
-        </span>
+        <Show when={branch()}>
+          <span class="project-head-part" translate="no">
+            <span class="project-head-sep" aria-hidden="true">
+              ·
+            </span>{" "}
+            {branch()}
+          </span>
+        </Show>
       </p>
       <Show when={props.editorFolder}>
         {(folder) => (

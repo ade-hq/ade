@@ -151,9 +151,18 @@ function ProjectLine(props: { project: Project }) {
   };
   const actions = useControlActions();
   const folderOf = useFolderHead();
+  /** The words of the card, and in full for its tooltip. */
   const folder = () => {
+    // «Папка не найдена» in the card's foot says it already.
+    if (props.project.state === "missing") return { words: "", full: "" };
     const head = folderOf(props.project);
-    return head.kind === "branch" ? head.name : noBranchWords(head);
+    const full = head.kind === "branch" ? head.name : noBranchWords(head);
+    // Shorter on the card than in the header: it has one line for them.
+    const words =
+      head.kind === "detached" && head.commit
+        ? strings.shell.folder.commit(head.commit)
+        : full;
+    return { words, full };
   };
   // A problem of the folder is said in the card's foot, so its words may give
   // way as a branch does. Without one, nothing else on the card says them.
@@ -173,8 +182,13 @@ function ProjectLine(props: { project: Project }) {
       class="project-item-line"
       data-no-branch={noBranch() ? "" : undefined}
     >
-      <span class="project-item-branch" translate="no" title={folder()}>
-        {folder()}
+      <span
+        class="project-item-branch"
+        translate="no"
+        title={folder().full}
+        hidden={!folder().words}
+      >
+        {folder().words}
       </span>
       <span class="project-item-agent">
         <span class="project-item-joint">{" · "}</span>

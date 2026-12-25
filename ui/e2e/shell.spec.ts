@@ -1189,7 +1189,7 @@ for (const width of [320, 390, 768, 1440]) {
       );
       // ADE-622: the narrowest column gives a long state more lines, and none of
       // it is cut. Cards with as many lines keep one height.
-      const wraps = width === 768;
+      const wraps = width !== 390;
       const heights = new Set(rows.map((row) => row.height));
       const lines = new Set(rows.map((row) => row.agentLines));
       const sizes = new Set(
@@ -1225,6 +1225,12 @@ for (const width of [320, 390, 768, 1440]) {
       await expect(northwind.locator(".project-item-line")).toHaveText(
         "main · агент не запущен",
       );
+      // ADE-851: where a card may now take a second line, one with room for
+      // its branch and state keeps one.
+      if (width === 320 || width === 1440)
+        expect(
+          rows.find((row) => row.name.startsWith("northwind"))?.agentLines,
+        ).toBe(1);
 
       // The counts read as words to a screen reader; the figures are hidden.
       const payments = list.locator(".project-item", {

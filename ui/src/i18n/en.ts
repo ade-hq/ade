@@ -4509,6 +4509,7 @@ export const en = {
       branch: (name: string) => `branch ${name}`,
       detached: (commit: string | null) =>
         commit ? `detached commit ${commit}` : "detached commit",
+      commit: (commit: string) => `commit ${commit}`,
       unread: "branch not read",
       gone: "folder gone",
     },

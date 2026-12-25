@@ -4551,6 +4551,8 @@ export const ru: typeof en = {
       branch: (name: string) => `ветка ${name}`,
       detached: (commit: string | null) =>
         commit ? `отдельный коммит ${commit}` : "отдельный коммит",
+      /** On a project's card, where «отдельный коммит» takes two lines. */
+      commit: (commit: string) => `коммит ${commit}`,
       unread: "ветка не прочитана",
       gone: "папки нет",
     },
