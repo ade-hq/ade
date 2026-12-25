@@ -311,7 +311,10 @@ impl Slot {
 
     /// llama-server's runtime and the model that starts or runs.
     pub(super) fn llama(view: &LlamaView) -> Self {
-        Self::managed(view.runtime(), view.model().map(str::to_owned))
+        Self {
+            failure: None,
+            ..Self::managed(view.runtime(), view.model().map(str::to_owned))
+        }
     }
 }
 
