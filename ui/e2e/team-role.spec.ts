@@ -250,7 +250,11 @@ for (const [screen, path] of [
     },
     async ({ page }) => {
       await open(page, {}, path);
-      await expect(page.getByText(notice, { exact: true })).toBeVisible();
+      const panel = page.getByRole("tabpanel", {
+        name: screen === "Overview" ? "Обзор" : "Агенты",
+        exact: true,
+      });
+      await expect(panel.getByText(notice, { exact: true })).toBeVisible();
       await addPm(page).click();
       const role = fields(page);
       await expect(role.area("Другая")).toBeChecked();

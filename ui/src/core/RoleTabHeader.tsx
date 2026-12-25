@@ -1535,6 +1535,14 @@ export function RoleTabHeader(props: {
     closeMenu();
     run();
   };
+  const askRemoval = () => {
+    setRemoving(true);
+    onSettled(() =>
+      focusQuietly(
+        section?.querySelector<HTMLElement>(".role-tab-remove button"),
+      ),
+    );
+  };
   const managedFallback = () =>
     props.controls.managedLaunchFor(props.terminal)?.run;
   const managedNoteId = createUniqueId();
@@ -2023,12 +2031,7 @@ export function RoleTabHeader(props: {
           return true;
         }
         case "role.remove":
-          setRemoving(true);
-          onSettled(() =>
-            focusQuietly(
-              section?.querySelector<HTMLElement>(".role-tab-remove button"),
-            ),
-          );
+          askRemoval();
           return true;
       }
     },
@@ -2424,7 +2427,7 @@ export function RoleTabHeader(props: {
                   icon={<TrashIcon />}
                   unavailable={Boolean(busyReason())}
                   describedBy={busyLineId()}
-                  run={closeThen(() => setRemoving(!removing()))}
+                  run={closeThen(askRemoval)}
                   expanded={removing()}
                 />
               </div>

@@ -11,6 +11,7 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { createModelOptions, heldModelOptions } from "../clients/ModelPicker";
@@ -586,10 +587,14 @@ function RoleTaskLine(props: { task: RoleTask }) {
   );
 }
 
-export function MissingPm(props: { busy: boolean; onAdd: () => void }) {
+export function MissingPm(props: {
+  busy: boolean;
+  onAdd: () => void;
+  children?: JSX.Element;
+}) {
   return (
     <div class="missing-pm">
-      <p>{text.roster.missingPm}</p>
+      {props.children ?? <p>{text.roster.missingPm}</p>}
       <button
         type="button"
         class="ov-button"
