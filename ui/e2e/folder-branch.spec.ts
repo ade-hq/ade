@@ -1,0 +1,130 @@
+// ADE-851: the header and the projects list name the branch the project's folder
+// is on, never the repository's default branch in its place. The core is the
+// bridge of `control-core.ts`: no real core, repository, client or account. The
+// frames at the other widths are for the PM.
+import { expect, test, type TestInfo, type Page } from "@playwright/test";
+import type { Common_Worktree } from "../src/ipc/wire.generated";
+import { shot } from "./support/core-build";
+import {
+  addControlCore,
+  ago,
+  teamId,
+  teamProject,
+} from "./support/control-core";
+import { addLateAnswers, publishEvent } from "./support/late-answer";
+
+const project = { ...teamProject, default_branch: "production" };
+
+const folder: Common_Worktree = {
+  id: "01a254bc-f780-7006-8006-5eed00000851",
+  project_id: teamId,
+  path: project.path,
+  canonical_path: project.canonical_path,
+  location: "main",
+  origin: "discovered",
+  task: null,
+  branch: "feat/x",
+  head: "9a9b4721c3d5e7f9a1b3c5d7e9f1a3b5c7d9e1f3",
+  base_commit: null,
+  state: "ready",
+  locked: null,
+  prunable: null,
+  path_issue: null,
+  holders: [],
+  created_at: ago(60),
+  updated_at: ago(2),
+};
+
+async function frame(page: Page, info: TestInfo, name: string) {
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await shot(page, {
+    path: info.outputPath(`ade-851-${name}.png`),
+    animations: "disabled",
+  });
+}
+
+test(
+  "the header and the list name the branch the folder is on",
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description: "a person reads these words: WebKit runs it at night",
+    },
+  },
+  async ({ page }, info) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await addLateAnswers(page);
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      terminals: [],
+    });
+    await page.goto(`/?project=${teamId}`);
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+
+    let ev = 100;
+    const publish = (name: string, data: object) =>
+      publishEvent(page, name, ev++, data);
+    const header = page.locator(".project-head-kind");
+    const listed = page.locator(
+      `.project-item[data-project-id="${teamId}"] .project-item-branch`,
+    );
+
+    await publish("project.updated", { project });
+    await expect(header).toContainText("ветка не прочитана");
+    await expect(listed).toHaveText("ветка не прочитана");
+
+    await publish("worktree.added", { worktree: folder });
+    await expect(header).toContainText("ветка feat/x");
+    await expect(listed).toHaveText("feat/x");
+    await expect(header).not.toContainText("production");
+
+    // As the core publishes it after a `git switch` outside ADE.
+    await publish("worktree.updated", {
+      worktree: { ...folder, branch: "fix/y" },
+    });
+    await expect(header).toContainText("ветка fix/y");
+    await expect(listed).toHaveText("fix/y");
+
+    for (const [width, height] of [
+      [1440, 900],
+      [1200, 800],
+      [1024, 768],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await frame(page, info, `branch-${String(width)}`);
+    }
+    // Below 1024 the page and the list are two screens.
+    for (const [width, height] of [
+      [800, 600],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await expect(header).toContainText("ветка fix/y");
+      await frame(page, info, `header-${String(width)}`);
+      await page.getByRole("button", { name: "Все проекты" }).click();
+      await expect(listed).toBeVisible();
+      await frame(page, info, `list-${String(width)}`);
+      // A press on the card, not the browser's back: a reload would lose the rows.
+      await page.locator(`.project-item[data-project-id="${teamId}"]`).click();
+    }
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await publish("worktree.updated", {
+      worktree: { ...folder, branch: null },
+    });
+    await expect(header).toContainText("отдельный коммит");
+    await expect(listed).toHaveText("отдельный коммит");
+    await frame(page, info, "detached-1440");
+
+    await publish("project.updated", {
+      project: { ...project, state: "missing" },
+    });
+    await expect(header).toContainText("папки нет");
+    await expect(listed).toHaveText("папки нет");
+    await frame(page, info, "gone-1440");
+  },
+);
