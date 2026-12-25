@@ -361,7 +361,9 @@ async fn the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_mes
     })
     .await;
     used_up(&core, &mut left, now() + 60 * MINUTE).await;
-    idle(&core, &mut left.peer, &left.terminal, &left.launch).await;
+    // The move can follow at once and ends the confirmed idle with the generation, so only its launch
+    // is there to wait for.
+    report_idle(&mut left.peer, &left.terminal, &left.launch).await;
     assert_resume(&last_launch(&core), &pair.second, &left.launch);
 }
 
