@@ -61,6 +61,12 @@ function isBuild(build: string | undefined, expected: string) {
   }
 }
 
+/** ADE-748, a probe, never merged. */
+function mark(what: string) {
+  const page = globalThis as { adeMarks?: { at: number; what: string }[] };
+  (page.adeMarks ??= []).push({ at: Date.now(), what });
+}
+
 /** A connection to the core, before and after its hello. */
 export interface PhoneLink {
   /** Connects without a hello; `connect` then goes on from there. */
@@ -118,6 +124,7 @@ export function createPhoneApp({
       if (suspended) throw new ClosedHere("ADE page is closing");
       const mine = next ?? link(core, key);
       next = undefined;
+      mark("dials");
       try {
         const client = await mine.connect(early);
         if (disposed || suspended) {
@@ -132,7 +139,9 @@ export function createPhoneApp({
         keepWelcome(core, client.welcome);
         const current = { client, link: mine, ended: false };
         active = current;
+        mark("connected");
         client.onClose((problem) => {
+          mark(`lost: ${problem.name} ${problem.message}`);
           current.ended = true;
           if (refusesToken(problem))
             queueMicrotask(() => {
@@ -142,6 +151,7 @@ export function createPhoneApp({
         first.resolve();
         return client;
       } catch (problem) {
+        mark(`dial failed: ${String(problem)}`);
         first.reject(problem);
         if (shown && !disposed) {
           if (refusesToken(problem)) revoked();
