@@ -420,6 +420,44 @@
   gap: var(--space-2);
 }
 
+.wizard-problem-actions:has(> .wizard-defer) {
+  align-items: start;
+}
+
+.wizard-defer {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.wizard-source-entry {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.wizard-source-entry .role-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.saved-role-start {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+}
+
+.saved-role-start > .wizard-setup {
+  width: 100%;
+}
+
+.agent-row-waiting > .saved-role-start {
+  grid-column: 1 / -1;
+  padding-inline: 0;
+}
+
 /* A client's part of the accounts screen, opened under what it stops
    (ADE-664): its own box on the plan, the row's whole width on «Агенты». */
 .accounts.wizard-setup {

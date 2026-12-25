@@ -62,6 +62,25 @@ function states(language: Language) {
       },
     },
     { label: words.lost, tab: { state: "lost" } },
+    // ADE-709: the longest words of all, with the minutes of a whole day.
+    {
+      label: words.background.commandFor(1440),
+      tab: {
+        background: {
+          kind: "command",
+          // Counted from now: the page shows whole minutes.
+          since: new Date(Date.now() - 1440 * 60_000).toISOString(),
+        },
+        agent: { ...agent, state: "waiting_input" },
+      },
+    },
+    {
+      label: words.background.unknown,
+      tab: {
+        background: { kind: "unknown", since: ago(9) },
+        agent: { ...agent, state: "waiting_input" },
+      },
+    },
   ];
   return own.map((item, n) => ({
     label: item.label,

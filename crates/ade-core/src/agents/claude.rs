@@ -38,6 +38,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use self::limit_stop::LimitStop;
+pub(crate) use self::limit_stop::{LimitRefusal, used_up_until};
 use super::{
     continuation::Cut,
     managed::Permission,
@@ -333,6 +334,10 @@ pub struct Generation {
     /// Claude Code: its last stop at a limit, while nothing of its own has come after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) limit_stop: Option<LimitStop>,
+    /// Claude Code in the dialogue: the refusal its stream told of, until its next report but the
+    /// `StopFailure` of the same turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit_refusal: Option<LimitRefusal>,
     /// What the core cut when it ended this generation for another account.
     #[serde(default, skip_serializing_if = "Cut::nothing")]
     pub(crate) cut: Cut,
@@ -424,6 +429,7 @@ impl Generation {
             limit_input: None,
             quota_mark: None,
             limit_stop: None,
+            limit_refusal: None,
             cut: Cut::default(),
             carried_limit: None,
             ended_in: None,
@@ -586,6 +592,9 @@ impl Generation {
         }
         if hook && event != Some("Notification") {
             self.limit_stop = None;
+            if event != Some("StopFailure") {
+                self.limit_refusal = None;
+            }
         }
         // Before the truncated reports are dropped: a long last message cuts
         // a `Stop` down to its name, and the turn is over all the same.
@@ -791,6 +800,7 @@ impl Generation {
         {
             self.binding.state_since.clone_from(since);
         }
+        self.proves_refusal(at);
     }
 
     fn statusline(&mut self, report: &ReportArgs, at: i64) {
@@ -842,19 +852,23 @@ impl Generation {
         if self.binding.state == AdapterState::AtLimit
             && let Some(resets_at) = resets_at
         {
-            let resets_at = Some(timestamp(resets_at));
-            // Only now is it known whether a turn of the client's own failed at another limit.
-            if let Some((_, reset)) = self.notice_limit.take()
-                && reset != resets_at
-            {
-                self.binding.state_since = timestamp(at);
-            }
-            self.binding.limit = Some(AdapterLimit {
-                kind: AdapterLimitKind::UsageLimit,
-                resets_at,
-                source: AdapterLimitSource::Forwarder,
-            });
+            self.at_usage_limit(resets_at, at);
         }
+    }
+
+    fn at_usage_limit(&mut self, resets_at: i64, at: i64) {
+        let resets_at = Some(timestamp(resets_at));
+        // Only now is it known whether a turn of the client's own failed at another limit.
+        if let Some((_, reset)) = self.notice_limit.take()
+            && reset != resets_at
+        {
+            self.binding.state_since = timestamp(at);
+        }
+        self.binding.limit = Some(AdapterLimit {
+            kind: AdapterLimitKind::UsageLimit,
+            resets_at,
+            source: AdapterLimitSource::Forwarder,
+        });
     }
 
     pub fn end(&mut self, at: i64) {

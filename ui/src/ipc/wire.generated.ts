@@ -634,11 +634,20 @@ export type Wire = {
           | {
               kind: "dismiss";
               id: Agents_turn_id;
+            }
+          | {
+              kind: "withdraw";
+              id: Agents_turn_id;
             };
       };
       result: {
         online: boolean;
         queued: number;
+        waiting?: {
+          id: Agents_turn_id;
+          text: string;
+          cut: boolean;
+        }[];
         current: Agents_managed_turn_view | null;
         submission: Agents_managed_turn_view | null;
         approval: {
@@ -659,6 +668,14 @@ export type Wire = {
           offset: number;
           text: string;
           next: number | null;
+        };
+        hold?: {
+          until: Common_Timestamp;
+          may_move: boolean;
+        };
+        withdrawn?: {
+          id: Agents_turn_id;
+          text: string;
         };
       };
       idempotent: false;
@@ -1840,6 +1857,7 @@ export type Common_Terminal = {
   unread_mail_count?: number;
   deaf?: true;
   gate_waits_until?: Common_Timestamp;
+  background?: Common_Background;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
   hand_session?: {
@@ -2329,6 +2347,8 @@ export type Agents_managed_turn_view = {
     | "unknown";
   mail: boolean;
 };
+
+export type Common_Timestamp = string;
 
 export type Common_dialogue_read_args = {
   terminal_id: Common_Uuid7;
@@ -3062,6 +3082,7 @@ export type Local_models_view = {
   llama?: Local_models_llama | null;
   engines?: Local_models_engine[];
   devices?: Local_models_device[];
+  gpu_kept_free?: Local_models_gpu_kept_free;
 };
 
 export type Local_models_action =
@@ -4245,8 +4266,6 @@ export type Session_setting_definition = {
   managed_in?: string;
 };
 
-export type Common_Timestamp = string;
-
 export type Events_core_data = {
   core: Common_CoreInfo;
   store: Common_StoreInfo;
@@ -4314,6 +4333,11 @@ export type Common_Exit = {
   reason: Common_EndReason;
   forced: boolean;
   at: Common_Timestamp;
+};
+
+export type Common_Background = {
+  kind: "command" | "unknown";
+  since: Common_Timestamp;
 };
 
 export type Common_AccountBinding = {
@@ -5663,9 +5687,10 @@ export type Local_models_engine = {
   refusal: Local_models_engine_refusal | null;
   placement?: Local_models_engine_placement;
   progress?: Local_models_managed_install;
-  failure?: Local_models_managed_failure;
+  failure?: Local_models_engine_failure;
   transition?: "starting" | "stopping" | "rolling_back";
   model?: string;
+  served_context?: number;
 };
 
 export type Local_models_device = {
@@ -5675,6 +5700,11 @@ export type Local_models_device = {
   total_bytes: number;
   available_bytes: number | null;
   unified: boolean;
+};
+
+export type Local_models_gpu_kept_free = {
+  with_screen_bytes: number;
+  without_screen_bytes: number;
 };
 
 export type Local_models_llama_command =
@@ -7886,6 +7916,9 @@ export type Local_models_engine_placement = {
   refusal: Local_models_placement_refusal | null;
 };
 
+export type Local_models_engine_failure =
+  Local_models_managed_failure | Local_models_gpu_memory_refusal;
+
 export type Local_models_placement = {
   devices: string[];
   tensor_parallel: number | null;
@@ -8778,6 +8811,20 @@ export type Local_models_placement_refusal = {
     | "no_cpu_path"
     | "shards";
 };
+
+export type Local_models_gpu_memory_refusal =
+  | {
+      code: "gpu_memory_shortage";
+      device: string;
+      required: number;
+      required_is_estimate: boolean;
+      available: number;
+      total: number;
+    }
+  | {
+      code: "gpu_memory_unknown";
+      device: string;
+    };
 
 export type Common_ControlTerms = {
   sandbox?: Common_SandboxMode;

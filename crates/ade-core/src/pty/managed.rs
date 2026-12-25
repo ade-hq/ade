@@ -26,11 +26,11 @@ use crate::{
     },
     ipc::{error, internal},
     store::Episode,
-    supervisor::Service,
+    supervisor::{Service, timestamp},
     wire::{
         agents::{
             AccountClient, AdapterNote, AdapterState, AdapterVerification, DialogueSender,
-            DialogueTurnAction, DialogueTurnArgs, DialogueTurnResult,
+            DialogueTurnAction, DialogueTurnArgs, DialogueTurnResult, ManagedHold,
         },
         common::{ErrorCode, Principal, PrincipalKind},
         tasks::TaskActor,
@@ -339,7 +339,7 @@ impl Manager {
         let session = self.session(&row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         let _pass = super::enter(&service.lan.fence, principal)?;
-        let (adapter, lease_ended) = {
+        let (adapter, lease_ended, may_move) = {
             let store = shared.lock().expect("store poisoned");
             let row = terminal(&store, &args.terminal_id)?;
             ensure_open(&row)?;
@@ -360,7 +360,19 @@ impl Manager {
                         .contains(&AdapterNote::ManagedDialogue)
                 })
                 .ok_or_else(|| conflict("managed_dialogue_unavailable"))?;
-            (adapter, ended)
+            let may_move = match &row.project_id {
+                Some(project) => {
+                    store
+                        .moves_by_itself(project)
+                        .map_err(super::store_failure)?
+                        && store
+                            .active_move_block(&row.id)
+                            .map_err(super::store_failure)?
+                            .is_none()
+                }
+                None => false,
+            };
+            (adapter, ended, may_move)
         };
         if let Some(process) = session
             .running()
@@ -380,10 +392,20 @@ impl Manager {
                     return Err(super::input::handover_conflict());
                 }
             }
-            return runtime.action(&args.action);
+            let mut result = runtime.action(&args.action)?;
+            result.hold = runtime.held_until().map(|until| ManagedHold {
+                until: timestamp(until),
+                may_move,
+            });
+            return Ok(result);
         }
-        let DialogueTurnAction::Status { id } = args.action else {
-            return Err(conflict("managed_dialogue_offline"));
+        let (id, withdraw) = match args.action {
+            DialogueTurnAction::Status { id } => (id, None),
+            DialogueTurnAction::Withdraw { id } => {
+                session.refuse_moving()?;
+                (None, Some(id))
+            }
+            _ => return Err(conflict("managed_dialogue_offline")),
         };
         let vendor = adapter
             .binding
@@ -393,14 +415,21 @@ impl Manager {
             .and_then(|id| Uuid::parse_str(id).ok())
             .ok_or_else(|| conflict("managed_dialogue_unavailable"))?;
         let paths = service.platform.paths.as_ref();
-        let mut queue =
-            Queue::load(&queue_path(paths, &args.terminal_id, vendor)).map_err(|_| internal())?;
+        let path = queue_path(paths, &args.terminal_id, vendor);
+        let mut queue = Queue::load(&path).map_err(|_| internal())?;
+        let withdrawn = withdraw.map(|id| queue.withdraw(id)).transpose()?;
+        if withdrawn.is_some() {
+            queue.save(paths, &path)?;
+        }
         // A stopped tab can report the durable acknowledgment immediately. The
         // next launch checks the transcript once before sending any queued turn.
         if lease_ended {
             queue.recover(None);
         }
-        Ok(queue.view(id, false))
+        Ok(DialogueTurnResult {
+            withdrawn,
+            ..queue.view(id, false)
+        })
     }
 }
 
@@ -843,5 +872,44 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(refused.details["reason"], "managed_dialogue_offline");
+
+        // A message that waits in a stopped agent's queue still comes back (ADE-741).
+        let waiting = Uuid::parse_str("5e0d7a51-2c37-4f0a-9a43-0c5f8f0a6b11").unwrap();
+        let queue: Queue = serde_json::from_value(json!([{
+            "view": {"id": id, "state": "submitting", "mail": false},
+            "text": "send once", "digest": vec![0u8; 32],
+        }, {
+            "view": {"id": waiting, "state": "queued", "mail": false},
+            "text": "not yet", "digest": vec![0u8; 32],
+        }]))
+        .unwrap();
+        queue.save(service.platform.paths.as_ref(), &path).unwrap();
+        args.action = DialogueTurnAction::Withdraw { id: waiting };
+        for _ in 0..2 {
+            let result = service
+                .pty
+                .dialogue_turn(&service, &principal, &args)
+                .unwrap();
+            assert!(!result.online);
+            assert_eq!(result.queued, 0);
+            assert_eq!(result.withdrawn.unwrap().text, "not yet");
+            // The turn before it still waits for the check of the next launch.
+            assert_eq!(
+                Queue::load(&path)
+                    .unwrap()
+                    .view(Some(id), false)
+                    .submission
+                    .unwrap()
+                    .state,
+                ManagedTurnState::Submitting
+            );
+        }
+        args.action = DialogueTurnAction::Withdraw { id };
+        let refused = service
+            .pty
+            .dialogue_turn(&service, &principal, &args)
+            .err()
+            .unwrap();
+        assert_eq!(refused.details["reason"], "turn_changed");
     }
 }

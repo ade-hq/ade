@@ -2,7 +2,7 @@
 // window evaluates this file after the interface reports ready; it drives the
 // real window against a test core with two scratch repositories, alpha and
 // beta, and reports each check through the e2e commands. Wide windows run the
-// whole scenario; a phone-width window, on the same core afterwards, checks
+// whole scenario; a smaller window, on the same core afterwards, checks
 // and photographs the list, the page and the Worktree tab. The last run
 // (`ADE_E2E_LAN`) turns on browser access on the home network and pairs a
 // second browser through notes in the output directory. The first failed
@@ -216,7 +216,7 @@
   }
 
   /**
-   * ADE-171 (tasks.md S3-T6): the task path on a real core, at 1440 and 390.
+   * ADE-171 (tasks.md S3-T6): the task path on a real core, at 1440 and 800.
    * scripts/desktop-e2e.sh gives this run its own core, where alpha is in
    * team mode with a PM and a lead (the stand-in of
    * ui/e2e-phone/fake-claude.mjs). For each step the window asks for, the
@@ -230,7 +230,7 @@
   const taskQuestion = "Спрашивать ли подтверждение перед сбросом?";
   const taskAnswer = "Нет, сбрасывать сразу";
   const taskPlan = (width) =>
-    width < 600
+    width !== 1440
       ? { key: "ALPHA-2", title: "Сброс счётчика на телефоне" }
       : { key: "ALPHA-1", title: "Кнопка сброса счётчика" };
 
@@ -473,31 +473,6 @@
             `Roster folder is missing or clipped: ${text(folder)}`,
           );
       }
-      if (width === 390) {
-        for (const row of roster) {
-          const name = row.querySelector(".agent-row-name");
-          const nameText = name?.querySelector(".agent-row-name-text");
-          const account = row.querySelector(".agent-row-account");
-          const nameBox = name?.getBoundingClientRect();
-          const roleBox = row
-            .querySelector(".role-control")
-            ?.getBoundingClientRect();
-          if (
-            !nameBox ||
-            !nameText ||
-            !roleBox ||
-            name.getAttribute("title") !== text(name) ||
-            getComputedStyle(nameText).overflowWrap !== "normal" ||
-            account?.getAttribute("title") !== text(account) ||
-            getComputedStyle(account).whiteSpace !== "normal" ||
-            nameBox.bottom > roleBox.top + 1 ||
-            Math.abs(nameBox.left - roleBox.left) > 1
-          )
-            throw new Error(
-              `the name and role line are misaligned or the full name is unavailable for ${text(name)}`,
-            );
-        }
-      }
     });
     await shot(`ade-178-agents-${width}`);
     await check(`the PM card opens its terminal at ${width}px`, async () => {
@@ -709,7 +684,7 @@
     await overviewTeam(width);
     await openProject("alpha");
     const panel = await projectPanel("Задачи");
-    if (width >= 600)
+    if (width === 1440)
       await check(
         "with a core and no tasks the board shows its empty text",
         () =>
@@ -809,8 +784,8 @@
         text(row).includes("1 задача"),
       );
       // In the wide run the project has the PM, the lead and the worker; in
-      // the phone run the first run's roles may still be there.
-      if (width >= 600 && !text(row).includes("3 агента"))
+      // the second run the first run's roles may still be there.
+      if (width === 1440 && !text(row).includes("3 агента"))
         throw new Error(`the team row does not count 3 agents: ${text(row)}`);
       if (text(row).includes("0 агентов"))
         throw new Error(`the team row counts no agents: ${text(row)}`);
@@ -2170,7 +2145,19 @@
   async function reopenTerminal() {
     await check("reopen the window and read the same terminal", async () => {
       const input = await shellInput();
-      await shellOutput("pty-ade10p");
+      const screen = terminalPanel().querySelector(".xterm-screen");
+      const scroll = (deltaY) =>
+        screen.dispatchEvent(
+          new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY }),
+        );
+      // At 800×600 later commands can push the original marker into scrollback.
+      const distance = screen.clientHeight * 3;
+      scroll(-distance);
+      try {
+        await shellOutput("pty-ade10p");
+      } finally {
+        scroll(distance);
+      }
       // This variable is set only in the first window's shell.
       command(input, `printf 'same-%s\\n' "$V"`);
       await shellOutput("same-ade10p");
@@ -3070,30 +3057,35 @@
     await windowFrame();
   }
 
-  async function phone() {
-    await check("phone: the project list shows both projects", async () => {
-      await until("alpha and beta in the list", () =>
-        railNames().join(",") === "alpha,beta" ? true : null,
-      );
-      await until("«Добавить существующий» or «Новый проект» in the rail", () =>
-        ["Добавить существующий", "Новый проект"].some((label) =>
-          button(label, document.getElementById("projects")),
-        ),
-      );
-    });
+  async function reopenProjects(width) {
     await check(
-      "phone: the window buttons stay at the header's top right",
+      "reopened window: the project list shows both projects",
+      async () => {
+        await until("alpha and beta in the list", () =>
+          railNames().join(",") === "alpha,beta" ? true : null,
+        );
+        await until(
+          "«Добавить существующий» or «Новый проект» in the rail",
+          () =>
+            ["Добавить существующий", "Новый проект"].some((label) =>
+              button(label, document.getElementById("projects")),
+            ),
+        );
+      },
+    );
+    await check(
+      "reopened window: the window buttons stay at the header's top right",
       () => windowButtonsPlaced(),
     );
     await headerHeight();
-    await shot("projects-390");
+    await shot(`projects-${width}`);
     await openProject("alpha");
-    await shot("project-390");
-    await overviewTelemetry(390);
+    await shot(`project-${width}`);
+    await overviewTelemetry(width);
     await openWorktreeTab();
     // scripts/desktop-e2e.sh added this checkout with Git between the two runs.
     await check(
-      "phone: a checkout added outside ADE shows when the tab opens",
+      "reopened window: a checkout added outside ADE shows when the tab opens",
       async () => {
         await until("the outside checkout, ready and external", () => {
           const row = pathRow("/elsewhere/outside");
@@ -3104,55 +3096,61 @@
         });
       },
     );
-    await check("phone: the header counts the outside checkout", () =>
+    await check("reopened window: the header counts the outside checkout", () =>
       counted("«1 worktree» in the header", "1 worktree", false),
     );
-    await shot("outside-390");
+    await shot(`outside-${width}`);
     await check(
-      "phone: remove an external worktree after confirming its path",
+      "reopened window: remove an external worktree after confirming its path",
       async () => {
         await removeWithIgnored(
           () => pathRow("/elsewhere/outside"),
           "outside",
-          390,
+          width,
         );
       },
     );
-    await check("phone: the header counts the removal", () =>
+    await check("reopened window: the header counts the removal", () =>
       counted("«нет worktree» in the header", "нет worktree", false),
     );
-    await check("phone: create a worktree and see it appear", async () => {
-      await createWorktree("phone-task");
-      await until("the phone-task worktree, ready", () =>
-        worktreeRow("phone-task")?.dataset.state === "ready" ? true : null,
-      );
-    });
+    await check(
+      "reopened window: create a worktree and see it appear",
+      async () => {
+        await createWorktree("phone-task");
+        await until("the phone-task worktree, ready", () =>
+          worktreeRow("phone-task")?.dataset.state === "ready" ? true : null,
+        );
+      },
+    );
     worktreeRow("phone-task")?.scrollIntoView({ block: "center" });
-    await shot("worktree-390");
+    await shot(`worktree-${width}`);
     await reopenTerminal();
-    await terminalLayout("terminal-reopened-390");
-    await shot("terminal-reopened-390");
-    await check("full-width PTY at 390", () => fullWidthTerminal(390));
-    await projectLoad(390);
+    await terminalLayout(`terminal-reopened-${width}`);
+    await shot(`terminal-reopened-${width}`);
+    await check(`full-width PTY at ${width}`, () => fullWidthTerminal(width));
+    await projectLoad(width);
     await reopenAgent();
-    await check("phone: agent terminal controls fit the window", () => {
-      const panel = terminalPanel();
-      const bounds = panel.getBoundingClientRect();
-      const controls = all(
-        ".terminal-head .terminals-bar > button, .terminal-head .more-menu > button, .terminal-head .terminal-tab, .terminal-head .role-tab-lead button",
-        panel,
-      ).filter((control) => control.getClientRects().length);
-      for (const control of controls) {
-        const rect = control.getBoundingClientRect();
-        if (
-          rect.left < Math.max(0, bounds.left) - 1 ||
-          rect.right > Math.min(window.innerWidth, bounds.right) + 1
-        )
-          throw new Error(`clipped terminal control: ${text(control)}`);
-      }
-    });
+    await check(
+      "reopened window: agent terminal controls fit the window",
+      () => {
+        const panel = terminalPanel();
+        const bounds = panel.getBoundingClientRect();
+        const controls = all(
+          ".terminal-head .terminals-bar > button, .terminal-head .more-menu > button, .terminal-head .terminal-tab, .terminal-head .role-tab-lead button",
+          panel,
+        ).filter((control) => control.getClientRects().length);
+        for (const control of controls) {
+          const rect = control.getBoundingClientRect();
+          if (
+            rect.left < Math.max(0, bounds.left) - 1 ||
+            rect.right > Math.min(window.innerWidth, bounds.right) + 1
+          )
+            throw new Error(`clipped terminal control: ${text(control)}`);
+        }
+      },
+    );
     await check("Claude output paints after switching terminals", () =>
-      agentShot("agent-390", "ADE18-CLAUDE-alpha-1"),
+      agentShot(`agent-${width}`, "ADE18-CLAUDE-alpha-1"),
     );
     await check("restart the same Claude terminal after it exits", async () => {
       command(await shellInput(), "exit");
@@ -3168,7 +3166,7 @@
       await shellOutput("ADE18-CLAUDE-alpha-2");
     });
     await check("Claude output paints after restart", () =>
-      agentShot("agent-restarted-390", "ADE18-CLAUDE-alpha-2"),
+      agentShot(`agent-restarted-${width}`, "ADE18-CLAUDE-alpha-2"),
     );
     await check(
       "launch Claude in the selected worktree from Ctrl+K",
@@ -3194,23 +3192,26 @@
       },
     );
     await openSettings("folder");
-    await projectsRootSettings(390);
+    await projectsRootSettings(width, { createAfterMove: true });
     await openSettings("notifications");
-    await notificationSettings(390);
+    await notificationSettings(width);
     await openSettings("access");
-    await check("phone: browser access is off by default", async () => {
-      await until("the browser access block, off", () =>
-        lanSection()?.querySelector('.lan-state[data-lan="off"]') &&
-        lanSection().querySelector('input[role="switch"]:not(:checked)')
-          ? true
-          : null,
-      );
-    });
-    await shot("settings-390");
+    await check(
+      "reopened window: browser access is off by default",
+      async () => {
+        await until("the browser access block, off", () =>
+          lanSection()?.querySelector('.lan-state[data-lan="off"]') &&
+          lanSection().querySelector('input[role="switch"]:not(:checked)')
+            ? true
+            : null,
+        );
+      },
+    );
+    await shot(`settings-${width}`);
     await remotePairing();
   }
 
-  async function projectsRootSettings(width) {
+  async function projectsRootSettings(width, { createAfterMove = false } = {}) {
     const settings = () => document.querySelector(".projects-root-settings");
     const displayedRoot = () =>
       text(settings()?.querySelector("[data-projects-root]"));
@@ -3262,7 +3263,7 @@
       `mark registered projects outside the new folder at ${width}px`,
       async () => {
         await open("projects");
-        if (width === 390) await press("Все проекты");
+        await projectList();
         await until(
           "the registered alpha and beta projects marked outside",
           () => {
@@ -3280,7 +3281,7 @@
         );
       },
     );
-    if (width === 390) {
+    if (createAfterMove) {
       await check(
         "new worktrees use the new folder even for an outside project",
         async () => {
@@ -4083,7 +4084,7 @@
     if (
       expectedLanguage === "ru" &&
       !messagesRun &&
-      (window.innerWidth < 600 ||
+      (globalThis.ADE_E2E_REOPEN_PROJECTS ||
         globalThis.ADE_E2E_REOPEN_ONLY ||
         globalThis.ADE_E2E_LAN)
     ) {
@@ -4128,7 +4129,8 @@
       await reopenTerminal();
       await reopenAgent();
     } else if (globalThis.ADE_E2E_LAN) await lanAccess();
-    else if (window.innerWidth < 600) await phone();
+    else if (globalThis.ADE_E2E_REOPEN_PROJECTS)
+      await reopenProjects(window.innerWidth);
     else await wide();
   } catch (error) {
     if (!(error instanceof Stop)) {

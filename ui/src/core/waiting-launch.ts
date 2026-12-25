@@ -14,6 +14,7 @@ import {
   namedArgs,
   needsWholeRow,
   newSessionPair,
+  refusedBeforePress,
   shownAccount,
   shownArgs,
   unnamedReason,
@@ -23,11 +24,38 @@ import { rosterModel } from "./roster-model";
 
 export type WaitingLaunch = ReturnType<typeof createWaitingLaunch>;
 
+/** Start a saved, waiting role from any of its launch controls. */
+export function startWaitingRole(
+  controls: ProjectTerminalActions,
+  role: Common_AdapterRole,
+  onFailure?: () => void,
+  shown: {
+    expect_account_id?: string;
+    account_id?: string;
+    client_chosen?: true;
+  } = {},
+) {
+  controls.mutateRole(
+    "agent.start",
+    {
+      project_id: controls.projectId(),
+      role: { key: role.key, title: role.title },
+      client: role.client,
+      cwd: { kind: "project" },
+      ...namedArgs(role),
+      ...shown,
+    },
+    undefined,
+    onFailure,
+  );
+}
+
 /** `hold`: the list draws what the core says after a press, and the press sends what it showed. */
 export function createWaitingLaunch(
   controls: ProjectTerminalActions,
   role: () => Common_AdapterRole,
   hold: Hold,
+  keepClient = false,
 ) {
   const [asked, setAsked] = createSignal(0);
   const planMode = usePlanMode({
@@ -43,6 +71,7 @@ export function createWaitingLaunch(
             project_id: controls.projectId(),
             role_id: role().id,
             session: "new",
+            ...(keepClient ? { client: role().client } : {}),
             ...namedArgs(role()),
           }
         : undefined,
@@ -74,6 +103,7 @@ export function createWaitingLaunch(
   return {
     naming,
     account,
+    accountRefusal: () => refusedBeforePress(preview(), role().id),
     pair,
     /** The pair in the list's words. */
     model: () => {
@@ -121,18 +151,23 @@ export function createWaitingLaunch(
     /** Why the last press started nothing. */
     why: () =>
       unnamed.waiting() && !naming() ? unnamedReason(preview()) : undefined,
-    /** What a press sends of the account the row showed; `undefined`: it starts nothing. */
-    press() {
-      if (naming()) return undefined;
-      // A pause that came during the press is drawn after it.
-      if (isPaused(launch.preview()) && !isPaused(preview())) return undefined;
-      // The plan may give an account by now, with a client nobody saw: this press only asks.
-      if (unseen()) {
-        setAsked((times) => times + 1);
-        unnamed.made();
-        return undefined;
+    /** A picked account is explicit. The plan's account is an expectation. */
+    start(picked?: string) {
+      if (!picked) {
+        if (naming()) return;
+        // A pause that came during the press is drawn after it.
+        if (isPaused(launch.preview()) && !isPaused(preview())) return;
+        // The plan may give an account by now, with a client nobody saw: this press only asks.
+        if (unseen()) {
+          setAsked((times) => times + 1);
+          unnamed.made();
+          return;
+        }
       }
-      return shownArgs(preview());
+      startWaitingRole(controls, role(), undefined, {
+        ...(picked ? { account_id: picked } : shownArgs(preview())),
+        ...(keepClient ? { client_chosen: true } : {}),
+      });
     },
   };
 }

@@ -54,6 +54,7 @@ import { ClientSetup } from "./ClientSetup";
 import {
   addedTitle,
   agentIntroduction,
+  canDeferStarts,
   clientsToSetUp,
   creationLine,
   draftArgs,
@@ -780,6 +781,7 @@ function PlanCard(props: {
   /** The texts under approval, by role; the plan has their hashes. */
   texts: ReadonlyMap<string, RoleText>;
   id: string;
+  blockedStart: boolean;
 }) {
   const roleText = (write: Common_ProjectCreatePlan["writes"][number]) =>
     write.what === "role" ? props.texts.get(write.key ?? "") : undefined;
@@ -792,7 +794,14 @@ function PlanCard(props: {
         {(line) => <p class="wizard-repository">{line()}</p>}
       </Show>
       <ol class="role-steps">
-        <For each={props.planned.plan.writes}>
+        <For
+          each={props.planned.plan.writes.filter(
+            (write) =>
+              !props.blockedStart ||
+              write.what !== "start" ||
+              write.state === "done",
+          )}
+        >
           {(write) => (
             <li data-state={write.state}>
               <span
@@ -804,7 +813,12 @@ function PlanCard(props: {
                     : undefined,
                 )}
               >
-                {writeLine(write, props.planned.plan, props.accounts)}
+                {writeLine(
+                  write,
+                  props.planned.plan,
+                  props.accounts,
+                  !props.blockedStart,
+                )}
               </span>
               <Show when={write.state === "done"}>
                 <span class="muted">{text.done}</span>
@@ -834,9 +848,12 @@ function Problems(props: {
    * plans from its stored arguments, so «Изменить» on a step is left out.
    */
   editable: boolean;
+  defer?: () => void;
+  planning: boolean;
   onAction: (action: ProblemAction) => void;
 }) {
   const title = createUniqueId();
+  const deferHint = createUniqueId();
   const actions = (problem: Common_ProjectCreatePlan["problems"][number]) =>
     problemActions(problem, props.plan.roles).filter(
       (action) =>
@@ -875,6 +892,22 @@ function Problems(props: {
                       </button>
                     )}
                   </For>
+                  <Show when={props.defer}>
+                    <div class="wizard-defer">
+                      <button
+                        type="button"
+                        class="ov-button"
+                        aria-describedby={`${deferHint}-${index()}`}
+                        disabled={props.planning}
+                        onClick={() => props.defer?.()}
+                      >
+                        {text.deferStart.button}
+                      </button>
+                      <p id={`${deferHint}-${index()}`} class="muted">
+                        {text.deferStart.hint}
+                      </p>
+                    </div>
+                  </Show>
                 </div>
               </Show>
             </li>
@@ -1223,7 +1256,7 @@ export function CorePlanStep(props: {
   async function approve() {
     const shown = review();
     const approved = planned();
-    if (!approved || approved.plan.problems.length > 0 || sending()) return;
+    if (!approved || !approvable()) return;
     const opId = newOpId();
     const plan = approved.plan;
     const plan_hash = approved.plan_hash;
@@ -1406,6 +1439,15 @@ export function CorePlanStep(props: {
     } else void openProject(action);
   }
 
+  function deferStart() {
+    const shown = planned();
+    if (planning() || bound() || !shown || !canDeferStarts(shown.plan)) return;
+    setPlanned(null);
+    setChanges(null);
+    focusAfterPlan = ids.plan;
+    changeDraft({ deferStart: true, setup: null });
+  }
+
   function onNext(next: string, creation: Common_ProjectCreation) {
     const failure = creation.failure;
     const path =
@@ -1577,13 +1619,23 @@ export function CorePlanStep(props: {
                 accounts={accounts()}
                 texts={texts()}
                 id={ids.plan}
+                blockedStart={!bound() && canDeferStarts(shown().plan)}
               />
+              <Show when={!reviewing() && draft().deferStart}>
+                <p class="muted">{text.deferStart.hint}</p>
+              </Show>
               <Show when={shown().plan.problems.length > 0}>
                 <Problems
                   plan={shown().plan}
                   accounts={accounts()}
                   firstId={ids.problem}
                   editable={!bound()}
+                  defer={
+                    !bound() && canDeferStarts(shown().plan)
+                      ? deferStart
+                      : undefined
+                  }
+                  planning={planning()}
                   onAction={onProblem}
                 />
               </Show>

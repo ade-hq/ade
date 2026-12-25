@@ -1205,6 +1205,21 @@ const places = (dialogue: Locator) =>
     }),
   );
 
+/**
+ * The places once the page stands still: the same twice in a row. WebKit
+ * scrolls to a new focus only after the call that set it (ADE-761).
+ */
+async function placesAtRest(dialogue: Locator) {
+  let rest = await places(dialogue);
+  await expect(async () => {
+    const was = await places(dialogue);
+    await dialogue.page().waitForTimeout(100);
+    rest = await places(dialogue);
+    expect(rest).toEqual(was);
+  }, "the page stands still").toPass({ timeout: 5_000 });
+  return rest;
+}
+
 /** The open address of a link, as it lies over the page. */
 const addressOf = (link: Locator) =>
   link.evaluate((element) => {
@@ -1328,7 +1343,7 @@ test(
     await expect(link).toHaveAccessibleDescription(long);
     await link.scrollIntoViewIfNeeded();
     await dialogue.getByRole("log").focus();
-    const before = await places(dialogue);
+    const before = await placesAtRest(dialogue);
     await page.keyboard.press("Tab");
     await expect(link).toBeFocused();
     await expect(address).toBeVisible();

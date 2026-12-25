@@ -20,10 +20,15 @@ interface FakeDesktop {
   running: number;
   folders: { initial: string; next: string };
   unreadableProjects?: boolean;
+  folderPicked?: string | null;
+  folderPickerFails?: boolean;
+  autostart?: "on" | "unavailable";
   skipFolderTrust?: boolean;
   restoreSummary?: Session_RestoreEntry[];
   /** An unsent line keeps the role as the window closes, and nothing reached it. */
   draft?: boolean;
+  /** The core cannot store the stop: it has stopped nothing, and its agents run. */
+  stopRefused?: boolean;
 }
 
 /** Runs in the page before its scripts: the desktop bridge and a core behind it. */
@@ -33,9 +38,13 @@ function fakeDesktop({
   running,
   folders,
   unreadableProjects,
+  folderPicked,
+  folderPickerFails,
+  autostart,
   skipFolderTrust,
   restoreSummary,
   draft,
+  stopRefused,
 }: FakeDesktop) {
   const at = "2026-12-09T03:00:00.000Z";
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
@@ -84,6 +93,9 @@ function fakeDesktop({
     state: "running",
   });
   const results: Record<string, () => object> = {
+    ...(autostart && {
+      "core.autostart": () => ({ state: autostart }),
+    }),
     "core.status": () => ({
       ...coreData,
       projects_root: root,
@@ -148,6 +160,11 @@ function fakeDesktop({
 
   const commands: Record<string, (args: unknown) => unknown> = {
     ui_ready: () => null,
+    "plugin:dialog|open": (args) => {
+      expectFolderDialog(args);
+      if (folderPickerFails) throw new Error("System dialog could not open");
+      return folderPicked;
+    },
     list_repositories: (args) => {
       const { root: scanned } = args as { root: string };
       if (unreadableProjects && scanned === folders.initial) {
@@ -264,6 +281,23 @@ function fakeDesktop({
           });
           return null;
         }
+        if (stopRefused && frame.op === "core.prepare_window_close") {
+          closeCalls.push("prepare");
+          send({
+            t: "res",
+            id: frame.id,
+            ok: false,
+            ev,
+            error: {
+              code: "internal",
+              message: "The operation could not be completed",
+              retryable: false,
+              admitted: false,
+              details: { incident: epoch, agents_running: true },
+            },
+          });
+          return null;
+        }
         const result = results[frame.op ?? ""];
         send(
           result
@@ -288,6 +322,7 @@ function fakeDesktop({
   };
 
   Object.assign(window, {
+    ...(folderPicked !== undefined && { __ADE_DESKTOP__: { locale: "ru" } }),
     isTauri: true,
     ADE_FAKE_RESTARTS: restarts,
     ADE_FAKE_CLOSE_CALLS: closeCalls,
@@ -309,6 +344,14 @@ function fakeDesktop({
       },
     },
   });
+
+  function expectFolderDialog(args: unknown) {
+    const { options } = args as {
+      options: { directory: boolean; multiple: boolean };
+    };
+    if (!options.directory || options.multiple)
+      throw new Error("Expected a single folder chooser");
+  }
 }
 
 async function capture(page: Page, info: TestInfo, name: string) {
@@ -590,6 +633,175 @@ test("settings keeps the saved projects folder on refusal and scans the accepted
   ).toBeLessThanOrEqual(390);
 });
 
+test.describe("native folder chooser", () => {
+  test.use({ locale: "ru-RU", viewport: { width: 800, height: 600 } });
+
+  test("fills the projects folder draft @chromium", async ({ page }) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 0,
+      folders,
+      folderPicked: folders.next,
+    });
+    await page.goto("./?section=settings&settings=folder");
+    const settings = page.getByRole("region", { name: "Папка проектов" });
+    await settings.getByRole("button", { name: "Изменить папку" }).click();
+    await settings.getByRole("button", { name: "Выбрать…" }).click();
+    await expect(settings.getByRole("textbox")).toHaveValue(folders.next);
+    await expect(settings.locator("[data-projects-root]")).toHaveText(
+      folders.initial,
+    );
+  });
+
+  test("fills the manual project folder @chromium", async ({ page }) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 0,
+      folders,
+      folderPicked: folders.next,
+    });
+    await page.goto("./");
+    await page
+      .getByRole("button", { name: "Добавить существующий", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Добавить существующий" });
+    await dialog.getByRole("button", { name: "Выбрать…" }).click();
+    await expect(dialog.getByRole("textbox")).toHaveValue(folders.next);
+  });
+
+  test("closing the chooser preserves the typed path @chromium", async ({
+    page,
+  }) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 0,
+      folders,
+      folderPicked: null,
+    });
+    await page.goto("./?section=settings&settings=folder");
+    const settings = page.getByRole("region", { name: "Папка проектов" });
+    await settings.getByRole("button", { name: "Изменить папку" }).click();
+    const input = settings.getByRole("textbox");
+    await input.fill(`${folders.initial}/typed draft`);
+    const choose = settings.getByRole("button", { name: "Выбрать…" });
+    await choose.click();
+    await expect(choose).toBeEnabled();
+    await expect(input).toHaveValue(`${folders.initial}/typed draft`);
+  });
+
+  test("a folder chooser failure is shown by the path field @chromium", async ({
+    page,
+  }) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 0,
+      folders,
+      folderPicked: null,
+      folderPickerFails: true,
+    });
+    await page.goto("./?section=settings&settings=folder");
+    const settings = page.getByRole("region", { name: "Папка проектов" });
+    await settings.getByRole("button", { name: "Изменить папку" }).click();
+    await settings.getByRole("button", { name: "Выбрать…" }).click();
+    await expect(settings.getByRole("alert")).toHaveText(
+      "Не удалось открыть окно выбора файла.",
+    );
+    await expect(settings.getByRole("textbox")).toHaveValue(folders.initial);
+  });
+});
+
+test.describe("start at login with an older core", () => {
+  test.use({ locale: "ru-RU", viewport: { width: 800, height: 600 } });
+
+  test("points to the header restart when the older core answers unavailable @chromium", async ({
+    page,
+  }) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old,
+      running: 0,
+      folders,
+      autostart: "unavailable" as const,
+    });
+    await page.goto("./?section=settings&settings=general");
+    await expect(
+      page.getByRole("button", { name: "Перезапустить ядро", exact: true }),
+    ).toBeVisible();
+    const setting = page.locator(".start-at-login-settings");
+    await expect(setting.getByRole("switch")).toBeDisabled();
+    await expect(setting.getByRole("status")).toHaveText(
+      "Ядро от другой сборки. Нажмите «Перезапустить ядро» вверху окна.",
+    );
+  });
+});
+
+test.describe("phone settings layout", () => {
+  test.use({ viewport: { width: 390, height: 844 }, locale: "ru-RU" });
+
+  test("start at login and the settings sections fit @webkit", async ({
+    page,
+  }, info) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 0,
+      folders,
+      autostart: "on" as const,
+    });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.developer.v1", "true"),
+    );
+    await page.goto("./?section=settings&settings=general");
+    const row = page.locator(".start-at-login-settings");
+    await expect(
+      row.getByRole("switch", {
+        name: /^Запускать при входе в систему/,
+      }),
+    ).toBeChecked();
+    expect(
+      await row.evaluate((element) => {
+        const { left, right } = element.getBoundingClientRect();
+        return (
+          left >= 0 &&
+          right <= window.innerWidth &&
+          element.scrollWidth <= element.clientWidth
+        );
+      }),
+      "start at login fits the phone",
+    ).toBe(true);
+    await capture(page, info, "ade-768-phone-settings-general");
+
+    for (const id of [
+      "accounts",
+      "notifications",
+      "access",
+      "cli",
+      "folder",
+      "developer",
+    ]) {
+      await page.locator(".settings-back").click();
+      await page.locator(`[data-settings-section="${id}"]`).click();
+      const section = page.locator(`[data-settings="${id}"]`);
+      await expect(section).toBeVisible();
+      expect(
+        await section.evaluate((element) => {
+          const { left, right } = element.getBoundingClientRect();
+          return (
+            left >= 0 &&
+            right <= window.innerWidth &&
+            element.scrollWidth <= element.clientWidth + 1
+          );
+        }),
+        `${id} fits its column`,
+      ).toBe(true);
+    }
+  });
+});
+
 test("desktop close remembers the choice and restores stopped roles when the window stays open", async ({
   page,
 }) => {
@@ -703,6 +915,64 @@ for (const { width, height } of [
     ).toBeLessThanOrEqual(width);
     await capture(page, info, `ade-531-window-close-ru-${width}`);
   });
+
+test(
+  "a window that could not stop the agents says that they work and stays open on request",
+  { tag: "@chromium" },
+  async ({ page }, info) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 1,
+      folders,
+      stopRefused: true,
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("./?section=settings&settings=general");
+    await page
+      .getByRole("radio", { name: "Спрашивать каждый раз" })
+      .first()
+      .check();
+    const dialog = page.getByRole("dialog", { name: "При закрытии окна" });
+    const close = async () => {
+      await page.evaluate(() => {
+        (
+          window as unknown as { ADE_FAKE_REQUEST_CLOSE: () => void }
+        ).ADE_FAKE_REQUEST_CLOSE();
+      });
+      await dialog
+        .getByRole("button", { name: "Остановить всех агентов" })
+        .click();
+      await expect(dialog.getByRole("alert")).toHaveText(
+        "Не удалось остановить агентов. Они продолжают работать.",
+      );
+    };
+    const calls = () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { ADE_FAKE_CLOSE_CALLS: string[] })
+            .ADE_FAKE_CLOSE_CALLS,
+      );
+
+    await close();
+    await expect(dialog.getByRole("button")).toHaveText([
+      "Не закрывать окно",
+      "Закрыть, не останавливая агентов",
+    ]);
+    await capture(page, info, "ade-739-agents-go-on-ru-1440");
+    await dialog.getByRole("button", { name: "Не закрывать окно" }).click();
+    await expect(dialog).toBeHidden();
+    expect(await calls()).toEqual(["ack", "prepare", "release"]);
+
+    await close();
+    await dialog
+      .getByRole("button", { name: "Закрыть, не останавливая агентов" })
+      .click();
+    await expect
+      .poll(calls)
+      .toEqual(["ack", "prepare", "release", "ack", "prepare", "keep"]);
+  },
+);
 
 test(
   "Settings reflects the core's screen-reader preference without reloading",

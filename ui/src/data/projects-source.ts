@@ -23,6 +23,7 @@ import type {
   Common_AdapterAgentMode,
   Common_AdapterRole,
   Common_AdapterState,
+  Common_Background,
   Common_ControlApproval,
   Common_ControlConsent,
   Common_ControlRole,
@@ -64,6 +65,8 @@ export interface ProjectAgent {
   state: Common_AdapterState | "standalone";
   /** Running, with its session linked only after the first message (ADE-266). */
   firstMessage?: true;
+  /** Its turn is over, and work of its own goes on (tasks.md 9.2). */
+  background?: Common_Background["kind"];
   /** What it waits for the owner with (docs/contracts/waiting.md). */
   waits?:
     | Common_Waits["reason"]
@@ -184,7 +187,9 @@ export function leadingAgent(
       ? { waits: waitWord(chosen) }
       : awaitsFirstMessage(chosen)
         ? { firstMessage: true as const }
-        : {}),
+        : chosen.background
+          ? { background: chosen.background.kind }
+          : {}),
   };
 }
 

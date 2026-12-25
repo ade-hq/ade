@@ -152,6 +152,14 @@ const notInMain = (mergeRecorded: boolean): string =>
     : "Этих изменений ещё нет в основной ветке на этом компьютере. Если их уже влили, обновите её.";
 
 export const ru: typeof en = {
+  desktopPickers: {
+    chooseFolder: "Выбрать…",
+    chooseProgram: "Выбрать приложение…",
+    projectsFolder: "Папка проектов",
+    projectFolder: "Папка проекта",
+  },
+  startAtLoginOtherBuild:
+    "Ядро от другой сборки. Нажмите «Перезапустить ядро» вверху окна.",
   locale,
   appName,
   documentTitle: (project: string | null) =>
@@ -247,6 +255,9 @@ export const ru: typeof en = {
     dismissSummary: "Скрыть сводку",
     dismissDialog: "Закрыть",
     closeAnyway: "Закрыть всё равно",
+    agentsRunning: "Не удалось остановить агентов. Они продолжают работать.",
+    closeLeavingAgents: "Закрыть, не останавливая агентов",
+    keepOpen: "Не закрывать окно",
   },
 
   demo: {
@@ -1827,6 +1838,13 @@ export const ru: typeof en = {
       idle: "Свободен",
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Ждёт первого сообщения",
+      /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
+      background: {
+        command: "Ждёт фоновую команду",
+        commandFor: (minutes: number) =>
+          `Ждёт фоновую команду, ${numbers.format(minutes)} мин`,
+        unknown: "Идёт фоновая работа",
+      },
       /** ADE-413: сначала последствие, потом причина, потом что сделать. */
       hookStatus: {
         chip: "Работа не видна",
@@ -2092,6 +2110,13 @@ export const ru: typeof en = {
         send: "Отправить",
         retry: "Повторить отправку",
         queued: (count: number) => `В очереди: ${count}`,
+        waiting: "Ждут отправки",
+        held: (until: string, mayMove: boolean) =>
+          `Лимит исчерпан. Сообщения уйдут после сброса ${at(until)}${mayMove ? " или раньше, если агент перейдёт на другой аккаунт" : ""}.`,
+        withdraw: "Убрать из очереди",
+        alreadySent: "Сообщение уже ушло агенту, вернуть его нельзя.",
+        tooLong:
+          "Текст длиннее 16 384 символов. Сократите его, чтобы отправить.",
         offline: "Ожидаем Claude Code",
         /** ADE-612: nothing is starting, and a message is refused until then. */
         stopped: "Агент остановлен. Запустите его, чтобы отправить сообщение.",
@@ -4149,6 +4174,10 @@ export const ru: typeof en = {
       existingHint: "Папка с Git-репозиторием на этом компьютере",
       path: "Папка репозитория",
       pathError: "Укажите папку репозитория.",
+      deferStart: {
+        button: "Создать без запуска агента",
+        hint: "Агента запустите потом, когда добавите аккаунт.",
+      },
       clone: "Клонировать по ссылке",
       cloneHint: "Git-репозиторий по HTTPS или SSH",
       url: "Ссылка на репозиторий",
@@ -4460,6 +4489,11 @@ export const ru: typeof en = {
       noBranch: "без ветки",
       noAgent: "агент не запущен",
       firstMessage: "ждёт первого сообщения",
+      /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
+      background: {
+        command: "ждёт фоновую команду",
+        unknown: "идёт фоновая работа",
+      },
       agentState: {
         starting: "запускается",
         running: "работает",
@@ -5019,6 +5053,19 @@ export const ru: typeof en = {
       },
       diskShortage: (need: string, available: string) =>
         `Для установки нужно ${need} свободного места. На диске доступно ${available}.`,
+      /** A card without a name in `devices`: the sentence already says «на видеокарте» (local-engines.md 11.6). */
+      card: (id: string) => id,
+      gpuMemoryShortage: (memory: {
+        card: string;
+        required: string;
+        available: string;
+        total: string;
+        estimate: boolean;
+        aboveTotal: boolean;
+      }) =>
+        `Не удалось запустить: на видеокарте ${memory.card} должно быть свободно ${memory.estimate ? "около " : ""}${memory.required} вместе с запасом, а свободно ${memory.available} из ${memory.total}. ${memory.aboveTotal ? "Выберите модель поменьше." : "Закройте программы, которые её занимают, или выберите модель поменьше."}`,
+      gpuMemoryUnknown: (card: string) =>
+        `Не удалось узнать, сколько памяти свободно на видеокарте ${card}, поэтому модель на ней не запускается.`,
     },
     runtimeName: "Ollama",
     external: "Внешняя Ollama",

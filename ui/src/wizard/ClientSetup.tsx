@@ -19,6 +19,7 @@ interface SetupProps {
   id: string;
   client: Common_AccountClient;
   onClose: () => void;
+  savedRole?: boolean;
 }
 
 export function ClientSetup(
@@ -33,6 +34,7 @@ export function ClientSetup(
           id={props.id}
           client={props.client}
           onClose={props.onClose}
+          savedRole={props.savedRole}
           core={core}
           actions={actions}
         />
@@ -89,9 +91,13 @@ function Setup(
       aria-label={text.title(accountsText.clients[props.client])}
       tabindex="-1"
     >
-      <p class="muted">{text.kept}</p>
+      <Show when={!props.savedRole}>
+        <p class="muted">{text.kept}</p>
+      </Show>
       <Show when={remote() && needsSignIn()}>
-        <p class="muted">{text.remote}</p>
+        <p class="muted">
+          {props.savedRole ? accountsText.signInOnHost : text.remote}
+        </p>
       </Show>
       <Show when={byHand()}>
         <p class="muted">{text.byHand}</p>

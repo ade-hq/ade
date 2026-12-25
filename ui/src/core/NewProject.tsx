@@ -3,6 +3,7 @@
 import { Show, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { isTauri } from "@tauri-apps/api/core";
+import { canPickFolder, pickFolder } from "../accounts/folderPicker";
 import type { CoreActions } from "../data/projects-source";
 import { PlusIcon } from "../shell/icons";
 import { strings } from "../strings";
@@ -13,6 +14,8 @@ const text = strings.core.newProject;
 function NewProjectDialog(props: { core: CoreActions }) {
   const action = createAction(props.core);
   const [path, setPath] = createSignal("");
+  const [picking, setPicking] = createSignal(false);
+  const [pickFailed, setPickFailed] = createSignal(false);
   const [hintRoot, setHintRoot] = createSignal<string | null>(null);
   const titleId = createUniqueId();
   const pathId = createUniqueId();
@@ -27,6 +30,7 @@ function NewProjectDialog(props: { core: CoreActions }) {
       props.core.terminalClient()?.welcome.principal.kind === "owner";
     const root = localOwner ? props.core.projectsRoot() : null;
     opening += 1;
+    setPickFailed(false);
     setHintRoot(root);
     setPath(root ? `${root}/` : "");
     action.clear();
@@ -37,6 +41,25 @@ function NewProjectDialog(props: { core: CoreActions }) {
     setHintRoot(null);
     setPath("");
     dialog?.close();
+  };
+
+  const chooseFolder = async () => {
+    const started = opening;
+    setPicking(true);
+    try {
+      const folder = await pickFolder(strings.desktopPickers.projectFolder);
+      if (dialog?.open && opening === started) {
+        setPickFailed(false);
+        if (folder !== null) {
+          action.clear();
+          setPath(folder);
+        }
+      }
+    } catch {
+      if (dialog?.open && opening === started) setPickFailed(true);
+    } finally {
+      setPicking(false);
+    }
   };
 
   const submit = async (event: SubmitEvent) => {
@@ -74,17 +97,36 @@ function NewProjectDialog(props: { core: CoreActions }) {
         <form class="core-form" onSubmit={(event) => void submit(event)}>
           <h2 id={titleId}>{text.title}</h2>
           <label for={pathId}>{text.path}</label>
-          <input
-            id={pathId}
-            name="path"
-            type="text"
-            autocomplete="off"
-            spellcheck={false}
-            translate="no"
-            aria-describedby={hintRoot() ? hintId : undefined}
-            value={path()}
-            onInput={(event) => setPath(event.currentTarget.value)}
-          />
+          <div class="core-path-picker">
+            <input
+              id={pathId}
+              name="path"
+              type="text"
+              autocomplete="off"
+              spellcheck={false}
+              translate="no"
+              aria-describedby={hintRoot() ? hintId : undefined}
+              value={path()}
+              onInput={(event) => {
+                setPickFailed(false);
+                setPath(event.currentTarget.value);
+              }}
+            />
+            <Show when={canPickFolder()}>
+              <button
+                type="button"
+                disabled={picking() || action.running()}
+                onClick={chooseFolder}
+              >
+                {strings.desktopPickers.chooseFolder}
+              </button>
+            </Show>
+          </div>
+          <Show when={pickFailed()}>
+            <p class="press-answer" role="alert">
+              {strings.ownerPages.pickFailed}
+            </p>
+          </Show>
           <Show when={hintRoot()}>
             {(root) => (
               <p id={hintId} class="muted">
@@ -94,7 +136,11 @@ function NewProjectDialog(props: { core: CoreActions }) {
           </Show>
           <Progress action={action} what={text.adding} />
           <div class="core-form-actions">
-            <button type="submit" class="primary" disabled={action.running()}>
+            <button
+              type="submit"
+              class="primary"
+              disabled={picking() || action.running()}
+            >
               {text.submit}
             </button>
             <button type="button" class="quiet" onClick={close}>

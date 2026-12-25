@@ -150,6 +150,7 @@ export function draftArgs(
     };
   };
   const keys = addedKeys(draft.added);
+  const firstStart = draft.deferStart ? "later" : "now";
   const added = draft.added.map((choice, index) => {
     const model = choice.pick.model.trim();
     return {
@@ -176,9 +177,9 @@ export function draftArgs(
     agent_mode: draft.mode,
     roles:
       draft.mode === "single"
-        ? [role("agent", singleTitle(draft.agents.agent.client), "now")]
+        ? [role("agent", singleTitle(draft.agents.agent.client), firstStart)]
         : [
-            role("pm", strings.wizard.agents.pm, "now"),
+            role("pm", strings.wizard.agents.pm, firstStart),
             role("lead", strings.wizard.agents.development, "later"),
             ...added,
           ],
@@ -197,12 +198,17 @@ function accountName(
 export function roleDetail(
   role: Common_ProjectCreatePlanRole,
   accounts: readonly Common_Account[],
+  showStart = true,
 ): string {
   const line = [
     strings.accounts.clients[role.client],
     modelName(role.model ?? "") || text.modelDefault,
     accountName(accounts, role.account_id),
-    role.start === "now" ? text.startsNow : text.waits,
+    ...(role.start === "later"
+      ? [text.waits]
+      : showStart
+        ? [text.startsNow]
+        : []),
   ].join(", ");
   return [
     line,
@@ -298,6 +304,7 @@ export function writeLine(
   write: Common_ProjectCreateWrite,
   plan: Common_ProjectCreatePlan,
   accounts: readonly Common_Account[],
+  showStart = true,
 ): string {
   const path = write.path ?? plan.target.display;
   const role = plan.roles.find((item) => item.key === write.key);
@@ -326,7 +333,7 @@ export function writeLine(
     case "role":
       return text.write.role(
         title,
-        role ? roleDetail(role, accounts) : text.launchOrder,
+        role ? roleDetail(role, accounts, showStart) : text.launchOrder,
       );
     case "start":
       return text.write.start(title);
@@ -401,7 +408,9 @@ export type ProblemAction =
 type PlannedRole = Pick<Common_ProjectCreatePlanRole, "key" | "client">;
 
 /** What the role's client lacks, by the core's refusal (accounts.md 6.4). */
-function setupNeed(problem: Common_ProjectCreateProblem): SetupNeed | null {
+export function setupNeed(
+  problem: Pick<Common_ProjectCreateProblem, "code" | "details">,
+): SetupNeed | null {
   const reason = detailString(problem.details, "reason");
   switch (problem.code) {
     case "client_not_installed":
@@ -419,12 +428,27 @@ function setupNeed(problem: Common_ProjectCreateProblem): SetupNeed | null {
 }
 
 /** The role a problem is about: the plan names it by its place in the list. */
-function problemRole(
+function problemRole<Role extends PlannedRole>(
   problem: Common_ProjectCreateProblem,
-  roles: readonly PlannedRole[],
-): PlannedRole | undefined {
+  roles: readonly Role[],
+): Role | undefined {
   const place = /^\/roles\/(\d+)\//.exec(problem.pointer ?? "")?.[1];
   return place === undefined ? undefined : roles[Number(place)];
+}
+
+/** Only problems about starting a role can be resolved by deferring starts. */
+export function canDeferStarts(
+  plan: Pick<Common_ProjectCreatePlan, "problems" | "roles">,
+): boolean {
+  return (
+    plan.problems.length > 0 &&
+    plan.problems.every(
+      (problem) =>
+        setupNeed(problem) !== null &&
+        problem.pointer?.endsWith("/account_id") &&
+        problemRole(problem, plan.roles)?.start === "now",
+    )
+  );
 }
 
 /** The clients whose accounts or program stop the plan (ADE-664). */
@@ -552,7 +576,9 @@ export function plannedSteps(
     },
     {
       step: "start",
-      state: "pending",
+      state: plan.roles.some((role) => role.start === "now")
+        ? "pending"
+        : "skipped",
       items: plan.roles
         .filter((role) => role.start === "now")
         .map((role) => ({ key: role.key, state: "pending" })),

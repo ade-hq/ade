@@ -151,6 +151,14 @@ const notInMain = (mergeRecorded: boolean): string =>
     : "These changes are not in the main branch on this computer yet. If they are already merged, update it.";
 
 export const en = {
+  desktopPickers: {
+    chooseFolder: "Choose…",
+    chooseProgram: "Choose application…",
+    projectsFolder: "Projects folder",
+    projectFolder: "Project folder",
+  },
+  startAtLoginOtherBuild:
+    "The core is from a different build. Click “Restart core” at the top of the window.",
   locale,
   appName,
   documentTitle: (project: string | null) =>
@@ -246,6 +254,9 @@ export const en = {
     dismissSummary: "Dismiss summary",
     dismissDialog: "Close",
     closeAnyway: "Close anyway",
+    agentsRunning: "Could not stop the agents. They are still working.",
+    closeLeavingAgents: "Close without stopping the agents",
+    keepOpen: "Keep the window open",
   },
 
   demo: {
@@ -1830,6 +1841,13 @@ export const en = {
       idle: "Idle",
       /** ADE-266: running, its session not linked before the first message. */
       firstMessage: "Waiting for the first message",
+      /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
+      background: {
+        command: "Waiting for its background command",
+        commandFor: (minutes: number) =>
+          `Waiting for its background command, ${numbers.format(minutes)} min`,
+        unknown: "Background work is running",
+      },
       /** ADE-413: the consequence first, then the cause, then what to do. */
       hookStatus: {
         chip: "Work not visible",
@@ -2092,6 +2110,16 @@ export const en = {
         send: "Send",
         retry: "Retry send",
         queued: (count: number) => `Queued: ${count}`,
+        /** `mayMove`: the agent can go on with another account before the reset. */
+        held: (until: string, mayMove: boolean) =>
+          `The limit is used up. Messages go out after the reset ${at(until)}${mayMove ? ", or sooner if the agent moves to another account" : ""}.`,
+        /** The list of the messages a person can still take back. */
+        waiting: "Waiting to be sent",
+        withdraw: "Remove from the queue",
+        alreadySent:
+          "The message has already gone to the agent and cannot be taken back.",
+        tooLong:
+          "The text is longer than 16,384 characters. Shorten it to send it.",
         offline: "Waiting for Claude Code",
         /** ADE-612: nothing is starting, and a message is refused until then. */
         stopped: "The agent is stopped. Start it to send a message.",
@@ -4104,6 +4132,10 @@ export const en = {
       existingHint: "A folder with a Git repository on this computer",
       path: "Repository folder",
       pathError: "Enter the repository folder.",
+      deferStart: {
+        button: "Create without starting the agent",
+        hint: "Start the agent later, once you have added an account.",
+      },
       clone: "Clone from a URL",
       cloneHint: "Git repository over HTTPS or SSH",
       url: "Repository URL",
@@ -4414,6 +4446,11 @@ export const en = {
       noBranch: "no branch",
       noAgent: "no agent running",
       firstMessage: "waiting for the first message",
+      /** The turn is over, and work of the agent's own goes on (tasks.md 9.2). */
+      background: {
+        command: "waiting for its background command",
+        unknown: "background work is running",
+      },
       agentState: {
         starting: "starting",
         running: "working",
@@ -4974,6 +5011,19 @@ export const en = {
       },
       diskShortage: (need: string, available: string) =>
         `The install needs ${need} of free space. The disk has ${available}.`,
+      /** A card without a name in `devices` (local-engines.md 11.6). */
+      card: (id: string) => `card ${id}`,
+      gpuMemoryShortage: (memory: {
+        card: string;
+        required: string;
+        available: string;
+        total: string;
+        estimate: boolean;
+        aboveTotal: boolean;
+      }) =>
+        `Could not start: ${memory.card} needs ${memory.estimate ? "about " : ""}${memory.required} free, the reserve included, and ${memory.available} of ${memory.total} is free. ${memory.aboveTotal ? "Choose a smaller model." : "Close the programs that use it or choose a smaller model."}`,
+      gpuMemoryUnknown: (card: string) =>
+        `Could not read the free memory of ${card}, so the model does not start on it.`,
     },
     runtimeName: "Ollama",
     external: "External Ollama",

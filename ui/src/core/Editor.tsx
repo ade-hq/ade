@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { canPickFolder, pickProgram } from "../accounts/folderPicker";
 import { desktopWindow } from "../desktop";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { OpenIcon } from "../shell/icons";
@@ -54,6 +55,8 @@ function EditorForm(props: {
 }) {
   const [id, setId] = createSignal(props.initial?.id ?? "");
   const [command, setCommand] = createSignal(props.initial?.command ?? "");
+  const [picking, setPicking] = createSignal(false);
+  const [pickFailed, setPickFailed] = createSignal(false);
   const [options, setOptions] = createSignal<{ id: string; label: string }[]>(
     [],
   );
@@ -94,9 +97,22 @@ function EditorForm(props: {
     id() !== props.initial?.id ||
     (id() === "other" && command().trim() !== props.initial?.command);
 
+  async function chooseProgram() {
+    setPicking(true);
+    try {
+      const path = await pickProgram(strings.desktopPickers.chooseProgram);
+      setPickFailed(false);
+      if (path !== null && id() === "other") setCommand(path);
+    } catch {
+      if (id() === "other") setPickFailed(true);
+    } finally {
+      setPicking(false);
+    }
+  }
+
   function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (!ready() || !changed()) return;
+    if (picking() || !ready() || !changed()) return;
     const editor =
       id() === "other" ? { id: id(), command: command().trim() } : { id: id() };
     try {
@@ -114,19 +130,37 @@ function EditorForm(props: {
         label={label()}
         value={id()}
         options={choices()}
-        onChange={setId}
+        onChange={(value) => {
+          setPickFailed(false);
+          setId(value);
+        }}
         disabled={loading()}
         anchored
       />
       <Show when={id() === "other"}>
         <label for={input}>{text.command}</label>
-        <input
-          id={input}
-          type="text"
-          value={command()}
-          spellcheck={false}
-          onInput={(event) => setCommand(event.currentTarget.value)}
-        />
+        <div class="core-path-picker">
+          <input
+            id={input}
+            type="text"
+            value={command()}
+            spellcheck={false}
+            onInput={(event) => {
+              setPickFailed(false);
+              setCommand(event.currentTarget.value);
+            }}
+          />
+          <Show when={canPickFolder()}>
+            <button type="button" disabled={picking()} onClick={chooseProgram}>
+              {strings.desktopPickers.chooseProgram}
+            </button>
+          </Show>
+        </div>
+        <Show when={pickFailed()}>
+          <p class="press-answer" role="alert">
+            {strings.ownerPages.pickFailed}
+          </p>
+        </Show>
         <p class="muted">{text.commandHint}</p>
       </Show>
       <Show when={error()}>
@@ -137,7 +171,11 @@ function EditorForm(props: {
         )}
       </Show>
       <div class="core-form-actions">
-        <button type="submit" class="primary" disabled={!ready() || !changed()}>
+        <button
+          type="submit"
+          class="primary"
+          disabled={picking() || !ready() || !changed()}
+        >
           {props.action}
         </button>
         <Show when={props.cancel}>

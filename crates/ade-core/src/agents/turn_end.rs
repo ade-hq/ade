@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::wire::terminals::BackgroundKind;
+
 /// How long a command of the agent's own holds a stop back (control.md 7.1). One that never ends,
 /// such as a development server, does not count for longer.
 const HOLDS_FOR: i64 = 60 * 60_000;
@@ -90,6 +92,11 @@ pub(crate) struct OwnTask {
     /// listens, so it is no work of its own (tasks.md 2.4).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) listens: bool,
+    /// ADE's own wait for more than the mail, such as a task or checks. Only what the tab shows
+    /// asks for it: `listens` is cleared for a role that keeps no wait open, and then a plain wait
+    /// looks the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) awaits_more: bool,
 }
 
 /// A wake-up that the client has set for itself, with its time when it says one.
@@ -282,6 +289,26 @@ impl Turn {
             .filter(|task| task.kind == TaskKind::Command)
             .map(|task| task.since)
             .min()
+    }
+
+    /// What the tab says instead of «Свободен» after the turn, and since when: the oldest command
+    /// that the client names, else its oldest other work. ADE's own wait for the role's mail alone
+    /// is neither. Only the person reads this, for as long as it lasts: a server can run for days,
+    /// so no rule of the core may ask it. Those have `own_work` and `work_since`.
+    pub(crate) fn background(&self) -> Option<(BackgroundKind, i64)> {
+        self.end.as_ref()?;
+        let oldest = |kind, of: fn(&OwnTask) -> bool| {
+            let tasks = self.named.tasks.iter().filter(|task| of(task));
+            Some((kind, tasks.map(|task| task.since).min()?))
+        };
+        oldest(BackgroundKind::Command, |task| {
+            task.kind == TaskKind::Command || task.awaits_more
+        })
+        .or_else(|| {
+            oldest(BackgroundKind::Unknown, |task| {
+                task.kind != TaskKind::EventWait
+            })
+        })
     }
 
     /// Since when a command, a subagent or a monitor of the agent's own goes on after the turn, the

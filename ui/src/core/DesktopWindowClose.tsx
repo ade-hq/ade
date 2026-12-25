@@ -1,11 +1,16 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { createSignal, onSettled } from "solid-js";
+import { CoreError } from "../ipc/client";
 import { useCore } from "./parts";
 import {
   type CloseChoice,
   type ClosePrompt,
   WindowCloseDialog,
 } from "./WindowClose";
+
+/** Only the core's own word counts: without an answer nobody knows whether the agents live. */
+const agentsRunning = (error: unknown) =>
+  error instanceof CoreError && error.payload.details.agents_running === true;
 
 export function DesktopWindowClose() {
   const core = useCore();
@@ -47,8 +52,12 @@ export function DesktopWindowClose() {
         return;
       }
       await finish(prepared);
-    } catch {
-      setPrompt({ state: "failed", failures: [] });
+    } catch (error) {
+      setPrompt({
+        state: "failed",
+        failures: [],
+        agentsRunning: agentsRunning(error),
+      });
     } finally {
       busy = false;
     }
@@ -73,10 +82,13 @@ export function DesktopWindowClose() {
 
   async function cancel() {
     if (busy) return;
-    const ask = prompt()?.state === "ask";
+    const current = prompt();
+    const nothingStopped =
+      current?.state === "ask" ||
+      (current?.state === "failed" && current.agentsRunning);
     busy = true;
     try {
-      if (!ask) {
+      if (!nothingStopped) {
         setPrompt({ state: "restoring" });
         if (prepareAttempted) await core?.cancelWindowClose();
       }

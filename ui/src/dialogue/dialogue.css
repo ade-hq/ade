@@ -528,6 +528,33 @@
   gap: var(--space-2);
 }
 
+.managed-waiting {
+  display: grid;
+  gap: var(--space-2);
+  max-block-size: 14rem;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.managed-waiting li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.managed-waiting span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 .managed-approval p {
   margin: 0;
 }

@@ -14,6 +14,8 @@ use crate::{
 
 use super::launch::detect_version;
 
+/// A new version goes into `.github/workflows/claude-real.yml` as well, with its hash: the case of
+/// the dialogue at its limit runs there on this build alone.
 const QUALIFIED_VERSION: &str = include_str!("../../../runtime/claude-managed-version.txt");
 
 /// The Claude Code that managed dialogue runs, whatever else is installed.

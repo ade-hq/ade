@@ -121,8 +121,8 @@
       "ru": "Редактор"
     },
     "description": {
-      "en": "Choose the editor that opens project folders on this computer.",
-      "ru": "Выберите редактор, который открывает папки проектов на этом компьютере."
+      "en": "Choose the editor that opens project folders on this computer. Under Other, choose an application or type a command.",
+      "ru": "Выберите редактор, который открывает папки проектов на этом компьютере. В разделе «Другой» можно выбрать приложение или ввести команду."
     },
     "effect": {
       "en": "Applies the next time you use Open in IDE.",
@@ -504,8 +504,8 @@
       "ru": "Папка проектов"
     },
     "description": {
-      "en": "Choose an existing writable folder where adehq discovers projects and puts new projects and worktrees.",
-      "ru": "Выберите существующую папку с правом записи, где adehq ищет проекты и создаёт новые проекты и worktree."
+      "en": "Choose an existing writable folder where adehq discovers projects and puts new projects and worktrees. In the desktop app, you can use the folder picker or type the path.",
+      "ru": "Укажите существующую папку с правом записи, где adehq ищет проекты и создаёт новые проекты и worktree. В приложении можно выбрать папку или ввести путь вручную."
     },
     "effect": {
       "en": "Changes future discovery and creation. Existing projects stay in place.",

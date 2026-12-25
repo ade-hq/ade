@@ -69,7 +69,7 @@ export function takeRosterTarget(projectId: string): string | null {
 /**
  * Shows the role the address named on the project's «Агенты». With a core
  * the tab is the core's roster: focus goes to the role's row once it is on
- * screen (a role that has not started yet: to its «Запустить»). The demo's
+ * screen (a role that has not started yet: to its start controls). The demo's
  * roster opens the agent's own view, as the overview's links do.
  */
 export function showRosterTarget(
@@ -94,7 +94,7 @@ export function showRosterTarget(
       if (tab) return `[data-opener="roster:${CSS.escape(tab.id)}"]`;
       const waiting = roster.waiting().find((role) => role.id === roleId);
       return waiting
-        ? `[data-role-key="${CSS.escape(waiting.key)}"] .agent-row-actions button`
+        ? `[data-role-key="${CSS.escape(waiting.key)}"] [data-waiting-start]`
         : null;
     },
     (found) => {

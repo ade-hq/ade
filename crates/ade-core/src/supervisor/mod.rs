@@ -153,6 +153,7 @@ pub(crate) struct Service {
     pub(crate) active_requests: Arc<tokio::sync::RwLock<()>>,
     settings_change: Mutex<()>,
     window_close_pending: Mutex<Option<crate::events::ConnectionId>>,
+    window_close_step: Arc<tokio::sync::Mutex<()>>,
     pub(crate) sandbox_operations: Mutex<()>,
     /// One creation of a new project runs at a time (projects.md 2.2), and a cancel waits for it.
     pub(crate) creation_lock: Mutex<()>,
@@ -333,6 +334,7 @@ impl Service {
             active_requests: Arc::default(),
             settings_change: Mutex::new(()),
             window_close_pending: Default::default(),
+            window_close_step: Arc::default(),
             sandbox_operations: Mutex::new(()),
             creation_lock: Mutex::new(()),
             machine_load: Mutex::default(),

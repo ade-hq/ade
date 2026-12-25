@@ -2,7 +2,7 @@
 # The desktop window on a real core (ADE-10o). Builds the window with the `e2e` feature and the
 # core with the test loopback, makes two scratch repositories under a scratch projects folder,
 # starts the core under a test root (`root_override`, `instance_suffix`), then runs the window:
-# under headless Weston's kiosk shell at 1440x900 and 390x844, with screenshots, or under Xvfb at
+# under headless Weston's kiosk shell at 1440x900 and 800x600, with screenshots, or under Xvfb at
 # the default size without them. The checks run inside the window (ui/e2e/desktop/real-core.js)
 # and print `ADE_E2E pass|fail <check>`; any failure fails this script. A last window run turns on
 # browser access on the home network (ADE-26) while Playwright's Chromium, started beside it as a
@@ -10,7 +10,7 @@
 #
 # Each window starts with a system locale and no saved language choice (ADE-19): the Russian
 # scenario with LANG=ru_RU.UTF-8, then a short English run with LANG=th_TH.UTF-8, a language ADE
-# has no catalog for, at 390x844, and a short run at 760x600 with Russian messages and an English
+# has no catalog for, at 800x600, and a short run at 800x600 with Russian messages and an English
 # LC_CTYPE, which WebKit's own language follows, so only the locale the desktop passes makes that
 # window Russian. The two locale runs read nothing the others made and run after a failure too.
 #
@@ -512,42 +512,48 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null &&
   check_install_link
   check_editor_launches
   stop_weston
-  # The phone run reads what the wide run made; after a failure it would only fail again.
-  # Before it, Git adds a checkout outside ADE and outside the projects folder: the phone run
+  # The 800px run reads what the wide run made; after a failure it would only fail again.
+  # Before it, Git adds a checkout outside ADE and outside the projects folder: the 800px run
   # checks that opening the Worktree tab finds it (worktree.list) and removes it as external.
   if ((status == 0)); then
     git -C "$projects/alpha" worktree add -q -b outside "$work/elsewhere/outside" HEAD
     printf 'ignored fixture\n' >"$work/elsewhere/outside/.env"
   fi
   if ((status != 0)); then
-    echo "Skipping the 390x844 run after the 1440x900 failure"
-  elif start_weston 390 844 ade-e2e-phone; then
-    echo "Desktop e2e at 390x844 under headless Weston"
-    ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" window "$out/desktop-390.log" \
-      env -u DISPLAY "${russian[@]}" WAYLAND_DISPLAY=ade-e2e-phone GDK_BACKEND=wayland "$desktop"
+    echo "Skipping the 800x600 run after the 1440x900 failure"
+  elif start_weston 800 600 ade-e2e-small; then
+    small="$work/small.js"
+    {
+      printf '%s\n' 'globalThis.ADE_E2E_REOPEN_PROJECTS = true;'
+      cat "$ADE_E2E_SCRIPT"
+    } >"$small"
+    echo "Desktop e2e at 800x600 under headless Weston"
+    ADE_E2E_SCRIPT="$small" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
+      window "$out/desktop-800.log" \
+      env -u DISPLAY "${russian[@]}" WAYLAND_DISPLAY=ade-e2e-small GDK_BACKEND=wayland "$desktop"
     stop_weston
   else
-    echo "Weston did not start at 390x844" >&2
+    echo "Weston did not start at 800x600" >&2
     status=1
   fi
-  if start_weston 390 844 ade-e2e-english; then
-    echo "Desktop e2e in English at 390x844 under headless Weston"
+  if start_weston 800 600 ade-e2e-english; then
+    echo "Desktop e2e in English at 800x600 under headless Weston"
     ADE_E2E_SCRIPT="$english" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
-      window "$out/desktop-390-en.log" \
+      window "$out/desktop-800-en.log" \
       env -u DISPLAY "${other[@]}" WAYLAND_DISPLAY=ade-e2e-english GDK_BACKEND=wayland "$desktop"
     stop_weston
   else
-    echo "Weston did not start at 390x844" >&2
+    echo "Weston did not start at 800x600" >&2
     status=1
   fi
-  if start_weston 760 600 ade-e2e-messages; then
-    echo "Desktop e2e with Russian messages and an English LC_CTYPE at 760x600 under headless Weston"
+  if start_weston 800 600 ade-e2e-messages; then
+    echo "Desktop e2e with Russian messages and an English LC_CTYPE at 800x600 under headless Weston"
     ADE_E2E_SCRIPT="$messages_scenario" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
-      window "$out/desktop-760-messages.log" \
+      window "$out/desktop-800-messages.log" \
       env -u DISPLAY "${messages[@]}" WAYLAND_DISPLAY=ade-e2e-messages GDK_BACKEND=wayland "$desktop"
     stop_weston
   else
-    echo "Weston did not start at 760x600" >&2
+    echo "Weston did not start at 800x600" >&2
     status=1
   fi
   if ((status != 0)); then
@@ -602,9 +608,9 @@ sandbox="$work/sandbox.js"
   printf '%s\n' 'globalThis.ADE_E2E_SANDBOX = true;'
   cat "$ADE_E2E_SCRIPT"
 } >"$sandbox"
-for width in 1440 390; do
+for width in 1440 800; do
   height=900
-  [[ $width != 390 ]] || height=844
+  [[ $width != 800 ]] || height=600
   if ! command -v weston >/dev/null || ! command -v weston-screenshooter >/dev/null; then
     ADE_E2E_SCRIPT="$sandbox" window "$out/sandbox-$width.log" \
       xvfb-run --auto-servernum --server-args="-screen 0 ${width}x${height}x24" \
@@ -777,7 +783,7 @@ else
   keys_window
 fi
 
-# ADE-114: «Новый проект» on the real core at 1440 and 390, with a key per width and the account the
+# ADE-114: «Новый проект» on the real core at 1440 and 800, with a key per width and the account the
 # single-agent run made. The window notes the folder the plan names; this checks that it holds
 # `.git` with exactly one commit, by ADE's fallback identity (the scratch home sets none), carrying
 # the creation's trailer (docs/contracts/projects.md 3).
@@ -829,9 +835,9 @@ new_project_window() {
 if ((status != 0)); then
   echo "Skipping the new-project runs after an earlier failure"
 else
-  for width in 1440 390; do
+  for width in 1440 800; do
     height=900
-    [[ $width != 390 ]] || height=844
+    [[ $width != 800 ]] || height=600
     new_project_window 'globalThis.ADE_E2E_NEW_PROJECT = true;' "$width" "$height" \
       "new-project-$width"
     check_new_project "$width"
@@ -908,7 +914,7 @@ else
   check_new_project e2e-cancel
 fi
 # ADE-171 (tasks.md S3-T6): the task path on a real core, from the PM to the merge, at 1440 and
-# 390. Roles take `ade` commands only with control, and control needs a delegated cgroup
+# 800. Roles take `ade` commands only with control, and control needs a delegated cgroup
 # (control.md 3.3), which the first core never has. So this run has its own core in a systemd user
 # scope with Delegate=yes; the core confirms the delegation over the runner's user bus, which the
 # job's user-bus setup provides, and keeps the scratch runtime folder. Its alpha is a fresh
@@ -1493,13 +1499,13 @@ else
     cat "$out/tasks-setup.log" >&2
     status=1
   else
-    echo "Task path at 1440x900, then 390x844"
+    echo "Task path at 1440x900, then 800x600"
     tasks_failed=0
     tasks_window 1440 900
     if ((tasks_failed)); then
-      echo "Skipping the task path at 390x844 after the 1440x900 failure"
+      echo "Skipping the task path at 800x600 after the 1440x900 failure"
     else
-      tasks_window 390 844
+      tasks_window 800 600
     fi
     if ((tasks_failed == 0)); then overview_window; fi
     if ((status == 0)); then notice_presses; fi
@@ -1574,7 +1580,7 @@ EOF
     check_autostart enabled-runtime inactive &&
     rm -f -- "$autostart_root/port.json" &&
     autostart_systemctl start "$autostart_unit" &&
-    autostart_window disable 390 844 &&
+    autostart_window disable 800 600 &&
     check_autostart disabled active
 }
 

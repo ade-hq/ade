@@ -307,6 +307,7 @@ pub(crate) fn terminal(
         unread_mail_count: None,
         deaf: false,
         gate_waits_until: None,
+        background: None,
         output_epoch: current.map_or_else(
             || row.id.clone(),
             |generation| generation.core_instance.clone(),

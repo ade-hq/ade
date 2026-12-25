@@ -63,6 +63,8 @@ function standText(why: StandReason): string {
 
 function restText(state: RestState): string {
   if (state === "first_message") return card.firstMessage;
+  if (state === "background_command") return card.background.command;
+  if (state === "background_unknown") return card.background.unknown;
   return state === "standalone"
     ? strings.team.global.handStarted.toLocaleLowerCase(strings.locale)
     : card.agentState[state];

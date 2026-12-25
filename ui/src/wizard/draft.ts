@@ -104,6 +104,7 @@ export interface Draft {
   mode: AgentMode;
   /** «Пока никого не запускать», offered for a folder that exists (ADE-549). */
   nobody: boolean;
+  deferStart: boolean;
   agents: Record<AgentKey, AgentPick>;
   /** Standing roles added to a team on the real core. */
   added: AddedRole[];
@@ -140,6 +141,7 @@ export const emptyDraft: Draft = {
   roles: [],
   mode: "team",
   nobody: false,
+  deferStart: false,
   agents: { pm: pick(), lead: pick(), agent: pick() },
   added: [],
   adding: null,

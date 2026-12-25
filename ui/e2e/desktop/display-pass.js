@@ -83,7 +83,6 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     if (
       !name ||
       label.getAttribute("title") !== text(label) ||
-      (width === 390 && name.scrollWidth <= name.clientWidth) ||
       !number ||
       text(number) !== "2" ||
       Math.abs(
@@ -237,15 +236,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   }
 
   await openProject(fixture.sandbox);
-  if (width === 390) {
-    for (const selector of [".app-header.topbar", ".project-head-main"]) {
-      const style = getComputedStyle(await requireView(selector));
-      if (
-        style.position !== "sticky" ||
-        !style.backgroundColor.startsWith("rgb(")
-      )
-        throw new Error(`${selector} must be sticky with an opaque background`);
-    }
+  if (width === 800) {
     await requireView(".project-head-extra > .state-badge");
     const status = await requireView(".project-head-kind");
     await document.fonts.ready;
@@ -258,7 +249,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
         status.getBoundingClientRect().bottom + 1
     )
       throw new Error(
-        "the phone project status and main branch must fit without an ellipsis",
+        "the project status and main branch must fit without an ellipsis",
       );
   }
   if (width >= 1024 && !visible("#projects"))
@@ -467,7 +458,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   );
   limit.click();
   await capture("full-role-terminal", attachedScreen, {
-    scroll: width === 390,
+    scroll: width === 800,
   });
   await capture("full-role-sandbox-limit-state", ".project-terminals");
 
@@ -521,7 +512,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   )
     throw new Error("the full role tab title is unavailable");
   await capture("worst-role-terminal", attachedScreen, {
-    scroll: width === 390,
+    scroll: width === 800,
   });
   const dialogue = await until(
     "the dialogue panel or its toggle",
@@ -534,7 +525,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     '.role-view-dialogue:not([hidden]) .dialogue-message[data-role="assistant"]';
   await requireText(dialogueMessage, "Focus stays on Reset.");
   await capture("worst-role-dialogue", dialogueMessage, {
-    scroll: width === 390,
+    scroll: width === 800,
   });
 
   await projectPanel(labels.settings);
@@ -564,30 +555,6 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await capture("full-spend", '.usage[data-usage="spend"]');
   usageScope(null, "matrix");
   await requireView(".usage-matrix tbody tr");
-  if (width === 390) {
-    const filters = await requireView(
-      '.usage[data-usage="spend"] > .usage-choice',
-    );
-    const buttons = all("button", filters);
-    const first = buttons[0].getBoundingClientRect();
-    const nextRow = buttons.find(
-      (button) => button.getBoundingClientRect().top > first.top + 1,
-    );
-    if (
-      nextRow &&
-      Math.abs(nextRow.getBoundingClientRect().left - first.left) > 1
-    )
-      throw new Error("the Spend filter rows must align at the start");
-    const order = await requireView(
-      '.usage-matrix-controls button[aria-pressed="true"]',
-    );
-    const activeFilter = filters.querySelector('[aria-pressed="true"]');
-    if (
-      getComputedStyle(order).backgroundColor ===
-      getComputedStyle(activeFilter).backgroundColor
-    )
-      throw new Error("the matrix order must use a quieter selected style");
-  }
   await capture("worst-spend", '.usage[data-usage="spend"]');
   usageScope(fixture.emptyId);
   await requireText(".usage-scope", fixture.empty);

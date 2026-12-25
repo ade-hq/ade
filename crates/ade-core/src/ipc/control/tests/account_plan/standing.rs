@@ -415,6 +415,9 @@ async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
 struct Dialogue {
     told: Mutex<Vec<Value>>,
     deaf: AtomicBool,
+    /// While this is set, each message waits for what the client then says of the limits, and is
+    /// refused.
+    refusals: Mutex<Option<mpsc::Receiver<Value>>>,
     started: mpsc::Sender<Launch>,
     launches: Mutex<mpsc::Receiver<Launch>>,
 }
@@ -426,6 +429,7 @@ impl Dialogue {
         let dialogue = Arc::new(Self {
             told: Mutex::default(),
             deaf: AtomicBool::new(false),
+            refusals: Mutex::default(),
             started,
             launches: Mutex::new(launches),
         });
@@ -483,7 +487,20 @@ impl Dialogue {
                 } else if frame["type"] == "user" {
                     let turn = frame["uuid"].clone();
                     self.told.lock().unwrap().push(frame);
-                    if !self.deaf.load(Ordering::SeqCst) {
+                    if let Some(refusals) = &*self.refusals.lock().unwrap() {
+                        let Ok(info) = refusals.recv_timeout(BOUND) else {
+                            return;
+                        };
+                        write(json!({"type": "rate_limit_event", "session_id": session,
+                                     "rate_limit_info": info}));
+                        write(json!({"type": "user", "uuid": turn, "session_id": session,
+                                     "isReplay": true}));
+                        write(
+                            json!({"type": "result", "subtype": "success", "is_error": true,
+                                     "api_error": "usage_limit_reached",
+                                     "session_id": session, "user_message_uuid": turn}),
+                        );
+                    } else if !self.deaf.load(Ordering::SeqCst) {
                         write(json!({"type": "user", "uuid": turn, "session_id": session,
                                      "isReplay": true}));
                         write(json!({"type": "result", "subtype": "success",

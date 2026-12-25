@@ -676,7 +676,16 @@ The core's own move also leaves alone what the person has begun at this stop. It
 
 A command of the agent's own that still runs in the background holds the core's own move back, at most `move_turn_wait_ms` from the first stop at this limit; later stops do not add to it. The agent's wait for messages (tasks.md 3.3) holds nothing back, since the agent opens it again on the other account.
 
-Not covered: an agent in a dialogue (adapters.md 13). Claude Code runs there with `--print`, and whether it gives this proof has not been tried (ADE-741).
+An agent in a dialogue (adapters.md 13.6) gives the proof in another way (ADE-741). Claude Code runs there with `--print`: it draws no status line, shows no menu and has no wait of its own, and its process stays. Both parts come from the running process of the tab's current generation:
+
+- the last `rate_limit_event` of its stream, from this turn or an earlier one: while nothing in it has changed, a further refusal brings no new one. It says `status: rejected`, names `five_hour` or `seven_day` in `rateLimitType`, gives that window an entry of its own in `unifiedWindows` with `status: rejected` and a `resetsAt` that lies ahead, and does not say `isUsingOverage: true`;
+- the `result` of the turn that ADE sent, an error with `api_error: usage_limit_reached`, and the `StopFailure` `rate_limit` of the same turn. The stream and the hook come by two ways, so either may be first.
+
+They give the `limit` the kind `usage_limit` and the reset, as the status line does in a terminal. The 10 seconds of quiet, the end of the proof with the next turn and the bound for a running command are the same. The move names no `pending_continuation` in `lost`, and the line that tells the agent to go on is its first message on the new account.
+
+The entry of the window decides, because the outer `status` is `rejected` for every refusal with the status 429, also while both windows are open. Without that entry the agent stays where it is, and so it does at the limit of a single model, at a 429 without the numbers of the limits, at a 529, at a refused sign-in and without a network. All of this was recorded with 2.1.345, 2.1.357 and 2.1.358 against a stand-in for the service. That the service itself sends the entry with a real refusal is not proved. If it does not, no agent in a dialogue is moved.
+
+A dialogue resumed at its limit (recovery.md, after a restart of the session) needs no new refusal: the carried limit is the proof, and it counts as idle at once, since with `--print` nothing goes on by itself. In a terminal the client's own report of being idle says the same. What the person wrote meanwhile waits and goes along with the move (adapters.md 13.6).
 
 The refusals follow the first condition that fails, as `move_not_supported` (6.4):
 
@@ -731,6 +740,8 @@ An agent of Claude Code whose stop at the limit is proved without its idle repor
 - each stop gives one try. Only where an account was skipped because its client did not answer in time does the core try again, 1, 5 and 15 minutes after the stop, no sooner than `reading_min_interval_ms` after the last try. Each try checks everything of 5.2 anew.
 
 An agent that has confirmed idle on a full account is another case. It has no unfinished turn, the vendor's limit is a gate of the managed plan (4.4), and the gate stops it and may hand its role to another client. So a full account changes the client of an idle agent, but not yet of one whose work the limit cut (ADE-744). The plan's page says so where the plan holds a Claude account and an account of another client.
+
+A new session costs the agent its conversation, so the core asks whatever can refuse one while the old agent still stands: the sign-in and the billing route of the chosen account by check 4, its room and gates, and the launch as it would be made. This holds for an agent that has confirmed idle at its limit, where the plan moves it, and for every return ([pick.md](pick.md#the-agents-own-model-and-effort), "Failback"). A client can take a quarter of a minute to answer, and nothing of the project is locked meanwhile. A refusal stops nobody: its reason goes into `skipped`, the agent keeps its session, and the next account is looked at; a return is tried again later. A key, a turn or a changed plan during the check ends the move, and the agent stays as it is. Right before the stop the core looks at the agent, its input, the plan and the account once more. At a gate nothing is asked first, since 4.4 stops the agent there in any case.
 
 An automatic move of a Claude Code session does not begin while an unsent draft may stand in its input (control.md 7.1), and it leaves no `account_move_blocks` row: nobody asked for this end. It begins once the line is sent and the session stands at its limit again. A move by hand goes on and names the loss (5.4).
 

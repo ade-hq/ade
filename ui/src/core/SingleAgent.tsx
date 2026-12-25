@@ -59,6 +59,7 @@ import { HooksQuestion } from "../clients/HooksQuestion";
 import type {
   Common_AccountClient,
   Common_AccountLimitWindow,
+  Common_AdapterRole,
   Common_ControlApproval,
   Common_Terminal,
   Common_Waits,
@@ -70,6 +71,8 @@ import { LimitRing } from "../overview/LimitRing";
 import { goesOnLine } from "../overview/limit-move";
 import type { Ring } from "../overview/limit-rings";
 import { Card, NoData } from "../overview/parts";
+import { SavedRoleStart } from "./SavedRoleStart";
+import { createWaitingLaunch } from "./waiting-launch";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import type { CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
@@ -134,6 +137,7 @@ export function SingleAgent(props: {
   /** The overview is on screen: ask the core. */
   open: boolean;
   terminal?: Common_Terminal;
+  waitingRole?: Common_AdapterRole;
   startClient: Common_AccountClient;
   /** The client the person picked for the start; `undefined`: nobody did. */
   pickedClient: Common_AccountClient | undefined;
@@ -251,16 +255,29 @@ export function SingleAgent(props: {
                       props.terminal?.hand_session?.client && props.terminal
                     }
                     fallback={
-                      <AgentIdle
-                        controls={props.controls}
-                        open={props.open}
-                        client={props.startClient}
-                        picked={props.pickedClient}
-                        selection={props.startSelection}
-                        onClient={props.onStartClient}
-                        onTerminals={props.onTerminals}
-                        draft={props.draft}
-                      />
+                      <Show
+                        when={props.waitingRole}
+                        fallback={
+                          <AgentIdle
+                            controls={props.controls}
+                            open={props.open}
+                            client={props.startClient}
+                            picked={props.pickedClient}
+                            selection={props.startSelection}
+                            onClient={props.onStartClient}
+                            onTerminals={props.onTerminals}
+                            draft={props.draft}
+                          />
+                        }
+                      >
+                        {(role) => (
+                          <SavedSingleAgent
+                            controls={props.controls}
+                            open={props.open}
+                            role={role()}
+                          />
+                        )}
+                      </Show>
                     }
                   >
                     {(terminal) => (
@@ -452,6 +469,49 @@ function OwnerTeamSwitch(props: { client: CoreClient; projectId: string }) {
  * ADE-73 (v3-single): the agent before its start is one row, its client, the
  * model and its state; «Запустить» opens the form under it.
  */
+export function SavedSingleAgent(props: {
+  controls: ProjectTerminalActions;
+  open: boolean;
+  role: Common_AdapterRole;
+}) {
+  const press = createPress();
+  const launch = createWaitingLaunch(
+    props.controls,
+    () => props.role,
+    press.hold,
+    true,
+  );
+  return (
+    <div class="single-agent-idle" onPointerDown={press.begin}>
+      <div class="single-agent-row">
+        <span class="role-tab-tile" aria-hidden="true">
+          <ClientMark client={props.role.client} />
+        </span>
+        <div class="single-agent-row-who">
+          <span class="single-agent-row-client">
+            <ClientName client={props.role.client}>
+              {strings.accounts.clients[props.role.client]}
+              <span class="muted">
+                {" · "}
+                {modelName(props.role.model ?? "") || text.modelDefault}
+              </span>
+            </ClientName>
+          </span>
+          <span class="single-agent-idle-state">
+            {strings.team.roster.live.waiting}
+          </span>
+        </div>
+      </div>
+      <SavedRoleStart
+        controls={props.controls}
+        role={props.role}
+        open={props.open}
+        launch={launch}
+      />
+    </div>
+  );
+}
+
 export function AgentIdle(props: {
   controls: ProjectTerminalActions;
   open: boolean;
