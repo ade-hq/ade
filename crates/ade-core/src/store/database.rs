@@ -106,6 +106,34 @@ impl Store {
     pub fn unconfirmed_backups(&self) -> Result<&[PathBuf], StoreError> {
         Ok(&self.unconfirmed_backups)
     }
+
+    /// For cases: how long SQLite waits for a lock on this connection.
+    #[cfg(test)]
+    pub(crate) fn busy_timeout_ms(&self) -> i64 {
+        self.connection
+            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+            .expect("the busy timeout")
+    }
+
+    /// For cases, in the place of the timeout: when SQLite asks whether a statement of the calling
+    /// thread waits for a lock, `held` is closed, which ends its write, and the statement is tried
+    /// again. The channel says that SQLite asked.
+    #[cfg(test)]
+    pub(crate) fn let_go_when_asked(&mut self, held: Connection) -> std::sync::mpsc::Receiver<()> {
+        let (asked, told) = std::sync::mpsc::channel();
+        let caller = std::thread::current().id();
+        let mut held = Some(held);
+        self.connection
+            .busy_handler(Some(move |_| {
+                if std::thread::current().id() != caller {
+                    return false;
+                }
+                let _ = asked.send(());
+                held.take().map(drop).is_some()
+            }))
+            .expect("a busy handler");
+        told
+    }
 }
 
 fn open(

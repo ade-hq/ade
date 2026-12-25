@@ -693,12 +693,12 @@ mod qwen_tests {
         let mut fixture = fixture();
         let held = rusqlite::Connection::open(fixture.store.status().unwrap().path).unwrap();
         held.execute_batch("BEGIN IMMEDIATE;").unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            drop(held);
-        });
+        let asked = fixture.store.let_go_when_asked(held);
         assert!(fixture.apply(Effect::QuotaExhausted));
-        release.join().unwrap();
+        assert!(
+            asked.try_recv().is_ok(),
+            "SQLite did not ask the core to wait"
+        );
     }
 
     /// Adapter review B6: a successful turn ends the reading the 402 made.

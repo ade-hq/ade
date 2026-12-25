@@ -614,17 +614,19 @@ async fn a_stop_report_is_kept_when_another_writer_lets_go_at_once() {
     let held = other_writer(&core);
     let report = lead.report("Stop", json!({}));
     let service = core.service();
-    let (began, beginning) = mpsc::channel();
-    let reporting = thread::spawn(move || {
-        began.send(()).unwrap();
-        service.pty.adapter_report(&service, &report, None)
-    });
-    beginning.recv_timeout(BOUND).unwrap();
-    // The other writer's own time: nothing tells that the core now waits for it.
-    thread::sleep(Duration::from_millis(100));
-    drop(held);
+    let shared = service.store_handle().unwrap();
+    let asked = {
+        let mut store = shared.lock().unwrap();
+        assert_eq!(store.busy_timeout_ms(), 250);
+        // The other writer goes when the report has met it, however slow the machine is.
+        store.let_go_when_asked(held)
+    };
+    let outcome = service.pty.adapter_report(&service, &report, None);
 
-    let outcome = reporting.join().unwrap();
+    assert!(
+        asked.try_recv().is_ok(),
+        "SQLite did not ask the core to wait"
+    );
     assert!(matches!(outcome, ReportOutcome::Accepted));
     assert_eq!(lead.state(&core), AdapterState::WaitingInput);
 }
