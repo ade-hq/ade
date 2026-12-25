@@ -443,7 +443,7 @@ function EngineItem(props: {
               when={
                 offer().run &&
                 props.row.startable_models &&
-                options().length === 1
+                options().length === -1
               }
             >
               <span class="engines-model">
