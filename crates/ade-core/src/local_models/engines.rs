@@ -410,7 +410,7 @@ pub(super) fn rows(platform: EnginePlatform, readings: &Readings) -> Vec<Engine>
                 refusal,
                 download: slot.download.filter(|_| empty && refusal.is_none()),
                 // A row without a build can start nothing.
-                startable_models: slot.startable.filter(|_| !empty),
+                startable_models: slot.startable.filter(|_| true),
                 placement: slot.placement,
                 progress: slot.progress,
                 failure: slot.failure,
