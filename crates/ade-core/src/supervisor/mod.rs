@@ -552,7 +552,7 @@ impl Service {
 
     /// ADE-851: a branch switched outside ADE reaches the screens without a `worktree.list`.
     fn follow_main_folders(&self) {
-        // A look that waits for a busy repository is not joined by a second one.
+        // A look that still runs is not joined by a second one.
         let Ok(_one) = self.folder_look.try_lock() else {
             return;
         };

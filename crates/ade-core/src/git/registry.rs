@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use ade_platform::{CanonicalPath, Paths, PlatformError};
 use serde_json::json;
@@ -224,13 +225,21 @@ pub fn read_worktrees(context: &GitContext<'_>, args: ListArgs) -> Result<ListRe
 }
 
 fn list(context: &GitContext<'_>, args: ListArgs, reconciling: bool) -> Result<ListResult, Error> {
-    let mut project = project(context, &args.project_id)?;
-    let common = project.common_dir.clone();
+    let common = project(context, &args.project_id)?.common_dir;
     let turn = context.queue.enter(&common)?;
-    project = self::project(context, &args.project_id)?;
+    list_in_turn(context, &turn, args, reconciling)
+}
+
+fn list_in_turn(
+    context: &GitContext<'_>,
+    turn: &RepositoryTurn<'_>,
+    args: ListArgs,
+    reconciling: bool,
+) -> Result<ListResult, Error> {
+    let mut project = project(context, &args.project_id)?;
     let listed = if reconciling {
         let before = summary(context, &args.project_id);
-        let listed = reconcile(context, &turn, &mut project, false)?;
+        let listed = reconcile(context, turn, &mut project, false)?;
         publish_summary(context, &args.project_id, before);
         listed
     } else {
@@ -318,12 +327,20 @@ pub fn follow_main_folders(context: &GitContext<'_>) -> Result<(), Error> {
             .map_err(store_error)?;
         let main = rows.iter().find(|row| row.location == Location::Main);
         if main.is_some_and(|main| !head_agrees(&project, main)) {
+            // The turn is not waited for, so a busy repository keeps no other project waiting:
+            // what holds it reads the rows itself, or the next look does.
+            let Ok(turn) = context
+                .queue
+                .enter_with_timeout(&project.common_dir, Duration::ZERO)
+            else {
+                continue;
+            };
             let args = ListArgs {
                 project_id: project.id,
                 status: None,
             };
-            // One project that cannot be read does not keep the others waiting.
-            let _ = list_worktrees(context, args);
+            // Nor does one that cannot be read.
+            let _ = list_in_turn(context, &turn, args, true);
         }
     }
     Ok(())
