@@ -1600,3 +1600,45 @@ test(
     );
   },
 );
+
+/** ADE-808: frames for the PM, on a probe branch only. */
+for (const [english, width, height] of [
+  [false, 390, 844],
+  [false, 800, 600],
+  [false, 1440, 900],
+  [true, 1440, 900],
+] as const)
+  test(
+    `frames of vLLM before and during an install, ${english ? "en" : "ru"} ${width}`,
+    { tag: "@chromium" },
+    async ({ page }) => {
+      const language = english ? "en" : "ru";
+      const title = words[language].title;
+      const frame = async (name: string) => {
+        const row = page.locator('.engines-row[data-engine="vllm"]');
+        await row.evaluate((element) =>
+          element.scrollIntoView({ block: "center" }),
+        );
+        const path = (kind: string) =>
+          test
+            .info()
+            .outputPath(`ade808-${language}-${width}-${name}-${kind}.png`);
+        await shot(page, { path: path("page"), animations: "disabled" });
+        await shot(row, { path: path("row"), animations: "disabled" });
+      };
+      await page.setViewportSize({ width, height });
+      await prepare(page, english);
+      const body = await visit(page, "vllmInstall", english);
+      const vllm = engineRow(
+        body.getByRole("region", { name: title, exact: true }),
+        "vLLM",
+      );
+      await expect(vllm.locator(".engines-space")).toBeVisible();
+      await frame("before");
+      await vllm.locator("button.primary").click();
+      await expect(vllm.getByRole("progressbar")).toBeVisible();
+      await frame("during");
+      await visit(page, "vllmRefused", english);
+      await frame("refused");
+    },
+  );
