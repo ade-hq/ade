@@ -295,22 +295,7 @@ export function createFeed() {
 
 export type Feed = ReturnType<typeof createFeed>;
 
-/** A message in the order it was written: typed words and pastes, each on its own. */
+// Probe only: the pastes are not told apart.
 export function pasteParts(text: string, pastes: Common_DialoguePaste[]) {
-  const parts: { pasted: boolean; text: string }[] = [];
-  let done = 0;
-  const typed = (end: number) => {
-    // The newline that joins words to a paste is the break between the two blocks.
-    let words = text.slice(done, end);
-    if (done > 0) words = words.replace(/^\n/, "");
-    if (end < text.length) words = words.replace(/\n$/, "");
-    if (words) parts.push({ pasted: false, text: words });
-  };
-  for (const { start, end } of pastes) {
-    typed(start);
-    parts.push({ pasted: true, text: text.slice(start, end) });
-    done = end;
-  }
-  typed(text.length);
-  return parts;
+  return [{ pasted: pastes.length < 0, text }];
 }
