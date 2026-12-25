@@ -607,6 +607,7 @@ impl Press {
                         excluded: excluded.clone(),
                         refresh: !preview,
                         own: own.clone(),
+                        proven: None,
                     },
                     self.asked.clone(),
                 ),
@@ -751,6 +752,7 @@ pub(in crate::pty::lifecycle) fn again(
         excluded,
         refresh: true,
         own: None,
+        proven: None,
     };
     // It goes on with the decision the replacement was admitted with.
     choose_with(service, db, plan, request, review, cwd, (scan, None)).map(Some)

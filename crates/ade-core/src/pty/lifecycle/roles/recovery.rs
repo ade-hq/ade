@@ -1193,8 +1193,7 @@ impl Manager {
                 request.clone(),
                 review.clone(),
                 exact.location.cwd.as_path(),
-                (excluded.clone(), Some(asked.clone())),
-                by_time.as_deref(),
+                (excluded.clone(), Some(asked.clone()), by_time.as_deref()),
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {

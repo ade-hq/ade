@@ -1421,6 +1421,7 @@ fn prepare(
         request,
         models,
         excluded: scan.excluded,
+        proven: None,
     };
     Ok((policy, criteria))
 }
