@@ -500,6 +500,25 @@ impl Store {
         )? == 1)
     }
 
+    /// Give a consumed failback back: the account could not take the session just then.
+    pub(crate) fn restore_failback(
+        &self,
+        terminal: &str,
+        generation: u64,
+        plan: crate::store::account_plan::AccountPlanRevision,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE generations SET launch = json_set(launch, '$.adapter.failback_plan', json(?3))
+             WHERE terminal_id = ?1 AND n = ?2 AND json_type(launch, '$.adapter') = 'object'",
+            params![
+                terminal,
+                sqlite_integer(generation)?,
+                serde_json::to_string(&plan)?
+            ],
+        )?;
+        Ok(())
+    }
+
     /// `save_claude`, and when `with_cursors` is set, in the same transaction
     /// the cursors of this generation that moved without a counted record.
     /// The observed length and the cursor that read up to it then become

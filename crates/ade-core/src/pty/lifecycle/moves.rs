@@ -153,8 +153,9 @@ pub(super) struct LimitTries {
     until: Option<i64>,
 }
 
-/// When such an account is asked again, counted from the stop (accounts.md 5.3).
-const AGAIN_MS: [i64; 3] = if cfg!(test) {
+/// When such an account is asked again, counted from the stop (accounts.md 5.3). A return takes the
+/// same steps, each from the last try, and stays at the last one (pick.md, "Failback").
+pub(super) const AGAIN_MS: [i64; 3] = if cfg!(test) {
     [3_000, 6_000, 9_000]
 } else {
     [60_000, 300_000, 900_000]
@@ -689,23 +690,31 @@ impl Manager {
                     continue;
                 }
             }
-            let same = binding.resumable
-                && client == binding.client
-                && service
-                    .admit_managed_move_target(&TargetRequest {
-                        role_key: &role.id,
-                        source: &source.account_id,
-                        target: candidate,
-                        client: binding.client,
-                        cwd: row.cwd_canonical.as_path(),
-                        project: Some(&role.project_id),
-                        confirm_spend: false,
-                        billing: None,
-                        permission: role.permission(),
-                    })
-                    .is_ok_and(|target| {
-                        check_resume_history(service, &adapter, &target, id).is_ok()
-                    });
+            let admitted = (binding.resumable && client == binding.client).then(|| {
+                service.admit_managed_move_target(&TargetRequest {
+                    role_key: &role.id,
+                    source: &source.account_id,
+                    target: candidate,
+                    client: binding.client,
+                    cwd: row.cwd_canonical.as_path(),
+                    project: Some(&role.project_id),
+                    confirm_spend: false,
+                    billing: None,
+                    permission: role.permission(),
+                })
+            });
+            // The agent runs well where it is, and its session can still go back later. A new one
+            // there would leave the conversation behind.
+            if let (ManagedBoundary::Failback { left, revision, .. }, Some(Err(cause))) =
+                (&boundary, &admitted)
+                && cause.code != ErrorCode::MoveNotSupported
+            {
+                let here = (generation, source.account_id.as_str());
+                self.return_later(store, &session, here, *left, *revision)?;
+                return Ok(false);
+            }
+            let same = matches!(&admitted, Some(Ok(target))
+                if check_resume_history(service, &adapter, target, id).is_ok());
             if !same {
                 if managed_plan::start_fresh_on(&mut request, &pick) {
                     continue;
@@ -2205,7 +2214,7 @@ impl Run {
         crate::agents::own_program::forwarder(&self.service).map_err(Exit::Failed)?;
         self.codex_rights = self.read_codex_rights().map_err(Exit::Failed)?;
         // Input or a report can have made this move wait for minutes since the target was asked.
-        // From the stop on, no client is asked.
+        // From the stop on, a client is asked only for its version (accounts.md 5.4).
         if self.record.trigger == MoveTrigger::Manual {
             self.recheck_target(false)?;
         }
