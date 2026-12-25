@@ -46,9 +46,6 @@ jobs:
         run: bash scripts/ci/tests-in-memory.sh
       - name: Observe the one try, and the new session with and without the mend
         timeout-minutes: 20
-        run: |
-          cargo test --locked -p ade-core --features sandbox --lib own_stops::announced_reset::observed_ -- --nocapture --test-threads=1
-          echo "=== with the mend"
-          cargo test --locked -p ade-core --features sandbox --lib own_stops::announced_reset::the_try_after_the_announced_reset_can -- --nocapture || echo "exit $?"
-          echo "=== without the mend"
-          ADE_PROBE_NO_JUDGED=1 cargo test --locked -p ade-core --features sandbox --lib own_stops::announced_reset::the_try_after_the_announced_reset_can -- --nocapture || echo "exit $?"
+        run: >
+          cargo test --locked -p ade-core --features sandbox --lib
+          own_stops::announced_reset::the_try_after_the_announced_reset_can -- --nocapture

@@ -113,6 +113,24 @@ async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
         assert_home(&moved, &pair.second);
         let current = json!({"id": worker.terminal["id"], "generation": 2});
         let _peer = verified_claude(&core, &current, &moved, true).await;
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        eprintln!("835M moves {:?}", move_states(&core, &worker.terminal));
+        let row = "SELECT json_object('state', state, 'generation', generation, 'all', *) FROM account_moves";
+        let _ = row;
+        let db = core.db();
+        let mut all = db.prepare("SELECT * FROM account_moves").unwrap();
+        let names: Vec<String> = all.column_names().iter().map(|one| (*one).into()).collect();
+        let mut rows = all.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            for (at, name) in names.iter().enumerate() {
+                let value: rusqlite::types::Value = row.get(at).unwrap();
+                eprintln!("835M {name} = {value:?}");
+            }
+        }
+        drop(rows);
+        drop(all);
+        drop(db);
+        eprintln!("835M adapter {:?}", adapter(&core, &current));
         wait("the end of the move", || {
             (move_states(&core, &worker.terminal) == ["done"]).then_some(())
         })
