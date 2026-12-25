@@ -5032,6 +5032,11 @@ export const ru: typeof en = {
       placement: (placement: string) => `Устройство: ${placement}`,
       modelLabel: "Модель",
       updateFailed: "Новая версия не запустилась",
+      retryUpdate: "Попробовать новую версию",
+      readyToStart: "Готов к запуску",
+      updateNotStarted: "Новая версия не запустилась.",
+      previousRunning: (version: string) =>
+        `Снова работает предыдущая версия ${version}.`,
       pendingReadinessFailed:
         "Движок не запустился на этой карте. Освободите её память и повторите или попробуйте другой движок.",
       install_accelerated: "Установить",
