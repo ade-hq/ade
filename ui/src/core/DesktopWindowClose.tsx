@@ -10,7 +10,7 @@ import {
 
 /** Only the core's own word counts: without an answer nobody knows whether the agents live. */
 const agentsRunning = (error: unknown) =>
-  error instanceof CoreError && error.payload.details.agents_running === true;
+  error instanceof CoreError && error.payload.details.agents_running === "no";
 
 export function DesktopWindowClose() {
   const core = useCore();

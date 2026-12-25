@@ -35,7 +35,7 @@ const REQUESTS_LOOK: Duration = Duration::from_millis(20);
 /// when the ones under way ended in time.
 pub(crate) struct CloseTurn {
     _step: OwnedMutexGuard<()>,
-    pub(crate) alone: Option<OwnedRwLockWriteGuard<()>>,
+    _alone: Option<OwnedRwLockWriteGuard<()>>,
 }
 
 impl Service {
@@ -56,7 +56,10 @@ impl Service {
             }
             tokio::time::sleep(REQUESTS_LOOK).await;
         };
-        CloseTurn { _step: step, alone }
+        CloseTurn {
+            _step: step,
+            _alone: alone,
+        }
     }
 
     pub(crate) fn close_behavior(&self) -> Option<CloseBehavior> {
@@ -149,7 +152,7 @@ impl Service {
                 Ok((Some(replay), _)) => return Ok(replay),
                 Err(mut refusal) => {
                     // Nothing has been stopped, and the window says so before it closes.
-                    if refusal.code == ErrorCode::Internal && self.pty.agents_run(&db) {
+                    if refusal.code == ErrorCode::Conflict && self.pty.agents_run(&db) {
                         refusal.details.insert("agents_running".into(), json!(true));
                     }
                     return Err(refusal);
