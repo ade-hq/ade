@@ -914,6 +914,47 @@ test("Keyboard and drag reorder, addition, removal and revision conflict", async
   await expect(row(extra.id)).toHaveCount(0);
 });
 
+// ADE-715: at its limit, a Claude Code agent keeps its own session.
+for (const [language, line] of [
+  [
+    "ru",
+    "Если агент Claude Code упёрся в лимит аккаунта посреди работы, к другому клиенту он пока не переходит: ждёт сброса или свободного аккаунта Claude.",
+  ],
+  [
+    "en",
+    "If a Claude Code agent hits its account limit in the middle of its work, it does not switch to another client yet: it waits for the reset or for a free Claude account.",
+  ],
+] as const)
+  for (const width of [390, 1440])
+    test(`A plan with Claude and another client says who keeps its client, ${language} ${width}`, async ({
+      page,
+    }, info) => {
+      const text = catalogs[language].accounts.plan;
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+      await open(page, language, projectSettings);
+      const editor = page.locator(".account-plan");
+      const said = editor.getByText(line, { exact: true });
+      await expect(said).toBeVisible();
+      await editor
+        .locator("h4")
+        .evaluate((element) => element.scrollIntoView({ block: "start" }));
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await shot(page, {
+        path: info.outputPath(`ade-715-plan-${language}-${width}.png`),
+        animations: "disabled",
+      });
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      if (width !== 1440) return;
+      await editor.getByRole("button", { name: text.edit }).click();
+      await editor
+        .locator(`[data-account-id="${claude.id}"]`)
+        .getByRole("button", { name: text.remove, exact: true })
+        .click();
+      await expect(said).toHaveCount(0);
+    });
+
 test("Phone row menu and named blocked role", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, "ru", projectSettings);

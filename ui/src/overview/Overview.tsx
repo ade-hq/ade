@@ -256,7 +256,12 @@ function Blocks(props: {
       <Show
         when={props.teamless}
         fallback={
-          <LimitsCard projectId={props.project.id} open={props.open} showAll />
+          <LimitsCard
+            projectId={props.project.id}
+            open={props.open}
+            showAll
+            terminals={props.coreTeam?.roster.terminals()}
+          />
         }
       >
         {props.agentLimits}

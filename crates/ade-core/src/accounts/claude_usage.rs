@@ -35,11 +35,11 @@ pub(super) const OUTPUT_BYTES: usize = 1024 * 1024;
 /// Claude Code keeps the state of every project in this file, so it can be long.
 const STATE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_WINDOWS: usize = 32;
-/// Numbers of at most this age prove that the sign-in was good when they were given.
-pub(super) const PROOF_MS: i64 = 60_000;
 /// Up to a minute the client gives its own copy back without a word to the service: one of 55 s it
 /// gave back, for one of 65 s it asked. Before it asks, it waits for a renewal of the sign-in.
-const COPY_MS: i64 = 65_000;
+/// Numbers of at most this age also prove that the sign-in was good when they were given, so the
+/// core does not ask again while the answer could only be the copy.
+pub(super) const PROOF_MS: i64 = 65_000;
 
 #[cfg(test)]
 #[path = "claude_model_window_tests.rs"]
@@ -225,7 +225,7 @@ pub(super) fn after_answer(output: &[u8], state: &Path, asked: i64, last: bool) 
     if windows.is_some() && given.is_none() && !last {
         return None;
     }
-    let over = |given: i64| (asked..=now()).contains(&given) || asked - given > COPY_MS;
+    let over = |given: i64| (asked..=now()).contains(&given) || asked - given > PROOF_MS;
     Some(if nothing || given.is_some_and(over) {
         After::Leaves
     } else {

@@ -1766,8 +1766,9 @@ export const en = {
         `${reason} The account changes by replacing the agent with a handover.`,
       /** What “Change account…” does, under it in the menu. */
       accountNote: "Moves the session to another account",
-      moveWaiting:
-        "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
+      moveJustReached:
+        "The limit has only just been used up. It can be moved in a few seconds.",
+      moveUnproven: `It cannot be moved now: ${appName} does not see that the agent has ended its turn. Open the terminal: it shows whether Claude Code goes on by itself after the limit resets.`,
       moveNoTarget: "No other account without charges beyond the limit.",
       moveSignedOut:
         "No other account can take this session yet: sign in to one of those without extra charges first.",
@@ -4669,6 +4670,8 @@ export const en = {
       none: "No accounts",
       noneText: "Usage limits will appear once the project has agents.",
       reset: (time: string) => `resets ${time}`,
+      goesOn: (role: string, from: string, to: string) =>
+        `${role}: the limit of “${from}” is used up, work goes on with “${to}”`,
     },
     deploy: {
       title: "Deploy",
@@ -5857,6 +5860,8 @@ export const en = {
       automatic: "Switch when the project limit or account limit is reached",
       handover:
         "Switching clients starts a new session with the role’s context.",
+      staysWithClient:
+        "If a Claude Code agent hits its account limit in the middle of its work, it does not switch to another client yet: it waits for the reset or for a free Claude account.",
       weekly: "Weekly project limit",
       short: "5-hour project limit",
       maximum: "Maximum total account use",

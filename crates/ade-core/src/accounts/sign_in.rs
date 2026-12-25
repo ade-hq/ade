@@ -218,6 +218,10 @@ impl Service {
         snapshot.account.home.location = home.location;
         snapshot.canonical = home.canonical;
         snapshot.file_id = home.file_id;
+        if client == AccountClient::ClaudeCode {
+            // It tells of the former folder. Of this one nothing is known yet.
+            snapshot.account.sign_in = AccountSignIn::default();
+        }
         let store = self.store_handle().ok_or_else(internal)?;
         home_is_free(&store.lock().expect("store poisoned"), &snapshot)?;
         // Qwen Code's check is the one after a registration: it may lift an expired mark, which

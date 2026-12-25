@@ -72,6 +72,58 @@ pub(crate) fn leaves_standing(reason: &str) -> bool {
     )
 }
 
+/// What the core cut as it ended a generation to go on with the session on another account. The
+/// launch there tells the agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Cut {
+    /// The limit had cut the last turn, so its work is unfinished.
+    pub turn: bool,
+    /// A command of the agent's own still ran.
+    pub command: bool,
+}
+
+impl Cut {
+    pub(crate) fn nothing(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The first message on the other account.
+    pub(crate) fn line(self, language: Language) -> Option<String> {
+        if self.nothing() {
+            return None;
+        }
+        let line = line(RecoveryCause::Reset, language);
+        Some(if self.command {
+            format!("{line} {}", cut_command(language))
+        } else {
+            line
+        })
+    }
+}
+
+fn cut_command(language: Language) -> &'static str {
+    match language {
+        Language::Russian => {
+            "При переносе остановлена команда терминала, которая ещё работала: проверь, что она успела сделать, и запусти её снова, если она нужна."
+        }
+        Language::English => {
+            "A command of yours that was still running was stopped by the move: check how far it got, and start it again if you still need it."
+        }
+    }
+}
+
+/// Every text of adehq's own in this language.
+fn lines(language: Language) -> impl Iterator<Item = String> {
+    let cut = Cut {
+        turn: true,
+        command: true,
+    };
+    CAUSES
+        .into_iter()
+        .map(move |cause| line(cause, language))
+        .chain(cut.line(language))
+}
+
 pub(crate) fn line(cause: RecoveryCause, language: Language) -> String {
     match language {
         Language::Russian => format!(
@@ -98,11 +150,7 @@ pub(crate) fn line(cause: RecoveryCause, language: Language) -> String {
 pub(crate) fn with_open_wait(message: &str) -> String {
     let language = [Language::English, Language::Russian]
         .into_iter()
-        .find(|language| {
-            CAUSES
-                .iter()
-                .any(|cause| line(*cause, *language) == message)
-        });
+        .find(|language| lines(*language).any(|line| line == message));
     language.map_or_else(
         || open_wait::first_message(message),
         |language| format!("{message} {}", open_wait::addition(language)),

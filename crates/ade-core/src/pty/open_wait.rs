@@ -16,9 +16,12 @@ use crate::{
     claude::Generation,
     store::{Store, StoreError},
     supervisor::{Service, now},
-    wire::agents::{
-        AdapterNote, AdapterReportSource, AdapterRole, AdapterState, AdapterVerification,
-        PromptContextArgs, ReportArgs,
+    wire::{
+        accounts::MoveState,
+        agents::{
+            AdapterNote, AdapterReportSource, AdapterRole, AdapterState, AdapterVerification,
+            PromptContextArgs, ReportArgs,
+        },
     },
 };
 
@@ -265,7 +268,7 @@ impl Manager {
     }
 
     /// What `say` gives for the verified session of a role that keeps a wait open, while the core
-    /// knows none of it and is not about to end the agent or to move it.
+    /// knows none of it and is not about to end the agent or to move it away.
     fn without_wait<T>(
         &self,
         service: &Service,
@@ -277,7 +280,7 @@ impl Manager {
         let process = session
             .running()
             .filter(|process| process.generation == args.generation)?;
-        if self.about_to_end(service, &session, &process) {
+        if self.about_to_stop(service, &session, &process) {
             return None;
         }
         let store = service.store_handle()?;
@@ -285,6 +288,15 @@ impl Manager {
         let row = store.terminal(&args.terminal_id).ok()??;
         if row.state != State::Running || row.generation != args.generation {
             return None;
+        }
+        // The move that brought this generation can wait for other launches of the project before it
+        // is done. The agent stays all the same, and its turn may end meanwhile.
+        if let Some(id) = session.moving() {
+            let owner = store.account_move(&id).ok()??;
+            let brought = matches!(owner.state, MoveState::Verifying | MoveState::Done);
+            if !brought || owner.generation == row.generation {
+                return None;
+            }
         }
         let adapter = store.claude_generation(&row.id, row.generation).ok()??;
         if adapter.binding.session.verification != AdapterVerification::Verified
@@ -373,11 +385,14 @@ impl Manager {
         session: &Session,
         process: &Running,
     ) -> bool {
+        self.about_to_stop(service, session, process) || session.moving().is_some()
+    }
+
+    fn about_to_stop(&self, service: &Service, session: &Session, process: &Running) -> bool {
         self.check_stopping().is_err()
             || service.window_close_pending()
             || session.pending_stops.load(Ordering::Acquire) != 0
             || process.gate_pending.load(Ordering::Acquire)
-            || session.moving().is_some()
     }
 
     fn keeps_wait(&self, store: &Store, adapter: &Generation, terminal: &str) -> bool {

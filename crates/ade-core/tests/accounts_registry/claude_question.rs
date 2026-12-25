@@ -87,6 +87,7 @@ impl Claude {
                 ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap();
                 return;
             }
+            ["auth", "login"] => return,
             ["auth", "status"] | ["--safe-mode", "auth", "status"] => "status",
             [.., "--input-format", "stream-json"] => "question",
             _ => panic!("unexpected Claude arguments: {words:?}"),
@@ -297,11 +298,23 @@ fn check(fx: &mut Fixture, id: &str) -> Value {
         .clone()
 }
 
-fn stored_state(fx: &mut Fixture, id: &str) -> Value {
+fn stored(fx: &mut Fixture, id: &str) -> Value {
     let accounts = ok(fx.read("account.list", json!({"client": "claude_code"})));
     let accounts = accounts["accounts"].as_array().unwrap();
     let account = accounts.iter().find(|account| account["id"] == id);
-    account.unwrap()["sign_in"]["state"].clone()
+    account.unwrap()["sign_in"].clone()
+}
+
+fn stored_state(fx: &mut Fixture, id: &str) -> Value {
+    stored(fx, id)["state"].clone()
+}
+
+/// The client answers from its copy of the last minute, and the core holds it.
+fn is_held(script: &mut Script) {
+    script.plan = Some("max");
+    script.signed_in = true;
+    script.age_ms = 30_000;
+    script.stays = true;
 }
 
 /// The reading as the page of limits gets it.
@@ -743,6 +756,67 @@ fn a_copy_of_the_last_minute_is_no_proof_of_the_sign_in() {
     claude.change(|script| script.age_ms = 30_000);
     assert_eq!(check(&mut fx, &id), "signed_in");
     assert_eq!(claude.count("status"), 1, "{:?}", claude.log());
+}
+
+/// It can still lose the sign-in whose plan it has named.
+#[test]
+fn a_check_takes_nothing_from_a_client_that_is_held() {
+    for state in ["signed_in", "expired"] {
+        let Some((mut fx, claude, id)) = account(Some("max")) else {
+            return;
+        };
+        if state == "expired" {
+            claude.change(|script| script.plan = None);
+            check(&mut fx, &id);
+        }
+        let before = stored(&mut fx, &id);
+        assert_eq!(before["state"], state);
+        claude.change(is_held);
+        let asked = claude.log().len();
+        // The first check asks the client itself, and the next one finds it held.
+        for _ in 0..2 {
+            assert_eq!(check(&mut fx, &id), state);
+            assert_eq!(stored(&mut fx, &id), before, "its time stays too");
+        }
+        assert_eq!(claude.log()[asked..], ["question"], "{state}");
+        claude.change(|script| script.stays = false);
+    }
+}
+
+/// `claude auth login` has ended with 0, so nothing is left to renew or to lose.
+#[test]
+fn a_new_sign_in_counts_beside_a_client_that_is_held() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    claude.change(|script| script.plan = None);
+    assert_eq!(check(&mut fx, &id), "expired");
+    claude.change(is_held);
+    assert_eq!(check(&mut fx, &id), "expired");
+    ok(fx.write("account.sign_in", json!({"account_id": id})));
+    home_moves::wait_until(|| stored_state(&mut fx, &id) == "signed_in");
+    assert_eq!(claude.log().last(), Some(&"question"), "it is still held");
+    claude.change(|script| script.stays = false);
+}
+
+/// Otherwise the folder would stay unknown until somebody presses once more.
+#[test]
+fn a_folder_of_which_nothing_is_known_takes_the_word_of_a_held_client() {
+    let Some((mut fx, claude, _)) = account(Some("max")) else {
+        return;
+    };
+    let replaced = fx.register("claude_code", &fx.dir("replaced"));
+    assert_eq!(replaced["sign_in"]["state"], "signed_in");
+    home_moves::restore_elsewhere(&fx, &replaced);
+    claude.change(is_held);
+    let row = home_moves::press(&mut fx, &replaced);
+    assert_eq!(row["sign_in"]["state"], "signed_in", "{row}");
+    assert_eq!(claude.log().last(), Some(&"question"), "it is held");
+
+    let added = fx.register("claude_code", &fx.dir("added"));
+    assert_eq!(added["sign_in"]["state"], "signed_in", "{added}");
+    assert_eq!(claude.log().last(), Some(&"question"), "it is held");
+    claude.change(|script| script.stays = false);
 }
 
 #[test]

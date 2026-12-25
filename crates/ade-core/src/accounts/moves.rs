@@ -63,6 +63,17 @@ pub(crate) struct TargetRequest<'a> {
     pub(crate) permission: RolePermission,
 }
 
+/// What a check of the target asks of its client.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    /// The sign-in, and a new reading.
+    All,
+    /// The sign-in, and a reading only where the stored one says nothing.
+    SignIn,
+    /// Nothing, since the agent has been stopped: what the client said before that counts.
+    Nothing,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct BillingCheck<'a> {
     pub(crate) env: &'a Environment,
@@ -78,6 +89,33 @@ fn plain_refusal() -> crate::wire::common::Error<ErrorCode> {
         false,
         json!({"reason": "plain_home"}),
     )
+}
+
+/// In the details of a skip: the client on the account did not answer in time.
+const UNANSWERED: &str = "unanswered";
+
+/// Whether an account was left out only because its client did not answer.
+pub(crate) fn unanswered(
+    store: &crate::store::Store,
+    skip: &crate::wire::accounts::AccountMoveSkip,
+    refusal: Option<&crate::wire::common::Error<ErrorCode>>,
+) -> Result<bool> {
+    use crate::wire::usage::UsageNoneWhy;
+    if skip.reason != MoveSkipReason::ReadingUnknown {
+        return Ok(false);
+    }
+    if refusal.is_some_and(|refusal| refusal.details.contains_key(UNANSWERED)) {
+        return Ok(true);
+    }
+    let account = store
+        .account(&skip.account_id)
+        .map_err(super::store_error)?;
+    Ok(account.is_some_and(|account| {
+        matches!(
+            account.limit_failure,
+            Some((UsageNoneWhy::ClaudeNoAnswer, _))
+        )
+    }))
 }
 
 pub(crate) fn skipped(
@@ -171,7 +209,12 @@ impl Service {
     /// whatever its reading. The returned row is the target as it stood after
     /// its limits were read.
     pub(crate) fn admit_move_target(&self, request: &TargetRequest<'_>) -> Result<AccountRecord> {
-        self.check_move_target(request, true)
+        self.check_move_target(request, Asks::All)
+    }
+
+    /// The same between the stop and the start on the target, where nobody waits for a client.
+    pub(crate) fn recheck_move_target(&self, request: &TargetRequest<'_>) -> Result<AccountRecord> {
+        self.check_move_target(request, Asks::Nothing)
     }
 
     /// The managed evaluator has already checked current room and may have
@@ -181,14 +224,10 @@ impl Service {
         &self,
         request: &TargetRequest<'_>,
     ) -> Result<AccountRecord> {
-        self.check_move_target(request, false)
+        self.check_move_target(request, Asks::SignIn)
     }
 
-    fn check_move_target(
-        &self,
-        request: &TargetRequest<'_>,
-        refresh: bool,
-    ) -> Result<AccountRecord> {
+    fn check_move_target(&self, request: &TargetRequest<'_>, asks: Asks) -> Result<AccountRecord> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let id = request.target;
         let (row, source, departure) = {
@@ -290,7 +329,7 @@ impl Service {
         }
         // Qwen Code has no status command to ask (accounts.md 5.3): check 1 has read its stored
         // sign-in, and no program of it runs here.
-        if request.client == AccountClient::ClaudeCode {
+        if asks != Asks::Nothing && request.client == AccountClient::ClaudeCode {
             let start = if request.billing.is_some() {
                 Start::Automatic
             } else {
@@ -308,11 +347,16 @@ impl Service {
                         LimitVerdict::Full => MoveSkipReason::ReadingFull,
                         _ => MoveSkipReason::ReadingUnknown,
                     };
-                    return Err(skipped(id, reason));
+                    let mut refusal = skipped(id, reason);
+                    // Only the core itself reads this, to ask such an account again (5.3).
+                    if start == Start::Automatic && reason == MoveSkipReason::ReadingUnknown {
+                        refusal.details.insert(UNANSWERED.into(), json!(true));
+                    }
+                    return Err(refusal);
                 }
             }
         }
-        if request.client == AccountClient::Codex {
+        if asks != Asks::Nothing && request.client == AccountClient::Codex {
             let live = super::codex::sign_in_at(
                 &self.platform,
                 &row,
@@ -327,7 +371,9 @@ impl Service {
             }
         }
         // 3. A reading taken now, fresh for a move (accounts.md 4.2, 4.3).
-        if refresh || self.target_verdict(&row) == LimitVerdict::Unknown {
+        if asks == Asks::All
+            || asks == Asks::SignIn && self.target_verdict(&row) == LimitVerdict::Unknown
+        {
             let _ = self.read_account_limits(id);
         }
         let row = get(&handle.lock().expect("store poisoned"), id)?;
@@ -351,11 +397,16 @@ impl Service {
         match verdict {
             LimitVerdict::Room => {}
             LimitVerdict::Full => return Err(skipped(id, MoveSkipReason::ReadingFull)),
+            LimitVerdict::Unknown if asks == Asks::Nothing => {}
             LimitVerdict::Unknown => return Err(skipped(id, MoveSkipReason::ReadingUnknown)),
         }
         // The owner's ceiling and the project's share, with one fresh read
         // for an unknown gate, as a start has (accounts.md 4.4).
-        self.check_start_gates(id, request.project)?;
+        if asks == Asks::Nothing {
+            self.plan_start_gates(id, request.project)?;
+        } else {
+            self.check_start_gates(id, request.project)?;
+        }
         Ok(row)
     }
 

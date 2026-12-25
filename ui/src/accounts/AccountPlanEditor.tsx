@@ -112,6 +112,12 @@ export function AccountPlanEditor(props: {
     props.actions.list().find((row) => row.id === id);
   const accountName = (id: string) => account(id)?.label ?? text.removed;
   const plan = () => (draft() ? draft()?.plan : saved()?.plan) ?? empty;
+  const clients = () =>
+    new Set(
+      [...plan().allowed, ...plan().overflow]
+        .map((row) => row.client)
+        .filter(Boolean),
+    );
   const projectId = () => props.projectId;
   const roles = () => saved()?.roles ?? [];
   const roleId = () =>
@@ -776,16 +782,11 @@ export function AccountPlanEditor(props: {
                   />
                   {text.automatic}
                 </label>
-                <Show
-                  when={
-                    new Set(
-                      [...plan().allowed, ...plan().overflow]
-                        .map((row) => row.client)
-                        .filter(Boolean),
-                    ).size > 1
-                  }
-                >
+                <Show when={clients().size > 1}>
                   <p class="muted">{text.handover}</p>
+                  <Show when={clients().has("claude_code")}>
+                    <p class="muted">{text.staysWithClient}</p>
+                  </Show>
                 </Show>
                 <List pool="allowed" label={text.primary} />
                 <List pool="overflow" label={text.overflow} />

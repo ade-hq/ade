@@ -2,6 +2,7 @@ name: real claude
 
 # ADE-721: the official Claude Code builds, asked by the real core for the limits of an account on
 # which no session runs, to see that no sign-in is lost and that the numbers carry their own time.
+# ADE-715: a team of them at its limit, which goes on with a second account.
 # The service they talk to is a stand-in inside the case file, `api.anthropic.com` on loopback, and
 # the sign-in is a made-up word, so there is no account, no key and nothing to pay. The certificate
 # is made in the run, trusted by this machine only and kept nowhere. The network is used for the
@@ -9,9 +10,9 @@ name: real claude
 # inside a delegated unit of the user's systemd, where the core can prove that a process tree is
 # gone. Not part of the merge gate.
 #
-# It must run at each change of what the core asks Claude Code and of the versions below
-# (accounts.md 1.5). Only a push to real/<branch> that changes one of the files below starts it; how
-# to make that push is in codex-real.yml.
+# It must run at each change of what the core asks Claude Code, of how it moves an agent from its
+# limit, and of the versions below (accounts.md 1.5 and 5.2). Only a push to real/<branch> that
+# changes one of the files below starts it; how to make that push is in codex-real.yml.
 on:
   push:
     branches: ["real/**"]
@@ -20,6 +21,9 @@ on:
       - crates/ade-core/src/accounts/claude_usage.rs
       - crates/ade-core/src/accounts/sign_in.rs
       - crates/ade-core/src/accounts/whole_run.rs
+      - crates/ade-core/src/agents/claude.rs
+      - crates/ade-core/src/agents/claude/limit_stop.rs
+      - crates/ade-core/src/pty/lifecycle/moves.rs
       - crates/ade-core/tests/claude_real.rs
       - crates/ade-core/tests/fixtures/real_client.rs
       - .github/workflows/claude-real.yml
@@ -180,7 +184,7 @@ jobs:
           cd crates/ade-core
           # A case that is not built or not marked any more must not pass for one that ran.
           found=$("$CASES" --ignored --list | grep -c ': test$') || true
-          [[ $found == 6 ]] || { echo "::error title=Wrong cases::$found cases found, 6 belong here"; exit 1; }
+          [[ $found == 8 ]] || { echo "::error title=Wrong cases::$found cases found, 8 belong here"; exit 1; }
           "$CASES" --ignored --nocapture --test-threads=1
           EOS
           runtime="/run/user/$(id -u)"

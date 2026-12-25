@@ -591,6 +591,8 @@ The core remembers in memory that it asked, until the next prompt begins a turn.
 
 The role shows «не слышит сообщения» (9.2) when it really stands without an open wait: it is in no turn, and for 60 s its client has reported nothing and its tab has put out nothing. That holds after an unanswered request, after a turn that ended by Escape or an error, and after a start without a turn. A `Stop` alone does not prove it, since another hook can continue the turn. It goes when a wait opens or a turn begins. On the wire it is an optional `deaf: true` on the terminal, present only while it holds. It is no wait of the person and gives no notice; what the role does not read goes up by 3.6. When the core does not answer the hook in time, the turn ends as it would without ADE. The core does not ask when a stop of the role is pending. A worker or reviewer that the core stops after its accepted return (2.2) therefore gets neither the request nor the mark: it has nothing left to hear.
 
+The core does not ask an agent that a move is about to take away (accounts.md 5.4). The agent that the move has started on the other account stays, so it is asked also before the move is done, which can wait for the launches of other roles in the project.
+
 Recorded with Claude Code 2.1.357 and a stand-in for the model: a role that was asked started the wait, and the next `Stop` named it; one that ignored the request ended its turn with the second `Stop`; no new `UserPromptSubmit` came in between; a draft in the line survived the wake and the request, and Enter then sent exactly it. `decision: "block"` works too, but the agent sees it as an error of a hook.
 
 The wait of such a role has no deadline (4.2).

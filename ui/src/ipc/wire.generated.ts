@@ -1851,6 +1851,10 @@ export type Common_Terminal = {
     session_id?: Common_AdapterVendorSessionId;
   };
   account_move_blocked?: Common_AccountMoveBlocked;
+  limit_move?: {
+    from_account_id: Common_Uuid7;
+    resets_at: Common_Timestamp;
+  };
   waits?: Common_Waits;
   restore_limit?: {
     resets_at: Common_Timestamp | null;

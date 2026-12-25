@@ -21,7 +21,9 @@ use crate::{
         billing_route,
         moves::{BillingCheck, TargetRequest, skipped},
     },
-    agents::{codex::resume_rights::ResumeRights, codex_binding},
+    agents::{
+        codex::resume_rights::ResumeRights, codex_binding, continuation::Cut, turn_end::OwnWork,
+    },
     claude::{Confirmation, Generation, StartSource, Transcript, carry},
     homes::codex_process::Recorded,
     notifications::Stopped,
@@ -30,7 +32,7 @@ use crate::{
         accounts::{
             AccountBinding, AccountLimitReading, AccountMoveBlocked, AccountMoveEvidence,
             AccountMoveSkip, LimitSource, MoveArgs, MoveLoss, MoveOutcome, MoveResult, MoveSignal,
-            MoveSkipReason, MoveState, MoveTrigger, parse_limit_timestamp,
+            MoveSkipReason, MoveState, MoveTrigger, ResolveArgs, parse_limit_timestamp,
         },
         agents::{
             AdapterLimitKind, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
@@ -133,6 +135,57 @@ fn idle_at_limit(
 pub(super) struct PromptKey {
     at: i64,
     pub(super) input: Option<i64>,
+    /// Claude Code may be waiting for the reset by itself: it has not said that it is idle.
+    may_wait: bool,
+}
+
+/// The automatic moves of one generation. Each stop at a limit gives one try, and more of them only
+/// while an account is left out because its client did not answer.
+#[derive(Default)]
+pub(super) struct LimitTries {
+    last: Option<PromptKey>,
+    trying: bool,
+    /// The last try found no account and left the agent running, so only another stop is new.
+    stays: bool,
+    unanswered: bool,
+    ended_at: i64,
+    again: usize,
+    until: Option<i64>,
+}
+
+/// When such an account is asked again, counted from the stop (accounts.md 5.3).
+const AGAIN_MS: [i64; 3] = if cfg!(test) {
+    [3_000, 6_000, 9_000]
+} else {
+    [60_000, 300_000, 900_000]
+};
+
+impl LimitTries {
+    /// `apart`: how long after a question the core puts the next one to the same client.
+    fn due(&self, prompt: PromptKey, at: i64, apart: i64) -> bool {
+        let Some(last) = self.last else {
+            return true;
+        };
+        if !(self.stays && last.at == prompt.at && prompt.may_wait) {
+            return last != prompt;
+        }
+        let after = AGAIN_MS.get(self.again).filter(|_| self.unanswered);
+        after.is_some_and(|after| {
+            at.saturating_sub(prompt.at) >= *after && at.saturating_sub(self.ended_at) >= apart
+        })
+    }
+
+    fn begin(&mut self, prompt: PromptKey, until: Option<i64>) {
+        if self.last.is_none_or(|last| last.at != prompt.at) {
+            self.again = 0;
+        } else if self.stays {
+            self.again += 1;
+        }
+        self.last = Some(prompt);
+        self.until = until;
+        self.trying = true;
+        self.stays = false;
+    }
 }
 
 pub(super) fn prompt_key(adapter: &Generation, process: &Running, at: i64) -> Option<PromptKey> {
@@ -142,6 +195,7 @@ pub(super) fn prompt_key(adapter: &Generation, process: &Running, at: i64) -> Op
         return None;
     }
     let input = process.writer.last_write();
+    let may_wait = may_wait(adapter, input);
     let prompt_at = if adapter.binding.client == AccountClient::Codex {
         codex_binding::limit_prompt_at(adapter, input, at).ok()?
     } else {
@@ -150,11 +204,20 @@ pub(super) fn prompt_key(adapter: &Generation, process: &Running, at: i64) -> Op
         if adapter.binding.client == AccountClient::ClaudeCode && process.writer.line_stands() {
             return None;
         }
-        parse_limit_timestamp(&adapter.binding.state_since)?
+        if may_wait {
+            let writer = &process.writer;
+            if adapter.person_chose_at_limit(writer.typed()) || writer.message_queued() {
+                return None;
+            }
+            adapter.limit_stop.as_ref()?.at
+        } else {
+            parse_limit_timestamp(&adapter.binding.state_since)?
+        }
     };
     Some(PromptKey {
         at: prompt_at,
         input,
+        may_wait,
     })
 }
 
@@ -399,10 +462,41 @@ fn claude_idle_at_limit(
         .and_then(|limit| limit.resets_at.as_deref())
         .filter(|reset| parse_limit_timestamp(reset).is_some_and(|reset| reset > at))
         .ok_or("not_at_limit")?;
-    if !adapter.confirmed_idle(last_write) {
-        return Err("continuation_pending");
+    if adapter.confirmed_idle(last_write) {
+        return Ok(resets.to_owned());
     }
-    Ok(resets.to_owned())
+    match adapter.stood_at_limit(last_write, at) {
+        Some(true) => Ok(resets.to_owned()),
+        Some(false) => Err("limit_just_reached"),
+        None => Err("continuation_pending"),
+    }
+}
+
+/// Whether the end of the process may cut Claude Code's own wait for the reset: at a limit it tells
+/// neither that such a wait runs nor that it does not.
+fn may_wait(adapter: &Generation, last_write: Option<i64>) -> bool {
+    let limit = adapter.binding.limit.as_ref();
+    adapter.binding.client == AccountClient::ClaudeCode
+        && adapter.binding.state == AdapterState::AtLimit
+        && limit.is_some_and(|limit| limit.kind == AdapterLimitKind::UsageLimit)
+        && !adapter.confirmed_idle(last_write)
+}
+
+/// Whether a move away from this limit still waits for a command of the agent's own: from the first
+/// stop there at most as long as for the end of a turn, so that later stops do not add to it.
+fn awaits_command(
+    service: &Service,
+    terminal: &str,
+    process: &Running,
+    adapter: &Generation,
+    at: i64,
+) -> bool {
+    let bound = service.accounts.moves.turn_wait.as_millis() as i64;
+    let within = parse_limit_timestamp(&adapter.binding.state_since)
+        .is_some_and(|since| at.saturating_sub(since) < bound);
+    // The last look comes first: one of its own at every tick would be too many.
+    let seen = adapter.turn.own_work() == OwnWork::GoesOn;
+    within && (seen || process.work_since(service, adapter, terminal).is_some())
 }
 
 /// The end of the window the departure holds until: the latest of the reset
@@ -505,6 +599,7 @@ impl Manager {
             mut excluded,
             waited,
             mut fetch,
+            ..
         } = match &boundary {
             ManagedBoundary::Gate(apart) => apart.clone(),
             ManagedBoundary::Failback { .. } => Apart::default(),
@@ -779,16 +874,18 @@ impl Manager {
     }
 
     /// Look for a verified prompt after the adapter watcher commits its state.
-    /// Each generation attempts a prompt once, including when every target is skipped.
+    /// A prompt is tried once, also when every target is skipped, but for `LimitTries`.
     pub(super) fn observe_automatic_move(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
         session: &Session,
         process: &Running,
-        attempted: &mut Option<PromptKey>,
+        shared: &Arc<Mutex<LimitTries>>,
     ) {
-        if session.moving().is_some()
+        let mut tries = shared.lock().expect("limit tries poisoned");
+        if tries.trying
+            || session.moving().is_some()
             || process
                 .launch
                 .lock()
@@ -797,6 +894,7 @@ impl Manager {
         {
             return;
         }
+        let at = now();
         let adapter = {
             let store = store.lock().expect("store poisoned");
             let Ok(Some(row)) = store.terminal(&session.id) else {
@@ -804,6 +902,18 @@ impl Manager {
             };
             if row.generation != process.generation || row.state != State::Running {
                 return;
+            }
+            if tries.stays
+                && let Ok(Some(adapter)) = store.claude_generation(&session.id, process.generation)
+                && (adapter.binding.state == AdapterState::WaitingInput
+                    || tries.until.is_some_and(|until| until <= at))
+            {
+                *tries = LimitTries::default();
+                if matches!(store.clear_move_block(&row.id, at), Ok(true))
+                    && self.publish_updated(service, &store, row.clone()).is_err()
+                {
+                    service.trace("account.move_block_end_failed");
+                }
             }
             if !matches!(store.return_stop(&row.id, row.generation), Ok(None)) {
                 return;
@@ -820,27 +930,38 @@ impl Manager {
             }
             adapter
         };
-        let Some(prompt) = prompt_key(&adapter, process, now()) else {
+        let Some(prompt) = prompt_key(&adapter, process, at) else {
             return;
         };
-        if *attempted == Some(prompt) {
+        if !tries.due(prompt, at, service.accounts.limits.min_interval_ms)
+            || prompt.may_wait && awaits_command(service, &session.id, process, &adapter, at)
+        {
             return;
         }
-        *attempted = Some(prompt);
+        let limit = adapter.binding.limit.as_ref();
+        let until = limit.and_then(|limit| limit.resets_at.as_deref());
+        tries.begin(prompt, until.and_then(parse_limit_timestamp));
+        drop(tries);
+        let shared = shared.clone();
         let service = service.clone();
         let store = store.clone();
         let id = session.id.clone();
         let generation = process.generation;
         drop(tokio::task::spawn_blocking(move || {
-            if let Err(error) = service.pty.move_from_prompt(
-                &service,
-                &store,
-                &id,
-                generation,
-                None,
-                Some((prompt, Apart::default())),
-            ) && error.code == ErrorCode::Internal
+            let apart = Apart::default();
+            let unanswered = apart.unanswered.clone();
+            let automatic = Some((prompt, apart));
+            let result =
+                (service.pty).move_from_prompt(&service, &store, &id, generation, None, automatic);
             {
+                let mut tries = shared.lock().expect("limit tries poisoned");
+                tries.trying = false;
+                tries.ended_at = now();
+                // Nothing began, and no refusal says that something had changed meanwhile.
+                tries.stays = prompt.may_wait && result.as_ref().is_ok_and(JsonObject::is_empty);
+                tries.unanswered = unanswered.load(std::sync::atomic::Ordering::Acquire);
+            }
+            if result.is_err_and(|error| error.code == ErrorCode::Internal) {
                 service.trace("account.auto_move_failed");
             }
             service.pty.stays_down(&service, &store, &id);
@@ -971,10 +1092,13 @@ impl Manager {
         automatic: Option<(PromptKey, Apart)>,
     ) -> Result<JsonObject> {
         let (automatic, apart) = automatic.unzip();
+        // Without a checked account such an agent stays: it may go on by itself after the reset.
+        let stays = automatic.is_some_and(|prompt| prompt.may_wait);
         let Apart {
             mut excluded,
             waited,
             mut fetch,
+            unanswered,
         } = apart.unwrap_or_default();
         let (row, role, adapter, source, project, session, resume, restored, managed) = {
             let store = store.lock().expect("store poisoned");
@@ -1097,6 +1221,17 @@ impl Manager {
             }
         };
         let mut skipped_targets = Vec::new();
+        let mut silent = false;
+        let mut skip = |id: String, error: &Failure, skipped: &mut Vec<AccountMoveSkip>| {
+            let one = skip_for(id, error);
+            let store = store.lock().expect("store poisoned");
+            silent |= matches!(
+                crate::accounts::moves::unanswered(&store, &one, Some(error)),
+                Ok(true)
+            );
+            drop(store);
+            skipped.push(one);
+        };
         let mut settings_at_admission = None;
         let mut plan_pick = None;
         let target = if let Some((_, args)) = manual {
@@ -1191,6 +1326,8 @@ impl Manager {
                             check_history(&account)?;
                             Ok(Some(account))
                         })
+                    } else if stays {
+                        Err(unsupported("no_resume"))
                     } else {
                         Ok(None)
                     };
@@ -1201,6 +1338,14 @@ impl Manager {
                             break;
                         }
                         Err(error) if error.code == ErrorCode::Internal => return Err(error),
+                        // Work that starts anew elsewhere can still be refused after this agent is
+                        // stopped, and the agent may go on by itself. So only its session moves.
+                        Err(error) if stays => {
+                            if !managed_plan::held_since_choice(&error) {
+                                skip(account_id.clone(), &error, &mut skipped_targets);
+                                excluded.insert(account_id.clone());
+                            }
+                        }
                         Ok(None) | Err(_) => {
                             if managed_plan::start_fresh_on(&mut request, &pick) {
                                 continue;
@@ -1233,7 +1378,7 @@ impl Manager {
                             }
                             // One held since the choice is weighed again with its hold.
                             if !managed_plan::held_since_choice(&error) {
-                                skipped_targets.push(skip_for(account_id.clone(), &error));
+                                skip(account_id.clone(), &error, &mut skipped_targets);
                                 excluded.insert(account_id);
                             }
                             if current.state == State::Exited {
@@ -1246,6 +1391,7 @@ impl Manager {
                                         excluded,
                                         waited,
                                         fetch,
+                                        unanswered,
                                     }),
                                 )?;
                                 return Ok(JsonObject::new());
@@ -1268,7 +1414,7 @@ impl Manager {
                         }
                         Err(error) if error.code == ErrorCode::Internal => return Err(error),
                         Err(error) => {
-                            skipped_targets.push(skip_for(entry.account_id.clone(), &error))
+                            skip(entry.account_id.clone(), &error, &mut skipped_targets);
                         }
                     }
                 }
@@ -1357,6 +1503,7 @@ impl Manager {
                             excluded,
                             waited,
                             fetch,
+                            unanswered,
                         };
                         (key, apart)
                     }),
@@ -1444,7 +1591,25 @@ impl Manager {
                     skipped: skipped_targets,
                     created_at: crate::supervisor::timestamp(at),
                 };
-                if !managed_plan::still_blocked(
+                for skip in &block.skipped {
+                    silent |= crate::accounts::moves::unanswered(&store, skip, None)?;
+                }
+                unanswered.store(silent, std::sync::atomic::Ordering::Release);
+                // Its limit is told once, also when letters begin more turns that stop at it.
+                let told = if stays {
+                    store.active_move_block(&row.id).map_err(store_failure)?
+                } else {
+                    None
+                };
+                if let Some(told) = told {
+                    let told = AccountMoveBlocked {
+                        skipped: block.skipped.clone(),
+                        ..told
+                    };
+                    store
+                        .update_move_block_skips(&told)
+                        .map_err(store_failure)?;
+                } else if !managed_plan::still_blocked(
                     service,
                     &mut store,
                     &current,
@@ -1470,7 +1635,7 @@ impl Manager {
                     );
                 }
                 self.publish_updated(service, &store, current)?;
-                if managed_transition {
+                if managed_transition && !stays {
                     let mode = store
                         .generation_sandbox(&row.id, row.generation)
                         .map_err(store_failure)?;
@@ -1976,7 +2141,7 @@ impl Run {
                 }
                 self.check_automatic_setting()?;
                 // Keep the return acceptance and an automatic move's writer fence ordered.
-                let automatic_store = self
+                let mut automatic_store = self
                     .automatic
                     .map(|_| self.store.lock().expect("store poisoned"));
                 if let Some(store) = &automatic_store
@@ -1990,10 +2155,28 @@ impl Run {
                 if idle_at_limit(&adapter, true, last_write, now()).is_ok()
                     && process.writer.check_handover_idle(last_write, true)
                 {
+                    if may_wait(&adapter, last_write) {
+                        self.record.lost.push(MoveLoss::PendingContinuation);
+                    }
                     // The person asked for this move, so it names the line that goes with it.
                     // Codex reports no prompt that would tell a sent line from this one.
                     if self.record.client != AccountClient::Codex && process.writer.line_stands() {
-                        self.record.lost = vec![MoveLoss::PromptInput];
+                        self.record.lost.push(MoveLoss::PromptInput);
+                    }
+                    if let Some((prompt, store)) = self.automatic.zip(automatic_store.as_mut()) {
+                        let id = &self.record.terminal_id;
+                        let work = || process.work_since(&self.service, &adapter, id);
+                        let cut = Cut {
+                            turn: prompt.may_wait,
+                            command: prompt.may_wait && work().is_some(),
+                        };
+                        if adapter.cut != cut {
+                            let mut adapter = adapter;
+                            adapter.cut = cut;
+                            store
+                                .save_claude(id, &adapter)
+                                .map_err(|cause| Exit::Failed(store_failure(cause)))?;
+                        }
                     }
                     return Ok(relaunch::InputHold::new(process));
                 }
@@ -2021,6 +2204,11 @@ impl Run {
         // The start would refuse this too, but then the agent has already ended.
         crate::agents::own_program::forwarder(&self.service).map_err(Exit::Failed)?;
         self.codex_rights = self.read_codex_rights().map_err(Exit::Failed)?;
+        // Input or a report can have made this move wait for minutes since the target was asked.
+        // From the stop on, no client is asked.
+        if self.record.trigger == MoveTrigger::Manual {
+            self.recheck_target(false)?;
+        }
         let operations = self.manager().project_role_operations(&self.project);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = self
@@ -2231,7 +2419,7 @@ impl Run {
         let target = if rollback {
             None
         } else {
-            Some(self.recheck_target()?)
+            Some(self.recheck_target(true)?)
         };
         // The planning resolves the account through the store: it runs
         // without the store's lock held.
@@ -2274,6 +2462,23 @@ impl Run {
                     preferences
                 })
             });
+        let own = self.relaunch.is_none() && (self.automatic.is_some() || self.unattended_pick());
+        let line = if own && !rollback {
+            let left = self.adapter(self.record.generation)?;
+            left.cut
+                .line(crate::notifications::Language::chosen(&self.service))
+        } else {
+            None
+        };
+        let gated = !rollback || self.unattended_pick();
+        if gated {
+            service.refresh_role_account(&ResolveArgs {
+                client: self.record.client,
+                account_id: Some(account.to_owned()),
+                role_id: None,
+                project_id: None,
+            });
+        }
         let mut launch = plan_role(
             &self.service,
             role,
@@ -2288,9 +2493,12 @@ impl Run {
                     .relaunch
                     .as_ref()
                     .filter(|_| !rollback)
-                    .and_then(|launch| launch.prompt.as_deref()),
+                    .and_then(|launch| launch.prompt.as_deref())
+                    .or(line.as_deref()),
                 resume: Some(&binding),
-                gated: !rollback || self.unattended_pick(),
+                // A gate that is unknown is read here, which can take the client's whole time. The
+                // agent has been stopped, so only the look right before the spawn is left.
+                gated: false,
                 codex_rights: if rollback {
                     self.codex_rights.source.as_ref()
                 } else {
@@ -2328,6 +2536,7 @@ impl Run {
         launch.saves_account = false;
         launch.by_person = self.by_person();
         launch.rollback = rollback;
+        launch.gated = gated;
         launch.non_metered = !rollback;
         launch.move_preferences = saved_preferences;
         launch.account_pick = plan_pick.cloned();
@@ -2402,9 +2611,9 @@ impl Run {
         Ok(())
     }
 
-    /// The whole rule of accounts.md 5.3 again, with a fresh reading. The
-    /// account may have changed since admission.
-    fn recheck_target(&self) -> Step<crate::store::AccountRecord> {
+    /// The whole rule of accounts.md 5.3 again, since the account may have changed since
+    /// admission. Once the agent has `stopped`, only by what the core knows.
+    fn recheck_target(&self, stopped: bool) -> Step<crate::store::AccountRecord> {
         self.check_automatic_setting()?;
         let (row, permission) = {
             let store = self.store.lock().expect("store poisoned");
@@ -2438,7 +2647,9 @@ impl Run {
             billing,
             permission,
         };
-        if self.plan_pick.is_some() {
+        if stopped {
+            self.service.recheck_move_target(&request)
+        } else if self.plan_pick.is_some() {
             self.service.admit_managed_move_target(&request)
         } else {
             self.service.admit_move_target(&request)
@@ -2598,9 +2809,6 @@ impl Run {
             self.record.state = MoveState::Done;
             self.record.outcome = Some(MoveOutcome::Moved);
             self.record.lost = self.losses();
-            self.record
-                .lost
-                .retain(|loss| *loss == MoveLoss::PromptInput);
             self.record.updated_at = at;
             self.record.finished_at = Some(at);
             if let Some(relaunch) = &self.relaunch {

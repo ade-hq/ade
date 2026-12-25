@@ -588,6 +588,10 @@ impl Manager {
                     } else {
                         // The role header shows the reason the core recorded.
                         if let Some(mut adapter) = adapter {
+                            adapter.cut = crate::agents::continuation::Cut {
+                                turn: false,
+                                command: command.is_some(),
+                            };
                             if let Some(check) = &check {
                                 adapter.binding.gate_stop = Some(check.stop_record());
                                 adapter.failback_plan = plan

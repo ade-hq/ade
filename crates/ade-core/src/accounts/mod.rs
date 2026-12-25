@@ -84,6 +84,7 @@ pub(crate) struct Registry {
     pub(crate) installs: install::Installs,
     // The folders in which Claude Code runs now for a reading or a check (accounts.md 1.5).
     pub(crate) folders: Arc<whole_run::Folders>,
+    pub(crate) proofs: claude_question::Proofs,
     imports: import::Previews,
     profile_reviews: profile_recovery::Reviews,
     homes: home_binding::Homes,
@@ -139,6 +140,7 @@ impl Default for Registry {
             moves: moves::Policy::default(),
             installs: install::Installs::default(),
             folders: Arc::default(),
+            proofs: claude_question::Proofs::default(),
             imports: import::Previews::default(),
             profile_reviews: profile_recovery::Reviews::default(),
             homes: home_binding::Homes::default(),

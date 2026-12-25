@@ -2082,7 +2082,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
         let mut published_title = None;
         let mut next_title = Instant::now();
         let mut next_adapter = Instant::now();
-        let mut attempted_move = None;
+        let mut limit_tries = Arc::<Mutex<moves::LimitTries>>::default();
         loop {
             tokio::select! {
                 _ = session.ring.wake.notified() => {}
@@ -2101,7 +2101,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         published_title,
                         next_title,
                         next_adapter,
-                        attempted_move,
+                        limit_tries,
                     ));
                 };
                 if session
@@ -2229,7 +2229,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         &store,
                         &session,
                         &process,
-                        &mut attempted_move,
+                        &limit_tries,
                     );
                 }
                 Some((
@@ -2238,7 +2238,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     published_title,
                     next_title,
                     next_adapter,
-                    attempted_move,
+                    limit_tries,
                 ))
             })
             .await;
@@ -2249,7 +2249,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 published_title,
                 next_title,
                 next_adapter,
-                attempted_move,
+                limit_tries,
             ) = next;
         }
     });

@@ -447,7 +447,9 @@ impl Pending<'_> {
             last_write,
             at,
         );
-        if evidence == Err("continuation_pending") {
+        if matches!(evidence, Err("continuation_pending" | "limit_just_reached"))
+            || evidence.is_ok() && may_wait(adapter, last_write)
+        {
             launch.lost.push(MoveLoss::PendingContinuation);
         }
         if hold

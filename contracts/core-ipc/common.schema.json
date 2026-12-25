@@ -1505,6 +1505,7 @@
                       "single_account",
                       "client_not_yet",
                       "continuation_pending",
+                      "limit_just_reached",
                       "no_session_id",
                       "no_resume",
                       "history_conflict",
@@ -2193,6 +2194,16 @@
         },
         "account_move_blocked": {
           "$ref": "#/$defs/AccountMoveBlocked"
+        },
+        "limit_move": {
+          "description": "The core moved this agent by itself from an account at its limit to the one it works on now (accounts.md 5.2). Present until that limit resets, while the agent runs there and is not at a limit again. Absent without the accounts feature and from a core older than the field.",
+          "type": "object",
+          "required": ["from_account_id", "resets_at"],
+          "properties": {
+            "from_account_id": { "$ref": "#/$defs/Uuid7" },
+            "resets_at": { "$ref": "#/$defs/Timestamp" }
+          },
+          "additionalProperties": false
         },
         "waits": { "$ref": "#/$defs/Waits" },
         "restore_limit": {
@@ -4174,7 +4185,7 @@
       }
     },
     "AccountMoveLosses": {
-      "description": "What a move could not bring along or back (5.4): pending_continuation (a continuation the client had scheduled; never for moved), prompt_input (text typed but not sent).",
+      "description": "What a move could not bring along or back (5.4): pending_continuation (Claude Code may have been waiting for the reset, and that wait ended with its process), prompt_input (text typed but not sent).",
       "type": "array",
       "maxItems": 2,
       "uniqueItems": true,

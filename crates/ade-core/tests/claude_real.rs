@@ -1,5 +1,6 @@
-//! ADE-721: the official Claude Code through the real core. The core asks it for the limits of an
+//! The official Claude Code through the real core. ADE-721: the core asks it for the limits of an
 //! account on which no session runs, and no sign-in is lost by that (accounts.md 1.5 and 4.1).
+//! ADE-715: agents that stand at their limit go on with another account (accounts.md 5.2).
 //!
 //! Claude Code is the vendor's release, unchanged, and signs in with a made-up word. The service it
 //! talks to is the stand-in below: `api.anthropic.com` on loopback, with a certificate that
@@ -34,13 +35,15 @@ use serde_json::{Value, json};
 #[allow(dead_code)]
 #[path = "fixtures/real_client.rs"]
 mod real_client;
-use real_client::Core;
+use real_client::{Core, PROJECTS};
 
 const ACCOUNT: &str = "00000000-0000-4000-8000-000000000001";
 const ORGANIZATION: &str = "00000000-0000-4000-8000-000000000002";
 /// The name under which Claude Code keeps the last limits it was given, and their time in it.
 const KEPT: &str = "cachedUsageUtilization";
 const GIVEN: &str = "fetchedAtMs";
+/// The command with which a role of a team waits for its messages (tasks.md 3.3).
+const WAIT: &str = "ade event wait";
 
 /// The one address that Claude Code asks, so all cases of a run share it. An account is known by
 /// the made-up word it signs in with.
@@ -58,6 +61,13 @@ struct StandIn {
     renewals: Mutex<HashMap<String, u64>>,
     /// The accounts whose first sign-in has run out.
     ran_out: Mutex<Vec<String>>,
+    /// The accounts whose window is used up.
+    used_up: Mutex<Vec<String>>,
+    /// What the model was asked in the agents' turns, as the account and the whole conversation.
+    turns: Mutex<Vec<(String, Vec<Value>)>>,
+    /// How many answers the model has given. Each has ids of its own, as at the real service: the
+    /// client takes answers with one id for one.
+    spoken: Mutex<u64>,
     reset: DateTime<Utc>,
 }
 
@@ -68,6 +78,8 @@ struct Manner {
     refuses: bool,
     /// How long a renewed sign-in is on its way. The old one is used up from the start.
     renewal_waits: Duration,
+    /// Whether the model opens the wait for messages when it is told to.
+    opens_wait: bool,
 }
 
 /// The word that renews a sign-in after that many renewals.
@@ -80,6 +92,7 @@ struct Request {
     account: String,
     /// The sign-in as it was shown, with the number of its renewal.
     shown: String,
+    body: Value,
 }
 
 fn stand_in() -> &'static StandIn {
@@ -92,6 +105,9 @@ fn stand_in() -> &'static StandIn {
         manners: Mutex::default(),
         renewals: Mutex::default(),
         ran_out: Mutex::default(),
+        used_up: Mutex::default(),
+        turns: Mutex::default(),
+        spoken: Mutex::default(),
         reset: Utc::now() + TimeDelta::hours(3),
     });
     STARTED.get_or_init(|| {
@@ -167,13 +183,17 @@ fn read_request(stream: &mut impl BufRead) -> std::io::Result<Request> {
         path: path.split('?').next().unwrap_or_default().to_owned(),
         account: shown.split('~').next().unwrap_or_default().to_owned(),
         shown,
+        body,
     })
 }
 
 fn answer(status: &str, body: &Value) -> String {
-    let body = body.to_string();
+    whole_answer(status, "application/json", "", &body.to_string())
+}
+
+fn whole_answer(status: &str, kind: &str, headers: &str, body: &str) -> String {
     format!(
-        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+        "HTTP/1.1 {status}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\n{headers}\
          connection: close\r\n\r\n{body}",
         body.len()
     )
@@ -216,6 +236,124 @@ impl StandIn {
         let seen = self.seen.lock().unwrap();
         seen.iter()
             .any(|(who, path)| who == account && path.starts_with("/v1/messages"))
+    }
+
+    fn uses_up_window(&self, account: &str) {
+        self.used_up.lock().unwrap().push(account.to_owned());
+    }
+
+    fn is_used_up(&self, account: &str) -> bool {
+        let used_up = self.used_up.lock().unwrap();
+        used_up.iter().any(|one| one == account)
+    }
+
+    /// The conversations of the account that have these words, oldest first.
+    fn turns(&self, account: &str, words: &str) -> Vec<Vec<Value>> {
+        let turns = self.turns.lock().unwrap();
+        turns
+            .iter()
+            .filter(|(who, asked)| who == account && json!(asked).to_string().contains(words))
+            .map(|(_, asked)| asked.clone())
+            .collect()
+    }
+
+    /// What the service says with each answer about the windows of the account.
+    fn windows(&self, account: &str) -> String {
+        let reset = self.reset.timestamp();
+        let week = reset + TimeDelta::days(5).num_seconds();
+        let (status, used) = if self.is_used_up(account) {
+            ("rejected", "1.0")
+        } else {
+            ("allowed", "0.1")
+        };
+        [
+            ("status", status),
+            ("reset", &reset.to_string()),
+            ("representative-claim", "five_hour"),
+            ("5h-status", status),
+            ("5h-reset", &reset.to_string()),
+            ("5h-utilization", used),
+            ("7d-status", "allowed"),
+            ("7d-reset", &week.to_string()),
+            ("7d-utilization", "0.05"),
+            ("fallback-percentage", "0.5"),
+            ("overage-status", "rejected"),
+            ("overage-disabled-reason", "org_level_disabled"),
+        ]
+        .map(|(name, value)| format!("anthropic-ratelimit-unified-{name}: {value}\r\n"))
+        .concat()
+    }
+
+    /// The model's turn: always the same word, but for the wait it is told to open.
+    fn speaks(&self, request: &Request) -> String {
+        let (account, asked) = (&request.account, &request.body);
+        let windows = self.windows(account);
+        let mut spoken = self.spoken.lock().unwrap();
+        *spoken += 1;
+        let number = *spoken;
+        drop(spoken);
+        // The client's own small questions, a title for one, carry no tools.
+        let mut opens_wait = false;
+        if asked["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty())
+        {
+            let messages = asked["messages"].as_array().cloned().unwrap_or_default();
+            let news = news(&messages);
+            opens_wait = self.manner(account).opens_wait
+                && news.contains(WAIT)
+                && !news.contains("tool_result");
+            println!("stand-in: a turn of {account:?} opens the wait: {opens_wait}");
+            self.turns.lock().unwrap().push((account.clone(), messages));
+        }
+        if self.is_used_up(account) {
+            let wait = (self.reset - Utc::now()).num_seconds();
+            let headers = format!("{windows}retry-after: {wait}\r\n");
+            let error = json!({"type": "error", "error": {"type": "rate_limit_error",
+                "message": "This request would exceed your account's rate limit."}});
+            let status = "429 Too Many Requests";
+            return whole_answer(status, "application/json", &headers, &error.to_string());
+        }
+        let (block, empty, delta, end) = if opens_wait {
+            let input = json!({"command": WAIT, "description": "Wait for messages",
+                "run_in_background": true});
+            let block = |input: &Value| {
+                json!({"type": "tool_use", "id": format!("toolu_{number}"),
+                "name": "Bash", "input": input})
+            };
+            let delta = json!({"type": "input_json_delta", "partial_json": input.to_string()});
+            (block(&input), block(&json!({})), delta, "tool_use")
+        } else {
+            let block = |text: &str| json!({"type": "text", "text": text});
+            let delta = json!({"type": "text_delta", "text": "ok"});
+            (block("ok"), block(""), delta, "end_turn")
+        };
+        let usage = json!({"input_tokens": 1, "output_tokens": 1});
+        let mut message = json!({"id": format!("msg_{number}"), "type": "message",
+            "role": "assistant", "model": asked["model"], "stop_reason": null,
+            "stop_sequence": null, "content": [], "usage": usage});
+        if asked["stream"] != true {
+            message["stop_reason"] = json!(end);
+            message["content"] = json!([block]);
+            let body = message.to_string();
+            return whole_answer("200 OK", "application/json", &windows, &body);
+        }
+        let events = [
+            json!({"type": "message_start", "message": message}),
+            json!({"type": "content_block_start", "index": 0, "content_block": empty}),
+            json!({"type": "content_block_delta", "index": 0, "delta": delta}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "usage": usage,
+                "delta": {"stop_reason": end, "stop_sequence": null}}),
+            json!({"type": "message_stop"}),
+        ]
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        });
+        whole_answer("200 OK", "text/event-stream", &windows, &events.concat())
     }
 
     /// Whether the service takes this sign-in: the last renewed one, or the first one until it
@@ -286,7 +424,11 @@ impl StandIn {
             "/api/oauth/usage" => {
                 let mut answers = self.answers.lock().unwrap();
                 *answers += 1;
-                let used = 10 + *answers;
+                let used = if self.is_used_up(account) {
+                    100
+                } else {
+                    10 + *answers
+                };
                 self.told.lock().unwrap().insert(account.clone(), used);
                 let window = |used: u64, days: i64| {
                     let reset = self.reset + TimeDelta::days(days);
@@ -323,9 +465,19 @@ impl StandIn {
                 });
                 answer("200 OK", &body)
             }
+            "/v1/messages/count_tokens" => answer("200 OK", &json!({"input_tokens": 1})),
+            "/v1/messages" => self.speaks(request),
             _ => answer("404 Not Found", &json!({})),
         }
     }
+}
+
+/// What came after the model's last answer.
+fn news(messages: &[Value]) -> String {
+    let last = messages
+        .iter()
+        .rposition(|message| message["role"] == "assistant");
+    json!(messages[last.map_or(0, |at| at + 1)..]).to_string()
 }
 
 fn saved(file: &Path) -> Value {
@@ -406,9 +558,12 @@ fn account(core: &mut Core, word: &str) -> (Value, PathBuf) {
 }
 
 /// The state of the sign-in after a check by hand.
+fn checked(core: &mut Core, id: &Value) -> Value {
+    core.read("account.check_sign_in", json!({"account_id": id}))["account"]["sign_in"].clone()
+}
+
 fn check(core: &mut Core, id: &Value) -> Value {
-    let checked = core.read("account.check_sign_in", json!({"account_id": id}));
-    checked["account"]["sign_in"]["state"].clone()
+    checked(core, id)["state"].clone()
 }
 
 fn limits(core: &mut Core, id: &Value) -> Value {
@@ -647,10 +802,14 @@ fn a_lost_sign_in_is_not_signed_in() {
         if keeps {
             // The client gives its copy of the last minute without a word of the refusal.
             assert_eq!(millis(&reading["read_at"]), given(&home), "{reading}");
-            core.until("the client has left", |_| {
-                asked(&home).is_empty().then_some(())
+            // It is held now, so a check tells nothing new, neither a state nor a time.
+            let held = checked(&mut core, &id);
+            assert_eq!(held["state"], "signed_in");
+            assert_eq!(checked(&mut core, &id), held);
+            // The folder is free a moment after its client has left.
+            core.until("the client has left and the sign-in is lost", |core| {
+                (asked(&home).is_empty() && check(core, &id) == "signed_out").then_some(())
             });
-            assert_eq!(check(&mut core, &id), "signed_out");
         } else {
             assert!(reading.is_null(), "{word}: {reading}");
         }
@@ -661,4 +820,167 @@ fn a_lost_sign_in_is_not_signed_in() {
         let state = if keeps { "signed_out" } else { "expired" };
         assert_eq!(check(&mut core, &id), state, "{word}");
     }
+}
+
+/// A team project with the person's own settings of Claude Code in it. The core moves its agents
+/// between these accounts.
+fn team(core: &mut Core, name: &str, accounts: &[&Value], settings: &Value) -> Value {
+    let project = core.project(name);
+    let folder = core.root.join(PROJECTS).join(name).join(".claude");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+    let mode = json!({"project_id": project, "mode": "team"});
+    core.read("project.set_agent_mode", mode);
+    let allowed: Vec<_> = (accounts.iter())
+        .map(|id| json!({"account_id": id, "spend_cap": null}))
+        .collect();
+    let args = json!({"project_id": project, "auto_move": true, "allowed": allowed});
+    core.read("account.project.set", args);
+    project
+}
+
+/// The first message of a role, by which the stand-in knows its conversation.
+fn greeting(set: &str) -> String {
+    format!("Say hello as the {set}")
+}
+
+/// Starts a role in the project's folder and returns its tab.
+fn start(core: &mut Core, project: &Value, account: &Value, set: &str) -> Value {
+    let args = json!({"project_id": project, "role": {"key": set, "title": set},
+        "client": "claude_code", "account_id": account, "cwd": {"kind": "project"},
+        "control": {"set": set}, "prompt": greeting(set)});
+    core.write("agent.start", args)["terminal"]["id"].clone()
+}
+
+/// The tab of a role whose turn is over, in this generation.
+fn rests(core: &mut Core, id: &Value, generation: u64) -> Option<Value> {
+    let tab = core.tab(id);
+    let agent = &tab["agent"];
+    (tab["generation"] == generation
+        && agent["session"]["verification"] == "verified"
+        && agent["state"] == "waiting_input")
+        .then_some(tab)
+}
+
+/// The open waits for messages of the agents in `home`.
+fn waits(home: &Path) -> usize {
+    let folder = format!("CLAUDE_CONFIG_DIR={}\0", home.display());
+    processes("event\0wait", &folder).len()
+}
+
+/// Claude Code says 60 s after a turn that it is idle, and never at a limit. So a role that is on
+/// the other account within that time did not go by it.
+#[test]
+#[ignore = "needs the official Claude Code build; claude-real.yml runs it"]
+fn a_team_at_its_limit_goes_on_with_the_second_account() {
+    let service = stand_in();
+    let mut core = core();
+    let (first, first_home) = account(&mut core, "team-first");
+    let (second, second_home) = account(&mut core, "team-second");
+    // With a copy of the last minute the client would stay in the folder for 31 s, and the agents
+    // would wait for its end (accounts.md 1.5).
+    let then = given(&second_home) - TimeDelta::minutes(10).num_milliseconds();
+    change_kept(&second_home, |kept| kept[GIVEN] = json!(then));
+    for word in ["team-first", "team-second"] {
+        let opens = Manner {
+            opens_wait: true,
+            ..Manner::default()
+        };
+        service.treat(word, opens);
+    }
+    let settings = json!({"permissions": {"allow": [format!("Bash({WAIT})")]}});
+    let project = team(&mut core, "team", &[&first, &second], &settings);
+    let roles = ["pm", "lead", "worker"].map(|set| {
+        let id = start(&mut core, &project, &first, set);
+        (set, id)
+    });
+    let sessions = roles.each_ref().map(|(_, id)| {
+        let tab = core.until("the first turn is over", |core| rests(core, id, 1));
+        tab["agent"]["session"]["id"].clone()
+    });
+    core.until("each role has its wait open", |_| {
+        (waits(&first_home) == roles.len()).then_some(())
+    });
+
+    service.uses_up_window("team-first");
+    let since = Instant::now();
+    for (_, id) in &roles {
+        core.types(id, "Go on");
+        thread::sleep(Duration::from_secs(1));
+        core.types(id, "\r");
+    }
+    for (set, id) in &roles {
+        // A move that goes back starts the second generation on the first account.
+        core.until("the role is on the second account", |core| {
+            let tab = core.tab(id);
+            (tab["generation"] == 2 && tab["accounts"][0]["account_id"] == second).then_some(())
+        });
+        println!("the {set} moved {:?} after the limit", since.elapsed());
+        assert!(since.elapsed() < Duration::from_secs(55), "{set}");
+    }
+    for ((set, id), session) in roles.iter().zip(&sessions) {
+        let heard = core.until("the role has had its turn there", |core| {
+            let heard = service
+                .turns("team-second", &greeting(set))
+                .into_iter()
+                .next()?;
+            rests(core, id, 2).map(|_| heard)
+        });
+        let tab = core.tab(id);
+        assert_eq!(tab["accounts"][0]["account_id"], second, "{set}: {tab}");
+        assert_eq!(tab["limit_move"]["from_account_id"], first, "{set}: {tab}");
+        assert_eq!(tab["agent"]["session"]["id"], *session, "{set}");
+        let told = news(&heard);
+        assert!(told.contains("Cause: a limit"), "{set}: {told}");
+        // Its wait is no work that was cut: the line has the agent open it again.
+        assert!(!told.contains("was stopped by the move"), "{set}: {told}");
+    }
+    core.until("each role has its wait open again", |_| {
+        (waits(&second_home) == roles.len()).then_some(())
+    });
+    assert_eq!(waits(&first_home), 0);
+    for (set, _) in &roles {
+        let turns = service.turns("team-second", &greeting(set));
+        let asked = (turns.iter()).any(|turn| news(turn).contains("You have no open wait"));
+        let how = if asked {
+            "asked at Stop"
+        } else {
+            "opened by our line"
+        };
+        println!("the {set} has its wait open again: {how}");
+    }
+}
+
+/// Both hold the same stop back: theirs with exit code 2, ours with a line for the agent
+/// (tasks.md 3.3).
+#[test]
+#[ignore = "needs the official Claude Code build; claude-real.yml runs it"]
+fn a_persons_stop_hook_with_exit_code_2_is_heard_beside_the_question_for_the_wait() {
+    let service = stand_in();
+    let mut core = core();
+    let (account, _) = account(&mut core, "checked");
+    let (script, log) = (core.root.join("check.sh"), core.root.join("check.log"));
+    let check = format!(
+        "active=$(jq -r .stop_hook_active)\necho \"$active\" >> '{}'\n\
+         [[ $active == true ]] || {{ echo 'run the linter first' >&2; exit 2; }}\n",
+        log.display()
+    );
+    fs::write(&script, check).unwrap();
+    let command = format!("bash '{}'", script.display());
+    let hook = json!({"hooks": [{"type": "command", "command": command}]});
+    let settings = json!({"hooks": {"Stop": [hook]}});
+    let project = team(&mut core, "checked", &[&account], &settings);
+    let id = start(&mut core, &project, &account, "worker");
+    let ran = core.until("both stops are over", |core| {
+        let ran = fs::read_to_string(&log).unwrap_or_default();
+        rests(core, &id, 1).filter(|_| ran.lines().count() > 1)?;
+        Some(ran)
+    });
+    assert_eq!(ran.lines().collect::<Vec<_>>(), ["false", "true"]);
+    let turns = service.turns("checked", &greeting("worker"));
+    let after = turns.get(1).expect("the first stop was held back");
+    let told = news(after);
+    assert!(told.contains("run the linter first"), "{told}");
+    assert!(told.contains("You have no open wait"), "{told}");
+    assert_eq!(turns.len(), 2, "one more turn answers both");
 }

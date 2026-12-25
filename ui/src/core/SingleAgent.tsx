@@ -66,6 +66,7 @@ import type {
 import type { ControlActions } from "../data/projects-source";
 import { neverSent } from "../data/start-reason";
 import { LimitRing } from "../overview/LimitRing";
+import { goesOnLine } from "../overview/limit-move";
 import type { Ring } from "../overview/limit-rings";
 import { Card, NoData } from "../overview/parts";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
@@ -905,6 +906,16 @@ export function AgentLimits(props: {
         : null,
     };
   };
+  const goesOn = () =>
+    props.terminal &&
+    goesOnLine(
+      props.terminal,
+      (id) =>
+        actions()
+          ?.list()
+          .find((entry) => entry.id === id)?.label,
+      now(),
+    );
   const settings = (reason: string) => {
     const href = settingsHref("accounts");
     return (
@@ -975,6 +986,9 @@ export function AgentLimits(props: {
                   </p>
                 )}
               </Show>
+            </Show>
+            <Show when={goesOn()}>
+              {(line) => <p class="ov-limit-moves">{line()}</p>}
             </Show>
           </div>
         )}
