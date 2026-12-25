@@ -4968,6 +4968,19 @@ export const en = {
       },
       diskShortage: (need: string, available: string) =>
         `The install needs ${need} of free space. The disk has ${available}.`,
+      /** A card without a name in `devices` (local-engines.md 11.6). */
+      card: (id: string) => `card ${id}`,
+      gpuMemoryShortage: (memory: {
+        card: string;
+        required: string;
+        available: string;
+        total: string;
+        estimate: boolean;
+        aboveTotal: boolean;
+      }) =>
+        `Could not start: ${memory.card} needs ${memory.estimate ? "about " : ""}${memory.required} free, the reserve included, and ${memory.available} of ${memory.total} is free. ${memory.aboveTotal ? "Choose a smaller model." : "Close the programs that use it or choose a smaller model."}`,
+      gpuMemoryUnknown: (card: string) =>
+        `Could not read the free memory of ${card}, so the model does not start on it.`,
     },
     runtimeName: "Ollama",
     external: "External Ollama",

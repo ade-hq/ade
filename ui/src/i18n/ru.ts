@@ -5013,6 +5013,19 @@ export const ru: typeof en = {
       },
       diskShortage: (need: string, available: string) =>
         `Для установки нужно ${need} свободного места. На диске доступно ${available}.`,
+      /** A card without a name in `devices`: the sentence already says «на видеокарте» (local-engines.md 11.6). */
+      card: (id: string) => id,
+      gpuMemoryShortage: (memory: {
+        card: string;
+        required: string;
+        available: string;
+        total: string;
+        estimate: boolean;
+        aboveTotal: boolean;
+      }) =>
+        `Не удалось запустить: на видеокарте ${memory.card} должно быть свободно ${memory.estimate ? "около " : ""}${memory.required} вместе с запасом, а свободно ${memory.available} из ${memory.total}. ${memory.aboveTotal ? "Выберите модель поменьше." : "Закройте программы, которые её занимают, или выберите модель поменьше."}`,
+      gpuMemoryUnknown: (card: string) =>
+        `Не удалось узнать, сколько памяти свободно на видеокарте ${card}, поэтому модель на ней не запускается.`,
     },
     runtimeName: "Ollama",
     external: "Внешняя Ollama",

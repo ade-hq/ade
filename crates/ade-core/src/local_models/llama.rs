@@ -122,6 +122,22 @@ pub(crate) struct LlamaView {
     disk_available_bytes: Option<u64>,
 }
 
+impl LlamaView {
+    /// The managed runtime part, for the llama-server engine row (local-engines.md 11.1).
+    pub(super) fn runtime(&self) -> &ManagedView {
+        &self.runtime
+    }
+
+    /// The model that starts, else the model that runs; None while stopped (local-engines.md 2.1).
+    pub(super) fn model(&self) -> Option<&str> {
+        self.starting_model.as_deref().or_else(|| {
+            self.loaded_model
+                .as_deref()
+                .filter(|_| matches!(self.runtime.process, ProcessState::Running { .. }))
+        })
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 struct RunningView {
     endpoint: String,
