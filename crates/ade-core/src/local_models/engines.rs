@@ -1124,15 +1124,8 @@ impl<A: Adapter> Served<A> {
             current.transition = None;
             current.stop = None;
             let update = current.starting_update.take();
-            let launched = adapter.take_staged_launch();
-            current.failed_update = matches!(
-                result,
-                Err(EngineFailure::Runtime(
-                    Failure::Process | Failure::Readiness
-                ))
-            ) && update
-                .as_ref()
-                .is_some_and(|package| Some(package.directory) == launched);
+            let _ = adapter.take_staged_launch();
+            current.failed_update = result.is_err() && update.is_some();
             if current.failed_update {
                 current.rejected = update;
             }
