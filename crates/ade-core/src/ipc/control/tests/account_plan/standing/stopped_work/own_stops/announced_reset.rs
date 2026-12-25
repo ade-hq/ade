@@ -453,6 +453,14 @@ async fn a_recovery_given_up_on_pause_still_asks_for_no_start() {
         let project = lone.pair.project.clone();
         lone.core.pause_project(&project);
         under_lock(&lone.core, || looks_again(&lone.core));
+        dump835(&lone.core, "just-paused");
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        under_lock(&lone.core, || looks_again(&lone.core));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        dump835(&lone.core, "seven-seconds-later");
+        let said = said_wait(&mut lone.window, &project, &role).await;
+        eprintln!("835P role says {said}");
+        eprintln!("835P row {}", lone.row().await);
         wait("the wait on pause", || {
             (waiting(&lone.core).1.as_deref() == Some("project_paused")).then_some(())
         })
