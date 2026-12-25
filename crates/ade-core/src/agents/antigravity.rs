@@ -461,6 +461,17 @@ fn field<'a>(body: &'a JsonObject, key: &str) -> &'a Value {
     body.get(key).unwrap_or(&NULL)
 }
 
+/// Whether a status line shows the client's permission dialog.
+pub(crate) fn dialog_open(body: &JsonObject) -> bool {
+    field(body, "agent_state") == "tool_use"
+        && field(body, "tool_confirmation_pending").as_bool() == Some(true)
+}
+
+/// Whether a tool hook is about the agent's own question, which the status line shows like any tool.
+pub(crate) fn asks_person(body: &JsonObject) -> bool {
+    field(body, "toolCall")["name"] == "ask_question"
+}
+
 impl Generation {
     /// The state table of adapters.md 6.5 for an admitted report of the launched process,
     /// with the binding rules of 5.2. Returns whether the report counts.
@@ -558,7 +569,6 @@ impl Generation {
         if verified && let Some(effort) = field(body, "model")["effort"].as_str() {
             self.binding.effort = Some(effort.into());
         }
-        let pending = field(body, "tool_confirmation_pending").as_bool() == Some(true);
         let at_limit = self.binding.state == AtLimit;
         let state = match field(body, "agent_state").as_str() {
             Some("working" | "reviewing") => {
@@ -566,7 +576,7 @@ impl Generation {
                 self.binding.limit = None;
                 Running
             }
-            Some("tool_use") if pending => WaitingApproval,
+            Some("tool_use") if dialog_open(body) => WaitingApproval,
             Some("tool_use") => Running,
             Some("idle" | "error") if !at_limit => {
                 // Escape ends a turn without a `Stop`; only the status line shows it.
@@ -632,7 +642,7 @@ impl Generation {
 
 impl Generation {
     /// What a `Stop` says of the turn's end (https://antigravity.google/docs/hooks). `fullyIdle:
-    /// false` names no task, and was never recorded.
+    /// false` comes beside a command and beside a subagent, and names neither.
     fn antigravity_stop(&mut self, body: &JsonObject, now: i64) {
         let error = field(body, "error").as_str().unwrap_or_default();
         let (outcome, code) = match field(body, "terminationReason").as_str() {

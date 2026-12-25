@@ -688,7 +688,14 @@ impl Manager {
                 process.adapter_dirty.store(true, Ordering::Release);
             }
         }
-        if before.binding.idle_confirmed_at.is_none() && state.binding.idle_confirmed_at.is_some() {
+        // Antigravity never confirms idle, so its `Stop` is the moment to look (accounts.md 4.4).
+        let ended = state.binding.client == AccountClient::Antigravity
+            && before.turn.reported_end().is_none()
+            && state.turn.reported_end().is_some();
+        if ended
+            || before.binding.idle_confirmed_at.is_none()
+                && state.binding.idle_confirmed_at.is_some()
+        {
             *gates = Some(GateScope::Terminal(report.terminal_id.clone()));
         }
         // Qwen Code's account evidence (adapters.md 6.4), for the verified binding's own account.

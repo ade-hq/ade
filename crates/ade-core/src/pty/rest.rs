@@ -71,6 +71,17 @@ pub(super) fn stands(adapter: &Generation, writer: &Writer, last_write: Option<i
     adapter.confirmed_idle(last_write) && !writer.line_stands()
 }
 
+/// Whether an Antigravity turn is over (accounts.md 4.4): the client's `Stop` says so, no Enter came
+/// since, which begins a turn before the client reports it, and no unsent line may go with the tab.
+/// An open dialog takes the end back (adapters.md 6.5).
+pub(super) fn antigravity_stands(adapter: &Generation, writer: &Writer) -> bool {
+    adapter
+        .turn
+        .reported_end()
+        .is_some_and(|end| writer.entered().is_none_or(|at| at < end))
+        && !writer.line_stands()
+}
+
 /// The refusal of a stop that waited for the agent to stand. It names the draft when that alone
 /// kept the tab.
 pub(super) fn not_idle(adapter: &Generation, writer: &Writer) -> Failure {
