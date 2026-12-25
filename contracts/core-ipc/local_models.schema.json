@@ -2145,6 +2145,77 @@
         "engine",
         "backend"
       ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "what": {
+            "const": "gpu_verification"
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "refusal"
+          ]
+        }
+      }
+    },
+    "engine_placement_details": {
+      "description": "The `details` of an `invalid_argument` answer to the `engine` action for a placement that core refuses (local-engines.md 11.2, step 4).",
+      "type": "object",
+      "properties": {
+        "pointer": {
+          "enum": [
+            "/command/placement",
+            "/command"
+          ]
+        },
+        "what": {
+          "const": "placement"
+        },
+        "engine": {
+          "$ref": "#/$defs/serving_engine"
+        },
+        "backend": {
+          "$ref": "#/$defs/engine_backend"
+        },
+        "refusal": {
+          "$ref": "#/$defs/placement_refusal/properties/code"
+        }
+      },
+      "required": [
+        "pointer",
+        "what",
+        "engine",
+        "backend",
+        "refusal"
+      ],
+      "additionalProperties": false
+    },
+    "engine_model_details": {
+      "description": "The `details` of an `invalid_argument` answer to the `engine` action for a model that the adapter cannot use (local-engines.md 11.3).",
+      "type": "object",
+      "properties": {
+        "pointer": {
+          "const": "/command/model"
+        },
+        "what": {
+          "const": "model"
+        },
+        "engine": {
+          "$ref": "#/$defs/serving_engine"
+        },
+        "backend": {
+          "$ref": "#/$defs/engine_backend"
+        }
+      },
+      "required": [
+        "pointer",
+        "what",
+        "engine",
+        "backend"
+      ],
       "additionalProperties": false
     }
   }

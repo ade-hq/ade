@@ -640,6 +640,72 @@
           }
         ]
       }
+    },
+    {
+      "name": "Engine install refused without GPU evidence",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 811,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "unsupported",
+          "message": "This engine is not verified on a GPU yet",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "what": "gpu_verification",
+            "engine": "vllm",
+            "backend": "rocm"
+          }
+        }
+      }
+    },
+    {
+      "name": "Engine start refused on a card the platform does not read",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 812,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "message": "The placement names a card that is not available",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "pointer": "/command/placement",
+            "what": "placement",
+            "engine": "vllm",
+            "backend": "rocm",
+            "refusal": "unknown_device"
+          }
+        }
+      }
+    },
+    {
+      "name": "Engine start refused for a model without readable weights",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 813,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "message": "The model cannot be used by this engine",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "pointer": "/command/model",
+            "what": "model",
+            "engine": "vllm",
+            "backend": "rocm"
+          }
+        }
+      }
     }
   ]
 }

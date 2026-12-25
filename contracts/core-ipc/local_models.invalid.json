@@ -460,6 +460,47 @@
           "with_screen_bytes": 4294967296
         }
       }
+    },
+    {
+      "name": "Placement refusal details lack the pointer",
+      "ref": "local_models.schema.json#/$defs/engine_placement_details",
+      "message": {
+        "what": "placement",
+        "engine": "vllm",
+        "backend": "rocm",
+        "refusal": "unknown_device"
+      }
+    },
+    {
+      "name": "Placement refusal details name a row refusal",
+      "ref": "local_models.schema.json#/$defs/engine_placement_details",
+      "message": {
+        "pointer": "/command/placement",
+        "what": "placement",
+        "engine": "vllm",
+        "backend": "rocm",
+        "refusal": "no_package"
+      }
+    },
+    {
+      "name": "GPU verification details name a row refusal",
+      "ref": "local_models.schema.json#/$defs/engine_unsupported_details",
+      "message": {
+        "what": "gpu_verification",
+        "engine": "strata",
+        "backend": "hip",
+        "refusal": "no_package"
+      }
+    },
+    {
+      "name": "Model details point at the placement",
+      "ref": "local_models.schema.json#/$defs/engine_model_details",
+      "message": {
+        "pointer": "/command/placement",
+        "what": "model",
+        "engine": "vllm",
+        "backend": "rocm"
+      }
     }
   ]
 }

@@ -174,7 +174,7 @@ Hosted Linux, macOS and Windows jobs run the adapter against a fake package with
 
 ## 6. Wire and store
 
-`local_models.schema.json` adds to `view` the optional `engines` and `devices`, and to `action` the `engine` variant, with `$defs` `engine_id`, `serving_engine`, `engine_platform`, `engine_backend`, `engine` (whose optional `progress` and `failure` reuse `managed_install` and `managed_failure`), `engine_refusal`, `device`, `placement`, `engine_placement`, `placement_refusal` and `engine_command`. `local_models.valid.json` and `local_models.invalid.json` carry an example of each. Part 24-B adds `engine_failure`, `gpu_memory_refusal`, `gpu_kept_free` and `engine_unsupported_details`, the row's `served_context` and the view's `gpu_kept_free` (section 11). `wire/local_models.rs` gets the matching types, and `ui/src/ipc/wire.generated.ts` is regenerated from the schema.
+`local_models.schema.json` adds to `view` the optional `engines` and `devices`, and to `action` the `engine` variant, with `$defs` `engine_id`, `serving_engine`, `engine_platform`, `engine_backend`, `engine` (whose optional `progress` and `failure` reuse `managed_install` and `managed_failure`), `engine_refusal`, `device`, `placement`, `engine_placement`, `placement_refusal` and `engine_command`. `local_models.valid.json` and `local_models.invalid.json` carry an example of each; the three `details` come as error answers in the valid examples and as `details` alone in the invalid ones. Part 24-B adds `engine_failure`, `gpu_memory_refusal`, `gpu_kept_free`, `engine_unsupported_details`, `engine_placement_details` and `engine_model_details`, the row's `served_context` and the view's `gpu_kept_free` (section 11). `wire/local_models.rs` gets the matching types, and `ui/src/ipc/wire.generated.ts` is regenerated from the schema.
 
 Nothing new is stored by this part; 24-B saves the two settings of 11.4 with the other preferences. The requested placement lives in each engine's profile (20-B for vLLM, 26-B for the controls).
 
@@ -249,11 +249,14 @@ Core answers `{action: "engine", engine, backend, command}` in this order. Each 
 1. Section 3 has no row of `engine` and `backend` on this platform: `unsupported`, `details: {what: "local_engine", engine, backend}`.
 2. The row has a `refusal`: `unsupported`, `details: {what: "local_engine", engine, backend, refusal}` with its code (2.4).
 3. The row is not `verified` (Rules): `install` is refused unless the row has `cpu_fallback`. `start` and `rollback` are refused unless the placement they launch, the given one or else the saved one, has no devices and the row has `cpu_fallback`. The answer is `unsupported`, `details: {what: "gpu_verification", engine, backend}`, message "This engine is not verified on a GPU yet". Every Strata and vLLM row of section 3 has `cpu_fallback: false`, so in this part core refuses every `install`, `start` and `rollback` of them, before the store or the profile changes. Event: an install offered for an unproved card that then fails to initialize (1.2).
-4. A requested placement that 2.3 refuses: `invalid_argument`, `details: {what: "placement", engine, backend, refusal}` with its code (O-3).
-5. Another command of the same engine runs: the `busy` answer of the other actions.
+4. A placement that 2.3 refuses, the given one or else the saved one: `invalid_argument`, `details: {pointer, what: "placement", engine, backend, refusal}` with its code (O-3, `$defs/engine_placement_details`). `pointer` is `/command/placement` for a given placement and `/command` for the saved one, since the protocol names the argument of every `invalid_argument` (core-ipc 2.9). Until the device inventory (26-A), core checks a placement against the cards that the platform reads for that launch, the same list the vLLM adapter reads for its card memory (5.1); the empty `devices` of the view does not count. So `unknown_device` means a card that the platform does not read now.
+5. Another command of the same engine runs: the `busy` answer of the other actions. `stop` and `cancel_install` skip this step (below).
 6. The adapter: the Strata bridge (local-models.md, Strata serving bridge) for `strata`, `runtime_packages::vllm::serving` (5.1) for `vllm`. `install` installs the reviewed build of the row's backend through the package store. The action returns the snapshot. A command that the adapter refuses, or that fails later, sets the row's `failure`; `transition` shows it while it runs.
 
-`stop` and `cancel_install` skip steps 2 and 3. They start nothing, so whatever an earlier core or the `real_` test left running can always be stopped.
+`stop` and `cancel_install` skip steps 2, 3 and 5. They start nothing, so whatever an earlier core or the `real_` test left running can always be stopped, also while another command of the engine runs:
+
+- `stop` while a `start` or `rollback` waits for readiness ends that start as `stop_managed` does (local-models.md, Core IPC): core stops the child as an ordinary stop does, reports no failure and leaves nothing running. The waiting command ends without a `failure`, and `transition` goes. `stop_start` in `local_models/managed.rs` does this for managed Ollama today.
+- `cancel_install` while an install of the row runs cancels it, as for the managed runtime: download or extraction stops before publication, and the row's `failure` is `cancelled`. Without a running install it changes nothing and returns the snapshot.
 
 The ignored `real_` test still starts the adapter directly (Rules). Hosted CI reaches step 6 with a test GPU profile that marks a fixture row `verified` on a card of the fake platform, or gives it `cpu_fallback`. Product code cannot set that profile.
 
@@ -267,10 +270,25 @@ The ignored `real_` test still starts the adapter directly (Rules). Hosted CI re
 | `gpu_memory_unknown` | `device` | a chosen card has no reading (2.2); only Linux reads cards today, so every card launch of vLLM elsewhere gets it |
 
 - `device` is the card's id (2.2). The shortage names the card that lacks the most.
-- `required` is what has to be free on that card, with what is kept free at the start (11.4). `available` is the free memory read for that launch, after the old server gave its own back (5.1, Refusals). `total` is the card's total memory. All three are bytes.
+- `required` is what has to be free on that card, with what is kept free at the start (11.4). `total` is the card's total memory. All three numbers are bytes.
+- `available` is the free memory that the refusal was decided on, and it depends on when that was (5.1, Refusals):
+  - When `required` is above the card's `total`, `apply` and `rollback` refuse before the running server is stopped. `available` is then what is free beside that server, which still holds its own memory.
+  - Otherwise the check comes after the stop, once the old server gave its memory back, and again for each launch. `available` is then the last reading of that launch, taken after the old server's memory came back.
 - `required_is_estimate` is true while the working memory and the memory before the snapshot (5.1, Need) are estimates. Today it is always true.
 - A refused `start`, `apply` or `rollback` sets the refusal as the row's `failure`, and the action returns the snapshot, as the other adapter failures do (section 4). When the refusal comes before the stop, the running server keeps running (5.1, Refusals). `failure` goes when the next command of the row succeeds.
 - `managed.failure` of Ollama and the failures of llama-server keep their codes; only engine rows carry these two.
+
+The other errors of the two adapters (section 5 and local-models.md, Strata serving bridge) map to codes that exist, since the page has nothing else to say for them:
+
+| Adapter error | On the wire | Why |
+| --- | --- | --- |
+| `runtime {failure}` | the row's `failure` with that `managed_failure` code | the package store and the supervisor already speak these codes |
+| `invalid_settings` | `invalid_argument`, `details: {pointer: "/command/model", what: "model", engine, backend}` (`$defs/engine_model_details`); nothing changes | the model is not a reviewed catalogue name, or its folder lacks readable weights or configuration; core finds it before it writes the profile |
+| `engine_mismatch` | the row's `failure`, `process` | the active build cannot run what the profile names; the person can only install again |
+| `not_serving` during a start | the row's `failure`, `readiness` | another server answers on the port, or none does; the adapters already end such a start as not ready |
+| Strata `bridge`: `process`, `protocol` or `refused` | the row's `failure`, `process` | the management process failed or refused; its own reason stays out of the wire, since its sentences can name local paths |
+| Strata `bridge`: `timeout` | the row's `failure`, `readiness` | no answer in time; the row's `process` shows what runs after recovery |
+| `request`, `interrupted`, `not_serving` for an answer | none | they belong to answers, which the `engine` action does not send |
 
 ### 11.4 The memory kept free at the start: a setting
 
@@ -288,12 +306,12 @@ The ignored `real_` test still starts the adapter directly (Rules). Hosted CI re
 - The `reviewed_fit` of a model that vLLM serves (local-models.md, Catalogue and hardware fit) uses the same values, so the page promises no start that core refuses.
 - Only the local owner sets and resets them. Every role, session, `ade` caller and paired phone gets `permission_denied`, `owner_only`, as for the cleanup settings (core-ipc 4.4.9). A value outside 0 to 64, or not a whole number, returns `invalid_argument` with `details.expected`. My inference: an agent short of card memory could lower the value and take the memory the desktop needs, as an agent short of disk space could turn the automatic cleanup on.
 - The snapshot carries both values in bytes as `gpu_kept_free: {with_screen_bytes, without_screen_bytes}` (`$defs/gpu_kept_free`). The page and a paired phone, which has no `settings.*` grants, read them there. An older core omits it, and the page shows no value.
-- «Настройки» shows them in a new section «Локальные модели» (O-4). Registry words:
+- «Настройки» shows them in a new section «Локальные модели» (O-4). The line on the page (11.6) links to that section. A paired phone cannot change the values, so it gets no link and reads «Изменить можно на компьютере, в «Настройках».» / "You can change it on the computer, in Settings." instead. Registry words, which come with the registry entries in 24B-4; the descriptions say «ГБ» / "GB", as the page writes card memory, and mean 1024³ bytes, as the page does, so 4 is 4 in both places:
 
 | Id | Label | Description | Effect |
 | --- | --- | --- | --- |
-| `gpu_kept_free_with_screen_gib` | «Свободная память видеокарты с экраном» / "Free memory of a card with a screen" | «Сколько ГиБ при запуске модели остаётся свободно для экрана и других программ, от 0 до 64. Необычный запрос может позже занять часть.» / "GiB kept free at the start of a model for the screen and other programs, from 0 to 64. An unusual request can use part of it later." | «Действует со следующего запуска модели; запущенная модель продолжает работать.» / "Applies from the next start of a model; a running model keeps running." |
-| `gpu_kept_free_without_screen_gib` | «Свободная память видеокарты без экрана» / "Free memory of a card without a screen" | «Сколько ГиБ при запуске модели остаётся свободно для других программ, от 0 до 64. Необычный запрос может позже занять часть.» / "GiB kept free at the start of a model for other programs, from 0 to 64. An unusual request can use part of it later." | the same |
+| `gpu_kept_free_with_screen_gib` | «Свободная память видеокарты с экраном» / "Free memory of a card with a screen" | «Сколько ГБ при запуске модели остаётся свободно для экрана и других программ, от 0 до 64. Необычный запрос может позже занять часть.» / "GB kept free at the start of a model for the screen and other programs, from 0 to 64. An unusual request can use part of it later." | «Действует со следующего запуска модели; запущенная модель продолжает работать.» / "Applies from the next start of a model; a running model keeps running." |
+| `gpu_kept_free_without_screen_gib` | «Свободная память видеокарты без экрана» / "Free memory of a card without a screen" | «Сколько ГБ при запуске модели остаётся свободно для других программ, от 0 до 64. Необычный запрос может позже занять часть.» / "GB kept free at the start of a model for other programs, from 0 to 64. An unusual request can use part of it later." | the same |
 
 - Today only vLLM counts card memory, so the values apply to vLLM launches. My inference: Strata takes them when its adapter counts card memory.
 
@@ -303,18 +321,19 @@ The ignored `real_` test still starts the adapter directly (Rules). Hosted CI re
 
 ### 11.6 Words on the page
 
-The page owns these words in `ui/src/i18n/ru.ts` and `en.ts`. `{card}` is the device's `name` when `devices` lists its id, else «видеокарта `{id}`» / "card `{id}`". Sizes use the page's size format.
+The page owns these words in `ui/src/i18n/ru.ts` and `en.ts`. No text has a dash. `{card}` is the device's `name` when `devices` lists its id. Without a name it is the id alone in Russian, since the sentence already says «на видеокарте», and "card `{id}`" in English; `devices` is empty until 26-A, so that is every case today. Card memory uses the page's format for it, `formatVramSize`, so that 4 GiB reads as 4 and not 4.3.
 
 | Case | Russian | English |
 | --- | --- | --- |
 | an installed row that waits for its check (`gpu: verification_pending`) | «Запустить можно будет после проверки на видеокарте.» | "You can run it once it is verified on a GPU." |
 | llama-server, where it starts (O-5) | «Запускается из строки модели в каталоге.» | "It starts from the model's row in the catalogue." |
-| `gpu_memory_shortage` | «Не удалось запустить: на видеокарте {card} нужно около {required} свободной памяти вместе с той, что при запуске остаётся свободно, а свободно {available} из {total}.» | "Could not start: {card} needs about {required} of free memory with what is kept free at the start, and {available} of {total} is free." |
+| `gpu_memory_shortage` | «Не удалось запустить: на видеокарте {card} должно быть свободно около {required} вместе с запасом, а свободно {available} из {total}. Закройте программы, которые её занимают, или выберите модель поменьше.» | "Could not start: {card} needs about {required} free, the reserve included, and {available} of {total} is free. Close the programs that use it or choose a smaller model." |
 | `gpu_memory_unknown` | «Не удалось узнать, сколько памяти свободно на видеокарте {card}, поэтому модель на ней не запускается.» | "Could not read the free memory of {card}, so the model does not start on it." |
-| the memory kept free, beside the card rows | «При запуске на видеокарте с экраном остаётся свободно {with}, без экрана — {without}. Изменить: «Настройки» → «Локальные модели».» | "Kept free at the start: {with} on a card with a screen, {without} on one without. Change it in Settings → Local models." |
-| `served_context` below `context_tokens` | «Контекст: {served} из {model} токенов — столько помещается в память видеокарты.» | "Context: {served} of {model} tokens, as much as fits in the card's memory." |
+| the memory kept free, beside the card rows | «При запуске остаётся свободно: на видеокарте с экраном {with}, без экрана {without}.», then the link «Изменить» to «Настройки», section «Локальные модели», or on a paired phone «Изменить можно на компьютере, в «Настройках».» | "Kept free at the start: {with} on a card with a screen, {without} on a card without one.", then the link "Change", or on a paired phone "You can change it on the computer, in Settings." |
+| `served_context` below `context_tokens` | «Контекст: {served} из {model} токенов, больше не помещается в память видеокарты.» | "Context: {served} of {model} tokens, more does not fit in the card's memory." |
 
 - «около» / "about" stands before `{required}` only while `required_is_estimate` is true.
+- When `required` is above `total`, closing programs cannot help: the last sentence of the shortage is then only «Выберите модель поменьше.» / "Choose a smaller model."
 - No text says «всегда» / "always" about memory: an unusual request can use part of what is kept free later (5.1, Card memory).
 - The context line shows only when `served_context` is less than `context_tokens`.
 - The `gpu_verification` answer never reaches the person from the page, since the page offers no such action; a CLI or an older page shows its message.
@@ -333,21 +352,21 @@ The page owns these words in `ui/src/i18n/ru.ts` and `en.ts`. `{card}` is the de
 | # | Card | Size | Needs | Acceptance |
 | --- | --- | --- | --- | --- |
 | 24B-1 | `local_models/engines.rs`: the rows of 11.1 from section 3, the package store and the supervisor; the snapshot sends `engines` | ~500 | this section | each platform: every row of section 3 in order, with its refusal; install, version, process, progress, failure and transition from fixtures |
-| 24B-2 | the `engine` action of 11.2 in front of the Strata bridge and `vllm::serving` | ~500 | 24B-1 | each step refuses with its details and changes nothing; commands reach both adapters on the test profile |
+| 24B-2 | the `engine` action of 11.2 in front of the Strata bridge and `vllm::serving`; the adapter errors of 11.3 | ~550 | 24B-1 | each step refuses with its details and changes nothing; `stop` ends a waiting start without a failure; commands reach both adapters on the test profile |
 | 24B-3 | `engine_failure`, `gpu_memory_refusal`, `served_context` and `gpu_kept_free` in `wire/local_models.rs`; the generated wire file | ~250 | 24B-2 | the new examples round-trip; both memory refusals reach the row |
 | 24B-4 | the two settings of 11.4: registry, preferences, the need and the share of `vllm/memory.rs`, `reviewed_fit`, `gpu_kept_free` | ~400 | 24B-3 | 11.7, third point. Changes the protected `crates/ade-core/src/supervisor/settings.rs` test by two lines of its default comparison, which fails for a registry entry without one (O-6); no assertion is removed |
 | 24B-5 | page: a test for the llama-server row inside its own block, with `llama` and `engines` in one snapshot; the line of an installed row that waits for its check; where llama-server starts | ~300 | 24B-1 | new cases in `ui/e2e/engines.spec.ts`; the existing cases keep their assertions |
 | 24B-6 | page: the memory words, both refusals, the kept-free line, the section «Локальные модели» in «Настройки» and the served context (11.6) | ~400 | 24B-3, 24B-4 | 11.7, screenshots |
 
-24B-1 to 24B-4 make the first pull request (points 1 to 4 of the issue), 24B-5 and 24B-6 the second (points 5 to 7).
+24B-1 to 24B-4 make the first pull request (points 1 to 4 of the issue), 24B-5 and 24B-6 the second (points 5 to 7). The page draws the Strata and vLLM card as soon as the snapshot has `engines`, so the first pull request already changes what a person sees. It carries screenshots of Local models with core's real rows, and of the two settings in «Настройки» once they show, in Russian and English at 390, 1024, 1200 and 1440 px, and they are accepted before its merge. The label, description and effect of the two settings come with their registry entries in 24B-4.
 
 ### 11.9 Risks and open choices
 
 - R4. A value of 0 on a card with a screen leaves the desktop only vLLM's margin. The description says what the value does, and the default stays 4 GiB.
 - R5. The memory check reads the cards only on Linux, so on macOS and Windows every vLLM card launch is `gpu_memory_unknown`. No vLLM card row exists there today (section 3).
-- O-2. The issue's release gate, "the day-one release needs a current engine actually serving on each OS", is not among points 1 to 7 of 24-B. My inference: hosted CI proves the rows and commands on fixtures (11.7), the release itself needs the live evidence of section 3, and this part adds no release check in code. Recommendation: confirm, or name the check.
-- O-3. The wire answer of a placement refusal (11.2, step 4) has not been fixed before. Recommendation: `invalid_argument` with `details: {what: "placement", engine, backend, refusal}`, so the page can name the code of 2.3; the row's `placement.refusal` keeps showing the saved request.
-- O-4. Where the setting lives: «Настройки» → «Локальные модели», a new section of the registry, with a line on the page that points to it. Alternative: the field on the Local models page itself. Recommendation: the registry, since `settings.*`, `ade settings explain` and the owner guard come with it.
-- O-5. llama-server: one line instead of a button, since its start and stop belong to the model's row in the catalogue (local-models.md, Managed llama-server), and a second button would be a second place for the same action. Recommendation: the line.
-- O-6. The default comparison of the settings registry test fails for any new entry without a default line. Recommendation: allow two lines there, one per new setting.
-- O-7. Two values, by screen, rather than one for every card. A single value would change the default of one of the two kinds of card. Recommendation: two.
+- O-2. The issue's release gate, "the day-one release needs a current engine actually serving on each OS", is not among points 1 to 7 of 24-B. My inference: hosted CI proves the rows and commands on fixtures (11.7), the release itself needs the live evidence of section 3, and this part adds no release check in code. **[owner]** Confirmed: part B adds no release check in code; the gate stays with the release and does not hold this pull request.
+- O-3. The wire answer of a placement refusal (11.2, step 4) has not been fixed before. Recommendation: `invalid_argument` with `details: {what: "placement", engine, backend, refusal}`, so the page can name the code of 2.3; the row's `placement.refusal` keeps showing the saved request. **[owner]** Accepted, with `pointer` and `$defs/engine_placement_details` (11.2, step 4).
+- O-4. Where the setting lives: «Настройки» → «Локальные модели», a new section of the registry, with a line on the page that points to it. Alternative: the field on the Local models page itself. Recommendation: the registry, since `settings.*`, `ade settings explain` and the owner guard come with it. **[owner]** Accepted, with a link from the page and the sentence for a paired phone (11.4).
+- O-5. llama-server: one line instead of a button, since its start and stop belong to the model's row in the catalogue (local-models.md, Managed llama-server), and a second button would be a second place for the same action. Recommendation: the line. **[owner]** Accepted.
+- O-6. The default comparison of the settings registry test fails for any new entry without a default line. Recommendation: allow two lines there, one per new setting. **[owner]** Accepted: two lines, and nothing else in that test changes.
+- O-7. Two values, by screen, rather than one for every card. A single value would change the default of one of the two kinds of card. Recommendation: two. **[owner]** Accepted.
