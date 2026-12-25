@@ -1667,11 +1667,29 @@ fn gate_checks(core: &Core, account: &Account) -> usize {
 
 async fn observe_clear(core: &Core, pair: &Pair) {
     let previous = gate_checks(core, &pair.second);
+    let from = core.trace.0.lock().unwrap().len();
     check_gates(core, &pair.project);
-    wait("the destination's clear gate check", || {
-        (gate_checks(core, &pair.second) > previous).then_some(())
-    })
-    .await;
+    let until = Instant::now() + BOUND;
+    while gate_checks(core, &pair.second) <= previous {
+        if Instant::now() >= until {
+            for event in &core.trace.0.lock().unwrap()[from..] {
+                if let Stage::Core(name) = &event.stage {
+                    if name.starts_with("probe.") || name.starts_with("account.") {
+                        eprintln!("W816 T {name} {}", event.tag);
+                    }
+                }
+            }
+            let db = core.db();
+            let mut found = db
+                .prepare("SELECT substr(account_id,-4) || ' ' || read_at || ' ' || reading FROM account_readings")
+                .unwrap();
+            for row in found.query_map([], |row| row.get::<_, String>(0)).unwrap() {
+                eprintln!("W816 R {} second={}", row.unwrap(), pair.second.id);
+            }
+            panic!("waiting for the destination's clear gate check, {previous} before");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

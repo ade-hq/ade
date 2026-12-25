@@ -474,6 +474,7 @@ impl Manager {
         origin: Option<&TurnOrigin>,
     ) -> Result<()> {
         let Some(process) = session.running() else {
+            service.trace("probe.skip1");
             return Ok(());
         };
         let target = {
@@ -481,6 +482,7 @@ impl Manager {
             GateTarget::read(&store, &session.id, process.generation).map_err(store_failure)?
         };
         let Some(target) = target.filter(|target| target.covered(&session.id, scope)) else {
+            service.trace("probe.skip2");
             return Ok(());
         };
         // The same order as a role stop: the project's role operations, then
@@ -492,13 +494,16 @@ impl Manager {
             .running()
             .filter(|process| process.generation == target.generation)
         else {
+            service.trace("probe.skip3");
             return Ok(());
         };
         process
             .gate_pending
             .store(false, std::sync::atomic::Ordering::Release);
+        service.trace("probe.check");
         if session.moving().is_some() {
             process.show_command_wait(None);
+            service.trace("probe.skip4");
             return Ok(());
         }
         let last_write = process.writer.last_write();
@@ -511,9 +516,11 @@ impl Manager {
             if let Some(origin) = origin
                 && !origin.current(self, &store)?
             {
+                service.trace("probe.skip5");
                 return Ok(());
             }
             let Some(role) = store.role_id(&session.id).map_err(store_failure)? else {
+                service.trace("probe.skip6");
                 return Ok(());
             };
             if store
@@ -526,6 +533,7 @@ impl Manager {
                     .is_some()
             {
                 process.show_command_wait(None);
+                service.trace("probe.skip7");
                 return Ok(());
             }
             let plan = super::managed_plan::read(&store, &target.project)?;
@@ -547,6 +555,7 @@ impl Manager {
             };
             if checks.is_empty() && plan.is_none() {
                 process.end_command_wait();
+                service.trace("probe.skip8");
                 return Ok(());
             }
             // An unknown gate never stops a running generation (accounts.md 4.4).
@@ -656,6 +665,7 @@ impl Manager {
         };
         match decision {
             Decision::Clear => {
+                service.trace("probe.clear");
                 trace("clear", "account.gate_clear");
                 process.end_command_wait();
                 drop(_fence);
@@ -727,6 +737,7 @@ impl Manager {
         session: &Session,
         origin: Option<&TurnOrigin>,
     ) -> Result<()> {
+        service.trace("probe.failback_in");
         use crate::wire::accounts::{LimitVerdict, MoveState, parse_limit_timestamp};
         let account = checked.account.as_str();
         let Some(process) = session.running().filter(|process| {
