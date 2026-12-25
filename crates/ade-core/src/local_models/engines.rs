@@ -688,7 +688,7 @@ impl Engines {
                         ServingEngine::Strata => strata_settings(&entry.name, &folder)
                             .saved_profile()
                             .is_ok(),
-                        ServingEngine::Vllm => ModelMemory::read(&folder).is_ok(),
+                        ServingEngine::Vllm => folder.is_dir(),
                     })
             })
             .map(|entry| entry.name.clone())
