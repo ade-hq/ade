@@ -6,7 +6,6 @@ set -uo pipefail
 main=296fa6e811dc72a3f6c85fc47c41d32e47d6325c
 here=$PWD
 out=$RUNNER_TEMP/probe
-export CARGO_TARGET_DIR=$here/target
 case=ipc::control::tests::account_plan::standing::probe_750::four_roles_after_a_restart
 probe=crates/ade-core/src/ipc/control/tests/account_plan/standing
 mkdir -p "$out"
@@ -18,8 +17,9 @@ cp crates/ade-core/src/pty/lifecycle/roles/recovery.rs "$RUNNER_TEMP/main/crates
 sed -i 's/^mod missing_package;$/&\nmod probe_750;/' "$RUNNER_TEMP/main/$probe.rs"
 cp -r ui/dist "$RUNNER_TEMP/main/ui/"
 
+# A target folder for each: in a shared one the two programs have the same name.
 build() { # <folder> <name>
-  (cd "$1" && cargo test --locked -p ade-core --features sandbox --lib --no-run --message-format=json) |
+  (cd "$1" && CARGO_TARGET_DIR="$1/target" cargo test --locked -p ade-core --features sandbox --lib --no-run --message-format=json) |
     jq -r 'select(.executable != null and (.target.name | test("^ade[-_]core$")) and (.target.kind | index("lib")) and .profile.test) | .executable' |
     tail -1 > "$out/$2.bin"
   [ -x "$(cat "$out/$2.bin")" ] || { echo "PROBE750 no test program for $2"; exit 1; }
