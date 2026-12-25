@@ -2428,6 +2428,7 @@ fn a_retry_refused_for_card_memory_or_stopped_keeps_the_mark() {
         ))
     ));
     assert!(refused.update_failed);
+    assert_eq!(refused.install, EngineInstall::Staged);
     assert_eq!(update.launches(), 1);
 
     fixture.engines.test_cards(vec![radeon(Some(GpuMemory {
@@ -2452,6 +2453,18 @@ fn a_retry_refused_for_card_memory_or_stopped_keeps_the_mark() {
     assert_eq!(stopped.failure, None);
     assert_eq!(stopped.version.as_deref(), Some("1.0.0"));
     assert!(stopped.update_failed);
+
+    // Refused before the launch while the previous version comes back: still a failed update.
+    let engine = ServingEngine::Strata;
+    let (fixture, active, _) = Fixture::marked_update(engine);
+    fixture.fail_first_strata_plan(
+        json!({"schema_version": 1, "ok": false, "error": "invalid_profile"}),
+    );
+    let refused = fixture.gpu_command(engine, retry(STRATA_MODEL));
+    assert_eq!(refused.failure, Some(Failure::Process.into()));
+    assert_eq!(refused.process, EngineProcess::Running);
+    assert_eq!(refused.install, EngineInstall::Staged);
+    assert_eq!(active.launches(), 2);
 }
 
 #[test]

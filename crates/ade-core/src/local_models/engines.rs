@@ -1170,14 +1170,18 @@ impl<A: Adapter> Served<A> {
             current.stop = None;
             let update = current.starting_update.take();
             let launched = adapter.take_staged_launch();
-            current.failed_update = matches!(
-                result,
-                Err(EngineFailure::Runtime(
-                    Failure::Process | Failure::Readiness
-                ))
-            ) && update
-                .as_ref()
-                .is_some_and(|package| Some(package.directory()) == launched);
+            // Only a retry starts the build that is already marked. It reads as a failed update
+            // whatever stopped it, a refusal before the launch included (11.2).
+            let retried = !stopping && update.is_some() && update == current.rejected;
+            current.failed_update = (retried && result.is_err())
+                || matches!(
+                    result,
+                    Err(EngineFailure::Runtime(
+                        Failure::Process | Failure::Readiness
+                    ))
+                ) && update
+                    .as_ref()
+                    .is_some_and(|package| Some(package.directory()) == launched);
             if current.failed_update {
                 current.rejected = update;
             }

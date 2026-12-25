@@ -1011,6 +1011,64 @@ test(
 );
 
 test(
+  "the alert of a failed update says that the previous version runs again (ADE-814)",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const engines = linuxRows().map((item) => {
+      if (item.engine !== "vllm" && item.engine !== "strata") return item;
+      const running = {
+        ...item,
+        cpu_fallback: false,
+        install: "staged" as const,
+        process: "running" as const,
+        update_failed: true,
+      };
+      // Strata names no cause of its own; vLLM names the card's memory.
+      return item.engine === "strata"
+        ? {
+            ...running,
+            version: "1.0.0",
+            failure: { code: "readiness" as const },
+          }
+        : {
+            ...running,
+            version: "0.34.0",
+            failure: {
+              code: "gpu_memory_shortage" as const,
+              device: radeon,
+              required: 20 * gib,
+              required_is_estimate: true,
+              available: 3 * gib,
+              total: 24 * gib,
+            },
+          };
+    });
+    await addCoreBridge(page, bridge, {
+      reviewedCatalogue,
+      scenarios: { ...scenarios, linux: { ...scenarios.linux, engines } },
+    });
+    await page.setViewportSize(sizes[0]);
+    const body = await visit(page, "linux");
+    const block = body.getByRole("region", {
+      name: words.ru.title,
+      exact: true,
+    });
+    const strata = engineRow(block, "Strata");
+    await expect(strata.getByRole("alert")).toHaveText(
+      "Новая версия не запустилась. Снова работает предыдущая версия 1.0.0.",
+    );
+    await expect(engineRow(block, "vLLM").getByRole("alert")).toHaveText(
+      "Не удалось запустить: на видеокарте AMD Radeon RX 7900 XTX должно быть свободно около 20 ГБ вместе с запасом, а свободно 3 ГБ из 24 ГБ. Закройте программы, которые её занимают, или выберите модель поменьше. Снова работает предыдущая версия 0.34.0.",
+    );
+    // With nothing running the cause reads as before.
+    await strata.getByRole("button", { name: words.ru.stop }).click();
+    await expect(strata.getByRole("alert")).toHaveText(
+      words.ru.readinessFailed,
+    );
+  },
+);
+
+test(
   "a first installation is ready to start until a start fails (ADE-814)",
   { tag: "@chromium" },
   async ({ page }) => {

@@ -4920,6 +4920,9 @@ export const en = {
       updateFailed: "The new version did not start",
       retryUpdate: "Try the new version",
       readyToStart: "Ready to start",
+      updateNotStarted: "The update failed to start.",
+      previousRunning: (version: string) =>
+        `Previous version ${version} is running again.`,
       pendingReadinessFailed:
         "The engine did not start on this card. Free its memory and try again, or try another engine.",
       install_accelerated: "Install",
