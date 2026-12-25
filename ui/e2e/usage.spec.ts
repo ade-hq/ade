@@ -1366,6 +1366,47 @@ const localAndPaidUsage: typeof spend = {
   ],
 };
 
+for (const { width, height, locale, heading } of [
+  { width: 1440, height: 900, locale: "ru-RU", heading: "На этом компьютере" },
+  { width: 390, height: 844, locale: "ru-RU", heading: "На этом компьютере" },
+  { width: 1440, height: 900, locale: "en-US", heading: "On this computer" },
+]) {
+  test.describe(`ADE-783 frames ${locale} ${width}`, () => {
+    test.use({ locale, viewport: { width, height } });
+    test(
+      "shows local and priced usage together",
+      {
+        tag: "@webkit",
+        annotation: [
+          {
+            type: "why-widths",
+            description:
+              "Spending uses a table on desktop and a list on phone.",
+          },
+          {
+            type: "why-languages",
+            description:
+              "The PM reviews the Russian and English wording in the delivered frames.",
+          },
+        ],
+      },
+      async ({ page }, info) => {
+        await openCore(page, "section=resources&by=model", {
+          spend: localAndPaidUsage,
+        });
+        await expect(page.getByRole("region", { name: heading })).toContainText(
+          "Ollama Fork",
+        );
+        await expect(page.locator(".usage-total [data-price]")).toContainText(
+          "$",
+        );
+        await expectColumns(page);
+        await capture(page, info, `ade-783-${locale}`);
+      },
+    );
+  });
+}
+
 test.describe("local model usage in Spending", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
