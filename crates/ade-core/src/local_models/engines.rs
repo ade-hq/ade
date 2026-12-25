@@ -33,6 +33,7 @@ use crate::{
             HostPrerequisites, PrerequisiteFailure, RocmProfile,
             files::FileList,
             install as vllm_install,
+            memory::ModelMemory,
             placement::{ModelShape, PlacementRow, check_placement},
             serving::{self as vllm_serving, SavedProfile, VllmServing, VllmSettings},
         },
@@ -240,6 +241,8 @@ pub(super) struct Slot {
     /// What Install would take, and whether the pinned list covers no card of this computer.
     download: Option<EngineDownload>,
     unsupported_card: bool,
+    /// The catalogue models that a start would take; None for a row without a model folder.
+    startable: Option<Vec<String>>,
 }
 
 impl Slot {
@@ -248,6 +251,7 @@ impl Slot {
         Self {
             download: None,
             unsupported_card: false,
+            startable: None,
             install: EngineInstall::NotInstalled,
             version: None,
             process: EngineProcess::Stopped,
@@ -317,6 +321,7 @@ impl Slot {
             update_failed: false,
             download: None,
             unsupported_card: false,
+            startable: None,
         }
     }
 
@@ -404,6 +409,8 @@ pub(super) fn rows(platform: EnginePlatform, readings: &Readings) -> Vec<Engine>
                 },
                 refusal,
                 download: slot.download.filter(|_| empty && refusal.is_none()),
+                // A row without a build can start nothing.
+                startable_models: slot.startable.filter(|_| !empty),
                 placement: slot.placement,
                 progress: slot.progress,
                 failure: slot.failure,
@@ -587,6 +594,15 @@ pub(super) struct Engines {
     #[cfg(test)]
     test_cards: Mutex<Option<Vec<CardMemory>>>,
     vllm_cards: Mutex<VllmCards>,
+    on_disk: Mutex<OnDisk>,
+}
+
+/// The catalogue names that a start would take from each engine's slot (11.1), as the last
+/// reading of the disk found them.
+#[derive(Default)]
+struct OnDisk {
+    strata: Vec<String>,
+    vllm: Vec<String>,
 }
 
 /// The pinned vLLM files and the chips of this computer's cards (local-engines.md 11.1).
@@ -630,7 +646,7 @@ impl VllmCards {
 
 impl Engines {
     pub(super) fn new(platform: &Platform) -> Self {
-        Self {
+        let engines = Self {
             store: Store::new(platform),
             runtimes: platform.paths.dirs().data.join("runtimes"),
             packages: Arc::new(StrataPackages::new(platform)),
@@ -641,7 +657,42 @@ impl Engines {
             #[cfg(test)]
             test_cards: Mutex::default(),
             vllm_cards: Mutex::new(VllmCards::read()),
-        }
+            on_disk: Mutex::default(),
+        };
+        engines.read_models();
+        engines
+    }
+
+    /// Reads which models are on the disk, at the start of core and on `refresh`: a snapshot
+    /// reads none of their files.
+    pub(super) fn read_models(&self) {
+        let read = OnDisk {
+            strata: self.startable(ServingEngine::Strata),
+            vllm: self.startable(ServingEngine::Vllm),
+        };
+        *self.on_disk() = read;
+    }
+
+    fn on_disk(&self) -> MutexGuard<'_, OnDisk> {
+        self.on_disk.lock().expect("models on disk poisoned")
+    }
+
+    /// The catalogue models whose folder passes the test that a start makes of it.
+    fn startable(&self, engine: ServingEngine) -> Vec<String> {
+        reviewed::CATALOGUE
+            .models
+            .iter()
+            .filter(|entry| {
+                self.model_folder(engine, &entry.name)
+                    .is_some_and(|folder| match engine {
+                        ServingEngine::Strata => strata_settings(&entry.name, &folder)
+                            .saved_profile()
+                            .is_ok(),
+                        ServingEngine::Vllm => ModelMemory::read(&folder).is_ok(),
+                    })
+            })
+            .map(|entry| entry.name.clone())
+            .collect()
     }
 
     /// Gives step 4 and the vLLM adapter the cards of the fake platform instead of the host's
@@ -695,9 +746,13 @@ impl Engines {
     /// Never waits for the adapter: while a command holds it, the copy of its last reading
     /// stands (11.2).
     pub(super) fn strata(&self) -> Slot {
-        self.strata
-            .snapshot()
-            .slot(self.store.inventory(strata::RUNTIME))
+        Slot {
+            startable: Some(self.on_disk().strata.clone()),
+            ..self
+                .strata
+                .snapshot()
+                .slot(self.store.inventory(strata::RUNTIME))
+        }
     }
 
     /// `placement.requested` is the saved profile of the vLLM slot, read from its file; vLLM
@@ -714,6 +769,7 @@ impl Engines {
             placement,
             download,
             unsupported_card,
+            startable: Some(self.on_disk().vllm.clone()),
             ..self
                 .vllm
                 .snapshot()
@@ -883,13 +939,7 @@ impl Engines {
         let launch = match engine {
             ServingEngine::Strata => {
                 let settings = match model {
-                    Some(model) => folder.map(|folder| ServingSettings {
-                        profile: profile_name(model),
-                        run_config: folder.join(RUN_CONFIG),
-                        parallel: None,
-                        max_queue: None,
-                        queue_timeout_seconds: None,
-                    }),
+                    Some(model) => folder.map(|folder| strata_settings(model, &folder)),
                     None => activity.strata.clone(),
                 }
                 .filter(|settings| settings.saved_profile().is_ok())
@@ -1453,6 +1503,17 @@ fn devices(cards: &[CardMemory]) -> Vec<Device> {
             unified: false,
         })
         .collect()
+}
+
+/// What a Strata start of the model in `folder` runs with.
+fn strata_settings(model: &str, folder: &Path) -> ServingSettings {
+    ServingSettings {
+        profile: profile_name(model),
+        run_config: folder.join(RUN_CONFIG),
+        parallel: None,
+        max_queue: None,
+        queue_timeout_seconds: None,
+    }
 }
 
 /// A Strata profile name from a catalogue name: lowercase letters, digits, `-` and `_`.

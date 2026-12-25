@@ -25,6 +25,8 @@ type Scenario =
   | "vllmInstall"
   | "vllmShortage"
   | "vllmUnpacking"
+  | "vllmNoModel"
+  | "vllmOneModel"
   | "vllmRefused"
   | "older";
 
@@ -190,6 +192,23 @@ const scenarios: Record<
         total_bytes: vllmDownload.download_bytes,
         failure: null,
       },
+    }),
+    devices: [radeonCard(radeon)],
+  },
+  // A build with no model on the disk, and with one of the catalogue's three.
+  vllmNoModel: {
+    engines: vllmRows({
+      install: "staged",
+      version: "0.34.0+rocm100",
+      startable_models: [],
+    }),
+    devices: [radeonCard(radeon)],
+  },
+  vllmOneModel: {
+    engines: vllmRows({
+      install: "staged",
+      version: "0.34.0+rocm100",
+      startable_models: ["gpt-oss-20b"],
     }),
     devices: [radeonCard(radeon)],
   },
@@ -408,6 +427,8 @@ function bridge(
     scenario === "vllmInstall" ||
     scenario === "vllmShortage" ||
     scenario === "vllmUnpacking" ||
+    scenario === "vllmNoModel" ||
+    scenario === "vllmOneModel" ||
     scenario === "vllmRefused" ||
     scenario === "choice"
       ? setup.scenarios[scenario]
@@ -998,7 +1019,13 @@ test(
 
 test(
   "vLLM tells the size before Install, shows one progress, and a card it cannot run is sent elsewhere (ADE-808)",
-  { tag: "@chromium" },
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description: "a person sees and presses it: WebKit runs it at night",
+    },
+  },
   async ({ page }) => {
     await page.setViewportSize(sizes[0]);
     await prepare(page);
@@ -1054,6 +1081,52 @@ test(
     );
     await expect(other.getByRole("button")).toHaveCount(0);
     await expect(other.locator("[data-gpu]")).toHaveCount(0);
+  },
+);
+
+test(
+  "a row offers to run only a model that is on the disk, and says when there is none (ADE-808)",
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description: "a person sees and presses it: WebKit runs it at night",
+    },
+  },
+  async ({ page }) => {
+    const none = await block390(page, "vllmNoModel");
+    const empty = engineRow(none.block, "vLLM");
+    await expect(empty.locator(".engines-no-model")).toHaveText(
+      ru.localModels.engines.noModelOnDisk,
+    );
+    await expect(empty.getByRole("button")).toHaveCount(0);
+    await expect(empty.getByRole("combobox")).toHaveCount(0);
+    await wordsIntact(none.block);
+
+    const one = engineRow(await visit(page, "vllmOneModel"), "vLLM");
+    await expect(one.getByRole("combobox")).toHaveCount(0);
+    await expect(one.locator(".engines-no-model")).toHaveCount(0);
+    await one
+      .getByRole("button", { name: words.ru.runGpu, exact: true })
+      .click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { adeEngineActions: unknown[] })
+              .adeEngineActions,
+        ),
+      )
+      .toContainEqual({
+        action: "engine",
+        engine: "vllm",
+        backend: "rocm",
+        command: { kind: "start", model: "gpt-oss-20b" },
+      });
+
+    // An older core names no models: every model of the engine stays offered.
+    const older = engineRow(await visit(page, "firstGpuStart"), "vLLM");
+    await expect(older.getByRole("option")).toHaveCount(3);
   },
 );
 

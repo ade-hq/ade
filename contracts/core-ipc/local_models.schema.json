@@ -1749,6 +1749,14 @@
           "description": "What Install takes on this computer, from the pinned list of the build; present while a row without a build offers Install and core knows its files (local-engines.md 2.4).",
           "$ref": "#/$defs/engine_download"
         },
+        "startable_models": {
+          "description": "The catalogue names of this engine whose files on the disk a start would take, read at the start of core and on refresh; absent for a row that keeps no models of its own and from an older core (local-engines.md 11.1).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "placement": {
           "$ref": "#/$defs/engine_placement"
         },

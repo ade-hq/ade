@@ -2857,3 +2857,86 @@ fn a_retry_without_the_marked_build_staged_is_refused_and_starts_nothing() {
         assert_eq!(first.launches(), 1);
     }
 }
+
+#[test]
+fn a_row_names_only_the_models_on_the_disk_that_a_start_would_take() {
+    let fixture = Fixture::new();
+    let registry = Registry::new(&fixture.platform);
+    let engines = registry.engines.as_ref().unwrap();
+    let named = |engine| match engine {
+        ServingEngine::Strata => engines.strata().startable,
+        ServingEngine::Vllm => engines.vllm().startable,
+    };
+    let folder = |engine| {
+        slot_directory(&fixture.platform, slot_name(engine))
+            .join(MODELS)
+            .join(model(engine))
+    };
+    let refresh = || {
+        registry
+            .action(
+                fixture.runtime.as_ref().unwrap().handle(),
+                &fixture.platform.machine_load,
+                &crate::wire::local_models::Action::Refresh,
+            )
+            .unwrap();
+    };
+
+    // No folder.
+    for engine in ENGINES {
+        assert_eq!(named(engine), Some(Vec::new()), "{engine:?}");
+    }
+
+    // A folder without all that a start reads: no run configuration for Strata, no weights
+    // for vLLM.
+    for engine in ENGINES {
+        fs::create_dir_all(folder(engine)).unwrap();
+    }
+    let config = json!({ "num_hidden_layers": 1, "num_attention_heads": 1, "hidden_size": 1 });
+    fs::write(
+        folder(ServingEngine::Vllm).join("config.json"),
+        config.to_string(),
+    )
+    .unwrap();
+    refresh();
+    for engine in ENGINES {
+        assert_eq!(named(engine), Some(Vec::new()), "{engine:?}");
+    }
+
+    // A complete folder. A snapshot reads none of its files, so it has the last reading.
+    fs::write(folder(ServingEngine::Strata).join(RUN_CONFIG), "{}").unwrap();
+    fs::write(
+        folder(ServingEngine::Vllm).join("model.safetensors"),
+        [0; 1024],
+    )
+    .unwrap();
+    for engine in ENGINES {
+        assert_eq!(named(engine), Some(Vec::new()), "{engine:?}");
+    }
+    refresh();
+    for engine in ENGINES {
+        assert_eq!(
+            named(engine),
+            Some(vec![model(engine).to_owned()]),
+            "{engine:?}"
+        );
+    }
+    // The start of core reads them too.
+    assert_eq!(
+        Engines::new(&fixture.platform).vllm().startable,
+        Some(vec![VLLM_MODEL.to_owned()])
+    );
+
+    // The row of a slot with a build carries the names, a row without one none.
+    assert_eq!(vllm_row(engines.vllm()).startable_models, None);
+    write_inventory(
+        &fixture.platform,
+        vllm_serving::RUNTIME,
+        Some("0.34.0"),
+        None,
+    );
+    assert_eq!(
+        vllm_row(engines.vllm()).startable_models,
+        Some(vec![VLLM_MODEL.to_owned()])
+    );
+}

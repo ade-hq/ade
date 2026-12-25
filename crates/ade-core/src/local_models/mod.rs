@@ -354,6 +354,7 @@ impl Registry {
                 let rocm = engines::host_prerequisites(rocm_host());
                 if let Some(engines) = &self.engines {
                     engines.read_cards();
+                    engines.read_models();
                 }
                 let mut state = self.lock();
                 state.memory = memory;

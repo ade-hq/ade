@@ -5037,6 +5037,7 @@ export const ru: typeof en = {
       effective: (placement: string) => `Сейчас: ${placement}`,
       placement: (placement: string) => `Устройство: ${placement}`,
       modelLabel: "Модель",
+      noModelOnDisk: "Моделей для этого движка на диске пока нет.",
       updateFailed: "Новая версия не запустилась",
       retryUpdate: "Попробовать новую версию",
       readyToStart: "Готов к запуску",

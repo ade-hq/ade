@@ -373,6 +373,10 @@ pub struct Engine {
     /// Present while the row offers Install and core knows the files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download: Option<EngineDownload>,
+    /// The catalogue models that a start would take from the disk; absent for a row that keeps
+    /// no models of its own, and from an older core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startable_models: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<EnginePlacement>,
     /// The running or last install of this row's build.

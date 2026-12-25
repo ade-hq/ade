@@ -4996,6 +4996,7 @@ export const en = {
       effective: (placement: string) => `Now: ${placement}`,
       placement: (placement: string) => `Device: ${placement}`,
       modelLabel: "Model",
+      noModelOnDisk: "No model for this engine is on this disk yet.",
       updateFailed: "The new version did not start",
       retryUpdate: "Try the new version",
       readyToStart: "Ready to start",
