@@ -62,6 +62,19 @@ export function simpleRows(rows: readonly EngineRow[]) {
 }
 
 /**
+ * The engines to try on a card that vLLM refuses: Strata and llama-server, each
+ * once, where this computer does not refuse a row of it.
+ */
+export function otherEngines(rows: readonly EngineRow[]) {
+  return (["strata", "llama_server"] as const).filter((engine) =>
+    rows.some(
+      (row) =>
+        row.engine === engine && row.backend !== null && row.refusal === null,
+    ),
+  );
+}
+
+/**
  * A marked new version with nothing of the engine running: the row says that
  * it did not start and can offer to try it again (local-engines.md 11.6).
  */

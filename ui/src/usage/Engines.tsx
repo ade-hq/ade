@@ -22,6 +22,7 @@ import {
   engineOffer,
   firstInstall,
   installRunning,
+  otherEngines,
   placementsDiffer,
   servingRows,
   simpleRows,
@@ -223,15 +224,43 @@ function RowLabels(props: { row: EngineRow }) {
   );
 }
 
-function RowRefusal(props: { row: EngineRow }) {
+function RowRefusal(props: {
+  row: EngineRow;
+  /** The names of the engines to try instead, for a card that one refuses. */
+  others?: readonly string[];
+}) {
+  const others = () =>
+    props.row.refusal?.code === "unsupported_card" && props.others?.length
+      ? ` ${text.tryEngines(props.others)}`
+      : "";
   return (
     <Show when={props.row.refusal}>
       {(refusal) => (
         <p class="engines-refusal" data-refusal={refusal().code}>
           {text.refusals[refusal().code]}
+          {others()}
         </p>
       )}
     </Show>
+  );
+}
+
+/**
+ * What Install takes on disk and asks to be free: whole gigabytes, the free
+ * space rounded up. The downloads stay until the build is saved.
+ */
+function installSpace(
+  download: NonNullable<EngineRow["download"]>,
+  size: (bytes: number) => string,
+) {
+  const gigabyte = 1e9;
+  return text.installSpace(
+    size(Math.round(download.installed_bytes / gigabyte) * gigabyte),
+    size(
+      Math.ceil(
+        (download.download_bytes + download.installed_bytes) / gigabyte,
+      ) * gigabyte,
+    ),
   );
 }
 
@@ -265,6 +294,8 @@ function EngineItem(props: {
   act?: (action: Action, control: string) => void;
   /** No row of this engine has a version yet. */
   first?: boolean;
+  /** The names of the other engines that this computer offers. */
+  others?: readonly string[];
   /** Why the press in the row `control` started nothing. */
   refusal?: (control: string) => JSX.Element;
   /** Whether core refused the last press in the row `control`. */
@@ -280,6 +311,9 @@ function EngineItem(props: {
   const startRefused = () =>
     startedFrom() === state() && props.refused?.(rowId(props.row)) === true;
   const offer = () => engineOffer(props.row);
+  // What Install takes, while the row offers it.
+  const download = () => (offer().install ? props.row.download : undefined);
+  const spaceId = () => `${rowId(props.row)}-space`;
   // The retry takes the path of Run, with the same model.
   const retry = () => (updateWaits(props.row) ? offer().run : null);
   const options = () => {
@@ -379,11 +413,16 @@ function EngineItem(props: {
                   class="primary"
                   type="button"
                   disabled={props.pending}
+                  aria-describedby={download() ? spaceId() : undefined}
                   onClick={() => command({ kind: "install" })}
                 >
                   {path() === "cpu"
                     ? text.install_cpu
-                    : text.install_accelerated}
+                    : download()
+                      ? text.installSized(
+                          props.size(download()?.download_bytes ?? 0),
+                        )
+                      : text.install_accelerated}
                 </button>
               )}
             </Show>
@@ -432,7 +471,14 @@ function EngineItem(props: {
           </div>
         </Show>
       </div>
-      <RowRefusal row={props.row} />
+      <Show when={props.act ? download() : undefined}>
+        {(shown) => (
+          <p class="muted engines-space" id={spaceId()}>
+            {installSpace(shown(), props.size)}
+          </p>
+        )}
+      </Show>
+      <RowRefusal row={props.row} others={props.others} />
       <Show when={props.row.placement}>
         {(placement) => (
           <>
@@ -522,6 +568,8 @@ export function Engines(props: {
   size: (bytes: number) => string;
 }) {
   const rows = () => servingRows(props.rows);
+  const others = () =>
+    otherEngines(props.rows).map((engine) => text.names[engine]);
   return (
     <Show when={rows().length}>
       <section class="card engines" aria-labelledby="engines-title">
@@ -540,6 +588,7 @@ export function Engines(props: {
                 refusal={props.refusal}
                 refused={props.refused}
                 first={firstInstall(row(), props.rows)}
+                others={others()}
               />
             )}
           </For>

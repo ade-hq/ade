@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import type { Local_models_engine as EngineRow } from "../ipc/wire.generated";
 import {
   engineOffer,
+  otherEngines,
   placementsDiffer,
   servingRows,
   simpleRows,
@@ -112,6 +113,27 @@ test("a refused placement keeps the run on the card away and leaves the CPU path
   });
   expect(engineOffer(refused).run).toBeNull();
   expect(engineOffer({ ...refused, cpu_fallback: true }).run).toBe("cpu");
+});
+
+test("a card that vLLM refuses is sent only to engines that this computer offers", () => {
+  const rows = [
+    row({
+      engine: "vllm",
+      backend: "rocm",
+      refusal: { code: "unsupported_card" },
+    }),
+    row({ engine: "llama_server", backend: "vulkan" }),
+    row({ engine: "strata", backend: "hip" }),
+    row({ engine: "strata", backend: "cuda13" }),
+    row({ engine: "ollama", backend: "cpu" }),
+  ];
+  expect(otherEngines(rows)).toEqual(["strata", "llama_server"]);
+  expect(
+    otherEngines([
+      row({ engine: "strata", refusal: { code: "kfd_access" } }),
+      row({ engine: "llama_server", backend: null }),
+    ]),
+  ).toEqual([]);
 });
 
 test("a row last started on the CPU runs on the CPU again, even when verified on the card", () => {

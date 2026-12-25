@@ -4977,7 +4977,10 @@ export const en = {
         amdgpu_unavailable: "The amdgpu driver isn’t loaded",
         kfd_access: "No access to the GPU: /dev/kfd",
         render_node_access: "No access to the GPU: /dev/dri",
+        unsupported_card: "vLLM does not support this card.",
       },
+      /** After a refusal of one engine: the others that this computer offers. */
+      tryEngines: (names: readonly string[]) => `Try ${names.join(" or ")}.`,
       placementRefusals: {
         unknown_device: "A chosen GPU isn’t here now",
         backend_unsupported: "The chosen GPUs don’t fit this build",
@@ -5002,6 +5005,9 @@ export const en = {
       pendingReadinessFailed:
         "The engine did not start on this card. Free its memory and try again, or try another engine.",
       install_accelerated: "Install",
+      installSized: (size: string) => `Install, ${size}`,
+      installSpace: (installed: string, free: string) =>
+        `Takes ${installed} on disk; ${free} must be free during the install.`,
       install_cpu: "Install for the CPU",
       cancel: "Cancel install",
       run_accelerated: "Run on the GPU",

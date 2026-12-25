@@ -5018,7 +5018,10 @@ export const ru: typeof en = {
         amdgpu_unavailable: "Драйвер amdgpu не загружен",
         kfd_access: "Нет доступа к видеокарте: /dev/kfd",
         render_node_access: "Нет доступа к видеокарте: /dev/dri",
+        unsupported_card: "vLLM не поддерживает эту видеокарту.",
       },
+      tryEngines: (names: readonly string[]) =>
+        `Попробуйте ${names.join(" или ")}.`,
       placementRefusals: {
         unknown_device: "Выбранной видеокарты сейчас нет",
         backend_unsupported: "Выбранные видеокарты не подходят этой сборке",
@@ -5043,6 +5046,9 @@ export const ru: typeof en = {
       pendingReadinessFailed:
         "Движок не запустился на этой карте. Освободите её память и повторите или попробуйте другой движок.",
       install_accelerated: "Установить",
+      installSized: (size: string) => `Установить, ${size}`,
+      installSpace: (installed: string, free: string) =>
+        `На диске займёт ${installed}, во время установки нужно ${free} свободного места.`,
       install_cpu: "Установить для процессора",
       cancel: "Отменить установку",
       run_accelerated: "Запустить на видеокарте",
