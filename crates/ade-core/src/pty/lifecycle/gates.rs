@@ -48,6 +48,15 @@ struct Clock {
     running: bool,
 }
 
+/// The tries of one generation to go back to the account that it left, while that account does not
+/// pass the check of a move.
+#[derive(Default)]
+pub(in crate::pty) struct Returns {
+    refused: usize,
+    /// When the account is asked again.
+    next: i64,
+}
+
 /// The running role generations one gate check covers.
 #[derive(Clone, Debug)]
 pub(crate) enum GateScope {
@@ -710,6 +719,9 @@ impl Manager {
         }) else {
             return Ok(());
         };
+        if now() < process.returns.lock().expect("returns poisoned").next {
+            return Ok(());
+        }
         let input = process.writer.last_write();
         let reset_proved = |db: &Store, source: &str, reset: i64, window: &str| -> Result<bool> {
             let at = now();
@@ -909,6 +921,38 @@ impl Manager {
         );
         self.stays_down(service, store, &session.id);
         moved.map(drop)
+    }
+
+    /// The account that `left` ran on cannot take the session just now, for one because its client
+    /// does not answer. The return stays due and is tried again (pick.md, "Failback").
+    pub(super) fn return_later(
+        &self,
+        store: &SharedStore,
+        session: &Session,
+        (generation, account): (u64, &str),
+        left: u64,
+        revision: crate::store::account_plan::AccountPlanRevision,
+    ) -> Result<()> {
+        let Some(process) = session
+            .running()
+            .filter(|process| process.generation == generation)
+        else {
+            return Ok(());
+        };
+        let next = {
+            let mut returns = process.returns.lock().expect("returns poisoned");
+            let steps = super::moves::AGAIN_MS;
+            returns.next = now().saturating_add(steps[returns.refused.min(steps.len() - 1)]);
+            returns.refused += 1;
+            returns.next
+        };
+        store
+            .lock()
+            .expect("store poisoned")
+            .restore_failback(&session.id, left, revision)
+            .map_err(store_failure)?;
+        self.gates_due(account, next);
+        Ok(())
     }
 
     /// The core has done what it does about its own stop of this tab. Unless the agent runs again,

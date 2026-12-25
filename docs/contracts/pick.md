@@ -255,6 +255,12 @@ third one.
 - After a move to another model only the account it left is weighed. If the agent's own pair belongs
   to another client than that account, the pair it runs on is weighed there instead.
 - When the pair cannot start there, the agent stays where it runs and the one chance is used up.
+- When that account does not pass the check of a move ([Accounts](accounts.md), 5.3), for one because
+  its client did not answer, the agent stays where it runs with its conversation and keeps its one
+  chance. ADE tries again after 1, 5 and 15 minutes, and then every 15 minutes, as long as the
+  account's reading proves the reset. A new session there replaces a running one only when this
+  session cannot be carried at all: the client cannot resume it, or the account holds another history
+  under its id.
 - When neither pair belongs to that client, the agent stays. Event: it worked in Codex for a while, a
   second Claude account brought its own model back, and then the Codex account resets.
 - Only an agent that ran on that account without a model goes back by the table then.
