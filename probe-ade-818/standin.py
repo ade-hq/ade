@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 STAND = os.environ["STAND"]
 ACCOUNT = "00000000-0000-4000-8000-000000000001"
 ORGANIZATION = "00000000-0000-4000-8000-000000000002"
-LOCK = threading.Lock()
+LOCK = threading.RLock()
 
 
 def load(name, default):
@@ -103,8 +103,9 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         if host == "models.opencode.ai":
-            if path == "/api.json":
-                with open(os.path.join(STAND, "api.json"), "rb") as file:
+            names = {"/api.json": "api.json", "/experimental/v2.0/api.json": "experimental.json"}
+            if path in names:
+                with open(os.path.join(STAND, names[path]), "rb") as file:
                     return self.send(200, file.read())
             return self.send(404, {})
         if path.endswith("/chat/completions"):

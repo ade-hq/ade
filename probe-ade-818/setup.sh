@@ -16,6 +16,8 @@ rm authority.key server.csr
 sudo install -m 644 authority.crt /usr/local/share/ca-certificates/stand-in.crt
 sudo update-ca-certificates
 curl --fail --location --silent --show-error --retry 3 --proto '=https' https://models.opencode.ai/api.json -o api.json
+curl --fail --location --silent --show-error --retry 3 --proto '=https' -o experimental.json \
+  'https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription'
 
 sudo ip netns add probe
 sudo ip netns exec probe ip link set lo up

@@ -133,23 +133,14 @@ def main():
     show("latest on npm", latest)
 
     mode()
-    exchange("signed out: list_models", Folder(), binary, [LIST], full=True)
-    exchange("signed out: get_usage and list_models", Folder(), binary, [USAGE, LIST])
-
-    exchange("signed in: list_models alone", Folder("max-a"), binary, [LIST], full=True)
-    exchange("signed in: initialize alone", Folder("max-b"), binary, [INIT], full=True)
-    exchange("signed in: get_usage and list_models in one run", Folder("max-c"), binary, [USAGE, LIST])
-    exchange("signed in: list_models then get_usage", Folder("max-d"), binary, [LIST, USAGE])
-    for plan in ("pro", "team"):
-        exchange(f"signed in with a {plan} plan", Folder(f"{plan}-a", plan=plan), binary, [LIST], full=True)
-
-    for delay in (0, 4, 12, 25):
+    for delay in (4, 8, 12, 25):
         for name, frames, hold in (
             ("list alone, closed at the answer", [LIST], 0),
             ("list alone, open 31 s more", [LIST], 31),
             ("usage and list, closed at both answers", [USAGE, LIST], 0),
+            ("usage alone, closed at the answer (today's product)", [USAGE], 0),
         ):
-            word = f"max-r{delay}-{len(frames)}{int(hold)}"
+            word = f"max-r{delay}-{len(frames)}{int(hold)}{frames[0]['request_id']}"
             folder = Folder(word, lasts=-86400)
             mode(renewal_delay=delay, ran_out=[word])
             exchange(f"sign-in ran out, renewal takes {delay} s: {name}", folder, binary, frames, hold=hold)
@@ -157,70 +148,6 @@ def main():
             mode(ran_out=[word])
             exchange("  the next question in that folder", folder, binary, [USAGE])
     mode()
-
-    mode(down=True)
-    exchange("no network: list_models", Folder("max-n"), binary, [LIST])
-    exchange("no network, signed out: list_models", Folder(), binary, [LIST])
-    mode()
-
-    hooked = Folder("max-h")
-    marks = os.path.join(hooked.base, "marks")
-    os.mkdir(marks)
-    hook = lambda name: [{"hooks": [{"type": "command", "command": f"touch {marks}/{name}"}]}]
-    hooked.write("settings.json", {
-        "hooks": {name: hook(name) for name in ("SessionStart", "SessionEnd", "UserPromptSubmit", "Stop")},
-        "model": "claude-haiku-4-5", "availableModels": ["haiku"],
-        "env": {"PROBE_FROM_SETTINGS": "1"}})
-    with open(os.path.join(hooked.config, ".claude.json")) as file:
-        state = json.load(file)
-    state["mcpServers"] = {"probe": {"type": "stdio", "command": "touch", "args": [f"{marks}/mcp"]}}
-    hooked.write(".claude.json", state)
-    exchange("a person's hooks and MCP server, ADE's switches", hooked, binary, [LIST])
-    show("marks", sorted(os.listdir(marks)))
-    exchange("the same folder without the switches (the control)", hooked, binary, [LIST], args=PLAIN_ARGS)
-    show("marks", sorted(os.listdir(marks)))
-
-    head("from which version")
-    listed = subprocess.run(["npm", "view", "@anthropic-ai/claude-code", "versions", "--json"],
-                            capture_output=True, text=True, check=True).stdout
-    versions = [v for v in json.loads(listed) if "-" not in v]
-    versions.sort(key=lambda v: tuple(int(n) for n in v.split(".")))
-    seen_versions = {}
-
-    def has(version):
-        if version not in seen_versions:
-            try:
-                folder = Folder(f"max-v{version}")
-                clear_seen()
-                result = folder.ask(install(version), [LIST], limit=45)
-                answer = result["answers"].get("list")
-                ok = bool(answer and answer[1].get("subtype") == "success"
-                          and (answer[1].get("response") or {}).get("models"))
-                show(version, {"has": ok, "kept": folder.kept(), **brief(result)})
-                seen_versions[version] = ok
-            except RuntimeError as error:
-                show(version, str(error))
-                seen_versions[version] = None
-            shutil.rmtree(os.path.join(WORK, "v", version), ignore_errors=version != MAIN)
-        return seen_versions[version]
-
-    ladder = [v for v in ("1.0.128", "2.0.0", "2.0.60", "2.1.0", "2.1.100", "2.1.200", "2.1.280",
-                          "2.1.318", "2.1.341", "2.1.345", "2.1.357", latest) if v in versions]
-    results = [(v, has(v)) for v in ladder]
-    first = next((i for i, (_, ok) in enumerate(results) if ok), None)
-    if first is None:
-        show("first version", "none of the ladder")
-        return
-    low = versions.index(results[first - 1][0]) if first else 0
-    high = versions.index(results[first][0])
-    while high - low > 1:
-        middle = (low + high) // 2
-        if has(versions[middle]):
-            high = middle
-        else:
-            low = middle
-    show("first version with list_models", {"first": versions[high], "the one before": versions[low],
-                                            "its answer": seen_versions.get(versions[low])})
 
 
 if __name__ == "__main__":
