@@ -95,6 +95,17 @@ pub fn e2e_log(line: String) {
 }
 
 #[tauri::command]
+pub fn e2e_request_window_size(
+    window: tauri::Window,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    window
+        .set_size(tauri::LogicalSize::new(width, height))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub fn e2e_finish(app: tauri::AppHandle, failures: u32) {
     println!("ADE_E2E finished failures={failures}");
     app.exit(if failures == 0 { 0 } else { 1 });

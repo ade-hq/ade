@@ -88,9 +88,11 @@ fn open(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     // The compositor can choose the startup output before the window has a
     // monitor. With no requested position, keep the window within every
     // work area the runtime reports.
-    for monitor in app.available_monitors().unwrap_or_default() {
-        let area = monitor.work_area().size;
-        fit_to_work_area(&mut config, area.width, area.height, monitor.scale_factor());
+    if !(cfg!(feature = "e2e") && std::env::var_os("ADE_E2E_ORIGINAL_WINDOW_SIZE").is_some()) {
+        for monitor in app.available_monitors().unwrap_or_default() {
+            let area = monitor.work_area().size;
+            fit_to_work_area(&mut config, area.width, area.height, monitor.scale_factor());
+        }
     }
     let facts = DesktopWindow {
         locale: interface_locale(),

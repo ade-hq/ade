@@ -151,6 +151,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         e2e::e2e_hidden_webview,
         e2e::e2e_shot,
         e2e::e2e_window_actions,
+        e2e::e2e_request_window_size,
         e2e::e2e_note,
         e2e::e2e_wait,
         e2e::e2e_notices_start,

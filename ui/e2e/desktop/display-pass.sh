@@ -29,6 +29,40 @@ WRAPPER
   display_pid=$!
   if ADE_E2E_OUT="$shots" node "$capture/display-pass-fixture.mjs" \
     "$display_root" "$instance" "$bin/ade-core" >"$shots/fixture.log" 2>&1; then
+    local frame_script frame_width frame_height trace_status=0
+    dpkg-query -W weston libgtk-3-0t64 2>/dev/null || true
+    if start_weston 390 844 ade-e2e-ade-768-trace; then
+      timeout --kill-after=5s 35s env -u DISPLAY "${other[@]}" WAYLAND_DEBUG=1 \
+        ADE_E2E_ORIGINAL_WINDOW_SIZE=1 ADE_E2E_SCRIPT="$english" \
+        ADE_E2E_ROOT="$display_root" ADE_E2E_INSTANCE="$instance" \
+        WAYLAND_DISPLAY=ade-e2e-ade-768-trace GDK_BACKEND=wayland "$desktop" \
+        2>&1 | tail -n 120 >"$shots/ade-768-390-protocol.log" || trace_status=$?
+      echo "ADE-768 diagnostic at 390x844 with the original constraints exited $trace_status"
+      cat "$shots/ade-768-390-protocol.log"
+      stop_weston
+    else
+      echo "Weston did not start for the ADE-768 protocol trace" >&2
+      status=1
+    fi
+    for frame_width in 800 960; do
+      frame_height=600
+      [[ $frame_width != 960 ]] || frame_height=540
+      frame_script="$work/ade-768-frames-$frame_width.js"
+      {
+        printf 'globalThis.ADE_E2E_FRAME_SIZE = [%s, %s];\n' "$frame_width" "$frame_height"
+        cat "$capture/ade-768-frames.js" "$ADE_E2E_SCRIPT"
+      } >"$frame_script"
+      socket="ade-e2e-ade-768-frames-$frame_width"
+      if start_weston "$frame_width" "$frame_height" "$socket"; then
+        window "$shots/ade-768-$frame_width.log" env -u DISPLAY "${russian[@]}" \
+          ADE_E2E_OUT="$shots" ADE_E2E_ROOT="$display_root" ADE_E2E_INSTANCE="$instance" \
+          ADE_E2E_SCRIPT="$frame_script" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
+          WAYLAND_DISPLAY="$socket" GDK_BACKEND=wayland "$desktop"
+        stop_weston
+      else
+        status=1
+      fi
+    done
     for lang in en ru; do
       script="$work/display-pass-$lang.js"
       {

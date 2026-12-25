@@ -719,6 +719,88 @@ test.describe("start at login with an older core", () => {
   });
 });
 
+test.describe("ADE-768 browser frames", () => {
+  test.use({ locale: "ru-RU" });
+
+  // Compare the two widths requested for PM review.
+  test("Russian folder settings and manual registration @webkit", async ({
+    browser,
+    baseURL,
+  }, info) => {
+    for (const width of [1440, 390]) {
+      const context = await browser.newContext({
+        baseURL,
+        locale: "ru-RU",
+        viewport: { width, height: width === 390 ? 844 : 900 },
+        colorScheme: "dark",
+      });
+      try {
+        const frame = await context.newPage();
+        await frame.addInitScript(fakeDesktop, {
+          own,
+          old: own,
+          running: 0,
+          folders,
+          // The 390px browser has no desktop metadata or native chooser.
+          folderPicked: width === 1440 ? folders.next : undefined,
+        });
+        await frame.goto("./?section=settings&settings=folder");
+        const settings = frame.getByRole("region", { name: "Папка проектов" });
+        await settings.getByRole("button", { name: "Изменить папку" }).click();
+        await expect(settings.getByRole("textbox")).toHaveValue(
+          folders.initial,
+        );
+        await capture(frame, info, `ade-768-ru-projects-folder-${width}`);
+
+        await frame.goto("./");
+        await frame
+          .getByRole("button", { name: "Добавить существующий", exact: true })
+          .click();
+        await expect(
+          frame.getByRole("dialog", { name: "Добавить существующий" }),
+        ).toBeVisible();
+        await capture(frame, info, `ade-768-ru-manual-project-${width}`);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
+  // The PM needs the exact restart wording in both languages.
+  test("start at login wording in Russian and English @webkit", async ({
+    browser,
+    baseURL,
+  }, info) => {
+    for (const locale of ["ru", "en"] as const) {
+      const context = await browser.newContext({
+        baseURL,
+        locale: locale === "ru" ? "ru-RU" : "en-US",
+        viewport: { width: 1440, height: 900 },
+        colorScheme: "dark",
+      });
+      try {
+        const frame = await context.newPage();
+        await frame.addInitScript(fakeDesktop, {
+          own,
+          old,
+          running: 0,
+          folders,
+          autostart: "unavailable" as const,
+        });
+        await frame.goto("./?section=settings&settings=general");
+        const setting = frame.locator(".start-at-login-settings");
+        await expect(setting.getByRole("status")).toContainText(
+          locale === "ru" ? "Перезапустить ядро" : "Restart core",
+        );
+        await setting.scrollIntoViewIfNeeded();
+        await capture(frame, info, `ade-768-${locale}-older-core-1440`);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+});
+
 test.describe("phone settings layout", () => {
   test.use({ viewport: { width: 390, height: 844 }, locale: "ru-RU" });
 
