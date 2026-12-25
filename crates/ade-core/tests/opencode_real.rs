@@ -664,6 +664,7 @@ impl Bench {
     fn restart(&mut self) {
         self.core.stop();
         (self.core, self.link) = Core::start(&self.root, scratch_home(&self.root), None);
+        self.wait_for_core();
     }
 
     /// `content`: settings of the person's own in the environment of their shell.
@@ -708,10 +709,14 @@ impl Bench {
             account_home: PathBuf::new(),
             _scratch: scratch,
         };
-        bench.until("the core is ready", |bench| {
+        bench.wait_for_core();
+        bench
+    }
+
+    fn wait_for_core(&mut self) {
+        self.until("the core is ready", |bench| {
             bench.link.read("core.status", json!({}))["core"]["state"] == "ready"
         });
-        bench
     }
 
     /// An account of ADE's own, with the stand-in as the only provider of its settings.
