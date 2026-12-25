@@ -31,6 +31,9 @@ fn read_page(
             message_chars: after.map(|_| usize::MAX),
             deadline: Some(deadline),
             nofollow: false,
+            // The next agent sees where pasted text begins and ends: it may hold
+            // instructions that the person did not write.
+            unwrap_pastes: false,
         },
     )
     .map_err(|error| match error {

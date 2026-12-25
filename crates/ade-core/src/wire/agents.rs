@@ -1037,6 +1037,14 @@ pub enum DialogueSender {
     Core,
 }
 
+/// Where one paste stands in a message's `text`, in UTF-16 code units (adapters.md 13.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialoguePaste {
+    pub start: u32,
+    pub end: u32,
+}
+
 /// One thing the agent CLI's own record says (adapters.md 13.1). `offset` is the
 /// byte offset of the record's line and `n` the item's index within that line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1052,6 +1060,8 @@ pub enum DialogueItem {
         from: Option<DialogueSender>,
         text: String,
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pastes: Vec<DialoguePaste>,
     },
     ToolCall {
         offset: Seq,

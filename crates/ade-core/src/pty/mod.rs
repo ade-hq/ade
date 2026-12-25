@@ -1243,6 +1243,7 @@ impl Manager {
             args,
             crate::dialogue::ReadOptions {
                 nofollow: true,
+                unwrap_pastes: true,
                 ..Default::default()
             },
         );

@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { expect, test } from "vitest";
-import { createFeed, noticeRows, type Item } from "./feed";
+import { createFeed, noticeRows, pasteParts, type Item } from "./feed";
 
 const message = (offset: number, text: string, n = 0): Item => ({
   kind: "message",
@@ -206,4 +206,27 @@ test("the same notice in a row is one line with its number", () => {
   feed.append([message(60, "stop"), note(70, "task_update")]);
   flush();
   expect(lines()).toEqual(["message", 2, 0, 1, 2, 0, "message", 1]);
+});
+
+test("a message splits into typed words and pastes, each on its own", () => {
+  const split = (text: string, ...places: [number, number][]) =>
+    pasteParts(
+      text,
+      places.map(([start, end]) => ({ start, end })),
+    ).map((part) => [part.pasted ? "paste" : "typed", part.text]);
+  expect(split("See:\nlog\nWhy?", [5, 8])).toEqual([
+    ["typed", "See:"],
+    ["paste", "log"],
+    ["typed", "Why?"],
+  ]);
+  expect(split("one\ntwo", [0, 3], [4, 7])).toEqual([
+    ["paste", "one"],
+    ["paste", "two"],
+  ]);
+  // The line breaks of the paste and of the typed words stay; the joint does not.
+  expect(split("a\n\n\nx\n\n\nb", [3, 6])).toEqual([
+    ["typed", "a\n"],
+    ["paste", "\nx\n"],
+    ["typed", "\nb"],
+  ]);
 });

@@ -391,7 +391,14 @@
   font-weight: 600;
 }
 
-.dialogue-message > p {
+/* A paste of the person's: set off by the rule a tool call has. */
+.dialogue-paste {
+  border-inline-start: 2px solid var(--glass-edge);
+  padding-inline-start: var(--space-3);
+}
+
+.dialogue-message > p,
+.dialogue-paste {
   margin: 0;
   font-size: var(--text-sm);
   white-space: pre-wrap;

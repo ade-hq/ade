@@ -1111,6 +1111,119 @@ test("the client's own notes are quiet lines, and a row of the same is counted @
   await shot(page.locator(".project-terminals"), info, "notices-390");
 });
 
+/** One message of the person at 390, with the places of what they pasted. */
+async function openPaste(page: Page, text: string, paste: string) {
+  const start = text.indexOf(paste);
+  await open(page, {
+    width: 390,
+    lines: [
+      {
+        offset: 0,
+        end: 400,
+        items: [
+          {
+            kind: "message",
+            offset: 0,
+            n: 0,
+            at,
+            role: "user",
+            text,
+            truncated: false,
+            pastes: [{ start, end: start + paste.length }],
+          },
+        ],
+      },
+    ],
+  });
+  await page
+    .getByRole("group", { name: "Что показать у роли" })
+    .getByRole("button", { name: "Диалог" })
+    .click();
+  return page.getByRole("region", { name: "Диалог" });
+}
+
+test("a paste is a block of its own and copies with its lines @webkit", async ({
+  page,
+}, info) => {
+  const paste = [
+    "Отчёт о сборке:",
+    "  шаг 2 упал",
+    "<warning>путь</warning>",
+  ].join("\n");
+  const dialogue = await openPaste(
+    page,
+    `Вот что выдала сборка:\n${paste}\nПочему?`,
+    paste,
+  );
+  const block = dialogue.locator("blockquote");
+  await expect(block).toBeVisible();
+  expect(await block.textContent()).toBe(paste);
+  // The typed words stand outside the block, in the same message.
+  await expect(dialogue.locator(".dialogue-message p")).toHaveText([
+    "Вот что выдала сборка:",
+    "Почему?",
+  ]);
+  // What a selection of the block takes is the paste, line breaks and all.
+  const copied = await block.evaluate((node) => {
+    const selection = getSelection();
+    selection?.selectAllChildren(node);
+    return selection?.toString();
+  });
+  expect(copied).toBe(paste);
+  await shot(page.locator(".project-terminals"), info, "paste-390");
+});
+
+test("a pasted line without spaces wraps inside its block and keeps the page's width @webkit", async ({
+  page,
+}) => {
+  const paste = `/var/log/${"segment0123456789".repeat(18)}`;
+  const dialogue = await openPaste(page, paste, paste);
+  const block = dialogue.locator("blockquote");
+  await expect(block).toBeVisible();
+  expect(
+    await block.evaluate((node) => node.scrollWidth - node.clientWidth),
+  ).toBeLessThanOrEqual(0);
+  expect(
+    await dialogue
+      .getByRole("log")
+      .evaluate((node) => node.scrollWidth - node.clientWidth),
+  ).toBeLessThanOrEqual(0);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+});
+
+test("a paste of thousands of lines is one text and the dialogue answers @webkit", async ({
+  page,
+}) => {
+  // The longest text that can arrive is 8,000 characters: here 4,000 lines.
+  const paste = "x\n".repeat(4000).slice(0, -1);
+  const dialogue = await openPaste(page, paste, paste);
+  const block = dialogue.locator("blockquote");
+  await expect(block).toBeVisible();
+  // One text node, not an element for each line.
+  expect(
+    await block.evaluate((node) => [
+      node.childElementCount,
+      node.textContent?.split("\n").length,
+    ]),
+  ).toEqual([0, 4000]);
+  // To the top and back, painted both ways, within a generous bound.
+  const took = await dialogue.getByRole("log").evaluate(async (log) => {
+    const painted = () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+    const from = performance.now();
+    log.scrollTop = 0;
+    await painted();
+    log.scrollTop = log.scrollHeight;
+    await painted();
+    return performance.now() - from;
+  });
+  expect(took).toBeLessThan(2000);
+});
+
 test("«Диалог» in the role tab's header brings the dialogue to the keyboard", async ({
   page,
 }) => {
