@@ -711,15 +711,16 @@ impl Manager {
             };
         }
         if let Some(left) = spare {
-            let waits = duty::kept_try_waits(
-                service,
-                &store.lock().expect("store poisoned"),
-                episode,
-                left,
-            )
-            .map_err(store_failure)?;
+            let (waits, changed) = {
+                let guard = store.lock().expect("store poisoned");
+                let waits =
+                    duty::kept_try_waits(service, &guard, episode, left).map_err(store_failure)?;
+                let account = guard.account(&left.account).map_err(store_failure)?;
+                (waits, account.as_ref().map(AccountRecord::changed_at))
+            };
             if let Some((reason, until)) = waits {
-                *seen = exact.seen;
+                // The wait is on that account: only what is read or changed of it after this wakes it.
+                *seen = changed;
                 return Ok(Attempt::Wait {
                     reason,
                     until,
