@@ -179,11 +179,10 @@ fn a_pm_starts_a_missing_or_waiting_lead_with_lead_rights() {
         assert_eq!(created["creation"]["state"], "done", "{created}");
         let project = &created["project"]["id"];
         let listed = owner.call("role.list", json!({"project_id":project}), None);
-        let before = listed["roles"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|role| role["key"] == "lead");
+        let roles = listed["roles"].as_array().unwrap();
+        let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+        assert_eq!(pm["control"]["set"], "pm", "{pm}");
+        let before = roles.iter().find(|role| role["key"] == "lead");
         assert_eq!(before.is_some(), waiting, "{listed}");
         if let Some(lead) = before {
             assert_eq!(lead["state"], "never_started", "{lead}");
@@ -193,7 +192,8 @@ fn a_pm_starts_a_missing_or_waiting_lead_with_lead_rights() {
         fs::write(&brief, "Lead the team.\n").unwrap();
         let started = cli_tab(
             &root,
-            "pm",
+            // The fixture uses Claude's --name, which is the role title.
+            pm["title"].as_str().unwrap(),
             &[
                 "role",
                 "start",
