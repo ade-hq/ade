@@ -952,7 +952,7 @@ impl Manager {
         store
             .lock()
             .expect("store poisoned")
-            .restore_failback(&session.id, left, revision)
+            .restore_failback("", left, revision)
             .map_err(store_failure)?;
         self.gates_due(account, next);
         Ok(())
