@@ -397,7 +397,7 @@ export function TerminalView(props: {
       const { fontSize } = terminalLook();
       terminal.options.fontSize = fontSize;
       const base = fit.proposeDimensions();
-      if (actionsOpen() || (!owner() && !ended())) {
+      if (actionsOpen() || !ended()) {
         let available = base;
         for (
           let font = fontSize;
