@@ -1,6 +1,7 @@
 //! The official Claude Code through the real core. ADE-721: the core asks it for the limits of an
 //! account on which no session runs, and no sign-in is lost by that (accounts.md 1.5 and 4.1).
 //! ADE-715: agents that stand at their limit go on with another account (accounts.md 5.2).
+//! ADE-741: so does an agent in the dialogue view, which runs a build of its own.
 //!
 //! Claude Code is the vendor's release, unchanged, and signs in with a made-up word. The service it
 //! talks to is the stand-in below: `api.anthropic.com` on loopback, with a certificate that
@@ -44,6 +45,8 @@ const KEPT: &str = "cachedUsageUtilization";
 const GIVEN: &str = "fetchedAtMs";
 /// The command with which a role of a team waits for its messages (tasks.md 3.3).
 const WAIT: &str = "ade event wait";
+/// The one build that the dialogue view runs (adapters.md 13.6).
+const PINNED: &str = include_str!("../runtime/claude-managed-version.txt");
 
 /// The one address that Claude Code asks, so all cases of a run share it. An account is known by
 /// the made-up word it signs in with.
@@ -80,6 +83,8 @@ struct Manner {
     renewal_waits: Duration,
     /// Whether the model opens the wait for messages when it is told to.
     opens_wait: bool,
+    /// Whether each turn is refused with a 429 while the windows are open.
+    refuses_turns: bool,
 }
 
 /// The word that renews a sign-in after that many renewals.
@@ -306,9 +311,14 @@ impl StandIn {
             println!("stand-in: a turn of {account:?} opens the wait: {opens_wait}");
             self.turns.lock().unwrap().push((account.clone(), messages));
         }
-        if self.is_used_up(account) {
+        let used_up = self.is_used_up(account);
+        if used_up || self.manner(account).refuses_turns {
             let wait = (self.reset - Utc::now()).num_seconds();
-            let headers = format!("{windows}retry-after: {wait}\r\n");
+            let headers = if used_up {
+                format!("{windows}retry-after: {wait}\r\n")
+            } else {
+                windows
+            };
             let error = json!({"type": "error", "error": {"type": "rate_limit_error",
                 "message": "This request would exceed your account's rate limit."}});
             let status = "429 Too Many Requests";
@@ -949,6 +959,84 @@ fn a_team_at_its_limit_goes_on_with_the_second_account() {
         };
         println!("the {set} has its wait open again: {how}");
     }
+}
+
+/// Puts the vendor's build where the core keeps the package of the dialogue view, as a download
+/// leaves it.
+fn keeps_dialogue_package(core: &Core) {
+    let version = std::env::var("VERSION").expect("VERSION is set by claude-real.yml");
+    assert_eq!(version, PINNED.trim(), "claude-real.yml names another pin");
+    let vendor = std::env::var("ADE_CLAUDE").unwrap();
+    let store = core.root.join("data/runtimes/claude-code");
+    let directory = "00000000-0000-4000-8000-000000000003";
+    let program = store
+        .join("packages")
+        .join(directory)
+        .join("package/claude");
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    if fs::hard_link(&vendor, &program).is_err() {
+        fs::copy(&vendor, &program).unwrap();
+    }
+    let package = json!({"version": version, "sha256": vec![0; 32], "download_bytes": 1,
+        "executable": "package/claude", "directory": directory});
+    let inventory = json!({"active": package, "previous": null, "staged": null});
+    fs::write(store.join("inventory.json"), inventory.to_string()).unwrap();
+}
+
+/// With `--print` Claude Code draws no status line, so its stream has to prove the limit. The
+/// outer status of its frame is the same for both agents, and only the window's own entry differs.
+#[test]
+#[ignore = "needs the official Claude Code build; claude-real.yml runs it"]
+fn dialogue_at_its_limit_goes_on_with_the_second_account_and_after_another_429_stays() {
+    let service = stand_in();
+    let mut core = core();
+    keeps_dialogue_package(&core);
+    let (first, _) = account(&mut core, "dialogue-first");
+    let (open, _) = account(&mut core, "dialogue-open");
+    let (second, second_home) = account(&mut core, "dialogue-second");
+    let then = given(&second_home) - TimeDelta::minutes(10).num_milliseconds();
+    change_kept(&second_home, |kept| kept[GIVEN] = json!(then));
+    let [moves, stays] = [("moves", &first), ("stays", &open)].map(|(name, id)| {
+        let project = team(&mut core, name, &[id, &second], &json!({}));
+        let args = json!({"project_id": project, "client": "claude_code", "managed": true,
+            "role": {"key": name, "title": name}, "account_id": id, "cwd": {"kind": "project"},
+            "control": {"set": "worker"}, "prompt": greeting(name)});
+        core.write("agent.start", args)["terminal"]["id"].clone()
+    });
+    for id in [&moves, &stays] {
+        core.until("the first turn is over", |core| rests(core, id, 1));
+    }
+
+    let refuses = Manner {
+        refuses_turns: true,
+        ..Manner::default()
+    };
+    service.treat("dialogue-open", refuses);
+    service.uses_up_window("dialogue-first");
+    for id in [&stays, &moves] {
+        let action = json!({"kind": "submit", "id": "00000000-0000-4000-8000-000000000004",
+            "text": "Go on"});
+        let args = json!({"terminal_id": id, "expect_generation": 1, "action": action});
+        core.read("dialogue.turn", args);
+    }
+    let heard = core.until("the agent has had its turn on the second account", |core| {
+        let heard = service.turns("dialogue-second", &greeting("moves"));
+        let tab = rests(core, &moves, 2)?;
+        assert_eq!(tab["accounts"][0]["account_id"], second, "{tab}");
+        assert_eq!(tab["limit_move"]["from_account_id"], first, "{tab}");
+        heard.into_iter().next()
+    });
+    let told = news(&heard);
+    assert!(told.contains("Cause: a limit"), "{told}");
+
+    // Its refusal is older than the one that has led to a move.
+    let tab = core.tab(&stays);
+    assert_eq!(tab["generation"], 1, "{tab}");
+    assert_eq!(tab["accounts"][0]["account_id"], open, "{tab}");
+    assert_eq!(tab["agent"]["state"], "at_limit", "{tab}");
+    assert_eq!(tab["agent"]["limit"]["kind"], "rate_limit", "{tab}");
+    let turns = service.turns("dialogue-second", &greeting("stays"));
+    assert!(turns.is_empty());
 }
 
 /// Both hold the same stop back: theirs with exit code 2, ours with a line for the agent
