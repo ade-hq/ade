@@ -4098,6 +4098,10 @@ export const en = {
       existingHint: "A folder with a Git repository on this computer",
       path: "Repository folder",
       pathError: "Enter the repository folder.",
+      deferStart: {
+        button: "Create without starting the agent",
+        hint: "Start the agent later, once you have added an account.",
+      },
       clone: "Clone from a URL",
       cloneHint: "Git repository over HTTPS or SSH",
       url: "Repository URL",

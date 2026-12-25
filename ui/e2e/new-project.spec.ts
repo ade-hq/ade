@@ -102,6 +102,8 @@ const legacy: Common_Project = {
 interface Scenario {
   noAccounts?: boolean;
   waitingSingle?: boolean;
+  desktopFolder?: string;
+  desktopFrame?: boolean;
   /**
    * The first start fails: the account signed out (projects.md 7.3), or the
    * client is not installed.
@@ -195,6 +197,7 @@ function coreBridge(setup: Setup) {
   const stopped = new Map<string, () => void>();
   const requests: Request[] = [];
   let found: "none" | "empty_dir" = "none";
+  let folderChoice = scenario.desktopFolder ?? null;
   let failStart = scenario.failStart ?? null;
   let failRegister = Boolean(scenario.failRegister);
   let planChanged = Boolean(scenario.planChanged);
@@ -834,13 +837,25 @@ function coreBridge(setup: Setup) {
     const args = frame.args as Record<string, unknown>;
     switch (frame.op) {
       case "agent.start": {
+        if (!scenario.noAccounts) return refusal("unsupported");
         const key = (args.role as { key: string }).key;
         const creation = [...creations.values()].find(
           (item) => item.project_id === args.project_id,
         );
         const plan = creation && plans.get(creation.id);
         if (!creation || !plan) return refusal("not_found");
-        startRole(creation, plan, key);
+        startRole(
+          creation,
+          {
+            ...plan,
+            roles: plan.roles.map((role) =>
+              role.key === key
+                ? { ...role, account_id: String(args.account_id) }
+                : role,
+            ),
+          },
+          key,
+        );
         return {
           ok: true,
           body: {
@@ -905,7 +920,9 @@ function coreBridge(setup: Setup) {
             },
             {
               step: "start",
-              state: "pending",
+              state: plan.roles.some((role) => role.start === "now")
+                ? "pending"
+                : "skipped",
               items: plan.roles
                 .filter((role) => role.start === "now")
                 .map((role) => ({ key: role.key, state: "pending" })),
@@ -1001,6 +1018,15 @@ function coreBridge(setup: Setup) {
     : undefined;
   Object.assign(window, {
     isTauri: true,
+    ...(scenario.desktopFolder || scenario.desktopFrame
+      ? {
+          __ADE_DESKTOP__: {
+            locale: "ru-RU",
+            ownFrame: true,
+            editorSupported: true,
+          },
+        }
+      : {}),
     ADE_REQUESTS: requests,
     ADE_ADD_ACCOUNT: (account: Common_Account) => {
       accounts.push(account);
@@ -1048,6 +1074,11 @@ function coreBridge(setup: Setup) {
       },
       async invoke(command: string, args: unknown) {
         switch (command) {
+          case "plugin:dialog|open": {
+            const path = folderChoice;
+            folderChoice = null;
+            return path;
+          }
           case "core_open":
             await seeded;
             if (offline) throw new Error("the core is not reachable");
@@ -1247,6 +1278,25 @@ function coreBridge(setup: Setup) {
                 break;
               case "account.list":
                 reply({ accounts });
+                break;
+              case "account.detect":
+                if (scenario.noAccounts) {
+                  reply({
+                    clients: [
+                      {
+                        client: "claude_code",
+                        installed: true,
+                        program: "/usr/bin/claude",
+                        version: null,
+                        home_variable: "CLAUDE_CONFIG_DIR",
+                        default_home: "/home/owner/.claude",
+                        multi_account: true,
+                        checked_at: at,
+                      },
+                    ],
+                    candidates: [],
+                  });
+                } else answer(frame.id, refusal("unsupported"));
                 break;
               case "account.resolve": {
                 if (!scenario.noAccounts) {
@@ -1592,7 +1642,28 @@ test("@chromium a team created without an account still defers starts after Cont
     }),
   ).toBeVisible();
   expect(await sent(page, "agent.start")).toHaveLength(0);
+  await addFixtureAccount(page);
+  await agentsPanel(page)
+    .getByRole("button", { name: "Запустить «ПМ»", exact: true })
+    .click();
+  await expect
+    .poll(async () => (await sent(page, "agent.start"))[0]?.args)
+    .toMatchObject({
+      role: { key: "pm", title: "ПМ" },
+      client: "claude_code",
+      account_id: work,
+    });
 });
+
+async function addFixtureAccount(page: Page) {
+  await page.evaluate((added) => {
+    (
+      window as unknown as {
+        ADE_ADD_ACCOUNT: (account: Common_Account) => void;
+      }
+    ).ADE_ADD_ACCOUNT(added);
+  }, account);
+}
 
 test("@chromium a saved single agent starts from its project after adding an account", async ({
   page,
@@ -1603,20 +1674,22 @@ test("@chromium a saved single agent starts from its project after adding an acc
     .getByRole("link", { name: "Waiting", exact: true })
     .click();
   const card = page.locator(".single-agent-card");
-  await expect(
-    card.getByRole("button", { name: "Добавить аккаунт", exact: true }),
-  ).toBeVisible();
+  const addAccount = card.getByRole("button", {
+    name: "Добавить аккаунт",
+    exact: true,
+  });
+  await expect(addAccount).toBeVisible();
   await expect(card).toContainText("Sonnet");
-  await page.evaluate((added) => {
-    (
-      window as unknown as {
-        ADE_ADD_ACCOUNT: (account: Common_Account) => void;
-      }
-    ).ADE_ADD_ACCOUNT(added);
-  }, account);
+  await addAccount.click();
+  await expect(card.locator(".wizard-setup")).toBeVisible();
+  await addFixtureAccount(page);
+  await expect(card.locator(".wizard-setup")).toHaveCount(0);
   await card
     .getByRole("button", { name: "Запустить «Agent»", exact: true })
     .click();
+  await expect
+    .poll(async () => (await sent(page, "agent.start")).length)
+    .toBe(1);
   const [launch] = await sent(page, "agent.start");
   expect(launch?.args).toMatchObject({
     role: { key: "agent", title: "Agent" },
@@ -1625,6 +1698,94 @@ test("@chromium a saved single agent starts from its project after adding an acc
     account_id: work,
   });
   expect(launch?.args).not.toHaveProperty("prompt");
+});
+
+test("@chromium the wizard chooses an existing folder and keeps it when the dialog is closed", async ({
+  page,
+}) => {
+  const folder = "/home/owner/project/Keep this folder";
+  await openCore(page, 1440, { desktopFolder: folder });
+  await start(page);
+  const box = wizard(page);
+  await box.getByLabel("Название", { exact: true }).fill("Keep this folder");
+  await next(page);
+  await box.getByRole("radio", { name: /Уже есть репозиторий/ }).check();
+  const choose = box.getByRole("button", { name: "Выбрать…", exact: true });
+  const path = box.getByLabel("Папка репозитория", { exact: true });
+  await choose.click();
+  await expect(path).toHaveValue(folder);
+  await choose.click();
+  await expect(path).toHaveValue(folder);
+  await path.fill("/home/owner/project/typed");
+  await next(page);
+  await next(page);
+  await expect
+    .poll(async () => (await sent(page, "project.plan")).at(-1)?.args.args)
+    .toMatchObject({
+      code: { kind: "folder", path: "/home/owner/project/typed" },
+    });
+});
+
+test("@webkit the deferred plan can be reviewed from the keyboard and fits the project frames", async ({
+  context,
+}, info) => {
+  // The PM needs the same state at these sizes and in both interface languages.
+  for (const { width, height, language, desktopFrame } of [
+    { width: 1440, height: 900, language: "ru", desktopFrame: false },
+    { width: 390, height: 844, language: "ru", desktopFrame: false },
+    { width: 800, height: 600, language: "ru", desktopFrame: true },
+    { width: 1440, height: 900, language: "en", desktopFrame: false },
+  ] as const) {
+    const page = await context.newPage();
+    const { button, box, words } = await openSingleAgent(
+      page,
+      language,
+      width,
+      false,
+      { noAccounts: true, desktopFrame },
+    );
+    await page.setViewportSize({ width, height });
+    const defer = button(
+      language === "ru"
+        ? "Создать без запуска агента"
+        : "Create without starting the agent",
+    );
+    const frame = async (stage: string) => {
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
+      expect
+        .soft(
+          await horizontalOverflow(page),
+          `${stage} ${language} ${width}x${height}`,
+        )
+        .toEqual([]);
+      await shot(page, {
+        path: info.outputPath(
+          `ade-767-${language}-${width}x${height}-${stage}.png`,
+        ),
+        animations: "disabled",
+      });
+    };
+    await button(words.next).click();
+    await expect(defer).toBeVisible();
+    await defer.scrollIntoViewIfNeeded();
+    await frame("plan");
+    await defer.press("Enter");
+    const create = button(language === "ru" ? "Да, создать" : "Yes, create");
+    await expect(create).toBeEnabled();
+    await expect(box.locator(".wizard-writes h4")).toBeFocused();
+    await create.click();
+    await expect(page.locator("#project-title")).toHaveText("Shop");
+    const setup = page.locator(".single-agent-card").getByRole("button", {
+      name: language === "ru" ? "Добавить аккаунт" : "Add an account",
+      exact: true,
+    });
+    await expect(setup).toBeVisible();
+    await setup.scrollIntoViewIfNeeded();
+    await frame("project");
+    await page.close();
+  }
 });
 
 /** The first three steps with their answers, up to the plan. */

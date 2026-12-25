@@ -10,7 +10,7 @@ import {
   setLanguage,
   type Language,
 } from "../strings";
-import { draftArgs, problemText, roleDetail } from "./creation";
+import { canDeferStarts, draftArgs, problemText, roleDetail } from "./creation";
 import { emptyDraft, newPick, type AddedRole, type Draft } from "./draft";
 
 /** Solid applies a write at its next flush; the window reaches it by itself. */
@@ -38,6 +38,72 @@ const prompts = (patch: Partial<Draft>, control = true) =>
     { ...emptyDraft, title: "Shop", folder: "shop", ...patch },
     control,
   ).roles.map((role) => role.prompt);
+
+test("deferring creation changes only which roles start", () => {
+  const agents = {
+    ...emptyDraft.agents,
+    agent: {
+      ...newPick(),
+      client: "codex" as const,
+      model: "gpt-5.5",
+      prompt: "My introduction",
+    },
+    pm: { ...newPick(), model: "sonnet", prompt: "My first task" },
+  };
+  for (const mode of ["single", "team"] as const) {
+    for (const code of ["new", "clone", "existing"] as const) {
+      const draft = {
+        ...emptyDraft,
+        mode,
+        code,
+        agents,
+        source: "/project/existing",
+        cloneUrl: "https://example.invalid/source.git",
+        added: [added("reviewer")],
+      };
+      const usual = draftArgs(draft, true);
+      const deferred = draftArgs({ ...draft, deferStart: true }, true);
+      expect(usual.roles[0]?.start).toBe("now");
+      expect(deferred).toEqual({
+        ...usual,
+        roles: usual.roles.map((role) => ({ ...role, start: "later" })),
+      });
+    }
+  }
+});
+
+test("only account and installation problems for a role starting now allow deferral", () => {
+  const roles = [
+    {
+      key: "pm",
+      title: "PM",
+      client: "claude_code",
+      account_id: null,
+      start: "now",
+    },
+  ] as const;
+  for (const code of [
+    "no_account",
+    "account_unusable",
+    "client_not_installed",
+  ]) {
+    const problem = { code, pointer: "/roles/0/account_id", details: {} };
+    expect(canDeferStarts({ problems: [problem], roles: [...roles] })).toBe(
+      true,
+    );
+    for (const blocker of [
+      "project_key_taken",
+      "folder_not_empty",
+      "unavailable",
+    ])
+      expect(
+        canDeferStarts({
+          problems: [problem, { code: blocker, details: {} }],
+          roles: [...roles],
+        }),
+      ).toBe(false);
+  }
+});
 
 test("each kind of role gets its introduction in the interface's language", () => {
   for (const chosen of languages) {

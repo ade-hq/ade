@@ -49,6 +49,7 @@ import { createAnswerView, ErrorMessage, PressNote } from "./parts";
 import { rosterModel } from "./roster-model";
 import { teamAround } from "./sent-role";
 import { StartError } from "./StartError";
+import { SavedRoleStart } from "./SavedRoleStart";
 import { createWaitingLaunch, type WaitingLaunch } from "./waiting-launch";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
@@ -275,6 +276,8 @@ function WaitingRow(props: {
   controls: ProjectTerminalActions;
   role: Common_AdapterRole;
   launch: WaitingLaunch;
+  savedPm: boolean;
+  open: boolean;
 }) {
   const nameId = createUniqueId();
   const modelId = createUniqueId();
@@ -315,18 +318,27 @@ function WaitingRow(props: {
           class="agent-row-model"
           {...modelIdAttributes(launch.pair()?.model)}
         >
-          <Show when={launch.pair()?.client} fallback={launch.model()}>
-            {(client) => (
-              <ClientName client={client()}>{launch.model()}</ClientName>
-            )}
+          <Show
+            when={props.savedPm}
+            fallback={
+              <Show when={launch.pair()?.client} fallback={launch.model()}>
+                {(client) => (
+                  <ClientName client={client()}>{launch.model()}</ClientName>
+                )}
+              </Show>
+            }
+          >
+            <ClientName client={props.role.client}>
+              {rosterModel(props.role)}
+            </ClientName>
           </Show>
         </span>
         <span
           class="agent-row-account"
-          data-paused={launch.wholeRow() ? "" : undefined}
-          title={launch.line()}
+          data-paused={!props.savedPm && launch.wholeRow() ? "" : undefined}
+          title={props.savedPm ? undefined : launch.line()}
         >
-          {launch.line()}
+          {props.savedPm ? live.accountAtLaunch : launch.line()}
         </span>
         <span class="agent-row-state">
           <span class="agent-state" data-tone="muted">
@@ -336,19 +348,22 @@ function WaitingRow(props: {
         </span>
       </span>
       <span class="agent-row-actions">
-        <button
-          type="button"
-          class="ov-button"
-          disabled={props.controls.busy()}
-          // The way to the role focuses this button once, maybe before the
-          // name is in, and a disabled one takes no focus.
-          aria-disabled={naming() ? "true" : undefined}
-          aria-busy={naming() ? "true" : undefined}
-          aria-label={live.start(title())}
-          onClick={start}
-        >
-          {live.startShort}
-        </button>
+        <Show when={!props.savedPm}>
+          <button
+            type="button"
+            class="ov-button"
+            data-waiting-start=""
+            disabled={props.controls.busy()}
+            // The way to the role focuses this button once, maybe before the
+            // name is in, and a disabled one takes no focus.
+            aria-disabled={naming() ? "true" : undefined}
+            aria-busy={naming() ? "true" : undefined}
+            aria-label={live.start(title())}
+            onClick={start}
+          >
+            {live.startShort}
+          </button>
+        </Show>
         <button
           type="button"
           class="ov-button"
@@ -363,6 +378,13 @@ function WaitingRow(props: {
           {live.removeShort}
         </button>
       </span>
+      <Show when={props.savedPm}>
+        <SavedRoleStart
+          controls={props.controls}
+          role={props.role}
+          open={props.open}
+        />
+      </Show>
       <Show when={launch.pair()?.model}>
         {(model) => (
           <span id={modelId} hidden>
@@ -543,6 +565,7 @@ function RoleTaskLine(props: { task: RoleTask }) {
 export function CoreRoster(props: {
   controls: ProjectTerminalActions;
   roster: CoreProjectRoster;
+  open: boolean;
   sandbox?: true;
   adoption: RoleAdoption;
   /** Brings the role's terminal into view. */
@@ -705,6 +728,8 @@ export function CoreRoster(props: {
                       controls={controls}
                       role={item()}
                       launch={launch}
+                      savedPm={item().key === "pm"}
+                      open={props.open}
                     />
                     <WaitingRowQuestion
                       controls={controls}
