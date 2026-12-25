@@ -227,6 +227,9 @@ pub(super) struct Managed {
 
 impl Managed {
     pub(super) fn new(platform: &Platform) -> Option<Self> {
+        if host_os() != HostOs::Linux {
+            return None;
+        }
         reviewed_pin().map(|pin| Self::with_pin(platform, pin))
     }
 
