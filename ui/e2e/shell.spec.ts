@@ -1177,8 +1177,26 @@ for (const width of [320, 390, 768, 1440]) {
               ),
             };
           };
+          // ADE-851: what the card's line has left when the branch and the
+          // state stand on one; below zero, they do not both fit.
+          const spare = () => {
+            const row = item.querySelector<HTMLElement>(".project-item-line")!;
+            const branch = row.querySelector<HTMLElement>(
+              ".project-item-branch",
+            )!;
+            const state = row.querySelector<HTMLElement>(
+              ".project-item-agent",
+            )!;
+            return (
+              row.clientWidth -
+              branch.scrollWidth -
+              Number.parseFloat(getComputedStyle(row).columnGap) -
+              state.getBoundingClientRect().width
+            );
+          };
           return {
             name: item.querySelector(".project-item-name")?.textContent ?? "",
+            spare: spare(),
             height: Math.round(item.getBoundingClientRect().height * 2) / 2,
             nameLines: line(".project-item-name")?.lines,
             // ADE-73 (d): the branch and agent line took the path's place.
@@ -1187,31 +1205,33 @@ for (const width of [320, 390, 768, 1440]) {
           };
         }),
       );
-      // ADE-622: the narrowest column gives a long state more lines, and none of
-      // it is cut. Cards with as many lines keep one height.
-      const wraps = width !== 390;
-      const heights = new Set(rows.map((row) => row.height));
+      // ADE-622: a long state takes more lines, and none of it is cut. Cards
+      // with as many lines keep one height (ADE-851: at every width).
       const lines = new Set(rows.map((row) => row.agentLines));
       const sizes = new Set(
         rows.map((row) => `${String(row.agentLines)}: ${String(row.height)}`),
       );
       expect(
-        [...(wraps ? sizes : heights)],
+        [...sizes],
         `card heights: ${rows.map((row) => `${row.name}=${row.height}`).join(", ")}`,
-      ).toHaveLength(wraps ? lines.size : 1);
-      if (wraps) {
-        const drawn = await drawnCards(list.locator(".project-item"));
-        expect(drawn.filter(({ cut }) => cut.length)).toEqual([]);
-      }
+      ).toHaveLength(lines.size);
+      const drawn = await drawnCards(list.locator(".project-item"));
+      expect(drawn.filter(({ cut }) => cut.length)).toEqual([]);
       expect(
-        rows.filter(
-          (row) =>
-            row.nameLines !== 1 ||
-            (!wraps && row.agentLines !== 1) ||
-            row.countLines !== 1,
-        ),
+        rows.filter((row) => row.nameLines !== 1 || row.countLines !== 1),
         "rows with a line that is not exactly one line",
       ).toEqual([]);
+      // ADE-851: no card takes a second line without need. A pixel is left
+      // for the rounding of the two widths.
+      expect(
+        rows.filter((row) => row.agentLines! > 1 && row.spare >= 1),
+        "cards with room for branch and state on one line, drawn on more",
+      ).toEqual([]);
+      if (width === 390)
+        expect(
+          rows.filter((row) => row.agentLines! > 2),
+          "cards of more than two lines",
+        ).toEqual([]);
 
       // ADE-73 (d): the card names the branch and the agent; the whole
       // path, however long, is in its tooltip.
