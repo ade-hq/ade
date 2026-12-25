@@ -956,6 +956,33 @@ fn a_model_that_the_adapter_cannot_use_is_an_argument_error_and_changes_nothing(
 }
 
 #[test]
+fn stop_and_cancel_install_with_nothing_running_change_nothing() {
+    let fixture = Fixture::new();
+    // A row that the host refuses (step 2) and a row without GPU evidence (step 3).
+    let refusing = linux(HostPrerequisites {
+        amdgpu: false,
+        ..ALL_PRESENT
+    });
+    for (engine, backend) in [
+        (ServingEngine::Vllm, EngineBackend::Rocm),
+        (ServingEngine::Strata, EngineBackend::Hip),
+    ] {
+        fixture
+            .send(&refusing, engine, backend, EngineCommand::Stop)
+            .unwrap();
+        let slot = fixture.settled(engine);
+        assert_eq!(slot.failure, None);
+        assert_eq!(slot.process, EngineProcess::Stopped);
+        let files = fixture.files();
+        fixture
+            .send(&refusing, engine, backend, EngineCommand::CancelInstall)
+            .unwrap();
+        untouched(&fixture.slot(engine));
+        assert_eq!(fixture.files(), files);
+    }
+}
+
+#[test]
 fn stop_and_cancel_install_pass_the_refusing_steps_and_reach_the_adapter() {
     // A row that the host refuses (step 2) and a row without GPU evidence (step 3).
     let refusing = linux(HostPrerequisites {
