@@ -65,6 +65,7 @@ With `limit_reset` two rules join these. A limit in a managed dialogue does not 
 | Place | Russian | English |
 | --- | --- | --- |
 | Overview row | «{role}: попытка после сброса лимита не удалась, запустите агента» | "{role}: the try after the limit reset failed, start the agent" |
+| Project card | «попытка не удалась, запустите агента» | "the try failed, start the agent" |
 
 `unread` is the last reason, so the person sees first what else holds the agent. The letter is one that its role has not taken (`queued`, tasks.md 3.2), from whomever. "Nothing will wake it" is known by the client's way to hear of mail (tasks.md 3.3):
 

@@ -4499,6 +4499,7 @@ export const en = {
         start_unconfirmed: "start not confirmed",
         resumed_idle: "session resumed, needs a message",
         limit_reset: "limit reset, needs a message",
+        try_failed: "the try failed, start the agent",
         unread: "has unread messages",
       },
     },
