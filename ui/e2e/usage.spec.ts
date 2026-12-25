@@ -1048,6 +1048,11 @@ type Bridge = {
     reading: Common_usage_limits_result["accounts"][number]["reading"],
     why?: Common_usage_limits_result["accounts"][number]["qwen_console_why"],
   ) => void;
+  /** The core stored another answer for the account, and says so. */
+  accountReading: (
+    accountId: string,
+    reading: Common_usage_limits_result["accounts"][number]["reading"],
+  ) => void;
 };
 
 /** The core's side of the desktop bridge, in the page before the app loads. */
@@ -1151,6 +1156,16 @@ function coreBridge(setup: Setup) {
       else row.qwen_console_why = why;
       bridge.emit("accounts", "account.updated", {
         account: setup.accounts.find(({ id }) => id === row.account_id),
+      });
+    },
+    accountReading(accountId, reading) {
+      const row = setup.limits.accounts.find(
+        (item) => item.account_id === accountId,
+      );
+      if (!row) throw new Error("Missing account fixture");
+      row.reading = reading;
+      bridge.emit("accounts", "account.updated", {
+        account: setup.accounts.find(({ id }) => id === accountId),
       });
     },
   };
@@ -3460,4 +3475,204 @@ test.describe("«Расход» without spend at 1440", () => {
     await expect(pressed(page, "Разбивка")).toHaveText("По моделям");
     expect(await top()).toBe(before);
   });
+});
+
+/** ADE-849: an OpenCode account in each of its states, and a Claude account just signed in. */
+function openCodeFixture() {
+  const rows = (
+    [
+      ["1", "open_code2", "OpenCode 1", "prepaid"],
+      ["2", "open_code2", "OpenCode 2", "api_key"],
+      ["3", "open_code2", "OpenCode 3", "subscription"],
+      ["4", "open_code2", "OpenCode 4", "subscription"],
+      ["5", "claude_code", "Claude Code 1", "subscription"],
+    ] as const
+  ).map(
+    ([
+      suffix,
+      client,
+      label,
+      kind,
+    ]): Common_usage_limits_result["accounts"][number] => ({
+      account_id: `01a254bc-f780-7004-8004-13300000084${suffix}`,
+      client,
+      label,
+      kind,
+      is_default: false,
+      sign_in: "configured",
+      place: "saved",
+      projects: [],
+      reading: { state: "none", why: "no_reading" },
+    }),
+  );
+  const [waiting, none, shown, unread, claude] = rows;
+  if (!waiting || !none || !shown || !unread || !claude)
+    throw new Error("Missing account fixture");
+  const windows: Extract<
+    Common_usage_limits_result["accounts"][number]["reading"],
+    { windows: unknown }
+  > = {
+    state: "fresh",
+    source: "open_code2_console",
+    read_at: now,
+    completeness: "unknown",
+    headline: "OpenCode Go weekly",
+    windows: [
+      {
+        name: "OpenCode Go weekly",
+        class: "other",
+        state: "current",
+        used_percent: 25,
+        reached: false,
+        resets_at: null,
+        window_minutes: null,
+        ends_at: null,
+        ends_by: "none",
+      },
+    ],
+  };
+  none.reading = { state: "none", why: "opencode_no_windows" };
+  shown.reading = windows;
+  unread.reading = {
+    state: "empty",
+    source: "open_code2_console",
+    read_at: now,
+  };
+  return {
+    waiting,
+    none,
+    shown,
+    unread,
+    claude,
+    windows,
+    setup: {
+      accounts: rows.map((row) =>
+        account(row.account_id, row.client, row.label),
+      ),
+      limits: { ...limits, accounts: rows },
+    },
+  };
+}
+
+test.describe("the limits of an OpenCode account at 390px", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test(
+    "say which state it is in, and follow it without a reload",
+    {
+      tag: "@nightly-webkit",
+      annotation: {
+        type: "why-engines",
+        description:
+          "Words and reads are behaviour, checked in Chromium on the branch; a person sees them, so WebKit runs it at night.",
+      },
+    },
+    async ({ page }, info) => {
+      const { waiting, none, shown, unread, claude, windows, setup } =
+        openCodeFixture();
+      const noLimits = "OpenCode не сообщает лимиты этого аккаунта.";
+      const second =
+        "Так бывает, если оплата идёт с баланса, модель бесплатная или вход выполнен у другого провайдера.";
+      // One bridge serves «Лимиты» and, after them, the project's card.
+      const fixture = overviewFixture();
+      await openCore(page, "section=limits", {
+        ...fixture,
+        ...setup,
+        terminals: [],
+        roles: [],
+      });
+      const row = ({ account_id }: { account_id: string }) =>
+        page.locator(`[data-account="${account_id}"]`);
+      await expect(row(waiting)).toContainText(
+        "Лимиты появятся после запуска агента",
+      );
+      await expect(row(none)).toContainText(noLimits);
+      await expect(row(none)).not.toContainText(second);
+      await expect(row(shown)).toContainText(/25\s?%/);
+      await expect(row(unread)).toContainText(
+        "Не удалось прочитать лимиты OpenCode",
+      );
+      await expect(row(claude)).toContainText(
+        "Ожидается первое чтение лимитов",
+      );
+      const reads = async () =>
+        (await asked(page, "account.read_limits")).map(
+          (args) => args.account_id,
+        );
+      await expect.poll(async () => (await reads()).length).toBe(4);
+      await capture(page, info, "ade-849-states");
+      // At 1440 both sentences fit the table's cell, so both stand there.
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await expect(row(none)).toContainText(`${noLimits} ${second}`);
+      await capture(page, info, "ade-849-states");
+      await page.setViewportSize({ width: 800, height: 900 });
+      await capture(page, info, "ade-849-states");
+      await page.setViewportSize({ width: 390, height: 844 });
+
+      await opener(row(none)).click();
+      await expect(page.locator(".usage-account-detail")).toContainText(second);
+      await capture(page, info, "ade-849-no-limits-open");
+
+      // The account's first agent starts under the open page.
+      const [started] = fixture.terminals ?? [];
+      if (!started?.agent) throw new Error("Missing terminal fixture");
+      const terminal: Common_Terminal = {
+        ...started,
+        state: "starting",
+        exit: null,
+        accounts: [
+          {
+            client: "open_code2",
+            account_id: waiting.account_id,
+            resolved_by: "role",
+          },
+        ],
+      };
+      await emit(page, "terminals", "terminal.added", { terminal });
+      const running = { ...terminal, state: "running" as const };
+      await emit(page, "terminals", "terminal.updated", { terminal: running });
+      await expect.poll(async () => (await reads()).length).toBe(5);
+      expect((await reads()).at(-1)).toBe(waiting.account_id);
+      // Another word of the same agent asks nothing more.
+      await emit(page, "terminals", "terminal.updated", {
+        terminal: { ...running, title: "OpenCode" },
+      });
+
+      // What the core then stores reaches the row by itself.
+      const stored = (
+        ...args: Parameters<Bridge["accountReading"]>
+      ): Promise<void> =>
+        page.evaluate((next) => {
+          (
+            window as unknown as { ADE_BRIDGE: Bridge }
+          ).ADE_BRIDGE.accountReading(...next);
+        }, args);
+      await stored(waiting.account_id, {
+        state: "none",
+        why: "opencode_no_windows",
+      });
+      await expect(row(waiting)).toContainText(noLimits);
+      await stored(waiting.account_id, windows);
+      await expect(row(waiting)).toContainText(/25\s?%/);
+      // The server stops answering: the last windows stay with their time.
+      await stored(waiting.account_id, { ...windows, no_new_data: true });
+      await opener(row(waiting)).click();
+      await expect(page.locator(".usage-account-detail")).toContainText(
+        "новых данных нет",
+      );
+      await expect(row(waiting)).toContainText(/25\s?%/);
+      expect(await reads()).toHaveLength(5);
+
+      // The project's card says the first sentence alone.
+      await page.goto(`/?project=${projectId}`);
+      const card = page.getByRole("region", { name: "Лимиты проекта" });
+      await card.getByRole("button", { name: "Показать все (5)" }).click();
+      await expect(row(none)).toContainText(noLimits);
+      await expect(row(none)).not.toContainText(second);
+      await expect(row(waiting)).toContainText(
+        "Лимиты появятся после запуска агента",
+      );
+      await capture(page, info, "ade-849-card");
+    },
+  );
 });

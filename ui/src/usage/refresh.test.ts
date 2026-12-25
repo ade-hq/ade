@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Common_Terminal, Wire } from "../ipc/wire.generated";
 import {
   RETRY_MS,
+  createAgentReads,
   createDeadline,
   createLedgerRule,
   createLimitsRule,
@@ -292,5 +293,60 @@ describe("the reads", () => {
     expect(readBar(account(none("quota_only"), "qwen_code"))).toBe(
       "quota_only",
     );
+  });
+});
+
+describe("an agent that starts under an open view", () => {
+  const waiting = account({ state: "none", why: "no_reading" }, "open_code2");
+  const result = (...accounts: LimitsAccount[]) =>
+    ({ accounts }) as unknown as LimitsResult;
+  const runs = (fields: object = {}) =>
+    event("terminal.updated", {
+      terminal: terminal({
+        project_id: "project",
+        accounts: [{ client: "open_code2", account_id: "one" }],
+        ...fields,
+      }),
+    });
+
+  test("is asked about once, for the account it runs on", () => {
+    const reads = createAgentReads();
+    reads.seed([]);
+    expect(
+      reads.accounts(runs({ state: "starting" }), result(waiting), null),
+    ).toEqual([]);
+    expect(reads.accounts(runs(), result(waiting), null)).toEqual(["one"]);
+    expect(reads.accounts(runs(), result(waiting), null)).toEqual([]);
+    expect(
+      reads.accounts(runs({ generation: 2 }), result(waiting), null),
+    ).toEqual(["one"]);
+  });
+
+  test("is not asked about where the answer is known or no agent is new", () => {
+    const answered = account(
+      { state: "none", why: "opencode_no_windows" },
+      "open_code2",
+    );
+    const ask = (
+      terminalFields: object,
+      shown: LimitsAccount,
+      projectId: string | null = null,
+    ) =>
+      createAgentReads().accounts(
+        runs(terminalFields),
+        result(shown),
+        projectId,
+      );
+    expect(ask({}, answered)).toEqual([]);
+    expect(
+      ask({}, account({ state: "none", why: "no_reading" }, "claude_code")),
+    ).toEqual([]);
+    expect(ask({ accounts: [] }, waiting)).toEqual([]);
+    expect(ask({ agent: undefined }, waiting)).toEqual([]);
+    expect(ask({}, waiting, "another")).toEqual([]);
+    expect(ask({}, waiting, "project")).toEqual(["one"]);
+    const seeded = createAgentReads();
+    seeded.seed([terminal({})]);
+    expect(seeded.accounts(runs(), result(waiting), null)).toEqual([]);
   });
 });

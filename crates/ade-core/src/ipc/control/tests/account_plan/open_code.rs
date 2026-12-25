@@ -1,5 +1,12 @@
 //! What the replacement of an OpenCode role says before it starts (adapters.md 6.8). OpenCode keeps
 //! a session in the database of the account's home, so there is no file for ADE to look for.
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::{Ipv4Addr, TcpListener},
+    sync::{Arc, Mutex},
+    thread,
+};
+
 use super::{
     role_profile::start_args,
     unknown_cost::{MODEL, fake_opencode_with},
@@ -195,4 +202,223 @@ async fn a_key_typed_in_the_tab_counts_and_the_account_stays_metered() {
         assert_eq!(account["kind"], kind, "{account}");
         assert_eq!(row(&limits, "account_id")["metered"], true, "{kind}");
     }
+}
+
+/// A stand-in for the private server of a running OpenCode tab, for the question about limits.
+struct LimitsServer {
+    /// The status and the `data` of the next answers.
+    says: Arc<Mutex<(&'static str, Value)>>,
+    asked: Arc<AtomicUsize>,
+}
+
+impl LimitsServer {
+    fn start(core: &Core, terminal: &str) -> Self {
+        let cwd = core.root.path().canonicalize().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let says = Arc::new(Mutex::new(("200 OK", Value::Null)));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (answers, count, directory) = (Arc::clone(&says), Arc::clone(&asked), cwd.clone());
+        thread::spawn(move || {
+            // The events' connections stay open.
+            let mut kept = Vec::new();
+            for stream in listener.incoming() {
+                let mut request = BufReader::new(stream.unwrap());
+                let mut line = String::new();
+                if request.read_line(&mut line).unwrap_or_default() == 0 {
+                    continue;
+                }
+                let target = line.split_ascii_whitespace().nth(1).unwrap_or_default();
+                let route = target.split('?').next().unwrap_or_default().to_owned();
+                while line != "\r\n" {
+                    line.clear();
+                    if request.read_line(&mut line).unwrap_or_default() == 0 {
+                        break;
+                    }
+                }
+                let mut stream = request.into_inner();
+                if route == "/api/event" {
+                    let ready = "data: {\"type\":\"server.connected\",\"data\":{}}\n\n";
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{ready}\r\n",
+                        ready.len()
+                    );
+                    kept.push(stream);
+                    continue;
+                }
+                let (status, body) = if route == "/api/experimental/usage/limits" {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let (status, data) = answers.lock().unwrap().clone();
+                    let body = json!({"location":{"directory":&directory}, "data":data});
+                    (status, body.to_string())
+                } else {
+                    ("404 Not Found", String::new())
+                };
+                // The core may have gone meanwhile.
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        crate::pty::tests_hook::follow_server(&core.service().pty, terminal, &url, cwd);
+        Self { says, asked }
+    }
+
+    fn answers(&self, status: &'static str, data: Value) {
+        *self.says.lock().unwrap() = (status, data);
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+/// The answer of a Console workspace with a Go allowance and no budget.
+fn go_allowance(percent: u8, resets_in_ms: i64) -> Value {
+    let meter = json!({"percent":percent, "limited":false,
+        "resetsAt":crate::supervisor::now() + resets_in_ms});
+    json!({"workspace":{"id":"wrk_fixture"}, "budgets":[],
+        "go":{"rolling":meter, "weekly":meter, "monthly":meter}})
+}
+
+/// Asks the core to read the account, then gives what «Лимиты» gets for it.
+async fn read_reading(owner: &mut Client, account: &str) -> Value {
+    let read = owner
+        .req("account.read_limits", json!({"account_id":account}))
+        .await;
+    ok(&read);
+    shown_reading(owner, account).await
+}
+
+async fn shown_reading(owner: &mut Client, account: &str) -> Value {
+    let limits = owner.req("usage.limits", json!({})).await;
+    let mut accounts = ok(&limits)["accounts"].as_array().unwrap().iter();
+    let row = accounts.find(|row| row["account_id"] == account);
+    row.unwrap()["reading"].clone()
+}
+
+/// Event: the person adds an OpenCode account, opens «Лимиты», starts an agent that pays from a
+/// balance or with a free model, and looks again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opencode_server_without_a_plan_says_that_it_reports_no_limits() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let response = owner
+        .mutation("agent.start", start_args(&pair, "worker"), Uuid::now_v7())
+        .await;
+    let started = ok(&response).clone();
+    let launch = last_launch(&core);
+    let _peer = verified_claude(&core, &started["terminal"], &launch, false).await;
+    on_opencode(&core, &started, &pair);
+    core.db()
+        .execute("DELETE FROM account_readings", [])
+        .unwrap();
+    let account = pair.first.id.as_str();
+
+    // No server of the account answers yet: nothing is known, and nothing is stored.
+    let reading = read_reading(&mut owner, account).await;
+    assert_eq!(reading["why"], "no_reading", "{reading}");
+
+    let terminal = started["terminal"]["id"].as_str().unwrap();
+    let server = LimitsServer::start(&core, terminal);
+    // `null` from a home without a Console workspace, and a workspace with neither meter nor budget.
+    let empty_workspace = json!({"workspace":{"id":"wrk_fixture"}, "budgets":[]});
+    for (asked, data) in [(1, Value::Null), (2, empty_workspace)] {
+        server.answers("200 OK", data);
+        let reading = read_reading(&mut owner, account).await;
+        assert_eq!(reading["state"], "none", "{reading}");
+        assert_eq!(reading["why"], "opencode_no_windows", "{reading}");
+        assert_eq!(server.asked(), asked);
+    }
+    // A failure after that answer does not take its place.
+    server.answers("503 Service Unavailable", Value::Null);
+    let reading = read_reading(&mut owner, account).await;
+    assert_eq!(reading["why"], "opencode_no_windows", "{reading}");
+    assert_eq!(server.asked(), 3);
+}
+
+/// Event: the Console stops answering while the agent works, and later the person leaves the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opencode_windows_stay_with_their_time_when_the_server_stops_answering() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let response = owner
+        .mutation("agent.start", start_args(&pair, "worker"), Uuid::now_v7())
+        .await;
+    let started = ok(&response).clone();
+    let launch = last_launch(&core);
+    let _peer = verified_claude(&core, &started["terminal"], &launch, false).await;
+    on_opencode(&core, &started, &pair);
+    core.db()
+        .execute("DELETE FROM account_readings", [])
+        .unwrap();
+    let account = pair.first.id.as_str();
+    let terminal = started["terminal"]["id"].as_str().unwrap();
+    let server = LimitsServer::start(&core, terminal);
+
+    server.answers("200 OK", go_allowance(25, 3_600_000));
+    let reading = read_reading(&mut owner, account).await;
+    assert_eq!(reading["state"], "fresh", "{reading}");
+    assert_eq!(reading["windows"].as_array().unwrap().len(), 3);
+    // The reading is old enough to be asked again.
+    let earlier = crate::supervisor::timestamp(crate::supervisor::now() - 120_000);
+    let aged = core.db().execute(
+        "UPDATE account_readings SET reading = json_set(reading, '$.read_at', ?1)
+         WHERE account_id = ?2",
+        [earlier.as_str(), account],
+    );
+    assert_eq!(aged.unwrap(), 1);
+
+    server.answers("503 Service Unavailable", Value::Null);
+    let reading = read_reading(&mut owner, account).await;
+    assert_eq!(server.asked(), 2);
+    assert_eq!(reading["no_new_data"], true, "{reading}");
+    assert_eq!(reading["read_at"], earlier.as_str(), "{reading}");
+    assert_eq!(reading["windows"].as_array().unwrap().len(), 3);
+
+    server.answers("200 OK", Value::Null);
+    let reading = read_reading(&mut owner, account).await;
+    assert_eq!(reading["why"], "opencode_no_windows", "{reading}");
+}
+
+/// Event: the server runs, and its first answers are a failure and limits that are all past.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_opencode_read_says_so_and_is_asked_again_at_once() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let response = owner
+        .mutation("agent.start", start_args(&pair, "worker"), Uuid::now_v7())
+        .await;
+    let started = ok(&response).clone();
+    let launch = last_launch(&core);
+    let _peer = verified_claude(&core, &started["terminal"], &launch, false).await;
+    on_opencode(&core, &started, &pair);
+    core.db()
+        .execute("DELETE FROM account_readings", [])
+        .unwrap();
+    let account = pair.first.id.as_str();
+    let terminal = started["terminal"]["id"].as_str().unwrap();
+    let server = LimitsServer::start(&core, terminal);
+
+    for (asked, status, data) in [
+        (1, "503 Service Unavailable", Value::Null),
+        // Limits that are named and cannot be shown are not «no limits».
+        (2, "200 OK", go_allowance(25, -1_000)),
+    ] {
+        server.answers(status, data);
+        let reading = read_reading(&mut owner, account).await;
+        assert_eq!(reading["state"], "empty", "{reading}");
+        assert_eq!(reading["source"], "open_code2_console", "{reading}");
+        assert_eq!(server.asked(), asked);
+    }
+    server.answers("200 OK", go_allowance(25, 3_600_000));
+    let reading = read_reading(&mut owner, account).await;
+    assert_eq!(reading["state"], "fresh", "{reading}");
+    assert_eq!(server.asked(), 3);
 }

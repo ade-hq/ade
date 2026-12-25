@@ -121,7 +121,8 @@ wire_enum!(UsageNoneWhy {
     QwenConsoleClosed,
     QwenConsoleLoading,
     QwenConsoleSignIn,
-    QwenConsoleUnavailable
+    QwenConsoleUnavailable,
+    OpencodeNoWindows
 });
 wire_enum!(UsageHomeRefusal {
     Missing,

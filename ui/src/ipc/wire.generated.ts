@@ -7674,7 +7674,8 @@ export type Common_UsageNoneWhy =
   | "qwen_console_closed"
   | "qwen_console_loading"
   | "qwen_console_sign_in"
-  | "qwen_console_unavailable";
+  | "qwen_console_unavailable"
+  | "opencode_no_windows";
 
 export type Common_UsageLimitShare = {
   limit_percent: number | null;

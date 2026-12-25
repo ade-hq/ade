@@ -182,6 +182,7 @@ export function rowWindow(reading: Reading): LimitWindow | null {
 /** Why a reading has no windows, with what adehq cannot tell about it. */
 export function readingText(
   reading: Reading,
+  _client?: LimitsAccount["client"],
 ): { text: string; detail: string | null } | null {
   if (reading.state === "empty")
     return {

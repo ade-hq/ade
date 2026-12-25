@@ -5518,6 +5518,7 @@ export const en = {
         qwen_console_loading: "Qwen window loading",
         qwen_console_sign_in: "Sign in to Qwen",
         qwen_console_unavailable: "Could not read the Qwen limit",
+        opencode_no_windows: "OpenCode reports no limits for this account.",
       } satisfies Record<Common_UsageNoneWhy, string>,
       home: {
         missing: "The account folder is missing: limits are not read",
@@ -5533,6 +5534,12 @@ export const en = {
         `Checked ${at(time)} through agy usage: no limits received`,
       agyDetail:
         "the client is missing or outdated, the account folder is not suitable, the run failed, or the report is incomplete; adehq does not tell these apart",
+      openCode: {
+        waiting: "Limits appear after an agent starts",
+        noWindowsDetail:
+          "That happens when it is paid from a balance, the model is free, or the sign-in is with another provider.",
+        unread: "Could not read OpenCode's limits",
+      },
       incomplete: "Not all limits were read",
       classes: { five_hour: "5h", week: "Week" },
       /** The model groups Antigravity limits together, by its own names. */

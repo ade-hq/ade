@@ -195,6 +195,19 @@ export function createLedgerRule(): EventRule<{
   };
 }
 
+export function createAgentReads() {
+  return {
+    seed(_terminals: readonly Terminal[]) {},
+    accounts(
+      _event: Event,
+      _result: LimitsResult | undefined,
+      _projectId: string | null,
+    ): string[] {
+      return [];
+    },
+  };
+}
+
 /** Opening the view reads this account's limits (2.6). */
 export function readsOnOpen(account: LimitsAccount): boolean {
   if (account.client === "qwen_code" || account.home) return false;
