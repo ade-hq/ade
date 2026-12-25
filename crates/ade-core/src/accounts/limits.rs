@@ -39,6 +39,9 @@ pub(crate) struct Policy {
     /// When each account was last asked beside its live session, as it counts for a start. The
     /// store keeps no time of a question that failed there.
     beside: Mutex<HashMap<String, i64>>,
+    /// Only an unanswered Antigravity check that stores nothing needs a separate
+    /// time. Count it even if the client never reached its usage command.
+    agy_asked: Mutex<HashMap<String, i64>>,
     pub(crate) qwen_console: super::qwen_console::Readings,
 }
 
@@ -50,6 +53,7 @@ impl Default for Policy {
             min_interval_ms: 60_000,
             probes: Mutex::default(),
             beside: Mutex::default(),
+            agy_asked: Mutex::default(),
             qwen_console: super::qwen_console::Readings::default(),
         }
     }
@@ -70,6 +74,18 @@ impl Policy {
     fn note_beside(&self, id: &str, at: i64) {
         let mut beside = self.beside.lock().expect("account probes poisoned");
         beside.insert(id.into(), at);
+    }
+
+    pub(super) fn note_agy(&self, id: &str, at: i64) {
+        let mut asked = self.agy_asked.lock().expect("account probes poisoned");
+        asked.insert(id.into(), at);
+    }
+
+    fn asked_agy(&self, id: &str, at: i64) -> bool {
+        let asked = self.agy_asked.lock().expect("account probes poisoned");
+        asked
+            .get(id)
+            .is_some_and(|last| at.saturating_sub(*last) < self.min_interval_ms)
     }
 
     fn asked_beside(&self, id: &str, at: i64, within: i64) -> bool {
@@ -268,7 +284,11 @@ impl Service {
                 return Ok(self.limit_result(id, row.account.limits, at));
             };
             self.require_account_home(&row)?;
-            // A failed agy read stores only the sign-in attempt's time.
+            if source == LimitSource::AgyUsage && self.accounts.limits.asked_agy(id, at) {
+                return Ok(self.limit_result(id, row.account.limits, at));
+            }
+            // A first check or authentication error stores its time with unknown.
+            // A complete report stores the time with the reading.
             let failure_age = (source == LimitSource::AgyUsage
                 && row.account.sign_in.state == SignInState::Unknown)
                 .then(|| parse_limit_timestamp(row.account.sign_in.checked_at.as_deref()?))

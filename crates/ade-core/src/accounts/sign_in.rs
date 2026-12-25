@@ -185,7 +185,9 @@ impl Service {
         match self.probe_sign_in(row, None, after) {
             Ok(result)
                 if after == After::SignIn
-                    && result.account.client == AccountClient::ClaudeCode
+                    && (result.account.client == AccountClient::ClaudeCode
+                        || result.account.client == AccountClient::Codex
+                            && result.account.limits.is_none())
                     && result.account.sign_in.state == SignInState::SignedIn =>
             {
                 // The sign-in and the empty reading have been published. Use the ordinary
@@ -305,24 +307,34 @@ impl Service {
         self.require_account_home(&snapshot)?;
         let started = now();
         // Antigravity's one run gives the sign-in and the windows together (accounts.md 1.5).
-        let (sign_in, agy_windows) = if snapshot.account.client == AccountClient::Antigravity {
-            let (sign_in, windows) = agy_probe(self, &snapshot, now());
-            (sign_in, Some(windows))
-        } else if rebinds && snapshot.account.client == AccountClient::OpenCode2 {
+        let client = snapshot.account.client;
+        let (answer, windows) = if client == AccountClient::Antigravity {
+            agy_probe(self, &snapshot, started)
+        } else if rebinds && client == AccountClient::OpenCode2 {
             // It has no check (accounts.md 1.5), so what the sign-in tab learned stays.
-            (snapshot.account.sign_in.clone(), None)
+            (Some(snapshot.account.sign_in.clone()), None)
         } else {
-            match self.read_sign_in(&snapshot, false, after)? {
-                Some(sign_in) => (sign_in, None),
-                // What is stored tells of the former folder.
-                None if rebinds => (unknown(now()), None),
-                None => {
-                    let store = self.store_handle().ok_or_else(internal)?;
-                    let row = get(&store.lock().expect("store poisoned"), &snapshot.account.id)?;
-                    return Ok(Some(AccountResult {
-                        account: self.account_view(row),
-                    }));
+            (self.read_sign_in(&snapshot, false, after)?, None)
+        };
+        let sign_in = match answer {
+            Some(sign_in) => sign_in,
+            // What is stored tells of the former folder.
+            None if rebinds => unknown(now()),
+            // A first check records its time. An ended sign-in tab can have changed the person.
+            None if after != After::Request
+                && matches!(client, AccountClient::Codex | AccountClient::Antigravity) =>
+            {
+                unknown(started)
+            }
+            None => {
+                if client == AccountClient::Antigravity {
+                    self.accounts.limits.note_agy(&snapshot.account.id, started);
                 }
+                let store = self.store_handle().ok_or_else(internal)?;
+                let row = get(&store.lock().expect("store poisoned"), &snapshot.account.id)?;
+                return Ok(Some(AccountResult {
+                    account: self.account_view(row),
+                }));
             }
         };
         if !accept(&sign_in) {
@@ -384,12 +396,15 @@ impl Service {
         // The home signed out, signed in or changed identity: the stored
         // reading may be another sign-in's, so the gates wait for a new one
         // (accounts.md 4.3, 4.4).
+        let tab_ended = matches!(after, After::Tab | After::SignIn);
         let changed = row.account.sign_in.state != sign_in.state
             || row.account.sign_in.identity != sign_in.identity
             || row.account.sign_in.method != sign_in.method
-            || row.account.client == AccountClient::ClaudeCode
-                && matches!(after, After::Tab | After::SignIn)
-                && !fresh
+            || client == AccountClient::ClaudeCode && tab_ended && !fresh
+            // A matching method alone cannot identify the person who logged in.
+            || client == AccountClient::Codex
+                && tab_ended
+                && (row.account.sign_in.identity.is_none() || sign_in.identity.is_none())
             // A plan that is never asked again gets its question after a new sign-in.
             || after == After::SignIn
                 && matches!(
@@ -407,9 +422,8 @@ impl Service {
             row.account.overage = AccountOverage::Possible;
         }
         self.require_account_home(&row)?;
-        if let Some(windows) = agy_windows {
-            // The reading of this run replaces the stored one, and without a readable report no
-            // reading is kept: the other sign-in's quota is never shown for this one.
+        if client == AccountClient::Antigravity {
+            // A complete report replaces the windows. Authentication required clears them.
             let reading = windows.map(|windows| {
                 self.accounts
                     .limits
@@ -437,8 +451,7 @@ impl Service {
 
     /// The client's own answer for the home of `row`, run now. `show_who`
     /// keeps Claude Code's e-mail and plan for display; a stored account
-    /// discards them (1.5), and Codex's identity is stored as before. `None`: Claude Code gave no
-    /// answer that a check may rest on.
+    /// discards them (1.5), and Codex's identity is stored as before. `None`: no usable answer.
     fn read_sign_in(
         &self,
         row: &AccountRecord,
@@ -460,7 +473,7 @@ impl Service {
                 codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at)
             }
             AccountClient::QwenCode => Some(qwen_presence(row, at, after_tab)),
-            AccountClient::Antigravity => Some(agy_probe(self, row, at).0),
+            AccountClient::Antigravity => agy_probe(self, row, at).0,
             // Only `sign_in_tab_exited` comes here with it: its tab stored a sign-in.
             AccountClient::OpenCode2 => after_tab.then(|| AccountSignIn {
                 state: SignInState::Configured,
@@ -469,7 +482,7 @@ impl Service {
                 ..AccountSignIn::default()
             }),
         };
-        Ok(Some(sign_in.unwrap_or_else(|| unknown(at))))
+        Ok(sign_in)
     }
 
     /// The sign-in a folder holds, asked of the client before any account
@@ -712,32 +725,25 @@ fn reads_sign_in(client: AccountClient) -> bool {
 }
 
 /// Antigravity's sign-in and reading from one run of `agy usage --json` (accounts.md 1.5, 4.1):
-/// a complete report is `signed_in` with its windows, and anything else, a client that is missing
-/// or too old included, leaves the state `unknown` with no windows. No failure text makes the
-/// account signed out. The report names no account, so no identity, plan or expiry is kept.
+/// a complete report is `signed_in` with its windows. The explicit authentication error gives
+/// `unknown` with no windows. A failed check supplies neither. The report names no account.
 fn agy_probe(
     service: &Service,
     row: &AccountRecord,
     at: i64,
-) -> (AccountSignIn, Option<Vec<AccountLimitWindow>>) {
-    let checked_at = Some(timestamp(at));
+) -> (Option<AccountSignIn>, Option<Vec<AccountLimitWindow>>) {
     match agy_usage::read(&service.platform, row, service.accounts.vendor_timeout) {
-        Some(windows) => (
-            AccountSignIn {
+        Some(agy_usage::Answer::Windows(windows)) => (
+            Some(AccountSignIn {
                 state: SignInState::SignedIn,
                 source: SignInSource::VendorStatus,
-                checked_at,
+                checked_at: Some(timestamp(at)),
                 ..AccountSignIn::default()
-            },
+            }),
             Some(windows),
         ),
-        None => (
-            AccountSignIn {
-                checked_at,
-                ..AccountSignIn::default()
-            },
-            None,
-        ),
+        Some(agy_usage::Answer::AuthenticationRequired) => (Some(unknown(at)), None),
+        None => (None, None),
     }
 }
 
