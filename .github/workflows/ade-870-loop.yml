@@ -1,7 +1,6 @@
 name: ADE-870 loop and red
 
-# A probe, never merged: the mended dead-server case many times, then the new case with the role's
-# right taken from its private server.
+# A probe, never merged: the new case with each of its two later rules taken out once.
 on:
   push:
     branches: [real/probe-ade-870-loop]
@@ -15,7 +14,7 @@ env:
 
 jobs:
   loop:
-    name: Twelve of the move case, then the new case without the right (OpenCode 2.4.1)
+    name: The own server case with each rule out once (OpenCode 2.4.1)
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 55
@@ -87,32 +86,6 @@ jobs:
             systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
             bash "$1"
           EOF
-          cat > "$RUNNER_TEMP/loop.sh" <<'EOF'
-          set -uo pipefail
-          if curl --silent --max-time 5 https://github.com > /dev/null; then exit 1; fi
-          cd crates/ade-core
-          "$CASES" --ignored --nocapture --exact the_core_can_prove_here_that_a_tab_is_gone || exit 1
-          one() {
-            if "$CASES" --ignored --nocapture --exact a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session \
-              > "$RUNNER_TEMP/round/$1.log" 2>&1; then
-              echo "ROUND $1: passed"
-            else
-              echo "ROUND $1: FAILED"
-            fi | tee -a "$RUNNER_TEMP/round/result"
-          }
-          export -f one
-          seq 1 12 | xargs -P 3 -I N bash -c 'one N'
-          for n in $(seq 1 12); do
-            echo "===== run $n"
-            if grep -q "panicked" "$RUNNER_TEMP/round/$n.log"; then
-              cat "$RUNNER_TEMP/round/$n.log"
-            else
-              grep "PROBE\|test result" "$RUNNER_TEMP/round/$n.log"
-            fi
-          done
-          echo "RETYPED: $(grep -h 'PROBE .*: attempt [1-9]' "$RUNNER_TEMP"/round/*.log | wc -l)"
-          [[ $(grep -c passed "$RUNNER_TEMP/round/result") == 12 ]]
-          EOF
           cat > "$RUNNER_TEMP/red.sh" <<'EOF'
           set -uo pipefail
           cd crates/ade-core
@@ -120,24 +93,36 @@ jobs:
           "$CASES" --ignored --list | grep -x "$case: test" || exit 1
           if "$CASES" --ignored --nocapture --exact "$case" > "$RUNNER_TEMP/red.log" 2>&1; then
             cat "$RUNNER_TEMP/red.log"
-            echo '::error::the case is green without the right of the role'
+            echo '::error::the case is green with the rule out'
             exit 1
           fi
           cat "$RUNNER_TEMP/red.log"
-          grep -q "ade context:" "$RUNNER_TEMP/red.log" && grep -q "variables are incomplete" "$RUNNER_TEMP/red.log"
+          grep -qF "$(cat "$RUNNER_TEMP/expected")" "$RUNNER_TEMP/red.log"
           EOF
       - name: Build the core and the cases
         run: bash "$RUNNER_TEMP/build.sh"
-      - name: The move case twelve times, three at a time
-        run: bash "$RUNNER_TEMP/inside.sh" "$RUNNER_TEMP/loop.sh"
-      - name: Take the role's right from its private server
-        if: ${{ !cancelled() }}
+      - name: Take the server's tree from an own server role
         run: |
-          sed -i 's/^\(        \)super::local::private_environment(platform, &mut private.env, &plan.recorded\["local"\])?;$/&\n\1private.env.remove(OsStr::new("ADE_CONTROL_FILE"));/' \
+          sed -i 's/start_for(platform, &private, server, Some(role))?;/start_for(platform, \&private, server, if local { None } else { Some(role) })?;/' \
             crates/ade-core/src/agents/opencode/server.rs
           git diff crates/ade-core/src/agents/opencode/server.rs
-          grep -q 'private.env.remove(OsStr::new("ADE_CONTROL_FILE"));' crates/ade-core/src/agents/opencode/server.rs
+          grep -qF 'if local { None } else { Some(role) }' crates/ade-core/src/agents/opencode/server.rs
           bash "$RUNNER_TEMP/build.sh"
-      - name: The new case is red without the right
+      - name: The case is red without the tree
+        run: |
+          echo "answered without the role's file" > "$RUNNER_TEMP/expected"
+          bash "$RUNNER_TEMP/inside.sh" "$RUNNER_TEMP/red.sh"
+      - name: Give a worker a lead's operations instead
         if: ${{ !cancelled() }}
-        run: bash "$RUNNER_TEMP/inside.sh" "$RUNNER_TEMP/red.sh"
+        run: |
+          git checkout crates/ade-core/src/agents/opencode/server.rs
+          sed -i '/ops: &\["agent.start", "agent.stop", "role.remove"\],/{n;s/b"PT----?"/b"PT-T--?"/}' \
+            crates/ade-core/src/ipc/control/grants.rs
+          git diff crates/ade-core/src/ipc/control/grants.rs
+          grep -qF 'b"PT-T--?"' crates/ade-core/src/ipc/control/grants.rs
+          bash "$RUNNER_TEMP/build.sh"
+      - name: The case is red with a lead's operations
+        if: ${{ !cancelled() }}
+        run: |
+          echo "a worker has no agent.start" > "$RUNNER_TEMP/expected"
+          bash "$RUNNER_TEMP/inside.sh" "$RUNNER_TEMP/red.sh"
