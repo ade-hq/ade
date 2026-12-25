@@ -13,7 +13,7 @@ bin=$(node -e 'const fs = require("fs");
 cd crates/ade-core
 
 rounds=5
-filters=(standing::stopped_work::own_stops:: standing::stopped_work::orderly_stop::)
+filters=(standing::stopped_work::own_stops::after_a_try::)
 expected=$("$bin" "${filters[@]}" --list | grep -ac ": test$")
 ((expected > 1)) || exit 1
 
