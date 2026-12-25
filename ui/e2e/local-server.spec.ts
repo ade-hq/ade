@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { shot } from "./support/core-build";
 import {
   accounts,
   addControlCore,
@@ -309,7 +310,7 @@ test("@chromium a checked server stands in the form again on the way back and is
   );
   await page.setViewportSize({ width: 390, height: 844 });
   await start.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: test.info().outputPath("frame-n2-390.png") });
+  await shot(page, { path: test.info().outputPath("frame-n2-390.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
   await check.click();
   await expect(model).toBeEnabled();
