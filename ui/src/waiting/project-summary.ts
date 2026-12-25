@@ -14,7 +14,12 @@ import type {
   Common_TaskSummary,
   Common_Terminal,
 } from "../ipc/wire.generated";
-import { pressure, worstFirst, worstWindow } from "../overview/limit-rings";
+import {
+  pressure,
+  worstFirst,
+  worstWindow,
+  type AgentsOf,
+} from "../overview/limit-rings";
 import type { LimitWindow } from "../usage/texts";
 import type { LimitsAccount } from "../usage/usage-source";
 import type { Read } from "./reader";
@@ -171,7 +176,10 @@ export function inOrder(projects: readonly ProjectNow[]): ProjectNow[] {
   );
 }
 
-/** What is left of the project's accounts, by the one nearest a stop. */
+/**
+ * What is left of the project's accounts, by the one its own limits card puts
+ * first: of those agents run on now, else of all, the one nearest a stop.
+ */
 export type LimitNow =
   | { state: "none" }
   | {
@@ -204,8 +212,11 @@ export function projectAccounts(
   );
 }
 
-export function limitNow(accounts: readonly LimitsAccount[]): LimitNow {
-  const [account, ...others] = worstFirst(accounts);
+export function limitNow(
+  accounts: readonly LimitsAccount[],
+  agents?: AgentsOf,
+): LimitNow {
+  const [account, ...others] = worstFirst(accounts, agents);
   if (!account) return { state: "none" };
   const window = worstWindow(account);
   if (!window) return { state: "unknown", account, others: others.length };

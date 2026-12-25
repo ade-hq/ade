@@ -353,7 +353,7 @@ export function createPaletteContext(deps: {
           state: waiting
             ? strings.team.roster.live.waiting
             : tab
-              ? roleStateLabel(tab)
+              ? roleStateLabel(tab, recoveryOf(project.id, item.id))
               : (states[item.state ?? ""] ??
                 strings.terminal.role.state.unknown),
           ...(waiting ? { waiting: true as const } : {}),
@@ -362,6 +362,9 @@ export function createPaletteContext(deps: {
       ];
     });
   };
+
+  const recoveryOf = (projectId: string, roleId: string) =>
+    core?.liveRoles?.(projectId)?.find((role) => role.id === roleId)?.recovery;
 
   const coreRoles = (project: Project): RoleItem[] => {
     if (!core) return [];
@@ -382,7 +385,10 @@ export function createPaletteContext(deps: {
           roleId: agent.role_id,
           title: terminal.title,
           client: agent.client,
-          state: roleStateLabel(terminal),
+          state: roleStateLabel(
+            terminal,
+            recoveryOf(project.id, agent.role_id),
+          ),
           terminal,
           sandbox: project.sandbox,
           managed: agent.notes.includes("managed_dialogue") ? true : undefined,

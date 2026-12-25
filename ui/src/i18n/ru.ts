@@ -2463,6 +2463,8 @@ export const ru: typeof en = {
     resumedIdle: (role: string) =>
       `${role}: сессия возобновлена, напишите агенту`,
     limitReset: (role: string) => `${role}: лимит сброшен, напишите агенту`,
+    idleUnread: (role: string, count: number) =>
+      `${role}: не прочитано писем: ${numbers.format(count)}. Напишите агенту, чтобы он продолжил`,
     /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
     restartObstacle: {
       off: "перезапуск после сброса лимита выключен в настройках роли",
@@ -2921,6 +2923,8 @@ export const ru: typeof en = {
       goesOnAfter: (bound: string, time: string | null) =>
         `${bound}, продолжит сам после ${time ?? "сброса"}`,
       accountRemoved: "аккаунт убран из плана проекта",
+      byPerson: "остановлен вами",
+      byPersonAtLimit: "остановлен вами, лимит был исчерпан",
       resumedIdle: "сессия возобновлена, но агент не продолжил",
       startUnconfirmed: "запуск не подтверждён",
       signedOut: "нужно снова войти в аккаунт",
@@ -4473,6 +4477,7 @@ export const ru: typeof en = {
         start_unconfirmed: "запуск не подтверждён",
         resumed_idle: "сессия возобновлена, нужно сообщение",
         limit_reset: "лимит сброшен, нужно сообщение",
+        unread: "есть непрочитанные письма",
       },
     },
     badge: {
@@ -7612,6 +7617,27 @@ export const ru: typeof en = {
       /** A reason that is a clause takes a comma: «Ждёт, пока роль освободится». */
       waitingFor: (reason: string) =>
         `Ждёт${reason.startsWith("пока ") ? "," : ""} ${reason}`,
+      /** In place of a stopped agent's state (ADE-750). */
+      comesBack: {
+        starting: "adehq запускает агента снова",
+        next: (at: string) =>
+          `adehq запустит агента снова, следующая попытка: ${moment(at)}`,
+        /** The time of the next try has come. */
+        later: "adehq запустит агента снова",
+        /** The same beside the agent's mark in the list of projects. */
+        short: "adehq запустит снова",
+        failed: "Запустить агента снова не удалось",
+        because: (reason: string) => `Причина: ${reason}.`,
+        /** What only the person can do, by the reason. */
+        act: {
+          project_paused: "Снимите паузу проекта.",
+          invalid_pick_policy: "Исправьте правила выбора моделей.",
+          session_open: "Закройте этот разговор в терминале проекта.",
+          sign_in: "Войдите в аккаунт.",
+        } as Record<string, string>,
+        /** `button` is the name of the tab's own button. */
+        press: (button: string) => `Нажмите «${button}».`,
+      },
       nextCheck: (at: string) => `следующая проверка ${moment(at)}`,
       causes: {
         reboot: "после перезагрузки",

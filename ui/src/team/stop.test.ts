@@ -328,6 +328,31 @@ for (const language of languages)
     }
   });
 
+/** Where the person stopped the agent themselves (ADE-754). */
+const byPerson: [HolderStop, { ru: string; en: string }][] = [
+  [
+    stop("stopped_by_person", { evidence: "process_exit" }),
+    { ru: "остановлен вами", en: "stopped by you" },
+  ],
+  [
+    stop("stopped_by_person", { evidence: "process_exit", at_limit: true }),
+    {
+      ru: "остановлен вами, лимит был исчерпан",
+      en: "stopped by you, the limit was used up",
+    },
+  ],
+];
+
+for (const language of languages)
+  test(`the person's own stop says so and asks nothing of them, ${language}`, () => {
+    setLanguage(language);
+    flush();
+    for (const [why, words] of byPerson) {
+      expect(stopWords(why, now), JSON.stringify(why)).toBe(words[language]);
+      expect(stopTone(why), JSON.stringify(why)).toBe("warn");
+    }
+  });
+
 /** What looks wrong about a holder that runs (ADE-524). */
 const warning = (
   kind: HolderWarning["kind"],

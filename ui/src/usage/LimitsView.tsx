@@ -25,6 +25,7 @@ import {
   CutName,
   More,
   ScopeBar,
+  StaleChip,
   WindowValue,
   createCuts,
   createTableWidth,
@@ -126,10 +127,11 @@ function QwenConsoleAction(props: { account: LimitsAccount; hint?: boolean }) {
   );
 }
 
-function StaleChip(props: { account: LimitsAccount }) {
+/** A refused folder is named in place of its numbers, so nothing there is old. */
+function AccountStale(props: { account: LimitsAccount }) {
   return (
-    <Show when={props.account.reading.state === "stale" && !props.account.home}>
-      <span class="usage-chip">{text.stale}</span>
+    <Show when={!props.account.home}>
+      <StaleChip reading={props.account.reading} />
     </Show>
   );
 }
@@ -413,7 +415,7 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
                   ? text.noNewData(current().read_at)
                   : text.readAt(current().read_at)}
               </span>{" "}
-              <StaleChip account={props.account} />
+              <AccountStale account={props.account} />
             </p>
             <Show when={current().completeness === "incomplete"}>
               <p class="muted">{text.incomplete}</p>
@@ -639,7 +641,7 @@ function AccountLine(props: RowProps & { cut: Cut }) {
             <SlowedChip account={props.account} />
           </span>
         </Show>
-        <StaleChip account={props.account} />
+        <AccountStale account={props.account} />
       </Control>
       <AccountObservations account={props.account} />
       <Show when={!expandable() && grantUpdate(props.account)}>
@@ -895,7 +897,7 @@ function AccountCells(
             >
               {(update) => update}
             </Show>{" "}
-            <StaleChip account={props.account} />
+            <AccountStale account={props.account} />
           </Show>
         </td>
         <Show when={props.showProjects}>

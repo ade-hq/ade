@@ -241,9 +241,15 @@ interface BasisPart {
 function LimitCell(props: {
   project: Project;
   accounts: readonly LimitsAccount[];
+  terminals: readonly Common_Terminal[];
   watch: LimitsWatch;
 }) {
-  const now = createMemo(() => limitNow(props.accounts));
+  const now = createMemo(() =>
+    limitNow(props.accounts, {
+      projectId: props.project.id,
+      terminals: props.terminals,
+    }),
+  );
   const known = () => {
     const limit = now();
     return limit.state === "known" ? limit : null;
@@ -383,6 +389,7 @@ function ProjectLink(props: {
 function ProjectRow(props: {
   now: ProjectNow;
   accounts: readonly LimitsAccount[];
+  terminals: readonly Common_Terminal[];
   watch: LimitsWatch;
   open: WaitingOpeners;
 }) {
@@ -410,6 +417,7 @@ function ProjectRow(props: {
       <LimitCell
         project={project()}
         accounts={props.accounts}
+        terminals={props.terminals}
         watch={props.watch}
       />
     </li>
@@ -540,6 +548,7 @@ function Projects(props: {
                   watch.result()?.accounts ?? [],
                   now().project.id,
                 )}
+                terminals={props.core.terminals(now().project.id)}
                 watch={watch}
                 open={props.open}
               />

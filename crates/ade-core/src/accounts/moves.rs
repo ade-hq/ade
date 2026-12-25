@@ -543,24 +543,7 @@ impl Service {
         billing: BillingCheck<'_>,
         start: Start,
     ) -> std::result::Result<(), (bool, &'static str)> {
-        self.require_account_home(row)
-            .map_err(|_| (false, "home"))?;
-        let view = self.account_view(row.clone());
-        if view.home.state != HomeState::Ok {
-            return Err((false, "home"));
-        }
-        if matches!(
-            view.sign_in.state,
-            SignInState::SignedOut | SignInState::Expired
-        ) {
-            return Err((false, "sign_in"));
-        }
-        if !non_metered(row) {
-            return Err((false, "metered"));
-        }
-        if !self.move_billing_verified(row, cwd, billing) {
-            return Err((false, "billing_route"));
-        }
+        self.recovery_route_stands(row, cwd, billing)?;
         let live = match row.account.client {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
                 Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
@@ -578,7 +561,7 @@ impl Service {
                 )
                 .unwrap_or_else(|| AccountSignIn {
                     state: SignInState::Unknown,
-                    ..view.sign_in.clone()
+                    ..row.account.sign_in.clone()
                 }),
                 "chatgpt",
             )),
@@ -592,6 +575,34 @@ impl Service {
                 SignInState::SignedIn => return Err((false, "billing_route")),
                 _ => return Err((false, "sign_in")),
             }
+        }
+        Ok(())
+    }
+
+    /// The part of `recovery_route` that asks no client.
+    pub(crate) fn recovery_route_stands(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> std::result::Result<(), (bool, &'static str)> {
+        self.require_account_home(row)
+            .map_err(|_| (false, "home"))?;
+        let view = self.account_view(row.clone());
+        if view.home.state != HomeState::Ok {
+            return Err((false, "home"));
+        }
+        if matches!(
+            view.sign_in.state,
+            SignInState::SignedOut | SignInState::Expired
+        ) {
+            return Err((false, "sign_in"));
+        }
+        if !non_metered(row) {
+            return Err((false, "metered"));
+        }
+        if !self.move_billing_verified(row, cwd, billing) {
+            return Err((false, "billing_route"));
         }
         Ok(())
     }

@@ -260,7 +260,7 @@ function Blocks(props: {
             projectId={props.project.id}
             open={props.open}
             showAll
-            terminals={props.coreTeam?.roster.terminals()}
+            terminals={props.coreTeam?.controls.terminals()}
           />
         }
       >

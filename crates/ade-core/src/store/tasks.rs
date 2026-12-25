@@ -32,11 +32,11 @@ use crate::{
 
 pub(crate) mod dispatch_queue;
 mod journal;
-pub use journal::{AnsweredNotice, TaskMutation};
 pub(crate) use journal::{Notice, TaskWrite, millis};
+pub use journal::{PlainNotice, TaskMutation};
 pub(super) use journal::{
     apply as apply_mutation, end_generation, move_mail, observe_head, observe_vendor,
-    observe_worktree, put_answered, remove_holders, stays_stopped, waits_no_more,
+    observe_worktree, put_plain_notice, remove_holders, stays_stopped, waits_no_more,
 };
 pub(crate) use mail::Inbox;
 pub use mail::NewMail;

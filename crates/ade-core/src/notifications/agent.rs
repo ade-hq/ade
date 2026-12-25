@@ -270,7 +270,7 @@ impl Agent {
             return;
         };
         let asked = service.pty.asked(&self.terminal, self.generation);
-        let (adapter, wait, wait_looked) = {
+        let (adapter, wait, wait_looked, silent) = {
             let mut store = shared.lock().expect("store poisoned");
             let Some(adapter) = self.adapter(&store) else {
                 return;
@@ -291,7 +291,18 @@ impl Agent {
                 service
                     .pty
                     .look_for_wait(service, &mut store, &self.terminal, &adapter, now());
-            (adapter, wait, looked)
+            // Its notice has a time of its own.
+            let silent = wait.as_ref().is_some_and(|wait| {
+                wait.reason == WaitReason::Unread
+                    && !service.pty.tells_unread(
+                        &mut store,
+                        &self.terminal,
+                        self.generation,
+                        wait,
+                        now(),
+                    )
+            });
+            (adapter, wait, looked, silent)
         };
         let changed = {
             let id = wait
@@ -306,7 +317,7 @@ impl Agent {
         if changed || wait_looked {
             service.pty.wait_changed(&self.terminal, self.generation);
         }
-        if let Some(wait) = wait
+        if let Some(wait) = wait.filter(|_| !silent)
             // The core holds these itself and tells each as it comes.
             && !(self.dialogue
                 && matches!(wait.reason, WaitReason::Permission | WaitReason::Question))
