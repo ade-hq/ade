@@ -413,7 +413,7 @@ mod tests {
             width: 1200.0,
             height: 800.0,
             min_width: Some(800.0),
-            min_height: Some(600.0),
+            min_height: Some(320.0),
             ..Default::default()
         }
     }
