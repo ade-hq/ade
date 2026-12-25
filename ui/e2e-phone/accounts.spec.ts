@@ -1334,9 +1334,21 @@ for (const { name, program, variable, command } of signInClients) {
     await item
       .getByRole("button", { name: "Проверить вход", exact: true })
       .click();
-    await expect(
-      item.getByText("Вход не проверен", { exact: true }),
-    ).toBeVisible();
+    if (program === "claude") {
+      await expect(
+        item.getByText(
+          "Claude Code пока не дал нового ответа. Проверьте ещё раз через минуту.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(
+        item.getByText("Вход не выполнен", { exact: true }),
+      ).toBeVisible();
+    } else {
+      await expect(
+        item.getByText("Вход не проверен", { exact: true }),
+      ).toBeVisible();
+    }
   });
 }
 
