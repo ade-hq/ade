@@ -1110,9 +1110,9 @@ impl Manager {
                     terminal.state == State::Running
                         && adapter.binding.client == AccountClient::ClaudeCode
                         && adapter.binding.state == AdapterState::WaitingInput
-                        && waits
-                            .as_ref()
-                            .is_none_or(|wait| wait.reason == WaitReason::Unread)
+                        && waits.as_ref().is_none_or(|wait| {
+                            wait.reason == WaitReason::Unread || !wait.id.is_empty()
+                        })
                 })
                 .map(|(kind, since)| Background {
                     kind,
