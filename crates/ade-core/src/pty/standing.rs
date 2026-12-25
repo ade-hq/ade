@@ -180,7 +180,13 @@ impl Manager {
                 found.iter().any(|role| {
                     role.terminal == *terminal
                         && role.generation == one.generation
-                        && role.since == one.since
+                        && (role.since == one.since || {
+                            #[cfg(test)]
+                            let off = crate::w859::off("retain");
+                            #[cfg(not(test))]
+                            let off = false;
+                            off
+                        })
                 })
             });
         for role in &found {
@@ -218,6 +224,16 @@ impl Manager {
             let stands = one.still_stands(role.busy, at);
             (read, !before && one.proved(), stands, one.undecided(held))
         });
+        #[cfg(test)]
+        crate::w859::say(format!(
+            "W859 LOOK since={} read={:?} awaited={:?}",
+            role.since,
+            reading.as_ref().map(|one| (
+                one.read_at.clone(),
+                one.windows.first().map(|window| window.resets_at.clone())
+            )),
+            self.with_standing(role, |one| one.resets_at()),
+        ));
         if proved {
             service.trace("recovery.limit_reset_proved");
         }

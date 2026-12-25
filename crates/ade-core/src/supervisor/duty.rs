@@ -227,6 +227,10 @@ fn newer_evidence(store: &Store, episode: &Episode) -> bool {
     ) {
         return false;
     }
+    #[cfg(test)]
+    if crate::w859::off("newer") {
+        return false;
+    }
     matches!(store.account(account), Ok(Some(record)) if record.changed_at() > checked)
 }
 
@@ -1001,6 +1005,18 @@ fn schedule_wait(
         Vec::new()
     };
     write(store, &episode, history)?;
+    #[cfg(test)]
+    eprintln!(
+        "W859 WROTE wait_due_at={:?} due_at={:?} checked_at={:?} account_changed_at={:?}",
+        episode.wait_due_at,
+        episode.due_at,
+        episode.checked_at,
+        episode
+            .account_id
+            .as_deref()
+            .and_then(|account| store.account(account).ok().flatten())
+            .map(|record| record.changed_at()),
+    );
     account_follows(service, store, &episode.terminal_id);
     reset_follows(service, store, &episode.terminal_id);
     Ok(())

@@ -316,6 +316,8 @@ impl Standing {
                     .filter(|next| next != old),
                 (next, _) => next,
             };
+            #[cfg(test)]
+            let next = next.filter(|_| !(crate::w859::off("renew") && self.awaited.is_some()));
             if let Some(next) = next {
                 self.due = next.resets_at;
                 self.asked = 0;

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Probe for ADE-859, on its own branch only.
+# Probe for ADE-859, on its own branch only. One binary; W859_OFF takes checks out of it from the
+# point where a case holds a look.
 set -uo pipefail
 
 cargo test --locked -p ade-core --features sandbox --lib --no-run \
@@ -12,26 +13,42 @@ bin=$(node -e 'const fs = require("fs");
 [[ -f $bin ]] || { echo "no test binary: $bin"; exit 1; }
 cd crates/ade-core
 
-rounds=1
-filters=(standing::restart::ade859_)
-expected=$("$bin" "${filters[@]}" --list | grep -ac ": test$")
-((expected > 1)) || exit 1
+mapfile -t cases < <("$bin" standing::restart::ade859_ --list | tr -d '\r' | sed -n 's/: test$//p')
+((${#cases[@]} == 3)) || { echo "expected 3 cases, found ${#cases[@]}"; exit 1; }
 
-echo "=== $PART expecting $expected cases per round"
-red=0
-for run in $(seq "$rounds"); do
-  "$bin" "${filters[@]}" --nocapture > run.log 2>&1
-  status=$?
-  echo "=== $PART round $run: exit $status"
-  grep -a "^test result" run.log
-  grep -a "^test ipc.*\.\.\. " run.log | sed 's/^test .*::stopped_work::/  /'
-  if ! grep -aEq "^test result: ok. $expected passed; 0 failed; 0 ignored;" run.log; then
-    red=1
-  fi
-  grep -aE "W859 (REPORT|WAIT|LIVE)" run.log
-  if ((status)); then
-    cat run.log
-    red=1
-  fi
+# What each variant has to give: the cases that have to be red. All others have to be green.
+declare -A red=(
+  [none]=""
+  [newer]="ade859_a_later_reset_comes_during_the_look ade859_an_earlier_reset_comes_during_the_look"
+  [retain]=""
+  [renew]=""
+  [retain,renew]="ade859_the_live_worker_reports_a_new_limit_during_the_look"
+)
+table=()
+unexpected=0
+for off in none newer retain renew retain,renew; do
+  for name in "${cases[@]}"; do
+    short=${name##*::}
+    W859_OFF=$off "$bin" "$name" --exact --nocapture > run.log 2>&1
+    status=$?
+    want=green
+    [[ " ${red[$off]} " == *" $short "* ]] && want=red
+    if grep -aq "^test result: ok. 1 passed; 0 failed;" run.log && ((status == 0)); then
+      got=green
+    elif grep -aq "^test result: FAILED. 0 passed; 1 failed;" run.log; then
+      got=red
+    else
+      got="no-result(exit $status)"
+    fi
+    echo "=== $PART off=$off $short: $got (wanted $want)"
+    grep -a "W859 " run.log | sed 's/^.*W859 /W859 /'
+    if [[ $got != green ]]; then
+      grep -a -A3 "panicked at" run.log
+    fi
+    table+=("$PART | off=$off | $short | $got | wanted $want")
+    [[ $got == "$want" ]] || unexpected=1
+  done
 done
-exit "$red"
+echo "=== $PART table"
+printf '%s\n' "${table[@]}"
+exit "$unexpected"
