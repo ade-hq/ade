@@ -268,13 +268,17 @@ jobs:
       - name: Red without the mend, green with it
         working-directory: product
         run: |
-          git apply ../evidence/ade-791/fix.patch
+          git apply --include='*/monitor.rs' ../evidence/ade-791/fix.patch
           run() {
             cargo test --locked -p ade-core --features sandbox --lib -- a_step_that_was_cut_off 2>&1 | tee "$1.log"
           }
           cp crates/ade-core/src/agents/opencode/monitor.rs mended.rs
           grep -c 'if data\["error"\]\["type"\] != "aborted"' mended.rs
-          sed -i 's/if data\["error"\]\["type"\] != "aborted"$/if true/' crates/ade-core/src/agents/opencode/monitor.rs
+          sed -i 's/if data\["error"\]\["type"\] != "aborted"/if true/' crates/ade-core/src/agents/opencode/monitor.rs
+          if cmp -s mended.rs crates/ade-core/src/agents/opencode/monitor.rs; then
+            echo '::error title=Not broken::the mend is still in the file'
+            exit 1
+          fi
           if run without; then
             echo '::error title=Not red::the case passes without the mend'
             exit 1

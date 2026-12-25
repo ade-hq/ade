@@ -54,3 +54,17 @@ index 0dd8db222..ffefd3a50 100644
      /// `session.retry.scheduled` as OpenCode 2.4.1 and 2.5.1 send it, with made-up texts. The
      /// ages of the events, in seconds, are the clock.
      #[test]
+diff --git a/crates/ade-core/tests/opencode_real.rs b/crates/ade-core/tests/opencode_real.rs
+index 962f71593..3358f210e 100644
+--- a/crates/ade-core/tests/opencode_real.rs
++++ b/crates/ade-core/tests/opencode_real.rs
+@@ -3106,7 +3106,8 @@ fn a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session() {
+     server.0.kill().unwrap();
+     server.0.wait().unwrap();
+     let waits = |bench: &mut Bench, project: &Project, message: &str| {
+-        bench.types(project, message);
++        // A resumed client that is still drawing drops keys: Enter goes once it shows the text.
++        bench.presses(project, message, message);
+         bench.types(project, "\r");
+         bench.until_within(
+             SILENT_SERVER_SAID,
