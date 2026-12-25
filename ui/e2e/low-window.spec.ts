@@ -125,6 +125,8 @@ test("ADE-800 reveals the selected terminal among wrapped tabs on a phone @webki
   const selected = strip.getByRole("tab", { selected: true });
   await expect(selected).toHaveAttribute("data-terminal", workerTerminal);
   await expect(strip.getByRole("tab")).toHaveCount(shells.length + 1);
-  expect(await strip.evaluate((row) => row.offsetHeight)).toBeGreaterThan(844);
+  expect(
+    await strip.evaluate((row) => row.getBoundingClientRect().height),
+  ).toBeGreaterThan(844);
   await expect(selected).toBeInViewport({ ratio: 1 });
 });
