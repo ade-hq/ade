@@ -55,7 +55,7 @@ import { ceilingText } from "./gates";
 import { refusedHome } from "./home-state";
 import { userHome } from "./homePath";
 import { InfoTip, MoreMenu } from "../shell/MoreMenu";
-import { ChevronRight } from "../shell/icons";
+import { ChevronRight, StatusGlyph } from "../shell/icons";
 import "./accounts.css";
 
 const text = strings.accounts;
@@ -134,15 +134,22 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
         </InfoTip>
         <button
           type="button"
-          class="quiet"
+          class="quiet accounts-detect"
+          data-status={detecting() ? "running" : undefined}
           disabled={detecting()}
           onClick={() => {
             setLooks((count) => count + 1);
             void detect(true);
           }}
         >
+          <StatusGlyph status="running" />
           {text.detect}
         </button>
+        {/* ADE-751: a line that came and went above the list moved its buttons
+            under a press, so the search shows on its button alone. */}
+        <p class="visually-hidden" role="status">
+          {detecting() ? text.detecting : ""}
+        </p>
       </div>
       <p class="muted">{text.lead}</p>
       <Show when={props.actions.planAvailable()}>
@@ -151,11 +158,6 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
       <Show when={canPickFolder()}>
         <AccountImport actions={props.actions} />
         <OwnSkills core={props.core} actions={props.actions} looks={looks()} />
-      </Show>
-      <Show when={detecting()}>
-        <p class="core-progress" role="status">
-          {text.detecting}
-        </p>
       </Show>
       <Show when={detected()?.scan_partial}>
         <p class="muted" role="status">
