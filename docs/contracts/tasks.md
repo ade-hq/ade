@@ -1931,7 +1931,7 @@ New strings, in `ru.ts` and `en.ts`. The names are proposals for the card's scre
 | merged without an approval | «влито без проверки» | "merged without a check" |
 | review items | «другой производитель модели», «все замечания закрыты», «основная ветка внутри» | "another model maker", "all findings settled", "contains the target branch" |
 
-A reason has one colour in every place that shows it. It is red where somebody must act, and amber where nobody has to yet: with `goes_on`, for `at_limit` until its known reset, for a `turn_ended` that only `quiet` stands on, and for every warning. `at_limit` with `wait_over` is red, also with `goes_on`. A stop on record hides a warning, and of several warnings the first of the table in 2.4 is shown. In the journal only the stop or the warning that still stands has a colour.
+A reason has one colour in every place that shows it. It is red where somebody must act, and amber where nobody has to yet: with `goes_on`, for `at_limit` until its known reset, for a `turn_ended` that only `quiet` stands on, and for every warning. `at_limit` with `wait_over` is red, also with `goes_on`. The state of an agent whose tab waits with `resumed_idle` is amber in the agents list and on its tab. A stop on record hides a warning, and of several warnings the first of the table in 2.4 is shown. In the journal only the stop or the warning that still stands has a colour.
 
 The journal of a task names the reason with the same words in place of one "agent stopped" for all. A window that does not know a reason, because the core is newer, shows «агент остановился» / "agent stopped working" and never an empty place; for a warning it does not know it shows nothing at the role and «Предупреждение» / "Warning" in the journal.
 

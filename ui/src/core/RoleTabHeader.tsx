@@ -2057,6 +2057,9 @@ export function RoleTabHeader(props: {
               class="role-tab-state"
               data-state={agent().state}
               data-blocked={blocked() ? "" : undefined}
+              data-resumed={
+                props.terminal.waits?.reason === "resumed_idle" ? "" : undefined
+              }
               title={
                 hooks().place === "tooltip"
                   ? text.hookStatus.reported(hooks().reportedAt ?? null)

@@ -156,6 +156,40 @@ async fn a_session_resumed_after_its_reset_waits_as_one_that_did_not_go_on() {
     assert_eq!(waits(&mut owner, &pair, &role).await, Value::Null);
 }
 
+/// Event: a person's own agent has no task, so only its state says that it stands. It stopped at its
+/// limit, adehq restarted, and the person opened the session after the reset. The client reports that
+/// nobody types there. A page calls an agent free when its state is `waiting_input`, and this one's
+/// never is; `ui/e2e/stop-reasons.spec.ts` shows what the pages say of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_without_a_task_that_is_resumed_after_its_reset_is_never_free() {
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let role = stands(&core, &mut owner, &pair, "worker").await;
+    core.restart();
+    owner = core.owner().await;
+    long_ago(&core, &role);
+    let proved = traced(&core, PROVED);
+    let mut role = resumed(&core, &mut owner, &pair, role, json!({})).await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    two_looks(&core).await;
+    assert_eq!(listed_state(&mut owner, &pair, &role).await, "at_limit");
+    is_proved(&core, proved).await;
+    waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+    two_looks(&core).await;
+    assert_eq!(listed_state(&mut owner, &pair, &role).await, "at_limit");
+    let wait = waits(&mut owner, &pair, &role).await;
+    assert_eq!(wait["reason"], "limit_reset", "{wait}");
+}
+
+/// The state of the agent as the windows get it.
+async fn listed_state(owner: &mut Client, pair: &Pair, role: &Role) -> Value {
+    let project = json!({"project_id": pair.project});
+    let listed = owner.req("terminal.list", project).await;
+    let tabs = ok(&listed)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == role.terminal["id"]);
+    tab.unwrap()["agent"]["state"].clone()
+}
+
 /// The same button as for an agent that was never stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_person_makes_a_session_resumed_after_its_reset_go_on() {
