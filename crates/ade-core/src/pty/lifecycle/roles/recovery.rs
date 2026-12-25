@@ -317,6 +317,11 @@ fn refused(reason: &str) -> Failure {
 }
 
 impl Admission {
+    /// Whether the announced reset of its account is what lets this attempt go on.
+    pub(in crate::pty::lifecycle) fn by_time(&self) -> bool {
+        self.by_time
+    }
+
     fn check_plan(&self, store: &Store) -> Result<()> {
         let plan = super::super::managed_plan::read(store, &self.episode.project_id)?;
         if plan != self.plan {
@@ -1015,6 +1020,7 @@ impl Manager {
                 // The gates were read above and are read again right before the spawn. Another
                 // look here could ask the client under the project's lock.
                 gated: false,
+                gates_judged: false,
                 codex_rights: None,
             },
         ) {
@@ -1404,6 +1410,7 @@ impl Manager {
                 prompt: line.as_deref(),
                 resume: Some(&exact.binding),
                 gated: true,
+                gates_judged: admission.by_time,
                 codex_rights: None,
             },
         ) {

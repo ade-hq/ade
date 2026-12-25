@@ -469,6 +469,7 @@ impl Manager {
                 prompt: None,
                 resume: resume.as_ref(),
                 gated: true,
+                gates_judged: false,
                 codex_rights: None,
             },
         )?;

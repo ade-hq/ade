@@ -207,6 +207,9 @@ pub(super) struct LaunchOptions<'a> {
     /// A start passes the gates of accounts.md 4.4. The rollback of a move
     /// returns to the account it left, so it does not.
     pub(super) gated: bool,
+    /// The admission of a recovery has judged those gates on the account's record as it stands
+    /// after an announced reset, which the stored reading cannot show: planning does not ask them.
+    pub(super) gates_judged: bool,
     /// What Codex said a resume of this role goes on with, read before the source of a move was
     /// stopped. Without it the plan step asks.
     pub(super) codex_rights: Option<&'a ResumeRights>,
@@ -1561,6 +1564,7 @@ impl Manager {
                     .and_then(|source| source.binding.as_ref())
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
+                gates_judged: false,
                 codex_rights: None,
             },
             past.as_ref(),
@@ -1862,6 +1866,7 @@ impl Manager {
                 prompt: prompt.as_deref(),
                 resume: resume.as_ref(),
                 gated: true,
+                gates_judged: false,
                 codex_rights: None,
             },
         )?;
@@ -3334,7 +3339,8 @@ pub(super) fn plan_start(
         if options.gated {
             service.refresh_role_account(&resolve);
         }
-        let account = LaunchAccount::resolve(service, &resolve, cwd, &env, options.gated, managed)?;
+        let asks_gates = options.gated && !options.gates_judged;
+        let account = LaunchAccount::resolve(service, &resolve, cwd, &env, asks_gates, managed)?;
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;
         }

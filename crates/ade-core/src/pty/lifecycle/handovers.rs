@@ -627,7 +627,8 @@ impl Manager {
             };
             service.check_new_session(&account()?, location.cwd.as_path(), billing)?;
         }
-        let mut launch = plan_successor(service, role, terminal, location, &record, &row)?;
+        let judged = by_time(args.recovery.as_ref());
+        let mut launch = plan_successor(service, role, terminal, location, &record, &row, judged)?;
         pick.pin(service, &account()?, &mut launch.plan)
     }
 
@@ -788,7 +789,15 @@ impl Manager {
             let generation = terminal.generation;
             #[cfg(test)]
             self.pass_gate(&row.terminal_id);
-            plan_successor(service, role, terminal, location, &project_record, &row)?;
+            plan_successor(
+                service,
+                role,
+                terminal,
+                location,
+                &project_record,
+                &row,
+                false,
+            )?;
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             phase(
                 &mut row,
@@ -1483,6 +1492,7 @@ impl Flow<'_> {
             location,
             &project_record,
             &self.row,
+            by_time(self.recovery.as_ref()),
         );
         if let Ok(launch) = &planned {
             let db = self.store.lock().expect("store poisoned");
@@ -1598,6 +1608,11 @@ fn relaunch_sandbox(
 
 /// The launch of the agent that takes the role over. It is planned before the agent stops, so that
 /// whatever refuses the start leaves it working, and again for the start itself.
+/// Whether a recovery goes on by the announced reset of its account (`LaunchOptions::gates_judged`).
+fn by_time(recovery: Option<&roles::recovery::Admission>) -> bool {
+    recovery.is_some_and(roles::recovery::Admission::by_time)
+}
+
 fn plan_successor(
     service: &Service,
     mut role: AdapterRole,
@@ -1605,6 +1620,7 @@ fn plan_successor(
     location: Location,
     project: &ProjectRecord,
     row: &HandoverRecord,
+    gates_judged: bool,
 ) -> Result<RoleLaunch> {
     let request = &row.request;
     let to = &request.to;
@@ -1635,6 +1651,7 @@ fn plan_successor(
             prompt: Some(&prompt),
             resume: None,
             gated: true,
+            gates_judged,
             codex_rights: None,
         },
     )?;

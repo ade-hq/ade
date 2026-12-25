@@ -83,6 +83,25 @@ async fn the_kept_try_is_made_after_the_announced_reset() {
     }
 }
 
+/// Event: the same, and the first account has another history under the session's name: the kept try
+/// goes on there in a new session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_kept_try_after_the_announced_reset_can_go_on_in_a_new_session() {
+    for &settings in ways() {
+        let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+        of_an_organisation(&pair.first, settings);
+        pack_git(&core, true);
+        let session = format!("projects/team-fixture/{}.jsonl", worker.launch.session);
+        fs::write(pair.first.home.join(session), b"another history\n").unwrap();
+        works_again(&core);
+        past_reset(&core, reset, || {}).await;
+        let next = last_launch(&core);
+        assert_home(&next, &pair.first);
+        assert_ne!(next.session, worker.launch.session);
+        assert!(!next.args.iter().any(|arg| arg == "--resume"));
+    }
+}
+
 /// Event: the client of that try meets the limit and names a new time. The agent waits for that
 /// one, and once it has passed there is one try again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
