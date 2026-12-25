@@ -43,6 +43,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[path = "opencode_real/commands.rs"]
+mod commands;
 #[path = "opencode_real/mail.rs"]
 mod mail;
 

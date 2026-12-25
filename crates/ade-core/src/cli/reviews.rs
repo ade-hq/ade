@@ -163,6 +163,9 @@ impl Command {
             if self.op == "review.resolve" {
                 row(&self.input, &["finding", "action", "ref"]);
             }
+            if self.op == "review.submit" {
+                super::roles::say_after_hand_in(client, project).await;
+            }
         }
         Ok(ExitCode::SUCCESS)
     }
