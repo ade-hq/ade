@@ -68,8 +68,12 @@ function stillThere({ control, left, top, ...press }: Press): boolean {
   );
 }
 
+/** Probe, never merged: "absent" has no mend, "always" asks nothing. */
+const broken = () => (window as unknown as { ADE_BREAK?: string }).ADE_BREAK;
+
 /** Once, before the app draws: this has to see a click before every other listener does. */
 export function keepMovedPresses(): void {
+  if (broken() === "absent") return;
   let press: Press | undefined;
   let released: Press | undefined;
   window.addEventListener(
@@ -98,9 +102,12 @@ export function keepMovedPresses(): void {
       if (!made || !event.isTrusted) return;
       released = undefined;
       if (event.composedPath().includes(made.control)) return;
-      if (Math.hypot(event.clientX - made.x, event.clientY - made.y) > LEFT_PX)
+      if (
+        broken() !== "always" &&
+        Math.hypot(event.clientX - made.x, event.clientY - made.y) > LEFT_PX
+      )
         return;
-      if (!stillThere(made)) return;
+      if (broken() !== "always" && !stillThere(made)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       // The same click with its count and its keys, on the control.
