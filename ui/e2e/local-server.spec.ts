@@ -11,6 +11,7 @@ import {
 import {
   addLateAnswers,
   answerIsLate,
+  answerWith,
   refuseFromLoad,
   releaseAnswers,
 } from "./support/late-answer";
@@ -631,6 +632,15 @@ async function whileUnanswered(
     ...setup,
   });
   await page.goto(path);
+  // The launch order gives the account, which this fixture does not say by itself.
+  await answerWith(page, "account.resolve", {
+    account: openCodeAccount,
+    binding: {
+      client: "open_code2",
+      account_id: openCodeAccount.id,
+      resolved_by: "client_default",
+    },
+  });
 }
 
 /** Every field and button of the page but a switch, with where it stands. */
@@ -653,11 +663,20 @@ const places = (page: Page) =>
   );
 
 /** OpenCode, its account and a model, chosen in `form`. */
-async function chooses(page: Page, form: Locator, client = "Клиент") {
+async function chooses(
+  page: Page,
+  form: Locator,
+  /** `listed`: the form offers its models in a list, and the person types another. */
+  { client = "Клиент", listed = false } = {},
+) {
   await form.getByRole("combobox", { name: client, exact: true }).click();
   await page.getByRole("option", { name: /^OpenCode 2/ }).click();
   await form.getByRole("combobox", { name: "Аккаунт", exact: true }).click();
   await page.getByRole("option", { name: /^Свой OpenCode/ }).click();
+  if (listed) {
+    await form.getByRole("combobox", { name: "Модель", exact: true }).click();
+    await page.getByRole("option", { name: "Другая модель…" }).click();
+  }
   await form
     .getByRole("textbox", { name: "Идентификатор модели", exact: true })
     .fill("anthropic/claude-sonnet-5-6");
@@ -702,7 +721,7 @@ test("@webkit the one agent keeps its place for the own server's switch", async 
     .getByRole("button", { name: "Запустить агента", exact: true })
     .click();
   const form = page.locator(".single-agent-start:visible");
-  await chooses(page, form);
+  await chooses(page, form, { listed: true });
   await expect(form.locator('button[type="submit"]')).toBeEnabled();
   await switchComesInPlace(page, form);
 });
@@ -719,7 +738,7 @@ test("@webkit the replacement keeps its place for the own server's switch", asyn
   await header.getByRole("button", { name: "Ещё действия" }).click();
   await header.getByRole("button", { name: "Заменить агента…" }).click();
   const form = header.getByRole("form", { name: "Заменить агента" });
-  await chooses(page, form);
+  await chooses(page, form, { listed: true });
   await expect(form.locator('button[type="submit"]')).toBeEnabled();
   await switchComesInPlace(page, form);
 });
@@ -749,7 +768,7 @@ test("@webkit the wizard's rows keep their place for the own server's switch", a
   });
   const row = page.locator('[data-agent="lead"]');
   await settings(row).click();
-  await chooses(page, row, "CLI агента");
+  await chooses(page, row, { client: "CLI агента", listed: true });
   await expect(
     page.getByRole("button", { name: "Далее", exact: true }),
   ).toBeEnabled();
