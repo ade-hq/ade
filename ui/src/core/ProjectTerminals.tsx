@@ -1607,6 +1607,39 @@ export function ProjectTerminals(props: {
     const heading = createUniqueId();
     const standaloneLabel = () =>
       props.single ? strings.team.global.handStarted : text.standalone;
+    const foldDetails = () =>
+      compact() &&
+      detected() &&
+      (detectedAccount()?.label ||
+        (!props.single &&
+          current().state === "running" &&
+          props.controls.roleAvailable() &&
+          props.standaloneAction));
+    const details = (
+      <>
+        <Show when={detectedAccount()?.label}>
+          {(label) => (
+            <dl class="role-tab-facts">
+              <div class="role-tab-account">
+                <dt>{text.role.account}</dt>
+                <dd title={label()}>{label()}</dd>
+              </div>
+              <Show when={accountLimitLabel(detectedAccount(), Date.now())}>
+                {(limit) => (
+                  <div>
+                    <dt>{text.role.limit}</dt>
+                    <dd>{limit()}</dd>
+                  </div>
+                )}
+              </Show>
+            </dl>
+          )}
+        </Show>
+        <Show when={current().state === "running" && detected()}>
+          {(mark) => props.standaloneAction?.(current, mark)}
+        </Show>
+      </>
+    );
     const shellName = () => {
       const program = current().shell.program;
       return program.split(/[\\/]/).at(-1) || program;
@@ -1659,27 +1692,7 @@ export function ProjectTerminals(props: {
                 {detected() ? standaloneLabel() : shellName()}
               </span>
             </div>
-            <Show when={detectedAccount()?.label}>
-              {(label) => (
-                <dl class="role-tab-facts">
-                  <div class="role-tab-account">
-                    <dt>{text.role.account}</dt>
-                    <dd title={label()}>{label()}</dd>
-                  </div>
-                  <Show when={accountLimitLabel(detectedAccount(), Date.now())}>
-                    {(limit) => (
-                      <div>
-                        <dt>{text.role.limit}</dt>
-                        <dd>{limit()}</dd>
-                      </div>
-                    )}
-                  </Show>
-                </dl>
-              )}
-            </Show>
-            <Show when={current().state === "running" && detected()}>
-              {(mark) => props.standaloneAction?.(current, mark)}
-            </Show>
+            <Show when={!foldDetails()}>{details}</Show>
           </div>
           <div class="role-tab-actions">
             <div class="role-tab-lead">
@@ -1704,27 +1717,40 @@ export function ProjectTerminals(props: {
                 open={backToTerminal() ? showScreen : showDialogue}
               />
             </Show>
-            <Show when={endedAgent()}>
-              {(current) => (
-                <MoreMenu
-                  class="terminal-standalone-menu"
-                  label={text.role.more}
-                >
-                  <button
-                    type="button"
-                    disabled={busy()}
-                    aria-describedby={busy() ? respawnReason : undefined}
-                    onClick={() => props.controls.respawn(current())}
-                  >
-                    {text.respawn}
-                  </button>
-                  <Show when={busy()}>
-                    <small id={respawnReason} class="terminal-launch-hint">
-                      {client() ? text.role.busy : text.role.disconnected}
-                    </small>
-                  </Show>
-                </MoreMenu>
-              )}
+            <Show when={foldDetails() || endedAgent()}>
+              <MoreMenu
+                class={
+                  foldDetails()
+                    ? "terminal-standalone-menu role-details"
+                    : "terminal-standalone-menu"
+                }
+                label={text.role.more}
+              >
+                <Show when={foldDetails()}>
+                  {/* Keep the menu open while adoption checks the session and
+                      shows the reason for a refusal beside the button. */}
+                  <div class="terminal-standalone-details">{details}</div>
+                </Show>
+                <Show when={endedAgent()}>
+                  {(ended) => (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy()}
+                        aria-describedby={busy() ? respawnReason : undefined}
+                        onClick={() => props.controls.respawn(ended())}
+                      >
+                        {text.respawn}
+                      </button>
+                      <Show when={busy()}>
+                        <small id={respawnReason} class="terminal-launch-hint">
+                          {client() ? text.role.busy : text.role.disconnected}
+                        </small>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+              </MoreMenu>
             </Show>
           </div>
         </div>

@@ -743,6 +743,14 @@
   gap: var(--space-1);
 }
 
+/* The single-agent launcher above a shell leaves just under 18rem. Let the
+   terminal fit that space, with room for twelve rows at the usual size. */
+.terminal-head[data-compact]
+  ~ .terminal-panel
+  > .role-view:has(> .role-view-terminal:not([hidden])) {
+  min-block-size: 16rem;
+}
+
 .terminal-head[data-compact] {
   gap: var(--space-1);
   padding: var(--space-1) var(--space-2);
@@ -1570,6 +1578,12 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 .terminal-standalone {
   color: var(--text-muted);
   font-size: var(--text-sm);
+}
+
+.terminal-standalone-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
 }
 
 .terminal-adopt.ov-button {

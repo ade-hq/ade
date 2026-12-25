@@ -20,9 +20,16 @@ import {
   type FixtureBuild,
 } from "./support/core-build";
 import { expectColumns } from "./support/columns";
-import { ago, leadRole, roles, workerRole } from "./support/control-core";
+import {
+  accounts,
+  ago,
+  leadRole,
+  roles,
+  workerRole,
+} from "./support/control-core";
 import { everythingWaits } from "./support/waiting-core";
 import type {
+  Common_Account,
   Common_AdapterRole,
   Common_CodexDialogueSetup,
   Common_DialogueItem,
@@ -39,6 +46,8 @@ const accountId = "01a254bc-f780-7004-8004-83000000004a";
 const epoch = "01a254bc-f780-7000-8000-830000000000";
 const at = "2026-12-11T04:00:00.000Z";
 const sessionId = "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a";
+const handAccountLabel =
+  "ClaudeCodeInternationalAccessibilityVerificationAccount";
 
 interface Line {
   offset: number;
@@ -230,6 +239,7 @@ function recorded(client: "claude" | "codex"): Line[] {
 function coreBridge({
   project,
   terminal,
+  account,
   epoch,
   at,
   lines,
@@ -249,6 +259,7 @@ function coreBridge({
 }: FixtureBuild & {
   project: Common_Project;
   terminal: Common_Terminal;
+  account?: Common_Account;
   epoch: string;
   at: string;
   lines: Line[];
@@ -493,12 +504,23 @@ function coreBridge({
             terminals: [terminal],
             operations: [],
             worktrees: [],
-            accounts: [],
+            accounts: account ? [account] : [],
           },
         });
         break;
       case "terminal.list":
-        reply(frame.id, { terminals: [terminal] });
+        reply(frame.id, {
+          terminals: [terminal],
+          ...(account && frame.args.adoption
+            ? {
+                adoption: {
+                  client: account.client,
+                  account_id: account.id,
+                  session_id: sessionId,
+                },
+              }
+            : {}),
+        });
         break;
       case "project.run.show":
         if (!projectRun) return unsupported();
@@ -517,8 +539,8 @@ function coreBridge({
         reply(frame.id, { messages: [], next: null });
         break;
       case "role.list":
-        if (!role) return unsupported();
-        reply(frame.id, { roles: [role] });
+        if (!role && !account) return unsupported();
+        reply(frame.id, { roles: role ? [role] : [] });
         break;
       case "control.approval.list":
         if (!role) return unsupported();
@@ -532,7 +554,7 @@ function coreBridge({
         reply(frame.id, { worktrees: [] });
         break;
       case "account.list":
-        reply(frame.id, { accounts: [] });
+        reply(frame.id, { accounts: account ? [account] : [] });
         break;
       case "terminal.attach": {
         if (output === undefined) return unsupported();
@@ -755,7 +777,7 @@ async function open(
     readError?: Common_Error;
     output?: string;
     sizeOwner?: boolean;
-    shell?: true | "hand-started" | "long-folder";
+    shell?: true | "hand-started" | "hand-account" | "long-folder";
     acceptInput?: boolean;
     role?: Common_AdapterRole;
     projectRun?: boolean;
@@ -782,6 +804,7 @@ async function open(
     terminal.title = options.role.title;
     terminal.title_user = options.role.title;
   }
+  let account: Common_Account | undefined;
   if (options.shell) {
     terminal.agent = undefined;
     terminal.accounts = undefined;
@@ -789,6 +812,41 @@ async function open(
     terminal.title = terminal.title_user = "Рабочий проект";
     if (options.shell === "hand-started")
       terminal.hand_session = { client: "claude_code" };
+    if (options.shell === "hand-account") {
+      account = {
+        ...accounts.find(
+          (item) => item.client === "claude_code" && item.is_default,
+        )!,
+        id: accountId,
+        label: handAccountLabel,
+        limits: {
+          source: "claude_usage_control",
+          read_at: ago(1),
+          verdict: "room",
+          windows: [
+            {
+              name: "five hour",
+              used_percent: 65,
+              reached: false,
+              resets_at: null,
+              window_minutes: 300,
+            },
+          ],
+        },
+      };
+      terminal.accounts = [
+        {
+          client: "claude_code",
+          account_id: account.id,
+          resolved_by: "project",
+        },
+      ];
+      terminal.hand_session = {
+        client: "claude_code",
+        account_id: account.id,
+        session_id: sessionId,
+      };
+    }
     if (options.shell === "long-folder") {
       terminal.cwd =
         "/projects/" + "AccessibilityRegressionVerification".repeat(3);
@@ -808,7 +866,9 @@ async function open(
     });
   }
   await addCoreBridge(page, coreBridge, {
-    project: options.role ? { ...project, agent_mode: "team" } : project,
+    project:
+      options.role || account ? { ...project, agent_mode: "team" } : project,
+    account,
     role: options.role,
     projectRun: options.projectRun,
     task: options.task,
@@ -2654,10 +2714,10 @@ test("ADE-800 fits the plain shell owner's grid at 800×600 @webkit", async ({
   await expectFullGrid(page);
 });
 
-for (const shell of ["hand-started", "long-folder"] as const) {
+for (const shell of ["hand-started", "hand-account", "long-folder"] as const) {
   test(`ADE-800 fits the ${shell} header and the whole terminal at 800×600 @webkit`, async ({
     page,
-  }) => {
+  }, info) => {
     await open(page, {
       width: 800,
       height: 600,
@@ -2669,7 +2729,7 @@ for (const shell of ["hand-started", "long-folder"] as const) {
     const head = page.locator(".terminal-head[data-compact]");
     const title = head.locator(".role-tab-title");
     const name = title.locator(
-      shell === "hand-started" ? ".client-name" : ".terminal-folder",
+      shell === "long-folder" ? ".terminal-folder" : ".client-name",
     );
     const state = title.locator(".role-tab-state");
     await expect(name).toBeVisible();
@@ -2688,7 +2748,7 @@ for (const shell of ["hand-started", "long-folder"] as const) {
       const title = box(".role-tab-title");
       const items = [
         ...header.querySelectorAll(
-          ".role-tab-title > :not(.visually-hidden), .role-tab-actions, .terminals-bar",
+          ".role-tab-title > :not(.visually-hidden), .role-tab-who > .role-tab-facts, .role-tab-who > .terminal-adopt, .role-tab-actions, .terminals-bar",
         ),
       ].map((item) => item.getBoundingClientRect());
       return {
@@ -2717,8 +2777,11 @@ for (const shell of ["hand-started", "long-folder"] as const) {
     });
     await expect(screen).toBeInViewport({ ratio: 1 });
     await expectFullGrid(page);
-    if (shell === "hand-started") {
-      await expect(state).toHaveAttribute("title", "Запущен вручную");
+    if (shell !== "long-folder") {
+      await expect(state).toHaveAttribute(
+        "title",
+        shell === "hand-started" ? "Запущен вручную" : "Вне роли проекта",
+      );
       expect(
         await name.evaluate((item) => item.scrollWidth <= item.clientWidth),
       ).toBe(true);
@@ -2728,6 +2791,45 @@ for (const shell of ["hand-started", "long-folder"] as const) {
         /AccessibilityRegressionVerification/,
       );
     }
+    if (shell !== "hand-account") return;
+    const menu = head.locator(".terminal-standalone-menu");
+    const toggle = menu.getByRole("button", {
+      name: "Ещё действия",
+      exact: true,
+    });
+    const panel = menu.locator(".more-menu-list");
+    const adopt = panel.getByRole("button", {
+      name: "Сделать ролью",
+      exact: true,
+    });
+    await expect(panel).toBeHidden();
+    await expect(toggle).toBeInViewport({ ratio: 1 });
+    await shot(page, info, "ade-800-ru-hand-account-closed-800");
+    await toggle.click();
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    const account = panel.getByText(handAccountLabel, { exact: true });
+    await expect(account).toBeVisible();
+    expect(
+      await account.evaluate((item) => item.scrollWidth <= item.clientWidth),
+    ).toBe(true);
+    await expect(panel.getByText("Лимит", { exact: true })).toBeVisible();
+    await expect(panel.getByText(/65\s*%/)).toBeVisible();
+    await expect(adopt).toBeEnabled();
+    await expect(adopt).toBeInViewport({ ratio: 1 });
+    await expectFullGrid(page);
+    await shot(page, info, "ade-800-ru-hand-account-open-800");
+    await toggle.click();
+    await expect(panel).toBeHidden();
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    await expect(adopt).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByRole("checkbox", {
+        name: "Остановить терминал, даже если агент ещё работает",
+      }),
+    ).toBeVisible();
   });
 }
 
