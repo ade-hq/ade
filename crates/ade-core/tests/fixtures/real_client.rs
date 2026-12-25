@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 /// One answer of the core, or one step of the client.
 const BOUND: Duration = Duration::from_secs(60);
-const FEATURES: [&str; 4] = ["agents", "accounts", "usage", "control"];
+const FEATURES: [&str; 5] = ["agents", "accounts", "usage", "control", "tasks"];
 
 /// One connection to the core.
 struct Link {

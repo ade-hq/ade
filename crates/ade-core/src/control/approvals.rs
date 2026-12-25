@@ -364,21 +364,30 @@ impl Approvals {
         self.forget_proposals(service, project, branch, None);
     }
 
-    fn forget_proposals(&self, service: &Service, project: &str, branch: &str, kept: Option<&Key>) {
+    /// `kept`: the request that asks now, and what a yes to it would change by what counts now.
+    fn forget_proposals(
+        &self,
+        service: &Service,
+        project: &str,
+        branch: &str,
+        kept: Option<(&Key, &ControlStrictness)>,
+    ) {
         let mut entries = self.entries.lock().expect("approvals poisoned");
         for entry in entries.values_mut().filter(|entry| {
             let proposed = entry.card.subject.terms.strictness.as_ref();
             entry.card.state == State::Pending
-                && Some(&entry.key) != kept
                 && entry.card.project_id.as_deref() == Some(project)
-                && proposed.is_some_and(|proposed| proposed.branch == branch)
+                && proposed.is_some_and(|proposed| {
+                    proposed.branch == branch && kept != Some((&entry.key, proposed))
+                })
         }) {
             transition(service, entry, State::Expired, now());
         }
     }
 
     /// Asks the person about the step of a branch, and gives the refusal that says so. A newer
-    /// proposal takes the place of the one before, so that no card for an older wish is left.
+    /// proposal takes the place of the one before, so that no card for an older wish is left. The same
+    /// one keeps its card as long as the card still says what a yes would change.
     pub(crate) fn propose(
         &self,
         service: &Arc<Service>,
@@ -387,7 +396,7 @@ impl Approvals {
         terms: Terms,
     ) -> Error<ErrorCode> {
         if let Some(proposed) = &terms.subject.terms.strictness {
-            let kept = request.key.as_ref();
+            let kept = request.key.as_ref().map(|key| (key, proposed));
             self.forget_proposals(service, &terms.project, &proposed.branch, kept);
         }
         // The yes itself sets the step, so no request ever goes through with one.

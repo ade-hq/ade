@@ -307,6 +307,12 @@
   overflow-wrap: anywhere;
 }
 
+/* Signs and reasons are sentences, not text to copy. */
+.accounts-sentences {
+  font-family: inherit;
+  font-size: var(--text-sm);
+}
+
 .accounts-ordered {
   display: grid;
   gap: var(--space-1);
@@ -563,6 +569,12 @@
 .project-account-list > li > :is(span, div, label) {
   display: block;
   margin-block-start: 6px;
+}
+
+/* WebKit sets the number of a row beside the first box of a line, and would
+   pass a plain inline name over for the buttons under it. */
+.project-account-list > li > strong {
+  display: inline-flex;
 }
 
 .project-account-list > li > .account-actions {
@@ -897,10 +909,6 @@
 .project-accounts-preferred .project-account-list > li > span {
   display: inline;
   margin: 0;
-}
-
-.project-accounts-preferred .project-account-list > li > .muted {
-  display: block;
 }
 
 .project-accounts-shares {

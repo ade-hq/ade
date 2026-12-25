@@ -312,8 +312,17 @@ fn prompt_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
 
 /// A `Stop` that names the agent's open wait has nothing to ask the core for (tasks.md 3.3).
 pub(crate) fn stop_context_args(report: &ReportArgs) -> Option<PromptContextArgs> {
-    (report.source == AdapterReportSource::ClaudeHook && !open_wait::named(&report.payload))
-        .then(|| root_hook_args(report, "Stop"))?
+    let wakes = open_wait::wakes(report.source.client())?;
+    if open_wait::named(&report.payload) {
+        return None;
+    }
+    let mut args = root_hook_args(report, "Stop")?;
+    // An older core refuses the field, so it goes only where the core needs it.
+    if !wakes.reports_begin {
+        let id = report.payload.get("prompt_id").and_then(Value::as_str);
+        args.prompt_id = id.filter(|id| !id.is_empty()).map(str::to_owned);
+    }
+    Some(args)
 }
 
 /// Only the session's own agent, not one that it started.
@@ -334,6 +343,7 @@ fn root_hook_args(report: &ReportArgs, event: &str) -> Option<PromptContextArgs>
         terminal_id: report.terminal_id.clone(),
         generation: report.generation,
         session_id: session_id.into(),
+        prompt_id: None,
     })
 }
 

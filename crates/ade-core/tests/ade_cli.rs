@@ -107,9 +107,10 @@ struct Core<'a> {
 
 impl Drop for Core<'_> {
     fn drop(&mut self) {
-        if self.child.try_wait().unwrap().is_none()
-            && self.root.platform.lifetime.stop(BOUND).is_err()
-        {
+        if self.child.try_wait().unwrap().is_none() {
+            // A core that is still starting has no record yet: stop answers Ok(NotRunning) at once
+            // and signals nobody. The kill does nothing to a core that stop has ended.
+            let _ = self.root.platform.lifetime.stop(BOUND);
             let _ = self.child.kill();
         }
         let _ = self.child.wait();

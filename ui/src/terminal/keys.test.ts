@@ -181,6 +181,20 @@ describe("the keys under an agent's question (ADE-722)", () => {
     }
   });
 
+  // ADE-723: the next question can put a key where the answer's button was.
+  it("keep back the second tap on an answer, wherever it lands", () => {
+    for (const key of ["answer", ...questionKeys] as const) {
+      const row = questionTaps();
+      row.begin("answer", "first");
+      expect(row.goesOut("answer", "first", 1_000)).toBe(true);
+      row.begin(key, "second");
+      const arrow = key === "↑" || key === "↓";
+      expect(row.goesOut(key, "second", 1_300), key).toBe(arrow);
+      row.begin(key, "second");
+      expect(row.goesOut(key, "second", 1_800), key).toBe(true);
+    }
+  });
+
   it("send a press without a finger, as a screen reader makes it", () => {
     const row = questionTaps();
     row.begin("1", "first");

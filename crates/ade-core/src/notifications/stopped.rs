@@ -17,6 +17,8 @@ pub(crate) enum Stopped<'a> {
     NoSuccessor,
     /// The same stop, which also ended a command of the agent's own.
     WithCommand(&'a Stopped<'a>),
+    /// The same, where nothing waited for the command since one more turn could cost money.
+    WithCommandAtCost(&'a Stopped<'a>),
 }
 
 impl Notifications {
@@ -105,6 +107,11 @@ impl Stopped<'_> {
                 let command = "Its background command had not finished and was ended";
                 return format!("{}. {command}", why.english());
             }
+            Self::WithCommandAtCost(why) => {
+                let command = "Its background command had not finished and was ended: one more turn \
+                               on this account could cost money";
+                return format!("{}. {command}", why.english());
+            }
             Self::Gate(Gate::Ceiling, limit, label) => {
                 format!("{label} reached its {limit}% ceiling")
             }
@@ -130,6 +137,11 @@ impl Stopped<'_> {
             }
             Self::WithCommand(why) => {
                 let command = "Его фоновая команда не успела закончиться и прервана";
+                return format!("{}. {command}", why.russian());
+            }
+            Self::WithCommandAtCost(why) => {
+                let command = "Его фоновая команда не успела закончиться и прервана: ещё один ход \
+                               на этом аккаунте может стоить денег";
                 return format!("{}. {command}", why.russian());
             }
             Self::Gate(Gate::Ceiling, limit, label) => {

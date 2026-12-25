@@ -136,8 +136,17 @@ enum Decision {
     Clear,
     Unknown(&'static str),
     Pending(&'static str),
-    /// The last flag: a command of the agent's own still ran when its hour was over.
-    Stop(Option<gate::Check>, Option<String>, bool, bool),
+    /// With a command of the agent's own that the stop ends.
+    Stop(Option<gate::Check>, Option<String>, bool, Option<Cut>),
+}
+
+/// Why a stop ends a command that still runs.
+#[derive(Clone, Copy)]
+enum Cut {
+    /// It had its hour, or the account left the plan and nothing waited for it.
+    Ended,
+    /// The turn after it could cost money, so nothing waited for it.
+    EndedAtCost,
 }
 
 /// Whether an agent over these bounds may have another turn, to read what its command brought.
@@ -154,17 +163,10 @@ fn allows_a_turn(checks: &[gate::Check]) -> bool {
         })
 }
 
-/// Since when a command of the agent's own runs that a stop or a return of the core's may wait for:
-/// each wait ends with another turn, so only on an account where that costs no money.
-fn free_command(
-    service: &Service,
-    process: &Running,
-    adapter: &crate::claude::Generation,
-    terminal: &str,
-    account: Option<&AccountRecord>,
-) -> Option<i64> {
-    account.filter(|account| metered_refusal(account).is_none())?;
-    process.work_since(service, adapter, terminal)
+/// Whether a stop or a return of the core's may wait for a command of the agent's own: each wait ends
+/// with another turn, so only on an account where that costs no money.
+fn turn_is_free(account: Option<&AccountRecord>) -> bool {
+    account.is_some_and(|account| metered_refusal(account).is_none())
 }
 
 impl Manager {
@@ -528,8 +530,11 @@ impl Manager {
             }
             // An unknown gate never stops a running generation (accounts.md 4.4).
             let unknown = checks.iter().find_map(gate::Check::reason);
-            // Taking the account out of the plan is the person's own act and waits for nothing.
-            let waits = !removed && allows_a_turn(&checks);
+            let free = turn_is_free(account.as_ref());
+            // Taking the account out of the plan is the person's own act and waits for nothing. There
+            // and where a turn is not free the command is asked after for the notice alone.
+            let holds = !removed && free;
+            let asks = !holds || allows_a_turn(&checks);
             match (removed, gate::stopping(checks)) {
                 (false, None) => unknown.map_or(Decision::Clear, Decision::Unknown),
                 (removed, check) => {
@@ -551,6 +556,9 @@ impl Manager {
                         AccountClient::Codex => adapter.as_ref().is_some_and(|adapter| {
                             process.turn_ended(last_write, &adapter.binding.session)
                         }),
+                        AccountClient::Antigravity => adapter.as_ref().is_some_and(|adapter| {
+                            crate::pty::rest::antigravity_stands(adapter, &process.writer)
+                        }),
                         _ => false,
                     };
                     // A turn that runs keeps the tab busy: the stop waits until
@@ -561,12 +569,11 @@ impl Manager {
                         .filter(|quiet_at| *quiet_at > now());
                     let command = adapter
                         .as_ref()
-                        .filter(|_| waits && turn_ended && quiet_at.is_none())
-                        .and_then(|adapter| {
-                            let account = account.as_ref();
-                            free_command(service, &process, adapter, &session.id, account)
-                        });
-                    held = command.and_then(|since| process.command_holds(since, now()));
+                        .filter(|_| asks && turn_ended && quiet_at.is_none())
+                        .and_then(|adapter| process.work_since(service, adapter, &session.id));
+                    held = command
+                        .filter(|_| holds)
+                        .and_then(|since| process.command_holds(since, now()));
                     if !turn_ended {
                         Decision::Pending(reason)
                     } else if let Some(quiet_at) = quiet_at {
@@ -601,7 +608,10 @@ impl Manager {
                             check,
                             account.map(|row| row.account.label),
                             plan.is_some_and(|plan| plan.plan.auto_move),
-                            command.is_some(),
+                            command.map(|_| match removed || free {
+                                true => Cut::Ended,
+                                false => Cut::EndedAtCost,
+                            }),
                         )
                     }
                 }
@@ -670,8 +680,11 @@ impl Manager {
                     let why = check.map_or(Stopped::Removed(label), |check| {
                         Stopped::Gate(check.kind, check.limit, label.unwrap_or_default())
                     });
-                    let with_command = Stopped::WithCommand(&why);
-                    agent.gate_stopped(service, if cut { &with_command } else { &why }, &after);
+                    let with_command = cut.map(|cut| match cut {
+                        Cut::Ended => Stopped::WithCommand(&why),
+                        Cut::EndedAtCost => Stopped::WithCommandAtCost(&why),
+                    });
+                    agent.gate_stopped(service, with_command.as_ref().unwrap_or(&why), &after);
                 }
             }
         }
@@ -855,9 +868,11 @@ impl Manager {
             };
             // Nobody asked for this return, so it waits for a command as a ceiling does.
             let here = db.account(account).map_err(store_failure)?;
-            if free_command(service, &process, &adapter, &session.id, here.as_ref())
-                .and_then(|since| holds_until(since, now()))
-                .is_some()
+            if turn_is_free(here.as_ref())
+                && process
+                    .work_since(service, &adapter, &session.id)
+                    .and_then(|since| holds_until(since, now()))
+                    .is_some()
             {
                 return Ok(());
             }

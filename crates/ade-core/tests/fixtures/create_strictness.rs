@@ -93,3 +93,22 @@ fn a_new_project_starts_with_usual_where_the_client_knows_the_steps() {
     assert_eq!(again["outcome"], "restored");
     assert_eq!(steps(&mut knows, &again["project"]["id"]), none);
 }
+
+/// Event: the project is in adehq from before the steps, and its folder is added once more.
+#[test]
+fn a_live_project_that_is_added_again_keeps_what_it_had() {
+    let Some(core) = Core::start() else {
+        return;
+    };
+    let mut older = connect(&core, &["tasks"]);
+    let mut knows = connect(&core, &["tasks", "strictness"]);
+    let folder = repository(&core, "live");
+    let project = register(&mut older, &folder)["project"]["id"].clone();
+
+    let again = knows.mutate("project.register", json!({"path":folder}));
+    assert_eq!(again["ok"], false, "{again}");
+    assert_eq!(again["error"]["code"], "already_exists", "{again}");
+    let known = json!({"kind":"project","id":project});
+    assert_eq!(again["error"]["details"], known, "{again}");
+    assert_eq!(steps(&mut knows, &project), json!([]));
+}

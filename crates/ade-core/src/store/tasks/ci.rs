@@ -308,11 +308,23 @@ impl Store {
             return Ok(TaskCiState::None);
         }
         let receipts = self.ci_evidence(&task.project_id, head)?;
-        if by_step && receipts.is_empty() {
-            // Whether the origin has checks to read shows only its first answer.
+        // Whether the origin has checks to read shows only its first answer, and for a closed task
+        // it is not read again.
+        if receipts.is_empty() && (by_step || self.closed_without_ci(task)?) {
             return Ok(TaskCiState::None);
         }
         Ok(crate::tasks::ci_receipts::assess(head, &checks, &receipts).state)
+    }
+
+    fn closed_without_ci(&self, task: &TaskSummary) -> Result<bool, StoreError> {
+        let found = read_one(
+            &self.connection,
+            "SELECT 1 FROM tasks
+             WHERE id = ?1 AND state = 'closed' AND json_extract(close, '$.gate.result') = 'none'",
+            [&task.id],
+            |_| Ok(()),
+        )?;
+        Ok(found.is_some())
     }
 }
 

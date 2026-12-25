@@ -194,7 +194,8 @@ Read it first: ade task show <KEY>
 [The person's own words[, for the whole order this task is a part of]: "<words>"]
 [Where the task is narrower than these words, follow the words for your part and say so.]
 [<note>]
-<the lines for every agent, strictness.md 5>[<the lines of the step in force>, not built yet]
+<the lines for every agent, strictness.md 5>[
+<the lines of the step in force, strictness.md 5>]
 Work in this folder. When you are done, commit.
 [Push your branch.]
 [Wait for the quick checks: ade event wait --ci <commit> --handin]
@@ -222,7 +223,7 @@ When the verdict is accepted, finish this turn.
 
 The line about a question is left out when the owner gave the task, since `dispatcher` then has no mailbox (3.1) and `blocked` is the way. Event: a worker opens its client's question dialog at night; its lead knows the answer and cannot press a key there (control 7.2).
 
-The three lines about the wait go to a role with the set `pm`, `lead`, `worker`, `reviewer` or `duty` that runs Claude Code in a terminal (3.3). Not to the set `agent`: that is the single agent of a project (control 4.3), which has no team to hear from. They stand at the end of its first message, whatever that is: this prompt, the prompt given with a start without a task, the role's stored first prompt (core-ipc 13.4), or the first message after a handover (handover 2.2). A start without any message gets none, since they would begin a turn; the request at the end of its first turn takes their place (3.3). The line that sends a role on after a restart repeats these instructions in its own words and language (recovery.md, The text).
+The three lines about the wait go to a role with the set `pm`, `lead`, `worker`, `reviewer` or `duty` that runs Claude Code or Qwen Code in a terminal (3.3). Not to the set `agent`: that is the single agent of a project (control 4.3), which has no team to hear from. They stand at the end of its first message, whatever that is: this prompt, the prompt given with a start without a task, the role's stored first prompt (core-ipc 13.4), or the first message after a handover (handover 2.2). A start without any message gets none, since they would begin a turn; the request at the end of its first turn takes their place (3.3). The line that sends a role on after a restart repeats these instructions in its own words and language (recovery.md, The text).
 
 For a role continuing in its current generation, the notice of `task.dispatch` carries the same instructions by mail. For a worker or reviewer on the return and resume path, those instructions are the brief of its next generation (2.2). The command names are those of 9.1.
 
@@ -278,7 +279,7 @@ An older window shows a reason that it does not know as a stop without a named r
 1. The client reported the end of its last turn, and since then no prompt, no tool and no request came.
 2. The client names no work of its own that goes on: a command in the background, a subagent, a monitor, a wake-up it has set. The wait for its mail that a role keeps open is none (point 4).
 3. Where the client cannot say that, no process still runs that a turn of this generation started, this one or an earlier one: the core compares the tab's processes (platform 1.5) with those from before the first turn, and leaves out those of the wait for its mail that a role keeps open (point 4). A helper that the client keeps by its own configuration, such as an MCP server, is not work when the adapter can name it. A list that is not whole, as always on macOS (platform 1.5.1), still counts: a process in it that a turn started is work, and when it shows none the end is told. A helper whose parent has ended can be missing in such a list, and then its work is not seen. Only a tab that could not be looked at at all has no proof: there is no list from before the first turn, the look failed, or it did not show even the client itself. Event: a worker starts a build, answers a short question in the next turn, and the build goes on.
-4. The generation has no `event.wait` open. The time runs from the end of that wait. One wait neither counts nor moves the time: that for its mail alone which a role in Claude Code's terminal keeps open whether it works or not (3.3). Nothing wakes a worker in another client, so it listens by waiting in front, and there a wait for mail counts like any other. Event: a worker asks in plain text and ends its turn beside the wait that it keeps open; the lead is told as without one.
+4. The generation has no `event.wait` open. The time runs from the end of that wait. One wait neither counts nor moves the time: that for its mail alone which a role in the terminal of Claude Code or Qwen Code keeps open whether it works or not (3.3). Nothing that adehq knows of wakes a worker in Codex or the Antigravity CLI by its wait, so it listens by waiting in front, and there a wait for mail counts like any other. Event: a worker asks in plain text and ends its turn beside the wait that it keeps open; the lead is told as without one.
 5. The worker has no question about this task open that nobody has answered (3.6). The time runs from the answer, so a worker that ended its turn after asking and does not read the answer is told as well.
 6. The tab has no wait of waiting.md, and no move or handover runs.
 
@@ -288,9 +289,9 @@ Then `turn_ended` is recorded 60 s after the end where the client itself says 1 
 | --- | --- | --- | --- |
 | Claude Code, terminal and dialogue | `Stop`; in a dialogue also the settled turn (adapters 13.6) | the lists `background_tasks` and `session_crons` of that `Stop`. Recorded with 2.1.357, both ways of writing, for shell commands and wake-ups; other kinds are documented ([Stop input](https://code.claude.com/docs/en/hooks#stop-input)) | 60 s when both lists are there and empty |
 | Codex 0.180.0 | `task_complete` in the verified session's record, else its `notify` report | not said: `Stop` [has no such field](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/hooks/src/schema.rs#L618-L637), and the record [does not keep](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/rollout/src/policy.rs) the start of a command. Processes decide | five minutes |
-| Qwen Code 0.31.0 | `Stop` | jobs and subagents are [documented](https://github.com/QwenLM/qwen-code/blob/v0.31.0/docs/users/features/hooks.md#stop), shell commands are not. The list [keeps subagents that have finished](https://github.com/QwenLM/qwen-code/blob/v0.31.0/packages/core/src/hooks/hookEventHandler.ts), so their `status` counts. Without a running one the processes decide | five minutes |
+| Qwen Code 0.31.0 | `Stop` | jobs and subagents are [documented](https://github.com/QwenLM/qwen-code/blob/v0.31.0/docs/users/features/hooks.md#stop), shell commands are not. The list [keeps subagents that have finished](https://github.com/QwenLM/qwen-code/blob/v0.31.0/packages/core/src/hooks/hookEventHandler.ts), so their `status` counts. Without a running one the processes decide, without that of the wait that the role keeps open. A turn that the end of a command began is not reported before its own `Stop` (3.3) | five minutes |
 | Antigravity CLI | `Stop` with `fullyIdle: true`, or the status line `idle` | `fullyIdle: false` is [documented](https://antigravity.google/docs/hooks) and was never recorded. Processes decide too | five minutes |
-| OpenCode | the end of its execution (`agents/opencode/monitor.rs`) | not known. ADE starts no OpenCode role | five minutes |
+| OpenCode | the end of its execution (`agents/opencode/monitor.rs`) | not said. Processes decide | five minutes |
 
 A turn that ended without a `Stop`, by Escape or an error, has no lists (recorded for `StopFailure` with 2.1.357); there the processes decide for every client. Without proof nothing is recorded as an end. The tab then gets the warning `silent` at its time, so the case is told later and in other words, and is not lost. That is the price for a helper that a client starts after its first turn began and keeps: it counts as work until the warning.
 
@@ -554,7 +555,7 @@ The task brief tells the agent to put each suggested command in a shell-labelled
 
 The mark is `unread_mail: true` on the terminal, or on the role while it has never started. `unread_mail_count` beside it says how many messages the mark stands for, counted from the same list: on a terminal, the queued messages that no open wait is about to take; on a role that never started, all its queued messages. It is an integer from 1, present exactly when `unread_mail` is true. A core older than the field sends the mark alone, and the interface then says that there is unread mail without a number; an older client ignores the field (core-ipc 2.6).
 
-Until a qualified wake is available, an idle running role keeps mail `queued` with `reach: on_read` until it chooses to read or wait (4.2). This includes hand-ins and verdicts addressed to a lead or PM inside ADE. An already open authorized wait can take the mail. Viewing the unread mark leaves the message unread. Ordinary mail never stops, relaunches or refocuses a role or starts a synthetic prompt. Dispatch to a returned worker or reviewer uses the separate launch path of 2.2 after the generation ends.
+Without a wake of its client, an idle running role keeps mail `queued` with `reach: on_read` until it chooses to read or wait (4.2). This includes hand-ins and verdicts addressed to a lead or PM inside ADE. An already open authorized wait can take the mail. Viewing the unread mark leaves the message unread. Ordinary mail never stops, relaunches or refocuses a role. It starts a turn only where the core wakes an idle agent, in a dialogue and on OpenCode, or where it ends the wait that the agent keeps open (all below). Dispatch to a returned worker or reviewer uses the separate launch path of 2.2 after the generation ends.
 
 Event: an idle standing role has queued mail and the owner needs to know why it has yet to respond.
 
@@ -567,13 +568,14 @@ What this means for a lead, when a worker finishes, asks or stops (2.4):
 | has an `event.wait` open, idle or in a turn | the wait takes the notice at once, and the agent goes on with it when its client wakes it (below) |
 | works, without a wait | the notice is stored; the lead gets it with its next inbox read or wait. In a dialogue the core starts a turn for it when the running one is over. While the turn runs nobody else is told of an unread result or stop, for an hour at most; a question goes up by the clock all the same (3.6) |
 | stands idle in a dialogue | the core starts one turn that says there is mail, at once. An unsent text in the composer stays as it is |
-| stands idle in a terminal, without a wait | the notice is stored and the tab has its unread mark. Nothing is typed there, whether or not a draft stands in the line. 3.6 tells the PM and then the person |
+| stands idle on OpenCode, without a wait | the core gives the tab's own server one line that says there is mail, once the person has done nothing there for ten seconds (below). An unsent text stays as it is |
+| stands idle in a terminal of another client, without a wait | the notice is stored and the tab has its unread mark. Nothing is typed there, whether or not a draft stands in the line. 3.6 tells the PM and then the person |
 | stands at a limit or waits for the person | the same. When its tab already shows this to the person, an unread result adds its row and no second notification (3.6) |
 | is stopped, or starts again | the notice is stored under the role and not under the session. The next generation reads it |
 | was replaced: `task.reassign` | it goes over with the tasks, and so do open questions it has read (2.2) |
 | was removed | its workers' assignments were withdrawn with it, and each holder was told (2.2) |
 
-A notice is one stored row, and an answer that is being written holds it, so two waits never get it twice (3.2). So the lead hears at once in a dialogue, or with an open wait. For the other clients in a terminal nothing is known about a wake; there 3.6 notices what stays unread.
+A notice is one stored row, and an answer that is being written holds it, so two waits never get it twice (3.2). So the lead hears at once in a dialogue or with an open wait, and on OpenCode after a short pause. For the other clients in a terminal nothing is known about a wake; there 3.6 notices what stays unread.
 
 **The open wait of a role in Claude Code's terminal.** It is for the sets `pm`, `lead`, `worker`, `reviewer` and `duty`: others in the team write to them at any time. The single agent of a project (set `agent`) has no team and keeps none, and neither does a dialogue, which the core wakes itself. Recorded with 2.1.357: an idle session begins a turn by itself within two seconds after its background `ade event wait` ends, and an unsent text in the line stays there, unsent and unchanged. The turn's prompt only says that the command has finished, not what it brought, and the wait is over then. So such a role is told three things (2.3): keep one wait open, when it ends read what it brought and confirm it, start it again before the turn ends. It is exactly this command, so that ADE knows its own wait among the client's background work.
 
@@ -587,13 +589,35 @@ The core remembers in memory that it asked, until the next prompt begins a turn.
 
 The role shows «не слышит сообщения» (9.2) when it really stands without an open wait: it is in no turn, and for 60 s its client has reported nothing and its tab has put out nothing. That holds after an unanswered request, after a turn that ended by Escape or an error, and after a start without a turn. A `Stop` alone does not prove it, since another hook can continue the turn. It goes when a wait opens or a turn begins. On the wire it is an optional `deaf: true` on the terminal, present only while it holds. It is no wait of the person and gives no notice; what the role does not read goes up by 3.6. When the core does not answer the hook in time, the turn ends as it would without ADE. The core does not ask when a stop of the role is pending. A worker or reviewer that the core stops after its accepted return (2.2) therefore gets neither the request nor the mark: it has nothing left to hear.
 
-Recorded with the same version and a stand-in for the model: a role that was asked started the wait, and the next `Stop` named it; one that ignored the request ended its turn with the second `Stop`; no new `UserPromptSubmit` came in between; a draft in the line survived the wake and the request, and Enter then sent exactly it. `decision: "block"` works too, but the agent sees it as an error of a hook.
+Recorded with Claude Code 2.1.357 and a stand-in for the model: a role that was asked started the wait, and the next `Stop` named it; one that ignored the request ended its turn with the second `Stop`; no new `UserPromptSubmit` came in between; a draft in the line survived the wake and the request, and Enter then sent exactly it. `decision: "block"` works too, but the agent sees it as an error of a hook.
 
 The wait of such a role has no deadline (4.2).
 
 This wait is no work of the agent: it holds back neither the notice of an ended turn nor a warning (2.4), nor the reaping of a finished role (control 8). One with `--task` or `--ci` does.
 
+**The same in Qwen Code's terminal.** For the same sets, with the same three lines. Recorded with 0.31.0 and 0.31.1 and a stand-in for the model: the end of a background command begins a turn of an idle session within 0.2 s, and an unsent text in the line stays, unsent, and can be typed on. The notice that begins the turn has the end of the command's output, so the agent sees there what the wait brought. Three things differ, and the core goes by them (`agents/open_wait.rs`, `Wakes`):
+
+1. A `Stop` names no shell command. The core knows the open wait only from its own list. One that the agent has just begun can still be on its way, so before it asks, the core looks for it for half a second and goes on as soon as it is there.
+2. The client reports no begin of a turn that it began itself: no `UserPromptSubmit` comes. ADE asks once for each `prompt_id` of a `Stop`. The turn that goes on after the request keeps its id, and `stop_hook_active` is true there ([source](https://github.com/QwenLM/qwen-code/blob/v0.31.1/packages/core/src/core/client.ts#L6463-L6483)); that field is also true after another hook, as in Claude Code. A `Stop` without an id, or from an `ade` that does not send it, is not asked. A core from before this refuses the request with the id, and the turn ends.
+3. The state is the core's own. When it ends the wait of a role that stands at its prompt with an answer, the role is `running` from there to its next `Stop`. When no turn comes, because a dialog of the client is open for example, the role stands again once its client has reported nothing and its tab has put out nothing for 60 s, and then it is `deaf` until it has a wait again.
+
+The client escapes `<` and `>` in the words of a hook ([source](https://github.com/QwenLM/qwen-code/blob/v0.31.1/packages/core/src/hooks/types.ts#L618-L625)), so the request there says "ade mail ack ID". Not covered: a turn that another command of the agent began, or that waited behind a running turn, shows `waiting_input` until its end. Linux only: nothing was run on Windows or macOS.
+
 Events: a lead reads a hand-in, answers its worker and ends its turn. Nobody can wake it any more, and the next hand-in waits for the PM. A worker asks its lead in plain text and ends its turn. The answer lies in its mailbox, and the work stands until a person writes in the tab.
+
+**The wake of an idle agent on OpenCode.** It is for the same sets. The tab has a server of its own (adapters 6.8), and the core gives it one line: "adehq: You have 2 unread messages. Read them: ade mail inbox. Confirm each: ade mail ack <id>." It says that there is mail and how to read it, and nothing of a letter, its sender or its task. The person sees "adehq: unread mail" in the client. Nothing is typed into the terminal.
+
+The line goes out when all of this holds, looked at four times a second:
+
+1. The agent stands: no turn runs, no permission or question is open, and its last turn ended by itself. After an error the core sends nothing until a later turn has ended well, since OpenCode does not say whether the error was the account's limit. An agent that was started with a first message has ended that turn. One that was taken up again without a message, as after a restart of adehq, may be woken at once.
+2. The person did not stop it. After Escape in a running turn nothing goes out until a later turn has ended well. A "no" to a request is no stop: it answers that one request. OpenCode tells of each "no" with the session that asked (adapters 6.6), and it counts only for the turn of that session which it ends: Escape after a "yes", after a "no" to a subagent, or after a "no" that the agent went on from is a stop. While a request is open, Escape in the client is its "no".
+3. The person has done nothing for this agent for ten seconds: no key in its tab, from whatever window or phone, and no answer to one of its requests, wherever they gave it. After a "no" they often type at once what to do instead, and that goes first, also when the letter came before the "no". An unsent line holds nothing back.
+4. Nothing else brings the letter or ends the agent: no open wait that takes its mail, no move, handover, pending stop or accepted return, no reached ceiling, no stop of the core, and no line of the recovery that still has to go out (recovery.md).
+5. The server says the same when it is asked right before, and no `/undo` is staged there. Otherwise the core looks again after five seconds.
+
+One line covers all letters that are queued then, and none of them is announced again in this generation, whether the agent reads them or not. When the call fails or gets no answer, it may still have arrived. So the same line goes once more after a minute, with the same message id, which OpenCode takes only once, and a letter that came since gets a line of its own. After that the letters wait as for any other client: `queued`, with the unread mark, and 3.6 tells the PM and then the person. `reach` stays `on_read` and `nudge` stays null.
+
+Event: a lead on OpenCode has ended its turn, its worker hands in, and the work stands until a person types in the lead's tab.
 
 The persisted message id, stable role and project scope govern delivery. A wake attempt belongs to the verified live generation. One notice may cover the queued messages. Coalesce attempts within the existing one-minute cooldown and stop when a qualified path disappears, a wait takes the mail or the recipient changes generation. A vendor receipt can settle the notice attempt. Only the completed authorized inbox or wait response advances mail to `delivered`; the recipient's ack or reply advances it to `acked`. A send to the transport, a prompt hook report or a turn completion is insufficient for either state. The delivery lease of 3.2 starts on delivery.
 
@@ -717,7 +741,7 @@ With `ci`:
 
 - `newer_than` names a CI receipt. The condition then holds only for a later run or attempt of that receipt's check, once the required checks are final again.
 - `attempt` names a run and an attempt number, and the condition holds when that attempt's checks are final. An attempt that does not exist yet is waited for.
-- While the wait is open the core reads that commit's checks by 5.3. With policy `none` the condition is refused (`conflict`, `details.reason: "ci_not_required"`), since it would never hold.
+- While the wait is open the core reads that commit's checks by 5.3. With policy `none` the condition is refused (`conflict`, `details.reason: "ci_not_required"`), since it would never hold. So it is when a reading finds that the repository has no checks (5.3), with `details.reason: "no_checks"` and the message "This repository has no checks".
 
 Event: the checks fail because a package server was down, the lead reruns them, and a plain wait answers with the old failure before the new attempt is listed.
 
@@ -852,7 +876,7 @@ The receipt is `accepted` when the deciding run is complete and all of this hold
 
 A condition the requirement does not name is not checked, except the first and `malformed`, which always are.
 
-`TaskSummary.ci`: `none` when the policy requires no CI; `missing` when a required check has no run on the head; `running`; `passed` when all are accepted; `failed` when one is final and not accepted; `unavailable`.
+`TaskSummary.ci`: `none` when the policy requires no CI, and when the mode is `all` and the repository has no checks (below), which `ci_reason: "no_checks"` then says on an open task and the merge receipt (5.5) of a closed one; `missing` when a required check has no run on the head; `running`; `passed` when all are accepted; `failed` when one is final and not accepted; `unavailable`.
 
 CI that stands still. `TaskSummary.ci_standing` stands beside `ci`, which keeps its value, and is absent when nothing stands still. It blocks nothing and never counts as a failure, also not in 5.4. It is worked out for the commit of an open task while `ci` is `running` or `missing`, for each attempt of a workflow run and for each check of another app.
 
@@ -870,6 +894,16 @@ This takes one more answer, `GET /repos/{owner}/{repo}/actions/runs?head_sha={sh
 Policy modes: `required` names the checks. `all` asks for every check run on the commit: each name's newest one is complete with `success`, `neutral` or `skipped`, and at least one is a `success`. `none` asks for nothing. A project whose `origin` is not on GitHub can use only `none` in this version (O-4).
 In `all`, the workflow runs of those checks must also be completed before CI passes.
 
+**A repository without checks.** `all` waits for no check that will never come. When GitHub lists no check run on a commit, now or in an earlier reading, the core looks for a sign that one will. The first sign found keeps the commit `missing`, and so does an answer that cannot be read:
+
+1. A `.yml` or `.yaml` file in `.github/workflows` of the commit, or of the tip of its target branch as last fetched. GitHub runs "workflow files that are present in the associated commit SHA or Git ref of the event" ([workflows](https://docs.github.com/en/actions/concepts/workflows-and-actions/workflows)), and for a pull request that is its merge with the target ([events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). Git answers here without a request. Any file counts, also one that never runs on such a commit.
+2. On the tip of the target branch, checks of an app other than `github-actions`, or a commit status. What reports there will report on the commit too, only later. GitHub's own jobs on a default branch, as Dependabot's, say nothing about the commit. The answer holds for that tip as long as something is there. That nothing is there holds for ten minutes, and only in the background: a merge check and a hand-in ask anew. Event: a merge moves the target, its CI reports a minute later, and the next task is checked before its own commit has a report.
+3. On the commit itself, a check suite with checks, one of `github-actions`, or one younger than ten minutes; and a commit status. Every app that may write checks gets a suite with each push and most never use it, so an old empty one says nothing.
+
+Without a sign `ci` is `none` with `ci_reason: "no_checks"`, and `ci_passed` is `not_required` with the reason `no_checks`. Where a merge lists its conditions, on the task and in the answer to an agent this reads "This repository has no checks", never as passed. It holds for `all` wherever it comes from, since a project on GitHub starts with it, and for a hand-in that needs `all`. `required` names its checks and always waits for them. adehq does not read commit statuses as results: a repository whose CI reports only them keeps the lock.
+
+Points 2 and 3 are `GET /repos/{owner}/{repo}/commits/{sha}/check-suites` ([check suites](https://docs.github.com/en/rest/checks/suites)) and `GET .../commits/{sha}/status` ([commit statuses](https://docs.github.com/en/rest/commits/statuses)), whose `total_count` alone is read, since its `state` is `pending` without a status too. So such a commit costs three requests in place of one, and two more for each new tip of its target. Then it is not asked about again in the background, where a `missing` one is asked about every minute. A merge check and a hand-in ask for all five anew.
+
 ADE starts no CI run. A project that needs a push or a script to start its full gate, as this repository does with `scripts/ci/full-gate.mjs`, lets the lead run it, and the receipt reader finds the result by the commit.
 
 ### 5.4 The merge check
@@ -881,7 +915,7 @@ The `integration_head` is the last member's head: the commit the target will be 
 | Item | For | Passes when | Evidence | `reason` of `fail` or `pending` |
 | --- | --- | --- | --- | --- |
 | `base_contained` | all | the target branch's tip is the first member's base and an ancestor of its head; each further member's base is the head before it | Git; for a remote target `git ls-remote <remote> refs/heads/<branch>` | `behind`, `stack_order`, `nothing_to_merge`, `target_unknown` |
-| `ci_passed` | all | 5.3, on `integration_head`, read just now; `not_required` with mode `none` | `TaskCiReceipt`, with run, attempt and check id | `missing`, `running` (pending), `unavailable` (pending), or the value of `refused` |
+| `ci_passed` | all | 5.3, on `integration_head`, read just now; `not_required` with mode `none`, and with the reason `no_checks` when the repository has none | `TaskCiReceipt`, with run, attempt and check id | `missing`, `running` (pending), `unavailable` (pending), or the value of `refused` |
 | `head_is_tip` | each | its head is the tip of the task's branch | Git | `moved`, `no_branch` |
 | `worktree_clean` | each | the task's worktree is clean as in 2.2, untracked files included; `not_required` when it is gone, since nothing unsaved is left in it | Git | `dirty` |
 | `review_approved` | each | the newest receipt covers the subject (5.2), and is an independent `approve` or the lead's verification | `covered_by` | `none`, `stale`, `changes`, `other_content` (5.5) |
@@ -1366,7 +1400,7 @@ Queue creation and blocking reason changes record `dispatch_queued` in the task 
 | `round_limit` | `round`, `max_rounds` | 5.2 |
 | `merge_refused` | `items`: each that fails or is pending, as `{name, task_id, reason}`, `task_id` null for the two about the whole update | 2.6, 5.5 |
 
-From the general vocabulary: `not_found` with `details.kind` `project`, `task`, `role`, `assignment`, `message`, `report`, `finding` or `branch`; `already_exists` for a key; `permission_denied` with the reasons of control 6.3, also for a target that does not exist when the caller is not the owner; `unavailable` with `details.dependency` `git` or, new, `github`; and `conflict` with the `details.reason` values named above: `single_agent_project`, `no_mailbox`, `ci_not_required`, `author_running`, `other_worktree`, `other_report`, `has_commit`, `not_pushed`, `handin_checks`, `commit_not_local`, `not_on_target`, `not_this_head`, `reopen_limit`, `changed`, `already_archived`, `other_target` with `targets`.
+From the general vocabulary: `not_found` with `details.kind` `project`, `task`, `role`, `assignment`, `message`, `report`, `finding` or `branch`; `already_exists` for a key; `permission_denied` with the reasons of control 6.3, also for a target that does not exist when the caller is not the owner; `unavailable` with `details.dependency` `git` or, new, `github`; and `conflict` with the `details.reason` values named above: `single_agent_project`, `no_mailbox`, `ci_not_required`, `no_checks`, `author_running`, `other_worktree`, `other_report`, `has_commit`, `not_pushed`, `handin_checks`, `commit_not_local`, `not_on_target`, `not_this_head`, `reopen_limit`, `changed`, `already_archived`, `other_target` with `targets`.
 
 ### 7.6 Schemas: `common.schema.json` additions
 
@@ -1461,6 +1495,7 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
     "stacked_on": { "description": "The unmerged task this one builds on.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
     "review": { "oneOf": [{ "type": "object", "required": ["rounds_used", "max_rounds", "verdict", "accepted_by", "covers"], "properties": { "rounds_used": { "description": "Independent reviews since the task was last opened.", "type": "integer", "minimum": 0 }, "max_rounds": { "type": "integer", "minimum": 1, "maximum": 10 }, "verdict": { "enum": ["approve", "changes", null] }, "accepted_by": { "enum": ["review", "lead", null] }, "covers": { "description": "Whether the newest receipt covers what the task offers now (tasks.md 5.2).", "type": "boolean" } } }, { "type": "null" }] },
     "ci": { "description": "The required checks of head (tasks.md 5.3).", "enum": ["none", "missing", "running", "passed", "failed", "unavailable"] },
+    "ci_reason": { "description": "Why ci is none although the checks are asked for: the repository has none (tasks.md 5.3). Absent otherwise.", "enum": ["no_checks"] },
     "ci_standing": { "description": "Absent when nothing stands still.", "$ref": "#/$defs/TaskCiStanding" },
     "ci_told": { "description": "While CI is failed or stalled: the roles its notice goes to beside the lead or plan holder, that is the author and the PM (tasks.md 5.3). Empty when neither exists, absent otherwise.", "type": "array", "maxItems": 2, "items": { "$ref": "#/$defs/Uuid7" } },
     "not_done": { "description": "What the ready returns left out (strictness.md 6). Absent while nothing was handed in, and for a hand-in from before this field.", "$ref": "#/$defs/TaskNotDone" },
@@ -1553,7 +1588,7 @@ From the general vocabulary: `not_found` with `details.kind` `project`, `task`, 
   "TaskMergeCheckItem": { "type": "object", "required": ["name", "state", "reason", "evidence"], "properties": {
     "name": { "enum": ["head_is_tip", "base_contained", "worktree_clean", "review_approved", "review_independent", "findings_settled", "files_named", "ci_passed", "no_attribution"] },
     "state": { "enum": ["pass", "fail", "pending", "not_required"] },
-    "reason": { "description": "A short code for fail and pending (tasks.md 5.4).", "type": ["string", "null"], "maxLength": 64 },
+    "reason": { "description": "A short code for fail and pending, and no_checks for a ci_passed that is not_required because the repository has no checks (tasks.md 5.4).", "type": ["string", "null"], "maxLength": 64 },
     "evidence": { "description": "Ids of the receipts and the commits the check read.", "type": "object", "properties": { "receipt_ids": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/Uuid7" } }, "commits": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/CommitId" } }, "detail": { "type": "string", "maxLength": 2000 } } } } },
   "TaskMergeMember": { "description": "One task of a merge, in order.", "type": "object", "required": ["task_id", "subject", "items", "covered_by", "commits"], "properties": {
     "task_id": { "$ref": "#/$defs/Uuid7" }, "subject": { "$ref": "#/$defs/TaskSubject" }, "items": { "description": "head_is_tip, worktree_clean, review_approved, review_independent, findings_settled, files_named, no_attribution.", "type": "array", "minItems": 7, "maxItems": 7, "items": { "$ref": "#/$defs/TaskMergeCheckItem" } },

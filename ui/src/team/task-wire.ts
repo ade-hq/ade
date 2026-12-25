@@ -133,6 +133,7 @@ export function summaryTask(
     outcome: summary.outcome,
     offers: summary.head ? "commit" : summary.report_id ? "report" : null,
     ci: summary.ci,
+    ciReason: summary.ci_reason ?? null,
     ciStanding: summary.ci_standing ?? null,
     notDone: summary.not_done,
   };
@@ -598,6 +599,14 @@ function itemOf(item: Common_TaskMergeCheckItem): MergeItem {
   return { name: item.name, state: item.state, reason: item.reason };
 }
 
+/** Whether a merge waited for nothing because the repository has no checks. */
+export function withoutChecks(item: {
+  name: string;
+  reason: string | null;
+}): boolean {
+  return item.name === "ci_passed" && item.reason === "no_checks";
+}
+
 /** Failing items first, then pending, then the rest in the contract's order. */
 export function failingFirst(items: readonly MergeItem[]): MergeItem[] {
   return [...items].sort((a, b) => itemOrder[a.state] - itemOrder[b.state]);
@@ -672,6 +681,7 @@ export function mergeOf(
 export function closeOf(
   close: Common_TaskClose | null,
   keys: TaskKeys,
+  noChecks = false,
 ): CloseRecord | null {
   if (!close) return null;
   return {
@@ -683,6 +693,7 @@ export function closeOf(
       : null,
     note: close.note,
     gate: close.gate?.result ?? null,
+    noChecks,
     firstGate: close.first_gate,
     reviews: close.reviews,
     verdict: close.verdict,
@@ -720,8 +731,12 @@ export function detailTask(
         (item) => item.id === detail.holder?.assignment_id,
       )
     : undefined;
+  // The core reads the commit of a closed task no more, so its receipt says it.
+  const mergedWithout =
+    detail.merge?.state === "merged" && detail.merge.items.some(withoutChecks);
   return {
     ...base,
+    ciReason: mergedWithout ? "no_checks" : base.ciReason,
     activity: parts.events,
     queuedDispatches: detail.queued_dispatches,
     olderActivity: parts.olderActivity,
@@ -738,7 +753,7 @@ export function detailTask(
       })),
       body: detail.body,
     },
-    close: closeOf(detail.close, keys),
+    close: closeOf(detail.close, keys, mergedWithout),
     holderEnded: open?.worker_ended ? at(open.worker_ended.at) : null,
     holderStop: open?.worker_ended ?? null,
     holderWarning: open?.worker_warning ?? null,

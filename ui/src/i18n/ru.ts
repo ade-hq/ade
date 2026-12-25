@@ -2205,6 +2205,28 @@ export const ru: typeof en = {
     inputError: "Терминал не принял ввод или изменение размера.",
     /** ADE-722: a phone's keys under a question; all three for screen readers. */
     keys: { title: "Клавиши", up: "Стрелка вверх", down: "Стрелка вниз" },
+    /** ADE-723: the strip that answers an agent's question on a phone. */
+    answer: {
+      /** By what the client calls the action. */
+      asks: {
+        shell: "Выполнить команду?",
+        read: "Прочитать файл?",
+        edit: "Изменить файл?",
+        external_directory: "Дать агенту доступ к папке вне проекта?",
+        webfetch: "Дать агенту загрузить страницу?",
+      },
+      others: (count: number) => `Отказ закроет и другие запросы: ${count}`,
+      inTerminal: "Ответьте на этот вопрос в терминале.",
+      silent: "OpenCode не ответил. Попробуйте ещё раз.",
+      sent: "Ответ отправлен",
+      late: "На этот вопрос уже ответили",
+      /** The client can go on showing one of several closed requests. */
+      refused: {
+        one: "Отказ отправлен. Агент остановился, напишите ему, что делать дальше.",
+        several:
+          "Отказ отправлен, агент остановился. В терминале мог остаться закрытый вопрос: нажмите Enter ниже, потом пишите.",
+      },
+    },
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
       size: (percent: number) => `Текст ${percentOf(percent)}`,
@@ -3359,6 +3381,8 @@ export const ru: typeof en = {
             : `GitHub ждёт одобрения человека, чтобы запустить ${check}. Последнее изменение: ${at}.`,
         open: "Открыть на GitHub",
       },
+      /** Neither passed nor left out by the rules (tasks.md 5.3). */
+      noChecks: "В этом репозитории нет проверок",
       mergeItems: "Условия слияния",
       mergeWhole: "Условия для всего слияния",
       memberItems: (key: string) => `Условия задачи ${key}`,
@@ -6305,6 +6329,17 @@ export const ru: typeof en = {
     },
     generator: {
       title: "Кто обновляет эту папку?",
+      signs: {
+        source: (folder: string) =>
+          `Rulesync настроен обновлять файлы этого клиента. Его настройки: ${folder}`,
+        fence: (file: string) =>
+          `В ${file} есть строка, которую Rulesync оставляет в своих файлах`,
+        hooksLock: (file: string) =>
+          `Рядом с ${file} лежит служебный файл Rulesync`,
+        homeLink: (folder: string) =>
+          `Некоторые файлы здесь ведут в папку другого аккаунта: ${folder}`,
+        outsideLink: "Некоторые файлы здесь ведут за пределы этой папки",
+      },
       question: "Кто будет обновлять правила и навыки",
       keep: "Оставить как есть",
       layer: `Добавить слой ${appName}`,

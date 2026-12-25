@@ -271,7 +271,7 @@ impl Agent {
         };
         let asked = service.pty.asked(&self.terminal, self.generation);
         let (adapter, wait, wait_looked) = {
-            let store = shared.lock().expect("store poisoned");
+            let mut store = shared.lock().expect("store poisoned");
             let Some(adapter) = self.adapter(&store) else {
                 return;
             };
@@ -290,7 +290,7 @@ impl Agent {
             let looked =
                 service
                     .pty
-                    .look_for_wait(service, &store, &self.terminal, &adapter, now());
+                    .look_for_wait(service, &mut store, &self.terminal, &adapter, now());
             (adapter, wait, looked)
         };
         let changed = {

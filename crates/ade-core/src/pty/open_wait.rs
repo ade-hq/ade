@@ -1,7 +1,11 @@
-//! Whether a team's role in Claude Code's terminal has its wait open (docs/contracts/tasks.md 3.3):
-//! what its `Stop` is answered without one, and the mark of a role that stands without one.
+//! Whether a team's role in the terminal of a client that wakes its agent has its wait open
+//! (docs/contracts/tasks.md 3.3): what its `Stop` is answered without one, the state after the wait
+//! has ended, and the mark of a role that stands without one.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 use super::{Manager, Running, Session, State};
 use crate::{
@@ -10,18 +14,23 @@ use crate::{
     store::{Store, StoreError},
     supervisor::{Service, now},
     wire::agents::{
-        AdapterNote, AdapterReportSource, AdapterState, AdapterVerification, PromptContextArgs,
-        ReportArgs,
+        AdapterNote, AdapterRole, AdapterState, AdapterVerification, PromptContextArgs, ReportArgs,
     },
 };
 
 /// How long the client reports nothing and the tab puts out nothing before the role is deaf.
 const QUIET_MS: i64 = 60_000;
+/// How long a `Stop` that names no commands waits for a wait that the agent has just begun: its
+/// process may still be on its way to the core. Within the hook's own second.
+const ON_ITS_WAY: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct OpenWait {
-    /// The prompt of the turn in which the core has asked for the wait.
-    asked: Option<i64>,
+    /// The turn in which the core has asked for the wait.
+    asked: Option<String>,
+    /// The agent counts as at work only because its wait has ended: that begins a turn, and the
+    /// client does not report it.
+    woken: bool,
     deaf: bool,
 }
 
@@ -57,6 +66,28 @@ fn managed(adapter: &Generation) -> bool {
     notes.contains(&AdapterNote::ManagedDialogue)
 }
 
+/// Whether the tab's role is one that `hears`. One that the core stops after its accepted return
+/// has nothing left to hear.
+pub(super) fn still_hears(
+    store: &Store,
+    adapter: &Generation,
+    terminal: &str,
+    hears: impl FnOnce(&AdapterRole) -> bool,
+) -> bool {
+    store
+        .role(&adapter.binding.role_id)
+        .ok()
+        .flatten()
+        .is_some_and(|role| {
+            role.removed_at.is_none()
+                && role.terminal_id.as_deref() == Some(terminal)
+                && hears(&role)
+        })
+        && store
+            .return_stop(terminal, adapter.generation)
+            .is_ok_and(|stop| stop.is_none())
+}
+
 /// Notes at a `Stop` the wait that the core itself has open. The client's list names only the
 /// exact command, so a wait that the agent wrapped in another one is not seen there. A wait that
 /// the list does name is no work only for a role that keeps one open (tasks.md 2.4, point 4).
@@ -66,7 +97,7 @@ pub(super) fn note_wait(
     adapter: &mut Generation,
     report: &ReportArgs,
 ) -> Result<(), StoreError> {
-    if report.source != AdapterReportSource::ClaudeHook
+    if open_wait::wakes(report.source.client()).is_none()
         || report.event.as_deref() != Some("Stop")
         || adapter.binding.session.verification != AdapterVerification::Verified
     {
@@ -106,6 +137,20 @@ impl Manager {
         self.stop_request_of(service, args, now())
     }
 
+    /// The same for a client whose `Stop` does not name its commands.
+    pub(crate) async fn stop_request_after_look(
+        &self,
+        service: &Service,
+        args: &PromptContextArgs,
+    ) -> Option<String> {
+        let received = now();
+        let waits = &service.mail.waits;
+        waits
+            .opens(&args.terminal_id, args.generation, ON_ITS_WAY)
+            .await;
+        self.stop_request_of(service, args, received)
+    }
+
     pub(crate) fn stop_request_of(
         &self,
         service: &Service,
@@ -117,12 +162,7 @@ impl Manager {
         let process = session
             .running()
             .filter(|process| process.generation == args.generation)?;
-        if self.check_stopping().is_err()
-            || service.window_close_pending()
-            || session.pending_stops.load(Ordering::Acquire) != 0
-            || process.gate_pending.load(Ordering::Acquire)
-            || session.moving().is_some()
-        {
+        if self.about_to_end(service, &session, &process) {
             return None;
         }
         let store = service.store_handle()?;
@@ -148,13 +188,20 @@ impl Manager {
         {
             return None;
         }
-        let turn = Some(adapter.last_prompt_submit.unwrap_or_default());
+        let role = store.role(&adapter.binding.role_id).ok()??;
+        let wakes = open_wait::wakes(role.client)?;
+        // Without the client's id nothing tells its turns apart, and then nobody is asked.
+        let turn = if wakes.reports_begin {
+            adapter.last_prompt_submit.unwrap_or_default().to_string()
+        } else {
+            args.prompt_id.clone()?
+        };
         {
             let mut wait = process.open_wait.lock().ok()?;
-            if wait.asked == turn {
+            if wait.asked.as_ref() == Some(&turn) {
                 return None;
             }
-            wait.asked = turn;
+            wait.asked = Some(turn);
         }
         let before = adapter.binding.clone();
         adapter.goes_on(now());
@@ -164,32 +211,68 @@ impl Manager {
         }
         process.last_task_report.store(now(), Ordering::Release);
         let unread = crate::tasks::mail::role_unread(service, &store, &adapter.binding.role_id);
-        Some(open_wait::request(unread.unwrap_or_default()))
+        Some(open_wait::request(unread.unwrap_or_default(), &wakes))
     }
 
-    /// One that the core stops after its accepted return has nothing left to hear.
+    /// The core ends a wait of this generation with an answer. The client then begins a turn, and
+    /// where it does not report that, the agent counts as at work from here to its next `Stop`.
+    pub(crate) fn wait_ended(&self, service: &Service, terminal: &str, generation: u64) {
+        let process = self.get(terminal).and_then(|session| session.running());
+        let Some(process) = process.filter(|process| process.generation == generation) else {
+            return;
+        };
+        let Some(store) = service.store_handle() else {
+            return;
+        };
+        let mut store = store.lock().expect("store poisoned");
+        let Ok(Some(mut adapter)) = store.claude_generation(terminal, generation) else {
+            return;
+        };
+        if adapter.binding.state != AdapterState::WaitingInput
+            || adapter.binding.session.verification != AdapterVerification::Verified
+            || !adapter.profile.current()
+            || open_wait::wakes(adapter.binding.client).is_none_or(|wakes| wakes.reports_begin)
+            || !self.keeps_wait(&store, &adapter, terminal)
+        {
+            return;
+        }
+        let at = now();
+        adapter.goes_on(at);
+        if store.save_claude(terminal, &adapter).is_ok() {
+            process.open_wait.lock().expect("open wait poisoned").woken = true;
+            process.last_task_report.store(at, Ordering::Release);
+            process.adapter_dirty.store(true, Ordering::Release);
+        }
+    }
+
+    /// The core is about to stop, to end or to move this generation, also at a ceiling.
+    pub(super) fn about_to_end(
+        &self,
+        service: &Service,
+        session: &Session,
+        process: &Running,
+    ) -> bool {
+        self.check_stopping().is_err()
+            || service.window_close_pending()
+            || session.pending_stops.load(Ordering::Acquire) != 0
+            || process.gate_pending.load(Ordering::Acquire)
+            || session.moving().is_some()
+    }
+
     fn keeps_wait(&self, store: &Store, adapter: &Generation, terminal: &str) -> bool {
-        store
-            .role(&adapter.binding.role_id)
-            .ok()
-            .flatten()
-            .is_some_and(|role| {
-                role.removed_at.is_none()
-                    && role.terminal_id.as_deref() == Some(terminal)
-                    && open_wait::keeps(&role, managed(adapter))
-            })
-            && store
-                .return_stop(terminal, adapter.generation)
-                .is_ok_and(|stop| stop.is_none())
+        still_hears(store, adapter, terminal, |role| {
+            open_wait::keeps(role, managed(adapter))
+        })
     }
 
     /// Looks whether the role stands without its wait, and says whether that has changed. The
     /// mark stays until a wait opens or a turn begins: a later report of an idle client, such as
-    /// its reminder, ends neither. The caller holds the tab's lifecycle lock.
+    /// its reminder, ends neither. An agent that only the end of its wait put to work stands again
+    /// after the same silence. The caller holds the tab's lifecycle lock.
     pub(crate) fn look_for_wait(
         &self,
         service: &Service,
-        store: &Store,
+        store: &mut Store,
         terminal: &str,
         adapter: &Generation,
         at: i64,
@@ -217,6 +300,15 @@ impl Manager {
                 .unwrap_or_default();
             at.saturating_sub(latest) >= QUIET_MS
         };
+        wait.woken &= adapter.binding.state == AdapterState::Running;
+        if wait.woken && quiet() {
+            let mut adapter = adapter.clone();
+            adapter.stands_again(at);
+            if store.save_claude(terminal, &adapter).is_ok() {
+                wait.woken = false;
+                process.adapter_dirty.store(true, Ordering::Release);
+            }
+        }
         let deaf = stands(adapter)
             && !waits.takes_mail_now(role, terminal, adapter.generation)
             && (wait.deaf || quiet())
@@ -233,12 +325,21 @@ impl Manager {
         let _fence = session.lifecycle.lock().unwrap();
         let generation = session.running().unwrap().generation;
         let shared = service.store_handle().unwrap();
-        let store = shared.lock().unwrap();
+        let mut store = shared.lock().unwrap();
         let adapter = store
             .claude_generation(terminal, generation)
             .unwrap()
             .unwrap();
-        self.look_for_wait(service, &store, terminal, &adapter, at)
+        self.look_for_wait(service, &mut store, terminal, &adapter, at)
+    }
+
+    /// What is asked before the agent is stopped (control.md 7.1).
+    pub(crate) fn test_work_since(&self, service: &Service, terminal: &str) -> Option<i64> {
+        let process = self.get(terminal).unwrap().running().unwrap();
+        let shared = service.store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let adapter = store.claude_generation(terminal, process.generation);
+        process.work_since(service, &adapter.unwrap().unwrap(), terminal)
     }
 
     pub(crate) fn test_pending_stops(&self, terminal: &str) -> usize {

@@ -214,6 +214,31 @@ impl Registry {
         })
     }
 
+    /// Returns once this generation has a wait open that takes its mail, or after `within`.
+    pub(crate) async fn opens(&self, terminal: &str, generation: u64, within: Duration) {
+        let open = || {
+            let state = self.state();
+            state.main.values().any(|main| {
+                let key = main.generation.as_ref();
+                main.mail
+                    && key
+                        .is_some_and(|key| key.terminal == terminal && key.generation == generation)
+            })
+        };
+        let opened = async {
+            loop {
+                let changed = self.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if open() {
+                    return;
+                }
+                changed.await;
+            }
+        };
+        let _ = tokio::time::timeout(within, opened).await;
+    }
+
     /// Reaping protects the whole role while any of its waits is open that is work of the agent.
     pub(crate) fn open_for_role(&self, role: &str) -> bool {
         self.state().open.contains_key(role)
@@ -513,6 +538,12 @@ impl EventWait {
     pub(crate) fn listens(&self) -> bool {
         let role = self.place.as_ref().and_then(|place| place.role.as_ref());
         role.is_some_and(|role| role.listens)
+    }
+
+    /// The terminal and the generation of the role that waits.
+    pub(crate) fn tab(&self) -> Option<(String, u64)> {
+        let key = self.place.as_ref()?.role.as_ref()?.generation.as_ref()?;
+        Some((key.terminal.clone(), key.generation))
     }
 
     pub(super) fn leave(&mut self, clock: impl FnOnce() -> Millis) {

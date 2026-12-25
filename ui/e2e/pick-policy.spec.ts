@@ -16,6 +16,7 @@ import type {
 } from "../src/ipc/wire.generated";
 import { accounts, singleProject, teamProject } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import { pressInPlace } from "./support/press";
 import {
   addLateAnswers,
   answerIsLate,
@@ -2625,3 +2626,37 @@ for (const width of [390, 1440]) {
     });
   });
 }
+
+// ADE-726: the strength stands for its focus alone once it has a value. One
+// width and one engine: the press that takes the focus decides.
+test(
+  "a press under the strength lands as the strength goes",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const text = labels.en;
+    const editor = await open(page, "en", "valid", {
+      policy: shortPolicy(),
+      collide: false,
+    });
+    const standing = editor.locator('[data-pick-kind="standing"]');
+    const rules = standing.getByRole("group", { name: /^Rule \d+$/ });
+    await choose(
+      rules.first().getByRole("combobox", { name: text.model }),
+      "Fixture Unrated",
+      page,
+    );
+    const strength = rules
+      .first()
+      .getByRole("spinbutton", { name: "Model strength for retries" });
+    await strength.fill("2");
+    await expect(strength).toBeFocused();
+    await expect(rules).toHaveCount(2);
+    const moved = await pressInPlace(
+      page,
+      standing.getByRole("button", { name: "Add rule", exact: true }),
+    );
+    expect.soft(moved, "how far the button went").toBeLessThan(1);
+    await expect(rules).toHaveCount(3);
+    await expect(strength).toHaveCount(0);
+  },
+);

@@ -2209,6 +2209,28 @@ export const en = {
     inputError: "The terminal rejected input or a resize.",
     /** ADE-722: a phone's keys under a question; all three for screen readers. */
     keys: { title: "Keys", up: "Up arrow", down: "Down arrow" },
+    /** ADE-723: the strip that answers an agent's question on a phone. */
+    answer: {
+      /** By what the client calls the action. */
+      asks: {
+        shell: "Run this command?",
+        read: "Read this file?",
+        edit: "Change this file?",
+        external_directory: "Let the agent use a folder outside the project?",
+        webfetch: "Let the agent fetch this page?",
+      },
+      others: (count: number) => `Deny also refuses other requests: ${count}`,
+      inTerminal: "Answer this question in the terminal.",
+      silent: "OpenCode did not answer. Try again.",
+      sent: "Answer sent",
+      late: "This question is already answered",
+      /** The client can go on showing one of several closed requests. */
+      refused: {
+        one: "Denied. The agent has stopped, tell it what to do next.",
+        several:
+          "Denied, the agent has stopped. The terminal may still show a closed question: press Enter below, then type.",
+      },
+    },
     /** ADE-463: the size and the font of terminals, chosen on each device. */
     look: {
       size: (percent: number) => `Text ${percentOf(percent)}`,
@@ -3319,6 +3341,7 @@ export const en = {
             : `GitHub holds ${check} until a person approves it, since ${at}.`,
         open: "Open on GitHub",
       },
+      noChecks: "This repository has no checks",
       mergeItems: "Merge conditions",
       mergeWhole: "Conditions for the whole merge",
       memberItems: (key: string) => `Conditions of task ${key}`,
@@ -6261,6 +6284,17 @@ export const en = {
     },
     generator: {
       title: "Who updates this folder?",
+      signs: {
+        source: (folder: string) =>
+          `Rulesync is set up to update this client's files. Its settings: ${folder}`,
+        fence: (file: string) =>
+          `${file} has a line that Rulesync leaves in its files`,
+        hooksLock: (file: string) =>
+          `Rulesync keeps a file of its own next to ${file}`,
+        homeLink: (folder: string) =>
+          `Some files here are links into another account's folder: ${folder}`,
+        outsideLink: "Some files here are links to files outside this folder",
+      },
       question: "Choose who updates the rules and skills",
       keep: "Keep my setup",
       layer: `Add the ${appName} layer`,

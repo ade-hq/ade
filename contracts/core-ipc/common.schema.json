@@ -527,7 +527,7 @@
                 "required": ["what", "after_ms"],
                 "properties": {
                   "what": {
-                    "enum": ["repo_queue", "git", "spawn", "resize", "input", "stop", "environment", "turn_end", "confirm", "build"]
+                    "enum": ["repo_queue", "git", "spawn", "resize", "input", "stop", "environment", "turn_end", "confirm", "build", "answer"]
                   },
                   "after_ms": { "type": "integer", "minimum": 0 },
                   "phase": { "type": "string", "maxLength": 64 },
@@ -2376,6 +2376,64 @@
       "type": "object",
       "required": ["prompts"],
       "properties": { "prompts": { "enum": ["asks", "does_not_ask", "reviews", "unknown"] } }
+    },
+    "agent_question_args": {
+      "type": "object",
+      "required": ["terminal_id"],
+      "properties": { "terminal_id": { "$ref": "#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "agent_question_result": {
+      "description": "The question that the tab's wait stands for (core-ipc.md 4.5.16). Null: the tab waits with none, or the core cannot read it.",
+      "type": "object",
+      "required": ["question"],
+      "properties": {
+        "question": { "anyOf": [{ "$ref": "#/$defs/AgentQuestion" }, { "type": "null" }] }
+      }
+    },
+    "AgentQuestion": {
+      "type": "object",
+      "required": ["id", "kind", "text", "cut", "others", "choices"],
+      "properties": {
+        "id": { "description": "The id of the tab's wait.", "type": "string", "minLength": 1, "maxLength": 200 },
+        "kind": { "enum": ["permission", "question"] },
+        "tool": { "description": "What the client calls the thing it asks for. Absent for a question.", "type": "string", "maxLength": 200 },
+        "text": { "type": "string", "maxLength": 16384 },
+        "cut": { "description": "text is only the start.", "type": "boolean" },
+        "others": { "description": "How many more open requests a reject closes.", "type": "integer", "minimum": 0 },
+        "choices": {
+          "description": "Empty: the question is answered in the terminal only.",
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/AgentQuestionChoice" }
+        }
+      }
+    },
+    "AgentQuestionChoice": {
+      "description": "once and reject for a permission, without a label. An option of a question carries the client's label and its explanation.",
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/AgentChoiceId" },
+        "label": { "type": "string", "maxLength": 16384 },
+        "detail": { "type": "string", "maxLength": 16384 }
+      }
+    },
+    "AgentChoiceId": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+    "agent_answer_args": {
+      "description": "id is that of the question, and choice the id of one of its choices.",
+      "type": "object",
+      "required": ["terminal_id", "id", "choice"],
+      "properties": {
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "choice": { "$ref": "#/$defs/AgentChoiceId" }
+      },
+      "additionalProperties": false
+    },
+    "agent_answer_result": {
+      "description": "The client's own server has taken the answer.",
+      "type": "object"
     },
     "SandboxAuthority": {
       "oneOf": [
@@ -4348,6 +4406,20 @@
             "type": "string"
           }
         },
+        "signs": {
+          "description": "The kind of each line of evidence, in the same order and number (accounts.md 2.5). Absent from an older core. source: a Rulesync source, its folder. fence and hooks_lock: the file with Rulesync's line, or beside its lock file. home_link: a link into the folder of another account. outside_link: a link out of the known folders.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+              "kind": { "enum": ["source", "fence", "hooks_lock", "home_link", "outside_link"] },
+              "file": { "type": "string", "minLength": 1, "maxLength": 512 },
+              "folder": { "$ref": "#/$defs/DisplayPath" }
+            }
+          }
+        },
         "sources": {
           "type": "array",
           "items": {
@@ -5697,6 +5769,7 @@
       "stacked_on": { "description": "The unmerged task this one builds on.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
       "review": { "oneOf": [{ "type": "object", "required": ["rounds_used", "max_rounds", "verdict", "accepted_by", "covers"], "properties": { "rounds_used": { "description": "Independent reviews since the task was last opened.", "type": "integer", "minimum": 0 }, "max_rounds": { "type": "integer", "minimum": 1, "maximum": 10 }, "verdict": { "enum": ["approve", "changes", null] }, "accepted_by": { "enum": ["review", "lead", null] }, "covers": { "description": "Whether the newest receipt covers what the task offers now (tasks.md 5.2).", "type": "boolean" } } }, { "type": "null" }] },
       "ci": { "description": "The required checks of head (tasks.md 5.3).", "enum": ["none", "missing", "running", "passed", "failed", "unavailable"] },
+      "ci_reason": { "description": "Why ci is none although the checks are asked for: the repository has none (tasks.md 5.3). Absent otherwise.", "enum": ["no_checks"] },
       "ci_standing": { "description": "Absent when nothing stands still.", "$ref": "#/$defs/TaskCiStanding" },
       "ci_told": { "description": "While CI is failed or stalled: the roles its notice goes to beside the lead or plan holder, that is the author and the PM (tasks.md 5.3). Empty when neither exists, absent otherwise.", "type": "array", "maxItems": 2, "items": { "$ref": "#/$defs/Uuid7" } },
       "outcome": { "oneOf": [{ "$ref": "#/$defs/TaskOutcome" }, { "type": "null" }] },
@@ -5818,7 +5891,7 @@
     "TaskMergeCheckItem": { "type": "object", "required": ["name", "state", "reason", "evidence"], "properties": {
       "name": { "enum": ["head_is_tip", "base_contained", "worktree_clean", "review_approved", "review_independent", "findings_settled", "files_named", "ci_passed", "no_attribution"] },
       "state": { "enum": ["pass", "fail", "pending", "not_required"] },
-      "reason": { "description": "A short code for fail and pending (tasks.md 5.4).", "type": ["string", "null"], "maxLength": 64 },
+      "reason": { "description": "A short code for fail and pending, and no_checks for a ci_passed that is not_required because the repository has no checks (tasks.md 5.4).", "type": ["string", "null"], "maxLength": 64 },
       "evidence": { "description": "Ids of the receipts and the commits the check read.", "type": "object", "properties": { "receipt_ids": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/Uuid7" } }, "commits": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/CommitId" } }, "detail": { "type": "string", "maxLength": 2000 } } } } },
     "TaskMergeMember": { "description": "One task of a merge, in order.", "type": "object", "required": ["task_id", "subject", "items", "covered_by", "commits"], "properties": {
       "task_id": { "$ref": "#/$defs/Uuid7" }, "subject": { "$ref": "#/$defs/TaskSubject" }, "items": { "description": "head_is_tip, worktree_clean, review_approved, review_independent, findings_settled, files_named, no_attribution.", "type": "array", "minItems": 7, "maxItems": 7, "items": { "$ref": "#/$defs/TaskMergeCheckItem" } },
