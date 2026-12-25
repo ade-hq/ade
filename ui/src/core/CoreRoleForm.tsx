@@ -63,6 +63,7 @@ import { createClientPrompts } from "./client-prompts";
 import type { ErrorTexts } from "./errors";
 import {
   availableTeam,
+  keyAfterRefusal,
   nextPress,
   roleChoice,
   roleKey,
@@ -507,7 +508,16 @@ export function CoreRoleForm(props: {
                   }),
             },
             () => props.onClose(),
-            undefined,
+            () => {
+              if (controlled && sentKey() === key)
+                setSentKey(
+                  keyAfterRefusal(
+                    key,
+                    roles() ?? [],
+                    props.controls.startRefusal(key),
+                  ),
+                );
+            },
             false,
             instead
               ? { roleId: instead, removed: () => setSentKey(key) }

@@ -5215,8 +5215,8 @@ for (const [width, height] of [
         width,
       );
       await page.setViewportSize({ width, height });
-      await form.pick(form.client, "Claude Code");
       await form.pick(form.account, claude.label);
+      await expect(form.model).toBeEnabled();
       await form.model.scrollIntoViewIfNeeded();
       await page.screenshot({
         path: info.outputPath(`ade-818-${scene}-closed-ru-${width}.png`),
