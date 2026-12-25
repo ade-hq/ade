@@ -63,7 +63,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
       - name: Switch OpenCode on in this checkout
-        run: sed -i 's/launch_available: false/launch_available: true/' crates/ade-core/src/clients.rs
+        run: |
+          sed -i 's/launch_available: false/launch_available: true/' crates/ade-core/src/clients.rs
       - name: Write how a case is run without a network
         run: |
           mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/round"
