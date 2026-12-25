@@ -1345,6 +1345,35 @@ test("a press on a link is ADE's or the program's, never both", async ({
   expect(await openedOutside(page)).toEqual(opened);
 });
 
+// ADE-823. An update of the same tab is not another tab.
+test(
+  "an open link menu stays through an update of its tab",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await open(page, role);
+    await outputRead(page, "https://example.org/start\r\n", "mark-1");
+    const row = page
+      .locator(".xterm-rows > div")
+      .filter({ hasText: "example.org/start" });
+    const box = (await row.boundingBox())!;
+    await page.mouse.move(box.x + 12, box.y + box.height / 2, { steps: 4 });
+    await page.mouse.down();
+    await page.mouse.up();
+    const menu = page.locator(".link-menu");
+    await expect(menu).toContainText("https://example.org/start");
+
+    await update(page, {
+      ...role,
+      agent: { ...role.agent!, state: "running" },
+    });
+    await expect(page.locator(".role-tab-state")).toHaveAttribute(
+      "data-state",
+      "running",
+    );
+    await expect(menu).toContainText("https://example.org/start");
+  },
+);
+
 test("a new theme tells the program nothing, asked or not", async ({
   page,
   browserName,
