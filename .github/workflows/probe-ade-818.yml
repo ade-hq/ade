@@ -6,6 +6,7 @@ name: probe ADE-818
 on:
   push:
     branches: ["DXVSI/probe-ade-818-lists"]
+    paths: [probe-ade-818/claude.py, probe-ade-818/agy.py, probe-ade-818/opencode.py]
 
 permissions:
   contents: read

@@ -113,6 +113,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.renew(mode, word, shown)
         if path == "/api/hello":
             return self.send(200, {})
+        if path == "/v1/messages":
+            # The request is on the record with its model; nothing more is wanted of it.
+            return self.send(400, {"type": "error", "error": {"type": "invalid_request_error",
+                                                             "message": "No."}})
         renewals = load("renewals.json", {})
         number = renewals.get(word, 0)
         if number > 0:

@@ -223,4 +223,5 @@ def main():
                                             "its answer": seen_versions.get(versions[low])})
 
 
-main()
+if __name__ == "__main__":
+    main()

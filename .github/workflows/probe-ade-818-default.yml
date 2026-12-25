@@ -1,0 +1,32 @@
+name: probe ADE-818 default
+
+# The second throwaway probe on the same branch, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-818-lists"]
+    paths: [probe-ade-818/default.py]
+
+permissions:
+  contents: read
+
+env:
+  STAND: /tmp/ade-probe/stand
+  WORK: /tmp/ade-probe/work
+
+jobs:
+  default:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Stand-in and namespace
+        run: bash probe-ade-818/setup.sh
+      - name: Ask
+        run: python3 probe-ade-818/default.py
