@@ -357,12 +357,7 @@ fn place(wheel: &Path, site: &Path) -> Result<(), Failure> {
                 Some("purelib" | "platlib") => None,
                 Some("data") => Some("bin"),
                 Some("scripts") => continue,
-                _ => {
-                    return Err(invalid_archive(
-                        "runtime",
-                        "a wheel holds a data folder that ADE does not install",
-                    ));
-                }
+                _ => continue,
             };
             for child in fs::read_dir(category.path())? {
                 let child = child?;
