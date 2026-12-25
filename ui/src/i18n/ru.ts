@@ -4929,7 +4929,7 @@ export const ru: typeof en = {
       version: (version: string) => `Версия ${version}`,
       model: (model: string) => `Модель ${model}`,
       cpuFallback: "Можно запустить на процессоре",
-      noCpuFallback: "Нужна видеокарта",
+      noCpuFallback: "Только на видеокарте",
       cpuOnly: "Только на процессоре",
       gpu: {
         none: "Без видеокарты",
@@ -4962,6 +4962,8 @@ export const ru: typeof en = {
       placement: (placement: string) => `Устройство: ${placement}`,
       modelLabel: "Модель",
       updateFailed: "Новая версия не запустилась",
+      pendingReadinessFailed:
+        "Движок не запустился на этой карте. Попробуйте другой движок.",
       install_accelerated: "Установить",
       install_cpu: "Установить для процессора",
       cancel: "Отменить установку",

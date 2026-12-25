@@ -354,7 +354,8 @@ function bridge(
         break;
       case "start":
         if (target.gpu === "verification_pending" && target.version) {
-          target.install = "staged";
+          if (target.engine === "vllm") target.install = "staged";
+          else target.process = "failed";
           target.failure = { code: "readiness" };
         }
         break;
@@ -513,7 +514,7 @@ const words = {
     pending: "На этой карте ещё не проверяли",
     verified: "Проверен на видеокарте",
     cpu: "Можно запустить на процессоре",
-    noCpu: "Нужна видеокарта",
+    noCpu: "Только на видеокарте",
     cpuOnly: "Только на процессоре",
     ollama: "Ollama под управлением adehq",
     startOllama: "Запустить Ollama",
@@ -546,7 +547,7 @@ const words = {
     pending: "Not yet tested on this card",
     verified: "Verified on the GPU",
     cpu: "Can run on the CPU",
-    noCpu: "Needs a GPU",
+    noCpu: "GPU only",
     cpuOnly: "CPU only",
     ollama: "Ollama managed by adehq",
     startOllama: "Start Ollama",
@@ -665,6 +666,17 @@ async function capturePendingRow(target: Locator, action: "install" | "run") {
     path: test.info().outputPath(`${width}-pending-${action}.png`),
     animations: "disabled",
   });
+  if (action !== "run" || width !== 390 || !test.info().title.includes("in ru"))
+    return;
+  await target.getByRole("button", { name: words.ru.runGpu }).click();
+  await expect(target.getByRole("alert")).toBeVisible();
+  await shot(target, {
+    path: test.info().outputPath("390-pending-failed.png"),
+    animations: "disabled",
+  });
+  // Restore the fixture for the layout case's following download failure.
+  await target.page().reload();
+  await expect(target.getByRole("button")).toHaveText([words.ru.runGpu]);
 }
 
 /** Opens «Простые движки» and returns it. */
@@ -946,7 +958,9 @@ test(
     await vllm
       .getByRole("button", { name: words.ru.runGpu, exact: true })
       .click();
-    await expect(vllm.getByRole("alert")).toHaveText(words.ru.readinessFailed);
+    await expect(vllm.getByRole("alert")).toHaveText(
+      "Движок не запустился на этой карте. Попробуйте другой движок.",
+    );
     await expect(vllm.locator("[data-install]")).toHaveText(
       "Новая версия не запустилась",
     );

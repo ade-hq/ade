@@ -41,11 +41,16 @@ function cardName(id: string, devices: readonly Device[]) {
 
 function failureText(
   failure: Failure,
+  row: EngineRow,
   size: (bytes: number) => string,
   devices: readonly Device[],
 ) {
   const vram = (bytes: number) => formatVramSize(bytes, language());
   switch (failure.code) {
+    case "readiness":
+      return row.gpu === "verification_pending" && !row.cpu_fallback
+        ? text.pendingReadinessFailed
+        : text.failures.readiness;
     case "disk_shortage":
       return text.diskShortage(size(failure.required), size(failure.available));
     // The two memory refusals of a card launch (local-engines.md 11.3, 11.6).
@@ -416,7 +421,9 @@ function EngineItem(props: {
       </Show>
       <Show when={failure()}>
         {(shown) => (
-          <p role="alert">{failureText(shown(), props.size, props.devices)}</p>
+          <p role="alert">
+            {failureText(shown(), props.row, props.size, props.devices)}
+          </p>
         )}
       </Show>
     </li>

@@ -4886,7 +4886,7 @@ export const en = {
       version: (version: string) => `Version ${version}`,
       model: (model: string) => `Model ${model}`,
       cpuFallback: "Can run on the CPU",
-      noCpuFallback: "Needs a GPU",
+      noCpuFallback: "GPU only",
       cpuOnly: "CPU only",
       gpu: {
         none: "No GPU",
@@ -4918,6 +4918,8 @@ export const en = {
       placement: (placement: string) => `Device: ${placement}`,
       modelLabel: "Model",
       updateFailed: "The new version did not start",
+      pendingReadinessFailed:
+        "The engine did not start on this card. Try another engine.",
       install_accelerated: "Install",
       install_cpu: "Install for the CPU",
       cancel: "Cancel install",
