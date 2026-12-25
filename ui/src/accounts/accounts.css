@@ -72,6 +72,9 @@
 
 .accounts-client {
   display: grid;
+  /* A version that does not wrap would widen the column, and everything under
+     the head with it (ADE-815). */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   min-inline-size: 0;
   container-type: inline-size;
@@ -200,6 +203,15 @@
     order: 1;
     flex-basis: 100%;
     text-align: start;
+  }
+
+  /* «Не установлен», its link and its button are one line at 390: with the
+     button's usual sides they are 337px in a card of 326px. */
+  .accounts:not(.wizard-setup)
+    .accounts-client-head
+    > .accounts-install:not(.accounts-version)
+    > button {
+    padding-inline: var(--space-2);
   }
 }
 
