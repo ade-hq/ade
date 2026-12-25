@@ -1,8 +1,17 @@
 // ADE-862, control.md 5.2: a yes to an agent whose command has ended goes to a
 // letter. The place of the card then says how that agent comes to read it, in
-// one of four sentences, until «Понятно».
+// one of four sentences, until «Понятно». Where the person has to write to the
+// agent or start it, the sentence has «Открыть терминал», to that agent's tab.
 import { expect, test } from "@playwright/test";
-import { addControlCore, eachReason, teamId } from "./support/control-core";
+import {
+  addControlCore,
+  eachReason,
+  leadRole,
+  teamId,
+  terminals,
+  workerRole,
+  workerTerminal,
+} from "./support/control-core";
 
 test(
   "a yes that goes to a letter stays said with how the agent reads it",
@@ -67,6 +76,10 @@ test(
       await expect(kept.nth(index).getByRole("status")).toContainText(sentence);
       await expect(kept.nth(index)).toContainText("Лид");
     }
+    // The lead that asked has no tab here, so no sentence offers one.
+    await expect(
+      card.getByRole("button", { name: "Открыть терминал" }),
+    ).toHaveCount(0);
     expect(
       await page.evaluate(
         () =>
@@ -79,3 +92,71 @@ test(
     await expect(kept).toHaveCount(answers.length - 1);
   },
 );
+
+for (const [from, url] of [
+  ["the project", `/?project=${teamId}`],
+  ["the page of all projects", "/?section=overview"],
+] as const) {
+  test(
+    `«Открыть терминал» opens the tab of that agent, from ${from}`,
+    {
+      tag: "@nightly-webkit",
+      annotation: {
+        type: "why-engines",
+        description: "a person presses and reads, so WebKit sees it at night",
+      },
+    },
+    async ({ page }) => {
+      const reasons = eachReason();
+      const approvals = [reasons.overage_account, reasons.api_account].map(
+        (approval) => ({
+          ...approval,
+          requester: {
+            kind: "role",
+            role_id: workerRole,
+            key: "dev-2",
+            title: "Разработчик 2",
+          } as const,
+        }),
+      );
+      const [first, second] = approvals;
+      const worker = terminals.find((tab) => tab.id === workerTerminal)!;
+      // Another agent's tab stands first, so the press has to choose.
+      const other = {
+        ...worker,
+        id: "01a254bc-f780-7002-8002-5eed000000aa",
+        title: "Лид",
+        title_user: "Лид",
+        agent: { ...worker.agent!, role_id: leadRole },
+      };
+      await page.setViewportSize({ width: 390, height: 844 });
+      await addControlCore(page, {
+        available: true,
+        approvals,
+        sessions: [],
+        consents: [],
+        terminals: [other, { ...worker, position: 1 }],
+        letters: { [first!.id]: "unwoken", [second!.id]: "stopped" },
+      });
+      await page.goto(url);
+      for (const approval of approvals) {
+        const item = page.locator(`[data-approval="${approval.id}"]`);
+        await item.locator(".approval-row").click();
+        await item
+          .getByRole("button", { name: "Разрешить", exact: true })
+          .click();
+        await expect(item).toHaveCount(0);
+      }
+      // Both sentences that leave the person something to do have the button.
+      const open = page
+        .locator(".approval-kept")
+        .getByRole("button", { name: "Открыть терминал" });
+      await expect(open).toHaveCount(2);
+      await open.first().click();
+      await expect(page).toHaveURL(new RegExp(`project=${teamId}`));
+      await expect(
+        page.locator(`[role="tab"][data-terminal="${workerTerminal}"]`),
+      ).toHaveAttribute("aria-selected", "true");
+    },
+  );
+}

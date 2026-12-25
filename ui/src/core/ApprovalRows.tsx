@@ -92,6 +92,8 @@ export interface KeptAnswer {
   projectId: string;
   letter: Common_ControlApprovalLetter;
   who: string;
+  /** The role that asked, whose tab the note can open; null for another caller. */
+  roleId: string | null;
   what: string;
 }
 
@@ -115,6 +117,8 @@ function keepAnswer(
     projectId: approval.project_id ?? "",
     letter,
     who: approvalWho(approval),
+    roleId:
+      approval.requester.kind === "role" ? approval.requester.role_id : null,
     what: approvalWhat(approval),
   };
   setKept((notes) => [...notes, note]);
@@ -181,12 +185,21 @@ export function keptNotes(projectId?: string): readonly KeptNote[] {
  * What stays on screen after a row is gone, until «Понятно»: a consent
  * that was saved while its approval failed, with where to take it back (one
  * note per account), and how an agent whose command had ended gets the yes.
- * With `projectName`, each note names its project.
+ * Where the person has to write to that agent or start it, the note opens its
+ * tab, while it has one. With `projectName`, each note names its project.
  */
 export function KeptNotes(props: {
   projectId?: string;
   projectName?: (projectId: string) => string;
+  onTerminal: (projectId: string, terminalId: string) => void;
 }) {
+  const source = useContext(ProjectsSourceContext);
+  const tabOf = (note: KeptAnswer) =>
+    note.letter === "unwoken" || note.letter === "stopped"
+      ? source.core
+          ?.terminals(note.projectId)
+          .find((tab) => tab.agent?.role_id === note.roleId)
+      : undefined;
   // Control is offered only on a live connection, so this runs once the core
   // is back after a drop.
   const control = useControlActions();
@@ -269,13 +282,26 @@ export function KeptNotes(props: {
                 </p>
               )}
             </Show>
-            <button
-              type="button"
-              class="ov-button quiet"
-              onClick={(event) => close(note(), event.currentTarget)}
-            >
-              {text.keptDismiss}
-            </button>
+            <span class="approval-kept-actions">
+              <Show when={answer() ? tabOf(answer()!) : undefined}>
+                {(tab) => (
+                  <button
+                    type="button"
+                    class="ov-button quiet"
+                    onClick={() => props.onTerminal(note().projectId, tab().id)}
+                  >
+                    {strings.overview.waiting.openTerminal}
+                  </button>
+                )}
+              </Show>
+              <button
+                type="button"
+                class="ov-button quiet"
+                onClick={(event) => close(note(), event.currentTarget)}
+              >
+                {text.keptDismiss}
+              </button>
+            </span>
           </div>
         );
       }}

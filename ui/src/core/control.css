@@ -236,6 +236,12 @@
   border-color: var(--border);
 }
 
+.approval-kept-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 .approval-kept-about {
   display: block;
   color: var(--text-muted);

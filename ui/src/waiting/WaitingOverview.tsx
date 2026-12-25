@@ -83,7 +83,10 @@ export function WaitingOverview(props: {
       // Safari gives a pressed button no focus.
       onClick={noteFocus}
     >
-      <KeptNotes projectName={nameOf} />
+      <KeptNotes
+        projectName={nameOf}
+        onTerminal={(projectId, id) => props.open.terminal(projectId, id)}
+      />
       <For each={shown()}>
         {(kind) => (
           <Kind

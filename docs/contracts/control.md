@@ -455,7 +455,7 @@ The command is the one `ade` sends with its wait (`command`), quoted for the she
 
 A command gets its answer, or its role gets the letter, never both. `ade` comes for the answer by sending the request again: with the approval, after "denied" too, and `strictness.set` without one. A request from a connection that has closed by then is refused, and the letter stands. A command that ends between the decision and that request gets the letter. A queued `task.dispatch` that no command asked for, a session and a caller from outside get no letter, and neither does a request that expired without an answer. The letter is mail, so it survives a restart of the core; the yes does not.
 
-When a yes goes to a letter, `control.approval.decide` says in `letter` how the role comes to read it, by the same judgement as the wake of an idle agent (tasks 3.3): `woken`, `stopped` (no live generation), `unwoken` (it stands and mail does not wake it, so the owner writes to it) or `later` (it has an open request or is at its limit). The window says which in the place of the card, until «Понятно».
+When a yes goes to a letter, `control.approval.decide` says in `letter` how the role comes to read it, by the same judgement as the wake of an idle agent (tasks 3.3): `woken`, `stopped` (no live generation), `unwoken` (it stands and mail does not wake it, so the owner writes to it) or `later` (it has an open request or is at its limit). The window says which in the place of the card, until «Понятно»; where the owner has to write to the role or start it, «Открыть терминал» beside it opens the role's tab, while the role has one.
 
 Event: an agent's shell gives up after two minutes, the owner allows the request an hour later, and nobody tells the agent.
 

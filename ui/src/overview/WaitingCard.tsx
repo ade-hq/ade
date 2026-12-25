@@ -324,7 +324,10 @@ export function WaitingCard(props: {
               </For>
             </ul>
           </Show>
-          <KeptNotes projectId={props.projectId} />
+          <KeptNotes
+            projectId={props.projectId}
+            onTerminal={(_, id) => props.onTerminal?.(id)}
+          />
           <Show when={control()}>
             {(actions) => (
               <Show when={approvals().length > 0}>

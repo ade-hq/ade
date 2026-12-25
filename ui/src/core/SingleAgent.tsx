@@ -371,6 +371,7 @@ export function SingleAgent(props: {
             approvals={approvals()}
             actions={control()}
             projectId={props.controls.projectId()}
+            onTerminal={props.onOpenTerminal}
             proposals={proposals()}
             waiting={list}
             afterLast={() => () =>
@@ -812,6 +813,7 @@ function AgentWaiting(props: {
   approvals: readonly Common_ControlApproval[];
   actions: ControlActions | null;
   projectId: string;
+  onTerminal: (id: string) => void;
   /** This project's part of what waits over all projects. */
   proposals: WaitingRows<Owner_pages_proposal> | null;
   waiting: WaitingList | null;
@@ -870,7 +872,10 @@ function AgentWaiting(props: {
           </>
         )}
       </Show>
-      <KeptNotes projectId={props.projectId} />
+      <KeptNotes
+        projectId={props.projectId}
+        onTerminal={(_, id) => props.onTerminal(id)}
+      />
       <Show when={props.approvals.length > 0 && props.actions}>
         {(actions) => (
           <ApprovalRows
