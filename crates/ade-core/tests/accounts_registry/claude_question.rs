@@ -1073,3 +1073,113 @@ fn a_successful_login_after_expiry_allows_a_start_even_when_status_fails() {
     assert_eq!(expired["sign_in"]["state"], "expired");
     login_then_failed_status(&mut fx, &expired);
 }
+
+/// A sign-in may have completed in the browser before the tab ended. The first failed status
+/// after it must leave a new observation, even when the previous state was already unknown.
+fn check_after_login_tab(mut fx: Fixture, before: Value, exit: Option<u32>) {
+    let id = account_id(&before);
+    let old_time = millis(&before["sign_in"]["checked_at"]);
+    home_moves::wait_until(|| chrono::Utc::now().timestamp_millis() > old_time);
+    let asked = Arc::new(AtomicBool::new(false));
+    let status_asked = asked.clone();
+    fx.machine.register_program(
+        fx._root.path().join("bin/claude"),
+        Arc::new(move |ctx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.300 (Claude Code)\n").unwrap();
+            } else if args == ["auth", "login"] {
+                if let Some(code) = exit {
+                    ctx.exit(code);
+                } else {
+                    while let Ok(event) = ctx.next_event(true, Duration::from_secs(10)) {
+                        if matches!(event, Event::Signal(_) | Event::Eof) {
+                            break;
+                        }
+                    }
+                }
+            } else {
+                assert_eq!(args, ["auth", "status"]);
+                status_asked.store(true, Ordering::Release);
+                ctx.exit(1);
+            }
+        }),
+    );
+    let (mut events, _) = fx.watch(&["accounts"]);
+    let login = ok(fx.write("account.sign_in", json!({"account_id":id})));
+    if exit.is_none() {
+        ok(fx.write(
+            "terminal.close",
+            json!({"terminal_id":login["terminal_id"]}),
+        ));
+    }
+    home_moves::wait_until(|| asked.load(Ordering::Acquire));
+    let until = Instant::now() + Duration::from_secs(10);
+    let mut stored = listed(&mut fx);
+    while stored["sign_in"] == before["sign_in"] && Instant::now() < until {
+        thread::sleep(Duration::from_millis(10));
+        stored = listed(&mut fx);
+    }
+    assert_eq!(
+        stored["sign_in"]["state"], "unknown",
+        "the former sign-in survived the tab"
+    );
+    assert!(millis(&stored["sign_in"]["checked_at"]) > old_time);
+    assert!(
+        stored["limits"].is_null(),
+        "the former reading survived the tab"
+    );
+    let event = statusline_event(&fx, &mut *events, id);
+    assert_eq!(event["sign_in"], stored["sign_in"]);
+    assert!(event["limits"].is_null());
+    expect_kept(&mut fx, &stored);
+
+    status_client(&fx, |ctx| status(ctx, "claude.ai", None, 0));
+    assert_eq!(checked(&mut fx, &stored)["sign_in"]["state"], "signed_in");
+    let (_, role) = project_and_role(&fx.db());
+    let home = fx.canonical_home(&before);
+    let cwd = fx.dir("new-session");
+    let mut session = StatuslineSession::new(&mut fx, &cwd, &home, id, &role);
+    let mut adapter = connect_statusline(&fx);
+    session.confirm(&fx, &mut *adapter);
+    session.payload["cost"]["total_api_duration_ms"] = json!(20);
+    session.payload["rate_limits"] =
+        json!({"five_hour":{"used_percentage":35,"resets_at":4102444800_i64}});
+    session.report(&fx, &mut *adapter);
+    home_moves::wait_until(|| {
+        listed(&mut fx)["limits"]["windows"][0]["used_percent"].as_f64() == Some(35.0)
+    });
+    let renewed = listed(&mut fx);
+    assert_eq!(renewed["sign_in"]["state"], "signed_in");
+    assert_ne!(renewed["limits"]["read_at"], before["limits"]["read_at"]);
+}
+
+#[test]
+fn a_successful_login_clears_the_former_reading_when_status_fails() {
+    let (fx, before) = with_reading();
+    check_after_login_tab(fx, before, Some(0));
+}
+
+#[test]
+fn a_nonzero_login_exit_clears_the_former_reading_when_status_fails() {
+    let (fx, before) = with_reading();
+    check_after_login_tab(fx, before, Some(1));
+}
+
+#[test]
+fn closing_the_login_tab_clears_the_former_reading_when_status_fails() {
+    let (fx, before) = with_reading();
+    check_after_login_tab(fx, before, None);
+}
+
+#[test]
+fn a_login_clears_a_restored_reading_even_when_the_sign_in_was_unknown() {
+    let (mut fx, before) = with_reading();
+    let home = fx.canonical_home(&before);
+    ok(fx.write("account.remove", json!({"account_id":before["id"]})));
+    status_client(&fx, |ctx| ctx.exit(1));
+    let restored = fx.register("claude_code", &home);
+    assert_eq!(restored["id"], before["id"]);
+    assert_eq!(restored["sign_in"]["state"], "unknown");
+    assert_eq!(restored["limits"], before["limits"]);
+    check_after_login_tab(fx, restored, Some(0));
+}

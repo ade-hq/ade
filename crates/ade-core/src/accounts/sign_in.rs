@@ -37,7 +37,9 @@ const FRESH_MS: i64 = 10 * 60 * 1000;
 pub(super) enum After {
     /// Somebody asked for it.
     Request,
-    /// A registration, or a sign-in tab that ended without a sign-in.
+    /// A registration can restore a reading even when the sign-in is unknown.
+    Registration,
+    /// A sign-in tab closed by the person or ended without a success code.
     Tab,
     /// A sign-in tab whose command ended with success.
     SignIn,
@@ -138,11 +140,11 @@ impl Method {
 impl Service {
     pub(super) fn account_registered(&self, account: Account) {
         if reads_sign_in(account.client) {
-            self.refresh_sign_in(&account.id);
+            self.refresh_when(&account.id, After::Registration, reads_sign_in);
         }
     }
 
-    /// The check after a registration or after the end of a sign-in tab. For Qwen Code it is the
+    /// The check after the person closes a sign-in tab. For Qwen Code it is the
     /// presence check, which may lift the mark of an expired sign-in (accounts.md 1.5).
     pub(crate) fn refresh_sign_in(&self, id: &str) {
         self.refresh_when(id, After::Tab, reads_sign_in);
@@ -227,7 +229,7 @@ impl Service {
         // Qwen Code's check is the one after a registration: it may lift an expired mark, which
         // told of the former folder.
         let after = if client == AccountClient::QwenCode {
-            After::Tab
+            After::Registration
         } else {
             After::Request
         };
@@ -359,6 +361,11 @@ impl Service {
         let changed = row.account.sign_in.state != sign_in.state
             || row.account.sign_in.identity != sign_in.identity
             || row.account.sign_in.method != sign_in.method
+            // A login may have finished in the browser. Even a restored reading under an
+            // already unknown sign-in can belong to the former account.
+            || row.account.client == AccountClient::ClaudeCode
+                && matches!(after, After::Tab | After::SignIn)
+                && sign_in.state == SignInState::Unknown
             // A plan that is never asked again gets its question after a new sign-in.
             || after == After::SignIn
                 && matches!(
@@ -419,17 +426,11 @@ impl Service {
         let sign_in = match row.account.client {
             AccountClient::ClaudeCode => {
                 let told = self.check_claude_sign_in(row, show_who, after == After::SignIn)?;
-                let stored = &row.account.sign_in;
-                // An unreadable status tells us nothing about the saved sign-in. Record unknown
-                // on the first check, or when a successful login supersedes a sign-out or expiry.
-                let first = after == After::Tab
-                    && stored.state == SignInState::Unknown
-                    && stored.checked_at.is_none();
-                let renewed = after == After::SignIn
-                    && matches!(stored.state, SignInState::SignedOut | SignInState::Expired);
-                return Ok(
-                    told.filter(|answer| answer.state != SignInState::Unknown || first || renewed)
-                );
+                return Ok(match after {
+                    After::Request => told.filter(|answer| answer.state != SignInState::Unknown),
+                    After::Registration => told,
+                    After::Tab | After::SignIn => Some(told.unwrap_or_else(|| unknown(at))),
+                });
             }
             AccountClient::Codex => {
                 codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at)
