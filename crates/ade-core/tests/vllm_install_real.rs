@@ -58,6 +58,12 @@ fn the_pinned_list_installs_and_imports_without_a_card() {
         selection.installed_bytes()
     );
 
+    let empty = store.inventory(RUNTIME).unwrap();
+    assert_eq!(
+        (empty.staged, empty.active),
+        (None, None),
+        "the folder already holds a build"
+    );
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let started = Instant::now();
     let job = install(&store, runtime.handle(), &list, &chips).unwrap();
@@ -77,21 +83,21 @@ fn the_pinned_list_installs_and_imports_without_a_card() {
         std::thread::sleep(Duration::from_secs(1));
     };
     assert_eq!(progress.phase, InstallPhase::Installed, "{progress:?}");
-    assert!(store.inventory(RUNTIME).unwrap().staged.is_some());
-
-    let packages = platform
+    let staged = store.inventory(RUNTIME).unwrap().staged;
+    let staged = staged.expect("the install stages a build");
+    // The build that the inventory names, by the folder name that it keeps.
+    let folder = serde_json::to_value(&staged).unwrap()["directory"]
+        .as_str()
+        .expect("a package names its folder")
+        .to_owned();
+    let build = platform
         .paths
         .dirs()
         .data
         .join("runtimes")
         .join(RUNTIME)
-        .join("packages");
-    let build = fs::read_dir(packages)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .join("packages")
+        .join(folder);
     println!("build: {}", build.display());
     let before = files(&build);
     let smoke = Command::new(build.join(ENTRYPOINT))

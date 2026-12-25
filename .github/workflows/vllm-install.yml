@@ -75,6 +75,8 @@ jobs:
           echo "free before the download: $(free) bytes" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Install the pinned list and import it
+        # `bash` adds pipefail, so that the case's status is not tee's.
+        shell: bash
         run: |
           used() { df --output=used --block-size=1 "$RUNNER_TEMP" | tail -n 1; }
           before=$(used)
@@ -95,4 +97,8 @@ jobs:
             echo "the slot afterwards: $(du --summarize --block-size=1 "$RUNNER_TEMP/vllm" | cut -f1) bytes"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          if ! grep -q '^test result: ok\. 1 passed; ' "$RUNNER_TEMP/case.log"; then
+            echo "::error::the case did not run and pass"
+            status=1
+          fi
           exit "$status"

@@ -469,10 +469,9 @@ function bridge(
         target.progress = {
           phase: "downloading",
           downloaded_bytes: 1_200_000_000,
-          total_bytes: target.download?.download_bytes ?? 4_800_000_000,
+          total_bytes: 4_800_000_000,
           failure: null,
         };
-        delete target.download;
         delete target.failure;
         break;
       case "start":
@@ -557,6 +556,17 @@ function bridge(
     },
     "local_models.action": modelAction,
   };
+  // The vLLM install of ADE-808 counts against the size that its row named.
+  if (scenario === "vllmInstall")
+    handlers["local_models.action"] = (args) => {
+      const view = modelAction(args);
+      const target = args.action === "engine" ? engineRow(args) : undefined;
+      if (target?.progress && target.download) {
+        target.progress.total_bytes = target.download.download_bytes;
+        delete target.download;
+      }
+      return view;
+    };
 
   Object.assign(window, {
     isTauri: true,
