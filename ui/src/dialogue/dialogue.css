@@ -545,7 +545,49 @@
   gap: var(--space-3);
 }
 
-.managed-waiting span {
+.managed-waiting li[data-previous],
+.previous-messages li {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.managed-previous,
+.previous-messages p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.previous-messages summary {
+  cursor: pointer;
+  padding-block: var(--space-2);
+}
+
+.previous-messages button {
+  min-block-size: 2.75rem;
+}
+
+.previous-messages .managed-actions {
+  grid-column: 1 / -1;
+}
+
+.previous-messages li > span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 40rem) {
+  .managed-waiting li[data-previous],
+  .previous-messages li {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+
+  .managed-waiting li[data-previous] > span,
+  .previous-messages li > span {
+    grid-column: 1 / -1;
+  }
+}
+
+.managed-composer .managed-waiting li > span {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;

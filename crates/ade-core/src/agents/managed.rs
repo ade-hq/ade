@@ -1,7 +1,7 @@
 //! A durable FIFO of complete turns and the Claude stream-JSON transport.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -84,6 +84,9 @@ struct Turn {
     /// The person took this message back, so it is never sent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     withdrawn: bool,
+    /// Only the window that took this message may recover a lost answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claim: Option<Uuid>,
 }
 
 impl Turn {
@@ -98,6 +101,7 @@ impl Turn {
             digest: Sha256::digest(text.as_bytes()).into(),
             from: None,
             withdrawn: false,
+            claim: None,
         }
     }
 
@@ -139,10 +143,57 @@ impl Turn {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub(crate) struct Queue(Vec<Turn>);
+#[serde(transparent)]
+pub(crate) struct Queue(Vec<Turn>, #[serde(skip)] BTreeMap<Uuid, Vec<Turn>>);
+
+/// A send changes two sessions. Commit both sides with one rename, keeping the
+/// history of each session for attribution and recovery.
+fn session_file(path: &Path) -> Option<(Uuid, PathBuf)> {
+    let id = Uuid::parse_str(path.file_stem()?.to_str()?).ok()?;
+    Some((id, path.with_file_name("queues.json")))
+}
+
+fn legacy_files(directory: &Path) -> io::Result<Vec<(Uuid, PathBuf)>> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(cause) if cause.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(cause) => return Err(cause),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "json")
+            && let Some((id, _)) = session_file(&path)
+        {
+            files.push((id, path));
+        }
+    }
+    Ok(files)
+}
 
 impl Queue {
     pub(crate) fn load(path: &Path) -> io::Result<Self> {
+        let Some((session, archive)) = session_file(path) else {
+            return Self::read(path);
+        };
+        let mut sessions: BTreeMap<Uuid, Vec<Turn>> = match fs::read(archive) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(cause) if cause.kind() == io::ErrorKind::NotFound => {
+                let mut sessions = BTreeMap::new();
+                for (id, file) in legacy_files(path.parent().unwrap())? {
+                    sessions.insert(id, Self::read(&file)?.0);
+                }
+                sessions
+            }
+            Err(cause) => return Err(cause),
+        };
+        Ok(Self(
+            sessions.remove(&session).unwrap_or_default(),
+            sessions,
+        ))
+    }
+
+    fn read(path: &Path) -> io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(cause) if cause.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
@@ -151,6 +202,20 @@ impl Queue {
     }
 
     pub(crate) fn save(&self, paths: &dyn Paths, path: &Path) -> Result<(), Failure> {
+        if let Some((session, archive)) = session_file(path) {
+            let mut sessions: BTreeMap<_, _> =
+                self.1.iter().map(|(id, turns)| (*id, turns)).collect();
+            sessions.insert(session, &self.0);
+            let body = serde_json::to_vec(&sessions).map_err(|_| internal())?;
+            crate::lan::records::write_private(paths, &archive, &body).map_err(|_| internal())?;
+            // A crash here leaves only obsolete copies. load always prefers the archive.
+            if let Ok(files) = legacy_files(path.parent().unwrap()) {
+                for (_, file) in files {
+                    let _ = fs::remove_file(file);
+                }
+            }
+            return Ok(());
+        }
         let body = serde_json::to_vec(self).map_err(|_| internal())?;
         crate::lan::records::write_private(paths, path, &body).map_err(|_| internal())
     }
@@ -228,10 +293,16 @@ impl Queue {
             .0
             .iter()
             .enumerate()
-            .find(|(_, turn)| turn.view.id == id && (turn.waits() || turn.withdrawn))
+            .find(|(_, turn)| {
+                turn.view.id == id && (turn.waits() || (turn.withdrawn && turn.claim.is_none()))
+            })
             .and_then(|(at, turn)| Some((at, turn.text.clone()?)))
             .ok_or_else(|| conflict("turn_changed"))?;
-        for turn in self.0.iter_mut().filter(|turn| turn.withdrawn) {
+        for turn in self
+            .0
+            .iter_mut()
+            .filter(|turn| turn.withdrawn && turn.claim.is_none())
+        {
             turn.text = None;
         }
         let turn = &mut self.0[at];
@@ -241,24 +312,95 @@ impl Queue {
         Ok(ManagedWithdrawnTurn { id, text })
     }
 
+    /// A claim survives another window taking a different message and a change
+    /// of session. A second press on a stale row has a different claim.
+    pub(crate) fn take_waiting(
+        &mut self,
+        id: Uuid,
+        claim: Uuid,
+    ) -> Result<ManagedWithdrawnTurn, Failure> {
+        let turn = self
+            .0
+            .iter_mut()
+            .chain(self.1.values_mut().flatten())
+            .find(|turn| turn.view.id == id && (turn.waits() || turn.claim == Some(claim)))
+            .ok_or_else(|| conflict("turn_changed"))?;
+        let text = turn.text.clone().ok_or_else(|| conflict("turn_changed"))?;
+        turn.finish(State::Interrupted);
+        turn.withdrawn = true;
+        turn.claim = Some(claim);
+        turn.text = Some(text.clone());
+        Ok(ManagedWithdrawnTurn { id, text })
+    }
+
+    pub(crate) fn forget_waiting(&mut self, id: Uuid) -> Result<(), Failure> {
+        let turn = self
+            .1
+            .values_mut()
+            .flatten()
+            .find(|turn| turn.view.id == id && turn.waits())
+            .ok_or_else(|| conflict("turn_changed"))?;
+        turn.finish(State::Interrupted);
+        turn.withdrawn = true;
+        Ok(())
+    }
+
+    fn send_waiting(&mut self, id: Uuid) -> Result<(), Failure> {
+        if let Some(turn) = self.0.iter().find(|turn| turn.view.id == id) {
+            return if turn.of_person() && !turn.withdrawn {
+                Ok(())
+            } else {
+                Err(conflict("turn_changed"))
+            };
+        }
+        if self.queued() >= QUEUE_LIMIT {
+            return Err(conflict("turn_queue_unavailable"));
+        }
+        let turn = self
+            .1
+            .values_mut()
+            .find_map(|turns| {
+                let at = turns
+                    .iter()
+                    .position(|turn| turn.view.id == id && turn.waits())?;
+                Some(turns.remove(at))
+            })
+            .ok_or_else(|| conflict("turn_changed"))?;
+        self.0.push(turn);
+        Ok(())
+    }
+
     pub(crate) fn view(&self, id: Option<Uuid>, online: bool) -> DialogueTurnResult {
+        let mut remaining: usize = 512 * 1024;
+        let waiting = self
+            .1
+            .values()
+            .flatten()
+            .map(|turn| (turn, true))
+            .chain(self.0.iter().map(|turn| (turn, false)))
+            .filter(|(turn, _)| turn.waits())
+            .map(|(turn, previous)| {
+                let text = turn.text.as_deref().unwrap_or_default();
+                let shown = start(text, WAITING_BYTES);
+                let cut = shown.len() < text.len();
+                let full_text = (cut && (text.len() <= remaining || id == Some(turn.view.id)))
+                    .then(|| {
+                        remaining = remaining.saturating_sub(text.len());
+                        text.to_owned()
+                    });
+                ManagedWaitingTurn {
+                    id: turn.view.id,
+                    previous,
+                    text: shown.into(),
+                    cut,
+                    full_text,
+                }
+            })
+            .collect();
         DialogueTurnResult {
             online,
             queued: self.queued(),
-            waiting: self
-                .0
-                .iter()
-                .filter(|turn| turn.waits())
-                .map(|turn| {
-                    let text = turn.text.as_deref().unwrap_or_default();
-                    let shown = start(text, WAITING_BYTES);
-                    ManagedWaitingTurn {
-                        id: turn.view.id,
-                        text: shown.into(),
-                        cut: shown.len() < text.len(),
-                    }
-                })
-                .collect(),
+            waiting,
             current: self
                 .0
                 .iter()
@@ -783,6 +925,24 @@ impl Runtime {
                 self.save(next)?;
                 withdrawn = Some(turn);
                 None
+            }
+            DialogueTurnAction::TakeWaiting { id, claim } => {
+                let mut next = self.queue.clone();
+                withdrawn = Some(next.take_waiting(*id, *claim)?);
+                self.save(next)?;
+                None
+            }
+            DialogueTurnAction::SendWaiting { id } => {
+                if !self.transport.ready || self.transport.fault {
+                    return Err(conflict("managed_dialogue_offline"));
+                }
+                let mut next = self.queue.clone();
+                next.send_waiting(*id)?;
+                self.save(next)?;
+                Some(*id)
+            }
+            DialogueTurnAction::ForgetWaiting { .. } => {
+                return Err(conflict("managed_dialogue_unavailable"));
             }
         };
         let mut view = self

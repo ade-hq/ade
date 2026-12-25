@@ -161,6 +161,112 @@ fn a_waiting_message_taken_back_is_never_sent_and_its_text_comes_again() {
 }
 
 #[test]
+fn old_files_keep_only_the_persons_waiting_rows_available_across_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    let old = root.path().join(format!("{}.json", id(8)));
+    let mut original = Queue::default();
+    original.initial("brief", None);
+    original.0.push(Turn::new(id(1), "first", false));
+    original.0.push(Turn::new(id(2), "second", false));
+    original.0.push(Turn::new(id(3), "mail", true));
+    original.0.push(Turn::new(id(4), "already out", false));
+    original.0.last_mut().unwrap().view.state = State::Submitting;
+    fs::write(&old, serde_json::to_vec(&original).unwrap()).unwrap();
+
+    runtime.path = root.path().join(format!("{}.json", id(9)));
+    runtime.queue = Queue::load(&runtime.path).unwrap();
+    let view = runtime
+        .action(&DialogueTurnAction::Status { id: None })
+        .unwrap();
+    assert_eq!(view.queued, 0);
+    assert!(view.current.is_none());
+    assert_eq!(view.waiting.len(), 2);
+    assert!(view.waiting.iter().all(|turn| turn.previous));
+    assert_eq!(view.waiting[0].id, id(1));
+    assert_eq!(view.waiting[1].id, id(2));
+    runtime.tick(None, false).unwrap();
+    assert!(output.try_recv().is_err());
+
+    let send = DialogueTurnAction::SendWaiting { id: id(2) };
+    runtime.action(&send).unwrap();
+    assert!(!old.exists());
+    // The reply was lost and the core restarted before it could send the frame.
+    runtime.queue = Queue::load(&runtime.path).unwrap();
+    let receipt = runtime.action(&send).unwrap();
+    assert_eq!(receipt.submission.unwrap().id, id(2));
+    assert_eq!(receipt.queued, 1);
+    assert_eq!(receipt.waiting.len(), 2);
+    assert!(!receipt.waiting[1].previous);
+    runtime.tick(None, false).unwrap();
+    let frame = output.try_recv().unwrap();
+    assert_eq!(frame["uuid"], id(2).to_string());
+    assert_eq!(frame["message"]["content"], "second");
+    runtime.queue = Queue::load(&runtime.path).unwrap();
+    runtime.queue.recover(None);
+    assert_eq!(
+        runtime.action(&send).unwrap().submission.unwrap().state,
+        State::Unknown
+    );
+    runtime
+        .action(&DialogueTurnAction::Dismiss { id: id(2) })
+        .unwrap();
+    runtime.tick(None, false).unwrap();
+    assert!(output.try_recv().is_err());
+    assert!(
+        runtime
+            .action(&DialogueTurnAction::TakeWaiting {
+                id: id(2),
+                claim: id(5)
+            })
+            .is_err()
+    );
+    assert_eq!(Queue::load(&old).unwrap().received(id(2), None), None);
+}
+
+#[test]
+fn a_lost_take_belongs_to_the_same_press_even_after_another_take_and_a_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    let old = root.path().join(format!("{}.json", id(8)));
+    let mut original = Queue::default();
+    original.0.push(Turn::new(id(1), "first\nline", false));
+    original.0.push(Turn::new(id(2), "second", false));
+    original.save(runtime.paths.as_ref(), &old).unwrap();
+    runtime.path = root.path().join(format!("{}.json", id(9)));
+    runtime.queue = Queue::load(&runtime.path).unwrap();
+    let take = DialogueTurnAction::TakeWaiting {
+        id: id(1),
+        claim: id(3),
+    };
+    runtime.action(&take).unwrap();
+    let other = DialogueTurnAction::TakeWaiting {
+        id: id(1),
+        claim: id(4),
+    };
+    assert!(runtime.action(&other).is_err());
+    let second = DialogueTurnAction::TakeWaiting {
+        id: id(2),
+        claim: id(4),
+    };
+    assert_eq!(
+        runtime.action(&second).unwrap().withdrawn.unwrap().text,
+        "second"
+    );
+    runtime.queue = Queue::load(&runtime.path).unwrap();
+    let answer = runtime.action(&take).unwrap();
+    assert_eq!(answer.withdrawn.unwrap().text, "first\nline");
+    assert!(answer.waiting.is_empty());
+    assert!(
+        runtime
+            .action(&DialogueTurnAction::SendWaiting { id: id(1) })
+            .is_err()
+    );
+    runtime.tick(None, false).unwrap();
+    assert!(output.try_recv().is_err());
+}
+
+#[test]
 fn a_failed_piped_spawn_never_adds_its_prompt_to_the_resume_queue() {
     use ade_platform::fake::{Event, FakeConfig, platform};
 

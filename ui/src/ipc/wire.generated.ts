@@ -638,6 +638,19 @@ export type Wire = {
           | {
               kind: "withdraw";
               id: Agents_turn_id;
+            }
+          | {
+              kind: "send_waiting";
+              id: Agents_turn_id;
+            }
+          | {
+              kind: "take_waiting";
+              id: Agents_turn_id;
+              claim: Agents_turn_id;
+            }
+          | {
+              kind: "forget_waiting";
+              id: Agents_turn_id;
             };
       };
       result: {
@@ -646,6 +659,8 @@ export type Wire = {
         waiting?: {
           id: Agents_turn_id;
           text: string;
+          previous?: boolean;
+          full_text?: string;
           cut: boolean;
         }[];
         current: Agents_managed_turn_view | null;

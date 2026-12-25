@@ -358,8 +358,32 @@ impl Manager {
                         .binding
                         .notes
                         .contains(&AdapterNote::ManagedDialogue)
-                })
-                .ok_or_else(|| conflict("managed_dialogue_unavailable"))?;
+                });
+            if adapter.is_none() {
+                if store
+                    .role_id(&row.id)
+                    .map_err(super::store_failure)?
+                    .is_none()
+                {
+                    return Err(conflict("managed_dialogue_unavailable"));
+                }
+                let paths = service.platform.paths.as_ref();
+                // Outside managed Dialogue all the tab's sessions are previous.
+                let path = queue_path(paths, &row.id, Uuid::nil());
+                let mut queue = Queue::load(&path).map_err(|_| internal())?;
+                let id = match args.action {
+                    DialogueTurnAction::Status { id } => id,
+                    DialogueTurnAction::ForgetWaiting { id } => {
+                        session.refuse_moving()?;
+                        queue.forget_waiting(id)?;
+                        queue.save(paths, &path)?;
+                        None
+                    }
+                    _ => return Err(conflict("managed_dialogue_unavailable")),
+                };
+                return Ok(queue.view(id, false));
+            }
+            let adapter = adapter.ok_or_else(internal)?;
             let may_move = match &row.project_id {
                 Some(project) => {
                     store
@@ -399,14 +423,6 @@ impl Manager {
             });
             return Ok(result);
         }
-        let (id, withdraw) = match args.action {
-            DialogueTurnAction::Status { id } => (id, None),
-            DialogueTurnAction::Withdraw { id } => {
-                session.refuse_moving()?;
-                (None, Some(id))
-            }
-            _ => return Err(conflict("managed_dialogue_offline")),
-        };
         let vendor = adapter
             .binding
             .session
@@ -417,7 +433,18 @@ impl Manager {
         let paths = service.platform.paths.as_ref();
         let path = queue_path(paths, &args.terminal_id, vendor);
         let mut queue = Queue::load(&path).map_err(|_| internal())?;
-        let withdrawn = withdraw.map(|id| queue.withdraw(id)).transpose()?;
+        let (id, withdrawn) = match args.action {
+            DialogueTurnAction::Status { id } => (id, None),
+            DialogueTurnAction::Withdraw { id } => {
+                session.refuse_moving()?;
+                (None, Some(queue.withdraw(id)?))
+            }
+            DialogueTurnAction::TakeWaiting { id, claim } => {
+                session.refuse_moving()?;
+                (None, Some(queue.take_waiting(id, claim)?))
+            }
+            _ => return Err(conflict("managed_dialogue_offline")),
+        };
         if withdrawn.is_some() {
             queue.save(paths, &path)?;
         }

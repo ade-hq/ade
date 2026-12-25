@@ -26,7 +26,12 @@ type Setup = FixtureBuild & {
 };
 
 /** A message that waits at a limit until 18:40 today: the answer to its first withdrawal can get lost, or it went out. */
-type WaitingMessage = { id: string; text: string; meanwhile?: "lost" | "sent" };
+type WaitingMessage = {
+  id: string;
+  text: string;
+  meanwhile?: "lost" | "sent";
+  previous?: boolean;
+};
 
 function bridge({
   build,
@@ -285,6 +290,21 @@ function bridge({
           }
           case "dialogue.turn": {
             const { action } = frame.args as Args<"dialogue.turn">;
+            if (action.kind === "forget_waiting") {
+              queue = queue.filter((item) => item.id !== action.id);
+            }
+            if (action.kind === "send_waiting") {
+              const message = queue.find((item) => item.id === action.id);
+              if (message) {
+                queue = queue.filter((item) => item !== message);
+                submitted.set(action.id, {
+                  id: action.id,
+                  state: "complete",
+                  mail: false,
+                });
+                sessionStorage.setItem("fixture-sent-waiting", message.text);
+              }
+            }
             if (action.kind === "submit") {
               const accepted = {
                 id: action.id,
@@ -302,7 +322,7 @@ function bridge({
             }
             if (action.kind === "decide") approval = null;
             let withdrawn: { id: string; text: string } | undefined;
-            if (action.kind === "withdraw") {
+            if (action.kind === "withdraw" || action.kind === "take_waiting") {
               const message = waiting.find(({ id }) => id === action.id);
               queue = queue.filter((queued) => queued !== message);
               if (!message || message.meanwhile === "sent") {
@@ -330,20 +350,24 @@ function bridge({
             reply(frame.id, {
               online: !offline && terminal.state === "running",
               current,
-              queued: submitted.size + queue.length,
+              queued:
+                submitted.size + queue.filter((item) => !item.previous).length,
               approval,
               submission,
               ...(queue.length > 0
                 ? {
-                    waiting: queue.map(({ id, text }) => ({
+                    waiting: queue.map(({ id, text, previous }) => ({
                       id,
-                      text: text.slice(0, 40),
-                      cut: text.length > 40,
+                      ...(previous
+                        ? { text, previous, cut: false }
+                        : // The ADE-741 case exercises a fixture that supplies a cut preview.
+                          { text: text.slice(0, 40), cut: text.length > 40 }),
                     })),
                   }
                 : {}),
               ...(withdrawn ? { withdrawn } : {}),
-              ...(queue.length > 0 && terminal.state === "running"
+              ...(queue.some((item) => !item.previous) &&
+              terminal.state === "running"
                 ? { hold: { until: reset.toISOString(), may_move: true } }
                 : {}),
             });
@@ -365,13 +389,16 @@ async function open(
   addAlternate = false,
   offline = false,
   waiting: WaitingMessage[] = [],
+  inTerminal = false,
 ) {
   const source = terminals.find((item) => item.id === workerTerminal);
   if (!source?.agent) throw new Error("Missing Claude tab fixture");
   const agent = {
     ...source.agent,
-    state: "waiting_input",
-    notes: ["managed_dialogue"],
+    state: waiting.some((item) => !item.previous)
+      ? "at_limit"
+      : "waiting_input",
+    notes: inTerminal ? [] : ["managed_dialogue"],
     session: {
       ...source.agent.session,
       verification: "verified",
@@ -774,6 +801,125 @@ test(
     ).toBeVisible();
     await expect(waiting).toHaveCount(0);
     await expect(field).toHaveValue(`Сначала это.\n${long}`);
+  },
+);
+
+// ADE-796: the first press loses its answer. The other row is sent on its own.
+test(
+  "two messages from an earlier session have independent actions",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const first = "Проверь вывод последнего запуска.";
+    const second = "Сверь отчёт с журналом.";
+    await open(page, 390, "ru", false, false, [
+      {
+        id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+        text: first,
+        previous: true,
+        meanwhile: "lost",
+      },
+      {
+        id: "1f799c76-62a4-4bdf-8005-2d18e62a4b02",
+        text: second,
+        previous: true,
+      },
+    ]);
+    const rows = page
+      .getByRole("list", { name: "Ждут отправки" })
+      .getByRole("listitem");
+    const field = page.getByRole("textbox", { name: "Сообщение агенту" });
+    await expect(rows).toHaveCount(2);
+    await field.fill("Черновик");
+    await rows
+      .first()
+      .getByRole("button", { name: "Убрать из очереди" })
+      .click();
+    await expect(field).toHaveValue(`Черновик\n${first}`);
+    await expect(rows).toHaveCount(1);
+    await rows.first().getByRole("button", { name: "Отправить" }).click();
+    await expect(rows).toHaveCount(0);
+    await expect(field).toHaveValue(`Черновик\n${first}`);
+    expect(
+      await page.evaluate(() => sessionStorage.getItem("fixture-sent-waiting")),
+    ).toBe(second);
+  },
+);
+
+test(
+  "a wide waiting row shows the full line",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    const line = "Check the last run and compare the report with the log.";
+    await open(page, 1440, "en", false, false, [
+      {
+        id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+        text: line,
+        previous: true,
+      },
+    ]);
+    const row = page.locator(".managed-waiting li > span");
+    await expect(row).toHaveText(line);
+    await page.evaluate(() => document.fonts.ready);
+    expect(
+      await row.evaluate((node) => node.scrollHeight <= node.clientHeight),
+    ).toBe(true);
+    await shot(page, {
+      path: info.outputPath("ade-796-previous-en-1440.png"),
+      animations: "disabled",
+    });
+  },
+);
+
+test(
+  "Dialogue uses the same 24-hour clock as the limit",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await open(page, 1440, "en", false, false, [
+      { id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01", text: "Read the report." },
+    ]);
+    await expect(page.locator(".role-view-dialogue time")).toHaveText("04:00");
+    await expect(page.locator(".managed-status")).toContainText("18:40");
+  },
+);
+
+test(
+  "a terminal keeps earlier messages available to copy and remove",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const message = "Сверь отчёт с журналом.";
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: (body: string) => sessionStorage.setItem("copied", body),
+        },
+      });
+    });
+    await open(
+      page,
+      390,
+      "ru",
+      false,
+      false,
+      [
+        {
+          id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+          text: message,
+          previous: true,
+        },
+      ],
+      true,
+    );
+    const list = page.locator(".previous-messages");
+    await list.getByText("Из прошлых сеансов: 1").click();
+    await list.getByRole("button", { name: "Скопировать" }).click();
+    await expect(list.getByText("Скопировано")).toBeVisible();
+    expect(await page.evaluate(() => sessionStorage.getItem("copied"))).toBe(
+      message,
+    );
+    await expect(list.getByText(message)).toBeVisible();
+    await list.getByRole("button", { name: "Убрать", exact: true }).click();
+    await list.getByRole("button", { name: "Убрать сообщение" }).click();
+    await expect(list).toHaveCount(0);
   },
 );
 

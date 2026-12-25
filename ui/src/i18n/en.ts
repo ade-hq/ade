@@ -2110,6 +2110,18 @@ export const en = {
         /** The list of the messages a person can still take back. */
         waiting: "Waiting to be sent",
         withdraw: "Remove from the queue",
+        previous: "From earlier sessions",
+        previousHint:
+          "The agent can’t see the previous conversation. Choose what to send in this session.",
+        previousCount: (count: number) => `From earlier sessions: ${count}`,
+        copyWaiting: "Copy",
+        removeWaiting: "Remove",
+        confirmRemove:
+          "Remove this message from the queue? You can’t get it back.",
+        confirm: "Remove message",
+        cancel: "Cancel",
+        copyFailed: "Couldn’t copy. Select the text manually.",
+        changed: "The message has already been removed or sent.",
         alreadySent:
           "The message has already gone to the agent and cannot be taken back.",
         tooLong:

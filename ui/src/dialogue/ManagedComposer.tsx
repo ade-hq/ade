@@ -18,7 +18,7 @@ type Action = Args<"dialogue.turn">["action"];
 type TurnStatus = Result<"dialogue.turn">;
 type Attempt = { id: string; text: string; scope: string };
 /** A message asked back from the queue whose text has not come yet. */
-type Taking = { id: string; scope: string };
+type Taking = { id: string; scope: string; claim?: string };
 type Draft = {
   text: string;
   attempt?: Attempt | undefined;
@@ -44,13 +44,14 @@ export function ManagedComposer(props: {
   const [checked, setChecked] = createSignal<string>();
   const [approvalError, setApprovalError] = createSignal(false);
   const [alreadySent, setAlreadySent] = createSignal(false);
+  const [changed, setChanged] = createSignal(false);
   let field: HTMLTextAreaElement | undefined;
   const scope = () =>
     props.terminal.agent?.session.id ?? String(props.terminal.generation);
   const attempt = () => draft().attempt;
   const taking = () => {
     const asked = draft().taking;
-    return asked?.scope === scope() ? asked : undefined;
+    return asked?.claim || asked?.scope === scope() ? asked : undefined;
   };
   const live = () => props.terminal.state === "running";
   /** Only a text that came back from the queue can make the field hold more. */
@@ -122,7 +123,11 @@ export function ManagedComposer(props: {
         const asked = taking();
         if (asked && !sending()) {
           // The last answer was lost: the core gives the same text again.
-          await change({ kind: "withdraw", id: asked.id });
+          await change(
+            asked.claim
+              ? { kind: "take_waiting", id: asked.id, claim: asked.claim }
+              : { kind: "withdraw", id: asked.id },
+          );
           if (disposed) return;
         }
         const pending = attempt();
@@ -171,10 +176,12 @@ export function ManagedComposer(props: {
     setFailed(false);
     setApprovalError(false);
     setAlreadySent(false);
+    setChanged(false);
     setChecked(undefined);
     try {
       const result = await request(action, connected, generation);
-      if (result.withdrawn) putBack(result.withdrawn.text);
+      if (result.withdrawn && taking()?.id === result.withdrawn.id)
+        putBack(result.withdrawn.text);
       if (scope() === readScope && generation === props.terminal.generation)
         observe(
           result,
@@ -187,13 +194,21 @@ export function ManagedComposer(props: {
         if (cause instanceof CoreError && cause.code === "invalid_argument") {
           keep({ text: draft().text, taking: draft().taking });
         }
-      } else if (action.kind === "withdraw") {
+      } else if (action.kind === "withdraw" || action.kind === "take_waiting") {
         if (refused(cause)) {
+          if (
+            action.kind === "take_waiting" &&
+            generation !== props.terminal.generation
+          )
+            return;
           keep({ ...draft(), taking: undefined });
-          if (cause.payload.details.reason === "turn_changed")
-            setAlreadySent(true);
-          else setApprovalError(true);
+          if (cause.payload.details.reason === "turn_changed") {
+            if (action.kind === "withdraw") setAlreadySent(true);
+            else setChanged(true);
+          } else setApprovalError(true);
         }
+      } else if (action.kind === "send_waiting") {
+        setFailed(true);
       } else {
         setApprovalError(true);
       }
@@ -203,10 +218,16 @@ export function ManagedComposer(props: {
     }
   }
 
-  function takeBack(id: string) {
+  function takeBack(id: string, previous: boolean) {
     if (!props.client() || sending() || taking()) return;
-    keep({ ...draft(), taking: { id, scope: scope() } });
-    void change({ kind: "withdraw", id });
+    const claim = previous ? newTurnId() : undefined;
+    keep({
+      ...draft(),
+      taking: { id, scope: scope(), ...(claim ? { claim } : {}) },
+    });
+    void change(
+      claim ? { kind: "take_waiting", id, claim } : { kind: "withdraw", id },
+    );
   }
 
   function putBack(message: string) {
@@ -287,6 +308,9 @@ export function ManagedComposer(props: {
         <Show when={alreadySent()}>
           <span>{text.alreadySent}</span>
         </Show>
+        <Show when={changed()}>
+          <span>{text.changed}</span>
+        </Show>
         <Show when={tooLong()}>
           <span>{text.tooLong}</span>
         </Show>
@@ -299,27 +323,57 @@ export function ManagedComposer(props: {
       </div>
       <Show when={view()?.waiting}>
         {(waiting) => (
-          <ul class="managed-waiting" aria-label={text.waiting}>
-            <For each={waiting()} keyed={(message) => message.id}>
-              {(message) => (
-                <li>
-                  <span id={`${fieldId}-${message().id}`}>
-                    {message().text}
-                    {message().cut ? "…" : ""}
-                  </span>
-                  <button
-                    type="button"
-                    class="quiet"
-                    aria-describedby={`${fieldId}-${message().id}`}
-                    disabled={sending() || Boolean(taking())}
-                    onClick={() => takeBack(message().id)}
-                  >
-                    {text.withdraw}
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
+          <>
+            <Show when={waiting().some((message) => message.previous)}>
+              <p class="managed-previous">
+                <strong>{text.previous}</strong> {text.previousHint}
+              </p>
+            </Show>
+            <ul class="managed-waiting" aria-label={text.waiting}>
+              <For each={waiting()} keyed={(message) => message.id}>
+                {(message) => (
+                  <li data-previous={message().previous ? "" : undefined}>
+                    <span id={`${fieldId}-${message().id}`}>
+                      {message().full_text ?? message().text}
+                      {message().cut && !message().full_text ? "…" : ""}
+                    </span>
+                    <Show when={message().previous}>
+                      <button
+                        type="button"
+                        class="quiet"
+                        aria-describedby={`${fieldId}-${message().id}`}
+                        disabled={
+                          sending() ||
+                          Boolean(taking()) ||
+                          !live() ||
+                          !view()?.online
+                        }
+                        onClick={() =>
+                          void change({
+                            kind: "send_waiting",
+                            id: message().id,
+                          })
+                        }
+                      >
+                        {text.send}
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      class="quiet"
+                      aria-describedby={`${fieldId}-${message().id}`}
+                      disabled={sending() || Boolean(taking())}
+                      onClick={() =>
+                        takeBack(message().id, Boolean(message().previous))
+                      }
+                    >
+                      {text.withdraw}
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </>
         )}
       </Show>
       <Show when={view()?.current?.state === "unknown" && view()?.online}>
@@ -431,7 +485,13 @@ function readTaking(value: unknown): Taking | undefined {
     typeof value.id === "string" &&
     "scope" in value &&
     typeof value.scope === "string"
-    ? { id: value.id, scope: value.scope }
+    ? {
+        id: value.id,
+        scope: value.scope,
+        ...("claim" in value && typeof value.claim === "string"
+          ? { claim: value.claim }
+          : {}),
+      }
     : undefined;
 }
 
