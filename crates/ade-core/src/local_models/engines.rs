@@ -849,6 +849,7 @@ impl Engines {
         if activity.busy() {
             return Err(busy());
         }
+        let _ = fs::remove_dir_all(self.runtimes.join(slot_name(engine)).join(MODELS));
         activity.failure = None;
         activity.install = None;
         match engine {
