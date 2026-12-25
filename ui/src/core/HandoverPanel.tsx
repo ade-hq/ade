@@ -461,6 +461,8 @@ export function HandoverPanel(props: {
   createEffect(
     () => ({
       target: target(),
+      // A server not checked yet and none at all give the same target.
+      local: local(),
       retry: retries(),
       client: props.controls.client(),
       // The note's chances change with the agent's state (handover.md 2.5).

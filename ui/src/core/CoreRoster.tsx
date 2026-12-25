@@ -46,7 +46,7 @@ import { comesBack } from "./comes-back";
 import { DeafMark, roleStateLabel, UnreadMail } from "./RoleTabHeader";
 import { explainsLaunch, HookStatusChip } from "./HookStatusLine";
 import { createAnswerView, ErrorMessage, PressNote } from "./parts";
-import { plainModel, rosterModel } from "./roster-model";
+import { plainModel, roleModel, rosterModel } from "./roster-model";
 import { teamAround } from "./sent-role";
 import { StartError } from "./StartError";
 import { SavedRoleStart } from "./SavedRoleStart";
@@ -296,7 +296,7 @@ function WaitingRow(props: {
       <span class="agent-row-details">
         <span
           class="agent-row-model"
-          {...modelIdAttributes(plainModel(launch.pair()?.model))}
+          {...modelIdAttributes(roleModel(launch.pair()))}
         >
           <Show
             when={props.savedPm}
@@ -370,10 +370,10 @@ function WaitingRow(props: {
           launch={launch}
         />
       </Show>
-      <Show when={launch.pair()?.model}>
+      <Show when={roleModel(launch.pair())}>
         {(model) => (
           <span id={modelId} hidden>
-            {plainModel(model())}
+            {model()}
           </span>
         )}
       </Show>

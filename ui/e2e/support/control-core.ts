@@ -1425,6 +1425,8 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, setup.localModels);
       case "account.detect":
         if (!setup.clients) break;
+        // A case can leave what the system has outstanding from here on.
+        if ("ADE_CONTROL_HOLD_DETECT" in window) return;
         Object.assign(window, { ADE_CONTROL_DETECTIONS: ++detections });
         return reply(id, {
           clients: setup.clients,

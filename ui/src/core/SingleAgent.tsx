@@ -1167,7 +1167,10 @@ export function StartForm(props: {
     true,
   );
   /** Only what the server field on the screen has checked can start. */
-  const unchecked = () => !destination() || checked() !== choice.local();
+  const unchecked = () =>
+    !destination() || !choice.local() || checked() !== choice.local();
+  /** A destination that came back with the form is shown, and checked anew. */
+  const recheck = () => local() && Boolean(destination()) && unchecked();
   const starts = createStarts(
     props.controls.accounts,
     props.controls.projectId,
@@ -1702,7 +1705,7 @@ export function StartForm(props: {
               (!local() && past.loading()) || naming() ? "true" : undefined
             }
             aria-describedby={
-              blocked() || unnamedWhy() ? ids.reason : undefined
+              blocked() || unnamedWhy() || recheck() ? ids.reason : undefined
             }
           >
             <ClientMark client={startClient()} />
@@ -1747,6 +1750,11 @@ export function StartForm(props: {
             <NoAccount client={client()} id={ids.reason} />
           </Show>
         )}
+      </Show>
+      <Show when={!props.collapsed && recheck()}>
+        <p id={ids.reason} class="muted">
+          {text.local.selection}
+        </p>
       </Show>
       <Show when={!local() && !props.collapsed && !blocked() && unnamedWhy()}>
         {(why) => (

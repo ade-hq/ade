@@ -17,10 +17,21 @@ const teamClient = {
 export const plainModel = (model: string | null | undefined) =>
   model?.replace(/^ade-local\//, "");
 
+/** A role that waits for its first start on such a server has its model there alone. */
+export const roleModel = (
+  role:
+    | {
+        model?: string | null;
+        local?: Common_AdapterRole["local"];
+      }
+    | null
+    | undefined,
+) => role?.local?.model ?? plainModel(role?.model);
+
 export function rosterModel(
-  roleInfo: Pick<Common_AdapterRole, "client" | "model">,
+  roleInfo: Pick<Common_AdapterRole, "client" | "model" | "local">,
 ) {
-  const own = plainModel(roleInfo.model);
+  const own = roleModel(roleInfo);
   // The team's table has no OpenCode.
   if (roleInfo.client === "open_code2")
     return strings.team.clientModel(
