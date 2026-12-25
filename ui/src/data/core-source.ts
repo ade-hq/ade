@@ -775,7 +775,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       return terminal_id;
     },
     async checkSignIn(accountId) {
-      await live().request("account.check_sign_in", { account_id: accountId });
+      const { account } = await live().request("account.check_sign_in", {
+        account_id: accountId,
+      });
+      return account;
     },
     async sameAccount(accountId) {
       const { account } = await live().request("account.check_sign_in", {

@@ -6728,6 +6728,9 @@ export const en = {
     /** ADE-664: under an account in the wizard. */
     signInLeft: "One step left: sign in.",
     checkSignIn: "Check sign-in",
+    /** ADE-749: the check came back with the time of the one before. */
+    noNewAnswer:
+      "Claude Code has not given a new answer yet. Check again in a minute.",
     openingSignIn: "Opening the sign-in terminal",
     checkingSignIn: "Checking sign-in",
     signInOnHost: "Sign-in runs on the computer where adehq is running.",
