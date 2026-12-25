@@ -890,9 +890,9 @@ impl Store {
         Ok(self.connection.query_row(
             "SELECT EXISTS (
                  SELECT 1 FROM task_assignments a JOIN tasks t ON t.id = a.task_id
-                 WHERE a.role_id = ?1 AND t.state = 'open' AND a.purpose IN ('work','review')
+                 WHERE a.role_id = ?1 AND t.state = 'open' AND a.purpose IN ('work','review','lead')
                    AND (a.ended_at IS NULL
-                        OR json_extract(a.\"end\", '$.reason') IN ('returned','reviewed'))
+                        OR json_extract(a.\"end\", '$.reason') IN ('reviewed'))
                    AND NOT EXISTS (
                        SELECT 1 FROM task_assignments later
                        WHERE later.task_id = a.task_id AND later.purpose = a.purpose
