@@ -336,12 +336,7 @@ function EngineItem(props: {
         : undefined;
     // Core names the models on the disk that a start would take; an older core
     // names none, and every catalogue model of the engine is offered.
-    const startable = props.row.startable_models;
-    return (props.models ?? []).filter(
-      (model) =>
-        model.engine === name &&
-        (startable === undefined || startable.includes(model.name)),
-    );
+    return (props.models ?? []).filter((model) => model.engine === name);
   };
   const [chosen, choose] = createSignal<string>();
   const model = () => {
