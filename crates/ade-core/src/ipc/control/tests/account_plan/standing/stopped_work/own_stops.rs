@@ -680,9 +680,158 @@ async fn an_agent_whose_client_keeps_failing_on_the_second_account_comes_back_af
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_left_account_stays_full_is_tried_again_where_the_move_put_it() {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    let terminal = worker.terminal["id"].as_str().unwrap().to_owned();
+    let mut seen = W816 {
+        reset,
+        terminal,
+        last: String::new(),
+    };
+    eprintln!(
+        "W816 first={} second={} t={}",
+        pair.first.id,
+        pair.second.id,
+        now() - reset
+    );
+    seen.look(&core, "tries spent");
     works_again(&core);
-    reset_passes(&core, &pair, reset, 100).await;
-    assert_resume(&last_launch(&core), &pair.second, &worker.launch);
+    let (program, aside) = client(&core);
+    eprintln!(
+        "W816 t={} works_again: program bytes {:?}, aside exists {}",
+        now() - reset,
+        fs::metadata(&program).map(|file| file.len()).ok(),
+        aside.exists()
+    );
+    // `reset_passes`, spelled out so that the recovery is watched through the wait.
+    while now() < reset + 500 {
+        seen.look(&core, "before the write");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let later = now() + 300 * MINUTE;
+    under_lock(&core, || {
+        seen.look(&core, "under the lock, before the write");
+        pair.first.reading(&core, 100, later);
+        pair.second.reading(&core, 20, later);
+        let due = "UPDATE recovery_episodes SET due_at = 0 WHERE state = 'waiting'";
+        let rows = core.db().execute(due, []).unwrap();
+        eprintln!("W816 t={} written, waits made due: {rows}", now() - reset);
+    });
+    let since = Instant::now();
+    let mut dumped = false;
+    let launch = loop {
+        if let Ok(launch) = core.launches.recv_timeout(Duration::from_millis(100)) {
+            break Some(launch);
+        }
+        seen.look(&core, "after the write");
+        if !dumped && since.elapsed() >= BOUND {
+            dumped = true;
+            seen.dump(&core, "10 s are over");
+        }
+        if since.elapsed() >= Duration::from_secs(120) {
+            break None;
+        }
+    };
+    seen.look(&core, "at the end of the wait");
+    let took = since.elapsed().as_millis();
+    match &launch {
+        Some(_) => eprintln!(
+            "W816 round: t={} start {took} ms after the write",
+            now() - reset
+        ),
+        None => eprintln!("W816 round: NEVER within 120 s"),
+    }
+    if dumped || launch.is_none() {
+        seen.dump(&core, "end");
+    }
+    assert!(took < BOUND.as_millis(), "later than the case's bound");
+    assert_resume(&launch.expect("a start"), &pair.second, &worker.launch);
+}
+
+struct W816 {
+    reset: i64,
+    terminal: String,
+    last: String,
+}
+
+impl W816 {
+    fn rows(core: &Core, sql: &str) -> Vec<String> {
+        let db = core.db();
+        let mut statement = db.prepare(sql).unwrap();
+        let columns = statement.column_count();
+        let names: Vec<String> = statement
+            .column_names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let rows = statement
+            .query_map([], |row| {
+                let mut one = Vec::new();
+                for column in 0..columns {
+                    let value: rusqlite::types::Value = row.get(column)?;
+                    let value = match value {
+                        rusqlite::types::Value::Null => "-".to_owned(),
+                        rusqlite::types::Value::Integer(number) => number.to_string(),
+                        rusqlite::types::Value::Text(text) => text,
+                        other => format!("{other:?}"),
+                    };
+                    one.push(format!("{}={value}", names[column]));
+                }
+                Ok(one.join(" "))
+            })
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    /// Times are in milliseconds from the reset.
+    fn state(&self, core: &Core) -> String {
+        let reset = self.reset;
+        let episodes = format!(
+            "SELECT state, cause, attempts, wait_reason, wait_due_at - {reset} AS wait_due,
+                    due_at - {reset} AS due, checked_at - {reset} AS checked, probe,
+                    current_generation AS current, target_generation AS target,
+                    account_id, confirmed_at - {reset} AS confirmed, closed_at - {reset} AS closed,
+                    reason, revision
+             FROM recovery_episodes ORDER BY opened_at"
+        );
+        let generations = format!(
+            "SELECT n, state, end_reason, started_at - {reset} AS started,
+                    ended_at - {reset} AS ended
+             FROM generations WHERE terminal_id = '{}' ORDER BY n DESC LIMIT 2",
+            self.terminal
+        );
+        format!(
+            "episode [{}] generations [{}]",
+            Self::rows(core, &episodes).join(" | "),
+            Self::rows(core, &generations).join(" | ")
+        )
+    }
+
+    fn look(&mut self, core: &Core, at: &str) {
+        let state = self.state(core);
+        if state != self.last {
+            eprintln!("W816 t={} ({at}) {state}", now() - self.reset);
+            self.last = state;
+        }
+    }
+
+    fn dump(&self, core: &Core, at: &str) {
+        let reset = self.reset;
+        eprintln!("W816 dump ({at}) t={}: {}", now() - reset, self.state(core));
+        let history = format!(
+            "SELECT seq, at - {reset} AS at, kind, cause, from_generation AS from_n,
+                    to_generation AS to_n, account_id, reason, due_at - {reset} AS due
+             FROM recovery_history ORDER BY seq"
+        );
+        for row in Self::rows(core, &history) {
+            eprintln!("W816 dump history: {row}");
+        }
+        let readings = format!(
+            "SELECT account_id, read_at - {reset} AS read_at, reading FROM account_readings"
+        );
+        for row in Self::rows(core, &readings) {
+            eprintln!("W816 dump reading: {row}");
+        }
+        eprintln!("W816 dump steps: {}", core.start_steps());
+    }
 }
 
 /// Event: the third try begins before the reset and is written off after it, its client having shown
