@@ -107,7 +107,7 @@ export function watchMakers(projectId: string) {
       limits?.windows.some(({ name }) => name.startsWith(HOSTED_MODELS)),
     );
     hosted.set(id, has);
-    return event.name === "account.added" || has !== had;
+    return event.name === "account.added" || had === undefined || (has && !had);
   };
 }
 

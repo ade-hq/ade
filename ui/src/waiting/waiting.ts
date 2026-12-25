@@ -463,7 +463,7 @@ export function createWaiting(source: ProjectsSource) {
       if (isBranchGone(cause)) await readAgain();
       throw cause;
     }
-    await readAgain();
+    void readAgain();
   }
   const first = takeNamedRow();
   const [named, setNamed] = createSignal(first?.id);
