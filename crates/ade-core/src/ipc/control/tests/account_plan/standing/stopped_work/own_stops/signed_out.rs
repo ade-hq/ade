@@ -22,9 +22,14 @@ async fn recovery_of(core: &Core, pair: &Pair, worker: &Worker) -> Value {
     role.expect("the role is listed")["recovery"].clone()
 }
 
+/// Waits for this wait of the open episode. Until then there may be none, or one that is starting.
 async fn waits_because(core: &Core, reason: &str) {
+    let open = "SELECT wait_reason FROM recovery_episodes
+                WHERE closed_at IS NULL AND state = 'waiting'";
     wait(reason, || {
-        (waiting(core).1.as_deref() == Some(reason)).then_some(())
+        let db = core.db();
+        let found = db.query_row(open, [], |row| row.get::<_, Option<String>>(0));
+        (found.ok().flatten().as_deref() == Some(reason)).then_some(())
     })
     .await;
 }
@@ -148,4 +153,36 @@ async fn an_agent_that_nobody_signs_in_for_ends_after_a_day_for_the_sign_in() {
     })
     .await;
     assert_no_launch(&core);
+}
+
+/// Event: an account that cannot be asked, by the organisation's cached settings in its folder and
+/// on Windows always, has numbers, and somebody looks at its limits or checks its sign-in. The
+/// numbers stay, with their time. A sign-out takes them away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_at_an_account_that_cannot_be_asked_keeps_its_numbers() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    fs::write(pair.first.home.join("remote-settings.json"), "{}").unwrap();
+    under_lock(&core, || {
+        pair.first.reading(&core, 60, now() + 300 * MINUTE);
+    });
+    // The windows of the stored reading and its time.
+    let stored = || -> Option<(String, String)> {
+        let db = core.db();
+        let kept = "SELECT json_extract(reading, '$.windows'), json_extract(reading, '$.read_at')
+                    FROM account_readings WHERE account_id = ?1";
+        db.query_row(kept, [&pair.first.id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .ok()
+    };
+    let before = stored();
+    assert!(before.is_some());
+    let account = json!({"account_id": pair.first.id});
+    for request in ["account.read_limits", "account.check_sign_in"] {
+        ok(&owner.req(request, account.clone()).await);
+        assert_eq!(stored(), before, "{request}");
+    }
+    under_lock(&core, || says(&core, &pair.first, "signed_out"));
+    ok(&owner.req("account.read_limits", account).await);
+    assert_eq!(stored(), None, "after a sign-out");
 }
