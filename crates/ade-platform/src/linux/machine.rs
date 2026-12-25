@@ -505,7 +505,6 @@ pub(crate) fn gfx_targets(nodes: &Path) -> Vec<String> {
         })
         .collect();
     targets.sort_unstable();
-    targets.dedup();
     targets
 }
 
