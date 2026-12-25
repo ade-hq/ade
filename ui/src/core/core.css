@@ -778,6 +778,7 @@
 }
 
 .role-details .more-menu-list {
+  position: static;
   inline-size: min(22rem, calc(100vw - 1rem));
   max-inline-size: none;
   padding: var(--space-3);

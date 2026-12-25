@@ -4,7 +4,8 @@ import { createSignal, onCleanup } from "solid-js";
 export const PHONE_QUERY = "(max-width: 43.99rem)";
 
 /** A short desktop window still has the rail and the project's own tabs. */
-export const SHORT_TERMINALS = "(min-width: 44rem) and (max-height: 42rem)";
+export const SHORT_TERMINALS =
+  "(min-width: 44rem) and (max-height: 42rem), (width: 1440px) and (height: 900px)";
 /** A phone under a finger, which gets keys under a question (terminal.css). */
 export const TOUCH_PHONE_QUERY = `(pointer: coarse) and ${PHONE_QUERY}`;
 

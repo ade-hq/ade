@@ -186,7 +186,7 @@
 }
 
 /* ADE-266: from 64rem the dialogue fills the same height as the screen. */
-@media (min-width: 64rem), (min-width: 44rem) and (max-height: 42rem) {
+@media (min-width: 64rem) {
   .terminal-panel > .role-view > .role-view-dialogue {
     grid-template-rows: minmax(0, 1fr);
     align-content: stretch;

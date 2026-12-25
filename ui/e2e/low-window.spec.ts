@@ -93,3 +93,19 @@ test("ADE-800 shows the last reply and keeps the draft in view at 800×600 @webk
   }
   await expect(reply).toBeInViewport({ ratio: 1 });
 });
+// why-widths: PM after frames at the phone, rail, section and wide layouts.
+for (const [width, height] of [
+  [390, 844],
+  [1024, 768],
+  [1200, 800],
+] as const) {
+  test(`ADE-800 Russian managed Dialogue at ${width} @webkit`, async ({
+    page,
+  }, info) => {
+    await openDialogue(page, width, height);
+    await shot(page, {
+      path: info.outputPath(`ade-800-ru-managed-${width}.png`),
+      animations: "disabled",
+    });
+  });
+}

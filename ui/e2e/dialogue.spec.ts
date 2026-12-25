@@ -2058,3 +2058,22 @@ test("ADE-800 opens both headers from the keyboard without resizing the grid @we
   await view.click();
   await expect(field).toBeFocused();
 });
+// why-widths: PM after frames at the phone, rail, section and wide layouts.
+for (const [width, height] of [
+  [390, 844],
+  [1024, 768],
+  [1200, 800],
+] as const) {
+  test(`ADE-800 Russian role at ${width} @webkit`, async ({ page }, info) => {
+    await openRunningRole(page, width, height);
+    await shot(page, info, `ade-800-ru-terminal-${width}`);
+    if (width < 1120) {
+      await page
+        .locator(".role-views")
+        .getByRole("button", { name: "Диалог" })
+        .click();
+    }
+    await expect(page.getByText("Готово (1): всё зелёное.")).toBeVisible();
+    await shot(page, info, `ade-800-ru-dialogue-${width}`);
+  });
+}
