@@ -792,7 +792,13 @@ impl Engines {
     /// without a saved one the launch lists no devices.
     fn saved_placement(&self, engine: ServingEngine) -> Placement {
         let saved = match engine {
-            ServingEngine::Vllm => self.saved_profile().map(|profile| profile.placement),
+            ServingEngine::Vllm => self
+                .vllm
+                .activity()
+                .process
+                .as_ref()
+                .and(self.saved_profile())
+                .map(|profile| profile.placement),
             ServingEngine::Strata => None,
         };
         saved.unwrap_or(Placement {
