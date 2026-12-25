@@ -2095,3 +2095,9 @@
 .project-settings-remove > .core-removal:has(.core-confirm) {
   flex: 1 1 100%;
 }
+
+@media (max-width: 43.99rem) {
+  .ov-grid {
+    grid-auto-rows: 26rem;
+  }
+}
