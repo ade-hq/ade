@@ -387,6 +387,11 @@ fn probe_what_a_dialogue_says_at_a_limit_and_beside_it() {
             if !scene.sent_again && again.is_some_and(|again| stood > again) {
                 scene.sent_again = true;
                 scene.says(&mut core, "Go on once more");
+                // Two more that stand in the core's queue: does each meet the limit for itself?
+                if scene.kind == "mid" {
+                    scene.says(&mut core, "The second in the queue");
+                    scene.says(&mut core, "The third in the queue");
+                }
                 open = true;
                 continue;
             }
@@ -525,18 +530,20 @@ fn probe_a_question_whose_hook_is_held() {
             answer: Value::Null,
             key: Some("1"),
         },
+        Held {
+            name: "allow-by-hook",
+            ms: 5_000,
+            answer: allow.clone(),
+            key: None,
+        },
+        // The last: after Esc the client tells the refusal and the next message as one, which the
+        // stand-in takes for a command that has run.
         // No at the computer, and an allow of the hook that comes after it.
         Held {
             name: "no-by-key",
             ms: 9_000,
-            answer: allow.clone(),
-            key: Some("\x1b"),
-        },
-        Held {
-            name: "allow-by-hook",
-            ms: 5_000,
             answer: allow,
-            key: None,
+            key: Some("\x1b"),
         },
     ];
     for held in &cases {
