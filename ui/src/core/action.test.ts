@@ -70,7 +70,9 @@ test.each(ends)(
 test("a press refused while the connection was in doubt says so until that connection proves to live (ADE-676)", async () => {
   const { core, first, action, connects, dispose } = await setup();
   first.hold(true);
-  await action.run(() => first.request("settings.reset", { id: "language" }));
+  await action.run(() =>
+    first.request("settings.set", { id: "language", value: "en" }),
+  );
   flush();
   expect(describeError(action.error())?.text).toBe(
     strings.core.errors.not_connected,
