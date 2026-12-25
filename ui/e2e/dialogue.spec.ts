@@ -949,7 +949,14 @@ test(
             requestAnimationFrame(() => requestAnimationFrame(resolve)),
           ),
       );
+    const reads = () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { ADE_DIALOGUE_REQUESTS: unknown[] })
+            .ADE_DIALOGUE_REQUESTS.length,
+      );
     const update = async (state: "running" | "waiting_input") => {
+      const before = await reads();
       const next = roleTab("verified");
       next.agent!.state = state;
       await page.evaluate(
@@ -965,6 +972,9 @@ test(
         "data-state",
         state,
       );
+      // The update asks the core; give its answer a bounded time to be drawn.
+      await expect.poll(reads).toBeGreaterThan(before);
+      await page.waitForTimeout(300);
       await drawn();
     };
 
