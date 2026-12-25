@@ -72,6 +72,7 @@ pub use host::{
     link_executable, refresh_copy, replace_process, restrict_to_owner, rocm_host, same_program,
     short_path, without_console,
 };
+pub use host::{GpuBackend, GpuDevice, gpu_devices};
 pub use portable::paths::{own_exe, own_exe_replaced};
 pub use trace::{Stage, Trace, TraceEvent, TraceMark, TraceSink};
 pub use types::*;

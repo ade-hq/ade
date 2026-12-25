@@ -555,6 +555,7 @@ What the owner sees depends on the path. A refusal at the admission check leaves
 | Claude Code, Qwen Code | the first `UserPromptSubmit`, `PermissionRequest`, `PostToolUse`, `Stop` or `StopFailure`. `SessionStart` is none: it comes before the prompt is sent (adapters 6.2, 6.4). |
 | Antigravity CLI | the root `SessionStart`, which fires at the first message, or `PreInvocation` (adapters 6.5) |
 | Codex | `agent-turn-complete`, so only when its first turn is over: `no_source` until then |
+| OpenCode | no report: the answer of the tab's own server that it took the first message of this launch (`evidence: "accepted"`). A message it did not take leaves `no_report`; what a resumed session already holds is no evidence |
 
 A start without a prompt has nothing to confirm and goes from `spawned` to `exited` only.
 

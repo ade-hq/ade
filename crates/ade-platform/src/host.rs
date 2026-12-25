@@ -10,6 +10,11 @@ use std::{
     },
 };
 
+#[cfg(any(target_os = "macos", test))]
+mod macos;
+#[cfg(any(windows, test))]
+mod windows;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostOs {
     Linux,
@@ -92,6 +97,62 @@ pub async fn card_memory() -> Vec<CardMemory> {
         crate::linux::card_memory().await
     }
     #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+}
+
+/// A GPU of the device list of the Local models snapshot (local-engines.md 2.2, ADE-26).
+/// [`GpuMemory`] stays the reading of the fit estimate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuDevice {
+    /// `pci:<domain>:<bus>:<device>.<function>` in lowercase hexadecimal, or `apple-gpu` for the
+    /// GPU of an Apple Silicon Mac. The same card keeps it across core and host restarts while it
+    /// stays in its slot; Windows adapter LUIDs change at every boot, so they are never the id.
+    pub id: String,
+    /// The compute stacks of local-engines.md 3 the card can run, each once.
+    pub backends: Vec<GpuBackend>,
+    pub name: String,
+    /// None when the OS gives no reading. Unknown never counts as enough memory.
+    pub total_bytes: Option<u64>,
+    /// None when the OS gives no free reading.
+    pub available_bytes: Option<u64>,
+    /// The card shares system memory: `total_bytes` is what the OS lets the GPU use, and the page
+    /// shows no discrete-GPU split.
+    pub unified: bool,
+}
+
+/// A compute stack a card runs, named as `engine_backend` of local-engines.md 2.1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GpuBackend {
+    Cuda13,
+    Hip,
+    Metal,
+    Rocm,
+    Vulkan,
+}
+
+/// The GPUs of the host, in the order the OS reports them; a card removed while core runs is gone
+/// from the next call. Empty where ADE cannot read them. The blocking reads of macOS and Windows
+/// run on a blocking thread.
+pub async fn gpu_devices() -> Vec<GpuDevice> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::gpu_devices().await
+    }
+    #[cfg(target_os = "macos")]
+    {
+        tokio::task::spawn_blocking(macos::gpu_devices)
+            .await
+            .unwrap_or_default()
+    }
+    #[cfg(windows)]
+    {
+        tokio::task::spawn_blocking(windows::gpu_devices)
+            .await
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         Vec::new()
     }

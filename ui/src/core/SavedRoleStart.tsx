@@ -28,6 +28,7 @@ import {
   askedModel,
   awaitsSignIn,
   lacksModel,
+  plansNobody,
   watchPanel,
   type WaitingLaunch,
 } from "./waiting-launch";
@@ -328,7 +329,9 @@ export function SavedRoleStart(props: {
         </Match>
         <Match when={result()}>
           <p class="muted" role="status">
-            {launch.line()}
+            {plansNobody(launch.preview()) && offerChoice()
+              ? strings.core.launchAccount.byPlanNobody
+              : launch.line()}
           </p>
         </Match>
       </Switch>
