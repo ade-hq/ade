@@ -352,26 +352,42 @@ fn command(registry: &Registry, platform: &Platform, command: LlamaCommand) {
         .unwrap();
 }
 
-async fn wait_for(registry: &Registry, expected: impl Fn(&LlamaView) -> bool) -> LlamaView {
-    wait_within(registry, Duration::from_secs(12), expected).await
+#[track_caller]
+fn wait_for(
+    registry: &Registry,
+    expected: impl Fn(&LlamaView) -> bool,
+) -> impl Future<Output = LlamaView> {
+    wait_within(registry, Duration::from_secs(12), expected)
 }
 
-async fn wait_within(
+/// A wait that runs out names the line that called it and the last view it saw.
+#[track_caller]
+fn wait_within(
     registry: &Registry,
     bound: Duration,
     expected: impl Fn(&LlamaView) -> bool,
-) -> LlamaView {
-    tokio::time::timeout(bound, async {
-        loop {
-            let view = registry.view().llama.flatten().unwrap();
-            if expected(&view) {
-                return view;
+) -> impl Future<Output = LlamaView> {
+    let caller = std::panic::Location::caller();
+    async move {
+        let mut last = None;
+        let reached = tokio::time::timeout(bound, async {
+            loop {
+                let view = registry.view().llama.flatten().unwrap();
+                if expected(&view) {
+                    return view;
+                }
+                last = Some(view);
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("llama-server fixture reached expected state")
+        })
+        .await;
+        reached.unwrap_or_else(|_| {
+            panic!(
+                "llama-server fixture did not reach the state expected at {caller} within {bound:?}, last seen: {}",
+                serde_json::to_string(&last).unwrap()
+            )
+        })
+    }
 }
 
 async fn install(registry: &mut Registry, platform: &Platform, pin: PackagePin) {
