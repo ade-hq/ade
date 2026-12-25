@@ -1178,20 +1178,28 @@ for (const width of [320, 390, 768, 1440]) {
             };
           };
           // ADE-851: what the card's line has left when the branch and the
-          // state stand on one; below zero, they do not both fit.
+          // state stand on one; below zero, they do not both fit. Each is
+          // measured by what it holds, on one line: a stretched box would
+          // hide the room beside it. The joint is absolute, so it adds nothing.
           const spare = () => {
             const row = item.querySelector<HTMLElement>(".project-item-line")!;
-            const branch = row.querySelector<HTMLElement>(
-              ".project-item-branch",
-            )!;
-            const state = row.querySelector<HTMLElement>(
-              ".project-item-agent",
-            )!;
+            const held = (selector: string) => {
+              const element = row.querySelector<HTMLElement>(selector)!;
+              const style = element.getAttribute("style");
+              element.style.flex = "none";
+              element.style.minWidth = "0";
+              element.style.maxWidth = "none";
+              element.style.width = "max-content";
+              const width = element.getBoundingClientRect().width;
+              if (style === null) element.removeAttribute("style");
+              else element.setAttribute("style", style);
+              return width;
+            };
             return (
               row.clientWidth -
-              branch.scrollWidth -
+              held(".project-item-branch") -
               Number.parseFloat(getComputedStyle(row).columnGap) -
-              state.getBoundingClientRect().width
+              held(".project-item-agent")
             );
           };
           return {
