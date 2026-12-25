@@ -2907,6 +2907,8 @@ export const en = {
       goesOnAfter: (bound: string, time: string | null) =>
         `${bound}, goes on by itself after ${time ?? "the reset"}`,
       accountRemoved: "its account was taken out of the project's plan",
+      byPerson: "stopped by you",
+      byPersonAtLimit: "stopped by you, the limit was used up",
       resumedIdle: "session resumed, but the agent did not go on",
       startUnconfirmed: "start not confirmed",
       signedOut: "the account needs a new sign-in",
@@ -7583,6 +7585,27 @@ export const en = {
         session_open: "until the conversation ends in the project terminal",
       } as Record<string, string>,
       waitingFor: (reason: string) => `Waiting ${reason}`,
+      /** In place of a stopped agent's state (ADE-750). */
+      comesBack: {
+        starting: "adehq is starting the agent again",
+        next: (at: string) =>
+          `adehq will start the agent again, next try: ${moment(at)}`,
+        /** The time of the next try has come. */
+        later: "adehq will start the agent again",
+        /** The same beside the agent's mark in the list of projects. */
+        short: "adehq will start it again",
+        failed: "The agent could not be started again",
+        because: (reason: string) => `Reason: ${reason}.`,
+        /** What only the person can do, by the reason. */
+        act: {
+          project_paused: "Lift the project's pause.",
+          invalid_pick_policy: "Fix the model selection rules.",
+          session_open: "Close this conversation in the project terminal.",
+          sign_in: "Sign in to the account.",
+        } as Record<string, string>,
+        /** `button` is the name of the tab's own button. */
+        press: (button: string) => `Press ${button}.`,
+      },
       nextCheck: (at: string) => `next check ${moment(at)}`,
       causes: {
         reboot: "after a reboot",

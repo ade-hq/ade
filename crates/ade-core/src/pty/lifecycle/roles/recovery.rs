@@ -3,7 +3,7 @@
 //! (recovery.md, reconcile and resume).
 
 use crate::{
-    accounts::{gate, moves::BillingCheck},
+    accounts::{claude_usage::PROOF_MS, gate, moves::BillingCheck},
     agents::continuation::{self, Choice},
     claude::{Confirmation, StartSource},
     homes::codex_process::Recorded,
@@ -13,7 +13,7 @@ use crate::{
         AccountRecord, Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite,
         account_plan::EffectiveAccountPlan,
     },
-    supervisor::duty::MAX_ATTEMPTS,
+    supervisor::duty::{self, MAX_ATTEMPTS},
     wire::{
         JsonObject,
         accounts::{LimitVerdict, MoveSkipReason, SignInState, parse_limit_timestamp},
@@ -129,6 +129,8 @@ pub(in crate::pty::lifecycle) struct Admission {
     route: String,
     /// The launch carries the line that tells the agent to go on.
     line: bool,
+    /// Only numbers of an unknown time show room (accounts.md 4.4).
+    undated: bool,
 }
 
 struct ExactResume {
@@ -159,6 +161,66 @@ fn route_key(row: &AccountRecord) -> String {
         row.removed_at,
     ])
     .to_string()
+}
+
+/// What a client has to say before an attempt can go on. It can take a quarter of a minute, so it
+/// is asked while no lock is held, and the attempt then begins anew.
+enum Question {
+    Limits(String),
+    Route(Box<RouteQuestion>),
+}
+
+struct RouteQuestion {
+    account: AccountRecord,
+    cwd: PathBuf,
+    env: Environment,
+    codex_openai_thread: bool,
+}
+
+struct RouteAnswer {
+    route: String,
+    at: i64,
+    told: std::result::Result<(), (bool, &'static str)>,
+}
+
+/// What this attempt has asked and heard so far.
+#[derive(Default)]
+struct Heard {
+    open: Option<Question>,
+    limits: bool,
+    routes: u8,
+    route: Option<RouteAnswer>,
+}
+
+impl Heard {
+    fn answer(&mut self, service: &Service, question: Question) {
+        match question {
+            Question::Limits(account) => {
+                self.limits = true;
+                let _ = service.read_limits_for_start(&account);
+            }
+            Question::Route(question) => {
+                self.routes += 1;
+                let billing = BillingCheck {
+                    env: &question.env,
+                    codex_openai_thread: question.codex_openai_thread,
+                };
+                let told = service.recovery_route(&question.account, &question.cwd, billing);
+                self.route = Some(RouteAnswer {
+                    route: route_key(&question.account),
+                    at: now(),
+                    told,
+                });
+            }
+        }
+    }
+
+    /// What the client said of this very account, for as long as an answer proves a sign-in.
+    fn told(&self, route: &str) -> Option<std::result::Result<(), (bool, &'static str)>> {
+        let answer = self.route.as_ref()?;
+        let counts = answer.route == route && (0..=PROOF_MS).contains(&(now() - answer.at));
+        counts.then_some(answer.told)
+    }
 }
 
 /// Whether this launch tells the agent to go on, and with which words. The tab's fence is held
@@ -240,10 +302,32 @@ impl Admission {
             Purpose::Start => service.start_verdict(&account),
             Purpose::Move => service.recovery_verdict(&account),
         };
-        if verdict != LimitVerdict::Room {
+        let room = match verdict {
+            LimitVerdict::Room => true,
+            LimitVerdict::Unknown => self.undated && service.undated_room(&account),
+            LimitVerdict::Full => false,
+        };
+        if !room {
             return Err(refused("reading"));
         }
         Ok(account)
+    }
+
+    /// The gates of this launch, right before the spawn.
+    pub(in crate::pty::lifecycle) fn start_refusal(
+        &self,
+        service: &Service,
+        store: &Store,
+        account: &AccountRecord,
+        project: Option<&str>,
+    ) -> Result<Option<Failure>> {
+        let fresh_ms = service.accounts.limits.fresh_ms;
+        if self.undated {
+            gate::undated_refusal(store, account, project, now(), fresh_ms)
+        } else {
+            gate::start_refusal(store, account, project, now(), fresh_ms)
+        }
+        .map_err(store_failure)
     }
 
     /// Account settings or readings may change after the spawn intent commits.
@@ -256,14 +340,8 @@ impl Admission {
         if self.plan.is_some() {
             let account = self.check_account(service, store)?;
             gate::refuse_held(store, &self.account_id)?;
-            if let Some(refusal) = gate::start_refusal(
-                store,
-                &account,
-                Some(&self.episode.project_id),
-                now(),
-                service.accounts.limits.fresh_ms,
-            )
-            .map_err(store_failure)?
+            if let Some(refusal) =
+                self.start_refusal(service, store, &account, Some(&self.episode.project_id))?
             {
                 return Err(refusal);
             }
@@ -560,6 +638,30 @@ impl Manager {
         duty: Option<(&str, &Receipt)>,
         seen: &mut Option<i64>,
     ) -> Result<Attempt> {
+        let mut heard = Heard::default();
+        loop {
+            let attempt =
+                self.recover_role_once(service, store, episode, op_id, duty, seen, &mut heard)?;
+            let Some(question) = heard.open.take() else {
+                return Ok(attempt);
+            };
+            heard.answer(service, question);
+        }
+    }
+
+    /// One pass under the project's lock, which asks no client. With a question left open in
+    /// `heard` nothing has happened yet, and the outcome says nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn recover_role_once(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        episode: &Episode,
+        op_id: &str,
+        duty: Option<(&str, &Receipt)>,
+        seen: &mut Option<i64>,
+        heard: &mut Heard,
+    ) -> Result<Attempt> {
         let operations = self.project_role_operations(&episode.project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let writer = if duty.is_some() {
@@ -606,7 +708,7 @@ impl Manager {
         if !exact.resume_supported {
             return replace(Attempt::GiveUp("not_resumable".into()));
         }
-        let Some(mut account) = exact.account.clone() else {
+        let Some(account) = exact.account.clone() else {
             return replace(Attempt::GiveUp("account_policy".into()));
         };
         // A hold needs no reading, and its end is known. Its lift wakes the wait.
@@ -621,7 +723,7 @@ impl Manager {
         }
         // Room on a current reading and every start gate clear. A missing,
         // stale or incomplete reading cannot authorize a launch, so the reader
-        // is asked once within its interval; an unknown gate is read once too.
+        // is asked once in an attempt; an unknown gate is read once too.
         let unknown_gate = |account: &AccountRecord| {
             gate::start_blockers(
                 &store.lock().expect("store poisoned"),
@@ -637,17 +739,19 @@ impl Manager {
             })
             .map_err(store_failure)
         };
-        if service.start_verdict(&account) == LimitVerdict::Unknown || unknown_gate(&account)? {
-            let _ = service.read_account_limits(&account.account.id);
-            if let Some(fresh) = store
-                .lock()
-                .expect("store poisoned")
-                .account(&account.account.id)
-                .map_err(store_failure)?
-            {
-                *seen = Some(fresh.changed_at());
-                account = fresh;
-            }
+        let ran = duty::ran_before_restart(
+            &store.lock().expect("store poisoned"),
+            episode,
+            episode.current_generation,
+        )
+        .map_err(store_failure)?;
+        let unknown = service.start_verdict(&account) == LimitVerdict::Unknown;
+        // The client whose numbers have no time is still held in the folder, and nothing newer
+        // comes from it.
+        let told = unknown && ran && service.undated_verdict(&account).is_some();
+        if !told && !heard.limits && (unknown || unknown_gate(&account)?) {
+            heard.open = Some(Question::Limits(account.account.id.clone()));
+            return Ok(Attempt::busy(source));
         }
         // The vendor's reset the ended generation recorded with its limit
         // schedules the check when the reading names none; only a reading
@@ -660,8 +764,15 @@ impl Manager {
             .resets_at
             .filter(|reset| *reset > now());
         let verdict = service.start_verdict(&account);
+        let undated = verdict == LimitVerdict::Unknown && ran;
         if verdict == LimitVerdict::Unknown {
-            return replace(wait("reading", recorded_reset, recorded_reset.is_some()));
+            match service.undated_verdict(&account).filter(|_| undated) {
+                Some((LimitVerdict::Room, _)) => {}
+                Some((LimitVerdict::Full, reset)) => {
+                    return replace(wait("limit", reset, reset.is_some()));
+                }
+                _ => return replace(wait("reading", recorded_reset, recorded_reset.is_some())),
+            }
         }
         // Every blocker counts: the latest known reset among the full
         // windows and the gates schedules the wake when all of them have one
@@ -682,6 +793,7 @@ impl Manager {
             )
             .map_err(store_failure)?
             .into_iter()
+            .filter(|(reason, _)| !undated || *reason != gate::VENDOR_UNKNOWN)
             .map(|(_, reset)| ("gate", reset)),
         );
         if let Some((reason, _)) = blockers.first() {
@@ -704,12 +816,28 @@ impl Manager {
             env: &env,
             codex_openai_thread,
         };
-        match service.recovery_route(&account, row.cwd_canonical.as_path(), billing) {
+        let route = route_key(&account);
+        let cwd = row.cwd_canonical.as_path();
+        let told = match heard.told(&route) {
+            // The person can have changed the settings since the question.
+            Some(told) => told.and_then(|()| service.recovery_route_stands(&account, cwd, billing)),
+            None if heard.routes < 2 => {
+                heard.open = Some(Question::Route(Box::new(RouteQuestion {
+                    cwd: cwd.to_owned(),
+                    env: env.clone(),
+                    codex_openai_thread,
+                    account,
+                })));
+                return Ok(Attempt::busy(source));
+            }
+            // The account changed each time.
+            None => Err((true, "sign_in_check")),
+        };
+        match told {
             Ok(()) => {}
             Err((true, reason)) => return replace(wait(reason, None, false)),
             Err((false, reason)) => return replace(Attempt::GiveUp(reason.into())),
         }
-        let route = route_key(&account);
         let Ok(turn) = repository_turn(service, store, &project.id) else {
             return Ok(wait("repository", None, false));
         };
@@ -752,7 +880,9 @@ impl Manager {
                 registered_role: true,
                 prompt: line.as_deref(),
                 resume: Some(binding),
-                gated: true,
+                // The gates were read above and are read again right before the spawn. Another
+                // look here could ask the client under the project's lock.
+                gated: false,
                 codex_rights: None,
             },
         ) {
@@ -777,6 +907,7 @@ impl Manager {
         ) {
             return Ok(Attempt::GiveUp("billing_route".into()));
         }
+        launch.gated = true;
         // The saved account stays the role's preference; the binding's
         // account is used, as a manual resume uses it.
         launch.saves_account = false;
@@ -793,6 +924,7 @@ impl Manager {
             duty: duty.map(|(role, _)| role.to_owned()),
             route,
             line: line.is_some(),
+            undated,
         });
         let receipt = duty.map(|(_, receipt)| {
             role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
@@ -949,6 +1081,7 @@ impl Manager {
                 duty: duty.map(|(role, _)| role.to_owned()),
                 route: route_key(&account),
                 line: false,
+                undated: false,
             };
             let resume =
                 if exact.resume_supported && pick.selected.tuple.client == exact.binding.client {
@@ -992,6 +1125,7 @@ impl Manager {
                                 duty: duty.map(|(role, _)| role.to_owned()),
                                 route: route_key(&account),
                                 line: false,
+                                undated: false,
                             }),
                             recovery_receipt: duty.map(|(_, receipt)| receipt),
                             recovery_op_id: Some(op_id),

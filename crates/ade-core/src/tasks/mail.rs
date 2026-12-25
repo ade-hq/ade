@@ -16,7 +16,7 @@ use crate::{
     notifications::Asks,
     store::{
         Millis, Store, StoreError,
-        tasks::{AnsweredNotice, Inbox, NewMail},
+        tasks::{Inbox, NewMail, PlainNotice},
     },
     supervisor::{Service, now, timestamp},
     wire::{
@@ -481,7 +481,7 @@ impl Service {
 pub(crate) struct Outgoing {
     pub(crate) mail: NewMail,
     /// For the one who was asked, when somebody else answers.
-    pub(crate) answered: Option<AnsweredNotice>,
+    pub(crate) answered: Option<PlainNotice>,
     pub(crate) result: MailResult,
     pub(crate) comparison_assignment: Option<TaskAssignment>,
 }

@@ -48,13 +48,17 @@ afterEach(() => {
 test("the words are the agreed ones, with minutes from the first whole one on", () => {
   const waiting = tab("dev", background("command"));
   expect(roleStateLabel(waiting)).toBe("Ждёт фоновую команду");
-  expect(roleStateLabel(waiting, later(0.9))).toBe("Ждёт фоновую команду");
-  expect(roleStateLabel(waiting, later(12.9))).toBe(
+  expect(roleStateLabel(waiting, undefined, later(0.9))).toBe(
+    "Ждёт фоновую команду",
+  );
+  expect(roleStateLabel(waiting, undefined, later(12.9))).toBe(
     "Ждёт фоновую команду, 12 мин",
   );
   const other = tab("dev", background("unknown"));
-  expect(roleStateLabel(other, later(12))).toBe("Идёт фоновая работа");
-  expect(roleStateLabel(tab("dev"), later(12))).toBe("Свободен");
+  expect(roleStateLabel(other, undefined, later(12))).toBe(
+    "Идёт фоновая работа",
+  );
+  expect(roleStateLabel(tab("dev"), undefined, later(12))).toBe("Свободен");
 
   const role = en.terminal.role.background;
   expect(role.command).toBe("Waiting for its background command");

@@ -879,6 +879,7 @@
 
 .role-tab-state::before {
   content: "";
+  flex: none;
   inline-size: 0.5rem;
   block-size: 0.5rem;
   border-radius: 50%;
@@ -898,6 +899,23 @@
 
 .role-tab-state[data-state="at_limit"] {
   --chip: var(--warn);
+}
+
+/* ADE-750: adehq starts a stopped agent again, or has given up. */
+.role-tab-state[data-comes-back] {
+  white-space: normal;
+}
+
+.role-tab-state[data-comes-back="starting"] {
+  --chip: var(--text-muted);
+}
+
+.role-tab-state:is([data-comes-back="waiting"], [data-comes-back="held"]) {
+  --chip: var(--warn);
+}
+
+.role-tab-state[data-comes-back="failed"] {
+  --chip: var(--danger);
 }
 
 /* ADE-266 B2: the Dialogue's notice in short holds the role back. ADE-742: a
