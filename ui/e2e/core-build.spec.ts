@@ -279,7 +279,7 @@ function fakeDesktop({
               message: "The operation could not be completed",
               retryable: false,
               admitted: false,
-              details: { incident: epoch, agents_running: true },
+              details: { incident: epoch, agents_running: !draft },
             },
           });
           return null;
@@ -808,3 +808,45 @@ test(
     await expect(mode).toBeChecked();
   },
 );
+
+for (const [locale, width, height] of [
+  ["ru-RU", 390, 844],
+  ["ru-RU", 1440, 900],
+  ["en-US", 390, 844],
+  ["en-US", 1440, 900],
+] as const)
+  test.describe(
+    `ADE-739 frames ${locale} ${width}`,
+    { tag: "@chromium" },
+    () => {
+      test.use({ viewport: { width, height }, locale });
+      for (const old of [false, true])
+        test(old ? "old state" : "new state", async ({ page }, info) => {
+          await page.addInitScript(fakeDesktop, {
+            own,
+            old: own,
+            running: 1,
+            folders,
+            stopRefused: true,
+            draft: old,
+          });
+          await page.goto("./?section=settings&settings=general");
+          await page
+            .locator('input[type="radio"][value="stop"]')
+            .first()
+            .check();
+          await page.evaluate(() => {
+            (
+              window as unknown as { ADE_FAKE_REQUEST_CLOSE: () => void }
+            ).ADE_FAKE_REQUEST_CLOSE();
+          });
+          const dialog = page.locator("dialog.window-close-dialog");
+          await expect(dialog.getByRole("alert")).toBeVisible();
+          await capture(
+            page,
+            info,
+            `ade-739-${old ? "old" : "new"}-${locale}-${width}`,
+          );
+        });
+    },
+  );

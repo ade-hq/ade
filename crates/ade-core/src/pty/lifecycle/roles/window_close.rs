@@ -186,7 +186,7 @@ impl Manager {
         let session = self.get(terminal)?;
         let replaced = *session.replaced.lock().expect("PTY successor poisoned");
         replaced
-            .filter(|(stopped, _)| *stopped == generation)
+            .filter(|(stopped, _)| *stopped == generation + 1)
             .map(|(_, rested)| rested)
     }
 
