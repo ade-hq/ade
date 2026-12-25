@@ -685,3 +685,92 @@ async fn a_codex_agent_stopped_right_after_its_turn_is_told_once_and_not_lost() 
     let told = (CEILING, Some(reset));
     told_once_for_good(&mut core, terminal, &work, record, told).await;
 }
+
+/// Probe for ADE-816: every generation, move and journal line, and the core's trace.
+fn dump(core: &Core, label: &str, ended: &Value) {
+    eprintln!("PROBE {} DUMP {label}: worker_ended {ended}", now());
+    let db = core.db();
+    for sql in [
+        "SELECT id, state, generation FROM terminals",
+        "SELECT terminal_id, n, state, started_at, ended_at, end_reason, exit_status, forced,
+             json_extract(launch, '$.adapter.binding.gate_stop') AS gate_stop,
+             json_extract(launch, '$.adapter.removed_from_plan') AS removed,
+             json_extract(launch, '$.adapter.stopped_by_person') AS by_person,
+             json_extract(launch, '$.adapter.binding.state') AS adapter_state,
+             json_extract(launch, '$.adapter.ended_in') AS ended_in
+         FROM generations ORDER BY terminal_id, n",
+        "SELECT * FROM account_moves",
+        "SELECT n, kind, at, data FROM task_events ORDER BY n",
+        "SELECT * FROM recovery_episodes",
+        "SELECT * FROM recovery_history ORDER BY seq",
+    ] {
+        let mut statement = db.prepare(sql).unwrap();
+        let names: Vec<String> = statement.column_names().map(String::from).collect();
+        let mut rows = statement.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let line: Vec<String> = names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let value: rusqlite::types::Value = row.get(i).unwrap();
+                    format!("{name}={value:?}")
+                })
+                .collect();
+            eprintln!("PROBE   {}", line.join(" "));
+        }
+    }
+    for event in core.trace.0.lock().unwrap().iter() {
+        if let Stage::Core(stage) = event.stage {
+            eprintln!("PROBE   trace {stage} at {} ms", event.at.as_millis());
+        }
+    }
+}
+
+/// Probe for ADE-816: a gate check that runs after the plan has its share and before the second
+/// account is full, at every distance from 0 to 40 ms.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_816_a_gate_check_between_the_plan_and_the_reading() {
+    let began = Instant::now();
+    let mut told = std::collections::BTreeMap::<String, u32>::new();
+    for round in 0..4 {
+        for delay in 0..=40_u64 {
+            if began.elapsed() > Duration::from_secs(480) {
+                break;
+            }
+            let core = looks_often("");
+            let mut owner = core.owner().await;
+            let pair = Pair::claude(&core, &mut owner, false).await;
+            let worker = Worker::idle(&core, &mut owner, &pair).await;
+            let reset = now() + 60 * MINUTE;
+            under_lock(&core, || pair.first.reading(&core, 60, reset));
+            eprintln!("PROBE {} window round {round} delay {delay}: plan", now());
+            let accounts = [(&pair.first, Some(50)), (&pair.second, None)];
+            plan(&core, &pair.project, &accounts, &[], true);
+            let service = core.service();
+            let first = GateScope::Account(pair.first.id.clone());
+            service.pty.check_gates(&service, first);
+            drop(service);
+            std::thread::sleep(Duration::from_millis(delay));
+            eprintln!("PROBE {} window: the second account is full", now());
+            under_lock(&core, || {
+                pair.second.reading(&core, 100, now() + 60 * MINUTE)
+            });
+            check_gates(&core, &pair.project);
+            let until = Instant::now() + Duration::from_secs(4);
+            while worker.work.told(&core).is_empty() && Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let ended = worker.work.ended(&core);
+            let reason = ended["reason"].to_string();
+            eprintln!("PROBE {} WINDOW delay {delay}: reason {reason}", now());
+            let seen = told.entry(reason.clone()).or_default();
+            *seen += 1;
+            if reason != "\"gate_stop\"" && *seen <= 2 {
+                dump(&core, "in the window", &ended);
+            }
+        }
+    }
+    eprintln!("PROBE WINDOW TOTAL {told:?}");
+    assert!(!told.contains_key("\"exited\""), "{told:?}");
+}
