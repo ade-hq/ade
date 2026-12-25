@@ -184,7 +184,7 @@ export function leadingAgent(
       ? { waits: waitWord(waiting) }
       : awaitsFirstMessage(chosen)
         ? { firstMessage: true as const }
-        : chosen.background
+        : chosen.background && !chosen.id
           ? { background: chosen.background.kind }
           : {}),
   };

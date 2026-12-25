@@ -103,7 +103,7 @@ function doing(terminal: Common_Terminal, tasks: Tasks): Doing | null {
   if (awaitsFirstMessage(terminal))
     return { kind: "rests", state: "first_message" };
   // It has not finished, so it is not one of the free ones.
-  if (terminal.background)
+  if (terminal.background && !terminal.id)
     return { kind: "rests", state: `background_${terminal.background.kind}` };
   return { kind: "rests", state: agent.state };
 }

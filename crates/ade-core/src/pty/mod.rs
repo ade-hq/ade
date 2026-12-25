@@ -1107,7 +1107,7 @@ impl Manager {
                 .turn
                 .background()
                 .filter(|_| {
-                    terminal.state == State::Running
+                    terminal.state == State::Closed
                         && adapter.binding.client == AccountClient::ClaudeCode
                         && adapter.binding.state == AdapterState::WaitingInput
                         && waits

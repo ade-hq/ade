@@ -179,7 +179,8 @@ export function roleStateLabel(
     return strings.terminal.single.waiting.resumed_idle;
   if (awaitsFirstMessage(terminal)) return text.firstMessage;
   // Claude Code confirms idle beside a running command, too.
-  if (terminal.background) return backgroundWords(terminal.background, now);
+  if (terminal.background && !terminal.id)
+    return backgroundWords(terminal.background, now);
   if (agent.state === "waiting_input" && agent.idle_confirmed_at)
     return text.idle;
   return text.state[agent.state];
