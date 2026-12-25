@@ -91,19 +91,17 @@ fn project_is_free(core: &Core, project: &str) -> bool {
     true
 }
 
-/// The check is held at this gate: whether it came there, the agent still runs, and the project is
-/// free. The case looks at these after it has opened the gate, since the core cannot stop before.
-fn beside(core: &Core, project: &str, terminal: &Value, gate: &Gate) -> [bool; 3] {
-    let generation = terminal["generation"].as_u64().unwrap();
-    [
-        gate.parks_within(BOUND),
-        terminal_generation(core, terminal, generation).is_some(),
-        project_is_free(core, project),
-    ]
-}
-
+/// The check is held at this gate, the agent still runs, and the project is free. Otherwise the gate
+/// opens before the case ends, since neither the core nor the case's own look can stop before.
 #[track_caller]
-fn was_beside([held, runs, free]: [bool; 3]) {
+fn beside(core: &Core, project: &str, terminal: &Value, gate: &Gate) {
+    let generation = terminal["generation"].as_u64().unwrap();
+    let held = gate.parks_within(BOUND);
+    let runs = terminal_generation(core, terminal, generation).is_some();
+    let free = project_is_free(core, project);
+    if !(held && runs && free) {
+        gate.open();
+    }
     assert!(held, "nobody checked the new agent's start");
     assert!(runs, "the agent was stopped before the check");
     assert!(free, "the check holds the project's lock");
@@ -181,7 +179,7 @@ async fn refused(refusal: Refusal, reason: &str) {
         }
         let gate = (core.service().pty).park_attempt_of(role.id.as_str().unwrap());
         rests_at_its_limit(&core, &pair, &mut role).await;
-        let seen = beside(&core, &pair.project, &role.terminal, &gate);
+        beside(&core, &pair.project, &role.terminal, &gate);
         match refusal {
             Refusal::SignIn => {
                 *client.signed_out.lock().unwrap() = Some(other.home.clone());
@@ -203,7 +201,6 @@ async fn refused(refusal: Refusal, reason: &str) {
             }
         }
         gate.open();
-        was_beside(seen);
         if next_has_room {
             assert_resume(&last_launch(&core), &pair.second, &role.launch);
         } else {
@@ -275,7 +272,7 @@ async fn a_key_a_turn_or_a_new_plan_during_the_check_leaves_the_agent_as_it_is()
         two_others(&core, &mut owner, &pair, &role.launch).await;
         let gate = (core.service().pty).park_attempt_of(role.id.as_str().unwrap());
         rests_at_its_limit(&core, &pair, &mut role).await;
-        let seen = beside(&core, &pair.project, &role.terminal, &gate);
+        beside(&core, &pair.project, &role.terminal, &gate);
         let other = (meanwhile != Nothing)
             .then(|| (core.service().pty).park_attempt_of(role.id.as_str().unwrap()));
         match meanwhile {
@@ -292,7 +289,6 @@ async fn a_key_a_turn_or_a_new_plan_during_the_check_leaves_the_agent_as_it_is()
             Plan => plan(&core, &pair.project, &[(&pair.first, None)], &[], true),
         }
         gate.open();
-        was_beside(seen);
         let Some(other) = other else {
             let next = last_launch(&core);
             assert_home(&next, &pair.second);
@@ -323,7 +319,7 @@ async fn a_gate_that_stops_the_agent_during_the_check_gives_its_work_on_alone() 
     two_others(&core, &mut owner, &pair, &role.launch).await;
     let gate = (core.service().pty).park_attempt_of(role.id.as_str().unwrap());
     rests_at_its_limit(&core, &pair, &mut role).await;
-    let seen = beside(&core, &pair.project, &role.terminal, &gate);
+    beside(&core, &pair.project, &role.terminal, &gate);
 
     // The gate has chosen, and is held before it begins anything.
     let (chose, chosen) = mpsc::channel();
@@ -336,7 +332,6 @@ async fn a_gate_that_stops_the_agent_during_the_check_gives_its_work_on_alone() 
     check_gates(&core, &pair.project);
     let account = chosen.recv_timeout(BOUND);
     gate.open();
-    was_beside(seen);
     assert_eq!(account.expect("the gate's choice"), pair.second.id);
     let early = core.launches.recv_timeout(LONG_ENOUGH);
     let begun = handovers(&core);
@@ -504,11 +499,10 @@ async fn a_key_during_the_check_of_a_way_back_leaves_the_agent_and_the_way_open(
     away.first_has_room(&core);
     let gate = core.service().pty.park_attempt_of(away.role());
     let look = away.weighed(&core);
-    let seen = beside(&core, &away.project, &away.terminal(2), &gate);
+    beside(&core, &away.project, &away.terminal(2), &gate);
     let id = away.started["terminal"]["id"].as_str().unwrap();
     core.service().pty.test_type(id, b"x");
     gate.open();
-    was_beside(seen);
     look.await.unwrap();
     away.stays(&core);
 }
