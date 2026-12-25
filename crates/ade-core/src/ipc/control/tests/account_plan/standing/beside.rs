@@ -173,11 +173,7 @@ fn weekly_share(core: &Core, pair: &Pair, percent: u8) {
 
 /// The figures of the last turn are fresh and show room, but only of the five hours. The client
 /// knows the week as well.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_that_needs_the_week_asks_beside_a_session_that_reports_five_hours_alone() {
-    if !has_a_probe() {
-        return;
-    }
+async fn needs_the_week(named: bool) {
     let (core, vendor, mut owner, pair, _one) = alone(looks_often("")).await;
     weekly_share(&core, &pair, 50);
     // The answer at the registration would count for a minute.
@@ -187,10 +183,24 @@ async fn a_start_that_needs_the_week_asks_beside_a_session_that_reports_five_hou
     let before = stored(&core, &pair.first);
     assert_eq!(before["verdict"], "room");
     assert_eq!(before["windows"].as_array().unwrap().len(), 1, "{before}");
-    let answer = starts(&mut owner, &pair, "two", true).await;
+    let answer = starts(&mut owner, &pair, "two", named).await;
     assert_account(ok(&answer), &pair.first);
     assert_home(&last_launch(&core), &pair.first);
     assert_eq!(vendor.asked(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_that_needs_the_week_asks_beside_a_session_that_reports_five_hours_alone() {
+    if has_a_probe() {
+        needs_the_week(true).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_by_the_plan_that_needs_the_week_asks_beside_such_a_session_too() {
+    if has_a_probe() {
+        needs_the_week(false).await;
+    }
 }
 
 /// The idle agent itself is started again: its session goes on where it is.

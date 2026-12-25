@@ -1291,11 +1291,12 @@ fn prepare(
                 billing_verified.insert(row.account.id.clone());
                 if scan.refresh
                     && client.definition().capabilities.limit_probe.is_some()
-                    && match request.purpose {
+                    && std::time::Instant::now() < refresh_until
+                    && (match request.purpose {
                         pick::Purpose::Start => service.start_verdict(&row),
                         pick::Purpose::Move => service.recovery_verdict(&row),
                     } == LimitVerdict::Unknown
-                    && std::time::Instant::now() < refresh_until
+                        || gate_unknown(service, db, &row, &request.project_id)?)
                 {
                     let _ = service.read_limits_for_start(&row.account.id);
                 }
@@ -1333,6 +1334,27 @@ fn prepare(
         excluded: scan.excluded,
     };
     Ok((policy, criteria))
+}
+
+/// Whether a start there meets a gate that the stored reading does not settle: one that shows room
+/// can lack the window that a share needs.
+fn gate_unknown(
+    service: &Service,
+    db: &SharedStore,
+    row: &AccountRecord,
+    project: &str,
+) -> Result<bool> {
+    let blockers = crate::accounts::gate::start_blockers(
+        &db.lock().expect("store poisoned"),
+        row,
+        Some(project),
+        now(),
+        service.accounts.limits.fresh_ms,
+    )
+    .map_err(store_failure)?;
+    Ok(blockers
+        .iter()
+        .any(|(reason, _)| reason.ends_with("_unknown")))
 }
 
 fn billing_unverified(account: &str) -> super::Failure {
