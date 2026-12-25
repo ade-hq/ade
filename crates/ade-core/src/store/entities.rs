@@ -388,7 +388,7 @@ pub(super) fn apply_changes(
             }
             Change::PutProjectRun(run) => super::project_run::run(connection, run)?,
             Change::RemoveProjectRoles { project_id, at } => {
-                super::tasks::remove_holders(connection, Some(project_id), None, None, false, *at)?;
+                super::tasks::remove_holders(connection, Some(project_id), None, None, true, *at)?;
                 connection.execute(
                     "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL,
                        introduction = NULL

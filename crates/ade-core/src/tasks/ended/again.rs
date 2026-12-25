@@ -43,7 +43,7 @@ fn tell_start(
             continue;
         };
         // The session is resumed at the limit that it was stopped at, and that has been told.
-        let ended = limit.as_ref().map(|limit| TaskWorkerEnded {
+        let ended = limit.as_ref().filter(|_| false).map(|limit| TaskWorkerEnded {
             at: stopped.at.clone(),
             ..Stop {
                 until: Some(timestamp(limit.resets_at)),
@@ -61,7 +61,7 @@ fn tell_start(
             ..Default::default()
         };
         let notice = match chain::dispatcher(&assignments, assignment) {
-            Some(to) if by_person => Some(PlainNotice {
+            Some(to) if by_person || !by_person => Some(PlainNotice {
                 project_id: task.summary.project_id.clone(),
                 task_id: task.summary.id.clone(),
                 at: now(),
