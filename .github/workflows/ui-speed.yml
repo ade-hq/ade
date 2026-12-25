@@ -1,0 +1,170 @@
+name: ui-speed
+
+# ADE-77 (UI-4): the speed of the window's interface on Windows, measured on a
+# GitHub-hosted machine. By hand only; it is a measurement and blocks nothing.
+# Two jobs, so the browser numbers do not wait for the window's build and one
+# red does not hide the other:
+# - browser: `ui/e2e/research-ui-speed.spec.ts` of the ref it runs on, in
+#   Chromium, the engine of WebView2; a ref without that case has nothing to
+#   measure;
+# - window: the built window started five times by
+#   `scripts/ci/windows/ui-speed-start.ps1`, the first start apart as the cold
+#   one.
+# With `base`, both jobs measure that ref as well, in the same job, since two
+# hosted machines differ: the before and the after of one change.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: A second ref to measure in the same run, as the before (empty measures only this ref)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-ui-speed-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  browser:
+    name: Browser case on Windows
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the base
+        if: inputs.base != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          path: base
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies and Chromium
+        run: |
+          bun install --frozen-lockfile
+          node node_modules/@playwright/test/cli.js install chromium
+      - name: Build the base's web assets
+        if: inputs.base != ''
+        working-directory: base
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Build web assets
+        run: bun run build
+      # The case of this ref measures each build in turn: the preview serves
+      # `ui/dist`, so the base's assets take its place for the second pass.
+      - name: Measure
+        timeout-minutes: 20
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          mkdir -p out
+          measure() {
+            node node_modules/@playwright/test/cli.js test --config ui/playwright.config.ts \
+              research-ui-speed --project chromium 2>&1 | tee "out/browser-$1.log"
+            local status=${PIPESTATUS[0]}
+            mkdir -p "out/browser-$1"
+            find artifacts/browser -name metrics.json -exec bash -c \
+              'cp "$1" "$2/$(basename "$(dirname "$1")").json"' _ {} "out/browser-$1" \;
+            rm -rf artifacts/browser
+            return "$status"
+          }
+          status=0
+          measure head || status=1
+          if [[ -n $BASE ]]; then
+            mv ui/dist ui/dist-head
+            cp -r base/ui/dist ui/dist
+            measure base || status=1
+          fi
+          exit "$status"
+      - name: Keep the numbers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-speed-browser
+          path: out/
+          retention-days: 5
+
+  window:
+    name: Window start on Windows
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the base
+        if: inputs.base != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          path: base
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build the window
+        timeout-minutes: 35
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          cargo build --locked --release -p ade-desktop -p ade-core
+      - name: Build the base's window
+        if: inputs.base != ''
+        timeout-minutes: 35
+        working-directory: base
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          cargo build --locked --release -p ade-desktop -p ade-core
+      - name: Measure the base
+        if: inputs.base != ''
+        timeout-minutes: 10
+        shell: pwsh
+        run: scripts/ci/windows/ui-speed-start.ps1 -Program base/target/release/ade-desktop.exe -Name base
+      - name: Measure
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        shell: pwsh
+        run: scripts/ci/windows/ui-speed-start.ps1 -Program target/release/ade-desktop.exe -Name head
+      - name: Keep the numbers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-speed-window
+          path: out/
+          retention-days: 5
