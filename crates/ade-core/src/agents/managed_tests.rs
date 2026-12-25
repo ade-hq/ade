@@ -1390,6 +1390,8 @@ fn a_recorded_refusal_proves_the_limit_in_a_dialogue_only_when_its_window_is_use
             match row["kind"].as_str().unwrap() {
                 "sent" => {
                     let message = serde_json::from_value(value["uuid"].clone()).unwrap();
+                    // Recorded without the hold, whose end goes by the clock of today.
+                    runtime.hold(None);
                     runtime.action(&submit(message, "Go on")).unwrap();
                     runtime.tick(None, false).unwrap();
                 }
