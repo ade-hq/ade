@@ -1073,7 +1073,7 @@ async fn vllm_start(
         .is_some();
     let same = adapter
         .settings()
-        .map(|running| running.model == settings.model && running.requested == settings.requested);
+        .map(|running| running.model == settings.model && running.requested != settings.requested);
     match same {
         Some(true) if !staged => Ok(()),
         Some(_) => adapter.apply(settings).await.map_err(vllm_failure),
