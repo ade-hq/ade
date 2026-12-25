@@ -48,7 +48,9 @@ function failureText(
   const vram = (bytes: number) => formatVramSize(bytes, language());
   switch (failure.code) {
     case "readiness":
-      return row.gpu === "verification_pending" && !row.cpu_fallback
+      return row.gpu === "verification_pending" &&
+        !row.cpu_fallback &&
+        row.version === null
         ? text.pendingReadinessFailed
         : text.failures.readiness;
     case "disk_shortage":

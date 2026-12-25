@@ -327,7 +327,8 @@ The page owns these words in `ui/src/i18n/ru.ts` and `en.ts`. No text has a dash
 | --- | --- | --- |
 | `gpu: verification_pending` | «На этой карте ещё не проверяли» | "Not yet tested on this card" |
 | a GPU-only row | «Только на видеокарте» | "GPU only" |
-| readiness failure on a pending GPU-only row | «Движок не запустился на этой карте. Попробуйте другой движок.» | "The engine did not start on this card. Try another engine." |
+| readiness failure with `gpu: "verification_pending"`, `cpu_fallback: false` and `version: null` | «Движок не запустился на этой карте. Попробуйте другой движок.» | "The engine did not start on this card. Try another engine." |
+| other readiness failures, including a failed update with an active version | «Движок завершил работу или не прошёл проверку запуска.» | "The engine exited or failed its start check." |
 | a failed update beside the active version and the original cause | «Новая версия не запустилась» | "The new version did not start" |
 | llama-server, where it starts (O-5) | «Запускается из строки модели в каталоге.» | "It starts from the model's row in the catalogue." |
 | `gpu_memory_shortage` | «Не удалось запустить: на видеокарте {card} должно быть свободно около {required} вместе с запасом, а свободно {available} из {total}. Закройте программы, которые её занимают, или выберите модель поменьше.» | "Could not start: {card} needs about {required} free, the reserve included, and {available} of {total} is free. Close the programs that use it or choose a smaller model." |

@@ -15,7 +15,13 @@ type View = Result<"local_models.get">;
 type Row = NonNullable<View["engines"]>[number];
 type Device = NonNullable<View["devices"]>[number];
 type Scenario =
-  "linux" | "windows" | "verified" | "staged" | "choice" | "older";
+  | "linux"
+  | "windows"
+  | "verified"
+  | "staged"
+  | "choice"
+  | "firstGpuStart"
+  | "older";
 
 const reviewedCatalogue = JSON.parse(
   readFileSync(
@@ -111,6 +117,17 @@ const scenarios: Record<
   Exclude<Scenario, "older">,
   Pick<View, "engines" | "devices" | "managed" | "using_managed">
 > = {
+  firstGpuStart: {
+    engines: [
+      row({
+        engine: "vllm",
+        backend: "rocm",
+        gpu: "verification_pending",
+        install: "staged",
+      }),
+    ],
+    devices: [radeonCard(radeon)],
+  },
   // Ollama under adehq is installed and stopped, as its row says, so the page
   // shows it once, in its own block (ADE-24).
   linux: {
@@ -308,6 +325,7 @@ function bridge(
     scenario === "windows" ||
     scenario === "verified" ||
     scenario === "staged" ||
+    scenario === "firstGpuStart" ||
     scenario === "choice"
       ? setup.scenarios[scenario]
       : {};
@@ -353,8 +371,8 @@ function bridge(
         delete target.failure;
         break;
       case "start":
-        if (target.gpu === "verification_pending" && target.version) {
-          if (target.engine === "vllm") target.install = "staged";
+        if (target.gpu === "verification_pending") {
+          if (target.version) target.install = "staged";
           else target.process = "failed";
           target.failure = { code: "readiness" };
         }
@@ -668,14 +686,19 @@ async function capturePendingRow(target: Locator, action: "install" | "run") {
   });
   if (action !== "run" || width !== 390 || !test.info().title.includes("in ru"))
     return;
-  await target.getByRole("button", { name: words.ru.runGpu }).click();
-  await expect(target.getByRole("alert")).toBeVisible();
-  await shot(target, {
+  const page = target.page();
+  const body = await visit(page, "firstGpuStart");
+  const block = body.getByRole("region", { name: words.ru.title, exact: true });
+  const vllm = engineRow(block, "vLLM");
+  await vllm.getByRole("button", { name: words.ru.runGpu }).click();
+  await expect(vllm.getByRole("alert")).toBeVisible();
+  await expect(vllm.locator("[data-version]")).toHaveCount(0);
+  await shot(vllm, {
     path: test.info().outputPath("390-pending-failed.png"),
     animations: "disabled",
   });
   // Restore the fixture for the layout case's following download failure.
-  await target.page().reload();
+  await visit(page, "windows");
   await expect(target.getByRole("button")).toHaveText([words.ru.runGpu]);
 }
 
@@ -872,7 +895,9 @@ test(
     await expect(cuda.locator("[data-install]")).toHaveText(words.ru.staged);
     await expect(cuda.locator("[data-version]")).toHaveCount(0);
     await expect(cuda.locator("[data-process]")).toHaveCount(0);
-    await expect(cuda.getByRole("alert")).toHaveText(words.ru.readinessFailed);
+    await expect(cuda.getByRole("alert")).toHaveText(
+      "Движок не запустился на этой карте. Попробуйте другой движок.",
+    );
   },
 );
 
@@ -958,9 +983,7 @@ test(
     await vllm
       .getByRole("button", { name: words.ru.runGpu, exact: true })
       .click();
-    await expect(vllm.getByRole("alert")).toHaveText(
-      "Движок не запустился на этой карте. Попробуйте другой движок.",
-    );
+    await expect(vllm.getByRole("alert")).toHaveText(words.ru.readinessFailed);
     await expect(vllm.locator("[data-install]")).toHaveText(
       "Новая версия не запустилась",
     );
