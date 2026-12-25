@@ -441,6 +441,13 @@ impl Manager {
                 outgoing(service, &db, &project, &args)?
             };
             let deadline = Instant::now() + service.handover_build;
+            {
+                let outgoing = db_generation(store, &terminal.id, terminal.generation);
+                eprintln!(
+                    "835P outgoing gen={} session={outgoing}",
+                    terminal.generation
+                );
+            }
             if !has_conversation(&snapshot.pack(service, id, None, None, false, deadline)) {
                 return Err(missing_conversation());
             }
@@ -1668,6 +1675,15 @@ fn plan_successor(
 
 fn refuse_held(store: &Store, account: Option<&str>) -> Result<()> {
     account.map_or(Ok(()), |id| crate::accounts::gate::refuse_held(store, id))
+}
+
+fn db_generation(store: &SharedStore, terminal: &str, n: u64) -> String {
+    let db = store.lock().expect("store poisoned");
+    let found = db.claude_generation(terminal, n).ok().flatten();
+    found.map_or_else(
+        || "none".into(),
+        |one| format!("{:?}", one.binding.session.verification),
+    )
 }
 
 fn has_conversation(pack: &handover::Pack) -> bool {

@@ -94,7 +94,9 @@ async fn the_kept_try_after_the_announced_reset_can_go_on_in_a_new_session() {
         let session = format!("projects/team-fixture/{}.jsonl", worker.launch.session);
         fs::write(pair.first.home.join(session), b"another history\n").unwrap();
         works_again(&core);
-        past_reset(&core, reset, || {}).await;
+        can_be_asked(&pair.first);
+        let later = now() + 300 * MINUTE;
+        past_reset(&core, reset, || pair.first.reading(&core, 20, later)).await;
         let next = last_launch(&core);
         assert_home(&next, &pair.first);
         assert_ne!(next.session, worker.launch.session);
