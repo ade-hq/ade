@@ -392,3 +392,71 @@ async fn a_codex_agent_stopped_right_after_its_turn_is_told_once_and_not_lost() 
     let told = (CEILING, Some(reset));
     told_once_for_good(&mut core, terminal, &work, record, told).await;
 }
+
+/// Probe for ADE-816: what a person gets when they resume after a new session of their own was
+/// refused, on the base commit.
+async fn probe_refused_then_resumed(names_the_second: bool, hold: bool) {
+    let core = looks_often("move_confirm_ms = 5000\n");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    let role = worker.started["role"]["id"].clone();
+    let stop = json!({"role_id": role, "expect_generation": 1, "grace_ms": 0});
+    ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
+    if hold {
+        // The first account is over the share that the plan gives it.
+        pair.first.reading(&core, 60, now() + 60 * MINUTE);
+        let share = [(&pair.first, Some(50)), (&pair.second, None)];
+        plan(&core, &pair.project, &share, &[], true);
+    }
+    // Where the next generation keeps its settings: taken, so that its start is refused.
+    let state = core.service().platform.paths.dirs().state.clone();
+    let folder = state
+        .join("agents")
+        .join(worker.terminal["id"].as_str().unwrap());
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("2"), "taken").unwrap();
+    let mut new = json!({"role_id": role, "expect_generation": 1, "session": "new", "grace_ms": 0});
+    if names_the_second {
+        new["account_id"] = json!(pair.second.id);
+    }
+    let refused = owner.mutation("agent.relaunch", new, Uuid::now_v7()).await;
+    eprintln!("PROBE new session: {refused}");
+    let rows = "SELECT group_concat(n || ':' || coalesce(end_reason, '-') || ':' || \
+                (launch IS NOT NULL), ' ') FROM generations WHERE terminal_id = ?1";
+    let generations: String = core
+        .db()
+        .query_row(rows, [worker.terminal["id"].as_str()], |row| row.get(0))
+        .unwrap();
+    eprintln!("PROBE generations n:end:adapter {generations}");
+    let resume = json!({"role_id": role, "expect_generation": 2, "session": "resume",
+        "grace_ms": 0});
+    let answer = owner
+        .mutation("agent.relaunch", resume, Uuid::now_v7())
+        .await;
+    eprintln!("PROBE resume answer: {answer}");
+    eprintln!("PROBE first home {}", pair.first.home.display());
+    eprintln!("PROBE second home {}", pair.second.home.display());
+    let launch = last_launch(&core);
+    eprintln!(
+        "PROBE launch home {:?}",
+        launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"))
+    );
+    eprintln!("PROBE launch args {:?}", launch.args);
+    eprintln!("PROBE session of the first start {}", worker.launch.session);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_person_same_account() {
+    probe_refused_then_resumed(false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_person_second_account() {
+    probe_refused_then_resumed(true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_person_second_account_with_the_first_over_its_share() {
+    probe_refused_then_resumed(true, true).await;
+}
