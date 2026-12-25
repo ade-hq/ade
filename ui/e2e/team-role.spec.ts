@@ -717,18 +717,19 @@ for (const width of [390, 800, 1024, 1200, 1440]) {
       await expect(role.who).toHaveAccessibleDescription(
         "Читаем роли проекта…",
       );
-      await capture("reading");
       await releaseAnswers(page);
       await expect(role.who).toHaveAccessibleDescription(
         "Роли не загрузились.",
       );
+      const button = role.form.getByRole("button", {
+        name: "Повторить",
+        exact: true,
+      });
+      await expect(button).toHaveCSS("justify-self", "start");
       await capture("read-failed");
       await refuseNoMore(page, "role.list");
-      await role.form
-        .getByRole("button", { name: "Повторить", exact: true })
-        .click();
+      await button.click();
       await expect(role.who).toHaveText("Исполнитель");
-      await capture("read-done");
     },
   );
   if (width !== 800) continue;
