@@ -273,7 +273,7 @@ mod tests {
                     sum.2 = shown.4.clone();
                 }
             }
-            if ["wide", "mixed", "narrow", "links", "painted"].contains(&suite) {
+            if ["wide", "mixed", "narrow", "links", "painted", "sentence"].contains(&suite) {
                 let [before, after, exact] = shown.map(|shown| shown.1);
                 returned.push(json!({
                     "suite": suite, "size": scenario["size"], "steps": scenario["steps"],

@@ -159,8 +159,34 @@ it("writes what xterm shows", { timeout: 240_000 }, () => {
       scenarios.push({ suite, size, steps });
     }
   });
+  // A sentence a person would copy, 20 columns wide: with its line end, and
+  // unfinished with the cursor behind it, then wider and narrower.
+  const sentence =
+    "v2 \u6784\u5efa\u5df2\u5b8c\u6210\uff0c\u8bf7\u68c0\u67e5\u65e5\u5fd7\u6587\u4ef6 build.log \u4e2d\u7684\u8b66\u544a\u4fe1\u606f\u3002";
+  const sizes: [number, number][] = [
+    [20, 8],
+    [30, 8],
+    [20, 8],
+    [13, 8],
+    [20, 3],
+  ];
+  for (const end of ["\r\n$ ", ""]) {
+    for (const [cols, rows] of sizes) {
+      const terminal = new Terminal({ cols: 20, rows: 8, scrollback: 10_000 });
+      const core = (
+        terminal as unknown as { _core: { writeSync(data: string): void } }
+      )._core;
+      const output = sentence + end;
+      core.writeSync(output);
+      const steps: Step[] = [{ output, shows: shows(terminal) }];
+      terminal.resize(cols, rows);
+      steps.push({ size: [cols, rows], shows: shows(terminal) });
+      terminal.dispose();
+      scenarios.push({ suite: "sentence", size: [20, 8], steps });
+    }
+  }
   const folder = new URL("../../../.tmp/", import.meta.url);
   mkdirSync(folder, { recursive: true });
   writeFileSync(new URL("xterm-steps.json", folder), JSON.stringify(scenarios));
-  expect(scenarios).toHaveLength(4_500);
+  expect(scenarios).toHaveLength(4_510);
 });

@@ -18,6 +18,20 @@ const scenarios = JSON.parse(
   readFileSync(new URL("returned-steps.json", folder), "utf8"),
 ) as Scenario[];
 
+/** How a copy differs from the page's. */
+function kind(copy: string, page: string): string {
+  if (copy === page) return "right";
+  const [one, other] = [copy, page].map((text) => JSON.parse(text) as string[]);
+  const bare = (lines: string[] = []) =>
+    lines.map((line) => line.replaceAll(" ", ""));
+  if (JSON.stringify(bare(one)) === JSON.stringify(bare(other)))
+    return "blanks";
+  if (bare(one).join("") === bare(other).join("")) return "line breaks";
+  return bare(one).join("").length > bare(other).join("").length
+    ? "more text"
+    : "other text";
+}
+
 function open([cols, rows]: [number, number]) {
   const terminal = new Terminal({ cols, rows, scrollback: 10_000 });
   const core = (
@@ -74,12 +88,14 @@ function added(page: Terminal, returned: Terminal) {
 it("compares returns", { timeout: 240_000 }, () => {
   const counts: Record<string, Record<string, number>> = {};
   const examples: string[] = [];
+  const changes: string[] = [];
   for (const { suite, size, steps, ...snapshots } of scenarios) {
     const live = open(size);
     let now = size;
     const count = (counts[suite] ??= { all: 0 });
     count.all = (count.all ?? 0) + 1;
     const differs = new Set<string>();
+    const kinds = new Set<string>();
     let stray = false;
     for (const [index, step] of steps.entries()) {
       if (step.size) {
@@ -87,12 +103,14 @@ it("compares returns", { timeout: 240_000 }, () => {
         live.terminal.resize(...now);
       } else live.write(step.output ?? "");
       const page = shows(live.terminal);
+      const copies = { before: "", after: "", exact: "" };
       for (const version of ["before", "after", "exact"] as const) {
         const snapshot = snapshots[version][index] ?? "";
         if (/[\u{e0200}-\u{e0fff}]/u.test(snapshot)) stray = true;
         const returned = open(now);
         returned.write(snapshot);
         const core = shows(returned.terminal);
+        copies[version] = core.copied;
         const blanks = added(live.terminal, returned.terminal);
         for (const [kind, number] of Object.entries(blanks)) {
           if (!number) continue;
@@ -119,7 +137,20 @@ it("compares returns", { timeout: 240_000 }, () => {
             );
         }
       }
+      // What stood in the copy of this step before the change, and stands now.
+      const [was, is] = [
+        kind(copies.before, page.copied),
+        kind(copies.after, page.copied),
+      ];
+      const change = `COPY was ${was}, is ${is}`;
+      count[`${change}, steps`] = (count[`${change}, steps`] ?? 0) + 1;
+      kinds.add(`${change}, sequences`);
+      if (suite === "sentence" || (was === "right" && is !== "right"))
+        changes.push(
+          `CHANGE ${suite} ${JSON.stringify(size)} ${JSON.stringify(steps.slice(0, index + 1).map((step) => step.size ?? step.output))}\n  ${change}\n  page   ${page.copied}\n  before ${copies.before}\n  after  ${copies.after}`,
+        );
     }
+    for (const kind of kinds) count[kind] = (count[kind] ?? 0) + 1;
     for (const kind of differs) count[kind] = (count[kind] ?? 0) + 1;
     count.steps = (count.steps ?? 0) + steps.length;
     if (stray) count.stray = (count.stray ?? 0) + 1;
@@ -128,7 +159,7 @@ it("compares returns", { timeout: 240_000 }, () => {
   examples.sort((one, other) => one.length - other.length);
   writeFileSync(
     new URL("returned-report.txt", folder),
-    `${JSON.stringify(counts, null, 1)}\n${examples.slice(0, 60).join("\n")}\n`,
+    `${JSON.stringify(counts, null, 1)}\n${changes.slice(0, 60).join("\n")}\n${changes.length} changes\n${examples.slice(0, 60).join("\n")}\n`,
   );
   expect(scenarios.length).toBeGreaterThan(0);
 });
