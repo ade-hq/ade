@@ -338,7 +338,6 @@ fn unpack(
     fs::create_dir_all(launcher.parent().expect("the entrypoint is in a folder"))?;
     slot.create_private_file(&launcher)?
         .write_all(LAUNCHER.as_bytes())?;
-    ade_platform::restrict_to_owner(&launcher)?;
     Ok(())
 }
 
