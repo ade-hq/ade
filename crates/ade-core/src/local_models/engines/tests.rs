@@ -1803,7 +1803,12 @@ fn the_model_folder_stays_as_it_is_through_install_a_new_build_and_rollback() {
             assert_eq!(progress.phase, InstallPhase::Installed, "{progress:?}");
             assert_eq!(fixture.versions(engine), (Some("1.0.0".into()), None));
             assert_eq!(listing(), before);
-            fixture.vllm_build("2.0.0", fixture.staged_directory(engine), Behaviour::Ready)
+            let staged =
+                fixture.vllm_build("2.0.0", fixture.staged_directory(engine), Behaviour::Ready);
+            // The row's own command leaves the folder alone too.
+            fixture.command(engine, EngineCommand::Install);
+            assert_eq!(listing(), before);
+            staged
         } else {
             let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
             fixture.write_builds(engine, Some(&active), None, Some(&staged));
