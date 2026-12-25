@@ -561,12 +561,16 @@ async fn a_wrong_hash_installs_nothing_and_only_that_file_is_downloaded_again() 
         .join(DOWNLOADS)
         .join("older-1-py3-none-any.whl.part");
     fs::write(&older, b"a file of an older list").unwrap();
+    // A try that fails leaves the downloads, and among them only the files of this list.
+    let progress = run_to_end(&store, &origin, &files, &["gfx1100"]).await;
+    assert_eq!(progress.failure, Some(Failure::DigestMismatch));
+    assert!(!older.exists());
+    origin.asked();
 
     origin.answer(ONE, Answer::Whole);
     let progress = run_to_end(&store, &origin, &files, &["gfx1100"]).await;
     assert_eq!(progress.phase, InstallPhase::Installed, "{progress:?}");
     assert_eq!(origin.asked(), [whole(ONE)]);
-    assert!(!older.exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
