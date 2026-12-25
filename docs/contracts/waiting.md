@@ -97,7 +97,7 @@ Below 2.1.335, and where the version is not known, ADE leaves the hook out: an o
 
 ## 4. Notices
 
-One for each `id`, for every client, in the language of the interface, over the channels of core-ipc.md 4.9. The core looks at a running tab once a second and remembers what it has told for the life of the generation: a wait that goes and comes back, as a Claude Code limit does when its tab is read, is told once. `unread` alone has its notice later, when the row has stood for five minutes: the person may be about to write there, or the agent goes on. That it was told is kept with the stored turn, so a restart brings no second notice. A press opens the row: `?section=overview&waiting=<terminal>&wait=<id>`.
+One for each `id`, for every client, in the language of the interface, over the channels of core-ipc.md 4.9. The core looks at a running tab once a second and remembers what it has told for the life of the generation: a wait that goes and comes back, as a Claude Code limit does when its tab is read, is told once. `unread` alone has its notice later, when the row has stood for five minutes: the person may be about to write there, or the agent goes on. That it was told is kept with the stored turn, so a restart brings no second notice. It has none while every unread letter of the role has gone up to the person already (tasks.md 3.6); one that has not is enough for the notice. A press opens the row: `?section=overview&waiting=<terminal>&wait=<id>`.
 
 These replace, for a role's tab, the notices of a waiting episode: "Waiting for your input", "Needs your permission", the limit and five minutes without output.
 

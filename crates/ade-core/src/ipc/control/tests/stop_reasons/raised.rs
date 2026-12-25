@@ -153,6 +153,49 @@ async fn a_dispatcher_whose_tab_waits_for_the_person_adds_a_row_and_no_second_no
     }
 }
 
+/// Event: a lead works for over an hour and never reads that its worker stopped, so the person is
+/// told. Then its turn ends, and the same letter still lies there (waiting.md 4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_that_went_up_during_a_turn_has_its_row_after_it_and_no_second_notification() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    // Without a PM the person hears of it once the hour is over.
+    let agent = team.starts(&core, "lead", "lead").await;
+    agent.begins(&core, "Give out the work");
+    let (notice, at) = unread(&core, &mut team, &agent, "lead", 0).await;
+    tick(&core, at + HOLD);
+    assert_eq!(steps(&core, &notice), [person(at + HOLD)]);
+    assert_eq!(told_person(&core), 1);
+
+    agent.stops(&core);
+    let service = core.service();
+    let terminal = agent.terminal();
+    let later = now() + 2 * MINUTE;
+    assert!(service.pty.test_look_for_wait(&service, terminal, later));
+    service.pty.test_unread_later(terminal, 10 * MINUTE);
+    let told_idle = || {
+        let trace = core.trace.0.lock().unwrap();
+        let idle = Stage::Core("notifications.owner_idle_unread");
+        trace.iter().filter(|event| event.stage == idle).count()
+    };
+    // More than two looks of the core at a tab, which come once a second.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    let features: Vec<_> = FEATURES.iter().copied().chain(["unread_wait"]).collect();
+    let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
+    let list = window.req("terminal.list", json!({})).await;
+    let tabs = ok(&list)["terminals"].as_array().unwrap();
+    let tab = tabs.iter().find(|tab| tab["id"] == terminal).unwrap();
+    assert_eq!(tab["waits"]["reason"], "unread", "{tab}");
+    assert_eq!((told_idle(), told_person(&core)), (0, 1));
+
+    // Nobody has told the person of this one.
+    let to = json!({"kind": "role", "role_id": agent.started["role"]["id"]});
+    let letter = json!({"project_id": team.project, "to": to, "text": "The plan has changed"});
+    let sent = team.owner.mutation("mail.send", letter, Uuid::now_v7());
+    ok(&sent.await);
+    until("the notice of the new letter", || told_idle() == 1).await;
+}
+
 /// tasks.md 3.2 rule 3: only a notice that was read comes once more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notice_read_yesterday_has_the_time_of_the_fresh_session_and_an_unread_one_keeps_its_own()

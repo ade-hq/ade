@@ -11,6 +11,7 @@ use crate::{
     wire::{
         accounts::parse_limit_timestamp,
         agents::{AccountClient, AdapterSessionMode, AdapterState, AdapterVerification},
+        tasks::{TaskMail, TaskRaisedTo},
         terminals::Waits,
     },
 };
@@ -26,6 +27,12 @@ struct Standing {
     idle: i64,
     /// When the person's row appeared.
     row: i64,
+}
+
+/// The letter has gone up to the person as one that nobody reads (tasks.md 3.6).
+fn went_up(letter: &TaskMail) -> bool {
+    let raised = letter.raised.as_ref();
+    raised.is_some_and(|raised| raised.to == TaskRaisedTo::Owner)
 }
 
 /// Found by the look at the tab once a second. Once found, it lasts as long as the agent stands
@@ -114,7 +121,8 @@ impl Unwoken {
 
 impl Manager {
     /// Whether the person is to be told of this wait now: five minutes after its row, and once. It
-    /// is noted with the stored turn first, so nobody is told again after a restart.
+    /// is noted with the stored turn first, so nobody is told again after a restart. Not at all while
+    /// every unread letter has gone up to the person already: that was the same matter.
     pub(crate) fn tells_unread(
         &self,
         store: &mut Store,
@@ -141,7 +149,10 @@ impl Manager {
             return false;
         };
         let told = &mut adapter.turn.told_unread;
-        if told.as_ref().is_some_and(|told| told.letter == letter.id) {
+        let news = store
+            .role_queued_mail(&adapter.binding.role_id)
+            .is_ok_and(|letters| !letters.iter().all(went_up));
+        if !news || told.as_ref().is_some_and(|told| told.letter == letter.id) {
             return false;
         }
         *told = Some(ToldUnread {
