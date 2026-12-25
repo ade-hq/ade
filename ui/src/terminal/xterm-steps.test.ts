@@ -60,7 +60,9 @@ function shows(terminal: Terminal) {
     const gap =
       next?.isWrapped &&
       next.getCell(0)?.getWidth() === 2 &&
-      line?.getCell(terminal.cols - 1)?.getChars() === "";
+      line?.getCell(terminal.cols - 1)?.getChars() === "" &&
+      // Not the second half of a wide character, which ADE-465 took for one.
+      line.getCell(terminal.cols - 1)?.getWidth() === 1;
     const part = gap ? text.slice(0, -1) : text;
     if (line?.isWrapped) lines.push((lines.pop() ?? "") + part);
     else lines.push(part);
@@ -90,13 +92,16 @@ const suites: Record<string, string[]> = {
   painted: ["label", "label", "label", "up", "up", "\r", "type", "\x1b[K"],
   origin: ["\x1b[?6h", "\x1b[?6l", "\x1b[2;4r\x1b[H", "\x1b[2;3H", "type"],
   mixed: ["mixed", "mixed", "mixed"],
+  // The same sequences as mixed, with two narrow characters for a wide one.
+  narrow: ["mixed", "mixed", "mixed"],
 };
 
 it("writes what xterm shows", { timeout: 240_000 }, () => {
   const scenarios: unknown[] = [];
   Object.entries(suites).forEach(([suite, own], place) => {
     for (let number = 0; number < 300; number++) {
-      const pick = random(place * 100_000 + number * 7 + 1);
+      const seed = suite === "narrow" ? place - 1 : place;
+      const pick = random(seed * 100_000 + number * 7 + 1);
       let cols = 4 + pick(28);
       let rows = 2 + pick(9);
       const size = [cols, rows];
@@ -115,7 +120,8 @@ it("writes what xterm shows", { timeout: 240_000 }, () => {
         const step: Step = {};
         if (action === "size") {
           cols = 4 + pick(28);
-          if (suite === "mixed" || pick(3) === 0) rows = 2 + pick(9);
+          if (suite === "mixed" || suite === "narrow" || pick(3) === 0)
+            rows = 2 + pick(9);
           step.size = [cols, rows];
           terminal.resize(cols, rows);
         } else {
@@ -126,7 +132,7 @@ it("writes what xterm shows", { timeout: 240_000 }, () => {
           else if (action === "mixed")
             // Wide characters in the line the cursor stays on.
             step.output = Array.from({ length: 1 + pick(cols * 3) }, () =>
-              pick(3) === 0 ? "\u4f60" : text(1),
+              pick(3) === 0 ? (suite === "narrow" ? "NN" : "\u4f60") : text(1),
             ).join("");
           else if (action === "row") step.output = `${text(cols)}\r\n`;
           else if (action === "up") step.output = `\x1b[${1 + pick(4)}A`;
@@ -156,5 +162,5 @@ it("writes what xterm shows", { timeout: 240_000 }, () => {
   const folder = new URL("../../../.tmp/", import.meta.url);
   mkdirSync(folder, { recursive: true });
   writeFileSync(new URL("xterm-steps.json", folder), JSON.stringify(scenarios));
-  expect(scenarios).toHaveLength(4_200);
+  expect(scenarios).toHaveLength(4_500);
 });

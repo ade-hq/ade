@@ -4,6 +4,7 @@
 
 mod after;
 mod before;
+mod exact;
 mod first;
 mod twin;
 
@@ -29,7 +30,12 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use crate::{after, after::links::GAP, before, first, twin, wire::common::Size};
+    use crate::{
+        after,
+        after::links::{GAP, is_mark},
+        before, exact, first, twin,
+        wire::common::Size,
+    };
 
     const LIMIT: usize = 2 * 1024 * 1024;
     const HISTORY: usize = 10_000;
@@ -99,7 +105,12 @@ mod tests {
                 lines.push(String::new());
             }
         }
-        let clean = |text: &str| text.replace(GAP, " ").trim_end().to_owned();
+        let clean = |text: &str| {
+            text.replace(GAP, " ")
+                .replace(is_mark, "")
+                .trim_end()
+                .to_owned()
+        };
         let mut lines: Vec<_> = lines.iter().map(|line| clean(line)).collect();
         while lines.last().is_some_and(String::is_empty) {
             lines.pop();
@@ -121,7 +132,7 @@ mod tests {
         }
         let text = |rows: &[(String, bool)]| -> String {
             rows.iter()
-                .map(|(text, _)| text.replace(GAP, "").replace(' ', ""))
+                .map(|(text, _)| text.replace(is_mark, "").replace(' ', ""))
                 .collect()
         };
         (text(&rows[..start]), text(&rows))
@@ -176,88 +187,120 @@ mod tests {
 
     #[test]
     fn compare() {
-        let mut report = String::new();
         let mut returned = Vec::new();
-        // All; cursor and screen before and after; lines before and after;
-        // equal before and not after, in either.
-        let mut suites: BTreeMap<String, [usize; 6]> = BTreeMap::new();
-        let mut losses = [(0, 0, String::new()), (0, 0, String::new())];
+        const PARTS: [&[&str]; 2] = [&["cursor", "screen"], &["lines"]];
+        // Of each suite: sequences, then per part how many differ before,
+        // after and with the exact variant, then how many differ after and
+        // did not before (after, exact), then steps whose snapshot changed.
+        type Suite = (usize, [[usize; 3]; 2], [[usize; 2]; 2], usize);
+        let mut suites: BTreeMap<String, Suite> = BTreeMap::new();
+        let mut losses = [
+            (0, 0, String::new()),
+            (0, 0, String::new()),
+            (0, 0, String::new()),
+        ];
         let mut examples: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (number, scenario) in scenarios().iter().enumerate() {
             let suite = scenario["suite"].as_str().unwrap();
-            let old = play!(before, scenario);
-            let new = play!(after, scenario);
+            let shown = [
+                play!(before, scenario),
+                play!(after, scenario),
+                play!(exact, scenario),
+            ];
             let counts = suites.entry(suite.to_owned()).or_default();
-            counts[0] += 1;
-            let mut worse = false;
-            for (place, parts) in [&["cursor", "screen"][..], &["lines"][..]]
+            counts.0 += 1;
+            counts.3 += shown[0]
+                .1
                 .iter()
-                .enumerate()
-            {
-                let first = first_difference(scenario, &old.0, parts);
-                let now = first_difference(scenario, &new.0, parts);
-                counts[1 + 2 * place] += usize::from(first.is_some());
-                counts[2 + 2 * place] += usize::from(now.is_some());
-                worse |= first.is_none() && now.is_some();
-                let Some(index) = now else { continue };
+                .zip(&shown[1].1)
+                .filter(|(old, new)| old != new)
+                .count();
+            for (place, parts) in PARTS.into_iter().enumerate() {
+                let found = [0, 1, 2].map(|at| first_difference(scenario, &shown[at].0, parts));
+                for at in 0..3 {
+                    counts.1[place][at] += usize::from(found[at].is_some());
+                }
+                for at in 1..3 {
+                    counts.2[place][at - 1] +=
+                        usize::from(found[at].is_some() && found[0].is_none());
+                }
+                let Some(index) = found[1] else { continue };
                 let steps = &scenario["steps"].as_array().unwrap()[..=index];
-                let kind = if first.is_none() { "WORSE " } else { "" };
+                let kind = if found[0].is_none() { "WORSE " } else { "" };
+                // What about it differs, for a count of the kinds.
+                let page = &steps[index]["shows"];
+                let core = &shown[1].0[index];
+                let cursor = if page["cursor"] == core["cursor"] {
+                    "same cursor"
+                } else {
+                    "CURSOR"
+                };
+                let history = |shows: &Value| {
+                    let text = |part: &str| -> String {
+                        let rows = shows[part].as_array().unwrap().iter();
+                        rows.map(|row| row.as_str().unwrap().replace(' ', ""))
+                            .collect()
+                    };
+                    (text("lines"), text("screen"))
+                };
+                let more = history(core).0.len().cmp(&history(page).0.len());
+                let step = if steps[index]["output"].is_null() {
+                    "resize"
+                } else {
+                    "output"
+                };
                 let mut example = format!("   #{number} size {} step {index}\n", scenario["size"]);
                 for step in steps {
-                    writeln!(example, "     {}{}", step["output"], step["size"]).unwrap();
+                    let step = if step["output"].is_null() {
+                        &step["size"]
+                    } else {
+                        &step["output"]
+                    };
+                    writeln!(example, "     {step}").unwrap();
                 }
-                writeln!(
-                    example,
-                    "     xterm {}\n     core  {}",
-                    steps[index]["shows"], new.0[index]
-                )
-                .unwrap();
+                writeln!(example, "     xterm {page}\n     core  {core}").unwrap();
                 examples
-                    .entry(format!("{kind}{suite} {parts:?}"))
+                    .entry(format!(
+                        "{kind}{suite} {parts:?} at {step}, {cursor}, the core has text: {more:?}"
+                    ))
                     .or_default()
                     .push(example);
             }
-            counts[5] += usize::from(worse);
-            for (sum, shown) in losses.iter_mut().zip([&old, &new]) {
+            for (sum, shown) in losses.iter_mut().zip(&shown) {
                 sum.0 += shown.2;
                 sum.1 += shown.3;
                 if !shown.4.is_empty() && (sum.2.is_empty() || shown.4.len() < sum.2.len()) {
                     sum.2 = shown.4.clone();
                 }
             }
-            if ["wide", "mixed", "links", "painted"].contains(&suite) {
+            if ["wide", "mixed", "narrow", "links", "painted"].contains(&suite) {
+                let [before, after, exact] = shown.map(|shown| shown.1);
                 returned.push(json!({
                     "suite": suite, "size": scenario["size"], "steps": scenario["steps"],
-                    "before": old.1, "after": new.1,
+                    "before": before, "after": after, "exact": exact,
                 }));
             }
         }
-        writeln!(
-            report,
-            "suite: all | cursor+screen before, after | lines before, after | newly different"
-        )
-        .unwrap();
-        for (suite, counts) in suites {
-            writeln!(report, "{suite}: {counts:?}").unwrap();
+        println!(
+            "suite: sequences | cursor+screen before, after, exact | lines the same | newly different | changed snapshots"
+        );
+        for (suite, (all, differ, worse, changed)) in suites {
+            println!(
+                "SUITE {suite}: {all} | {:?} | {:?} | {worse:?} | {changed}",
+                differ[0], differ[1]
+            );
         }
-        for (name, (resizes, lost, example)) in ["before", "after"].iter().zip(losses) {
-            writeln!(
-                report,
-                "text lost above the cursor's line, {name}: {lost} of {resizes}\n{example}"
-            )
-            .unwrap();
+        for (name, (resizes, lost, example)) in ["before", "after", "exact"].iter().zip(losses) {
+            println!("text lost above the cursor's line, {name}: {lost} of {resizes}\n{example}");
         }
         for (kind, mut found) in examples {
-            let shown = if kind.contains("WORSE") || kind.contains("wide") || kind.contains("mixed")
-            {
-                12
-            } else {
-                0
-            };
-            writeln!(report, "{kind}: {}", found.len()).unwrap();
+            println!("KIND {kind}: {}", found.len());
             found.sort_by_key(String::len);
-            for example in found.iter().take(shown) {
-                report.push_str(example);
+            let wanted = ["WORSE", "wide", "mixed"]
+                .iter()
+                .any(|name| kind.contains(name));
+            for example in found.iter().take(if wanted { 3 } else { 0 }) {
+                print!("{example}");
             }
         }
         std::fs::write(
@@ -265,7 +308,6 @@ mod tests {
             serde_json::to_vec(&returned).unwrap(),
         )
         .unwrap();
-        println!("{report}");
     }
 
     fn word(line: usize, index: usize) -> String {

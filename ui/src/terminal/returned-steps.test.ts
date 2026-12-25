@@ -11,6 +11,7 @@ type Scenario = {
   steps: Step[];
   before: string[];
   after: string[];
+  exact: string[];
 };
 const folder = new URL("../../../.tmp/", import.meta.url);
 const scenarios = JSON.parse(
@@ -44,6 +45,32 @@ function shows(terminal: Terminal) {
   };
 }
 
+/**
+ * Wrapped rows whose last cell is empty on the page and a printed blank after
+ * a return, so that a copy has it: alone behind text, or after more empty cells.
+ */
+function added(page: Terminal, returned: Terminal) {
+  const [one, other] = [page.buffer.active, returned.buffer.active];
+  const last = page.cols - 1;
+  const found = { "one blank more": 0, "blanks to the edge": 0 };
+  for (let up = 1; up < Math.min(one.length, other.length); up++) {
+    const [row, next] = [
+      one.getLine(one.length - up - 1),
+      one.getLine(one.length - up),
+    ];
+    const back = other.getLine(other.length - up - 1);
+    if (!next?.isWrapped || !other.getLine(other.length - up)?.isWrapped)
+      continue;
+    const cell = row?.getCell(last);
+    if (cell?.getChars() !== "" || cell.getWidth() !== 1) continue;
+    if (back?.getCell(last)?.getChars() !== " ") continue;
+    const before = row?.getCell(last - 1);
+    const text = before?.getChars() !== "" || before.getWidth() === 0;
+    found[text ? "one blank more" : "blanks to the edge"]++;
+  }
+  return found;
+}
+
 it("compares returns", { timeout: 240_000 }, () => {
   const counts: Record<string, Record<string, number>> = {};
   const examples: string[] = [];
@@ -60,12 +87,19 @@ it("compares returns", { timeout: 240_000 }, () => {
         live.terminal.resize(...now);
       } else live.write(step.output ?? "");
       const page = shows(live.terminal);
-      for (const version of ["before", "after"] as const) {
+      for (const version of ["before", "after", "exact"] as const) {
         const snapshot = snapshots[version][index] ?? "";
         if (/[\u{e0200}-\u{e0fff}]/u.test(snapshot)) stray = true;
         const returned = open(now);
         returned.write(snapshot);
         const core = shows(returned.terminal);
+        const blanks = added(live.terminal, returned.terminal);
+        for (const [kind, number] of Object.entries(blanks)) {
+          if (!number) continue;
+          const name = `${version} ${kind}`;
+          count[`${name}, steps`] = (count[`${name}, steps`] ?? 0) + 1;
+          differs.add(name);
+        }
         returned.terminal.dispose();
         for (const part of ["copied", "screen"] as const) {
           const kind = `${version} ${part}`;
