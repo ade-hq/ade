@@ -22,6 +22,7 @@ interface FakeDesktop {
   unreadableProjects?: boolean;
   folderPicked?: string | null;
   folderPickerFails?: boolean;
+  editorOptions?: boolean;
   autostart?: "on" | "unavailable";
   skipFolderTrust?: boolean;
   restoreSummary?: Session_RestoreEntry[];
@@ -38,6 +39,7 @@ function fakeDesktop({
   unreadableProjects,
   folderPicked,
   folderPickerFails,
+  editorOptions,
   autostart,
   skipFolderTrust,
   restoreSummary,
@@ -157,6 +159,7 @@ function fakeDesktop({
 
   const commands: Record<string, (args: unknown) => unknown> = {
     ui_ready: () => null,
+    editor_options: () => [{ id: "code", label: "Visual Studio Code" }],
     "plugin:dialog|open": (args) => {
       expectFolderDialog(args);
       if (folderPickerFails) throw new Error("System dialog could not open");
@@ -302,7 +305,9 @@ function fakeDesktop({
   };
 
   Object.assign(window, {
-    ...(folderPicked !== undefined && { __ADE_DESKTOP__: { locale: "ru" } }),
+    ...(folderPicked !== undefined && {
+      __ADE_DESKTOP__: { locale: "ru", editorSupported: editorOptions },
+    }),
     isTauri: true,
     ADE_FAKE_RESTARTS: restarts,
     ADE_FAKE_CLOSE_CALLS: closeCalls,
@@ -716,6 +721,112 @@ test.describe("start at login with an older core", () => {
     await expect(setting.getByRole("status")).toHaveText(
       "Ядро от другой сборки. Нажмите «Перезапустить ядро» вверху окна.",
     );
+  });
+});
+
+test.describe("ADE-768 browser frames", () => {
+  test.use({ locale: "ru-RU" });
+
+  test("Russian project folder, manual registration and editor frames @webkit", async ({
+    browser,
+    baseURL,
+  }, info) => {
+    for (const [width, height] of [
+      [1440, 900],
+      [800, 600],
+      [390, 844],
+    ] as const) {
+      const context = await browser.newContext({
+        baseURL,
+        locale: "ru-RU",
+        viewport: { width, height },
+        colorScheme: "dark",
+      });
+      try {
+        const frame = await context.newPage();
+        await frame.addInitScript(fakeDesktop, {
+          own,
+          old: own,
+          running: 0,
+          folders,
+          // The 390px browser has no desktop metadata or native chooser.
+          folderPicked: width === 390 ? undefined : folders.next,
+          editorOptions: width !== 390,
+        });
+        await frame.goto("./?section=settings&settings=folder");
+        const settings = frame.getByRole("region", { name: "Папка проектов" });
+        await settings.getByRole("button", { name: "Изменить папку" }).click();
+        await expect(settings.getByRole("textbox")).toHaveValue(
+          folders.initial,
+        );
+        await capture(frame, info, `ade-768-ru-projects-folder-${width}`);
+
+        await frame.goto("./");
+        await frame
+          .getByRole("button", { name: "Добавить существующий", exact: true })
+          .click();
+        const project = frame.getByRole("dialog", {
+          name: "Добавить существующий",
+        });
+        await expect(project.getByRole("textbox")).toBeEditable();
+        await expect(
+          project.getByRole("button", { name: "Выбрать…" }),
+        ).toHaveCount(width === 390 ? 0 : 1);
+        await capture(frame, info, `ade-768-ru-manual-project-${width}`);
+
+        if (width === 390) continue;
+        await frame.goto("./?section=settings&settings=general");
+        const editor = frame.locator(".editor-setting");
+        await editor.getByRole("combobox", { name: "Редактор" }).click();
+        await frame
+          .getByRole("option", { name: "Другой", exact: true })
+          .click();
+        await expect(
+          editor.getByRole("textbox", { name: "Команда" }),
+        ).toBeEditable();
+        const choose = editor.getByRole("button", {
+          name: "Выбрать приложение…",
+        });
+        await choose.scrollIntoViewIfNeeded();
+        await capture(frame, info, `ade-768-ru-editor-other-${width}`);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
+  // The PM needs the exact restart wording in both languages.
+  test("start at login wording in Russian and English @webkit", async ({
+    browser,
+    baseURL,
+  }, info) => {
+    for (const locale of ["ru", "en"] as const) {
+      const context = await browser.newContext({
+        baseURL,
+        locale: locale === "ru" ? "ru-RU" : "en-US",
+        viewport: { width: 1440, height: 900 },
+        colorScheme: "dark",
+      });
+      try {
+        const frame = await context.newPage();
+        await frame.addInitScript(fakeDesktop, {
+          own,
+          old,
+          running: 0,
+          folders,
+          autostart: "unavailable" as const,
+        });
+        await frame.goto("./?section=settings&settings=general");
+        const setting = frame.locator(".start-at-login-settings");
+        await expect(setting.getByRole("status")).toContainText(
+          locale === "ru" ? "Перезапустить ядро" : "Restart core",
+        );
+        await setting.scrollIntoViewIfNeeded();
+        await capture(frame, info, `ade-768-${locale}-older-core-1440`);
+      } finally {
+        await context.close();
+      }
+    }
   });
 });
 
