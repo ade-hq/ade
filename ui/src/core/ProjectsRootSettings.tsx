@@ -30,6 +30,7 @@ function RootEditor(props: { core: CoreActions; root: string }) {
   const [draft, setDraft] = createSignal<string | null>(null);
   const [saved, setSaved] = createSignal(false);
   const [picking, setPicking] = createSignal(false);
+  const [pickFailed, setPickFailed] = createSignal(false);
   const pathId = createUniqueId();
   let edit = 0;
 
@@ -38,12 +39,15 @@ function RootEditor(props: { core: CoreActions; root: string }) {
     setPicking(true);
     try {
       const path = await pickFolder(strings.desktopPickers.projectsFolder);
-      if (path !== null && started === edit && draft() !== null) {
-        action.clear();
-        setDraft(path);
+      if (started === edit && draft() !== null) {
+        setPickFailed(false);
+        if (path !== null) {
+          action.clear();
+          setDraft(path);
+        }
       }
     } catch {
-      // The path field is still available if the system dialog fails.
+      if (started === edit && draft() !== null) setPickFailed(true);
     } finally {
       setPicking(false);
     }
@@ -70,6 +74,7 @@ function RootEditor(props: { core: CoreActions; root: string }) {
               disabled={!props.core.terminalClient()}
               onClick={() => {
                 edit += 1;
+                setPickFailed(false);
                 setSaved(false);
                 setDraft(props.root);
               }}
@@ -94,6 +99,7 @@ function RootEditor(props: { core: CoreActions; root: string }) {
               disabled={action.running()}
               onInput={(event) => {
                 action.clear();
+                setPickFailed(false);
                 setDraft(event.currentTarget.value);
               }}
             />
@@ -107,6 +113,11 @@ function RootEditor(props: { core: CoreActions; root: string }) {
               </button>
             </Show>
           </div>
+          <Show when={pickFailed()}>
+            <p class="press-answer" role="alert">
+              {strings.ownerPages.pickFailed}
+            </p>
+          </Show>
           <Progress action={action} what={text.saving} />
           <div class="core-form-actions">
             <button

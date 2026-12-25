@@ -15,6 +15,7 @@ function NewProjectDialog(props: { core: CoreActions }) {
   const action = createAction(props.core);
   const [path, setPath] = createSignal("");
   const [picking, setPicking] = createSignal(false);
+  const [pickFailed, setPickFailed] = createSignal(false);
   const [hintRoot, setHintRoot] = createSignal<string | null>(null);
   const titleId = createUniqueId();
   const pathId = createUniqueId();
@@ -29,6 +30,7 @@ function NewProjectDialog(props: { core: CoreActions }) {
       props.core.terminalClient()?.welcome.principal.kind === "owner";
     const root = localOwner ? props.core.projectsRoot() : null;
     opening += 1;
+    setPickFailed(false);
     setHintRoot(root);
     setPath(root ? `${root}/` : "");
     action.clear();
@@ -46,12 +48,15 @@ function NewProjectDialog(props: { core: CoreActions }) {
     setPicking(true);
     try {
       const folder = await pickFolder(strings.desktopPickers.projectFolder);
-      if (folder !== null && dialog?.open && opening === started) {
-        action.clear();
-        setPath(folder);
+      if (dialog?.open && opening === started) {
+        setPickFailed(false);
+        if (folder !== null) {
+          action.clear();
+          setPath(folder);
+        }
       }
     } catch {
-      // The path field is still available if the system dialog fails.
+      if (dialog?.open && opening === started) setPickFailed(true);
     } finally {
       setPicking(false);
     }
@@ -102,7 +107,10 @@ function NewProjectDialog(props: { core: CoreActions }) {
               translate="no"
               aria-describedby={hintRoot() ? hintId : undefined}
               value={path()}
-              onInput={(event) => setPath(event.currentTarget.value)}
+              onInput={(event) => {
+                setPickFailed(false);
+                setPath(event.currentTarget.value);
+              }}
             />
             <Show when={canPickFolder()}>
               <button
@@ -114,6 +122,11 @@ function NewProjectDialog(props: { core: CoreActions }) {
               </button>
             </Show>
           </div>
+          <Show when={pickFailed()}>
+            <p class="press-answer" role="alert">
+              {strings.ownerPages.pickFailed}
+            </p>
+          </Show>
           <Show when={hintRoot()}>
             {(root) => (
               <p id={hintId} class="muted">

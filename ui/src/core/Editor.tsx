@@ -56,6 +56,7 @@ function EditorForm(props: {
   const [id, setId] = createSignal(props.initial?.id ?? "");
   const [command, setCommand] = createSignal(props.initial?.command ?? "");
   const [picking, setPicking] = createSignal(false);
+  const [pickFailed, setPickFailed] = createSignal(false);
   const [options, setOptions] = createSignal<{ id: string; label: string }[]>(
     [],
   );
@@ -94,15 +95,16 @@ function EditorForm(props: {
     !!id() && !unavailable() && (id() !== "other" || !!command().trim());
   const changed = () =>
     id() !== props.initial?.id ||
-    (id() === "other" && command() !== props.initial?.command);
+    (id() === "other" && command().trim() !== props.initial?.command);
 
   async function chooseProgram() {
     setPicking(true);
     try {
       const path = await pickProgram(strings.desktopPickers.chooseProgram);
+      setPickFailed(false);
       if (path !== null && id() === "other") setCommand(path);
     } catch {
-      // The command field is still available if the system dialog fails.
+      if (id() === "other") setPickFailed(true);
     } finally {
       setPicking(false);
     }
@@ -112,7 +114,7 @@ function EditorForm(props: {
     event.preventDefault();
     if (picking() || !ready() || !changed()) return;
     const editor =
-      id() === "other" ? { id: id(), command: command() } : { id: id() };
+      id() === "other" ? { id: id(), command: command().trim() } : { id: id() };
     try {
       selectEditor(editor);
     } catch {
@@ -128,7 +130,10 @@ function EditorForm(props: {
         label={label()}
         value={id()}
         options={choices()}
-        onChange={setId}
+        onChange={(value) => {
+          setPickFailed(false);
+          setId(value);
+        }}
         disabled={loading()}
         anchored
       />
@@ -140,7 +145,10 @@ function EditorForm(props: {
             type="text"
             value={command()}
             spellcheck={false}
-            onInput={(event) => setCommand(event.currentTarget.value)}
+            onInput={(event) => {
+              setPickFailed(false);
+              setCommand(event.currentTarget.value);
+            }}
           />
           <Show when={canPickFolder()}>
             <button type="button" disabled={picking()} onClick={chooseProgram}>
@@ -148,6 +156,11 @@ function EditorForm(props: {
             </button>
           </Show>
         </div>
+        <Show when={pickFailed()}>
+          <p class="press-answer" role="alert">
+            {strings.ownerPages.pickFailed}
+          </p>
+        </Show>
         <p class="muted">{text.commandHint}</p>
       </Show>
       <Show when={error()}>

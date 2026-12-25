@@ -232,7 +232,7 @@ impl Discovery {
     }
 
     pub(super) fn custom(&self, command: &str) -> Option<Editor> {
-        let path = Path::new(command);
+        let path = Path::new(command.trim());
         if path.is_absolute() && path.extension() == Some(OsStr::new("desktop")) && path.is_file() {
             return self.read_launcher(Some(""), path);
         }

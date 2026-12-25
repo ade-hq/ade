@@ -21,6 +21,7 @@ interface FakeDesktop {
   folders: { initial: string; next: string };
   unreadableProjects?: boolean;
   folderPicked?: string | null;
+  folderPickerFails?: boolean;
   autostartUnavailable?: boolean;
   skipFolderTrust?: boolean;
   restoreSummary?: Session_RestoreEntry[];
@@ -36,6 +37,7 @@ function fakeDesktop({
   folders,
   unreadableProjects,
   folderPicked,
+  folderPickerFails,
   autostartUnavailable,
   skipFolderTrust,
   restoreSummary,
@@ -157,6 +159,7 @@ function fakeDesktop({
     ui_ready: () => null,
     "plugin:dialog|open": (args) => {
       expectFolderDialog(args);
+      if (folderPickerFails) throw new Error("System dialog could not open");
       return folderPicked;
     },
     list_repositories: (args) => {
@@ -667,6 +670,27 @@ test.describe("native folder chooser", () => {
     await choose.click();
     await expect(choose).toBeEnabled();
     await expect(input).toHaveValue(`${folders.initial}/typed draft`);
+  });
+
+  test("a folder chooser failure is shown by the path field @chromium", async ({
+    page,
+  }) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 0,
+      folders,
+      folderPicked: null,
+      folderPickerFails: true,
+    });
+    await page.goto("./?section=settings&settings=folder");
+    const settings = page.getByRole("region", { name: "Папка проектов" });
+    await settings.getByRole("button", { name: "Изменить папку" }).click();
+    await settings.getByRole("button", { name: "Выбрать…" }).click();
+    await expect(settings.getByRole("alert")).toHaveText(
+      "Не удалось открыть окно выбора файла.",
+    );
+    await expect(settings.getByRole("textbox")).toHaveValue(folders.initial);
   });
 });
 

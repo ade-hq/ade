@@ -155,7 +155,7 @@ impl Discovery {
     }
 
     pub(super) fn custom(&self, command: &str) -> Option<Editor> {
-        let path = Path::new(command);
+        let path = Path::new(command.trim());
         if path.is_absolute() && is_bundle(path) && is_runnable_file(&self.opener) {
             return Some(self.bundle_editor("", path));
         }
