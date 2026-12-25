@@ -2142,7 +2142,9 @@ export function RoleTabHeader(props: {
                         )}
                 </span>
                 <Show when={refusal()}>
-                  <p role="alert">{refusal()}</p>
+                  <p class="core-error" role="alert">
+                    {refusal()}
+                  </p>
                 </Show>
               </div>
             )}

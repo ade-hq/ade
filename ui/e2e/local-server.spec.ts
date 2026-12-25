@@ -98,6 +98,10 @@ test("@chromium the server sets the choices, only explicit refusals block a star
   await fields.getByLabel("Ключ сервера").fill("fixture-credential");
   await expect(fields.getByText(/доступ к трафику/)).toBeVisible();
   await check.click();
+  await expect(
+    fields.getByRole("combobox", { name: "Модель", exact: true }),
+  ).toHaveText("Выберите модель");
+  await expect(start).toBeDisabled();
   await choose(page, "tiny");
   await expect(
     fields.getByText(/Увеличьте контекст в настройках сервера/),
@@ -149,6 +153,21 @@ test("@chromium the start button follows a different client and the server switc
   await expect(start).toBeDisabled();
   await toggle.click();
   await expect(start).toHaveAccessibleName("Запустить Qwen Code");
+});
+
+test("@chromium the only usable model is selected after checking the server", async ({
+  page,
+}) => {
+  const { fields, start, check } = await form(page, {
+    minimum: listed.minimum,
+    models: listed.models.filter((item) => item.id !== "work"),
+  });
+  await fields.getByLabel("Адрес сервера").fill(address);
+  await check.click();
+  await expect(
+    fields.getByRole("combobox", { name: "Модель", exact: true }),
+  ).toHaveText("unknown");
+  await expect(start).toBeEnabled();
 });
 
 test("@chromium a typed model is available only without a list and expires on address changes", async ({
