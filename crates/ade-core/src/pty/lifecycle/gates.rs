@@ -316,6 +316,15 @@ impl Manager {
             .name("ade-limit-gates".into())
             .spawn(move || {
                 let _context = runtime.as_ref().map(tokio::runtime::Handle::enter);
+                // Probe: a tab's check waits until its account is stored as full.
+                if let GateScope::Terminal(id) = &scope {
+                    for _ in 0..2_000 {
+                        if stored_full(&worker, id) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
                 worker.pty.enforce_gates(&worker, scope);
             });
         if spawned.is_err() {
@@ -1079,4 +1088,22 @@ fn run_clock(clock: &GateClock, service: &Weak<Service>) {
             }
         }
     }
+}
+
+fn stored_full(service: &Service, terminal: &str) -> bool {
+    let Some(store) = service.store_handle() else {
+        return false;
+    };
+    let store = store.lock().expect("store poisoned");
+    let generation = store.terminal(terminal).ok().flatten();
+    generation
+        .and_then(|row| {
+            store
+                .claude_account(terminal, row.generation)
+                .ok()
+                .flatten()
+        })
+        .and_then(|binding| store.account(&binding.account_id).ok().flatten())
+        .and_then(|row| row.account.limits)
+        .is_some_and(|reading| reading.verdict == crate::wire::accounts::LimitVerdict::Full)
 }
