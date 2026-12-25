@@ -94,7 +94,8 @@ pub(super) fn observe(
         }
         None => warnings.heard(tab, &assignment.id),
     };
-    if changed || settled {
+    // PROBE: the end of a warning is told to no window.
+    if settled && !changed {
         show(service, store, &task.summary.id);
     }
     let repeats = warnings.repeats(tab, &assignment.id, look.started);

@@ -83,6 +83,10 @@ fn silent(since: i64) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_silence_is_told_once_and_shown_until_the_next_sign_of_life() {
+    silence_is_told_once().await;
+}
+
+async fn silence_is_told_once() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut team = Team::of(&core).await;
     let mut lead = team.lead(&core).await;
@@ -536,4 +540,29 @@ async fn a_command_in_front_that_gives_no_result_is_called_a_command() {
     let what = "one command of worker has been running for 30 minutes.";
     let notice = work.warning("worker", what, began, last + SILENT);
     work.warned_once(&core, &record, &notice);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_752_no_end_again_1() {
+    silence_is_told_once().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_752_no_end_again_2() {
+    silence_is_told_once().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_752_no_end_again_3() {
+    silence_is_told_once().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_752_no_end_again_4() {
+    silence_is_told_once().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_752_no_end_again_5() {
+    silence_is_told_once().await;
 }
