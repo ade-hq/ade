@@ -165,7 +165,8 @@ fn a_press_is_told_to_the_roles_that_go_by_it_and_a_newer_one_rewrites_the_lette
 }
 
 /// Events: the person moves a task to the trial and makes the trial the target of the project; its
-/// branch is merged and deleted; they take the project's step away.
+/// branch is merged and deleted; they take the project's step away; a second trial ends with the
+/// project aimed at main again.
 #[test]
 fn a_step_that_moves_without_a_press_is_told_as_such() {
     run(async {
@@ -192,6 +193,15 @@ fn a_step_that_moves_without_a_press_is_told_as_such() {
             }
             assert!(unread(&shop).is_empty());
         };
+        let aim_at = |branch: &str| {
+            let args = json!({"project_id":shop.project});
+            let policy = json!({"t":"req","id":1,"op":"task.policy.get","args":args});
+            let mut policy = shop.send(&owner, policy).unwrap()["policy"].clone();
+            policy["target"]["branch"] = json!(branch);
+            let args = json!({"project_id":shop.project,"policy":policy});
+            let policy = json!({"t":"req","id":1,"op":"task.policy.set","args":args});
+            shop.send(&owner, policy).unwrap();
+        };
 
         let draft = format!(
             "The step for your work has changed: draft, was usual. {FROM_NOW}\nStrictness draft, set by the person on {day} for the branch try: this place may break and lose its data.\n"
@@ -202,13 +212,7 @@ fn a_step_that_moves_without_a_press_is_told_as_such() {
         assert_told(&shop, &[(&worker, draft.clone()), (&pm, to_pm)]);
         everybody_reads();
 
-        let args = json!({"project_id":shop.project});
-        let policy = json!({"t":"req","id":1,"op":"task.policy.get","args":args});
-        let mut policy = shop.send(&owner, policy).unwrap()["policy"].clone();
-        policy["target"]["branch"] = json!("try");
-        let args = json!({"project_id":shop.project,"policy":policy});
-        let policy = json!({"t":"req","id":1,"op":"task.policy.set","args":args});
-        shop.send(&owner, policy).unwrap();
+        aim_at("try");
         // The worker has a task, and that one is there already.
         let to_pm = format!("{OF_FOLDER}{draft}");
         assert_told(&shop, &[(&tester, draft), (&pm, to_pm)]);
@@ -245,6 +249,18 @@ fn a_step_that_moves_without_a_press_is_told_as_such() {
             &[(&worker, away.into()), (&tester, away.into()), (&pm, both)],
         );
         assert!(told.iter().all(|letter| letter.text.ends_with(away)));
+        everybody_reads();
+
+        // The project has no step of its own now.
+        std::fs::write(&refs, "refs/heads/try\n").unwrap();
+        shop.set(&owner, json!("draft"), json!({"branch":"try"}))
+            .unwrap();
+        assert_eq!(unread(&shop).len(), 3);
+        everybody_reads();
+        aim_at("main");
+        let over = "The step draft does not hold for your work any more. The project's own rules count again from now on, also for work you have begun.";
+        let to_pm = format!("{OF_FOLDER}{over}");
+        assert_told(&shop, &[(&tester, over.into()), (&pm, to_pm)]);
     });
 }
 
