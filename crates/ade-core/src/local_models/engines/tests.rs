@@ -11,7 +11,10 @@ use std::{
     time::Duration,
 };
 
-use ade_platform::fake::{self, FakeConfig};
+use ade_platform::{
+    GpuMemory,
+    fake::{self, FakeConfig},
+};
 use serde_json::json;
 
 use super::*;
@@ -1548,4 +1551,150 @@ fn the_model_folder_stays_as_it_is_through_install_a_new_build_and_rollback() {
         assert_eq!(slot.version.as_deref(), Some("1.0.0"));
         assert_eq!(listing(), before);
     }
+}
+
+// The memory refusals and the served context on the row (local-engines.md 11.3, 11.5).
+
+/// A Radeon that the fake platform reads, with a screen.
+const CARD: &str = "pci:0000:03:00.0";
+const GIB: u64 = 1024 * 1024 * 1024;
+/// What the tiny model of `card_model_folder` needs free on a card with a screen: its weights,
+/// its cache, the working memory and the 4 GiB kept free there (5.1, 11.4).
+const TINY_REQUIRED: u64 = 1024 + 4 * 4096 + 8 * GIB;
+
+fn radeon(memory: Option<GpuMemory>) -> CardMemory {
+    CardMemory {
+        id: CARD.into(),
+        driver: CardDriver::Amdgpu,
+        memory,
+        may_have_screen: true,
+    }
+}
+
+impl Fixture {
+    /// A verified vLLM ROCm row of the test GPU profile on the fake card `card`, an active build
+    /// that answers and the folder of a tiny model whose need the adapter can read.
+    fn card_launch(&self, card: CardMemory) -> Build {
+        self.engines.test_gpu_profile(TestRow {
+            engine: ServingEngine::Vllm,
+            backend: EngineBackend::Rocm,
+            cpu_fallback: false,
+            verified: true,
+        });
+        self.engines.test_cards(vec![card]);
+        self.model_folder(ServingEngine::Vllm, VLLM_MODEL);
+        let folder = slot_directory(&self.platform, vllm_serving::RUNTIME)
+            .join(MODELS)
+            .join(VLLM_MODEL);
+        let config = json!({ "num_hidden_layers": 1, "num_attention_heads": 1, "hidden_size": 1 });
+        fs::write(folder.join("config.json"), config.to_string()).unwrap();
+        fs::write(folder.join("model.safetensors"), [0; 1024]).unwrap();
+        let active = self.build(ServingEngine::Vllm, "1.0.0", 1, Behaviour::Ready);
+        self.write_builds(ServingEngine::Vllm, Some(&active), None, None);
+        active
+    }
+}
+
+/// The vLLM row of a Linux snapshot with `slot` as its slot.
+fn vllm_row(slot: Slot) -> Engine {
+    let readings = Readings {
+        vllm: slot,
+        ..readings(PINNED, ALL_PRESENT)
+    };
+    find(
+        &rows(EnginePlatform::LinuxX86_64, &readings),
+        EngineId::Vllm,
+        Some(EngineBackend::Rocm),
+    )
+    .clone()
+}
+
+#[test]
+fn both_memory_refusals_of_a_card_launch_reach_the_row_with_the_card_and_its_numbers() {
+    let shortage = radeon(Some(GpuMemory {
+        total_bytes: 24 * GIB,
+        available_bytes: TINY_REQUIRED - 1,
+    }));
+    let cases = [
+        (
+            shortage,
+            json!({
+                "code": "gpu_memory_shortage",
+                "device": CARD,
+                "required": TINY_REQUIRED,
+                "required_is_estimate": true,
+                "available": TINY_REQUIRED - 1,
+                "total": 24 * GIB,
+            }),
+        ),
+        (
+            radeon(None),
+            json!({ "code": "gpu_memory_unknown", "device": CARD }),
+        ),
+    ];
+    for (card, failure) in cases {
+        let fixture = Fixture::new();
+        let active = fixture.card_launch(card);
+        let slot = fixture.command(ServingEngine::Vllm, start(VLLM_MODEL, Some(vec![CARD])));
+        assert_eq!(serde_json::to_value(&slot.failure).unwrap(), failure);
+        assert_eq!(slot.process, EngineProcess::Stopped);
+        assert_eq!(slot.model, None);
+        assert_eq!(slot.served_context, None);
+        // Refused before the build is launched.
+        assert_eq!(active.launches(), 0);
+        let row = serde_json::to_value(vllm_row(slot)).unwrap();
+        assert_eq!(row["failure"], failure);
+    }
+}
+
+#[test]
+fn a_running_vllm_row_carries_the_context_its_server_reports_and_drops_it_once_stopped() {
+    let fixture = Fixture::serving(ServingEngine::Vllm);
+    let active = fixture.build(ServingEngine::Vllm, "1.0.0", 1, Behaviour::Ready);
+    fixture.write_builds(ServingEngine::Vllm, Some(&active), None, None);
+    let slot = fixture.command(ServingEngine::Vllm, start_on_cpu(VLLM_MODEL));
+    assert_eq!(slot.process, EngineProcess::Running);
+    // The fake server reports a `max_model_len` of 4096 for the name it serves.
+    assert_eq!(slot.served_context, Some(4096));
+    assert_eq!(vllm_row(slot).served_context, Some(4096));
+
+    let slot = fixture.command(ServingEngine::Vllm, EngineCommand::Stop);
+    assert_eq!(slot.process, EngineProcess::Stopped);
+    assert_eq!(slot.served_context, None);
+    assert_eq!(vllm_row(slot).served_context, None);
+}
+
+#[test]
+fn a_row_whose_server_is_replaced_carries_no_served_context_while_the_new_one_starts() {
+    let fixture = Fixture::serving(ServingEngine::Vllm);
+    let active = fixture.build(ServingEngine::Vllm, "1.0.0", 1, Behaviour::Ready);
+    fixture.write_builds(ServingEngine::Vllm, Some(&active), None, None);
+    let slot = fixture.command(ServingEngine::Vllm, start_on_cpu(VLLM_MODEL));
+    assert_eq!(slot.served_context, Some(4096));
+
+    // A staged build replaces the running server and never answers.
+    let staged = fixture.build(ServingEngine::Vllm, "2.0.0", 2, Behaviour::Silent);
+    fixture.write_builds(ServingEngine::Vllm, Some(&active), None, Some(&staged));
+    fixture
+        .send(
+            &linux(ALL_PRESENT),
+            ServingEngine::Vllm,
+            EngineBackend::Rocm,
+            start_on_cpu(VLLM_MODEL),
+        )
+        .unwrap();
+    wait_until(|| staged.launches() == 1);
+    let slot = fixture.slot(ServingEngine::Vllm);
+    assert_eq!(slot.transition, Some(EngineTransition::Starting));
+    assert_eq!(slot.served_context, None);
+    assert_eq!(vllm_row(slot).served_context, None);
+    fixture
+        .send(
+            &linux(ALL_PRESENT),
+            ServingEngine::Vllm,
+            EngineBackend::Rocm,
+            EngineCommand::Stop,
+        )
+        .unwrap();
+    fixture.settled(ServingEngine::Vllm);
 }
