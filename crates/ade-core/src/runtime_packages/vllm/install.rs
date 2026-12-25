@@ -226,7 +226,7 @@ async fn fetch(
             if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
                 remove_file(&part)?;
             }
-            if response.status() != StatusCode::OK {
+            if length > 0 || response.status() != StatusCode::OK {
                 return Err(Failure::Download);
             }
             // An origin that sends the whole file again replaces what was there.
