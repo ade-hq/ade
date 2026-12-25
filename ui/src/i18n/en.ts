@@ -1744,6 +1744,7 @@ export const en = {
       leaseHeld: `The session is held. ${appName} has not yet confirmed that the agent's previous process exited.`,
       removeConfirm:
         "Remove the role and close its tab? The client keeps the session history.",
+      lastPm: "The team will be left without a PM.",
       confirmRunning: "Interrupt the working agent?",
       restartedMeanwhile:
         "The agent was restarted while the question was open. Nothing was sent.",
@@ -3746,6 +3747,8 @@ export const en = {
       noTask: "no task",
       moreTasks: (count: number) => `and ${numbers.format(count)} more`,
       add: "Add role",
+      missingPm: "The team has no PM",
+      addPm: "Add a PM",
       manage: (name: string) => `Manage ${name}`,
       pausedAt: (time: string) => `paused since ${time}`,
       pauseHint:
@@ -3967,6 +3970,7 @@ export const en = {
 
     roleForm: {
       title: "Add role",
+      who: "Who this is in the team",
       intro:
         "A standing role works continuously in its own area. The lead starts workers as tasks come up.",
       area: "Area",

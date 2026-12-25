@@ -858,6 +858,9 @@ export function createProjectTerminals(
     terminal,
     terminals,
     roleAvailable,
+    /** The project's roles, once the live topic or this connection's list is ready. */
+    projectRoles: () =>
+      liveRoles() ?? (rolesListed() ? listedRoles() : undefined),
     /** Whether `ade` works in the project's tabs: without it no role is introduced. */
     roleControl: core.roleControl,
     roleTab,

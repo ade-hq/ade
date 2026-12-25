@@ -62,7 +62,39 @@ export function FirstTaskField(props: {
   );
 }
 
-/** Whose introduction an added role starts from. It gives the role no rights. */
+/** The role's rights and the introduction its first task starts from. */
+export function TeamRoleField(props: {
+  kind: Introduced;
+  kinds: readonly Introduced[];
+  disabled: boolean;
+  onKind: (kind: Introduced) => void;
+}) {
+  const label = strings.team.roleForm.who;
+  const id = createUniqueId();
+  const hint = createUniqueId();
+  return (
+    <div class="single-agent-field">
+      <label for={id}>{label}</label>
+      <Dropdown
+        id={id}
+        label={label}
+        value={props.kind}
+        describedBy={hint}
+        disabled={props.disabled}
+        options={props.kinds.map((value) => ({
+          value,
+          label: strings.control.sets[value],
+        }))}
+        onChange={props.onKind}
+      />
+      <p id={hint} class="role-hint">
+        {strings.control.setHints[props.kind]}
+      </p>
+    </div>
+  );
+}
+
+/** Whose introduction an added role in the wizard starts from. It gives the role no rights. */
 export function IntroductionField(props: {
   kind: AddedKind;
   disabled?: boolean;

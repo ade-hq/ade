@@ -18,6 +18,7 @@ import { ClientName } from "../clients/ClientMark";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import {
   createRoleAccount,
+  MissingPm,
   rosterTone,
   type CoreProjectRoster,
 } from "../core/CoreRoster";
@@ -239,6 +240,7 @@ export function PmCard(props: {
 
 export function CorePmCard(props: {
   roster: CoreProjectRoster;
+  onAddPm?: () => void;
   controls: ProjectTerminalActions;
   sandbox?: true;
   teamHref: string;
@@ -284,10 +286,20 @@ export function CorePmCard(props: {
       <Show
         when={pm()}
         fallback={
-          <Empty
-            title={strings.page.pm.empty}
-            text={props.roster.count() > 0 ? text.noPm : text.noTeam}
-          />
+          <Show
+            when={props.roster.missingPm() && props.onAddPm}
+            fallback={
+              <Empty
+                title={strings.page.pm.empty}
+                text={props.roster.count() > 0 ? text.noPm : text.noTeam}
+              />
+            }
+          >
+            <MissingPm
+              busy={props.controls.busy()}
+              onAdd={() => props.onAddPm?.()}
+            />
+          </Show>
         }
       >
         {(role) => (

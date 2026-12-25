@@ -802,7 +802,10 @@ for (const [language, width] of [
         const form = panel.getByRole("form", { name: "Добавить роль" });
         const typed = {
           name: form.getByRole("textbox", { name: "Название роли" }),
-          kind: form.getByRole("combobox", { name: "Вводная", exact: true }),
+          kind: form.getByRole("combobox", {
+            name: "Кто это в команде",
+            exact: true,
+          }),
           task: form.getByLabel("Первое задание", { exact: true }),
         };
         await typed.name.fill(name);
@@ -918,7 +921,10 @@ for (const [language, width] of [
         const form = panel.getByRole("form", { name: "Добавить роль" });
         const typed = {
           name: form.getByRole("textbox", { name: "Название роли" }),
-          kind: form.getByRole("combobox", { name: "Вводная", exact: true }),
+          kind: form.getByRole("combobox", {
+            name: "Кто это в команде",
+            exact: true,
+          }),
           task: form.getByLabel("Первое задание", { exact: true }),
         };
         const name = "Проверка выгрузки";

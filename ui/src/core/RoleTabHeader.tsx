@@ -141,6 +141,7 @@ import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
 import { createAnswerView, LiftHoldLink, type AnswerView } from "./parts";
 import { comesBack, comesBackLabel, comesBackNote } from "./comes-back";
 import type { RoleTask } from "./CoreRoster";
+import { onlyPm } from "./sent-role";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
@@ -2884,7 +2885,19 @@ export function RoleTabHeader(props: {
       </Show>
       <Show when={removing()}>
         <div class="core-confirm role-tab-remove">
-          <p>{text.removeConfirm}</p>
+          <p>
+            {text.removeConfirm}
+            <Show
+              when={
+                !props.single &&
+                props.controls.roleControl() &&
+                onlyPm(props.controls.projectRoles() ?? [], agent().role_id)
+              }
+            >
+              {" "}
+              {text.lastPm}
+            </Show>
+          </p>
           <button
             type="button"
             class="danger"

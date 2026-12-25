@@ -530,13 +530,6 @@ function CoreGroup(props: {
                   terminals={hand()}
                   single={single()}
                   canAdopt={controls.roleAvailable() && !single()}
-                  roleNames={roster
-                    .roles()
-                    .flatMap((role) =>
-                      role.removed_at === null
-                        ? [{ name: role.title, state: "idle" as const }]
-                        : [],
-                    )}
                 />
               </li>
             </Show>

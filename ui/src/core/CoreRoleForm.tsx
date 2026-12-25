@@ -24,10 +24,9 @@ import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
 import { strings } from "../strings";
-import { FirstTaskField, IntroductionField } from "../team/FirstMessage";
-import { firstMessage } from "../team/first-message";
+import { FirstTaskField, TeamRoleField } from "../team/FirstMessage";
+import { firstMessage, type Introduced } from "../team/first-message";
 import { RoleForm } from "../team/RoleForm";
-import type { RoleMember } from "../team/roles";
 import { clientNames } from "../terminal/agents";
 import {
   PermissionWarning,
@@ -62,7 +61,14 @@ import {
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
 import type { ErrorTexts } from "./errors";
-import { nextPress } from "./sent-role";
+import {
+  availableTeam,
+  nextPress,
+  roleChoice,
+  roleKey,
+  roleRights,
+  teamAround,
+} from "./sent-role";
 import { StartError } from "./StartError";
 import { createAnswerView, PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -111,7 +117,6 @@ export const adoptionReason = (error: unknown) =>
 
 export function CoreRoleForm(props: {
   controls: ProjectTerminalActions;
-  team: readonly RoleMember[];
   defaults?: RoleLaunchDefaults;
   single?: boolean;
   /** The surrounding roster shows the project's operation state. */
@@ -189,7 +194,16 @@ export function CoreRoleForm(props: {
   /** ADE-628: a new session of a team's role gets a first message; another one has had its own. */
   const introduces = () => !resume() && !props.single;
   const roleControl = () => props.controls.roleControl();
-  const [introduced, setIntroduced] = draft.kind;
+  const [sentKey, setSentKey] = draft.key;
+  const roles = () => props.roles ?? props.controls.projectRoles();
+  const team = () =>
+    availableTeam(sentKey(), roles() ?? [], props.controls.terminals());
+  const teamChoice = () => roleChoice(team(), draft.area[0](), draft.kind[0]());
+  const choose = (kind: Introduced) => {
+    draft.kind[1](kind);
+    if (kind === "pm" && !draft.name[0]().trim())
+      draft.name[1](strings.control.sets.pm);
+  };
   const [prompt, setPrompt] = draft.task;
   const [confirmed, setConfirmed] = createSignal(false);
   const busy = () => props.controls.busy();
@@ -382,8 +396,6 @@ export function CoreRoleForm(props: {
   );
   const accountLabel = () =>
     accounts().find((entry) => entry.id === props.defaults?.account_id)?.label;
-  // Keep the key if a start reply is lost and the owner retries this form.
-  const [sentKey, setSentKey] = draft.key;
   let heading: HTMLHeadingElement | undefined;
   onSettled(() => heading?.focus());
   // The project's other operations run on the same action, so only this form's
@@ -406,26 +418,21 @@ export function CoreRoleForm(props: {
       <RoleForm
         place="live"
         labelledBy={title}
-        team={props.team}
+        team={teamAround(sentKey(), roles() ?? [], props.controls.terminals())}
         busy={busy()}
         fixedName={props.single ? strings.terminal.role.title : undefined}
         submitLabel={submitLabel()}
         submitDisabled={
-          sandboxBlocked() || gone() || naming() || (local() && !destination())
+          sandboxBlocked() ||
+          gone() ||
+          naming() ||
+          (local() && !destination()) ||
+          (introduces() && roleControl() && !roles())
         }
         onCancel={props.onClose}
         identity={{ area: draft.area, name: draft.name }}
         onSubmit={({ area, name }) => {
           const source = resume();
-          const { key, instead } = nextPress(
-            sentKey(),
-            // A session that is taken over brings a tab of its own.
-            source || props.single ? [] : (props.roles ?? []),
-            props.controls.terminals(),
-            () => `role-${area}-${newOpId()}`,
-          );
-          // Until the earlier role is removed, the form stays with its key.
-          if (!instead) setSentKey(key);
           if (source && !confirmed()) return;
           if (local() && !destination()) return;
           // A pause that came during the press is drawn after it.
@@ -446,12 +453,25 @@ export function CoreRoleForm(props: {
           }
           const chosenModel = byPlan() ? "" : named.model().trim();
           const chosenEffort = byPlan() ? "" : named.effort();
+          const kind = teamChoice().kind;
+          const controlled = introduces() && roleControl();
+          const generated = () => `role-${area}-${newOpId()}`;
+          const { key, instead } = nextPress(
+            sentKey(),
+            // A session that is taken over brings a tab of its own.
+            source || props.single ? [] : (roles() ?? []),
+            props.controls.terminals(),
+            () => (controlled ? roleKey(kind, team(), generated) : generated()),
+          );
+          // Keep the sent key on a lost reply. A replacement takes it only after removal.
+          if (!instead) setSentKey(key);
           answer.pressed();
           props.controls.mutateRole(
             "agent.start",
             {
               project_id: props.controls.projectId(),
               role: { key: props.single ? "agent" : key, title: name },
+              ...(controlled ? roleRights(key, kind) : {}),
               client: startClient(),
               ...(!local() && picked() && planMode() !== "none"
                 ? { client_chosen: true }
@@ -482,7 +502,7 @@ export function CoreRoleForm(props: {
                       ? { managed: true }
                       : {}),
                     ...(introduces()
-                      ? firstMessage(introduced(), prompt(), roleControl())
+                      ? firstMessage(kind, prompt(), roleControl())
                       : {}),
                   }),
             },
@@ -723,14 +743,15 @@ export function CoreRoleForm(props: {
           </Show>
           <Show when={introduces()}>
             <Show when={roleControl()}>
-              <IntroductionField
-                kind={introduced()}
+              <TeamRoleField
+                kind={teamChoice().kind}
+                kinds={teamChoice().kinds}
                 disabled={busy()}
-                onKind={setIntroduced}
+                onKind={choose}
               />
             </Show>
             <FirstTaskField
-              kind={introduced()}
+              kind={teamChoice().kind}
               control={roleControl()}
               prompt={prompt()}
               hint={live.firstTaskNow}

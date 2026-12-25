@@ -1,0 +1,82 @@
+import { expect, test } from "vitest";
+import {
+  availableTeam,
+  nextPress,
+  onlyPm,
+  roleChoice,
+  roleKey,
+  roleRights,
+} from "./sent-role";
+import { createRoleDraft } from "./start-draft";
+import type { Common_Terminal } from "../ipc/wire.generated";
+
+const pm = { id: "p", key: "pm", removed_at: null };
+const lead = { id: "l", key: "lead", removed_at: null };
+const generated = () => "role-development-new";
+
+test("a demoted PM still holds the key but leaves the set free", () => {
+  const team = [
+    {
+      ...pm,
+      control: {
+        set: "worker" as const,
+        started_by: { kind: "owner" as const },
+        keep: null,
+        launch: null,
+      },
+    },
+  ];
+  expect(roleChoice(team, "other", "pm").kind).toBe("pm");
+  const key = roleKey("pm", team, generated);
+  expect(key).toBe("role-development-new");
+  expect(roleRights(key, "pm")).toEqual({ control: { set: "pm" } });
+});
+
+test("removed roles give up both keys and sets", () => {
+  const removed = [pm, lead].map((role) => ({
+    ...role,
+    removed_at: "2026-12-26T00:00:00Z",
+  }));
+  const team = availableTeam(undefined, removed, []);
+  expect(roleChoice(team, "development", undefined)).toEqual({
+    kinds: ["pm", "lead", "worker", "reviewer"],
+    kind: "lead",
+  });
+  expect(roleKey("pm", team, generated)).toBe("pm");
+  expect(roleKey("lead", team, generated)).toBe("lead");
+});
+
+test("two PMs leave a PM after either removal", () => {
+  const team = [pm, { ...pm, id: "second" }];
+  expect(onlyPm(team, pm.id)).toBe(false);
+  expect(onlyPm([pm], pm.id)).toBe(true);
+  expect(onlyPm([pm], lead.id)).toBe(false);
+});
+
+test("an unanswered press keeps its key even if the choice changes", () => {
+  const draft = createRoleDraft({ key: "pm", kind: "pm" });
+  draft.kind[1]("reviewer");
+  const next = nextPress(draft.key[0](), [], [], generated);
+  expect(next).toEqual({ key: "pm" });
+  expect(roleRights(next.key, draft.kind[0]()!)).toEqual({
+    control: { set: "reviewer" },
+  });
+});
+
+test("a failed lead can be replaced by a worker, then the lead key is free", () => {
+  const tabs = [
+    {
+      agent: { role_id: lead.id },
+      generation: 1,
+      state: "exited",
+      exit: { reason: "spawn_failed" },
+    },
+  ] as unknown as Common_Terminal[];
+  const team = availableTeam("lead", [lead], tabs);
+  const next = nextPress("lead", [lead], tabs, () =>
+    roleKey("worker", team, generated),
+  );
+  expect(next).toEqual({ key: "role-development-new", instead: lead.id });
+  expect(roleRights(next.key, "worker")).toEqual({});
+  expect(roleKey("lead", team, generated)).toBe("lead");
+});

@@ -55,6 +55,7 @@ const text = strings.overview;
 
 interface CoreOverviewTeam {
   roster: CoreProjectRoster;
+  addPm?: () => void;
   controls: ProjectTerminalActions;
   openTerminal(id: string, view: "terminal" | "dialogue"): void;
 }
@@ -179,6 +180,7 @@ function Blocks(props: {
           <CorePmCard
             roster={props.coreTeam.roster}
             controls={props.coreTeam.controls}
+            onAddPm={props.coreTeam.addPm}
             sandbox={props.project.sandbox}
             onTerminal={props.coreTeam.openTerminal}
             teamHref={props.links.tabHref("agents")}

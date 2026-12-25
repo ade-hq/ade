@@ -1748,6 +1748,7 @@ export const ru: typeof en = {
       leaseHeld: `Сессия занята. ${appName} ещё не убедился, что прежний процесс агента завершён.`,
       removeConfirm:
         "Удалить роль и закрыть её вкладку? История сессий сохранится у клиента.",
+      lastPm: "Команда останется без ПМ.",
       confirmRunning: "Прервать работу агента?",
       restartedMeanwhile:
         "Пока вопрос был открыт, агента перезапустили. Ничего не отправлено.",
@@ -3790,6 +3791,8 @@ export const ru: typeof en = {
       noTask: "нет задачи",
       moreTasks: (count: number) => `и ещё ${numbers.format(count)}`,
       add: "Добавить роль",
+      missingPm: "В команде нет ПМ",
+      addPm: "Добавить ПМ",
       manage: (name: string) => `Управление ролью «${name}»`,
       pausedAt: (time: string) => `на паузе с ${time}`,
       pauseHint:
@@ -4013,6 +4016,7 @@ export const ru: typeof en = {
     /** The one form for a standing role: the «Агенты» tab and the wizard. */
     roleForm: {
       title: "Добавить роль",
+      who: "Кто это в команде",
       intro:
         "Постоянная роль работает всё время и ведёт свою область. Воркеров для задач по-прежнему запускает лид: их сюда добавлять не нужно.",
       area: "Область",

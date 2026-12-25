@@ -1982,6 +1982,19 @@
   margin-inline-start: auto;
 }
 
+.missing-pm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.missing-pm p {
+  margin: 0;
+}
+
 .core-role-form {
   border: 1px solid var(--glass-edge);
   border-radius: var(--radius);

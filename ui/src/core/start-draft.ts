@@ -15,7 +15,7 @@ import type {
   Terminals_PastSession,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import type { AddedKind } from "../team/first-message";
+import type { Introduced } from "../team/first-message";
 import type { RoleArea } from "../team/team-source";
 import type { RoleLanguage } from "./answer-language";
 
@@ -113,7 +113,8 @@ type RoleValues = {
   permission: Common_RolePermission | undefined;
   managed: boolean;
   named: ModelNames | undefined;
-  kind: AddedKind;
+  /** A manual pick. Without one, the area and the current team decide. */
+  kind: Introduced | undefined;
   task: string | null;
 };
 
@@ -130,7 +131,7 @@ const newRole: RoleValues = {
   permission: undefined,
   managed: false,
   named: undefined,
-  kind: "worker",
+  kind: undefined,
   task: null,
 };
 

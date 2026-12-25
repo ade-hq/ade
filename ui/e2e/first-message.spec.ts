@@ -31,7 +31,7 @@ const labels = {
     name: "Название роли",
     role: "Верстальщик",
     task: "Первое задание",
-    introduction: "Вводная",
+    introduction: "Кто это в команде",
     worker: "Исполнитель",
     reviewer: "Ревьюер",
     start: "Запустить",
@@ -47,7 +47,7 @@ const labels = {
     name: "Role name",
     role: "Layout",
     task: "First assignment",
-    introduction: "Introduction",
+    introduction: "Who this is in the team",
     worker: "Worker",
     reviewer: "Reviewer",
     start: "Start",
@@ -220,7 +220,10 @@ test.describe("the rules of the first message", () => {
       await expect(role.task).toHaveValue(russian.worker);
       await role.choose(text.reviewer);
       await expect(role.task).toHaveValue(russian.reviewer);
-      expect(await role.start()).toEqual(request("ru", russian.reviewer));
+      expect(await role.start()).toEqual({
+        ...request("ru", russian.reviewer),
+        control: { set: "reviewer" },
+      });
     },
   );
 
@@ -233,7 +236,10 @@ test.describe("the rules of the first message", () => {
       await role.choose(text.reviewer);
       await expect(role.task).toHaveValue(`${own}\n`);
       await expect(role.task).toHaveAccessibleDescription(text.answers);
-      expect(await role.start()).toEqual(request("ru", own));
+      expect(await role.start()).toEqual({
+        ...request("ru", own),
+        control: { set: "reviewer" },
+      });
     },
   );
 
@@ -246,7 +252,10 @@ test.describe("the rules of the first message", () => {
       await role.choose(text.reviewer);
       await expect(role.task).toHaveValue("");
       await expect(role.task).toHaveAccessibleDescription(text.waits);
-      expect(await role.start()).toEqual(request("ru"));
+      expect(await role.start()).toEqual({
+        ...request("ru"),
+        control: { set: "reviewer" },
+      });
     },
   );
 
