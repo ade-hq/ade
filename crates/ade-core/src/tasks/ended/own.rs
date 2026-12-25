@@ -395,19 +395,8 @@ fn cleared(
     task: &str,
     assignment: &str,
 ) -> Result<Option<TaskWorkerEnded>, StoreError> {
-    let newest = TaskEventsArgs {
-        task_id: task.into(),
-        before_n: None,
-        limit: None,
-    };
     Ok(store
-        .task_events(&newest)?
-        .events
-        .into_iter()
-        .find(|event| {
-            event.kind == TaskEventKind::SessionChanged
-                && event.data.assignment_id.as_deref() == Some(assignment)
-        })
+        .last_session_change(task, assignment)?
         .and_then(|event| event.data.worker_ended))
 }
 
@@ -457,7 +446,7 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
     ) else {
         return Ok(());
     };
-    // A wait for a sign-in has no time, so the record of the stop promises none.
+    // A wait for a sign-in has no time and promises no return, so the record of the stop has neither.
     let timeless = waits_for_sign_in(store, &role, row.generation).map_err(|_| internal())?;
     let until = next_reset(store, &role, row.generation).map_err(|_| internal())?;
     if until.is_none() && !timeless {
@@ -481,7 +470,7 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
             let ended = one.worker_ended.as_ref().filter(|_| mine)?;
             let passed = ended.until.as_deref().and_then(|until| millis(until).ok());
             let follows = match passed {
-                _ if timeless => passed.is_some(),
+                _ if timeless => passed.is_some() || promises(ended),
                 Some(passed) => ended.reason == TaskWorkerEndedReason::GateStop && passed <= now(),
                 // One without a time lost it to a try that failed or to a wait for a sign-in. A
                 // limit of the vendor's own takes it back after the latter: without a time its
@@ -498,13 +487,39 @@ fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<
         let Some((assignment, previous)) = told else {
             continue;
         };
+        // What the wait for a sign-in took comes back with the time.
+        let goes_on = match previous.reason {
+            TaskWorkerEndedReason::GateStop | TaskWorkerEndedReason::AtLimit if timeless => None,
+            TaskWorkerEndedReason::GateStop | TaskWorkerEndedReason::AtLimit if signed_in_again => {
+                let ended = store
+                    .generation(terminal, row.generation)
+                    .map_err(|_| internal())?;
+                match ended {
+                    Some(ended) => duty::brings_back(store, &role, &ended)
+                        .map_err(|_| internal())?
+                        .then_some(true),
+                    None => previous.goes_on,
+                }
+            }
+            _ => previous.goes_on,
+        };
         let ended = TaskWorkerEnded {
             until: until.clone(),
+            goes_on,
             ..previous.clone()
         };
         write(service, store, &task, assignment, Some(ended))?;
     }
     Ok(())
+}
+
+/// Whether the record says that adehq brings the agent back from a bound or a limit.
+fn promises(ended: &TaskWorkerEnded) -> bool {
+    ended.goes_on == Some(true)
+        && matches!(
+            ended.reason,
+            TaskWorkerEndedReason::GateStop | TaskWorkerEndedReason::AtLimit
+        )
 }
 
 /// What follows a stop of the core's own, from the same sources as the record of that stop. An agent
@@ -557,8 +572,10 @@ pub(crate) fn after_stop(
             until: way.until,
         });
     }
+    // While the recovery waits for a sign-in no return is promised, as in the record.
+    let waits = waits_for_sign_in(store, &role, row.generation)?;
     let goes_on = match store.generation(terminal, row.generation)? {
-        Some(ended) if !own.as_ref().is_some_and(|own| own.no_client) => {
+        Some(ended) if !waits && !own.as_ref().is_some_and(|own| own.no_client) => {
             duty::brings_back(store, &role, &ended)?
         }
         _ => false,

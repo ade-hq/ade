@@ -89,7 +89,7 @@ impl Answer {
 }
 
 /// Why Claude Code is never asked in this folder, whoever is signed in there.
-pub(super) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
+pub(crate) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     let managed = Path::new(match host_os() {
         HostOs::Linux => "/etc/claude-code",
         HostOs::Macos => "/Library/Application Support/ClaudeCode",

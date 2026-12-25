@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use crate::accounts::moves::BillingCheck;
 use crate::{
+    accounts::gate,
     pick::{
         self, Candidate, CapacityBlock, Decision, Effort, Hold, Inputs, Kind, OVERLOADED, Profile,
         Selection, Snapshot,
@@ -12,11 +13,12 @@ use crate::{
         AccountRecord, AccountStay, TerminalRecord,
         account_plan::{AccountPlanSource, EffectiveAccountPlan},
     },
+    supervisor::duty,
     wire::{
         accounts::{
-            AccountBinding, AccountClient, AccountKind, AccountMoveBlocked, AccountMoveEvidence,
-            AccountMoveSkip, LimitVerdict, MoveSignal, MoveSkipReason, ResolveArgs,
-            parse_limit_timestamp,
+            AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
+            AccountMoveEvidence, AccountMoveSkip, AccountPlanGate, LimitVerdict, MoveSignal,
+            MoveSkipReason, ResolveArgs, parse_limit_timestamp,
         },
         agents::AdapterRole,
         common::{Principal, PrincipalKind},
@@ -112,7 +114,6 @@ pub(super) fn source_blocked(
     project: &str,
     account: &str,
 ) -> Result<bool> {
-    use crate::accounts::gate;
     let Some(plan) = read(store, project)?.filter(|plan| plan.plan.auto_move) else {
         return Ok(false);
     };
@@ -181,6 +182,46 @@ struct Criteria {
     inputs: Inputs,
     models: Vec<AccountModels>,
     excluded: BTreeSet<String>,
+    proven: Option<Proven>,
+}
+
+/// An account that nobody can ask and whose reset is proven by time, for the one choice that
+/// follows that proof (recovery.md, "Limits and resets").
+struct Proven {
+    account: String,
+    /// When its stored reading was taken. A newer one says what holds, and then this is not used.
+    read_at: Option<String>,
+    /// That reading as it stands after the reset. It is never stored.
+    reading: Option<AccountLimitReading>,
+}
+
+impl Proven {
+    fn of(service: &Service, store: &Store, account: String) -> Result<Option<Self>> {
+        let Some(row) = store.account(&account).map_err(store_failure)? else {
+            return Ok(None);
+        };
+        let after = duty::as_after_reset(&service.accounts.limits, &row, now());
+        Ok(Some(Self {
+            account,
+            read_at: row.account.limits.map(|reading| reading.read_at),
+            reading: after.account.limits,
+        }))
+    }
+
+    /// Nobody has read the account since that reset: the choice history shows it without a number.
+    fn unnumbered(&self, decision: &mut Decision) {
+        let account = Some(self.account.as_str());
+        for row in &mut decision.candidates {
+            if row.account_id.as_deref() == account {
+                row.windows.clear();
+                row.read_at = None;
+                row.gates.clear();
+                row.pace.clear();
+                row.reserve = None;
+                row.week_spare = None;
+            }
+        }
+    }
 }
 
 pub(super) struct Pick {
@@ -232,7 +273,31 @@ impl Criteria {
         admitted_at: Option<i64>,
         own_account: Option<&str>,
     ) -> Result<Decision> {
+        let (at, fresh_ms) = (inputs.at, inputs.fresh_ms);
         let mut snapshot = Snapshot::read(store, inputs).map_err(store_failure)?;
+        if let Some(proven) = &self.proven
+            && let Some(account) = snapshot
+                .accounts
+                .iter_mut()
+                .find(|row| row.id == proven.account)
+            && let Some(mut row) = store.account(&proven.account).map_err(store_failure)?
+            && row.account.limits.as_ref().map(|reading| &reading.read_at)
+                == proven.read_at.as_ref()
+        {
+            row.account.limits.clone_from(&proven.reading);
+            let project = Some(self.request.project_id.as_str());
+            account.gates = gate::checks(store, &row, project, at, fresh_ms)
+                .map_err(store_failure)?
+                .into_iter()
+                .map(|check| AccountPlanGate {
+                    kind: check.kind,
+                    limit_percent: Some(check.limit),
+                    gate: check.gate,
+                    vendor_percent: None,
+                })
+                .collect();
+            account.reading = row.account.limits;
+        }
         if let Some(at) = admitted_at
             && let Some(account) = snapshot
                 .accounts
@@ -1051,10 +1116,26 @@ pub(super) fn choose(
     cwd: &Path,
     (excluded, asked): (BTreeSet<String>, Option<Asked>),
 ) -> Result<Pick> {
+    let choice = (excluded, asked, None);
+    choose_after_reset(service, db, plan, request, review, cwd, choice)
+}
+
+/// The same, where `proven` is an account whose reset is proven by time: it is judged as it stands
+/// after that reset (`duty::as_after_reset`).
+pub(super) fn choose_after_reset(
+    service: &Service,
+    db: &SharedStore,
+    plan: EffectiveAccountPlan,
+    request: pick::Request,
+    review: Option<pick::ReviewInput>,
+    cwd: &Path,
+    (excluded, asked, proven): (BTreeSet<String>, Option<Asked>, Option<&str>),
+) -> Result<Pick> {
     let scan = Scan {
         excluded,
         refresh: true,
         own: None,
+        proven: proven.map(str::to_owned),
     };
     choose_with(service, db, plan, request, review, cwd, (scan, asked))
 }
@@ -1069,15 +1150,22 @@ fn choose_with(
     (mut scan, asked): (Scan, Option<Asked>),
 ) -> Result<Pick> {
     let own = scan.own.take();
+    let proven = scan.proven.take();
     let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
     let mut store = db.lock().expect("store poisoned");
+    if let Some(account) = proven {
+        criteria.proven = Proven::of(service, &store, account)?;
+    }
     if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
         return Err(changed());
     }
     let inputs = criteria.inputs_now(&store)?;
     (criteria.inputs.capacity_blocks).clone_from(&inputs.capacity_blocks);
     let decision = criteria.evaluate(&store, &policy, inputs, None, None)?;
-    let made = Made::now(&store, &criteria, decision, asked)?;
+    let mut made = Made::now(&store, &criteria, decision, asked)?;
+    if let Some(proven) = &criteria.proven {
+        proven.unnumbered(&mut made.decision);
+    }
     let decision = &made.decision;
     match &decision.outcome {
         pick::Outcome::Selected(selected) => {
@@ -1103,6 +1191,7 @@ struct Scan {
     excluded: BTreeSet<String>,
     refresh: bool,
     own: Option<OwnAccount>,
+    proven: Option<String>,
 }
 
 /// The session's own account, which has no room. The choice of another one leaves it out, so a
@@ -1656,6 +1745,7 @@ pub(crate) fn preview(
         excluded: active_id.into_iter().map(str::to_owned).collect(),
         refresh: false,
         own: None,
+        proven: None,
     };
     let (policy, criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
     let store = db.lock().expect("store poisoned");
@@ -1924,6 +2014,7 @@ pub(super) fn start_hint(
             excluded: BTreeSet::new(),
             refresh: false,
             own: None,
+            proven: None,
         },
     )?;
     let store = db.lock().expect("store poisoned");

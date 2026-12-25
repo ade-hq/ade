@@ -93,6 +93,7 @@ async fn a_try_that_fails_while_the_left_account_is_signed_out_leaves_no_time_in
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_left_accounts_sign_in_is_unknown_still_waits_for_its_reading() {
     let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    can_be_asked(&pair.first);
     works_again(&core);
     past_reset(&core, reset, || says(&core, &pair.first, "unknown")).await;
     waits_because(&core, "reading").await;

@@ -131,6 +131,8 @@ pub(in crate::pty::lifecycle) struct Admission {
     line: bool,
     /// Only numbers of an unknown time show room (accounts.md 4.4).
     undated: bool,
+    /// Nobody can ask the account, and its announced reset is the proof (`duty::reset_proof`).
+    by_time: bool,
 }
 
 struct ExactResume {
@@ -328,6 +330,15 @@ impl Admission {
         Ok(())
     }
 
+    /// The record as this launch judges it.
+    fn judged(&self, service: &Service, account: &AccountRecord) -> AccountRecord {
+        if self.by_time {
+            duty::as_after_reset(&service.accounts.limits, account, now())
+        } else {
+            account.clone()
+        }
+    }
+
     fn check_account(&self, service: &Service, store: &Store) -> Result<AccountRecord> {
         let account = store
             .account(&self.account_id)
@@ -339,6 +350,7 @@ impl Admission {
         if route_key(&account) != self.route {
             return Err(refused("account"));
         }
+        let account = self.judged(service, &account);
         let verdict = match self.purpose {
             Purpose::Start => service.start_verdict(&account),
             Purpose::Move => service.recovery_verdict(&account),
@@ -363,6 +375,7 @@ impl Admission {
         project: Option<&str>,
     ) -> Result<Option<Failure>> {
         let fresh_ms = service.accounts.limits.fresh_ms;
+        let account = &self.judged(service, account);
         if self.undated {
             gate::undated_refusal(store, account, project, now(), fresh_ms)
         } else {
@@ -852,9 +865,29 @@ impl Manager {
             heard.open = Some(Question::Limits(account.account.id.clone()));
             return Ok(Attempt::busy(source));
         }
+        // Nobody can ask this account: once the reset that was announced for it has passed, that
+        // time is the proof, and the record is judged as it stands after it.
+        let by_time = {
+            let db = store.lock().expect("store poisoned");
+            let awaited =
+                duty::awaited_reset(service, &db, episode, &account).map_err(store_failure)?;
+            match awaited {
+                Some(since) => matches!(
+                    duty::reset_proof(service, &db, episode, &account.account.id, since)
+                        .map_err(store_failure)?,
+                    duty::ResetProof::Time { .. }
+                ),
+                None => false,
+            }
+        };
+        let account = if by_time {
+            duty::as_after_reset(&service.accounts.limits, &account, now())
+        } else {
+            account
+        };
         // The vendor's reset the ended generation recorded with its limit
         // schedules the check when the reading names none; only a reading
-        // with room admits (recovery.md, account eligibility).
+        // with room, or that time, admits (recovery.md, account eligibility).
         let recorded_reset = store
             .lock()
             .expect("store poisoned")
@@ -1024,6 +1057,7 @@ impl Manager {
             route,
             line: line.is_some(),
             undated,
+            by_time,
         });
         let receipt = duty.map(|(_, receipt)| {
             role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
@@ -1144,10 +1178,15 @@ impl Manager {
             let request = managed_plan::successor(&db, &exact.role, kind, &exact.source)?;
             (asked, request)
         };
+        // The account that a move left, where nobody can ask it and its reset is proven by time.
+        let by_time = {
+            let db = store.lock().expect("store poisoned");
+            duty::left_proven_by_time(service, &db, episode).map_err(store_failure)?
+        };
         let mut unanswered = false;
         let mut fetch = managed_package::Fetch::default();
         loop {
-            let pick = match managed_plan::choose(
+            let pick = match managed_plan::choose_after_reset(
                 service,
                 store,
                 plan.clone(),
@@ -1155,6 +1194,7 @@ impl Manager {
                 review.clone(),
                 exact.location.cwd.as_path(),
                 (excluded.clone(), Some(asked.clone())),
+                by_time.as_deref(),
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
@@ -1203,6 +1243,7 @@ impl Manager {
                 Err(cause) if managed_plan::held_since_choice(&cause) => continue,
                 checked => checked?,
             };
+            let proven = by_time.as_deref() == Some(account.account.id.as_str());
             let admission = Admission {
                 episode: episode.clone(),
                 op_id: op_id.into(),
@@ -1213,6 +1254,7 @@ impl Manager {
                 route: route_key(&account),
                 line: false,
                 undated: false,
+                by_time: proven,
             };
             let resume =
                 if exact.resume_supported && pick.selected.tuple.client == exact.binding.client {
@@ -1257,6 +1299,7 @@ impl Manager {
                                 route: route_key(&account),
                                 line: false,
                                 undated: false,
+                                by_time: proven,
                             }),
                             recovery_receipt: duty.map(|(_, receipt)| receipt),
                             recovery_op_id: Some(op_id),

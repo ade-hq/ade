@@ -21,13 +21,13 @@ use super::{
     now,
 };
 use crate::{
-    accounts::gate,
+    accounts::{claude_usage, gate, limits},
     ipc::receipts::Receipt,
     pick::CAPACITY_BLOCK_MS,
     pty::{RecoveryAttempt as Attempt, SESSION_OPEN},
     store::{
-        AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord, HistoryRow,
-        RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
+        AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
+        HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
     tasks::ended::{account_follows, failed_try, reset_follows},
     wire::{
@@ -1136,8 +1136,184 @@ fn room_since(
     episode: &Episode,
     bound: &LeftBound,
 ) -> Result<bool> {
-    let read = read_since(service, store, episode, &bound.account, bound.reset)?;
-    Ok(read.is_some_and(|read| !read.full))
+    Ok(
+        match reset_proof(service, store, episode, &bound.account, bound.reset)? {
+            ResetProof::Reading(read) => !read.full,
+            ResetProof::Time { .. } => true,
+            ResetProof::Not => false,
+        },
+    )
+}
+
+/// Whether the reset of an account that was awaited for `since` is proven by now.
+pub(crate) enum ResetProof {
+    /// A reading taken since then shows what holds now, and it alone decides.
+    Reading(Since),
+    /// Nobody can ask the account for its limits, and the time has passed.
+    Time {
+        /// The client named that time. Else adehq worked it out from the length of the window.
+        #[allow(
+            dead_code,
+            reason = "ADE-858 goes on only by a time that the client announced"
+        )]
+        announced: bool,
+    },
+    Not,
+}
+
+/// The one place that decides it. An account that can be asked proves a reset by a reading. One that
+/// cannot proves it by the time: signed in, nothing read since, and no try on it begun since.
+pub(crate) fn reset_proof(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+    account: &str,
+    since: i64,
+) -> Result<ResetProof> {
+    if let Some(read) = read_since(service, store, episode, account, since)? {
+        return Ok(ResetProof::Reading(read));
+    }
+    let Some(row) = store.account(account)? else {
+        return Ok(ResetProof::Not);
+    };
+    let reading = row.account.limits.as_ref();
+    let read_after = reading
+        .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+        .is_some_and(|at| at >= since);
+    if since > now()
+        || read_after
+        || row.account.client != AccountClient::ClaudeCode
+        || row.account.sign_in.state != SignInState::SignedIn
+        || !cannot_be_asked(&row)
+        || tried_since(store, episode, account, since)?
+    {
+        return Ok(ResetProof::Not);
+    }
+    let named = |at: Option<&str>| at.is_some_and(|at| parse_limit_timestamp(at) == Some(since));
+    let mark = store.recovery_mark(&episode.terminal_id, episode.generation)?;
+    let announced = mark.resets_at == Some(since)
+        || reading.is_some_and(|reading| {
+            let mut windows = reading.windows.iter();
+            windows.any(|window| named(window.resets_at.as_deref()))
+        });
+    Ok(ResetProof::Time { announced })
+}
+
+/// Test builds only. The accounts for which a case says that Claude Code can be asked for their
+/// limits where it never is, as on Windows: the cases of a wait for a reading are about code that
+/// every system runs.
+#[cfg(test)]
+pub(crate) static ASKABLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn cannot_be_asked(row: &AccountRecord) -> bool {
+    #[cfg(test)]
+    if ASKABLE
+        .lock()
+        .expect("askable accounts poisoned")
+        .contains(&row.account.id)
+    {
+        return false;
+    }
+    claude_usage::unaskable(row).is_some()
+}
+
+/// Whether a start of this agent on the account has begun since `since`.
+fn tried_since(store: &Store, episode: &Episode, account: &str, since: i64) -> Result<bool> {
+    let terminal = &episode.terminal_id;
+    for n in (1..=episode.current_generation).rev() {
+        let Some(launched) = store.generation(terminal, n)? else {
+            continue;
+        };
+        if launched.started_at < since {
+            break;
+        }
+        let ran = store.claude_account(terminal, n)?;
+        if ran.is_some_and(|ran| ran.account_id == account) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The reset that the agent awaits on its own account: of the closed windows of the stored reading,
+/// else of the limit or of the stop on record.
+pub(crate) fn awaited_reset(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+    row: &AccountRecord,
+) -> Result<Option<i64>> {
+    let reading = row.account.limits.as_ref();
+    let closed = reading.and_then(|reading| service.accounts.limits.closed_until(reading));
+    if closed.is_some() {
+        return Ok(closed);
+    }
+    let terminal = &episode.terminal_id;
+    let mark = store.recovery_mark(terminal, episode.generation)?.resets_at;
+    if mark.is_some() {
+        return Ok(mark);
+    }
+    Ok(store
+        .claude_generation(terminal, episode.generation)?
+        .and_then(|adapter| adapter.binding.gate_stop)
+        .and_then(|stop| stop.resets_at)
+        .and_then(|at| parse_limit_timestamp(&at)))
+}
+
+/// The account that a move left, where nobody can ask it and its reset is proven by time: the choice
+/// of another account takes it as it stands after that time.
+pub(crate) fn left_proven_by_time(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+) -> Result<Option<String>> {
+    let Some(bound) = left_bound(store, episode)? else {
+        return Ok(None);
+    };
+    // After a try that met the limit again, the reset that the recovery waits for on that account.
+    let since = episode
+        .wait_due_at
+        .filter(|_| episode.account_id.as_deref() == Some(bound.account.as_str()))
+        .unwrap_or(bound.reset);
+    let proof = reset_proof(service, store, episode, &bound.account, since)?;
+    Ok(matches!(proof, ResetProof::Time { .. }).then_some(bound.account))
+}
+
+/// The account's record as it stands after the announced time: a window whose end has passed is
+/// empty, and its next end is a whole length later. It serves one admission and the choice of it,
+/// and is never stored as a reading.
+pub(crate) fn as_after_reset(
+    limits: &limits::Policy,
+    row: &AccountRecord,
+    at: i64,
+) -> AccountRecord {
+    let mut row = row.clone();
+    let Some(reading) = row.account.limits.take() else {
+        return row;
+    };
+    let read = parse_limit_timestamp(&reading.read_at);
+    let windows = reading
+        .windows
+        .into_iter()
+        .map(|mut window| {
+            let length = gate::length_ms(&window).filter(|length| *length > 0);
+            let end = match window.resets_at.as_deref() {
+                Some(reset) => parse_limit_timestamp(reset),
+                None => read
+                    .zip(length)
+                    .map(|(read, length)| read.saturating_add(length)),
+            };
+            if let Some(end) = end.filter(|end| *end <= at) {
+                window.used_percent = Some(serde_json::Number::from(0_u8));
+                window.reached = false;
+                window.resets_at =
+                    length.map(|length| super::timestamp(end + ((at - end) / length + 1) * length));
+            }
+            window
+        })
+        .collect();
+    row.account.limits = Some(limits.reading(reading.source, windows, !reading.incomplete, at));
+    row
 }
 
 /// The reset of the account that a move left, if a reading has proven it by now.
@@ -1153,7 +1329,7 @@ pub(crate) fn proven_reset(
 }
 
 /// What a reading says of an account that a move left.
-struct Since {
+pub(crate) struct Since {
     /// It takes no start: the vendor's limit, or a bound of the person's, is reached.
     full: bool,
     /// When it takes one again, if all that is reached says when.
@@ -1233,8 +1409,10 @@ pub(crate) fn kept_try_waits(
     if behind > now() {
         return Ok(Some(("limit", Some(behind))));
     }
-    let Some(read) = read_since(service, store, episode, &bound.account, behind)? else {
-        return Ok(Some(("reading", Some(behind))));
+    let read = match reset_proof(service, store, episode, &bound.account, behind)? {
+        ResetProof::Reading(read) => read,
+        ResetProof::Time { .. } => return Ok(None),
+        ResetProof::Not => return Ok(Some(("reading", Some(behind)))),
     };
     let began = store
         .generation(&episode.terminal_id, episode.current_generation)?
