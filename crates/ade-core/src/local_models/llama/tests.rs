@@ -971,6 +971,8 @@ async fn pending_vulkan_row_reports_the_failed_update_and_can_still_run_and_roll
     command(&registry, &platform, start());
     wait_for(&registry, |view| running(view, "b1")).await;
     assert_eq!(row(&registry).process, EngineProcess::Running);
+    command(&registry, &platform, LlamaCommand::Stop);
+    stopped_model(&registry).await;
     install(&mut registry, &platform, package("b2", "b2").await).await;
     command(&registry, &platform, activate());
     wait_for(&registry, |view| running(view, "b2")).await;
@@ -982,7 +984,11 @@ async fn pending_vulkan_row_reports_the_failed_update_and_can_still_run_and_roll
         },
     );
     wait_for(&registry, |view| running(view, "b1")).await;
+    command(&registry, &platform, LlamaCommand::Stop);
+    stopped_model(&registry).await;
     install(&mut registry, &platform, package("b3", "wrong").await).await;
+    command(&registry, &platform, start());
+    wait_for(&registry, |view| running(view, "b1")).await;
     command(&registry, &platform, activate());
     wait_for(&registry, |view| {
         view.runtime.failure == Some(Failure::Readiness)
