@@ -118,7 +118,11 @@ function RowMetadata(props: { row: EngineRow; brief?: boolean }) {
     <p class="local-models-metadata muted">
       <span>{text.platforms[props.row.platform]}</span>
       <span data-install={props.row.install}>
-        {text.install[props.row.install]}
+        {props.row.install === "staged" &&
+        props.row.version &&
+        props.row.failure
+          ? text.updateFailed
+          : text.install[props.row.install]}
       </span>
       <Show when={!props.brief && props.row.version}>
         {(version) => <span data-version="">{text.version(version())}</span>}
@@ -215,22 +219,6 @@ function EngineItem(props: {
         ? catalogueEngine[engine]
         : undefined;
     return (props.models ?? []).filter((model) => model.engine === name);
-  };
-  // A row that is not verified on a GPU and has no CPU path offers no
-  // install or run yet; one line says why (ADE-24, ADE-652).
-  const waitsForGpu = () => {
-    const now = offer();
-    return (
-      props.act !== undefined &&
-      props.row.backend !== null &&
-      props.row.refusal === null &&
-      props.row.gpu !== "verified" &&
-      !props.row.cpu_fallback &&
-      props.row.install !== "installing" &&
-      !props.row.transition &&
-      !installRunning(props.row.progress) &&
-      !(now.install || now.run || now.cancel || now.stop)
-    );
   };
   const [chosen, choose] = createSignal<string>();
   const model = () => chosen() ?? props.row.model ?? options()[0]?.name;
@@ -360,11 +348,6 @@ function EngineItem(props: {
         </Show>
       </div>
       <RowRefusal row={props.row} />
-      <Show when={waitsForGpu()}>
-        <p class="muted" data-gpu-wait="">
-          {text.gpuWait}
-        </p>
-      </Show>
       <Show when={props.row.placement}>
         {(placement) => (
           <>

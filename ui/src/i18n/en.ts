@@ -4890,7 +4890,7 @@ export const en = {
       cpuOnly: "CPU only",
       gpu: {
         none: "No GPU",
-        verification_pending: "Not verified on a GPU yet",
+        verification_pending: "Not yet tested on this card",
         verified: "Verified on the GPU",
       },
       refusals: {
@@ -4916,9 +4916,8 @@ export const en = {
       requested: (placement: string) => `Chosen: ${placement}`,
       effective: (placement: string) => `Now: ${placement}`,
       placement: (placement: string) => `Device: ${placement}`,
-      gpuWait:
-        "You cannot install or run it yet: the adehq developers have not checked this engine on a GPU.",
       modelLabel: "Model",
+      updateFailed: "The new version did not start",
       install_accelerated: "Install",
       install_cpu: "Install for the CPU",
       cancel: "Cancel install",

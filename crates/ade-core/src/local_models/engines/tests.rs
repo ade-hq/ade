@@ -123,7 +123,13 @@ fn every_platform_lists_the_rows_of_section_three_in_order_with_their_refusals()
         (
             EnginePlatform::LinuxX86_64,
             vec![
-                (Vllm, Some(Rocm), false, VerificationPending, None),
+                (
+                    Vllm,
+                    Some(Rocm),
+                    false,
+                    VerificationPending,
+                    Some(NoPackage),
+                ),
                 (Strata, Some(Hip), false, VerificationPending, None),
                 (LlamaServer, Some(Vulkan), true, VerificationPending, None),
                 (Ollama, Some(Cpu), true, NoGpu, None),
@@ -266,14 +272,23 @@ fn each_missing_vllm_rocm_prerequisite_refuses_the_vllm_row_in_order() {
             },
             Some(EngineRefusal::RenderNodeAccess),
         ),
-        (ALL_PRESENT, None),
+        (ALL_PRESENT, Some(EngineRefusal::NoPackage)),
     ];
     let present = super::rows(EnginePlatform::LinuxX86_64, &readings(PINNED, ALL_PRESENT));
     for (host, refusal) in cases {
         let rows = super::rows(EnginePlatform::LinuxX86_64, &readings(PINNED, host));
         let vllm = find(&rows, EngineId::Vllm, Some(EngineBackend::Rocm));
         assert_eq!(vllm.refusal, refusal, "{host:?}");
-        assert_eq!(rows[1..], present[1..], "{host:?}");
+        let hip = find(&rows, EngineId::Strata, Some(EngineBackend::Hip));
+        let expected_hip = if !host.amdgpu {
+            Some(EngineRefusal::AmdgpuUnavailable)
+        } else if !host.kfd_access {
+            Some(EngineRefusal::KfdAccess)
+        } else {
+            None
+        };
+        assert_eq!(hip.refusal, expected_hip, "{host:?}");
+        assert_eq!(rows[2..], present[2..], "{host:?}");
         for platform in [
             EnginePlatform::LinuxArm64,
             EnginePlatform::MacosArm64,
@@ -695,7 +710,6 @@ fn cpu_row(engine: ServingEngine, backend: EngineBackend) -> TestRow {
         engine,
         backend,
         cpu_fallback: true,
-        verified: false,
     }
 }
 
@@ -762,42 +776,107 @@ fn a_refused_row_answers_with_its_refusal_and_changes_nothing() {
 }
 
 #[test]
-fn an_unverified_row_refuses_install_start_and_rollback_before_anything_changes() {
+fn an_unverified_strata_row_accepts_install_start_and_rollback() {
     let fixture = Fixture::new();
-    fixture.model_folder(ServingEngine::Strata, STRATA_MODEL);
-    let files = fixture.files();
-    for command in [
-        EngineCommand::Install,
-        start(STRATA_MODEL, Some(Vec::new())),
-        start(STRATA_MODEL, Some(vec![ABSENT_CARD])),
-        start(STRATA_MODEL, None),
-        EngineCommand::Rollback,
+    let engine = ServingEngine::Strata;
+    let host = linux(ALL_PRESENT);
+    let send = |command| fixture.send(&host, engine, EngineBackend::Hip, command);
+    // Hold the package lock so the installer cannot make a network request.
+    let lock =
+        fs::File::create(slot_directory(&fixture.platform, strata::RUNTIME).join("lock")).unwrap();
+    lock.try_lock().unwrap();
+    send(EngineCommand::Install).unwrap();
+    assert_eq!(fixture.slot(engine).failure, Some(Failure::Busy.into()));
+    drop(lock);
+
+    fixture.model_folder(engine, STRATA_MODEL);
+    fixture.engines.test_cards(vec![radeon(None)]);
+    let active = fixture.build(engine, "2.0.0", 1, Behaviour::Ready);
+    let previous = fixture.build(engine, "1.0.0", 2, Behaviour::Ready);
+    fixture.write_builds(engine, Some(&active), Some(&previous), None);
+    for (devices, reason) in [
+        (vec![], "no_cpu_path"),
+        (vec![ABSENT_CARD], "unknown_device"),
     ] {
-        let (code, message, details) = refused(fixture.send(
-            &linux(ALL_PRESENT),
-            ServingEngine::Strata,
-            EngineBackend::Hip,
-            command,
-        ));
-        assert_eq!(code, ErrorCode::Unsupported);
-        assert_eq!(message, "This engine is not verified on a GPU yet");
-        assert_eq!(
-            details,
-            json!({"what": "gpu_verification", "engine": "strata", "backend": "hip"})
-        );
+        let (code, _, details) = refused(send(start(STRATA_MODEL, Some(devices))));
+        assert_eq!(code, ErrorCode::InvalidArgument);
+        assert_eq!(details["refusal"], reason);
     }
-    untouched(&fixture.slot(ServingEngine::Strata));
+    assert_eq!(active.launches(), 0);
+    send(start(STRATA_MODEL, None)).unwrap();
+    let slot = fixture.settled(engine);
+    assert_eq!(slot.process, EngineProcess::Running);
+    assert_eq!(slot.failure, None);
+    send(EngineCommand::Rollback).unwrap();
+    let slot = fixture.settled(engine);
+    assert_eq!(slot.process, EngineProcess::Running);
+    assert_eq!(slot.failure, None);
+    assert_eq!(slot.version.as_deref(), Some("1.0.0"));
+    assert_eq!((active.launches(), previous.launches()), (1, 1));
+}
+
+#[test]
+fn a_missing_hip_driver_refuses_install_and_start_before_the_store_changes() {
+    let fixture = Fixture::new();
+    let files = fixture.files();
+    for (host, reason) in [
+        (
+            HostPrerequisites {
+                amdgpu: false,
+                ..ALL_PRESENT
+            },
+            "amdgpu_unavailable",
+        ),
+        (
+            HostPrerequisites {
+                kfd_access: false,
+                ..ALL_PRESENT
+            },
+            "kfd_access",
+        ),
+    ] {
+        for command in [EngineCommand::Install, start(STRATA_MODEL, None)] {
+            let (code, _, details) = refused(fixture.send(
+                &linux(host),
+                ServingEngine::Strata,
+                EngineBackend::Hip,
+                command,
+            ));
+            assert_eq!(code, ErrorCode::Unsupported);
+            assert_eq!(details["refusal"], reason);
+        }
+    }
     assert_eq!(fixture.files(), files);
+}
+
+#[test]
+fn vllm_without_a_download_or_an_installed_build_refuses_install() {
+    let fixture = Fixture::new();
+    let (code, _, details) = refused(fixture.send(
+        &linux(ALL_PRESENT),
+        ServingEngine::Vllm,
+        EngineBackend::Rocm,
+        EngineCommand::Install,
+    ));
+    assert_eq!(code, ErrorCode::Unsupported);
+    assert_eq!(
+        details,
+        json!({"what": "local_engine", "engine": "vllm", "backend": "rocm", "refusal":"no_package"})
+    );
+    assert_eq!(
+        vllm_row(fixture.slot(ServingEngine::Vllm)).refusal,
+        Some(EngineRefusal::NoPackage)
+    );
 }
 
 #[test]
 fn a_placement_that_core_refuses_names_the_given_or_the_saved_one() {
     let fixture = Fixture::new();
+    fixture.engines.test_cards(Vec::new());
     fixture.engines.test_gpu_profile(TestRow {
         engine: ServingEngine::Vllm,
         backend: EngineBackend::Rocm,
         cpu_fallback: false,
-        verified: true,
     });
     fixture.model_folder(ServingEngine::Vllm, VLLM_MODEL);
     let files = fixture.files();
@@ -885,7 +964,7 @@ fn a_model_that_the_adapter_cannot_use_is_an_argument_error_and_changes_nothing(
 #[test]
 fn stop_and_cancel_install_pass_the_refusing_steps_and_reach_the_adapter() {
     let fixture = Fixture::new();
-    // A row that the host refuses (step 2) and a row without GPU evidence (step 3).
+    // Both rows refuse starts without the amdgpu driver.
     let refusing = linux(HostPrerequisites {
         amdgpu: false,
         ..ALL_PRESENT
@@ -1496,7 +1575,6 @@ fn a_fresh_engines_reads_the_saved_placement_from_the_profile_without_a_snapshot
         engine: ServingEngine::Vllm,
         backend: EngineBackend::Rocm,
         cpu_fallback: false,
-        verified: true,
     });
     fixture.model_folder(ServingEngine::Vllm, VLLM_MODEL);
     let profile = json!({
@@ -1583,14 +1661,13 @@ fn radeon(memory: Option<GpuMemory>) -> CardMemory {
 }
 
 impl Fixture {
-    /// A verified vLLM ROCm row of the test GPU profile on the fake card `card`, an active build
+    /// A vLLM ROCm row of the test GPU profile on the fake card `card`, an active build
     /// that answers and the folder of a tiny model whose need the adapter can read.
     fn card_launch(&self, card: CardMemory) -> Build {
         self.engines.test_gpu_profile(TestRow {
             engine: ServingEngine::Vllm,
             backend: EngineBackend::Rocm,
             cpu_fallback: false,
-            verified: true,
         });
         self.engines.test_cards(vec![card]);
         self.model_folder(ServingEngine::Vllm, VLLM_MODEL);
@@ -1603,6 +1680,160 @@ impl Fixture {
         let active = self.build(ServingEngine::Vllm, "1.0.0", 1, Behaviour::Ready);
         self.write_builds(ServingEngine::Vllm, Some(&active), None, None);
         active
+    }
+}
+
+impl Fixture {
+    /// Use the Linux routes directly, without a test profile.
+    fn pending_gpu(&self, engine: ServingEngine) {
+        self.model_folder(engine, model(engine));
+        if engine == ServingEngine::Vllm {
+            let folder = slot_directory(&self.platform, vllm_serving::RUNTIME)
+                .join(MODELS)
+                .join(VLLM_MODEL);
+            let config =
+                json!({ "num_hidden_layers": 1, "num_attention_heads": 1, "hidden_size": 1 });
+            fs::write(folder.join("config.json"), config.to_string()).unwrap();
+            fs::write(folder.join("model.safetensors"), [0; 1024]).unwrap();
+        }
+        self.engines.test_cards(vec![radeon(Some(GpuMemory {
+            total_bytes: 24 * GIB,
+            available_bytes: 22 * GIB,
+        }))]);
+    }
+
+    fn gpu_command(&self, engine: ServingEngine, command: EngineCommand) -> Slot {
+        let backend = match engine {
+            ServingEngine::Vllm => EngineBackend::Rocm,
+            ServingEngine::Strata => EngineBackend::Hip,
+        };
+        self.send(&linux(ALL_PRESENT), engine, backend, command)
+            .unwrap();
+        self.settled(engine)
+    }
+}
+
+#[test]
+fn pending_vllm_chooses_the_largest_compatible_card_and_honours_explicit_and_saved_placements() {
+    let fixture = Fixture::new();
+    let engine = ServingEngine::Vllm;
+    fixture.pending_gpu(engine);
+    let active = fixture.build(engine, "2.0.0", 1, Behaviour::Ready);
+    let previous = fixture.build(engine, "1.0.0", 2, Behaviour::Ready);
+    fixture.write_builds(engine, Some(&active), Some(&previous), None);
+    let smaller = CardMemory {
+        id: "pci:0000:04:00.0".into(),
+        ..radeon(Some(GpuMemory {
+            total_bytes: 16 * GIB,
+            available_bytes: 14 * GIB,
+        }))
+    };
+    let larger = radeon(Some(GpuMemory {
+        total_bytes: 24 * GIB,
+        available_bytes: 22 * GIB,
+    }));
+    let incompatible = CardMemory {
+        id: "pci:0000:05:00.0".into(),
+        driver: CardDriver::Nvidia,
+        ..radeon(Some(GpuMemory {
+            total_bytes: 48 * GIB,
+            available_bytes: 46 * GIB,
+        }))
+    };
+    fixture
+        .engines
+        .test_cards(vec![smaller.clone(), incompatible, larger]);
+    let run = |command, expected: &str| {
+        let row = vllm_row(fixture.gpu_command(engine, command));
+        assert_eq!(row.gpu, EngineGpu::VerificationPending);
+        assert_eq!(row.refusal, None);
+        assert_eq!(row.process, EngineProcess::Running);
+        assert_eq!(row.failure, None);
+        let requested = row.placement.unwrap().requested.unwrap();
+        assert_eq!(requested.devices, [expected]);
+        assert_eq!(requested.tensor_parallel, Some(1));
+    };
+    run(start(VLLM_MODEL, None), CARD);
+    run(start(VLLM_MODEL, Some(vec![&smaller.id])), &smaller.id);
+    fixture.gpu_command(engine, EngineCommand::Stop);
+    run(start(VLLM_MODEL, None), &smaller.id);
+    run(EngineCommand::Rollback, &smaller.id);
+    assert_eq!(fixture.versions(engine).0.as_deref(), Some("1.0.0"));
+    assert_eq!(previous.launches(), 1);
+}
+
+#[test]
+fn a_pending_gpu_launch_checks_the_memory_of_the_chosen_card_before_spawning() {
+    let fixture = Fixture::new();
+    let engine = ServingEngine::Vllm;
+    fixture.pending_gpu(engine);
+    fixture.engines.test_cards(vec![radeon(Some(GpuMemory {
+        total_bytes: 24 * GIB,
+        available_bytes: GIB,
+    }))]);
+    let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+    fixture.write_builds(engine, Some(&active), None, None);
+    let row = vllm_row(fixture.gpu_command(engine, start(VLLM_MODEL, None)));
+    assert_eq!(active.launches(), 0);
+    assert_eq!(
+        row.failure,
+        Some(EngineFailure::GpuMemory(
+            GpuMemoryRefusal::GpuMemoryShortage {
+                device: CARD.into(),
+                required: TINY_REQUIRED,
+                required_is_estimate: true,
+                available: GIB,
+                total: 24 * GIB,
+            }
+        ))
+    );
+}
+
+#[test]
+fn after_a_failed_gpu_update_run_uses_the_active_build_and_a_new_update_can_start() {
+    for engine in ENGINES {
+        let fixture = Fixture::new();
+        fixture.pending_gpu(engine);
+        let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+        let broken = fixture.build(engine, "2.0.0", 2, Behaviour::Fails);
+        fixture.write_builds(engine, Some(&active), None, Some(&broken));
+        let inventory = fixture.inventory(engine);
+        let run = || fixture.gpu_command(engine, start(model(engine), None));
+        let failed = run();
+        assert_eq!(failed.failure, Some(Failure::Readiness.into()));
+        assert_eq!(failed.install, EngineInstall::Staged);
+        assert_eq!(failed.version.as_deref(), Some("1.0.0"));
+        assert_eq!(failed.process, EngineProcess::Running);
+        assert_eq!(fixture.inventory(engine), inventory);
+        fixture.gpu_command(engine, EngineCommand::Stop);
+        let retry = run();
+        assert_eq!(retry.failure, None);
+        assert_eq!(retry.version.as_deref(), Some("1.0.0"));
+        assert_eq!(retry.process, EngineProcess::Running);
+        assert_eq!((broken.launches(), active.launches()), (1, 2));
+        fixture.gpu_command(engine, EngineCommand::Stop);
+        let replacement = fixture.build(engine, "3.0.0", 3, Behaviour::Ready);
+        fixture.write_builds(engine, Some(&active), None, Some(&replacement));
+        assert_eq!(run().version.as_deref(), Some("3.0.0"));
+        assert_eq!(replacement.launches(), 1);
+    }
+}
+
+#[test]
+fn a_failed_first_gpu_install_can_be_tried_again_without_an_active_build() {
+    for engine in ENGINES {
+        let fixture = Fixture::new();
+        fixture.pending_gpu(engine);
+        let staged = fixture.build(engine, "1.0.0", 1, Behaviour::Fails);
+        fixture.write_builds(engine, None, None, Some(&staged));
+        for attempt in 1..=2 {
+            let slot = fixture.gpu_command(engine, start(model(engine), None));
+            assert_eq!(slot.failure, Some(Failure::Readiness.into()));
+            assert_eq!(slot.install, EngineInstall::Staged);
+            assert_eq!(slot.version, None);
+            assert_ne!(slot.process, EngineProcess::Running);
+            assert_eq!(staged.launches(), attempt);
+        }
     }
 }
 

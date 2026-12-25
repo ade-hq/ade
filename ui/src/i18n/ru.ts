@@ -4933,7 +4933,7 @@ export const ru: typeof en = {
       cpuOnly: "Только на процессоре",
       gpu: {
         none: "Без видеокарты",
-        verification_pending: "На видеокарте пока не проверен",
+        verification_pending: "На этой карте ещё не проверяли",
         verified: "Проверен на видеокарте",
       },
       refusals: {
@@ -4960,9 +4960,8 @@ export const ru: typeof en = {
       requested: (placement: string) => `Выбрано: ${placement}`,
       effective: (placement: string) => `Сейчас: ${placement}`,
       placement: (placement: string) => `Устройство: ${placement}`,
-      gpuWait:
-        "Установить и запустить пока нельзя: разработчики adehq ещё не проверили этот движок на видеокарте.",
       modelLabel: "Модель",
+      updateFailed: "Новая версия не запустилась",
       install_accelerated: "Установить",
       install_cpu: "Установить для процессора",
       cancel: "Отменить установку",

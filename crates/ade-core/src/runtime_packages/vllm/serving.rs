@@ -210,13 +210,22 @@ impl VllmServing {
     /// build does not become ready, the active build starts again with the same settings and
     /// the staged build's failure is returned (local-engines.md 4).
     pub async fn start(&mut self, settings: &VllmSettings) -> Result<(), ServingError> {
+        self.start_selected(settings, true).await
+    }
+
+    /// A retry after an update failed uses the active build even while the update is staged.
+    pub(crate) async fn start_selected(
+        &mut self,
+        settings: &VllmSettings,
+        use_staged: bool,
+    ) -> Result<(), ServingError> {
         settings.saved_profile()?;
         if matches!(self.process(), ProcessState::Running { .. }) {
             return Err(Failure::Busy.into());
         }
         self.settle().await?;
         let inventory = self.store.inventory(RUNTIME)?;
-        if inventory.staged.is_none() {
+        if !use_staged || inventory.staged.is_none() {
             // Without a build nothing is written (local-engines.md 5.1).
             if inventory.active.is_none() {
                 return Err(Failure::PackageMissing.into());
@@ -248,13 +257,21 @@ impl VllmServing {
     /// 5.1). `process` tells what runs afterwards. A model that the chosen cards cannot hold is
     /// refused before the server is touched.
     pub async fn apply(&mut self, settings: &VllmSettings) -> Result<(), ServingError> {
+        self.apply_selected(settings, true).await
+    }
+
+    pub(crate) async fn apply_selected(
+        &mut self,
+        settings: &VllmSettings,
+        use_staged: bool,
+    ) -> Result<(), ServingError> {
         settings.saved_profile()?;
         self.check_total_memory(settings).await?;
         // An unreadable profile has nothing to bring back.
         let saved = self.saved_profile().ok().flatten();
         let previous = self.launch.as_ref().map(|launch| launch.settings.clone());
         self.stop()?;
-        let result = self.start(settings).await;
+        let result = self.start_selected(settings, use_staged).await;
         if result.is_err() {
             // A staged build that fails brings the active build back with the rejected settings
             // (local-engines.md 5.1). The owner needs the reason for them, not these second

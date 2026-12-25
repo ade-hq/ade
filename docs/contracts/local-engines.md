@@ -9,9 +9,9 @@ Words. "Engine" is a program that serves a local model: `ollama`, `llama_server`
 Rules that bind this contract:
 
 - **[owner]** Linux, macOS and Windows from the start. Every engine row exists on every OS, and a row that cannot run says why.
-- **[owner]** A GPU claim needs live evidence on that OS, backend and card. Until then the row shows «Not verified on a GPU yet» and offers no accelerated Install or Run.
-- Core enforces the rule above as well as the page: on a row that is not `verified`, core refuses a `start` whose placement lists devices, and an `install` of a row without a CPU path, with `unsupported`, `details: {what: "gpu_verification", engine, backend}`.
-- The run that records the GPU evidence starts the adapter from the ignored `real_` test, not through the `engine` action: core refuses a start on the card until the row is `verified`, so the action cannot record the evidence that row needs.
+- **[owner]** A compatible build can be installed and run on a card before anyone has tested it there. Core also accepts rollback when a previous build and its settings are available. The row says «На этой карте ещё не проверяли» / "Not yet tested on this card".
+- The evidence describes the card. The build, driver, placement, model, memory and disk checks decide whether the command can proceed.
+- Only live evidence on the OS, backend and card can change the status to `verified`. The ignored `real_` test can still start the adapter directly.
 - **[owner]** Fixture-backed code can merge before the GPU evidence.
 - Every field this contract adds is optional on the snapshot. An older core omits it and the page shows what it showed before.
 
@@ -19,7 +19,7 @@ Rules that bind this contract:
 
 1.1. The owner opens Local models on any OS. The Engines block (#24) lists one row for each engine and backend that ADE knows for this platform, also those it cannot run here, with the reason.
 
-1.2. A row whose backend has no live evidence reports `gpu: "verification_pending"`. The page shows the pending status and no accelerated action. Event: an install offered for an unproved card that then fails to initialize, which the owner reads as a broken product.
+1.2. A compatible row without live evidence reports `gpu: "verification_pending"`. The page offers Install for a downloadable build and Run for an installed or staged one with a model. A CPU-capable row keeps its CPU path while pending. If the launch fails, the row shows the cause and the previous active build remains available.
 
 1.3. A row with a CPU path reports `cpu_fallback: true`. The CPU path is a separate launch with an empty device list, never a silent switch after a GPU launch fails. Event: a model that seems to run on the card while it runs on the CPU ten times slower.
 
@@ -36,11 +36,11 @@ Rules that bind this contract:
 | `engine` | `ollama`, `llama_server`, `strata`, `vllm` | the engine |
 | `platform` | `linux-x86_64`, `linux-arm64`, `macos-arm64`, `windows-x86_64` | the host, in the names of the Strata tuples |
 | `backend` | a backend or null | the backend of the build ADE has or would use here; null when no build exists for this platform |
-| `install` | `not_installed`, `installing`, `staged`, `installed` | the package store's state for this engine (local-models.md, Inventory) |
+| `install` | `not_installed`, `installing`, `staged`, `installed` | the package store's state for this engine (local-models.md, Inventory); `staged` with an active `version` and a launch failure identifies an update that failed to start |
 | `version` | string or null | the active version, null when nothing is active |
 | `process` | `stopped`, `running`, `crashed`, `failed` | the supervisor's `ProcessState` of the engine's slot |
 | `cpu_fallback` | boolean | a reviewed CPU launch exists for this engine on this platform |
-| `gpu` | `none`, `verification_pending`, `verified` | `none` for a CPU backend or no build; `verified` only with live evidence, recorded in the change that adds it, and only when this host has a card of the kind the evidence was recorded on (2.2) |
+| `gpu` | `none`, `verification_pending`, `verified` | `none` for a CPU backend or no build; `verified` only with live evidence, recorded in the change that adds it, and only when this host has a card of the kind the evidence was recorded on (2.2); `verification_pending` is informational |
 | `refusal` | null or `{code}` | why this row cannot install or run here (2.4) |
 | `placement` | optional `{requested, effective, refusal}` | 2.3; absent for an engine without a saved profile |
 | `progress` | optional `$defs/managed_install` | the running or last install of this row's build, as for the managed runtime; absent when there was none |
@@ -65,7 +65,7 @@ Every other row of the engine shows `install: "not_installed"`, `version: null` 
 
 - `id` stays the same for the same card across core and host restarts. The platform derives it (card D1, #26): a PCI location `pci:<domain>:<bus>:<device>.<function>` where the OS reports one, `apple-gpu` for the GPU of an Apple Silicon Mac. My inference: Windows adapter LUIDs change at every boot, so they cannot be the id.
 - `backends` lists the values of `engine_backend` that the card can run, each once; it is empty when the platform cannot tell. One card serves several rows: one Radeon lists `rocm` for vLLM, `hip` for Strata and `vulkan` for llama-server.
-- `gpu: "verified"` on a row needs a card of the kind its evidence was recorded on in this list. Evidence recorded on another card keeps the row `verification_pending` on this host.
+- `gpu: "verified"` on a row needs a card of the kind its evidence was recorded on in this list. Evidence recorded on another card keeps the row `verification_pending` on this host. The same installation and launch checks apply to both statuses.
 - `unified: true` means the card shares system memory. Its `total_bytes` is what the OS lets the GPU use, and the page shows no discrete-GPU split.
 - `available_bytes` is null when the OS gives no free reading. Unknown never counts as enough memory.
 
@@ -94,15 +94,15 @@ A placement is `{devices, tensor_parallel}`. `devices` lists device ids in the e
 | --- | --- |
 | `no_adapter` | core has no adapter for this engine yet; the `engine` action refuses it. From 24-B no row of section 3 has it (11.1) |
 | `unsupported_system` | ADE knows no build of this engine for this platform |
-| `no_package` | the backend is known, but ADE has no reviewed package for it yet |
-| `incompatible_glibc`, `amdgpu_unavailable`, `kfd_access`, `render_node_access` | the host misses a prerequisite of the vLLM ROCm package (local-models.md, vLLM ROCm qualification package) |
+| `no_package` | the backend is known, but ADE has no reviewed package for it yet, or vLLM has no downloadable package and neither an active nor a staged build |
+| `incompatible_glibc`, `amdgpu_unavailable`, `kfd_access`, `render_node_access` | the host misses a prerequisite of the vLLM ROCm package (local-models.md, vLLM ROCm qualification package). Linux Strata HIP also requires amdgpu and access to /dev/kfd |
 
 ## 3. Routing per platform
 
 | Platform | Engine | Backend | CPU path | Status today | Order |
 | --- | --- | --- | --- | --- | --- |
-| `linux-x86_64` | vLLM | `rocm` | no: the ROCm build of vLLM has no compiled CPU part, so it cannot serve without a card | GPU verification pending | 2 (this issue) |
-| `linux-x86_64` | Strata | `hip` | no | GPU verification pending | 1 |
+| `linux-x86_64` | vLLM | `rocm` | no: the ROCm build of vLLM has no compiled CPU part, so it cannot serve without a card | GPU verification pending for an active or staged build, otherwise `no_package` after prerequisite checks | 2 (this issue) |
+| `linux-x86_64` | Strata | `hip` | no | GPU verification pending, subject to amdgpu and kfd access | 1 |
 | `linux-x86_64` | llama-server | `vulkan` | yes, from 22-A | GPU verification pending | 4 |
 | `linux-x86_64`, `linux-arm64` | Ollama | `cpu` | yes | runs today; ADE makes no GPU claim for it | — |
 | `linux-arm64` | vLLM | null | no | `unsupported_system` | — |
@@ -122,9 +122,9 @@ The hosted Linux, macOS and Windows jobs prove the rows and refusals natively on
 
 ## 4. Flow: the `engine` action
 
-`local_models.action` with `{action: "engine", engine, backend, command}`. `engine` is `strata` or `vllm`; Ollama and llama-server keep their own actions. `backend` is required and names the row, a value of `engine_backend`: Strata on Windows has a `hip` and a `cuda13` row. `command.kind` is `install`, `cancel_install`, `start`, `stop` or `rollback`. `start` takes `model`, a reviewed catalogue name, and an optional `placement`; without one, core uses the saved placement.
+`local_models.action` with `{action: "engine", engine, backend, command}`. `engine` is `strata` or `vllm`; Ollama and llama-server keep their own actions. `backend` is required and names the row, a value of `engine_backend`: Strata on Windows has a `hip` and a `cuda13` row. `command.kind` is `install`, `cancel_install`, `start`, `stop` or `rollback`. `start` takes `model`, a reviewed catalogue name, and an optional `placement`; without one, core uses the saved placement, or the default in 11.2 when there is none.
 
-`start` first starts the staged build of the row when there is one. When the staged build does not become ready, core starts the active build again, keeps it active and reports the failure in the row's `failure`, as `start_managed` does (local-models.md). Without a staged build, `start` starts the active build. A `start` while the row's server runs leaves it as it is when the same model and placement run and no build is staged, as `start_managed` does; otherwise vLLM changes it through `apply` (5.1) and Strata stops it and starts again.
+`start` first starts the staged build of the row when there is one, except for a failed update in this core. When the staged build does not become ready, core starts the active build again, keeps it active and reports the failure in the row's `failure`, as `start_managed` does (local-models.md). On the next Run after a failed update the active build starts, even after Stop. A different staged package can start normally. Without a staged build, `start` starts the active build. A `start` while the row's server runs leaves it as it is when the same model and placement run and no build is staged, as `start_managed` does; otherwise vLLM changes it through `apply` (5.1) and Strata stops it and starts again.
 
 The page offers the `engine` action only when the snapshot has `engines`. An older core does not know the action and answers with an argument error, not `unsupported`.
 
@@ -168,7 +168,7 @@ Every serving adapter keeps the rules of the Strata bridge (local-models.md, Str
 - **Changed settings.** `apply` refuses a model over the total memory of a card first (Card memory). Then it reads the saved profile, stops the server and starts the new profile. When it does not start, core stops whatever runs, since a staged build that fails brings the active build back with the new settings (section 4). It then writes the profile it read back, or removes the new one when none was saved, and returns the first failure. Only settings that ran in this core start again, on the active build. With no launch in memory, after a core restart or a stop, nothing starts: the saved placement has not been checked against the host's cards (2.3), so the next start with checked settings uses it.
 - **Stop.** The tree ends with the supervisor's proof; vLLM drains on the terminate signal. Recovery, the record and the macOS rule are those of section 5.
 - **Telemetry and answers.** Both need `Supervisor::owns_live_root`. Telemetry reads `/v1/models` and reports the effective backend: `cpu` on the CPU path and the row's backend on a card launch, the build's version as the variant, and the GPU status of section 3. vLLM reports no device sensors, so `devices` is empty. An answer posts the catalogue name with `stream: true` and reads it with the shared reader and the answer builder of 20-A. A stream that ends before `[DONE]` is `interrupted`, also right after a finish reason.
-- **CPU API path.** A placement without devices on a row with `cpu_fallback` runs the same launch with `VLLM_TARGET_DEVICE=cpu` and empty masks (20-A), and answers through the same API. No vLLM row has one today: the `linux-x86_64` `rocm` row has `cpu_fallback: false` (section 3), so a start without devices on it is `no_cpu_path` (2.3), and an install before its GPU evidence is refused. Event: the package run of 20-B started the ROCm build on the CPU with every setting of this section, and the engine's own output showed that the build has no compiled CPU part.
+- **CPU API path.** A placement without devices on a row with `cpu_fallback` runs the same launch with `VLLM_TARGET_DEVICE=cpu` and empty masks (20-A), and answers through the same API. No vLLM row has one today: the `linux-x86_64` `rocm` row has `cpu_fallback: false` (section 3), so an explicit empty device list is `no_cpu_path` (2.3). Event: the package run of 20-B started the ROCm build on the CPU with every setting of this section, and the engine's own output showed that the build has no compiled CPU part.
 
 Hosted Linux, macOS and Windows jobs run the adapter against a fake package with real processes: start, answers, a crash, a core restart, a staged build that fails, rollback, changed settings and stop. In those jobs the fake server binds a real Unix socket with a name of 36 characters in the short folder, under a data folder where the slot folder would exceed the limit. They load no weights. The upstream Linux CPU smoke job of the vLLM package workflow runs this adapter against a real vLLM, the separate `0.34.0+cpu` build that job installs: an ignored case installs a build through the store whose launcher only runs that vLLM, the adapter starts it with its own arguments and environment and the tiny model of the CPU smoke, waits for readiness with the key, reads one answer and stops the tree. The CPU build's own variables, such as `VLLM_CPU_KVCACHE_SPACE`, are set in that launcher and not by the adapter. The first answer of the ROCm package comes with its GPU evidence on a real card, through the ignored `real_` test.
 
@@ -180,7 +180,7 @@ Nothing new is stored by this part; 24-B saves the two settings of 11.4 with the
 
 ## 7. UI
 
-The Engines block owns the page (#24), on phone and desktop at 390 and 1440 px. It shows the rows of section 2.1 and the devices of 2.2, «Not verified on a GPU yet» for `verification_pending`, the refusal as one line, and requested and effective placement side by side when they differ. Accelerated Install and Run appear only for `verified`. This part adds no UI; the words of 24-B are in 11.6.
+The Engines block owns the page (#24). It shows the rows of section 2.1, devices of 2.2, the pending label of 11.6, a refusal as one line, and requested and effective placement side by side when they differ. A GPU-only row offers accelerated Install or Run as its package state allows. A pending row with a CPU path offers that path. llama-server keeps its own actions. Roll back for Strata and vLLM is available through the core API.
 
 ## 8. Cards
 
@@ -198,7 +198,7 @@ The Engines block owns the page (#24), on phone and desktop at 390 and 1440 px. 
 
 ## 9. Risks and open choices
 
-- R1. A device id that changes after a driver update or a slot move makes a saved placement point at a missing card. The request then gets `unknown_device` and the owner chooses again; core never picks a card by itself.
+- R1. A device id that changes after a driver update or a slot move makes a saved placement point at a missing card. The request then gets `unknown_device` and the owner chooses again; core never substitutes a card for a saved or explicit placement.
 - R2. Every value list here is closed. A new engine, backend or refusal code extends it in a contract change, and an older page shows the row without the new detail.
 - R3. On macOS the runtime folder stays in Application Support while the core socket fits there, so a long home folder can leave too little room for the socket names of vLLM, and its launch is refused. Recommendation: settle it with the Metal package (order 3).
 - O-1. `apple-gpu` as the one device id of an Apple Silicon Mac. Recommendation: keep it until a Mac with two GPUs is supported; the platform card (#26) can replace it with the registry id.
@@ -235,30 +235,30 @@ Task ADE-24, part B, 2026-12-25. This section binds 24-B; the code follows it af
 ### 11.1 Rows from core
 
 - From 24-B every snapshot carries `engines`: one row for each engine and backend of section 3 on this platform, in the order of that table, also those that cannot run here, with their `refusal`. The page groups the rows itself (section 7). Core follows the table as it stands in `main` when the code merges.
-- `cpu_fallback`, `gpu` and the platform part of `refusal` (`unsupported_system`, `no_package`) come from section 3, which core keeps as one list beside the `GpuProfile` of each platform (section 5). The vLLM ROCm row adds the first prerequisite of its qualification package that the host misses (`incompatible_glibc`, `amdgpu_unavailable`, `kfd_access`, `render_node_access`; local-models.md, vLLM ROCm qualification package).
+- `cpu_fallback`, `gpu` and the platform part of `refusal` (`unsupported_system`, `no_package`) come from section 3, which core keeps as one list beside the `GpuProfile` of each platform (section 5). The vLLM ROCm row adds the first prerequisite of its qualification package that the host misses (`incompatible_glibc`, `amdgpu_unavailable`, `kfd_access`, `render_node_access`; local-models.md, vLLM ROCm qualification package). Linux Strata HIP checks amdgpu and kfd access. For vLLM ROCm, after its prerequisites, an empty slot reports `no_package` because the qualification profile pins no download.
 - Strata and vLLM rows read their engine's slot: `install` and `version` from the package store (`installing` while an install of the row's build runs, `staged`, `installed` for the active build), `process` from the supervisor's `ProcessState`, and the rule of 2.1 for the two rows of one slot. `progress`, `failure`, `transition` and `model` are the `engine` action's own state, in memory for the lifetime of the core, as for the managed runtime. `placement.requested` is the saved profile of the vLLM slot; `effective` stays null, since vLLM reports no devices (5.1, Telemetry). Strata's profile has no placement, so its rows have none.
 - Ollama and llama-server rows show what `managed` and `llama` already report: install, version, process, progress and failure. Their actions stay their own (section 4).
 - A row with a `refusal` still shows its install state, so a build that an earlier core installed stays visible.
 - `no_adapter` goes: Strata and vLLM have their adapters, so core sends it for no row of section 3. The code stays in the schema for an engine added later (R2).
 - No row becomes `verified` in this part. `devices` stays empty until the device inventory (26-A); `gpu_memory` keeps the readings.
 
-### 11.2 The `engine` action and the refusal without GPU evidence
+### 11.2 The `engine` action
 
 Core answers `{action: "engine", engine, backend, command}` in this order. Each refusal returns an error and changes nothing: not the store, not the profile, not the supervisor and not the row's `failure` or `transition`. The `details` of `unsupported` follow `$defs/engine_unsupported_details`.
 
 1. Section 3 has no row of `engine` and `backend` on this platform: `unsupported`, `details: {what: "local_engine", engine, backend}`.
 2. The row has a `refusal`: `unsupported`, `details: {what: "local_engine", engine, backend, refusal}` with its code (2.4).
-3. The row is not `verified` (Rules): `install` is refused unless the row has `cpu_fallback`. `start` and `rollback` are refused unless the placement they launch, the given one or else the saved one, has no devices and the row has `cpu_fallback`. The answer is `unsupported`, `details: {what: "gpu_verification", engine, backend}`, message "This engine is not verified on a GPU yet". Every Strata and vLLM row of section 3 has `cpu_fallback: false`, so in this part core refuses every `install`, `start` and `rollback` of them, before the store or the profile changes. Event: an install offered for an unproved card that then fails to initialize (1.2).
-4. A placement that 2.3 refuses, the given one or else the saved one: `invalid_argument`, `details: {pointer, what: "placement", engine, backend, refusal}` with its code (O-3, `$defs/engine_placement_details`). `pointer` is `/command/placement` for a given placement and `/command` for the saved one, since the protocol names the argument of every `invalid_argument` (core-ipc 2.9). Until the device inventory (26-A), core checks a placement against the cards that the platform reads for that launch, the same list the vLLM adapter reads for its card memory (5.1); the empty `devices` of the view does not count. So `unknown_device` means a card that the platform does not read now.
+3. Install proceeds to the busy check and installer. For Start or Roll back an explicit placement wins, then a saved one. With neither, a CPU-capable row takes the CPU path. On Linux core checks for a compatible card and selects one with the most total memory, using one rank for vLLM. The row shows the requested vLLM device id or its name when known. Strata checks for HIP availability on Linux and the native backend chooses the actual device. On Windows and macOS Strata uses its native backend without a device list. A missing compatible device prevents a Linux launch.
+4. A placement that 2.3 refuses, the explicit, saved or default one: `invalid_argument`, `details: {pointer, what: "placement", engine, backend, refusal}` with its code (O-3, `$defs/engine_placement_details`). `pointer` is `/command/placement` for a given placement and `/command` for a saved or default one, since the protocol names the argument of every `invalid_argument` (core-ipc 2.9). Until the device inventory (26-A), core checks a placement against the cards that the platform reads for that launch, the same list the vLLM adapter reads for its card memory (5.1); the empty `devices` of the view does not count. So `unknown_device` means a card that the platform does not read now.
 5. Another command of the same engine runs: the `busy` answer of the other actions. `stop` and `cancel_install` skip this step (below).
-6. The adapter: the Strata bridge (local-models.md, Strata serving bridge) for `strata`, `runtime_packages::vllm::serving` (5.1) for `vllm`. `install` installs the reviewed build of the row's backend through the package store. The action returns the snapshot. A command that the adapter refuses, or that fails later, sets the row's `failure`; `transition` shows it while it runs. A model lives in the slot's `models/<catalogue name>` folder, `runtimes/<slot>/models/<catalogue name>` under ADE's data directory (local-models.md, Inventory); a Strata model keeps its run configuration, `run-config.json`, in the same folder. `install`, `rollback` and a new build never touch that folder. Strata keeps the settings of its last start in memory only, so its `rollback` after a core restart, before any start, answers `invalid_argument`, `details: {pointer: "/command", what: "model", engine, backend}`.
+6. The adapter: the Strata bridge (local-models.md, Strata serving bridge) for `strata`, `runtime_packages::vllm::serving` (5.1) for `vllm`. `install` stages the reviewed Strata build through the package store. vLLM has no downloadable package. The action returns the snapshot. A command that the adapter refuses, or that fails later, sets the row's `failure`; `transition` shows it while it runs. A model lives in the slot's `models/<catalogue name>` folder, `runtimes/<slot>/models/<catalogue name>` under ADE's data directory (local-models.md, Inventory); a Strata model keeps its run configuration, `run-config.json`, in the same folder. `install`, `rollback` and a new build never touch that folder. A failed staged launch with an active build keeps the first failure and the active version on the row. Core remembers that exact failed package until the core restarts, so another Run uses the active build. With no active build a retry tries the first staged build again. Strata keeps the settings of its last start in memory only, so its `rollback` after a core restart, before any start, answers `invalid_argument`, `details: {pointer: "/command", what: "model", engine, backend}`.
 
-`stop` and `cancel_install` skip steps 2, 3 and 5. They start nothing, so whatever an earlier core or the `real_` test left running can always be stopped, also while another command of the engine runs:
+`stop` and `cancel_install` skip steps 2 through 5. They start nothing, so whatever an earlier core or the `real_` test left running can always be stopped, also while another command of the engine runs:
 
 - `stop` while a `start` or `rollback` waits for readiness ends that start as `stop_managed` does (local-models.md, Core IPC): core stops the child as an ordinary stop does, reports no failure and leaves nothing running. The waiting command ends without a `failure`, and `transition` goes. `stop_start` in `local_models/managed.rs` does this for managed Ollama today.
 - `cancel_install` while an install of the row runs cancels it, as for the managed runtime: download or extraction stops before publication, and the row's `failure` is `cancelled`. Without a running install it changes nothing and returns the snapshot.
 
-The ignored `real_` test still starts the adapter directly (Rules). Hosted CI reaches step 6 with a test GPU profile that marks a fixture row `verified` on a card of the fake platform, or gives it `cpu_fallback`. Product code cannot set that profile.
+The ignored `real_` test still starts the adapter directly. Hosted CI uses pending Linux routes, fake cards and packages. A separate test profile exercises the adapters on synthetic CPU paths. Product code cannot set that profile.
 
 ### 11.3 Memory refusals on the wire
 
@@ -325,7 +325,8 @@ The page owns these words in `ui/src/i18n/ru.ts` and `en.ts`. No text has a dash
 
 | Case | Russian | English |
 | --- | --- | --- |
-| an installed row that waits for its check (`gpu: verification_pending`) | «Запустить можно будет после проверки на видеокарте.» | "You can run it once it is verified on a GPU." |
+| `gpu: verification_pending` | «На этой карте ещё не проверяли» | "Not yet tested on this card" |
+| a failed update beside the active version and the original cause | «Новая версия не запустилась» | "The new version did not start" |
 | llama-server, where it starts (O-5) | «Запускается из строки модели в каталоге.» | "It starts from the model's row in the catalogue." |
 | `gpu_memory_shortage` | «Не удалось запустить: на видеокарте {card} должно быть свободно около {required} вместе с запасом, а свободно {available} из {total}. Закройте программы, которые её занимают, или выберите модель поменьше.» | "Could not start: {card} needs about {required} free, the reserve included, and {available} of {total} is free. Close the programs that use it or choose a smaller model." |
 | `gpu_memory_unknown` | «Не удалось узнать, сколько памяти свободно на видеокарте {card}, поэтому модель на ней не запускается.» | "Could not read the free memory of {card}, so the model does not start on it." |
@@ -336,12 +337,12 @@ The page owns these words in `ui/src/i18n/ru.ts` and `en.ts`. No text has a dash
 - When `required` is above `total`, closing programs cannot help: the last sentence of the shortage is then only «Выберите модель поменьше.» / "Choose a smaller model."
 - No text says «всегда» / "always" about memory: an unusual request can use part of what is kept free later (5.1, Card memory).
 - The context line shows only when `served_context` is less than `context_tokens`.
-- The `gpu_verification` answer never reaches the person from the page, since the page offers no such action; a CLI or an older page shows its message.
+- A placement or model refusal appears with the row that sent the command. A failure after admission appears in `failure`, including when the active server comes back.
 
 ### 11.7 What hosted CI proves
 
 - The rows, refusals and commands of each engine natively on Linux, macOS and Windows, on fixtures: each host builds its own rows of section 3 in order, with their refusals and install states. The tables of the other platforms are checked as values on every host. No test returns early on any system.
-- Each step of 11.2 refuses with its details and changes neither the store nor the profile; `stop` and `cancel_install` reach the adapter; on the test profile of 11.2 the commands reach the Strata bridge and vLLM against their fake packages.
+- Each step of 11.2 refuses with its details and changes neither the store nor the profile; `stop` and `cancel_install` reach the adapter; on pending Linux rows and on the test profile of 11.2 the commands reach the Strata bridge and vLLM against their fake packages.
 - A fake shortage and a card without a reading arrive in the row's `failure` with both numbers and the card. Changed kept-free values reach the need and the share of the next launch, a running server is not touched, and values outside 0 to 64 and callers other than the local owner are refused.
 - Every new test has been red once on a separate branch that is never merged.
 - Screenshots in Russian and English at 390, 1024, 1200 and 1440 px, with the desktop rail open, linked in the pull request when the page is ready and before the last checks.
@@ -355,7 +356,7 @@ The page owns these words in `ui/src/i18n/ru.ts` and `en.ts`. No text has a dash
 | 24B-2 | the `engine` action of 11.2 in front of the Strata bridge and `vllm::serving`; the adapter errors of 11.3 | ~550 | 24B-1 | each step refuses with its details and changes nothing; `stop` ends a waiting start without a failure; commands reach both adapters on the test profile |
 | 24B-3 | `engine_failure`, `gpu_memory_refusal`, `served_context` and `gpu_kept_free` in `wire/local_models.rs`; the generated wire file | ~250 | 24B-2 | the new examples round-trip; both memory refusals reach the row |
 | 24B-4 | the two settings of 11.4: registry, preferences, the need and the share of `vllm/memory.rs`, `reviewed_fit`, `gpu_kept_free` | ~400 | 24B-3 | 11.7, third point. Changes the protected `crates/ade-core/src/supervisor/settings.rs` test by two lines of its default comparison, which fails for a registry entry without one (O-6); no assertion is removed |
-| 24B-5 | page: a test for the llama-server row inside its own block, with `llama` and `engines` in one snapshot; the line of an installed row that waits for its check; where llama-server starts | ~300 | 24B-1 | new cases in `ui/e2e/engines.spec.ts`; the existing cases keep their assertions |
+| 24B-5 | page: a test for the llama-server row inside its own block, with `llama` and `engines` in one snapshot; the status of an installed row without GPU evidence; where llama-server starts | ~300 | 24B-1 | new cases in `ui/e2e/engines.spec.ts`; the existing cases keep their assertions |
 | 24B-6 | page: the memory words, both refusals, the kept-free line, the section «Локальные модели» in «Настройки» and the served context (11.6) | ~400 | 24B-3, 24B-4 | 11.7, screenshots |
 
 24B-1 to 24B-4 make the first pull request (points 1 to 4 of the issue), 24B-5 and 24B-6 the second (points 5 to 7). The page draws the Strata and vLLM card as soon as the snapshot has `engines`, so the first pull request already changes what a person sees. It carries screenshots of Local models with core's real rows, and of the two settings in «Настройки» once they show, in Russian and English at 390, 1024, 1200 and 1440 px, and they are accepted before its merge. The label, description and effect of the two settings come with their registry entries in 24B-4.
