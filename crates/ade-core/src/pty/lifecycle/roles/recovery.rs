@@ -686,9 +686,12 @@ impl Manager {
         {
             drop(order.take());
             let other = self.recover_on_successor(service, store, &exact, episode, op_id, duty)?;
-            if let Some(other) = other {
-                return Ok(other);
-            }
+            return Ok(other.unwrap_or(Attempt::Wait {
+                reason: "limit",
+                until: None,
+                evidence: false,
+                account: episode.account_id.clone(),
+            }));
             // The lock was let go, so the checks are made again.
             order = Some(operations.lock().expect("role operations poisoned"));
             exact = match checks()? {
