@@ -85,7 +85,6 @@ fn run(
     remove_dir(&stage)?;
     let downloads = slot.path.join(DOWNLOADS);
     slot.ensure_private_dir(&downloads)?;
-    forget_others(&downloads, selection)?;
     let missing: u64 = selection
         .files()
         .map(|file| file.bytes - kept(&downloads, file))
