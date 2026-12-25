@@ -8,6 +8,8 @@ import { strings } from "../strings";
 const text = strings.accounts;
 
 export const accountErrorText: ErrorTexts = (code, details) => {
+  if (code === "invalid_argument" && details.reason === "not_measured")
+    return text.unmeasured.notSet;
   if (code === "invalid_argument" && details.reason === "home_fixed")
     return text.errors.home_fixed;
   // A role that starts on such an account gets the same words.

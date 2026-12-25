@@ -94,6 +94,8 @@ export function ErrorMessage(props: {
   note?: string;
   /** Where the answer to a press stands: `place` of its createAnswerView. */
   place?: AnswerView["place"];
+  /** What the refusal offers to do, under its line. */
+  children?: JSX.Element;
 }) {
   const described = () => describeError(props.error, props.plain, props.texts);
   return (
@@ -109,6 +111,7 @@ export function ErrorMessage(props: {
         </p>
       </Show>
       <Show when={props.note}>{(note) => <p>{note()}</p>}</Show>
+      {props.children}
       <Show when={!props.lineOnly && described().detail}>
         {(detail) => (
           <p class="core-error-detail" translate="no">

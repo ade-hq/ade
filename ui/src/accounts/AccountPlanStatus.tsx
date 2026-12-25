@@ -21,6 +21,7 @@ import type {
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { modelLine, switchLine } from "./switch-line";
+import { notCounted } from "./unmeasured";
 import "./account-plan.css";
 
 const text = strings.accounts.plan;
@@ -341,7 +342,9 @@ export function PlanGate(props: { value: Gate }) {
             ? text.spent
             : gate().state === "unknown"
               ? text.noWindow
-              : text.unknown}
+              : notCounted(props.value)
+                ? strings.accounts.unmeasured.notCounted
+                : text.unknown}
         </span>
       </Show>
       <Show when={gate().resets_at}>
