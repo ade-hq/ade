@@ -343,6 +343,46 @@ for (const [width, height] of [
 
       // A version that does not fit opens on a press, and by keyboard.
       if (width !== 390) return;
+
+      // The button's frame crosses into the box of «⋯» on the name's line. A
+      // press there is the button's, and the middle of «⋯» is still its own.
+      const hit = await screen
+        .locator(
+          'section.accounts-client[data-client="claude_code"] .accounts-client-head',
+        )
+        .evaluate((head) => {
+          const button = head.querySelector(".accounts-install > button");
+          const menu = head.querySelector(".more-menu-toggle");
+          if (!button || !menu) throw new Error("Not on the page");
+          button.scrollIntoView({ block: "center" });
+          const seen = button.getBoundingClientRect();
+          const under = menu.getBoundingClientRect();
+          const inBoth =
+            (Math.max(seen.left, under.left) +
+              Math.min(seen.right, under.right)) /
+            2;
+          return {
+            crossed:
+              seen.left < under.right &&
+              under.left < seen.right &&
+              seen.top + 2 < under.bottom,
+            upperEdge: button.contains(
+              document.elementFromPoint(inBoth, seen.top + 2),
+            ),
+            middleOfMenu: menu.contains(
+              document.elementFromPoint(
+                under.x + under.width / 2,
+                under.y + under.height / 2,
+              ),
+            ),
+          };
+        });
+      expect(hit).toEqual({
+        crossed: true,
+        upperEdge: true,
+        middleOfMenu: true,
+      });
+
       const version = screen.getByRole("button", {
         name: longSentence,
         exact: true,
@@ -394,5 +434,33 @@ test(
       screen.locator('.account-toggle[aria-expanded="true"]'),
     ).toHaveCount(1);
     expect(moved).toBeLessThan(1);
+  },
+);
+
+test(
+  "an install button on a line of its own stands clear of the words at 375px",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    const { screen } = await openMixed(page, 375, 812);
+    await releaseAnswers(page);
+    for (const client of ["claude_code", "antigravity"]) {
+      const section = screen.locator(
+        `section.accounts-client[data-client="${client}"]`,
+      );
+      const link = section.getByRole("link", { name: "Как установить" });
+      await expect(link).toBeVisible();
+      const words = await place(link);
+      const box = await place(
+        section.getByRole("button", { name: "Установить", exact: true }),
+      );
+      expect(box.y - (words.y + words.height)).toBeCloseTo(8, 0);
+      // And it still ends before the card or the warning under the head.
+      const below = section.locator(".accounts-warning, .account").first();
+      expect(box.y + box.height).toBeLessThanOrEqual((await place(below)).y);
+    }
+    await shot(page, {
+      path: info.outputPath("accounts-after-answer-375.png"),
+      fullPage: true,
+    });
   },
 );

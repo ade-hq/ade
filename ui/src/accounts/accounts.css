@@ -134,6 +134,21 @@
   margin-block: calc((1lh - var(--touch-target)) / 2);
 }
 
+/* Where the line wraps (a phone 375px or 360px wide), the button's box reaches
+   above its own line: this keeps the box 8px under the words. A line that does
+   not wrap has no row gap. */
+.accounts:not(.wizard-setup) .accounts-client-head > .accounts-install {
+  row-gap: calc(var(--space-2) + (var(--touch-target) - 1lh) / 2);
+}
+
+/* The button's frame crosses into the box of «⋯» on the name's line: what is
+   seen takes the press. Nothing changes its place or size. */
+.accounts:not(.wizard-setup)
+  .accounts-client-head
+  > .accounts-install:not(.accounts-version)
+  > button {
+}
+
 .accounts-list {
   display: grid;
   gap: var(--space-2);
@@ -199,6 +214,7 @@
    would reach the card under it. It stands in every state. */
 @container (width > 34rem) {
   .accounts:not(.wizard-setup) .accounts-client-head:not(:has(> .more-menu)) {
+    margin-block-end: var(--space-1);
   }
 }
 
@@ -224,6 +240,7 @@
   /* The button's box reaches 12px or so below its line: this keeps it off the
      card under the head. It stands in every state, so it moves nothing. */
   .accounts:not(.wizard-setup) .accounts-client-head {
+    margin-block-end: calc(var(--space-1) * 1.5);
   }
 }
 
