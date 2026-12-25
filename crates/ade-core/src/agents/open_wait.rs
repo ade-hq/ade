@@ -58,7 +58,7 @@ pub(crate) const REQUEST: &str = "You have no open wait, so you will not hear yo
 pub(crate) fn again(letters: usize) -> String {
     let letters = match letters {
         1 => "This letter",
-        _ => "These letters",
+        _ => "This letter",
     };
     format!(
         "{letters} ended your wait. Before you end this turn, start it again in the background: ade event wait"
