@@ -6,9 +6,11 @@ use std::{
     time::Duration,
 };
 
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use crate::{
+    clients::runs_on,
     supervisor::{now, timestamp},
     tasks::stop_text::clock,
     wire::{
@@ -626,6 +628,47 @@ fn stop_failure(result: &Value) -> Option<Failure> {
     })
 }
 
+/// The running workers and reviewers that a hand-in does not stop (tasks.md 2.2).
+pub(crate) fn run_on(roles: &Value) -> impl Iterator<Item = &Value> {
+    items(roles, "roles").filter(|role| {
+        role["standing"].is_null()
+            && matches!(role["control"]["set"].as_str(), Some("worker" | "reviewer"))
+            && matches!(
+                role["state"].as_str(),
+                Some("starting" | "running" | "waiting_input" | "waiting_approval" | "at_limit")
+            )
+            && AccountClient::deserialize(&role["client"])
+                .is_ok_and(|client| !client.reports_turn_end())
+    })
+}
+
+/// `role list`: says which of them hold no task, so that nobody forgets them. A core that cannot
+/// answer leaves the list as it is.
+pub(super) async fn say_who_runs_on(client: &mut Client<'_>, project: &str, roles: &Value) {
+    for role in run_on(roles) {
+        let holder = json!({"kind":"role","role_id":role["id"]});
+        let input = json!({"project_id":project,"holder":holder,"limit":1});
+        if let Ok(held) = client.call("task.list", input).await
+            && items(&held, "tasks").next().is_none()
+        {
+            println!("{}", runs_on(field(role, "key")));
+        }
+    }
+}
+
+/// After a hand-in: says it to the role that sent it, when it is one of them.
+pub(super) async fn say_after_hand_in(client: &mut Client<'_>, project: &str) {
+    let Some(own) = client.welcome.principal.role_id.clone() else {
+        return;
+    };
+    let scope = json!({"project_id":project});
+    if let Ok(roles) = client.call("role.list", scope).await
+        && let Some(role) = run_on(&roles).find(|role| role["id"] == own.as_str())
+    {
+        println!("{}", runs_on(field(role, "key")));
+    }
+}
+
 fn reap_failure(result: &Value) -> Option<Failure> {
     items(result, "kept")
         .any(|role| role["reason"] == "failed")
@@ -768,6 +811,24 @@ async fn remove_unheld(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_roles_that_no_hand_in_stops_are_said_to_run_on() {
+        let role = |key: &str, client: AccountClient, set: &str, state: &str| json!({"key": key, "client": client, "state": state, "control": {"set": set}});
+        let open = AccountClient::OpenCode2;
+        let mut standing = role("standing", open, "worker", "running");
+        standing["standing"] = json!("standing");
+        let roles = json!({"roles": [
+            role("worker", open, "worker", "waiting_input"),
+            role("reviewer", open, "reviewer", "running"),
+            role("lead", open, "lead", "running"),
+            role("ended", open, "worker", "ended"),
+            role("claude", AccountClient::ClaudeCode, "worker", "running"),
+            standing,
+        ]});
+        let said: Vec<_> = run_on(&roles).map(|role| field(role, "key")).collect();
+        assert_eq!(said, ["worker", "reviewer"]);
+    }
 
     #[test]
     fn a_role_kept_for_its_command_says_since_when_until_when_and_the_way_out() {

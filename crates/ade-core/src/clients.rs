@@ -283,6 +283,15 @@ impl AccountClient {
         self.definition().executable
     }
 
+    /// Whether the client reports the end of each of its turns. A stop after a hand-in waits for
+    /// that report (tasks.md 2.2), so none is recorded for a client without it.
+    pub(crate) fn reports_turn_end(self) -> bool {
+        match self {
+            Self::ClaudeCode | Self::Codex | Self::QwenCode | Self::Antigravity => true,
+            Self::OpenCode2 => false,
+        }
+    }
+
     /// The client whose program file this is, by its name alone: `codex`, `codex.exe`, npm's
     /// `codex.cmd`, or any other ending the Windows search accepts.
     pub(crate) fn from_program(program: &Path) -> Option<Self> {
@@ -325,6 +334,15 @@ impl AccountClient {
     pub fn plain_home(self) -> &'static str {
         self.definition().default_home
     }
+}
+
+/// What is said of a worker or reviewer that no hand-in stops: to its dispatcher, to itself and
+/// in `role list`.
+pub(crate) fn runs_on(key: &str) -> String {
+    format!(
+        "{key} stays running: its client reports no end of a turn. It is stopped with: \
+         ade role stop {key}"
+    )
 }
 
 const CLAUDE_CODE: ClientDefinition = ClientDefinition {
