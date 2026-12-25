@@ -1183,3 +1183,196 @@ fn a_login_clears_a_restored_reading_even_when_the_sign_in_was_unknown() {
     assert_eq!(restored["limits"], before["limits"]);
     check_after_login_tab(fx, restored, Some(0));
 }
+
+/// The status answers with the same method for both people. It carries no identity.
+fn same_method_after_login(close: bool) -> (Fixture, Value) {
+    let (mut fx, before) = with_reading();
+    let id = account_id(&before);
+    let old_time = millis(&before["sign_in"]["checked_at"]);
+    home_moves::wait_until(|| chrono::Utc::now().timestamp_millis() > old_time);
+    fx.machine.register_program(
+        fx._root.path().join("bin/claude"),
+        Arc::new(move |ctx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.300 (Claude Code)\n").unwrap();
+            } else if args == ["auth", "login"] {
+                if close {
+                    while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                        ctx.next_event(true, Duration::from_secs(10))
+                    {}
+                } else {
+                    ctx.exit(0);
+                }
+            } else {
+                assert_eq!(args, ["auth", "status"]);
+                status(&ctx, "claude.ai", None, 0);
+            }
+        }),
+    );
+    let (mut events, _) = fx.watch(&["accounts"]);
+    let login = ok(fx.write("account.sign_in", json!({"account_id":id})));
+    if close {
+        ok(fx.write(
+            "terminal.close",
+            json!({"terminal_id":login["terminal_id"]}),
+        ));
+    }
+    let event = statusline_event(&fx, &mut *events, id);
+    let stored = listed(&mut fx);
+    assert_eq!(stored["sign_in"], event["sign_in"]);
+    assert_eq!(stored["sign_in"]["state"], "signed_in");
+    assert_eq!(stored["sign_in"]["method"], "claude.ai");
+    assert!(stored["sign_in"]["identity"].is_null());
+    assert!(millis(&stored["sign_in"]["checked_at"]) > old_time);
+    assert!(
+        stored["limits"].is_null(),
+        "the previous person's reading survived the login"
+    );
+    assert!(event["limits"].is_null());
+    (fx, before)
+}
+
+#[test]
+fn a_successful_login_replaces_the_reading_even_with_the_same_method() {
+    let (mut fx, before) = same_method_after_login(false);
+    let (_, role) = project_and_role(&fx.db());
+    let home = fx.canonical_home(&before);
+    let cwd = fx.dir("new-session");
+    let mut session = StatuslineSession::new(&mut fx, &cwd, &home, account_id(&before), &role);
+    let mut adapter = connect_statusline(&fx);
+    session.confirm(&fx, &mut *adapter);
+    session.payload["cost"]["total_api_duration_ms"] = json!(20);
+    session.payload["rate_limits"] =
+        json!({"five_hour":{"used_percentage":35,"resets_at":4102444800_i64}});
+    session.report(&fx, &mut *adapter);
+    home_moves::wait_until(|| {
+        listed(&mut fx)["limits"]["windows"][0]["used_percent"].as_f64() == Some(35.0)
+    });
+    assert_ne!(
+        listed(&mut fx)["limits"]["read_at"],
+        before["limits"]["read_at"]
+    );
+}
+
+#[test]
+fn a_closed_login_tab_with_only_status_discards_the_former_reading() {
+    same_method_after_login(true);
+}
+
+#[test]
+fn a_closed_login_tab_keeps_the_numbers_its_own_question_just_gave() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    let old = limits(&mut fx, &id);
+    assert_eq!(old["windows"][0]["used_percent"], 25);
+    let checked_at = millis(&stored(&mut fx, &id)["checked_at"]);
+    home_moves::wait_until(|| chrono::Utc::now().timestamp_millis() > millis(&old["read_at"]));
+    let questions = claude.count("question");
+    claude.change(|script| script.used = Some(40));
+    let double = claude.clone();
+    fx.machine.register_program(
+        fx._root.path().join("bin/claude"),
+        Arc::new(move |ctx, args| {
+            if args == ["auth", "login"] {
+                while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                    ctx.next_event(true, Duration::from_secs(10))
+                {}
+            } else {
+                double.run(&ctx, &args);
+            }
+        }),
+    );
+    let login = ok(fx.write("account.sign_in", json!({"account_id":id})));
+    ok(fx.write(
+        "terminal.close",
+        json!({"terminal_id":login["terminal_id"]}),
+    ));
+    home_moves::wait_until(|| millis(&stored(&mut fx, &id)["checked_at"]) > checked_at);
+    assert_eq!(claude.count("question"), questions + 1);
+    let row = listed(&mut fx);
+    assert_eq!(row["sign_in"]["state"], "signed_in");
+    assert_eq!(row["limits"]["windows"][0]["used_percent"], 40);
+    assert_eq!(millis(&row["limits"]["read_at"]), claude.given());
+    assert_ne!(row["limits"]["read_at"], old["read_at"]);
+}
+
+#[test]
+fn a_successful_login_asks_for_new_numbers_without_a_manual_read() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    let old = limits(&mut fx, &id);
+    assert_eq!(old["windows"][0]["used_percent"], 25);
+    let given = millis(&old["read_at"]);
+    assert_eq!(given, claude.given());
+    let questions = claude.count("question");
+    let statuses = claude.count("status");
+    home_moves::wait_until(|| chrono::Utc::now().timestamp_millis() > given);
+    assert!(chrono::Utc::now().timestamp_millis() - given < 65_000);
+    claude.change(|script| script.used = Some(40));
+    let (mut events, _) = fx.watch(&["accounts"]);
+    ok(fx.write("account.sign_in", json!({"account_id":id})));
+    let login = statusline_event(&fx, &mut *events, &id);
+    assert_eq!(login["sign_in"]["state"], "signed_in");
+    assert!(
+        login["limits"].is_null(),
+        "the login published the former person's numbers"
+    );
+    home_moves::wait_until(|| listed(&mut fx)["limits"]["windows"][0]["used_percent"] == 40);
+    let reading = statusline_event(&fx, &mut *events, &id);
+    assert_eq!(reading["sign_in"], login["sign_in"]);
+    assert_eq!(reading["limits"], listed(&mut fx)["limits"]);
+    assert_eq!(millis(&reading["limits"]["read_at"]), claude.given());
+    assert!(claude.given() > given);
+    assert_eq!(claude.count("status"), statuses + 1);
+    assert_eq!(claude.count("question"), questions + 1);
+}
+
+#[test]
+fn a_login_rejects_a_cached_reading_on_both_the_automatic_and_the_next_read() {
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
+    let old = limits(&mut fx, &id);
+    assert_eq!(old["windows"][0]["used_percent"], 25);
+    let given = millis(&old["read_at"]);
+    home_moves::wait_until(|| chrono::Utc::now().timestamp_millis() > given);
+    let questions = claude.count("question");
+    // The client has only a saved copy from before the login, too old to hold the folder.
+    claude.change(|script| script.age_ms = OLD_MS);
+    let (mut events, _) = fx.watch(&["accounts"]);
+    ok(fx.write("account.sign_in", json!({"account_id":id})));
+    let login = statusline_event(&fx, &mut *events, &id);
+    assert_eq!(login["sign_in"]["state"], "signed_in");
+    let checked_at = millis(&login["sign_in"]["checked_at"]);
+    // A completed automatic read has published its failure or its numbers before we ask again.
+    if login["limits"].is_null() {
+        let automatic = statusline_event(&fx, &mut *events, &id);
+        assert!(
+            automatic["limits"].is_null(),
+            "the automatic read took the old copy"
+        );
+    }
+    home_moves::wait_until(|| chrono::Utc::now().timestamp_millis() > checked_at);
+    let ordinary = limits(&mut fx, &id);
+    assert!(
+        ordinary.is_null(),
+        "the next read took a copy from before the login"
+    );
+    assert!(login["limits"].is_null());
+    assert!(listed(&mut fx)["limits"].is_null());
+    assert_eq!(claude.count("question"), questions + 2);
+    assert!(claude.given() < given);
+    claude.change(|script| {
+        script.age_ms = 0;
+        script.used = Some(40);
+    });
+    let asked = chrono::Utc::now().timestamp_millis();
+    home_moves::wait_until(|| chrono::Utc::now().timestamp_millis() > asked);
+    let fresh = limits(&mut fx, &id);
+    assert_eq!(fresh["windows"][0]["used_percent"], 40);
+    assert_eq!(millis(&fresh["read_at"]), claude.given());
+    assert!(claude.given() > checked_at);
+    assert_eq!(listed(&mut fx)["limits"], fresh);
+}
