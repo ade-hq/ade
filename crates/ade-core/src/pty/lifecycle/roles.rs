@@ -1741,8 +1741,9 @@ impl Manager {
                 return Ok(result);
             }
             let role = live_role(&store, &args.role_id)?;
-            if role.local.is_some() && args.handover.is_none() {
-                if args.account_id.is_some()
+            if role.local.is_some()
+                && args.handover.is_none()
+                && (args.account_id.is_some()
                     || args.by_plan
                     || args.expect_account_id.is_some()
                     || args.model.is_some()
@@ -1751,10 +1752,9 @@ impl Manager {
                     || args
                         .client
                         .is_some_and(|client| client != AccountClient::OpenCode2)
-                    || core
-                {
-                    return Err(local::selection());
-                }
+                    || core)
+            {
+                return Err(local::selection());
             }
             let client = args
                 .client

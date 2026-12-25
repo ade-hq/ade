@@ -100,6 +100,14 @@ const {
   capitalized,
 } = createFormatters(locale, "только что");
 
+const tokenCount = (count: number) =>
+  counted(count, {
+    one: "токен",
+    few: "токена",
+    many: "токенов",
+    other: "токена",
+  });
+
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
 /** The same of a `moment` that is ready. */
@@ -1945,16 +1953,19 @@ export const ru: typeof en = {
         unknownTools: (model: string) =>
           `Сервер не сообщил, умеет ли ${model} работать с файлами и командами.`,
         unknownContext:
-          "Сервер не сообщил размер контекста. Агенту лучше от 32 000 токенов.",
-        context: (tokens: string) =>
-          `Сервер сообщает размер контекста: ${tokens} токенов.`,
-        small: (model: string, tokens: string) =>
-          `Контекст ${model}: ${tokens} токенов. Агент будет быстро забывать начало работы, лучше от 32 000.`,
-        tooSmall: (model: string, tokens: string, min: number) =>
-          `Контекст ${model}: ${tokens} токенов. Для запуска агенту нужно около ${(Math.ceil(min / 100) * 100).toLocaleString("ru-RU")} токенов. Увеличьте контекст в настройках сервера.`,
+          "Сервер не сообщил размер контекста. Агенту лучше от 32\u00a0000 токенов.",
+        context: (tokens: number) =>
+          `Сервер сообщает размер контекста: ${tokenCount(tokens)}.`,
+        small: (model: string, tokens: number) =>
+          `Контекст ${model}: ${tokenCount(tokens)}. Агент будет быстро забывать начало работы, лучше от 32\u00a0000.`,
+        tooSmall: (model: string, tokens: number, min: number) =>
+          `Контекст ${model}: ${tokenCount(tokens)}. Для запуска агенту нужно около ${tokenCount(Math.ceil(min / 100) * 100)}. Увеличьте контекст в настройках сервера.`,
         insecure:
           "Ключ сервера может увидеть тот, у кого есть доступ к трафику вашей сети. Используйте HTTPS, если сервер его поддерживает.",
         address: "Адрес сервера",
+        example: "Например, http://192.168.1.20:11434/v1",
+        answered: (count: number) =>
+          `Сервер ответил. Моделей: ${numbers.format(count)}.`,
         terms:
           "Сервер сам определяет, где выполняются запросы и взимается ли за них плата.",
         platform: (platform: string) =>

@@ -2129,17 +2129,18 @@ export function RoleTabHeader(props: {
                 <div translate="no" class="role-tab-notice">
                   {server.source} · {choice().model}
                 </div>
-                <div class="role-tab-notice">
+                <div
+                  class={
+                    (choice().context ?? Infinity) < 32000
+                      ? "role-tab-notice local-warning"
+                      : "role-tab-notice"
+                  }
+                >
                   {choice().context == null
                     ? server.unknownContext
                     : choice().context! < 32000
-                      ? server.small(
-                          choice().model,
-                          choice().context!.toLocaleString(strings.locale),
-                        )
-                      : server.context(
-                          choice().context!.toLocaleString(strings.locale),
-                        )}
+                      ? server.small(choice().model, choice().context!)
+                      : server.context(choice().context!)}
                 </div>
                 <Show when={refusal()}>
                   <p class="core-error" role="alert">

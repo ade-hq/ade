@@ -386,6 +386,9 @@ pub struct LocalModel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalModelsResult {
+    /// The address to use when discovery normalised or extended the supplied one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     /// None means the server has no catalogue. An empty catalogue is a real answer.
     pub models: Option<Vec<LocalModel>>,
     pub minimum: u64,

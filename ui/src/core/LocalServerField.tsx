@@ -47,7 +47,8 @@ export function LocalServerField(props: {
   const chosen = () => catalogue()?.models?.find((item) => item.id === model());
   const cleartext = () => {
     try {
-      const url = new URL(address());
+      const raw = address();
+      const url = new URL(raw.includes("://") ? raw : `http://${raw}`);
       return (
         url.protocol === "http:" &&
         !["localhost", "[::1]"].includes(url.hostname) &&
@@ -61,15 +62,11 @@ export function LocalServerField(props: {
     const tokens = chosen()?.context;
     if (tokens == null) return local.unknownContext;
     if (tokens < (catalogue()?.minimum ?? 0)) {
-      return local.tooSmall(
-        model(),
-        tokens.toLocaleString(strings.locale),
-        catalogue()?.minimum ?? 0,
-      );
+      return local.tooSmall(model(), tokens, catalogue()?.minimum ?? 0);
     }
     return tokens < 32000
-      ? local.small(model(), tokens.toLocaleString(strings.locale))
-      : local.context(tokens.toLocaleString(strings.locale));
+      ? local.small(model(), tokens)
+      : local.context(tokens);
   };
   function reset() {
     setCatalogue(undefined);
@@ -87,7 +84,7 @@ export function LocalServerField(props: {
     props.change(
       canStart
         ? {
-            address: address(),
+            address: answer.address ?? address(),
             model: value,
             ...(answer.key_id ? { key_id: answer.key_id } : {}),
           }
@@ -110,6 +107,7 @@ export function LocalServerField(props: {
             : {}),
       });
       if (disposed) return;
+      if (answer.address) setAddress(answer.address);
       setSaved(answer.key_id);
       key.value = "";
       setHasKey(false);
@@ -159,6 +157,7 @@ export function LocalServerField(props: {
               reset();
             }}
           />
+          <p>{local.example}</p>
         </div>
         <div class="single-agent-field">
           <label for={keyId}>{local.key}</label>
@@ -193,6 +192,9 @@ export function LocalServerField(props: {
           <div class="core-error" role="alert">
             {failure()}
           </div>
+        </Show>
+        <Show when={catalogue()?.models}>
+          {(models) => <p role="status">{local.answered(models().length)}</p>}
         </Show>
         <Show when={catalogue()}>
           {(answer) => (
@@ -243,7 +245,17 @@ export function LocalServerField(props: {
                   <p>
                     {local.source} · {model()}
                   </p>
-                  <p>{warning()}</p>
+                  <p
+                    class={
+                      (chosen()?.context ?? Infinity) < answer().minimum
+                        ? "core-error"
+                        : (chosen()?.context ?? Infinity) < 32000
+                          ? "local-warning"
+                          : undefined
+                    }
+                  >
+                    {warning()}
+                  </p>
                   <Show when={chosen()?.tools !== true}>
                     <p>
                       {chosen()?.tools === false
