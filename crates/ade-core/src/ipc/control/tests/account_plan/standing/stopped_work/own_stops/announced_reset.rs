@@ -83,8 +83,9 @@ async fn the_kept_try_is_made_after_the_announced_reset() {
     }
 }
 
-/// Event: the same after a move, when the account that was left holds another history of the
-/// session: the try goes on there in a new session, with what the outgoing one has said.
+/// Event: the same after a move whose client showed its session and ended before the move had
+/// looked at it, when the account that was left holds another history of the session: the try goes
+/// on there in a new session, with what the outgoing one has said.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
     for &settings in ways() {
@@ -100,28 +101,35 @@ async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
             pair.second.reading(&core, 10, now() + 300 * MINUTE);
         });
         let share = [(&pair.first, Some(50)), (&pair.second, Some(50))];
+        let terminal = worker.terminal["id"].as_str().unwrap();
+        let gate = core.service().pty.park_check_of(terminal);
         plan(&core, &pair.project, &share, &[], true);
         check_gates(&core, &pair.project);
         // Each read takes one launch off the list, so the move's is read once.
         let moved = last_launch(&core);
         assert_resume(&moved, &pair.second, &worker.launch);
+        assert!(
+            gate.parks_within(BOUND),
+            "the move has not come to its look"
+        );
         let current = json!({"id": worker.terminal["id"], "generation": 2});
-        let mut peer = verified_claude(&core, &current, &moved, true).await;
-        wait("the end of the move", || {
-            (move_states(&core, &worker.terminal) == ["done"]).then_some(())
+        let _peer = verified_claude(&core, &current, &moved, true).await;
+        under_lock(&core, || {
+            pair.second.reading(&core, 100, now() + 300 * MINUTE);
+        });
+        crate::pty::tests_hook::tree(&core.service().pty, terminal)
+            .signal(ade_platform::Signal::Terminate)
+            .unwrap();
+        wait("the end of the client", || {
+            (second_end(&core, &worker.terminal) == Some(Some("exited".into()))).then_some(())
         })
         .await;
-        // The share stops an agent whose turn is over.
-        idle(&core, &mut peer, &current, &moved).await;
         pack_git(&core, true);
         let session = format!("projects/team-fixture/{}.jsonl", worker.launch.session);
         fs::write(pair.first.home.join(session), b"another history\n").unwrap();
-        under_lock(&core, || {
-            pair.second.reading(&core, 60, now() + 300 * MINUTE);
-        });
-        check_gates(&core, &pair.project);
-        wait("the stop on the second account", || {
-            (worker.work.ended(&core)["goes_on"] == true).then_some(())
+        gate.open();
+        wait("the end of the move", || {
+            (move_states(&core, &worker.terminal) == ["failed"]).then_some(())
         })
         .await;
         two_looks(&core).await;
