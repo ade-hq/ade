@@ -118,7 +118,7 @@ async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
             pair.second.reading(&core, 100, now() + 300 * MINUTE);
         });
         crate::pty::tests_hook::tree(&core.service().pty, terminal)
-            .signal(Signal::Terminate)
+            .signal(ade_platform::Signal::Terminate)
             .unwrap();
         wait("the end of the client", || {
             (second_end(&core, &worker.terminal) == Some(Some("exited".into()))).then_some(())
