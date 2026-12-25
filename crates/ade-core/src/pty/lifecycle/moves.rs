@@ -2214,7 +2214,7 @@ impl Run {
         crate::agents::own_program::forwarder(&self.service).map_err(Exit::Failed)?;
         self.codex_rights = self.read_codex_rights().map_err(Exit::Failed)?;
         // Input or a report can have made this move wait for minutes since the target was asked.
-        // From the stop on, no client is asked.
+        // From the stop on, a client is asked only for its version (accounts.md 5.4).
         if self.record.trigger == MoveTrigger::Manual {
             self.recheck_target(false)?;
         }
