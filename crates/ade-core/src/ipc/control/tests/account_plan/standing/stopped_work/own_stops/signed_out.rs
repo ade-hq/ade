@@ -161,6 +161,11 @@ async fn an_agent_whose_other_account_resets_by_itself_is_not_given_up_for_the_s
         waits_for_the_sign_in(|core, second| second.reading(core, 100, days)).await;
     a_day_passes(&core);
     two_looks(&core).await;
+    assert_eq!(
+        counted_rows(&core, "recovery_episodes WHERE closed_at IS NULL"),
+        1,
+        "given up although the other account resets by itself"
+    );
     assert_eq!(waiting(&core).1.as_deref(), Some("sign_in"));
     let recovery = recovery_of(&core, &pair, &worker).await;
     assert_eq!(recovery["next_check_at"], Value::Null, "{recovery}");
