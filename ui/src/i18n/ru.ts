@@ -6778,6 +6778,9 @@ export const ru: typeof en = {
     /** ADE-664: under an account in the wizard. */
     signInLeft: "Остался вход в аккаунт.",
     checkSignIn: "Проверить вход",
+    /** ADE-749: the check came back with the time of the one before. */
+    noNewAnswer:
+      "Claude Code пока не дал нового ответа. Проверьте ещё раз через минуту.",
     openingSignIn: "Открываем терминал для входа",
     checkingSignIn: "Проверяем вход",
     signInOnHost: "Вход выполняется на компьютере, где работает adehq.",

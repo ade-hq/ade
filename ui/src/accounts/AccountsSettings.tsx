@@ -398,7 +398,17 @@ function AccountItem(props: {
 }) {
   const account = props.account;
   const action = createAction(props.core);
-  const answer = createAnswerView(action.error, action.running);
+  // ADE-749: without a new answer from Claude Code the core keeps the stored
+  // sign-in with its time, and only that time tells the person so.
+  const [unanswered, setUnanswered] = createSignal<{ at: string | null }>();
+  const noNewAnswer = () => {
+    const check = unanswered();
+    return check?.at === account().sign_in.checked_at ? check : undefined;
+  };
+  const answer = createAnswerView(
+    () => action.error() ?? noNewAnswer(),
+    action.running,
+  );
   const [confirming, setConfirming] = createSignal(false);
   const [editing, setEditing] = createSignal(false);
   // The folder, billing and the vendor's steps open under the line.
@@ -571,7 +581,13 @@ function AccountItem(props: {
 
   function checkSignIn() {
     setActivity("checkingSignIn");
-    void action.run(() => props.actions.checkSignIn(account().id), "shown");
+    const { client, sign_in } = account();
+    const at = sign_in.checked_at;
+    void action.run(async () => {
+      const checked = await props.actions.checkSignIn(account().id);
+      if (client === "claude_code" && checked.sign_in.checked_at === at)
+        setUnanswered({ at });
+    }, "shown");
   }
 
   function askRemoval() {
@@ -605,6 +621,7 @@ function AccountItem(props: {
 
   /** The press of `run`, whose refusal stands at `control`. */
   const from = (control: string, run: () => unknown) => () => {
+    setUnanswered(undefined);
     answer.pressed(control);
     void run();
   };
@@ -764,6 +781,11 @@ function AccountItem(props: {
         </MoreMenu>
       </div>
       {refusal("menu")}
+      <Show when={answer.at("menu") && noNewAnswer()}>
+        <p class="accounts-note press-answer" role="status" ref={answer.place}>
+          {text.noNewAnswer}
+        </p>
+      </Show>
       <Show when={replaced() ? null : refused()}>
         {(state) => <p class="accounts-warning">{text.homeState[state()]}</p>}
       </Show>
