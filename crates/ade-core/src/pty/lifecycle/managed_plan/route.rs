@@ -503,7 +503,7 @@ impl Press {
         };
         let mut row = read()?;
         if !preview && service.start_verdict(&row) == LimitVerdict::Unknown {
-            let _ = service.read_account_limits(id);
+            let _ = service.read_limits_for_start(id);
             row = read()?;
         }
         if service.start_verdict(&row) != LimitVerdict::Full {
