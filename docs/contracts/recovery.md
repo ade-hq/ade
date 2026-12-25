@@ -62,7 +62,7 @@ Two cases of Claude Code in a terminal:
 
 The core chooses after every check of the attempt has passed: authority, session, account, sign-in, billing route, room and gates. The spawn transaction repeats them and writes the attempt and a `continuation` row `sent` together, before the process exists. If a check fails there, neither the launch nor the line happens. So the line never starts a turn on an API account, on one with overage or past a limit. No setting that would allow it is added.
 
-An episode has up to three launches. One more is kept for one case: the episode of a reset that a move of ADE's own left at a gate stop, when the three were spent on another account before that reset. It waits for the reset and launches once more, on an account with room or, with none, where the move put the agent. A later one looks for the line that an earlier one carried: a user message with exactly this text in the session's own record, not older than the `sent` row.
+An episode has up to three launches. One more is kept for one case: the episode of a reset that a move of ADE's own left at a gate stop, when the three were spent on another account before that reset. It waits for the reset and launches then, on an account with room or, with none, where the move put the agent. A launch on an account other than the one left that fails before a reading has proven that reset does not use it up: the episode waits for the next reset, with one such launch for each announced one, until its deadline. A later one looks for the line that an earlier one carried: a user message with exactly this text in the session's own record, not older than the `sent` row.
 
 | The record | The next launch |
 | --- | --- |

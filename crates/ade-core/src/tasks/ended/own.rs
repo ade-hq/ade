@@ -123,6 +123,12 @@ impl OwnStop {
             }
             None => return Ok(None),
         };
+        // A reset that has passed is no time to show. The recovery can wait for the next one.
+        let until = match until {
+            Some(until) if millis(&until).is_ok_and(|until| until > now()) => Some(until),
+            Some(_) => next_reset(store, &role, ended.n)?,
+            None => None,
+        };
         Ok(Some(Self {
             role,
             terminal: terminal.into(),
@@ -131,7 +137,7 @@ impl OwnStop {
             reason,
             evidence,
             gate,
-            until: until.filter(|until| millis(until).is_ok_and(|until| until > now())),
+            until,
             with_core,
             at_limit,
             by_person,
@@ -292,6 +298,62 @@ pub(crate) fn own_stop(
         }
     }
     service.pty.look_for_ended_limits();
+    Ok(())
+}
+
+/// The reset that the recovery of the agent which ended as generation `n` waits for.
+fn next_reset(store: &Store, role: &str, n: u64) -> Result<Option<Timestamp>, StoreError> {
+    let episode = store.open_episode(role)?.filter(|episode| {
+        episode.current_generation == n
+            && matches!(episode.wait_reason.as_deref(), Some("limit" | "gate"))
+    });
+    Ok(episode
+        .and_then(|episode| episode.wait_due_at)
+        .filter(|until| *until > now())
+        .map(timestamp))
+}
+
+/// The recovery waits for a later reset than the one that was told and has passed: the record of
+/// that stop follows it, without a row or a notice. A limit of the vendor's own has a notice of its
+/// own after its reset and is left to it. A try that has run has cleared the record.
+pub(crate) fn reset_follows(service: &Service, store: &mut Store, terminal: &str) {
+    if follow_reset(service, store, terminal).is_err() {
+        service.trace("tasks.reset_follow_failed");
+    }
+}
+
+fn follow_reset(service: &Service, store: &mut Store, terminal: &str) -> Result<(), TaskFault> {
+    let (Some(role), Some(row)) = (
+        store.role_id(terminal).map_err(|_| internal())?,
+        store.terminal(terminal).map_err(|_| internal())?,
+    ) else {
+        return Ok(());
+    };
+    let Some(until) = next_reset(store, &role, row.generation).map_err(|_| internal())? else {
+        return Ok(());
+    };
+    for id in store.task_open_for_role(&role).map_err(|_| internal())? {
+        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
+        let assignments = chain::assignments(store, &task)?;
+        let told = assignments.iter().find_map(|one| {
+            let mine = one.state == TaskAssignmentState::Open
+                && matches!(one.purpose, TaskPurpose::Work | TaskPurpose::Review)
+                && matches!(&one.holder, TaskHolder::Role { role_id } if *role_id == role);
+            let ended = one.worker_ended.as_ref().filter(|_| mine)?;
+            let passed = ended.until.as_deref().and_then(|until| millis(until).ok());
+            (ended.reason == TaskWorkerEndedReason::GateStop
+                && passed.is_some_and(|passed| passed <= now()))
+            .then_some((one, ended))
+        });
+        let Some((assignment, previous)) = told else {
+            continue;
+        };
+        let ended = TaskWorkerEnded {
+            until: Some(until.clone()),
+            ..previous.clone()
+        };
+        write(service, store, &task, assignment, Some(ended))?;
+    }
     Ok(())
 }
 

@@ -707,21 +707,332 @@ async fn an_agent_whose_third_try_is_written_off_after_the_reset_still_comes_bac
     assert_resume(&last_launch(&core), &pair.first, &worker.launch);
 }
 
-/// Event: the try that was kept fails as well, on the second account, the first one still full. It
-/// began after the reset: the recovery ends, and there is no further try.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_whose_kept_try_fails_too_is_tried_no_more() {
-    let (core, pair, _worker, reset, starts) = tries_spent_on_the_second_account().await;
-    reset_passes(&core, &pair, reset, 100).await;
+/// The first account's reset has passed: `readings` says what has been read since, and the recovery
+/// looks again.
+async fn past_reset(core: &Core, reset: i64, readings: impl FnOnce()) {
+    let left = u64::try_from(reset + 500 - now()).unwrap_or(0);
+    tokio::time::sleep(Duration::from_millis(left)).await;
+    under_lock(core, || {
+        readings();
+        looks_again(core);
+    });
+}
+
+/// The recovery looks now. Call it under the store's lock.
+fn looks_again(core: &Core) {
+    let due = "UPDATE recovery_episodes SET due_at = 0 WHERE state = 'waiting'";
+    core.db().execute(due, []).unwrap();
+}
+
+/// The tries that the open episode has used up, why it waits and until when.
+fn waiting(core: &Core) -> (u32, Option<String>, Option<i64>) {
+    let open = "SELECT attempts, wait_reason, wait_due_at FROM recovery_episodes
+                WHERE closed_at IS NULL AND state = 'waiting'";
+    core.db()
+        .query_row(open, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+}
+
+/// The starts that the recovery has written off.
+fn written_off(core: &Core) -> i64 {
+    counted_rows(core, "recovery_history WHERE kind = 'proof'")
+}
+
+async fn ends_for_its_tries(core: &Core) {
     let ended = "recovery_episodes WHERE state = 'failed' AND reason = 'attempts'";
     wait("the end of the recovery", || {
-        (counted_rows(&core, ended) == 1).then_some(())
+        (counted_rows(core, ended) == 1).then_some(())
+    })
+    .await;
+    two_looks(core).await;
+}
+
+/// A reading that says full and names no time for it.
+fn full_with_no_reset(core: &Core, account: &Account) {
+    account.reading(core, 100, now() + 300 * MINUTE);
+    let unnamed = "UPDATE account_readings
+                   SET reading = json_remove(reading, '$.windows[0].resets_at')
+                   WHERE account_id = ?1";
+    let changed = core.db().execute(unnamed, [&account.id]).unwrap();
+    assert_eq!(changed, 1);
+}
+
+/// Event: every try was on the second account, the first one has reset, and the try on it fails too.
+/// It began with room there: the recovery ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_try_after_a_proven_reset_fails_is_tried_no_more() {
+    let (core, pair, worker, reset, starts) = tries_spent_on_the_second_account().await;
+    reset_passes(&core, &pair, reset, 20).await;
+    ends_for_its_tries(&core).await;
+    let tried = starts.lock().unwrap().clone();
+    assert_eq!(tried.len(), 5);
+    assert_eq!(tried[4], Some(pair.first.home.clone()));
+    let (record, _) = recorded(&core, &worker.work);
+    assert_eq!(record["goes_on"], Value::Null, "{record}");
+}
+
+/// Event: the first account is still full when its reset has passed, and says when it resets next.
+/// The second is tried once, and that try fails: it used up nothing. Nothing more is tried before the
+/// next reset, after which the same holds again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_first_account_stays_full_is_tried_once_for_each_reset() {
+    let (core, pair, worker, reset, starts) = tries_spent_on_the_second_account().await;
+    let next = reset + 10_000;
+    let later = now() + 300 * MINUTE;
+    let told = worker.work.told(&core);
+    past_reset(&core, reset, || {
+        pair.first.reading(&core, 100, next);
+        pair.second.reading(&core, 20, later);
+    })
+    .await;
+    wait("the try that failed", || {
+        (written_off(&core) == 4).then_some(())
     })
     .await;
     two_looks(&core).await;
+    let limit = Some("limit".to_owned());
+    assert_eq!(waiting(&core), (2, limit, Some(next)));
+    assert_eq!(worker.work.told(&core), told);
+    // What the screens say after that try, which ADE-829 takes on.
+    let (record, _) = recorded(&core, &worker.work);
+    let terminal = worker.terminal["id"].as_str().unwrap();
+    {
+        let store = store(&core);
+        let store = store.lock().unwrap();
+        let row =
+            crate::tasks::ended::after_stop(&core.service(), &store, terminal, false).unwrap();
+        eprintln!("PROBE row 4, record: {record}");
+        eprintln!(
+            "PROBE row 4, row: until {:?}, goes_on {}",
+            row.until, row.goes_on
+        );
+    }
+    assert_eq!(record["goes_on"], true, "{record}");
+
+    under_lock(&core, || {
+        pair.first.reading(&core, 100, next);
+        looks_again(&core);
+    });
+    two_looks(&core).await;
+    assert!(now() < next, "looked before the next reset");
+    assert_eq!(starts.lock().unwrap().len(), 5);
+
+    works_again(&core);
+    past_reset(&core, next, || pair.first.reading(&core, 100, later)).await;
+    assert_resume(&last_launch(&core), &pair.second, &worker.launch);
+}
+
+/// Event: the same, and the reading names no next reset. The second is tried once, and then nothing
+/// until the first account has room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_full_account_names_no_reset_is_tried_once_on_the_other() {
+    let (core, pair, worker, reset, starts) = tries_spent_on_the_second_account().await;
+    let later = now() + 300 * MINUTE;
+    past_reset(&core, reset, || {
+        full_with_no_reset(&core, &pair.first);
+        pair.second.reading(&core, 20, later);
+    })
+    .await;
+    wait("the try that failed", || {
+        (written_off(&core) == 4).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    under_lock(&core, || looks_again(&core));
+    two_looks(&core).await;
+    let (attempts, _, until) = waiting(&core);
+    assert_eq!((attempts, until), (2, None));
+    assert_eq!(starts.lock().unwrap().len(), 5);
+
+    works_again(&core);
+    under_lock(&core, || {
+        pair.first.reading(&core, 20, later);
+        looks_again(&core);
+    });
+    assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+}
+
+/// Event: the first account's reset has passed and nothing has read it since. The try that is left
+/// is not spent on the second account, and a reading with room then takes the agent back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_left_account_is_not_read_yet_waits_for_that_reading() {
+    let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    works_again(&core);
+    past_reset(&core, reset, || {}).await;
+    wait("the wait for a reading", || {
+        (waiting(&core).1.as_deref() == Some("reading")).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    assert_eq!(waiting(&core).0, 2);
+    under_lock(&core, || {
+        pair.first.reading(&core, 20, now() + 300 * MINUTE);
+        looks_again(&core);
+    });
+    assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+}
+
+/// Event: the first account has reset and has room, and the person holds it. The try on the second
+/// fails: the reset was proven, and the recovery ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_reset_account_is_held_has_one_try_left_on_the_other() {
+    let (core, pair, _worker, reset, starts) = tries_spent_on_the_second_account().await;
+    hold(&core, &pair.project, &pair.first).await;
+    reset_passes(&core, &pair, reset, 20).await;
+    ends_for_its_tries(&core).await;
     let tried = starts.lock().unwrap().clone();
     let second = Some(pair.second.home.clone());
     assert_eq!(tried, vec![second; 5]);
+}
+
+/// Event: both accounts are full when the first one's reset has passed. No try is spent on that, and
+/// the agent comes back where there is room first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_accounts_are_both_full_comes_back_where_room_is_first() {
+    let (core, pair, worker, reset, _) = tries_spent_on_the_second_account().await;
+    works_again(&core);
+    let later = now() + 300 * MINUTE;
+    past_reset(&core, reset, || {
+        pair.first.reading(&core, 100, later);
+        pair.second.reading(&core, 100, later);
+    })
+    .await;
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    assert_eq!(waiting(&core).0, 2);
+    under_lock(&core, || {
+        pair.second.reading(&core, 20, later);
+        looks_again(&core);
+    });
+    assert_resume(&last_launch(&core), &pair.second, &worker.launch);
+}
+
+/// Event: the try on the second account begins after the reset, the first one still full then, and
+/// the first gets room while that try waits for its session. It began before the proof: written off,
+/// it has used up nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_try_began_before_the_room_was_read_still_comes_back() {
+    let (core, pair, worker, reset, starts) = moved_to_a_failing_client(5000, Some(5)).await;
+    wait("three tries that failed", || {
+        (written_off(&core) >= 3).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    assert!(now() < reset, "the tries were spent before the reset");
+    let later = now() + 300 * MINUTE;
+    past_reset(&core, reset, || {
+        pair.first.reading(&core, 100, later);
+        pair.second.reading(&core, 20, later);
+    })
+    .await;
+    wait("the fourth try", || {
+        (starts.lock().unwrap().len() == 5).then_some(())
+    })
+    .await;
+    assert_eq!(starts.lock().unwrap()[4], Some(pair.second.home.clone()));
+    works_again(&core);
+    under_lock(&core, || pair.first.reading(&core, 20, later));
+    wait("the end of that try", || {
+        (written_off(&core) == 4).then_some(())
+    })
+    .await;
+    assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+}
+
+/// Event: the move found no account, and both are still full when the first one's reset has passed.
+/// No try has run: the record and the row carry the time that the recovery waits for now, and nobody
+/// is told again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_waits_past_its_reset_has_the_new_time_in_its_record() {
+    let core = recovering();
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
+    let reset = now() + 10_000;
+    under_lock(&core, || pair.first.reading(&core, 60, reset));
+    let share = [(&pair.first, Some(50)), (&pair.second, None)];
+    let full = NoStart::AccountFull;
+    moved_without_a_start(&core, &pair, &worker.terminal, &share, full, reset);
+    wait("the notice", || {
+        (!worker.work.told(&core).is_empty()).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let (mut record, _) = recorded(&core, &worker.work);
+    let told = worker.work.told(&core);
+
+    let later = now() + 300 * MINUTE;
+    past_reset(&core, reset, || {
+        pair.first.reading(&core, 100, later);
+        pair.second.reading(&core, 100, later);
+    })
+    .await;
+    record["until"] = json!(timestamp(later));
+    wait("the new time", || {
+        (worker.work.ended(&core) == record).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    assert_eq!(worker.work.told(&core), told);
+    person_hears_the_same(&core, &worker.terminal, &record);
+    assert_no_launch(&core);
+}
+
+/// Event: the move took the agent to an account of another client, whose program is then gone. Once
+/// the first account has reset, the agent comes back there, in the session that it left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_move_to_another_client_ran_nobody_comes_back_after_the_reset() {
+    let core = recovering();
+    let launches = fake_codex(&core);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let codex = Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+    codex.catalogue(&["gpt-6.2-sol"]);
+    let later = now() + 300 * MINUTE;
+    codex.reading(&core, 20, later);
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
+    let reset = now() + 10_000;
+    under_lock(&core, || pair.first.reading(&core, 60, reset));
+    let other = Pair {
+        project: pair.project.clone(),
+        first: pair.first,
+        second: codex,
+    };
+    let share = [(&other.first, Some(50)), (&other.second, None)];
+    let program = core.root.path().canonicalize().unwrap().join("bin/codex");
+    let aside = program.with_extension("aside");
+    let launch_lock = core.service().before_launch(&other.second.id);
+    let held = launch_lock.lock().unwrap();
+    plan(&core, &other.project, &share, &[], true);
+    let service = core.service();
+    let project = other.project.clone();
+    let runtime = tokio::runtime::Handle::current();
+    let check = std::thread::spawn(move || {
+        let _inside = runtime.enter();
+        service
+            .pty
+            .check_gates(&service, GateScope::Project(project));
+    });
+    wait_blocking("the start on the other client", || {
+        second_end(&core, &worker.terminal).is_some()
+    });
+    under_lock(&core, || core.machine.move_program(&program, &aside));
+    drop(held);
+    check.join().unwrap();
+    wait_blocking("the end of the move", || {
+        counted_rows(
+            &core,
+            "role_handovers WHERE phase NOT IN ('done', 'failed', 'cancelled')",
+        ) == 0
+    });
+    assert!(launches.try_recv().is_err(), "no start on the other client");
+
+    past_reset(&core, reset, || other.first.reading(&core, 20, later)).await;
+    assert_resume(&last_launch(&core), &other.first, &worker.launch);
 }
 
 /// A client that answers what it is asked and ends at every start of a session but the start
