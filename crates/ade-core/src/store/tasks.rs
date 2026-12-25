@@ -988,11 +988,11 @@ impl Store {
         )
     }
 
-    /// Those of them whose work waits for the reset of a limit that nobody has found passed yet.
-    pub(crate) fn ended_at_limit(&self) -> Result<Vec<String>, StoreError> {
+    /// Those of them whose work waits for the reset of a limit, with that reset.
+    pub(crate) fn ended_at_limit(&self) -> Result<Vec<(String, String)>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT DISTINCT term.id FROM terminals term
+            "SELECT DISTINCT term.id, json_extract(a.worker_ended, '$.until') FROM terminals term
              JOIN task_assignments a ON a.role_id = term.role_id
              JOIN generations g ON g.terminal_id = term.id AND g.n = term.generation
              WHERE term.closed_at IS NULL AND a.ended_at IS NULL AND a.purpose IN ('work','review')
@@ -1001,7 +1001,7 @@ impl Store {
                AND json_extract(a.worker_ended, '$.until') IS NOT NULL
                AND json_extract(a.worker_ended, '$.wait_over') IS NULL",
             [],
-            |row| Ok(row.get(0)?),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
     }
 

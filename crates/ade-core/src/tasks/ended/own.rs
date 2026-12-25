@@ -223,6 +223,7 @@ pub(crate) fn own_stop(
             }
         }
     }
+    service.pty.look_for_ended_limits();
     Ok(())
 }
 

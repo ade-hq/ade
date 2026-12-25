@@ -2147,6 +2147,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     next_record = time + RECORD_INTERVAL;
                 }
                 let adapter_tick = time >= next_adapter;
+                let mut left_by_person = false;
                 if adapter_tick {
                     super::hand_session::tick(&service, &store, &session, &process);
                     let permission = super::managed::tick(&service, &store, &session, &process);
@@ -2164,8 +2165,12 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         hook_review,
                     ) {
                         // New usage moves the project's share (accounts.md 4.4).
-                        Ok(Some(account)) => service.pty.usage_committed(&account),
-                        Ok(None) => {}
+                        Ok((account, left)) => {
+                            left_by_person = left;
+                            if let Some(account) = account {
+                                service.pty.usage_committed(&account);
+                            }
+                        }
                         Err(_) => service.trace("adapter.update_failed"),
                     }
                     if process
@@ -2223,10 +2228,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     return None;
                 }
                 drop(_fence);
-                if adapter_tick
-                    && exit.is_none()
-                    && !stopped_by_a_person(&store, &session, &process)
-                {
+                if adapter_tick && exit.is_none() && !left_by_person {
                     service.pty.observe_automatic_move(
                         &service,
                         &store,
@@ -2259,7 +2261,8 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
 }
 
 /// Refresh the generation's adapter state. Returns the account to check the
-/// gates of when the generation's usage grew.
+/// gates of when the generation's usage grew, and whether the agent stands at a limit at which a
+/// person had stopped it: the plan leaves it there.
 fn update_adapter(
     service: &Service,
     store: &Mutex<Store>,
@@ -2267,7 +2270,7 @@ fn update_adapter(
     process: &Running,
     permission: Option<crate::agents::managed::Permission>,
     hook_review: Option<bool>,
-) -> Result<Option<String>> {
+) -> Result<(Option<String>, bool)> {
     let (overloads, answered) = (process.managed.lock().expect("managed transport poisoned"))
         .as_mut()
         .map(|runtime| (runtime.take_overloads(), runtime.heard()))
@@ -2277,7 +2280,7 @@ fn update_adapter(
         .claude_generation(&session.id, process.generation)
         .map_err(store_failure)?
     else {
-        return Ok(None);
+        return Ok((None, false));
     };
     let before = adapter.clone();
     adapter.observe_spawn(now());
@@ -2401,23 +2404,15 @@ fn update_adapter(
             row.project_id,
         );
     }
+    let left = adapter.carried().is_some_and(|one| one.by_person);
     if adapter.binding.usage == before.binding.usage || !adapter.profile.current() {
-        return Ok(None);
+        return Ok((None, left));
     }
-    Ok(store
+    let account = store
         .claude_account(&session.id, process.generation)
         .map_err(store_failure)?
-        .map(|binding| binding.account_id))
-}
-
-/// Whether the agent stands at a limit at which a person had stopped it. The plan leaves it there.
-fn stopped_by_a_person(store: &Mutex<Store>, session: &Session, process: &Running) -> bool {
-    let store = store.lock().expect("store poisoned");
-    store
-        .claude_generation(&session.id, process.generation)
-        .ok()
-        .flatten()
-        .is_some_and(|adapter| adapter.carried().is_some_and(|one| one.by_person))
+        .map(|binding| binding.account_id);
+    Ok((account, left))
 }
 
 /// Counts the calls that the session's own record has got (tasks.md 2.4). Only this tick reads
@@ -2656,6 +2651,7 @@ fn apply_end(
 fn publish_exit(service: &Service, terminal: &crate::wire::terminals::Terminal, final_seq: u64) {
     if let Some(exit) = terminal.exit.clone() {
         // Every end of a generation passes here once (logging.md 3).
+        service.pty.look_for_ended_limits();
         tracing::info!(
             terminal = %terminal.id,
             generation = terminal.generation,

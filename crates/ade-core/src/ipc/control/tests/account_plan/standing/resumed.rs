@@ -255,3 +255,46 @@ async fn a_session_with_a_message_on_another_account_or_past_its_limit_stands_at
         assert_eq!(shown, Value::Null, "{case}");
     }
 }
+
+/// The plan moves an agent that ended with adehq. One that a person had stopped stays, until the
+/// person's first message puts it back under the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_message() {
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    core.service().pty.test_queue_turn_gates();
+    let mut left = Role::limited(&core, &mut owner, &pair, "left").await;
+    let mut cut = Role::limited(&core, &mut owner, &pair, "cut").await;
+    for role in [&mut left, &mut cut] {
+        used_up(&core, role, now() + 60 * MINUTE).await;
+    }
+    stopped(&mut owner, &left).await;
+    core.restart();
+    owner = core.owner().await;
+    core.service().pty.test_queue_turn_gates();
+    for role in [&left, &cut] {
+        long_ago(&core, &pair, role);
+    }
+    left = resumed(&core, &mut owner, left, json!({})).await;
+    cut = resumed(&core, &mut owner, cut, json!({})).await;
+    pair.second.reading(&core, 10, now() + 60 * MINUTE);
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
+
+    let moved = last_launch(&core);
+    assert_resume(&moved, &pair.second, &cut.launch);
+    let next = json!({"id": cut.terminal["id"], "generation": 3});
+    let _peer = verified_claude(&core, &next, &moved, true).await;
+    wait("the end of the move", || {
+        (move_states(&core, &cut.terminal) == ["done"]).then_some(())
+    })
+    .await;
+    assert!(move_states(&core, &left.terminal).is_empty());
+    assert_eq!(left.state(&core), "at_limit");
+    assert_no_launch(&core);
+
+    left.reports("UserPromptSubmit", json!({"prompt": "Go on"}))
+        .await;
+    left.reports("StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    assert_resume(&last_launch(&core), &pair.second, &left.launch);
+}

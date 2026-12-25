@@ -3,7 +3,6 @@
 use super::*;
 use crate::{
     agents::standing::proves_reset,
-    store::EndReason,
     supervisor::{duty, now},
     wire::accounts::AccountLimitReading,
 };
@@ -13,8 +12,6 @@ struct Down {
     role: String,
     terminal: String,
     generation: u64,
-    /// A person stopped it, so they know that it is not running.
-    by_person: bool,
     /// The recovery still has it in hand.
     goes_on: bool,
     reading: Option<AccountLimitReading>,
@@ -35,11 +32,6 @@ impl Down {
         if store.running_move(&role)?.is_some() || store.unfinished_handover(&role)?.is_some() {
             return Ok(None);
         }
-        let adapter = store.claude_generation(terminal, ended.n)?;
-        let by_plan = adapter.as_ref().is_some_and(Generation::stopped_by_plan);
-        let by_person = store.recovery_mark(terminal, ended.n)?.stop.is_some()
-            || (ended.end_reason == Some(EndReason::Closed) && !by_plan)
-            || adapter.is_some_and(|adapter| adapter.stood_where_a_person_stopped());
         let reading = match store.claude_account(terminal, ended.n)? {
             Some(bound) => store
                 .account(&bound.account_id)?
@@ -51,7 +43,6 @@ impl Down {
             generation: ended.n,
             terminal: terminal.into(),
             role,
-            by_person,
             reading,
         }))
     }
@@ -102,17 +93,24 @@ impl Down {
     }
 }
 
-/// Tells once that the reset of an ended agent has come, or was due, and that it does not run.
-pub(crate) fn resets_due(service: &Service, store: &mut Store) {
+/// Tells once that the reset of an ended agent has come, or was due, and that it does not run. Says
+/// whether any ended agent waits for a reset, so that nobody asks the store while there is none.
+pub(crate) fn resets_due(service: &Service, store: &mut Store) -> bool {
     let started = millis(&service.status_data().core.started_at).unwrap_or(i64::MAX);
-    let tabs = store.ended_at_limit().map_err(|_| internal());
-    let told = tabs.and_then(|tabs| {
-        tabs.iter()
-            .try_for_each(|terminal| reset_due(service, store, terminal, started, now()))
+    let at = now();
+    let waits = store.ended_at_limit().map_err(|_| internal());
+    let told = waits.and_then(|waits| {
+        for (terminal, until) in &waits {
+            if millis(until).is_ok_and(|until| until <= at) {
+                reset_due(service, store, terminal, started, at)?;
+            }
+        }
+        Ok(!waits.is_empty())
     });
-    if told.is_err() {
+    told.unwrap_or_else(|_| {
         service.trace("tasks.own_stop_failed");
-    }
+        true
+    })
 }
 
 fn reset_due(
@@ -140,11 +138,7 @@ fn reset_due(
         let Some(stop) = down.stop(previous, started, at) else {
             continue;
         };
-        if down.by_person {
-            replace(service, store, &task, assignment, previous, &stop)?;
-        } else {
-            tell(service, store, task, &assignments, assignment, &stop, at)?;
-        }
+        tell(service, store, task, &assignments, assignment, &stop, at)?;
     }
     Ok(())
 }
@@ -161,7 +155,6 @@ mod tests {
             role: "role".into(),
             terminal: "tab".into(),
             generation: 1,
-            by_person: false,
             goes_on,
             reading: proved.then(|| AccountLimitReading {
                 source: LimitSource::ClaudeUsageControl,

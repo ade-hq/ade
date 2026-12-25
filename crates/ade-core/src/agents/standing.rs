@@ -33,6 +33,8 @@ pub(crate) struct Standings {
     pub roles: Mutex<HashMap<String, Standing>>,
     pub lines: Mutex<Vec<Line>>,
     pub looking: Mutex<()>,
+    /// No ended agent waits for the reset of its limit. Unknown at the start and after each end.
+    pub none_ended: std::sync::atomic::AtomicBool,
     /// The finished passes, so that a test knows when what it wrote has been looked at.
     #[cfg(test)]
     pub looks: std::sync::atomic::AtomicU64,

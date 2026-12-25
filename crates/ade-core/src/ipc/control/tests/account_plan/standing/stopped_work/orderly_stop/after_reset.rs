@@ -147,12 +147,13 @@ async fn a_restart_of_adehq_tells_nobody_again_of_an_agent_that_stands_at_the_sa
     assert_eq!(role.state(&team.core), "at_limit");
 }
 
-/// Nobody has started the agent again. What a person stopped changes its line without a notice.
+/// Nobody has started the agent again. A person's own stop tells the lead nothing, so after the reset
+/// the lead hears of that agent too, and does not wait for it any longer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_is_down_after_its_reset_is_told_as_one_that_does_not_run() {
     for (proved, by_person) in [(false, false), (true, false), (false, true)] {
         let mut team = team().await;
-        let (role, work, _) = at_its_limit(&mut team, "worker").await;
+        let (role, work, limit) = at_its_limit(&mut team, "worker").await;
         if by_person {
             let stops = json!({"role_id": role.id, "expect_generation": 1, "grace_ms": 0});
             let answer = team
@@ -160,6 +161,9 @@ async fn an_agent_that_is_down_after_its_reset_is_told_as_one_that_does_not_run(
                 .mutation("agent.stop", stops, Uuid::now_v7())
                 .await;
             ok(&answer);
+            two_looks(&team.core).await;
+            assert_eq!(work.ended(&team.core), limit, "a person's stop is no news");
+            assert_eq!(work.told(&team.core).len(), 1);
         }
         // Without a proof the ten minutes have passed, and with one they have not.
         let reset = now() - if proved { 5 } else { 11 } * MINUTE;
@@ -184,15 +188,6 @@ async fn an_agent_that_is_down_after_its_reset_is_told_as_one_that_does_not_run(
         } else {
             (&due, DUE_DOWN)
         };
-        if by_person {
-            wait("the line of the stopped agent", || {
-                (work.ended(&team.core)["wait_over"] == true).then_some(())
-            })
-            .await;
-            two_looks(&team.core).await;
-            assert_eq!(work.told(&team.core).len(), 1, "they know of their stop");
-            continue;
-        }
         says(&team, &work, record, 2, what).await;
         assert_no_launch(&team.core);
         if !proved {

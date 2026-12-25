@@ -3,7 +3,7 @@
 //! the switch decides only whether adehq makes it go on by itself: with the line in a dialogue,
 //! with a restart in a terminal.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -144,6 +144,11 @@ impl Manager {
         Ok(found)
     }
 
+    /// An agent has ended, or the record of an ended one has changed.
+    pub(crate) fn look_for_ended_limits(&self) {
+        self.standing.none_ended.store(false, Ordering::Release);
+    }
+
     /// One pass over the standing roles: called every second, and a pass that still waits for a
     /// vendor skips it.
     pub(crate) fn look_at_limits(&self, service: &Arc<Service>) {
@@ -157,7 +162,11 @@ impl Manager {
             return;
         };
         self.follow_lines(service, &store);
-        crate::tasks::ended::resets_due(service, &mut store.lock().expect("store poisoned"));
+        if !self.standing.none_ended.load(Ordering::Acquire) {
+            let mut store = store.lock().expect("store poisoned");
+            let none = !crate::tasks::ended::resets_due(service, &mut store);
+            self.standing.none_ended.store(none, Ordering::Release);
+        }
         let found = self.at_limit(&store.lock().expect("store poisoned"));
         let Ok(found) = found else {
             service.trace("recovery.limit_look_failed");
