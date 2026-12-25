@@ -273,6 +273,7 @@ async fn an_open_wait_for_an_agent_does_not_keep_it_from_stopping() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_and_a_move_that_come_after_the_stop_start_nothing() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    core.service().pty.test_queue_turn_gates();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     // Nothing moves the agent at its limit but the person.
@@ -422,4 +423,31 @@ async fn a_close_that_cannot_be_stored_says_that_the_agents_go_on() {
 
     core.db().execute_batch("DROP TRIGGER disk_full").unwrap();
     assert_stopped(&close(&mut owner).await, &[&worker]);
+}
+
+/// Event: the disk is full and the close is refused, and the window asks for something at once. It
+/// is answered: nothing was stopped, and the close has given its turn back with its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_request_right_after_a_refused_close_is_admitted() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    core.db()
+        .execute_batch(
+            "CREATE TRIGGER disk_full BEFORE UPDATE OF restore_list ON window_close
+             WHEN NEW.restore_list IS NOT NULL BEGIN SELECT RAISE(ABORT, 'full'); END",
+        )
+        .unwrap();
+    let refused = close(&mut owner).await;
+    assert_eq!(refused["error"]["code"], "internal", "{refused}");
+    ok(&owner.req("terminal.list", json!({})).await);
+}
+
+/// Event: the person keeps the window after all, and it asks for something at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_request_right_after_a_cancelled_close_is_admitted() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    assert_stopped(&close(&mut owner).await, &[]);
+    ok(&owner.req("core.cancel_window_close", json!({})).await);
+    ok(&owner.req("terminal.list", json!({})).await);
 }

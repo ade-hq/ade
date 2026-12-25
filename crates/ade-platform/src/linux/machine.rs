@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -314,6 +315,11 @@ pub(crate) async fn card_memory() -> Vec<CardMemory> {
     cards
 }
 
+fn uses_amdgpu(device: &Path) -> bool {
+    fs::read_link(device.join("driver"))
+        .is_ok_and(|driver| driver.file_name().is_some_and(|name| name == "amdgpu"))
+}
+
 /// The cards of the amdgpu driver below `drm`, which is `/sys/class/drm`.
 fn amd_cards(drm: &Path) -> Vec<CardMemory> {
     fs::read_dir(drm)
@@ -326,8 +332,7 @@ fn amd_cards(drm: &Path) -> Vec<CardMemory> {
             // Connector entries (card0-DP-1, etc.) are not separate GPUs.
             card.strip_prefix("card")?.parse::<u32>().ok()?;
             let device = entry.path().join("device");
-            let driver = fs::read_link(device.join("driver")).ok()?;
-            if driver.file_name()? != "amdgpu" {
+            if !uses_amdgpu(&device) {
                 return None;
             }
             let address = fs::canonicalize(&device).ok()?;
@@ -467,18 +472,32 @@ pub(crate) fn rocm_host() -> RocmHost {
         glibc: glibc_version(),
         amdgpu: Path::new("/sys/module/amdgpu").is_dir(),
         kfd_access: read_write_access(Path::new("/dev/kfd")),
-        render_node_access: fs::read_dir("/dev/dri")
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with("renderD"))
-                    && read_write_access(&entry.path())
-            }),
+        render_node_access: amd_render_access(
+            Path::new("/dev/dri"),
+            Path::new("/sys/class/drm"),
+            read_write_access,
+        ),
     }
+}
+
+/// A render node on another GPU cannot supply ROCm's access to the AMD device.
+fn amd_render_access(dri: &Path, drm: &Path, accessible: impl Fn(&Path) -> bool) -> bool {
+    fs::read_dir(dri)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let name = entry.file_name();
+            let node = entry.path();
+            name.to_str()
+                .and_then(|name| name.strip_prefix("renderD"))
+                .is_some_and(|index| index.parse::<u32>().is_ok())
+                && node
+                    .metadata()
+                    .is_ok_and(|meta| meta.file_type().is_char_device())
+                && uses_amdgpu(&drm.join(name).join("device"))
+                && accessible(&node)
+        })
 }
 
 /// The glibc version, `2.39` or `2.35.9000`, as its major and minor numbers.
@@ -766,6 +785,26 @@ mod tests {
         assert_eq!(load(&next.other), (4, 10, 116 * 4096));
         assert_eq!(next.ticks.get(&(400, 40)), Some(&70));
         assert!(!next.ticks.contains_key(&(401, 41)));
+    }
+
+    #[test]
+    fn an_accessible_intel_render_node_cannot_supply_rocm_access() {
+        let root = ProcFixture::named("drm-render");
+        let dri = root.0.join("dri");
+        let drm = root.0.join("drm");
+        fs::create_dir_all(&dri).unwrap();
+        for (name, driver) in [("renderD128", "i915"), ("renderD129", "amdgpu")] {
+            let device = drm.join(name).join("device");
+            fs::create_dir_all(&device).unwrap();
+            std::os::unix::fs::symlink(driver, device.join("driver")).unwrap();
+            // The fixture needs a character device, but never opens it or reads a real GPU.
+            std::os::unix::fs::symlink("/dev/null", dri.join(name)).unwrap();
+        }
+        assert!(!amd_render_access(&dri, &drm, |node| node.ends_with("renderD128")));
+        assert!(amd_render_access(&dri, &drm, |node| node.ends_with("renderD129")));
+        fs::remove_file(dri.join("renderD129")).unwrap();
+        fs::write(dri.join("renderD129"), []).unwrap();
+        assert!(!amd_render_access(&dri, &drm, |_| true));
     }
 
     #[test]

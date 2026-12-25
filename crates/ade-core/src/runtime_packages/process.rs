@@ -65,6 +65,7 @@ pub struct Supervisor {
     runtime: String,
     readiness_timeout: Duration,
     running: Option<Running>,
+    staged_launch: Option<Uuid>,
     state: ProcessState,
 }
 
@@ -76,6 +77,7 @@ impl Supervisor {
             runtime,
             readiness_timeout: READY_BOUND,
             running: None,
+            staged_launch: None,
             state: ProcessState::Stopped,
         }
     }
@@ -83,6 +85,17 @@ impl Supervisor {
     pub(crate) fn with_readiness_timeout(mut self, timeout: Duration) -> Self {
         self.readiness_timeout = timeout;
         self
+    }
+
+    /// Record an attempt to run the staged package before invoking its program.
+    pub(super) fn note_staged_launch(&mut self, package: &Package) {
+        self.staged_launch = Some(package.directory);
+    }
+
+    /// The attempted package survives a fallback to the active build. The caller consumes
+    /// it once at the end of the command.
+    pub(super) fn take_staged_launch(&mut self) -> Option<Uuid> {
+        self.staged_launch.take()
     }
 
     /// An unrequested root exit, including exit zero, is a crash for a long-running runtime.
@@ -289,7 +302,7 @@ impl Supervisor {
     }
 
     async fn launch<F, Check>(
-        &self,
+        &mut self,
         directory: Option<&Path>,
         which: StartPackage,
         args: Vec<OsString>,
@@ -333,6 +346,9 @@ impl Supervisor {
                 boot: self.processes.boot_id().as_str().into(),
             },
         )?;
+        if matches!(which, StartPackage::Staged) {
+            self.note_staged_launch(&package);
+        }
         let child = self.processes.spawn_piped(
             &spec,
             PipedStdio {

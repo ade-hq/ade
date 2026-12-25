@@ -13,6 +13,21 @@
   color: var(--text-muted);
 }
 
+/* Calm: nothing is wrong, the connection is in another window. */
+.core-status[data-core="elsewhere"] {
+  flex: 1 1 100%;
+  justify-content: space-between;
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.core-status[data-core="elsewhere"] p {
+  flex: 1 1 14rem;
+  margin: 0;
+}
+
 .core-status[data-core="failed"] {
   flex: 1 1 100%;
   padding: var(--space-3) var(--space-4);

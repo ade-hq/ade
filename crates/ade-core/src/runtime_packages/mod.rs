@@ -119,6 +119,12 @@ pub struct Package {
     directory: Uuid,
 }
 
+impl Package {
+    pub(crate) fn directory(&self) -> Uuid {
+        self.directory
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Inventory {

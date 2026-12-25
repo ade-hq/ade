@@ -20,6 +20,7 @@ const suites = [
   "control",
   "owner-pages",
   "return",
+  "windows",
 ];
 if (
   !fixtureBinary ||
@@ -28,7 +29,7 @@ if (
   (suite !== undefined && (!suites.includes(suite) || !coreBinary))
 )
   throw new Error(
-    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control|owner-pages|return]]",
+    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control|owner-pages|return|windows]]",
   );
 
 const site = resolve(".tmp/phone-site");

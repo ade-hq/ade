@@ -478,6 +478,14 @@ impl Manager {
             {
                 return Err(stale());
             }
+            // A way back to another client begins a new session, and the agent can have been given a
+            // task while that client was asked (pick.md, "Failback"). Its return stays due.
+            if matches!(args.source, ManagedSource::Idle(_))
+                && snapshot.from.client != snapshot.to.client
+                && db.task_in_hand(args.role_id).map_err(store_failure)?
+            {
+                return Err(stale());
+            }
             let source = db
                 .claude_generation(&terminal.id, args.generation)
                 .map_err(store_failure)?

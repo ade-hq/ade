@@ -483,7 +483,7 @@
       }
     },
     {
-      "name": "GPU verification details name a row refusal",
+      "name": "Retired GPU verification refusal",
       "ref": "local_models.schema.json#/$defs/engine_unsupported_details",
       "message": {
         "what": "gpu_verification",

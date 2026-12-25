@@ -171,6 +171,16 @@ export interface CoreSource extends ProjectsSource {
    * and `false` takes it back.
    */
   doubt(on: boolean): void;
+  /**
+   * Another window of the browser has the connection (ADE-748); `takeOver`
+   * brings it here, undefined ends it. The pages keep what they read last for
+   * as long as that holds, and say that it stands still.
+   */
+  elsewhere(takeOver: (() => void) | undefined): void;
+  /** Another window has the connection, or this one is only getting it back. */
+  waits(): boolean;
+  /** Refuses what a press asks for, on this connection and the next (ADE-748). */
+  refuseActs(on: boolean): void;
   /** Connects; the window calls it after it reported ready. */
   start(): void;
   stop(): void;
@@ -273,9 +283,19 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     last: null,
   });
   const [doubted, setDoubted] = createSignal(false);
+  const [elsewhere, setElsewhere] = createSignal<(() => void) | undefined>(
+    undefined,
+  );
+  /** The same, for what runs before the signal is read again. */
+  let givenAway = false;
+  /** That, and the time until this window is connected again or has failed to. */
+  let unconnected = false;
   /** What the pages see: a live connection in doubt is one that connects. */
   const seen = (): CoreConnection => {
     const now = connection();
+    const takeOver = elsewhere();
+    if (takeOver)
+      return { state: "connecting", last: null, elsewhere: takeOver };
     return now.state === "live" && doubted()
       ? { state: "connecting", last: null }
       : now;
@@ -362,6 +382,9 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     }
   }
   let client: CoreClient | undefined;
+  let inDoubt = false;
+  let refusing = false;
+  const holdActs = () => client?.hold(inDoubt || refusing);
   /**
    * The connection the pages show and ask: the live one, and for a while the
    * one this side closed (ADE-658). Its values stay as they were read, and
@@ -371,6 +394,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   /** The connection the pages' own reads go to; on a return, before it is shown. */
   const [asked, setAsked] = createSignal<CoreClient | undefined>(undefined);
   let held: ReturnType<typeof setTimeout> | undefined;
+  function holdValues() {
+    clearTimeout(held);
+    if (!givenAway) held = setTimeout(() => show(undefined), HELD_VALUES_MS);
+  }
   function show(connected: CoreClient | undefined) {
     clearTimeout(held);
     setShown(() => connected);
@@ -519,6 +546,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           return;
         }
         client = connected;
+        holdActs();
         const current = connected;
         const lost = new Promise<Error>((resolve) => {
           current.onClose((error) => {
@@ -565,6 +593,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           liveSince = Date.now();
           known = connected.welcome;
           show(connected);
+          unconnected = givenAway;
           setConnection({ state: "live" });
           ahead?.settle(true);
           ahead = undefined;
@@ -599,6 +628,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
             ? ended
             : problem;
         connected?.close();
+        inDoubt = false;
         setDoubted(false);
         dropAhead();
         if (client === connected) client = undefined;
@@ -609,11 +639,11 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         const retryInMs = Math.min(10_000, 1_000 * 2 ** Math.min(attempt, 4));
         if (error instanceof ClosedHere) {
           // Such as a phone's page that went to the background.
-          if (liveSince !== undefined)
-            held = setTimeout(() => show(undefined), HELD_VALUES_MS);
+          if (liveSince !== undefined) holdValues();
           setConnection({ state: "connecting", last });
         } else {
           show(undefined);
+          unconnected = givenAway;
           // Another try still under way hides why the one before it failed.
           if (!last || startReason(error).cause !== "pending") last = { error };
           if (liveSince !== undefined && Date.now() - liveSince > HELD_MS)
@@ -1320,8 +1350,23 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     listWorktrees: (projectId) =>
       whenLive(() => projectWorktrees(store.worktrees(), projectId)),
     doubt(on) {
-      client?.hold(on);
-      setDoubted(on && client !== undefined);
+      inDoubt = on && client !== undefined;
+      holdActs();
+      setDoubted(inDoubt);
+    },
+    elsewhere(takeOver) {
+      const away = takeOver !== undefined;
+      setElsewhere(() => takeOver);
+      if (away === givenAway) return;
+      givenAway = away;
+      unconnected ||= away;
+      // Back here, the values have the time of any return.
+      if (client === undefined && untrack(shown)) holdValues();
+    },
+    waits: () => unconnected,
+    refuseActs(on) {
+      refusing = on;
+      holdActs();
     },
     start() {
       if (started) return;
