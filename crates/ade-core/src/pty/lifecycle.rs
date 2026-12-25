@@ -850,7 +850,7 @@ impl Manager {
                             None,
                         )
                         .map_err(spawn_failure)?;
-                        runtime.hold(limit_left);
+                        runtime.hold(limit_left.filter(|_| false));
                         managed_runtime = Some(runtime);
                         return Ok(child);
                     }

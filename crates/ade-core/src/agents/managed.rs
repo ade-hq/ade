@@ -172,7 +172,7 @@ impl Queue {
         // The launch prompt joins the same FIFO as messages from the composer. adehq's own line
         // says what became of the session, so it goes before the messages that still wait.
         if !text.trim().is_empty() {
-            let at = (from == Some(TaskActor::Core))
+            let at = (from == Some(TaskActor::Core) && self.0.is_empty())
                 .then(|| self.0.iter().position(Turn::waits))
                 .flatten()
                 .unwrap_or(self.0.len());

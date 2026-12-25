@@ -213,7 +213,7 @@ export function ManagedComposer(props: {
     const typed = draft().text;
     keep({
       ...draft(),
-      text: typed ? `${typed}\n${message}` : message,
+      text: typed ? message : message,
       taking: undefined,
     });
     // The pressed button goes with its message.
