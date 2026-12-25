@@ -1112,6 +1112,7 @@ async fn an_agent_that_waits_past_its_reset_has_the_new_time_in_its_record() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     can_be_asked(&pair.first);
+    can_be_asked(&pair.second);
     eprintln!("835X first={} second={}", pair.first.id, pair.second.id);
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
