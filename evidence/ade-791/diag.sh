@@ -1,20 +1,32 @@
-# The dead-server case, repeated, until one run fails; its events and screens are printed.
+# The dead-server case, three at a time as the whole suite loads the machine, until one fails.
 set -uo pipefail
 name=a_dead_move_target_leaves_the_source_and_resume_keeps_its_server_session
 mkdir -p receipts
-for i in 1 2 3 4 5 6; do
-  rm -f /tmp/ade791-events.log
-  status=0
-  "$CASES" --ignored --nocapture --exact "$name" > "receipts/run-$i.log" 2>&1 || status=$?
-  cp /tmp/ade791-events.log "receipts/events-$i.log" 2>/dev/null || true
-  echo "== run $i status $status"
-  if [[ $status != 0 ]]; then
-    grep -m3 -A2 'panicked at' "receipts/run-$i.log" | cut -c1-600
-    echo "== screens"
-    awk '/^DIAG/{on=1} on; /^DIAG end/{on=0}' "receipts/run-$i.log" |
-      awk '/^DIAG/ || /^screen of/{show=1} /^\{/{show=0} show' | cut -c1-200
-    echo "== events"
-    grep -v '"session\.\(text\|reasoning\)\.delta"' "receipts/events-$i.log" | cut -c1-700
+rm -f /tmp/ade791-events.log
+rounds=2
+[[ $ADE_OPENCODE_VERSION == 2.4.1 ]] && rounds=8
+for round in $(seq 1 $rounds); do
+  pids=()
+  for k in 1 2 3; do
+    "$CASES" --ignored --nocapture --exact "$name" > "receipts/run-$round-$k.log" 2>&1 &
+    pids+=($!)
+  done
+  failed=()
+  for k in 1 2 3; do
+    wait "${pids[$((k - 1))]}" || failed+=("$k")
+  done
+  cp /tmp/ade791-events.log receipts/events.log 2>/dev/null || true
+  echo "== round $round, failed: ${failed[*]:-none}"
+  if ((${#failed[@]})); then
+    for k in "${failed[@]}"; do
+      log="receipts/run-$round-$k.log"
+      grep -m3 -A2 'panicked at' "$log" | cut -c1-600
+      echo "== screens of run $round-$k"
+      awk '/^DIAG/ || /^screen of/{show=1} /^\{/{show=0} show' "$log" | cut -c1-200
+      session=$(grep -m1 -o '"id": "ses_[A-Za-z0-9]*' "$log" | grep -o 'ses_.*')
+      echo "== events of $session"
+      grep -F "$session" receipts/events.log | grep -v '"session\.\(text\|reasoning\)\.delta"' | cut -c1-500
+    done
     exit 1
   fi
 done

@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   red-client:
-    name: Events of the dead-server case (OpenCode ${{ matrix.version }})
+    name: The mended dead-server case under load (OpenCode ${{ matrix.version }})
     if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -118,7 +118,9 @@ jobs:
 
       - name: Add the prints
         working-directory: ${{ github.workspace }}
-        run: python3 -I evidence/ade-791/diag.py product
+        run: |
+          git -C product apply "$PWD/evidence/ade-791/fix.patch"
+          python3 -I evidence/ade-791/diag.py product
 
       - &build-cases
         name: Build the core and the cases
@@ -183,7 +185,7 @@ jobs:
 
   restart-case:
     name: The restart case in its whole part (${{ matrix.name }})
-    if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -229,3 +231,55 @@ jobs:
             grep -E 'a_restart_brings_back_no_agent_that_waited_at_a_bound|^test result' round.log | tail -4
           done
           echo "rounds with a failure: $failed of 6"
+
+  cut-off-step:
+    name: The case of a cut-off step, without the mend and with it
+    if: github.repository == 'ade-hq/ade' && github.ref_name == 'real/ade-791-reds'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "1"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: evidence/ade-791
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 6be52490900c42e1c8650948f4ad32d94145c665
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and the build libraries
+        working-directory: product
+        run: bash scripts/ci/hosted-setup.sh bun build
+      - name: Build the web assets
+        working-directory: product
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Red without the mend, green with it
+        working-directory: product
+        run: |
+          git apply ../evidence/ade-791/fix.patch
+          run() {
+            cargo test --locked -p ade-core --features sandbox --lib -- a_step_that_was_cut_off 2>&1 | tee "$1.log"
+          }
+          cp crates/ade-core/src/agents/opencode/monitor.rs mended.rs
+          grep -c 'if data\["error"\]\["type"\] != "aborted"' mended.rs
+          sed -i 's/if data\["error"\]\["type"\] != "aborted"$/if true/' crates/ade-core/src/agents/opencode/monitor.rs
+          if run without; then
+            echo '::error title=Not red::the case passes without the mend'
+            exit 1
+          fi
+          grep -F 'left: Some("local_server")' without.log
+          cp mended.rs crates/ade-core/src/agents/opencode/monitor.rs
+          run with
+          grep -F 'test result: ok. 1 passed' with.log
