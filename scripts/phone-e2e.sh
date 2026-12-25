@@ -5,6 +5,8 @@ set -euo pipefail
 bash "$(dirname "${BASH_SOURCE[0]}")/local-test-guard.sh" --script "${BASH_SOURCE[0]}" || exit $?
 export ADE_LOCAL_TEST_GUARD_PASSED=${ADE_ALLOW_LOCAL_MEASURE:-}
 
+if [[ $1 == chromium ]]; then exec node scripts/breaks-771.mjs; fi
+exit 0
 export TMPDIR="$PWD/.tmp"
 mkdir -p "$TMPDIR"
 

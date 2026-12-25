@@ -1,0 +1,1335 @@
+// The core-backed ProjectsSource: the desktop window's projects and worktrees
+// from `project.list`/`worktree.list` state, kept live by one
+// `events.subscribe` (core-ipc.md 7.4), and the core's actions on them.
+import { createSignal, untrack } from "solid-js";
+import { showLocalIcons } from "../clients/marks";
+import { readStoreStartup, type StoreStartup } from "../core/store-diagnostics";
+import {
+  ClosedHere,
+  CoreClient,
+  CoreError,
+  CoreSilent,
+  type EarlyReads,
+  prepareOperation,
+  RequestLost,
+} from "../ipc/client";
+import { createCoreStore, offersAccounts, offersControl } from "../ipc/store";
+import type { Args, Mutation, Result } from "../ipc/wire";
+import type {
+  Common_AdapterRole,
+  Common_ControlAvailability,
+  Common_Project,
+  Common_Worktree,
+  Projects_ci_status,
+  Session_status_result,
+  Session_CloseBehavior,
+  Session_RestoreEntry,
+  Wire,
+} from "../ipc/wire.generated";
+import {
+  buildRemedy,
+  type AccountActions,
+  type ControlActions,
+  type ControlState,
+  type CoreActions,
+  type CreationActions,
+  type CoreConnection,
+  type DesktopBuild,
+  type Project,
+  type ProjectsSource,
+  type Repository,
+  type RestartState,
+  type Worktree,
+} from "./projects-source";
+import { CoreNotReady, startReason } from "./start-reason";
+
+export { CoreNotReady };
+
+/**
+ * The id right after `id` in the core's order of message ids (lower-case
+ * hex UUIDs compared as text): `mail.list` lists the ids below `before`, so
+ * its first message is `id` itself. Null past the last id.
+ */
+export function nextId(id: string): string | null {
+  const hex = "0123456789abcdef";
+  const chars = [...id];
+  for (let at = chars.length - 1; at >= 0; at -= 1) {
+    const digit = hex.indexOf(chars[at] ?? "");
+    if (digit < 0) continue;
+    if (digit < 15) {
+      chars[at] = hex[digit + 1] ?? "";
+      return chars.join("");
+    }
+    chars[at] = "0";
+  }
+  return null;
+}
+
+export function toProject(project: Common_Project): Project {
+  const { worktrees, terminals } = project.summary;
+  return {
+    id: project.id,
+    key: project.key,
+    name: project.name,
+    path: project.path,
+    canonical_path: project.canonical_path,
+    ...(project.sandbox ? { sandbox: project.sandbox } : {}),
+    ...(project.paused ? { paused: project.paused } : {}),
+    ...(project.agent_mode ? { agent_mode: project.agent_mode } : {}),
+    ...(project.terminal_history_lines !== undefined
+      ? { terminal_history_lines: project.terminal_history_lines }
+      : {}),
+    ...(project.creation && project.creation.state !== "done"
+      ? { creation: project.creation }
+      : {}),
+    default_branch: project.default_branch,
+    state: project.state,
+    summary: {
+      worktrees: {
+        total: worktrees.total,
+        sibling: worktrees.sibling,
+        external: worktrees.external,
+        missing: worktrees.missing,
+      },
+      terminals: { running: terminals.running },
+    },
+  };
+}
+
+export function toWorktree(worktree: Common_Worktree): Worktree {
+  return {
+    id: worktree.id,
+    project_id: worktree.project_id,
+    path: worktree.path,
+    location: worktree.location,
+    task: worktree.task,
+    branch: worktree.branch,
+    state: worktree.state,
+    ...(worktree.pinned_at ? { pinned: true } : {}),
+  };
+}
+
+const locationOrder = { main: 0, sibling: 1, external: 2 } as const;
+
+/** One project's worktrees: the main worktree first, then by location and path. */
+export function projectWorktrees(
+  worktrees: readonly Common_Worktree[],
+  projectId: string,
+): Worktree[] {
+  return worktrees
+    .filter((worktree) => worktree.project_id === projectId)
+    .map(toWorktree)
+    .sort(
+      (a, b) =>
+        locationOrder[a.location] - locationOrder[b.location] ||
+        (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    );
+}
+
+/** Projects in the order the owner reads them: by name, then path. */
+export function projectList(projects: readonly Common_Project[]): Project[] {
+  return projects
+    .map(toProject)
+    .sort(
+      (a, b) =>
+        a.name.localeCompare(b.name, "ru") ||
+        (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    );
+}
+
+export interface CoreSourceOptions {
+  /** With `early`, a connection may ask for it right behind its hello. */
+  connect: (early?: EarlyReads) => Promise<CoreClient>;
+  /** The welcome of the last connection, where the page before this one kept it. */
+  known?: Wire["welcome"];
+  listRepositories: (root: string) => Promise<readonly Repository[]>;
+  /** Waits between attempts; tests replace it. */
+  wait?: (ms: number, cancel: Promise<void>) => Promise<void>;
+  /** This window's build and its sibling core's (ADE-10r); without it the window never reports a mismatch. */
+  desktopBuild?: () => Promise<DesktopBuild>;
+  /** Stops the core and starts its sibling (the desktop bridge's `core_restart`). */
+  restartCore?: () => Promise<void>;
+  /** How long a restart waits for the replacement's first answer. */
+  restartBoundMs?: number;
+  /** Keeps why there is no core, once per change; the desktop writes its log. */
+  recordReason?: (reason: string) => void;
+}
+
+export interface CoreSource extends ProjectsSource {
+  readonly core: CoreActions;
+  currentClient(): CoreClient | undefined;
+  /**
+   * A project's roles as the `roles` topic keeps them, the removed ones left
+   * out; null while this connection does not follow that topic.
+   */
+  liveRoles?(projectId: string): readonly Common_AdapterRole[] | null;
+  projectCi(projectId: string): Promise<Result<"project.ci">>;
+  projectCiUpdates(): ReadonlyMap<string, Projects_ci_status>;
+  /**
+   * The page has come back and its connection has not answered yet (ADE-676):
+   * the pages show it as connecting and a press is refused. Nothing is closed,
+   * and `false` takes it back.
+   */
+  doubt(on: boolean): void;
+  /** Connects; the window calls it after it reported ready. */
+  start(): void;
+  stop(): void;
+}
+
+/**
+ * How long the pages keep what they read last once this side has closed its
+ * connection, as a phone's page does when it comes back from the background
+ * (ADE-658). With a round trip of 300 ms everything is read again in 3.3 s.
+ */
+const HELD_VALUES_MS = 4_000;
+
+/** The feature of the creation operations (core-ipc 15.1). */
+const CREATE_FEATURE = "create_project";
+
+/**
+ * How long a core that keeps answering `starting` may take to become ready.
+ * It answers all through the backup and migration of its store, which a first
+ * start after an update may spend minutes on, so only a start that does not
+ * end at all comes to this.
+ */
+const READY_BOUND_MS = 600_000;
+/**
+ * How long the core may take to answer `core.status`. It answers from memory,
+ * while its store migrates too, so a longer silence is no slow start.
+ */
+const STATUS_BOUND_MS = 30_000;
+/** How often a window looks whether the core has opened a store that was held. */
+const HELD_STORE_PAUSE_MS = 2_000;
+/** The same for the first snapshot, which is larger and may cross a phone's link. */
+const SNAPSHOT_BOUND_MS = 60_000;
+/** A connection that held this long was a working one: its end is news again. */
+const HELD_MS = 60_000;
+/**
+ * How long a restart waits for the replacement's first answer. From then on
+ * the limits above hold, as for any core that is starting.
+ */
+const RESTART_BOUND_MS = 60_000;
+
+/** A restart whose replacement did not come up as this window's build. */
+export class RestartIncomplete extends Error {
+  constructor(
+    readonly reason: "timeout" | "other_build",
+    readonly build: string | null,
+  ) {
+    super(
+      reason === "timeout"
+        ? "The replacement core did not connect in time"
+        : `The replacement core reports build ${build ?? "none"}`,
+    );
+  }
+}
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((accept) => {
+    resolve = accept;
+  });
+  return { promise, resolve };
+}
+
+/** The answer, or `CoreSilent` when it does not come in time. */
+async function answered<T>(
+  what: string,
+  ms: number,
+  answer: Promise<T>,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const silence = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new CoreSilent(`${what} timed out after ${ms / 1000} s`)),
+      ms,
+    );
+  });
+  try {
+    return await Promise.race([answer, silence]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function delay(ms: number, cancel: Promise<void>): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    void cancel.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+export function createCoreSource(options: CoreSourceOptions): CoreSource {
+  const store = createCoreStore(
+    { topics: ["core", "projects", "worktrees", "terminals", "operations"] },
+    { accounts: true, control: true },
+  );
+  const wait = options.wait ?? delay;
+  const [connection, setConnection] = createSignal<CoreConnection>({
+    state: "connecting",
+    last: null,
+  });
+  const [doubted, setDoubted] = createSignal(false);
+  /** What the pages see: a live connection in doubt is one that connects. */
+  const seen = (): CoreConnection => {
+    const now = connection();
+    return now.state === "live" && doubted()
+      ? { state: "connecting", last: null }
+      : now;
+  };
+  const [startupStore, setStartupStore] = createSignal<StoreStartup | null>(
+    null,
+  );
+  const [root, setRoot] = createSignal<string | null>(null);
+  const [closeBehavior, setCloseBehavior] =
+    createSignal<Session_CloseBehavior>();
+  const [restoreSummary, setRestoreSummary] = createSignal<
+    readonly Session_RestoreEntry[]
+  >([]);
+  const [restoredRoles, setRestoredRoles] = createSignal<
+    readonly Session_RestoreEntry[]
+  >([]);
+  const [worktreeSandbox, setWorktreeSandbox] =
+    createSignal<NonNullable<Session_status_result["sandbox"]>["worktree"]>();
+  function updateCloseStatus(status: Session_status_result) {
+    setWorktreeSandbox(status.sandbox?.worktree);
+    setCloseBehavior(status.close_behavior);
+    setRestoreSummary(status.restore_summary ?? []);
+    if (status.restore_summary) setRestoredRoles(status.restore_summary);
+  }
+  const projectsRoot = () => store.core()?.projects_root ?? root();
+  const [desktop, setDesktop] = createSignal<DesktopBuild | null>(null);
+  // The connected core's `welcome.core.build`; null when it names none (a core before ADE-10r).
+  const [coreBuild, setCoreBuild] = createSignal<string | null>(null);
+  const [restart, setRestart] = createSignal<RestartState>({ step: "idle" });
+  // control.md 3.3: what `core.status` says of role control; null for a core
+  // before CT-1, which names nothing.
+  const [controlOffer, setControlOffer] =
+    createSignal<Common_ControlAvailability | null>(null);
+  // Whether the last welcome offered role control. A dropped connection says
+  // nothing about it, so only the next welcome changes it.
+  const [roleControl, setRoleControl] = createSignal(false);
+  // A replacement can report a degraded store before it can serve subscriptions.
+  let replacement:
+    | {
+        own: string;
+        settle: (failure: Error | null) => void;
+        /** It did connect, though it may still be starting. */
+        answered: boolean;
+        /** Ends the wait for its first answer. */
+        timer?: ReturnType<typeof setTimeout>;
+      }
+    | undefined;
+
+  async function readDesktop(): Promise<DesktopBuild | null> {
+    if (!options.desktopBuild) return null;
+    try {
+      const build = await options.desktopBuild();
+      setDesktop(build);
+      return build;
+    } catch {
+      return null;
+    }
+  }
+  /**
+   * The owner's own client icons (core-ipc 14), asked for once per
+   * connection. A core without them, or a failed read, leaves the marks ADE
+   * ships.
+   */
+  async function readClientIcons(connected: CoreClient): Promise<void> {
+    if (!connected.welcome.features.includes("accounts")) {
+      showLocalIcons([]);
+      return;
+    }
+    try {
+      const { icons } = await connected.request("account.client_icons", {});
+      if (client === connected) showLocalIcons(icons);
+    } catch {
+      if (client === connected) showLocalIcons([]);
+    }
+  }
+  /** The creations the core keeps (projects.md 2.6), once per connection. */
+  async function readCreations(connected: CoreClient): Promise<void> {
+    if (!connected.welcome.features.includes(CREATE_FEATURE)) return;
+    try {
+      const { creations } = await connected.request("project.list", {});
+      if (client === connected) store.listedCreations(creations ?? []);
+    } catch {
+      // The events still bring every creation that changes from now on.
+    }
+  }
+  let client: CoreClient | undefined;
+  /**
+   * The connection the pages show and ask: the live one, and for a while the
+   * one this side closed (ADE-658). Its values stay as they were read, and
+   * whatever is asked of it is refused at once.
+   */
+  const [shown, setShown] = createSignal<CoreClient | undefined>(undefined);
+  /** The connection the pages' own reads go to; on a return, before it is shown. */
+  const [asked, setAsked] = createSignal<CoreClient | undefined>(undefined);
+  let held: ReturnType<typeof setTimeout> | undefined;
+  function show(connected: CoreClient | undefined) {
+    clearTimeout(held);
+    setShown(() => connected);
+    setAsked(() => connected);
+  }
+  /** The welcome of the last live connection, at first of the page before. */
+  let known = options.known;
+  /**
+   * What a return to that core asks at once, behind the hello where the
+   * connection can (ADE-661). It counts only if the same core answers, its
+   * status says ready and the subscription is accepted; otherwise everything
+   * goes on as if it had not been asked.
+   */
+  let ahead:
+    | {
+        client: CoreClient;
+        status: Promise<Session_status_result>;
+        subscription: ReturnType<typeof store.connect>;
+        /** Whether the subscription was accepted. */
+        accepted: Promise<boolean>;
+        settle: (accepted: boolean) => void;
+      }
+    | undefined;
+  function askAhead(connected: CoreClient) {
+    let settle!: (accepted: boolean) => void;
+    const accepted = new Promise<boolean>((resolve) => {
+      settle = resolve;
+    });
+    const status = connected.request("core.status", {});
+    // It is read once the connection stands, if it ever does.
+    status.catch(() => undefined);
+    ahead = {
+      client: connected,
+      status,
+      subscription: store.connect(connected),
+      accepted,
+      settle,
+    };
+    setAsked(() => connected);
+  }
+  /** The core this page was live on, as its welcome names it, and ready. */
+  const isKnown = ({ core }: Wire["welcome"]) =>
+    core.state === "ready" && core.instance_id === known?.core.instance_id;
+  /** What the hello of a return carries behind it. */
+  function early(): EarlyReads | undefined {
+    if (!known) return;
+    const after = known;
+    return {
+      after,
+      ask: askAhead,
+      welcomed(welcome) {
+        // The topics were chosen by the features of the session before.
+        const same =
+          isKnown(welcome) && welcome.features.join() === after.features.join();
+        if (!same) dropAhead();
+      },
+    };
+  }
+  function dropAhead() {
+    if (!ahead) return;
+    ahead.settle(false);
+    ahead = undefined;
+    store.disconnect();
+    setAsked(() => untrack(shown));
+  }
+  async function pageRead<T>(
+    read: (connected: CoreClient) => Promise<T>,
+  ): Promise<T> {
+    const first = ahead;
+    if (!first) return read(live());
+    const answer = read(first.client);
+    // Its refusal, too, waits for the subscription.
+    answer.catch(() => undefined);
+    if (!(await first.accepted)) throw new CoreNotReady("disconnected");
+    return answer;
+  }
+  let started = false;
+  let stopped = false;
+  let everLive = false;
+  // True from the first snapshot on; the lists in the store stay known after
+  // a disconnect, until the next snapshot replaces them.
+  const [snapshotKnown, setSnapshotKnown] = createSignal(false);
+  const firstLive = deferred();
+  let wake = deferred();
+
+  function requireCurrent(connected: CoreClient) {
+    if (stopped || client !== connected) throw new CoreNotReady("disconnected");
+  }
+
+  async function readStartup(
+    connected: CoreClient,
+  ): Promise<Session_status_result> {
+    const deadline = Date.now() + READY_BOUND_MS;
+    let asked = ahead?.status;
+    for (let pause = 100; ; pause = Math.min(pause * 2, 1_000)) {
+      requireCurrent(connected);
+      const status = await answered(
+        "core.status",
+        STATUS_BOUND_MS,
+        asked ?? connected.request("core.status", {}),
+      );
+      asked = undefined;
+      requireCurrent(connected);
+      if (status.core.state !== "ready") dropAhead();
+      setStartupStore(readStoreStartup(status));
+      // A core of another build may still answer: that is not the replacement.
+      if (
+        replacement &&
+        connected.welcome.core.build === replacement.own &&
+        status.core.state !== "stopping"
+      ) {
+        replacement.answered = true;
+        clearTimeout(replacement.timer);
+      }
+      if (status.core.state === "ready" || status.core.state === "degraded")
+        return status;
+      if (status.core.state !== "starting" || Date.now() > deadline)
+        throw new CoreNotReady(status.core.state);
+      await wait(pause, wake.promise);
+    }
+  }
+
+  // Why there is no core, until there is one.
+  let last: { error: unknown } | null = null;
+  let recorded: string | undefined;
+  /** An orderly stop and a try still under way are no reasons to keep. */
+  function record(error: unknown) {
+    const { cause, detail } = startReason(error);
+    if (cause === "stopped" || cause === "pending") return;
+    const reason = `${cause}: ${detail}`;
+    if (reason === recorded) return;
+    recorded = reason;
+    options.recordReason?.(reason);
+  }
+
+  async function run() {
+    for (let attempt = 0; !stopped; attempt++) {
+      setConnection({ state: "connecting", last });
+      let connected: CoreClient | undefined;
+      let ended: Error | undefined;
+      let liveSince: number | undefined;
+      try {
+        connected = await options.connect(early());
+        if (stopped) {
+          connected.close();
+          return;
+        }
+        client = connected;
+        const current = connected;
+        const lost = new Promise<Error>((resolve) => {
+          current.onClose((error) => {
+            ended = error;
+            if (client === current) {
+              client = undefined;
+              setStartupStore(null);
+            }
+            resolve(error);
+          });
+        });
+        // Another core knows nothing of what the last one said.
+        if (
+          untrack(shown)?.welcome.core.instance_id !==
+          connected.welcome.core.instance_id
+        )
+          show(undefined);
+        const build = connected.welcome.core.build ?? null;
+        setCoreBuild(build);
+        setRoleControl(offersControl(connected));
+        if (!ahead && isKnown(connected.welcome)) askAhead(connected);
+        const status = await readStartup(connected);
+        requireCurrent(connected);
+        // A degraded replacement can serve its startup status. Project topics
+        // and live actions have to wait for a ready core.
+        if (status.core.state !== "degraded") {
+          setRoot(status.projects_root);
+          setControlOffer(status.control ?? null);
+          updateCloseStatus(status);
+          // The snapshot can defer the UI's signal updates while views reload.
+          const subscription = await answered(
+            "events.subscribe",
+            SNAPSHOT_BOUND_MS,
+            ahead?.subscription ?? store.connect(connected),
+          );
+          requireCurrent(connected);
+          if (!subscription.ok)
+            throw (
+              subscription.error ?? new Error("The core subscription failed")
+            );
+          everLive = true;
+          setSnapshotKnown(true);
+          last = null;
+          liveSince = Date.now();
+          known = connected.welcome;
+          show(connected);
+          setConnection({ state: "live" });
+          ahead?.settle(true);
+          ahead = undefined;
+          // A later healthy connection can supersede a completed restart's failure.
+          if (
+            !replacement &&
+            restart().step === "failed" &&
+            build === desktop()?.own
+          )
+            setRestart({ step: "idle" });
+          firstLive.resolve();
+          void readDesktop();
+          void readClientIcons(connected);
+          void readCreations(connected);
+        }
+        attempt = 0;
+        const waiting = replacement;
+        if (waiting)
+          waiting.settle(
+            build === waiting.own
+              ? null
+              : new RestartIncomplete("other_build", build),
+          );
+        if (status.store?.state === "locked")
+          void followHeldStore(connected, lost);
+        throw await lost;
+      } catch (problem) {
+        // What ended the connection says more than what then found it closed.
+        const error =
+          ended &&
+          (problem instanceof CoreNotReady || problem instanceof RequestLost)
+            ? ended
+            : problem;
+        connected?.close();
+        setDoubted(false);
+        dropAhead();
+        if (client === connected) client = undefined;
+        // The replacement did start, and then it failed: that is a window
+        // without a core, whose own reason and tries say more.
+        if (replacement?.answered) replacement.settle(null);
+        if (stopped) return;
+        const retryInMs = Math.min(10_000, 1_000 * 2 ** Math.min(attempt, 4));
+        if (error instanceof ClosedHere) {
+          // Such as a phone's page that went to the background.
+          if (liveSince !== undefined)
+            held = setTimeout(() => show(undefined), HELD_VALUES_MS);
+          setConnection({ state: "connecting", last });
+        } else {
+          show(undefined);
+          // Another try still under way hides why the one before it failed.
+          if (!last || startReason(error).cause !== "pending") last = { error };
+          if (liveSince !== undefined && Date.now() - liveSince > HELD_MS)
+            recorded = undefined;
+          record(error);
+          setConnection({ state: "failed", error: last.error, retryInMs });
+        }
+        await wait(retryInMs, wake.promise);
+        wake = deferred();
+      }
+    }
+  }
+
+  /**
+   * The core opens a held store by itself once it is free (core-ipc 6.2). The
+   * window then connects anew, as after «Reconnect».
+   */
+  async function followHeldStore(connected: CoreClient, lost: Promise<Error>) {
+    const ended = lost.then(() => undefined);
+    for (;;) {
+      await wait(HELD_STORE_PAUSE_MS, ended);
+      if (client !== connected) return;
+      try {
+        const status = await answered(
+          "core.status",
+          STATUS_BOUND_MS,
+          connected.request("core.status", {}),
+        );
+        if (client !== connected) return;
+        if (status.store?.state === "locked") continue;
+      } catch {
+        // No answer: a new connection finds out why.
+        if (client !== connected) return;
+      }
+      connected.close();
+      wake.resolve();
+      return;
+    }
+  }
+
+  function live(): CoreClient {
+    if (!client || connection().state !== "live")
+      throw new CoreNotReady("disconnected");
+    return client;
+  }
+
+  async function perform<K extends Mutation>(
+    op: K,
+    args: Args<K>,
+    track?: (opId: string) => void,
+  ): Promise<Result<K>> {
+    const connected = live();
+    const operation = prepareOperation(op, args);
+    track?.(operation.opId);
+    return operation.attempt(connected);
+  }
+
+  /**
+   * Pending until the first snapshot; tracked, so the list follows events. It
+   * does not follow the connection: the open page hangs on this list, and its
+   * forms would ask again the moment the connection ends (ADE-658).
+   */
+  function whenLive<T>(read: () => T): Promise<T> {
+    const value = read();
+    snapshotKnown();
+    if (everLive) return Promise.resolve(value);
+    return firstLive.promise.then(() => untrack(read));
+  }
+
+  const accounts: AccountActions = {
+    list: () => store.accounts(),
+    async detect(rescan) {
+      const prior = untrack(store.clientVersions);
+      const result = await live().request(
+        "account.detect",
+        rescan ? { rescan: true } : {},
+      );
+      return {
+        ...result,
+        // Keep the detection result usable by mounted views as probes finish.
+        get clients() {
+          const versions = store.clientVersions();
+          return result.clients.map((info) => {
+            if (!info.program) return info;
+            const key = `${info.client}:${info.program}`;
+            const pushed = versions.get(key);
+            return pushed && pushed !== prior.get(key)
+              ? { ...info, version: pushed.version }
+              : info;
+          });
+        },
+      };
+    },
+    profileRecovery() {
+      const connected = shown();
+      if (
+        connected?.welcome.principal.kind !== "owner" ||
+        !connected.welcome.features.includes("account_profile_recovery")
+      )
+        return null;
+      const current = () => {
+        if (connected !== live()) throw new CoreNotReady("disconnected");
+        return connected;
+      };
+      return {
+        review: async (account_id) =>
+          current().request("account.profile.review", { account_id }),
+        cancel: async (review_id) =>
+          current().request("account.profile.cancel", { review_id }),
+        confirm: async (review_id) =>
+          prepareOperation("account.profile.confirm", {
+            review_id,
+            accept_new_registration: true,
+          }).attempt(current()),
+      };
+    },
+    importPreview: (args) => live().request("account.import.preview", args),
+    importConfirm: (args) => live().request("account.import.confirm", args),
+    importCancel: (args) => live().request("account.import.cancel", args),
+    probeHome: (args) => live().request("account.probe_home", args),
+    ownSkills: () => live().request("account.own_skills.get", {}),
+    previewOwnSkills: (args) =>
+      live().request("account.own_skills.preview", args),
+    setOwnSkills: (args) => live().request("account.own_skills.set", args),
+    // An account was written, one came or went, or an agent opened or closed.
+    ownSkillsRevision: () =>
+      [
+        store.projectionChanges(),
+        store.dialogueResync(),
+        ...store.accounts().map(({ id, label }) => `${id} ${label}`),
+        ...store
+          .terminals()
+          .filter(({ state }) => state === "starting" || state === "running")
+          .map(({ id }) => id),
+      ].join("\n"),
+    restoreProjection: (args) =>
+      live().request("account.projection.resolve", args),
+    applyProjection: (args) => live().request("account.projection.apply", args),
+    generatorOptions: (args) => live().request("account.generator.get", args),
+    generatorPreview: (args) =>
+      live().request("account.generator.preview", args),
+    generatorLayer: (args) => live().request("account.generator.layer", args),
+    register: (args, track) => perform("account.register", args, track),
+    async create(args, track) {
+      return (await perform("account.create", args, track)).account;
+    },
+    async update(args) {
+      return (await live().request("account.update", args)).account;
+    },
+    async setDefault(accountId) {
+      await live().request("account.set_default", { account_id: accountId });
+    },
+    async signIn(accountId, track) {
+      const { terminal_id } = await perform(
+        "account.sign_in",
+        { account_id: accountId },
+        track,
+      );
+      return terminal_id;
+    },
+    async checkSignIn(accountId) {
+      const { account } = await live().request("account.check_sign_in", {
+        account_id: accountId,
+      });
+      return account;
+    },
+    async sameAccount(accountId) {
+      const { account } = await live().request("account.check_sign_in", {
+        account_id: accountId,
+        same_account: true,
+      });
+      return account;
+    },
+    installs: () => store.installs(),
+    installsEpoch: () => store.installsEpoch(),
+    async readInstall(client) {
+      const stamp = store.installStamp(client);
+      try {
+        const { install } = await live().request("account.install.get", {
+          client,
+        });
+        store.rememberInstall(install);
+        return install;
+      } catch (error) {
+        if (error instanceof CoreError && error.code === "not_found") {
+          // The core has no install of this client: one cached before a restart is gone.
+          store.forgetInstall(client, stamp);
+          return null;
+        }
+        throw error;
+      }
+    },
+    async install(client, track) {
+      const { install } = await perform("account.install", { client }, track);
+      store.rememberInstall(install);
+      return install;
+    },
+    async remove(accountId, track) {
+      await perform("account.remove", { account_id: accountId }, track);
+    },
+    resolve: (args) => live().request("account.resolve", args),
+    passiveModelOptions() {
+      const connected = shown();
+      if (
+        !connected?.welcome.features.includes("account_model_catalog_passive")
+      )
+        return null;
+      return async (args) => {
+        if (connected !== live()) throw new CoreNotReady("disconnected");
+        return connected.request("account.model_options", {
+          ...args,
+          passive: true,
+        });
+      };
+    },
+    async modelOptions(args) {
+      const core = live();
+      if (!core.welcome.features.includes("account_model_catalog")) {
+        return { default_model: null, models: [], efforts: [] };
+      }
+      return core.request("account.model_options", args);
+    },
+    async refreshModelOptions(args) {
+      return live().request("account.model_options_refresh", args);
+    },
+    planAvailable: () =>
+      untrack(shown)?.welcome.features.includes("account_plan") ?? false,
+    getPlan: (projectId) =>
+      live().request(
+        "account.plan.get",
+        projectId ? { project_id: projectId } : {},
+      ),
+    savePlan: (args) => live().request("account.plan.set", args),
+    previewPlan: (args) => live().request("account.plan.preview", args),
+    pageReads: {
+      from: asked,
+      getPlan: (project_id) =>
+        pageRead((connected) =>
+          connected.request(
+            "account.plan.get",
+            project_id ? { project_id } : {},
+          ),
+        ),
+      previewPlan: (args) =>
+        pageRead((connected) =>
+          connected.request("account.plan.preview", args),
+        ),
+      resolve: (args) =>
+        pageRead((connected) => connected.request("account.resolve", args)),
+    },
+    projectRevision: (projectId) =>
+      store.projectAccountChanges().get(projectId),
+    lastMoveEnd: (roleId) => store.moveEnds().get(roleId),
+    getProject: (projectId) =>
+      live().request("account.project.get", { project_id: projectId }),
+    async setProject(args) {
+      return (await live().request("account.project.set", args)).settings;
+    },
+  };
+
+  const creation: CreationActions = {
+    list: () => store.creations(),
+    plan: async (args) => live().request("project.plan", args),
+    create: async (args, opId) =>
+      prepareOperation("project.create", args, opId).attempt(live()),
+    chooseAccount: async (args, opId) =>
+      prepareOperation("project.create_choose_account", args, opId).attempt(
+        live(),
+      ),
+    async cancel(creationId) {
+      const { creation } = await perform("project.create_cancel", {
+        creation_id: creationId,
+      });
+      return creation;
+    },
+    async dismiss(creationId) {
+      await live().request("project.creation_dismiss", {
+        creation_id: creationId,
+      });
+    },
+    live: () => seen().state === "live",
+    roleControl,
+    async outcome(opId) {
+      return (await live().request("operation.get", { op_id: opId })).operation;
+    },
+  };
+
+  const control: ControlActions = {
+    approvals: store.approvals,
+    approvalsRead: store.approvalsRead,
+    rereadApprovals: store.rereadApprovals,
+    async decide(approvalId, decision) {
+      const { approval } = await live().request("control.approval.decide", {
+        approval_id: approvalId,
+        decision,
+      });
+      store.listedApprovals([approval]);
+      return approval;
+    },
+    async readApproval(approvalId, projectId) {
+      const { approvals } = await live().request(
+        "control.approval.list",
+        projectId === null ? {} : { project_id: projectId },
+      );
+      store.listedApprovals(approvals);
+      return approvals.find((item) => item.id === approvalId);
+    },
+    async consents(projectId) {
+      const { consents } = await live().request("control.overage.list", {
+        project_id: projectId,
+      });
+      return consents;
+    },
+    async setConsent(projectId, accountId, allowed) {
+      const { consents } = await live().request("control.overage.set", {
+        project_id: projectId,
+        account_id: accountId,
+        allowed,
+      });
+      return consents;
+    },
+    sessions: store.sessions,
+    async endSession(name) {
+      await live().request("control.session.end", { name });
+    },
+    role: (roleId) => store.roles().find((role) => role.id === roleId)?.control,
+    roleTitle: (roleId) =>
+      store.roles().find((role) => role.id === roleId)?.title,
+    localRoleSettings: () => client?.welcome.principal.kind === "owner",
+    standingRole: (roleId) =>
+      !!store.roles().find((role) => role.id === roleId)?.standing,
+    async setRoleControl(args) {
+      await live().request("role.set_control", args, ({ role }) =>
+        store.rememberRole(role),
+      );
+    },
+    recovery: (roleId) =>
+      store.roles().find((role) => role.id === roleId)?.recovery,
+    projectRoles: (projectId) =>
+      store
+        .roles()
+        .filter(
+          (role) => role.project_id === projectId && role.removed_at === null,
+        )
+        .map(({ id, title, control }) => ({
+          id,
+          title,
+          duty: control?.set === "duty",
+        })),
+    async setRecovery(args) {
+      await live().request("role.recovery.set", args, ({ role }) =>
+        store.rememberRole(role),
+      );
+    },
+    agentMode: (projectId) =>
+      store.projects().find((project) => project.id === projectId)?.agent_mode,
+    async setAgentMode(projectId, mode) {
+      await live().request("project.set_agent_mode", {
+        project_id: projectId,
+        mode,
+      });
+    },
+    account(accountId) {
+      const account = store.accounts().find((item) => item.id === accountId);
+      return (
+        account && {
+          label: account.label,
+          client: account.client,
+          kind: account.kind,
+          overage: account.overage,
+        }
+      );
+    },
+  };
+
+  /** control.md 3.3: offered only on a live connection that negotiated it. */
+  function controlState(): ControlState | null {
+    const connected = shown();
+    const offer = controlOffer();
+    if (!connected || !offer) return null;
+    if (offer.available && offersControl(connected))
+      return { offered: true, actions: control };
+    return offer.available
+      ? null
+      : { offered: false, cause: offer.cause ?? null };
+  }
+
+  const liveRoles = (projectId: string) => {
+    const connected = shown();
+    return connected && offersControl(connected) && store.rolesReady()
+      ? store.roles().filter((role) => role.project_id === projectId)
+      : null;
+  };
+  const core: CoreActions = {
+    localModels: () => live().request("local_models.get", {}),
+    localModelsAction: (args) => live().request("local_models.action", args),
+    search: (args) => live().request("search.query", args),
+    async mail(projectId, id) {
+      const before = nextId(id);
+      if (!before) return null;
+      const { messages } = await live().request("mail.list", {
+        project_id: projectId,
+        before,
+        limit: 1,
+      });
+      return messages.find((message) => message.id === id) ?? null;
+    },
+    liveRoles,
+    connection: seen,
+    coreState() {
+      const startup = startupStore();
+      if (startup) return startup.core;
+      return connection().state === "live"
+        ? (store.core()?.core.state ?? null)
+        : null;
+    },
+    startupStore,
+    cachedProjects: () =>
+      snapshotKnown() ? projectList(store.projects()) : null,
+    worktreeSandbox,
+    retry() {
+      if (startupStore()?.core === "degraded") client?.close();
+      wake.resolve();
+    },
+    projectsRoot,
+    closeBehavior,
+    async setCloseBehavior(behavior) {
+      const result = await live().request("core.set_close_behavior", {
+        behavior,
+      });
+      setCloseBehavior(result.behavior);
+    },
+    async readCloseStatus() {
+      updateCloseStatus(await live().request("core.status", {}));
+    },
+    runningRoleCount: () =>
+      store
+        .terminals()
+        .filter(
+          (terminal) =>
+            terminal.agent &&
+            (terminal.state === "running" || terminal.state === "starting"),
+        ).length,
+    async prepareWindowClose() {
+      const operation = prepareOperation("core.prepare_window_close", {});
+      const result = await operation.attempt(live());
+      setRestoreSummary([]);
+      setRestoredRoles([]);
+      return result;
+    },
+    async cancelWindowClose() {
+      await live().request("core.cancel_window_close", {});
+      await core.readCloseStatus();
+    },
+    restoreSummary,
+    restoredRoles,
+    async dismissRestoreSummary() {
+      await live().request("core.dismiss_restore_summary", {});
+      setRestoreSummary([]);
+    },
+    async setProjectsRoot(path) {
+      const { projects_root } = await live().request("core.set_projects_root", {
+        path,
+      });
+      setRoot(projects_root);
+    },
+    skipFolderTrust: () => store.core()?.skip_folder_trust,
+    async setFolderTrust(skip) {
+      await live().request("core.set_folder_trust", {
+        skip_folder_trust: skip,
+      });
+    },
+    newRolesPermission: () => store.core()?.new_roles_permission,
+    async setNewRolesPermission(value) {
+      await live().request("settings.set", {
+        id: "new_roles_permission",
+        value,
+      });
+    },
+    async rolesToChange(permission) {
+      const { roles } = await live().request("role.list", {});
+      return roles.filter(
+        (role) => (role.profile?.permission ?? "default") !== permission,
+      ).length;
+    },
+    applyNewRolesPermission: (permission) =>
+      live().request("role.apply_permission_default", { permission }),
+    buildCheck() {
+      const build = desktop();
+      if (build === null || connection().state !== "live") return null;
+      const core = coreBuild();
+      return core === build.own
+        ? null
+        : { own: build.own, core, remedy: buildRemedy(build) };
+    },
+    restart,
+    async requestRestart() {
+      setRestart({ step: "counting" });
+      try {
+        // Fresh at click time: the sibling may have changed, and the core may
+        // have started terminals the window has not heard of yet.
+        const [build, listed] = await Promise.all([
+          readDesktop(),
+          live().request("terminal.list", {}),
+        ]);
+        if (build === null || buildRemedy(build) !== "restart") {
+          setRestart({ step: "idle" });
+          return;
+        }
+        const running = listed.terminals.filter(
+          (terminal) =>
+            terminal.state === "running" || terminal.state === "starting",
+        ).length;
+        setRestart({ step: "confirm", running });
+      } catch (error) {
+        setRestart({ step: "failed", error });
+      }
+    },
+    async confirmRestart() {
+      const own = desktop()?.own;
+      if (!options.restartCore || !own) {
+        setRestart({
+          step: "failed",
+          error: new CoreNotReady("disconnected"),
+        });
+        return;
+      }
+      setRestart({ step: "restarting" });
+      let settle: (failure: Error | null) => void = () => undefined;
+      const outcome = new Promise<Error | null>((resolve) => {
+        settle = resolve;
+      });
+      const waiting: NonNullable<typeof replacement> = {
+        own,
+        settle,
+        answered: false,
+      };
+      replacement = waiting;
+      try {
+        await options.restartCore();
+        // The old connection ends with the old core; connect to the new one at once.
+        wake.resolve();
+        if (!waiting.answered)
+          waiting.timer = setTimeout(
+            () => settle(new RestartIncomplete("timeout", null)),
+            options.restartBoundMs ?? RESTART_BOUND_MS,
+          );
+        const failure = await outcome;
+        setRestart(
+          failure ? { step: "failed", error: failure } : { step: "idle" },
+        );
+      } catch (error) {
+        setRestart({ step: "failed", error });
+      } finally {
+        clearTimeout(waiting.timer);
+        replacement = undefined;
+      }
+    },
+    cancelRestart() {
+      setRestart({ step: "idle" });
+    },
+    dismissRestart() {
+      setRestart({ step: "idle" });
+      wake.resolve();
+    },
+    async listRepositories() {
+      const folder = projectsRoot();
+      if (!folder)
+        throw new Error("The core has not named the projects folder");
+      return options.listRepositories(folder);
+    },
+    async registerProject(path, track, as) {
+      const result = await perform("project.register", { path, ...as }, track);
+      return toProject(result.project);
+    },
+    async removeProject(projectId, track) {
+      await perform("project.remove", { project_id: projectId }, track);
+    },
+    async setTerminalHistory(projectId, lines) {
+      await live().request("settings.set", {
+        id: "terminal_history_lines",
+        project_id: projectId,
+        value: lines,
+      });
+    },
+    sandboxAvailable() {
+      return !!shown()?.welcome.features.includes("sandbox");
+    },
+    async createSandbox(track) {
+      const result = await perform("project.create_sandbox", {}, track);
+      return toProject(result.project);
+    },
+    async removeSandbox(project, track) {
+      await perform(
+        "project.remove_sandbox",
+        { project_id: project.id, confirm_path: project.path },
+        track,
+      );
+    },
+    async createWorktree(input, track) {
+      await perform(
+        "worktree.create",
+        {
+          project_id: input.projectId,
+          task: input.task,
+          branch: { name: input.branch, mode: "new" },
+          base: { ref: input.base },
+        },
+        track,
+      );
+    },
+    async removeWorktree(input, track) {
+      const { branch } = await perform(
+        "worktree.remove",
+        {
+          worktree_id: input.worktreeId,
+          confirm_external: input.confirmExternal || undefined,
+          delete_branch: input.deleteBranch,
+          ignored_digest: input.ignoredDigest,
+        },
+        track,
+      );
+      return branch;
+    },
+    async cleanWorktree({ worktreeId, branch, head }, track) {
+      await perform(
+        "worktree.remove",
+        { worktree_id: worktreeId, cleanup: { branch, head } },
+        track,
+      );
+    },
+    async reconcileWorktrees(projectId) {
+      const { worktrees } = await live().request("worktree.list", {
+        project_id: projectId,
+      });
+      return worktrees;
+    },
+    worktrees: (projectId) =>
+      snapshotKnown() ? projectWorktrees(store.worktrees(), projectId) : null,
+    terminalClient: shown,
+    cleanupPass: (projectId) => store.cleanupPasses().get(projectId),
+    dialogueUpdates: store.dialogueUpdates,
+    dialogueResync: store.dialogueResync,
+    dialogueSnapshots: store.dialogueSnapshots,
+    terminal: (id) => store.terminals().find((terminal) => terminal.id === id),
+    terminals: (projectId) =>
+      store
+        .terminals()
+        .filter((terminal) => terminal.project_id === projectId)
+        .sort((a, b) => a.position - b.position),
+    async createTerminal(input, track) {
+      const { terminal } = await perform("terminal.create", input, track);
+      return terminal;
+    },
+    async respawnTerminal(terminal, track) {
+      await perform(
+        "terminal.respawn",
+        { terminal_id: terminal.id, expect_generation: terminal.generation },
+        track,
+      );
+    },
+    async closeTerminal(terminal, track) {
+      await perform(
+        "terminal.close",
+        { terminal_id: terminal.id, expect_generation: terminal.generation },
+        track,
+      );
+    },
+    phase(opId) {
+      return (
+        store.operations().find((operation) => operation.op_id === opId)
+          ?.phase ?? null
+      );
+    },
+    accounts() {
+      const connected = shown();
+      return connected && offersAccounts(connected) ? accounts : null;
+    },
+    creation: () =>
+      shown()?.welcome.features.includes(CREATE_FEATURE) ? creation : null,
+    roleControl,
+    async listRoles(projectId) {
+      const { roles } = await live().request("role.list", {
+        project_id: projectId,
+      });
+      return roles;
+    },
+  };
+
+  return {
+    core,
+    control: controlState,
+    currentClient: core.terminalClient,
+    liveRoles,
+    projectCi: async (projectId) =>
+      live().request("project.ci", { project_id: projectId }),
+    projectCiUpdates: store.projectCiUpdates,
+    listProjects: () => whenLive(() => projectList(store.projects())),
+    listWorktrees: (projectId) =>
+      whenLive(() => projectWorktrees(store.worktrees(), projectId)),
+    doubt(on) {
+      client?.hold(on);
+      setDoubted(on && client !== undefined);
+    },
+    start() {
+      if (started) return;
+      started = true;
+      void readDesktop();
+      void run();
+    },
+    stop() {
+      stopped = true;
+      clearTimeout(held);
+      store.disconnect();
+      client?.close();
+      wake.resolve();
+    },
+  };
+}
