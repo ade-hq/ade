@@ -433,8 +433,8 @@ async fn a_person_resumes_a_refused_new_session_on_the_account_that_the_move_lef
     assert_resume(&last_launch(&core), &pair.first, &worker.launch);
 }
 
-/// A handover of a person's own leaves no account to go by: the session is looked for where the
-/// client keeps it by itself.
+/// A handover of a person's own leaves no account to go by: a resume takes the one that the role
+/// resolves to, which here is the one that holds the session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_new_session_of_a_persons_own_gives_no_account_to_resume_on() {
     let (core, pair, worker) = told_at_the_share_without_a_start(NoStart::AccountFull, true).await;
@@ -444,6 +444,7 @@ async fn a_refused_new_session_of_a_persons_own_gives_no_account_to_resume_on() 
         assert_eq!(changed.unwrap(), 1);
     });
     assert_eq!(resume_account(&core, &worker), None);
+<<<<<<< ours
     let answer = resumed_by_the_person(&core, &pair, &worker).await;
     eprintln!("PROBE PERSON answer ok={} {}", answer["ok"], answer);
     eprintln!("PROBE PERSON first home {}", pair.first.home.display());
@@ -454,6 +455,10 @@ async fn a_refused_new_session_of_a_persons_own_gives_no_account_to_resume_on() 
     eprintln!("PROBE PERSON launch home {home:?}");
     eprintln!("PROBE PERSON launch args {:?}", launch.args);
     dump(&core, "after the resume", &Value::Null);
+=======
+    ok(&resumed_by_the_person(&core, &pair, &worker).await);
+    assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+>>>>>>> theirs
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

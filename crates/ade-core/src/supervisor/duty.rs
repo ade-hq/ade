@@ -1071,7 +1071,11 @@ pub(crate) fn left_bound_reset(store: &Store, episode: &Episode) -> Result<Optio
             .claude_account(terminal, generation)
             .map(|held| held.map(|held| held.account_id))
     };
-    if account(left)? == account(episode.current_generation)? {
+    // A start that was refused holds no account: the recovery goes by the one that was left.
+    let Some(current) = account(episode.current_generation)? else {
+        return Ok(None);
+    };
+    if Some(current) == account(left)? {
         return Ok(None);
     }
     Ok(stop
