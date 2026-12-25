@@ -219,16 +219,24 @@ fn numbers_of_a_status_line(core: &Core, account: &Account, reset: i64) {
     });
 }
 
-async fn status_line(role: &mut Up, reset: i64) {
+/// The core takes the numbers of a line only after a new answer of the service to this session.
+async fn status_line(core: &Core, account: &Account, role: &mut Up, reset: i64) {
     role.used += 1;
     let window = json!({"used_percentage": 20 + role.used % 5, "resets_at": reset / 1_000});
-    let payload = json!({"session_id": role.session, "rate_limits": {"five_hour": window}});
+    let payload = json!({"session_id": role.session, "rate_limits": {"five_hour": window},
+                         "cost": {"total_api_duration_ms": 1_000 * role.used}});
     let line = json!({"t": "ntf", "op": "adapter.report", "args": {
         "terminal_id": role.terminal["id"], "generation": role.terminal["generation"],
         "source": "claude_statusline", "event": null, "payload": payload,
         "truncated": false, "payload_bytes": payload.to_string().len(),
     }});
     role.peer.send(&line).await;
+    if role.used == 1 {
+        wait("the numbers of a status line", || {
+            (stored(core, account)["source"] == "claude_statusline").then_some(())
+        })
+        .await;
+    }
 }
 
 /// A role that has come back.
@@ -338,7 +346,7 @@ async fn comes_back(
         }
         for role in &mut up {
             if case.line && Instant::now() >= role.next {
-                status_line(role, slow.reset).await;
+                status_line(core, &pair.first, role, slow.reset).await;
                 role.next += LINES;
             }
         }
@@ -513,7 +521,7 @@ async fn four_roles_after_a_restart() {
         while began.elapsed() < Duration::from_secs(30) {
             for role in &mut up {
                 if case.line && Instant::now() >= role.next {
-                    status_line(role, slow.reset).await;
+                    status_line(&core, &pair.first, role, slow.reset).await;
                     role.next += LINES;
                 }
             }

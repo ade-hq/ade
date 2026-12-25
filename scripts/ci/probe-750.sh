@@ -57,9 +57,14 @@ one 715 alone $quick
 tell "$out/715-S0.1-alone.log"
 grep -q "RESULT 4 of 4 up" "$out/715-S0.1-alone.log" || { echo "PROBE750 the control is red"; exit 1; }
 
-for name in "E2b 100 100 1 0 $old 0 0 400" "E2b-line 100 100 1 1 $old 0 0 240" \
-  "E2a-twice 100 100 0 0 $old 0 1 150" "E2a-twice-line 100 100 0 1 $old 0 1 150" \
-  "E2a 100 100 0 0 20000 0 0 150" "E2a-line 100 100 0 1 20000 0 0 150" "$quick"; do
+# E2 with a status line, whose numbers the first run did not get into the core. S: the question is
+# slow. C: the question and `auth status` are. E1: a client asked for the limits at the start of the
+# core still works in the folder.
+for name in "E2a-line 100 100 0 1 20000 0 0 150" "E2a-twice-line 100 100 0 1 $old 0 1 150" \
+  "E2b-line 100 100 1 1 $old 0 0 240" \
+  "S5 5000 100 0 0 $old 0 0 90" "S14 14000 100 0 0 $old 0 0 150" "S16 16000 100 0 0 $old 0 0 180" \
+  "C5 5000 5000 0 0 $old 0 0 150" "C14 14000 14000 0 0 $old 0 0 240" "C16 16000 16000 0 0 $old 0 0 240" \
+  "E1-5 5000 100 0 0 $old 1 0 90" "E1-14 14000 100 0 0 $old 1 0 150" "$quick"; do
   for base in 715 main; do
     for round in 1 2 3; do echo "$base $round $name"; done
   done
