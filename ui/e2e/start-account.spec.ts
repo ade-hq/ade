@@ -5215,7 +5215,9 @@ for (const [width, height] of [
         width,
       );
       await page.setViewportSize({ width, height });
-      await form.pick(form.account, claude.label);
+      // The plan's own item names the account too and stands above it.
+      await form.account.click();
+      await page.getByRole("option", { name: claude.label }).last().click();
       await expect(form.model).toBeEnabled();
       await form.model.scrollIntoViewIfNeeded();
       await page.screenshot({
