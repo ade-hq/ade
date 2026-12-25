@@ -91,6 +91,7 @@ for (const [width, english] of [
       isMobile: width === 390,
     });
     for (const state of [
+      "checked",
       "list",
       "manual",
       "unknown",
@@ -117,6 +118,13 @@ for (const [width, english] of [
           await check.click();
           if (state === "silent")
             await expect(fields.getByRole("alert")).toBeVisible();
+          else if (state === "checked")
+            await expect(
+              fields.getByRole("combobox", {
+                name: english ? "Model" : "Модель",
+                exact: true,
+              }),
+            ).toBeVisible();
           else if (state === "manual")
             await fields
               .getByRole("textbox", { name: english ? "Model" : "Модель" })
@@ -135,6 +143,22 @@ for (const [width, english] of [
               })
               .click();
           }
+        }
+        if (width === 390) {
+          const server =
+            state === "platform"
+              ? fields.getByRole("switch", {
+                  name: english ? "Your model server" : "Ваш сервер моделей",
+                })
+              : fields.locator(".local-server-fields");
+          await server.evaluate((el) => el.scrollIntoView({ block: "center" }));
+          await page.evaluate(() => document.fonts.ready);
+          await shot(page, {
+            path: info.outputPath(
+              `local-${state}-fields-${width}-${english ? "en" : "ru"}.png`,
+            ),
+            animations: "disabled",
+          });
         }
         await start.scrollIntoViewIfNeeded();
         await page.evaluate(() => document.fonts.ready);
