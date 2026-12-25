@@ -377,6 +377,28 @@ async fn a_recovery_that_gives_up_without_a_client_says_the_stop() {
     at.says(&at.without(&["until", "goes_on"]));
 }
 
+/// Event: a try fails after the reset, and then both accounts are full until a later one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_time_learnt_after_a_failed_try_follows_into_the_record() {
+    let at = stopped_at(Bound::Share, 5000, 10_000, false).await;
+    ends_at_its_start(&at.core, None);
+    at.reset_passes().await;
+    written_off_once(&at.core).await;
+    let next = now() + 30 * MINUTE;
+    under_lock(&at.core, || {
+        at.pair.first.reading(&at.core, 100, next);
+        looks_again(&at.core);
+    });
+    let mut record = at.record.clone();
+    record["until"] = json!(timestamp(next));
+    wait("the next reset", || {
+        (at.worker.work.ended(&at.core) == record).then_some(())
+    })
+    .await;
+    two_looks(&at.core).await;
+    at.says(&record);
+}
+
 /// Event: the project is paused while the agent waits for its reset.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_that_waits_on_a_paused_project_keeps_the_record() {
