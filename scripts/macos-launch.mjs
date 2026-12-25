@@ -965,14 +965,15 @@ function settled(pid, what, right) {
 
 /**
  * Gives the window a size and a place, as another program may. macOS may `cut`
- * the height of one that fills the screen by a pixel or so.
+ * the height of one that fills the screen by a pixel or so. The height `asked`
+ * for can be less than the app allows.
  */
-async function placeWindow(pid, wanted, cut = 0) {
+async function placeWindow(pid, wanted, cut = 0, asked = wanted.height) {
   const { x, y, width, height } = wanted;
   await type(
     pid,
     `set position of window 1 of adehq to {${x}, ${y}}`,
-    `set size of window 1 of adehq to {${width}, ${height}}`,
+    `set size of window 1 of adehq to {${width}, ${asked}}`,
   );
   return settled(
     pid,
@@ -1634,13 +1635,10 @@ try {
     await type(pid);
     const first = await settled(pid, "the window does not rest", () => true);
     // On the runner the window fills the screen. This one has room to move and
-    // to zoom, and every part of the bar.
-    let window = await placeWindow(pid, {
-      x: 20,
-      y: 60,
-      width: 800,
-      height: 480,
-    });
+    // to zoom, and every part of the bar. Asked for less, it stops at the app's
+    // own minimum height.
+    const smallest = { x: 20, y: 60, width: 800, height: 600 };
+    let window = await placeWindow(pid, smallest, 0, 480);
     const bar = await wholeBar(pid, "header-before.png");
     say(
       `the window was ${boundsOf(first)}; at ${boundsOf(window)} its bar is ${JSON.stringify(bar)}`,
