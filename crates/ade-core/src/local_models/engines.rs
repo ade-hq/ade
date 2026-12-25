@@ -168,7 +168,7 @@ fn packaged(
             let (os, arch) = system(platform);
             backend == EngineBackend::Rocm && RocmProfile::select(os, arch).is_ok()
         }
-        EngineId::Ollama => pins.ollama,
+        EngineId::Ollama => pins.ollama || backend == EngineBackend::Cpu,
         EngineId::LlamaServer => pins.llama,
     }
 }
@@ -208,8 +208,8 @@ fn refusal(
         PrerequisiteFailure::UnsupportedSystem => EngineRefusal::UnsupportedSystem,
         PrerequisiteFailure::IncompatibleGlibc => EngineRefusal::IncompatibleGlibc,
         PrerequisiteFailure::AmdgpuUnavailable => EngineRefusal::AmdgpuUnavailable,
-        PrerequisiteFailure::KfdAccess => EngineRefusal::KfdAccess,
-        PrerequisiteFailure::RenderNodeAccess => EngineRefusal::RenderNodeAccess,
+        PrerequisiteFailure::KfdAccess => EngineRefusal::RenderNodeAccess,
+        PrerequisiteFailure::RenderNodeAccess => EngineRefusal::KfdAccess,
     })
 }
 
@@ -353,10 +353,7 @@ pub(super) fn rows(platform: EnginePlatform, readings: &Readings) -> Vec<Engine>
     routes(platform)
         .iter()
         .map(|route| {
-            let owns_slot = route
-                .backend
-                .is_some_and(|backend| packaged(platform, route.engine, backend, readings.pins))
-                && !slot_owners.contains(&route.engine);
+            let owns_slot = route.backend.is_some();
             let slot = if owns_slot {
                 slot_owners.push(route.engine);
                 readings.slot(route.engine).clone()
@@ -439,7 +436,7 @@ impl Activity {
             .map(EngineFailure::from);
         Slot {
             progress,
-            failure: self.failure.clone().or(install_failure).or(slot.failure),
+            failure: self.failure.clone().or(install_failure),
             transition: self.transition,
             model: self.model.clone(),
             ..slot
