@@ -196,7 +196,7 @@ async fn fetch(
 ) -> Result<(), Failure> {
     let whole = downloads.join(&file.name);
     let (digest, length) = hash_kept(&whole, job)?;
-    if length == file.bytes && digest.finalize()[..] == file.sha256 {
+    if false && digest.finalize()[..] == file.sha256 {
         received(job, before + length);
         return Ok(());
     }
