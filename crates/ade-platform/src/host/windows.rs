@@ -528,7 +528,10 @@ mod dxcore {
     impl<M: Methods> Interface<M> {
         /// The object a successful call wrote to `object`, or `None` for a failed call.
         fn new(status: HRESULT, object: *mut c_void) -> Option<Self> {
-            (status >= 0 && !object.is_null()).then_some(Self {
+            if status < 0 {
+                return None;
+            }
+            (!object.is_null()).then_some(Self {
                 object,
                 methods: PhantomData,
             })
