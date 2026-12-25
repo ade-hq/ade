@@ -213,6 +213,44 @@ test("the waiting window has the connection again when the other is closed, hidd
     });
 });
 
+// The unit cases answer in the order the specification gives; here the browser does.
+test("quick turns between two windows leave the connection in the last one", async ({
+  browserName,
+  context,
+  page: first,
+  request,
+}) => {
+  test.skip(browserName !== "chromium", BEHAVIOUR);
+  await pair(first, request);
+  const { page: second } = await another(context);
+  await waits(first);
+  const pages = [first, second];
+  // Playwright gives every page the focus; a person's screen gives it to one.
+  const turnTo = (page: Page) =>
+    Promise.all(
+      pages.map((one) =>
+        one.evaluate((focused) => {
+          document.hasFocus = () => focused;
+          if (focused) window.dispatchEvent(new Event("focus"));
+        }, one === page),
+      ),
+    );
+  for (const page of [first, second, first, second]) await turnTo(page);
+  await waits(first);
+  await works(second);
+  const dials = pages.map(countDials);
+  for (const page of [first, second, first]) await turnTo(page);
+  await waits(second);
+  await works(first);
+  // A window that is not at rest would dial within the second.
+  await first.waitForTimeout(3_000);
+  const settled = dials.map(({ count }) => count);
+  await first.waitForTimeout(3_000);
+  expect(dials.map(({ count }) => count)).toEqual(settled);
+  await waits(second);
+  await works(first);
+});
+
 // The PM reads these frames: the line has to fit in both languages, and the
 // header is another one on a phone.
 test("the line of the waiting window, on a phone and on a wide screen", async ({
