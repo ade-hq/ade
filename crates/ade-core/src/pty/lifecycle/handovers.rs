@@ -1682,7 +1682,13 @@ fn db_generation(store: &SharedStore, terminal: &str, n: u64) -> String {
     let found = db.claude_generation(terminal, n).ok().flatten();
     found.map_or_else(
         || "none".into(),
-        |one| format!("{:?}", one.binding.session.verification),
+        |one| {
+            let file = one.transcript().map(|found| found.map(|found| found.path));
+            format!(
+                "{:?} file={file:?} home={:?}",
+                one.binding.session.verification, one.home
+            )
+        },
     )
 }
 
