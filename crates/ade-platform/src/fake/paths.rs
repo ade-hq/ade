@@ -127,6 +127,19 @@ fn flush_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// On Windows the real platform's flush, which also takes a file open only for reading (4.8).
+fn flush_file(file: &File) -> Result<(), PlatformError> {
+    #[cfg(windows)]
+    {
+        crate::windows::flush_file(file)
+    }
+    #[cfg(not(windows))]
+    {
+        file.sync_all()
+            .map_err(|e| PlatformError::io("sync a file", e))
+    }
+}
+
 pub(crate) fn canonical_path(path: &Path) -> Result<CanonicalPath, PlatformError> {
     let text = utf8(path)?;
     let text = portable::check_input(text, STYLE)
@@ -331,9 +344,7 @@ impl Paths for FakePaths {
 
     fn sync_file(&self, file: &File) -> Result<(), PlatformError> {
         match self.durability(|f| f.sync_file) {
-            Durability::Works => file
-                .sync_all()
-                .map_err(|e| PlatformError::io("sync a file", e)),
+            Durability::Works => flush_file(file),
             Durability::Unsupported => {
                 Err(PlatformError::unsupported("file sync on this file system"))
             }
