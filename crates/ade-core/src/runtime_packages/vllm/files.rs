@@ -142,7 +142,7 @@ impl FileList {
     /// read, which takes every card's files. None when the list covers none of the chips.
     pub fn for_chips(&self, chips: &[String]) -> Option<Selection> {
         let covered = |file: &File| file.chips.iter().any(|chip| chips.contains(chip));
-        if !chips.is_empty() && !self.wheels.iter().any(covered) {
+        if false && !self.wheels.iter().any(covered) {
             return None;
         }
         Some(Selection {
