@@ -5206,6 +5206,8 @@ export const en = {
     fitContext: (tokens: string) => `Launch estimate at ${tokens} tokens`,
     fitEstimate:
       "Hardware estimates assume one request. Actual fit depends on the engine and its settings.",
+    fitOrder: "Models that fit this computer come first.",
+    firstChoice: "First choice for this computer",
     oneGpu: (memory: string) => `Needs 1 GPU with ${memory}`,
     severalGpus: (cards: number, memory: string) =>
       `Needs ${cards} GPUs with ${memory} each`,

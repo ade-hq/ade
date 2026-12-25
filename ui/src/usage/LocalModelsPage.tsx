@@ -26,6 +26,7 @@ import { language, strings } from "../strings";
 import { installRunning } from "./engine-rows";
 import { EngineFacts, Engines, SimpleEngines } from "./Engines";
 import { formatDecimalSize, formatVramSize } from "./local-model-size";
+import { orderModels } from "./model-order";
 import { LlamaModelActions, ManagedLlama } from "./ManagedLlama";
 import { installing, managedFailure, ManagedOllama } from "./ManagedOllama";
 import "./local-models.css";
@@ -89,6 +90,8 @@ function verdictLabel(fit: MemoryFit, needsVram: boolean) {
 function ReviewedModelItem(props: {
   model: ReviewedModel;
   result?: ReviewedFit;
+  /** Whether this model is the first choice of the catalogue order. */
+  first?: boolean;
   actions?: JSX.Element;
 }) {
   const model = () => props.model;
@@ -99,6 +102,9 @@ function ReviewedModelItem(props: {
       <details class="local-models-review">
         <summary>
           <strong>{model().name}</strong>
+          <Show when={props.first}>
+            <span data-first-choice>{text.firstChoice}</span>
+          </Show>
           <span class="local-models-metadata muted">
             <span>{model().variant}</span>
             <span>{model().model.licence}</span>
@@ -214,14 +220,20 @@ function ReviewedCatalogue(props: {
 }) {
   const [expanded, setExpanded] = createSignal(false);
   const featured = 3;
+  // Models that fit this computer come first (local-models.md, Catalogue and
+  // hardware fit), so the collapsed catalogue shows them.
+  const order = createMemo(() => orderModels(props.models, props.fit));
   const shown = () =>
-    expanded() ? props.models : props.models.slice(0, featured);
+    expanded() ? order().models : order().models.slice(0, featured);
   const count = () => props.models.length + props.additionalCount;
   return (
     <section class="card local-models-list" aria-labelledby="reviewed-models">
       <h3 id="reviewed-models">{text.catalogue}</h3>
       <Show when={count()}>
         <p class="muted">{text.fitEstimate}</p>
+        <Show when={order().first}>
+          <p class="muted">{text.fitOrder}</p>
+        </Show>
         <Show
           when={props.gpus?.length || props.ram != null || props.disk != null}
         >
@@ -252,6 +264,7 @@ function ReviewedCatalogue(props: {
               <ReviewedModelItem
                 model={model}
                 result={props.fit?.[model.name]}
+                first={order().first === model}
                 actions={props.modelActions?.(model)}
               />
             )}

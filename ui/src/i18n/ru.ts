@@ -5250,6 +5250,9 @@ export const ru: typeof en = {
     fitContext: (tokens: string) => `Оценка запуска при ${tokens} токенах`,
     fitEstimate:
       "Оценки рассчитаны на один запрос. Фактический расход памяти зависит от движка и настроек.",
+    fitOrder:
+      "Первыми идут модели, которые помещаются в память этого компьютера.",
+    firstChoice: "Первый выбор для этого компьютера",
     oneGpu: (memory: string) => `Нужна 1 видеокарта с ${memory}`,
     severalGpus: (cards: number, memory: string) =>
       `Нужны ${counted(cards, {
