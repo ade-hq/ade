@@ -881,8 +881,8 @@ impl Manager {
                 prompt: line.as_deref(),
                 resume: Some(binding),
                 // The gates were read above and are read again right before the spawn. Another
-                // look here would ask for the numbers that have no time.
-                gated: !undated,
+                // look here could ask the client under the project's lock.
+                gated: false,
                 codex_rights: None,
             },
         ) {
