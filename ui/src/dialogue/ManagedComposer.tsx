@@ -188,6 +188,7 @@ export function ManagedComposer(props: {
           keep({ text: draft().text, taking: draft().taking });
         }
       } else if (action.kind === "withdraw") {
+        keep({ ...draft(), taking: undefined });
         if (refused(cause)) {
           keep({ ...draft(), taking: undefined });
           if (cause.payload.details.reason === "turn_changed")

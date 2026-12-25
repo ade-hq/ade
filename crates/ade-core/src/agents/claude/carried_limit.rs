@@ -35,7 +35,7 @@ impl Generation {
         self.state(AdapterState::AtLimit, at);
         self.binding.state_since = timestamp(carried.since);
         // With `--print` the client says nothing of being idle, and it has no wait of its own.
-        if self.binding.notes.contains(&AdapterNote::ManagedDialogue) {
+        if self.binding.notes.contains(&AdapterNote::ManagedDialogue) && at < 0 {
             self.binding.idle_confirmed_at = Some(timestamp(at));
         }
     }
