@@ -273,7 +273,13 @@ try {
   });
   const test = spawn(
     "bash",
-    ["scripts/browser-e2e.sh", `--project=${project}`],
+    [
+      "scripts/browser-e2e.sh",
+      `--project=${project}`,
+      "--repeat-each=15",
+      "--max-failures=3",
+      "--grep=shows sign-in commands for the account|offers the sign-ins found in other folders",
+    ],
     {
       stdio: "inherit",
       env: {

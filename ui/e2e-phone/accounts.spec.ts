@@ -36,6 +36,60 @@ async function openAccounts(
   expect(offer.ok()).toBe(true);
   const { link } = (await offer.json()) as { link: string };
   await page.setViewportSize({ width: 1440, height: 900 });
+  page.on("console", (message) => {
+    if (message.text().startsWith("ADE-751"))
+      console.log(new Date().toISOString(), message.text());
+  });
+  await page.addInitScript(() => {
+    const say = (what: string) => {
+      console.log(`ADE-751 ${performance.now().toFixed(0)} ${what}`);
+    };
+    const name = (target: EventTarget | null) =>
+      target instanceof Element
+        ? `${target.tagName}.${target.getAttribute("class") ?? ""} «${(target.closest("button")?.getAttribute("aria-label") ?? target.textContent).slice(0, 40)}»`
+        : "document";
+    say(`page ${location.pathname}${location.search}`);
+    for (const type of ["pointerdown", "pointerup", "click"])
+      window.addEventListener(
+        type,
+        (event) => {
+          say(`${type} ${name(event.target)}`);
+        },
+        true,
+      );
+    for (const type of ["pagehide", "pageshow"])
+      window.addEventListener(type, () => {
+        say(type);
+      });
+    document.addEventListener("visibilitychange", () => {
+      say(`visibility ${document.visibilityState}`);
+    });
+    new MutationObserver((records) => {
+      for (const { type, target, addedNodes, removedNodes } of records) {
+        if (type === "attributes") {
+          if (target instanceof Element && target.matches(".account-toggle"))
+            say(`expanded ${target.getAttribute("aria-expanded") ?? ""}`);
+          continue;
+        }
+        for (const [how, nodes] of [
+          ["added", addedNodes],
+          ["removed", removedNodes],
+        ] as const)
+          for (const node of nodes)
+            if (node instanceof Element) {
+              const rows =
+                node.querySelectorAll(".account").length +
+                (node.matches(".account") ? 1 : 0);
+              if (rows > 0) say(`${how} ${String(rows)} account rows`);
+            }
+      }
+    }).observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["aria-expanded"],
+    });
+  });
   await page.goto(link);
   await expect(page).toHaveURL(`${fixture.origin}/`);
   await expect(
@@ -148,6 +202,8 @@ async function openDetails(item: Locator) {
   const toggle = item.getByRole("button", { name: /^Подробнее: / });
   if ((await toggle.getAttribute("aria-expanded")) !== "true")
     await toggle.click();
+  // Whether the button took the press, apart from what the details then show.
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
 }
 
 async function openCreate(section: Locator) {
