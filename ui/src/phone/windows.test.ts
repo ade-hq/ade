@@ -451,7 +451,6 @@ describe("windows of one paired browser", () => {
     ["mouse", "pointerdown", ["pointerup", "click"]],
     ["finger", "pointerdown", ["pointerup"]],
     ["key", "keydown", ["keyup"]],
-    ["drag", "pointerdown", ["dragstart", "pointercancel"]],
   ] as const)(
     "a press that began while the window waited starts nothing once it is connected (%s)",
     async (_what, down, rest) => {
@@ -478,6 +477,12 @@ describe("windows of one paired browser", () => {
   it("a press between the takeover and the connection starts nothing either", async () => {
     const { first } = await two();
     first.focus();
+    // The browser has given it the turn, and it is only dialling.
+    for (let step = 0; step < 100 && first.waits(); step++) {
+      await Promise.resolve();
+      flush();
+    }
+    expect([first.waits(), first.state()]).toEqual([false, "connecting"]);
     first.input("pointerdown");
     await pass();
     expect(first.state()).toBe("live");
@@ -486,6 +491,21 @@ describe("windows of one paired browser", () => {
     expect(await first.act()).toBe("never sent");
     await pass(5_000);
     expect(await first.act(), "it does not hold for good").toBe("");
+  });
+
+  it("a drag that began while the window waited starts nothing where it is dropped", async () => {
+    const { first } = await two();
+    first.input("pointerdown");
+    first.input("dragstart");
+    // The browser takes the pointer away, and the drag goes on.
+    first.input("pointercancel");
+    await pass(1_000);
+    first.focus();
+    await pass(10_000);
+    expect(await first.act(), "the drop").toBe("never sent");
+    first.input("dragend");
+    await pass(5_000);
+    expect(await first.act()).toBe("");
   });
 
   it("a press that ended while the window waited refuses nothing later", async () => {
