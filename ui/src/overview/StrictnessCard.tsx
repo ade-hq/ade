@@ -259,7 +259,9 @@ export function StrictnessCard(props: {
       }
       outside={
         <>
-          <Show when={props.strictness.failed() && !shown()}>
+          {/* Over an older reading too: it can be out of date. While the core
+              is away the opened row says that. */}
+          <Show when={props.strictness.failed() && !(shown() && away())}>
             <p class="ov-strictness-outside" role="alert">
               {text.readFailed}{" "}
               <button

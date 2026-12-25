@@ -14,6 +14,10 @@ type Steps = {
   /** What the page asked to set, in order. */
   set: { branch?: string; step: Common_StrictnessStep | null }[];
   changed: (projectId: string) => void;
+  /** `strictness.get` is refused. */
+  failing: boolean;
+  /** Ends the connection, and the core stays away. */
+  cut: () => void;
 };
 type StepsWindow = { ADE_STEPS: Steps };
 
@@ -35,6 +39,8 @@ export const addSteps = (
       const encoder = new TextEncoder();
       const decoder = new TextDecoder();
       let write: ((frame: object) => void) | undefined;
+      let end: (() => void) | undefined;
+      let away = false;
       let event = 1_000;
       const steps: Steps = {
         ...given,
@@ -47,6 +53,11 @@ export const addSteps = (
             name: "strictness.updated",
             data: { project_id },
           }),
+        failing: false,
+        cut: () => {
+          away = true;
+          end?.();
+        },
       };
       Object.assign(window, { ADE_STEPS: steps });
 
@@ -59,10 +70,16 @@ export const addSteps = (
           message.set(body, 1);
           callback({ index: index++, message });
         };
+        const close = () => {
+          const said = encoder.encode(JSON.stringify({ reason: "closed" }));
+          const message = new Uint8Array([0xff, ...said]);
+          callback({ index: index++, message });
+        };
         return (raw: unknown) => {
           const message = (raw as { message?: unknown } | null)?.message;
           if (!(message instanceof Uint8Array)) return callback(raw);
           write = send;
+          end = close;
           const frame =
             message[0] === 0
               ? (JSON.parse(decoder.decode(message.subarray(1))) as {
@@ -82,7 +99,24 @@ export const addSteps = (
       const answer = (id: number, op: string, args: unknown) => {
         const reply = (result: object) =>
           write?.({ t: "res", id, ev: 0, ok: true, result });
-        if (op === "strictness.get") return reply(structuredClone(steps.read));
+        const refuse = (code: string, details: object) =>
+          write?.({
+            t: "res",
+            id,
+            ev: 0,
+            ok: false,
+            error: {
+              code,
+              message: `fixture: ${code}`,
+              retryable: false,
+              admitted: false,
+              details,
+            },
+          });
+        if (op === "strictness.get")
+          return steps.failing
+            ? refuse("unavailable", { dependency: "git" })
+            : reply(structuredClone(steps.read));
         const asked = args as {
           project_id: string;
           branch?: string;
@@ -91,19 +125,7 @@ export const addSteps = (
         const { branch, step } = asked;
         steps.set.push({ ...(branch === undefined ? {} : { branch }), step });
         if (branch !== undefined && step && !steps.known.includes(branch))
-          return write?.({
-            t: "res",
-            id,
-            ev: 0,
-            ok: false,
-            error: {
-              code: "not_found",
-              message: "No such branch",
-              retryable: false,
-              admitted: false,
-              details: { kind: "branch", id: branch },
-            },
-          });
+          return refuse("not_found", { kind: "branch", id: branch });
         const place = branch ?? null;
         const strictness = step && {
           step,
@@ -134,6 +156,8 @@ export const addSteps = (
             transformCallback: (callback, once) =>
               bridge.transformCallback(relay(callback), once),
             invoke(command, args) {
+              if (command === "core_open" && away)
+                return Promise.reject(new Error("the core is not reachable"));
               if (command !== "core_send") return invoke(command, args);
               const {
                 op,
@@ -172,3 +196,13 @@ export const changeSteps = (
     },
     { projectId, read },
   );
+
+/** From now on the core refuses to read the steps, or reads them again. */
+export const failReads = (page: Page, failing: boolean) =>
+  page.evaluate((failing) => {
+    (window as unknown as StepsWindow).ADE_STEPS.failing = failing;
+  }, failing);
+
+/** Ends the page's connection, and the core stays away. */
+export const cutCore = (page: Page) =>
+  page.evaluate(() => (window as unknown as StepsWindow).ADE_STEPS.cut());

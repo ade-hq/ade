@@ -14,7 +14,13 @@ import {
   teamId,
   workerRole,
 } from "./support/control-core";
-import { addSteps, changeSteps, stepsSet } from "./support/strictness-core";
+import {
+  addSteps,
+  changeSteps,
+  cutCore,
+  failReads,
+  stepsSet,
+} from "./support/strictness-core";
 import { nothingWaits } from "./support/waiting-core";
 
 const by = { kind: "owner" } as const;
@@ -226,10 +232,11 @@ for (const width of [390, 1440])
     },
   );
 
-// Event: a person on a small laptop goes from Careful up to Draft by the arrow
-// keys and presses Enter, and the warning stood above the list's visible part.
+// Event: a person on a small laptop goes from Careful up to Fast or Draft by
+// the arrow keys and presses Enter, and the warning stood above the list's
+// visible part.
 test(
-  "in a low window the arrow keys bring the warning with the first step",
+  "in a low window the arrow keys bring the warning with Fast and with Draft",
   { tag: "@webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 650 });
@@ -239,10 +246,42 @@ test(
     await steps.click();
     await expect.poll(() => onTop(step("Тщательно"))).toBe(true);
     expect(await onTop(list.getByText(warning))).toBe(false);
-    for (let press = 0; press < 3; press++) await steps.press("ArrowUp");
-    await expect(step("Черновик")).toHaveAttribute("data-active", "");
-    expect(await onTop(list.getByText(warning))).toBe(true);
-    expect(await onTop(step("Черновик"))).toBe(true);
+    await steps.press("ArrowUp");
+    for (const loose of ["Быстро", "Черновик"]) {
+      await steps.press("ArrowUp");
+      await expect(step(loose)).toHaveAttribute("data-active", "");
+      expect(await onTop(list.getByText(warning))).toBe(true);
+      expect(await onTop(step(loose))).toBe(true);
+    }
+  },
+);
+
+// Event: the step is changed from the phone, and the window's one reading of it
+// fails. The old step would stand there with no word and no way to read again.
+test(
+  "a reading that fails over an older one says so, and not while the core is away",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { row, steps, toggle } = await open(page, usual);
+    await expect(steps).toHaveText("Обычно");
+    const failed = row.getByText("Не удалось прочитать строгость.");
+    await failReads(page, true);
+    await changeSteps(page, teamId, careful);
+    await expect(failed).toBeVisible();
+    await expect(steps).toHaveText("Обычно");
+    await failReads(page, false);
+    await row.getByRole("button", { name: "Повторить" }).click();
+    await expect(steps).toHaveText("Тщательно");
+    await expect(failed).toHaveCount(0);
+
+    await failReads(page, true);
+    await changeSteps(page, teamId, usual);
+    await expect(failed).toBeVisible();
+    await cutCore(page);
+    await expect(failed).toHaveCount(0);
+    await toggle();
+    await expect(row).toContainText("Здесь то, что прочитано последним.");
+    await expect(steps).toHaveText("Тщательно");
   },
 );
 
