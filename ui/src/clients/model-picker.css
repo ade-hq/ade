@@ -91,6 +91,21 @@
   overflow-wrap: normal;
 }
 
+.model-catalog-status > .model-catalog-unrefreshed {
+  flex: 1 1 8em;
+  align-self: center;
+}
+
+.model-catalog-status > .model-catalog-unrefreshed:not([data-said]) {
+  position: absolute;
+}
+
+/* In the open menu the button has its own line under the time, so the sentence
+   beside it moves nothing and takes no row from the list. */
+.dropdown[data-open] .model-catalog-status > :first-child {
+  flex-basis: 100%;
+}
+
 .model-catalog-refresh {
   position: relative;
   border: none;
