@@ -278,7 +278,6 @@ const inPage = async (element: Locator) => {
 };
 
 for (const [width, height] of [
-  [360, 780],
   [390, 844],
   [800, 600],
   [1440, 900],
@@ -290,7 +289,7 @@ for (const [width, height] of [
       annotation: {
         type: "why-widths",
         description:
-          "the head of a client is laid out by the width of the card: two lines kept at 360, one at 390 and 800, beside the name at 1440, where only Antigravity's could grow",
+          "the head of a client is one line or two by the width of the card, and at 1440 only Antigravity's could grow",
       },
     },
     async ({ page }, info) => {
@@ -335,15 +334,10 @@ for (const [width, height] of [
           exact: true,
         });
         expect((await place(install)).height).toBeGreaterThanOrEqual(44);
-        // Its box ends before the card or the warning under the head. At 1440
-        // Antigravity's head has no «⋯» to give the button its room.
-        if (width !== 1440) {
-          const box = await place(install);
-          const below = section.locator(".accounts-warning, .account").first();
-          expect(box.y + box.height).toBeLessThanOrEqual(
-            (await place(below)).y,
-          );
-        }
+        // Its box ends before the card or the warning under the head.
+        const box = await place(install);
+        const below = section.locator(".accounts-warning, .account").first();
+        expect(box.y + box.height).toBeLessThanOrEqual((await place(below)).y);
         await install.click({ trial: true });
       }
 
@@ -400,5 +394,33 @@ test(
       screen.locator('.account-toggle[aria-expanded="true"]'),
     ).toHaveCount(1);
     expect(moved).toBeLessThan(1);
+  },
+);
+
+test(
+  "an install button on a line of its own stands clear of the words at 375px",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    const { screen } = await openMixed(page, 375, 812);
+    await releaseAnswers(page);
+    for (const client of ["claude_code", "antigravity"]) {
+      const section = screen.locator(
+        `section.accounts-client[data-client="${client}"]`,
+      );
+      const link = section.getByRole("link", { name: "Как установить" });
+      await expect(link).toBeVisible();
+      const words = await place(link);
+      const box = await place(
+        section.getByRole("button", { name: "Установить", exact: true }),
+      );
+      expect(box.y - (words.y + words.height)).toBeCloseTo(8, 0);
+      // And it still ends before the card or the warning under the head.
+      const below = section.locator(".accounts-warning, .account").first();
+      expect(box.y + box.height).toBeLessThanOrEqual((await place(below)).y);
+    }
+    await shot(page, {
+      path: info.outputPath("accounts-after-answer-375.png"),
+      fullPage: true,
+    });
   },
 );

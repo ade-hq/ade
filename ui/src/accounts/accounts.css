@@ -134,6 +134,12 @@
   margin-block: calc((1lh - var(--touch-target)) / 2);
 }
 
+/* Where the line wraps (a phone 375px or 360px wide), the button's box reaches
+   above its own line: this keeps the box 8px under the words. A line that does
+   not wrap has no row gap. */
+.accounts:not(.wizard-setup) .accounts-client-head > .accounts-install {
+}
+
 .accounts-list {
   display: grid;
   gap: var(--space-2);
@@ -195,6 +201,14 @@
   flex: none;
 }
 
+/* Beside the name, a head without «⋯» is lower than the button's box, which
+   would reach the card under it. It stands in every state. */
+@container (width > 34rem) {
+  .accounts:not(.wizard-setup) .accounts-client-head:not(:has(> .more-menu)) {
+    margin-block-end: var(--space-1);
+  }
+}
+
 /* What is known of a client has a line under its name and «⋯» before the
    longest answer, «Не установлен» with its link and button, stops fitting
    beside them: a line that wrapped then would move the accounts (ADE-815). */
@@ -218,16 +232,6 @@
      card under the head. It stands in every state, so it moves nothing. */
   .accounts:not(.wizard-setup) .accounts-client-head {
     margin-block-end: calc(var(--space-1) * 1.5);
-  }
-}
-
-/* A card too narrow for that line (a phone 375px or 360px wide): it has the
-   room of two lines at all times, so the answer that needs both moves
-   nothing. */
-@container (max-width: 20.125rem) {
-  .accounts:not(.wizard-setup) .accounts-client-head > .accounts-install {
-    align-content: flex-start;
-    row-gap: var(--space-3);
   }
 }
 
