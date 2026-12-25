@@ -615,12 +615,12 @@ async fn a_stop_report_is_kept_when_another_writer_lets_go_at_once() {
     let report = lead.report("Stop", json!({}));
     let service = core.service();
     let shared = service.store_handle().unwrap();
-    let asked = {
-        let mut store = shared.lock().unwrap();
-        assert_eq!(store.busy_timeout_ms(), 250);
-        // The other writer goes when the report has met it, however slow the machine is.
-        store.let_go_when_asked(held)
-    };
+    // Each look lets the store go at once: a case that fails while it holds the lock poisons it,
+    // and the core's own threads then end the whole test program.
+    let wait = shared.lock().unwrap().busy_timeout_ms();
+    assert_eq!(wait, 250);
+    // The other writer goes when the report has met it, however slow the machine is.
+    let asked = shared.lock().unwrap().let_go_when_asked(held);
     let outcome = service.pty.adapter_report(&service, &report, None);
 
     assert!(
