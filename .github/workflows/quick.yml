@@ -189,15 +189,16 @@ jobs:
         run: bun run test:ui
       - name: Build web assets
         run: bun run build
+      - name: Probe, no mount is a red step
+        shell: bash
+        run: bash scripts/ci/probe-734.sh refused 1 && bash scripts/ci/probe-734.sh refused 0
       - name: Keep the files of the Rust tests in memory
         shell: bash
-        run: |
-          mkdir -m 700 /dev/shm/t
-          echo "TMPDIR=/dev/shm/t" >> "$GITHUB_ENV"
+        run: bash scripts/ci/tests-in-memory.sh
       - name: Probe, sample the folder and the free memory
         shell: bash
         run: |
-          findmnt -no TARGET,FSTYPE,SIZE,OPTIONS /dev/shm; free -m
+          free -m
           nohup bash scripts/ci/probe-734.sh sample > "$RUNNER_TEMP/shm.txt" 2>&1 &
       # `test:rust` and `test:rust:loopback` run in three parts each, every test in one of them. The
       # library's first part takes the longest integration tests along (scripts/ci/rust-tests.mjs).

@@ -5,7 +5,7 @@ samples="$RUNNER_TEMP/shm.txt"
 case "$1" in
 sample)
   while sleep 1; do
-    used=$(df -k --output=used /dev/shm | tail -1)
+    used=$(df -k --output=used /tmp/t | tail -1)
     free=$(awk '/^MemAvailable/ {print $2}' /proc/meminfo)
     echo "$(date +%T) ${used// /} $free $(pgrep -c rustc)"
   done
@@ -21,6 +21,14 @@ report)
   echo "PROBE734 left in the folder: $(du -sm "$TMPDIR" | cut -f1) MiB, $(find "$TMPDIR" -mindepth 1 -maxdepth 1 | wc -l) entries"
   free -m
   ;;
+refused)
+  # Without the mount the step has to be red and to set nothing.
+  env=$(mktemp); mkdir -p "$RUNNER_TEMP/no"
+  printf '#!/bin/sh\nexit %s\n' "$2" > "$RUNNER_TEMP/no/sudo"; chmod +x "$RUNNER_TEMP/no/sudo"
+  PATH="$RUNNER_TEMP/no:$PATH" GITHUB_ENV=$env bash scripts/ci/tests-in-memory.sh; status=$?
+  echo "PROBE734 mount answers $2 and does not mount: step exits $status, sets '$(cat "$env")'"
+  rmdir /tmp/t; [[ $status != 0 && ! -s $env ]]
+  ;;
 stall)
   bin=$(find "$PWD/target/debug" -type f -perm -u+x -name 'conformance-*' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2)
   echo "PROBE734 binary $bin"
@@ -30,7 +38,10 @@ stall)
   sudo dmsetup create probe734 --table "0 $(sudo blockdev --getsz "$loop") linear $loop 0"
   sudo mkfs.ext4 -q /dev/mapper/probe734
   # The default folder of the tests' files is now on a disk that can be stopped.
+  sudo umount /tmp/t && rmdir /tmp/t
   sudo mount /dev/mapper/probe734 /tmp && sudo chmod 1777 /tmp
+  # The setting itself on top of it, as in the job.
+  GITHUB_ENV=/dev/null bash scripts/ci/tests-in-memory.sh || exit 1
   cases() { (cd crates/ade-core && "$@" "$bin" accounts_registry::antigravity_) 2>&1; }
   wrong=0
   check() { # <what> <expected: ok|FAILED> <output>
@@ -53,7 +64,7 @@ stall)
     stopped env "TMPDIR=$TMPDIR"
     check "disk stopped, folder in memory, round $round" ok "$output"
   done
-  sudo umount /tmp
+  sudo umount /tmp/t && sudo umount /tmp && bash scripts/ci/tests-in-memory.sh
   exit $wrong
   ;;
 esac

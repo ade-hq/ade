@@ -444,9 +444,7 @@ jobs:
       - *build-web
       - name: Keep the files of the Rust tests in memory
         shell: bash
-        run: |
-          mkdir -m 700 /dev/shm/t
-          echo "TMPDIR=/dev/shm/t" >> "$GITHUB_ENV"
+        run: bash scripts/ci/tests-in-memory.sh
       # `test:rust` and `test:rust:loopback` run in three parts each, every test in one of them. The
       # library's first part takes the longest integration tests along (scripts/ci/rust-tests.mjs).
       - name: Run the core library's Rust tests
