@@ -210,6 +210,13 @@ pub(in crate::store) fn apply(
                 super::reviews::put_same_maker(connection, record, review_id.as_deref())?;
             }
             TaskWrite::WorkerEnded(id, ended) => {
+                eprintln!(
+                    "PROBE {} record written by a task change: {:?}",
+                    crate::supervisor::now(),
+                    ended
+                        .as_ref()
+                        .map(|one| (one.reason, one.goes_on, one.gate))
+                );
                 connection.execute(
                     "UPDATE task_assignments SET worker_ended = ?2 WHERE id = ?1",
                     params![id, ended.as_ref().map(to_json).transpose()?],
@@ -769,6 +776,13 @@ pub(in crate::store) fn end_generation(
                 .is_some_and(|ended| ended.reason == TaskWorkerEndedReason::Exited)
         {
             let ended = exited(at, after != AfterExit::Stays);
+            eprintln!(
+                "PROBE {} journal writes exited for {} of {}: {:?}",
+                crate::supervisor::now(),
+                generation.terminal_id,
+                work.key,
+                generation.end_reason
+            );
             connection.execute(
                 "UPDATE task_assignments SET worker_ended = ?2 WHERE id = ?1",
                 params![work.id, to_json(&ended)?],
@@ -849,6 +863,10 @@ pub(in crate::store) fn stays_stopped(
     at: Millis,
 ) -> Result<(), StoreError> {
     waits_no_more(connection, role)?;
+    eprintln!(
+        "PROBE {} stays_stopped for {role}",
+        crate::supervisor::now()
+    );
     connection.execute(
         "UPDATE task_assignments SET worker_ended = ?2
          WHERE role_id = ?1 AND ended_at IS NULL AND purpose IN ('work', 'review')
@@ -867,6 +885,10 @@ pub(in crate::store) fn waits_no_more(
     connection: &Connection,
     role: &str,
 ) -> Result<(), StoreError> {
+    eprintln!(
+        "PROBE {} waits_no_more for {role}",
+        crate::supervisor::now()
+    );
     connection.execute(
         "UPDATE task_assignments SET worker_ended =
              CASE json_extract(worker_ended, '$.reason')

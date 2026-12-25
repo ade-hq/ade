@@ -552,6 +552,12 @@ impl Manager {
         generation: u64,
         boundary: ManagedBoundary,
     ) -> Result<bool> {
+        eprintln!(
+            "PROBE {} move_at_boundary of {} generation {}",
+            crate::supervisor::now(),
+            terminal_id,
+            generation
+        );
         let (row, role, adapter, source, plan, session) = {
             let db = store.lock().expect("store poisoned");
             let row = terminal(&db, terminal_id)?;
@@ -2981,6 +2987,12 @@ impl Run {
     /// same way. A rollback is never reported as success.
     fn roll_back(&mut self, failure: Failure) -> Step {
         let mut failure = failure;
+        eprintln!(
+            "PROBE {} move of {} rolls back: {:?}",
+            crate::supervisor::now(),
+            self.record.terminal_id,
+            failure
+        );
         failure.admitted = true;
         self.record.failure = Some(wire_failure(failure));
         self.record.outcome = None;
@@ -3084,6 +3096,12 @@ impl Run {
 
     /// `failed` with no outcome and no rollback (accounts.md 5.4).
     fn fail(&mut self, mut failure: Failure, outcome: Option<MoveOutcome>) {
+        eprintln!(
+            "PROBE {} move of {} fails: {:?}",
+            crate::supervisor::now(),
+            self.record.terminal_id,
+            failure
+        );
         failure.admitted = true;
         let at = now();
         self.record.failure = Some(wire_failure(failure));

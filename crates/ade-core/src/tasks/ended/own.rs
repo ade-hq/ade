@@ -78,6 +78,16 @@ impl OwnStop {
             Some(left) => store.claude_generation(terminal, left)?,
             None => None,
         };
+        eprintln!(
+            "PROBE {} own look at {terminal} gen {} end {:?} moved {moved}: before a move {}, decision op {:?}",
+            crate::supervisor::now(),
+            ended.n,
+            ended.end_reason,
+            before.is_some(),
+            store
+                .pick_decision_of(terminal, ended.n)?
+                .map(|choice| choice.op_id)
+        );
         let why = match &before {
             Some(before) if adapter.binding.gate_stop.is_none() && !adapter.removed_from_plan => {
                 before
@@ -197,8 +207,24 @@ pub(crate) fn own_stop(
 ) -> Result<(), TaskFault> {
     use TaskWorkerEndedReason as Reason;
     let Some(own) = OwnStop::of(service, store, terminal, moved).map_err(|_| internal())? else {
+        eprintln!(
+            "PROBE {} own_stop of {} (moved {}) finds nothing to tell",
+            crate::supervisor::now(),
+            terminal,
+            moved
+        );
         return Ok(());
     };
+    eprintln!(
+        "PROBE {} own_stop of {} (moved {}): generation {} end {:?} reason {:?} gate {:?}",
+        crate::supervisor::now(),
+        terminal,
+        moved,
+        own.ended.n,
+        own.ended.end_reason,
+        own.reason,
+        own.gate
+    );
     for id in store
         .task_open_for_role(&own.role)
         .map_err(|_| internal())?
