@@ -126,13 +126,7 @@ fn every_platform_lists_the_rows_of_section_three_in_order_with_their_refusals()
         (
             EnginePlatform::LinuxX86_64,
             vec![
-                (
-                    Vllm,
-                    Some(Rocm),
-                    false,
-                    VerificationPending,
-                    Some(NoPackage),
-                ),
+                (Vllm, Some(Rocm), false, VerificationPending, None),
                 (Strata, Some(Hip), false, VerificationPending, None),
                 (LlamaServer, Some(Vulkan), true, VerificationPending, None),
                 (Ollama, Some(Cpu), true, NoGpu, None),
@@ -275,7 +269,7 @@ fn each_missing_vllm_rocm_prerequisite_refuses_the_vllm_row_in_order() {
             },
             Some(EngineRefusal::RenderNodeAccess),
         ),
-        (ALL_PRESENT, Some(EngineRefusal::NoPackage)),
+        (ALL_PRESENT, None),
     ];
     let present = super::rows(EnginePlatform::LinuxX86_64, &readings(PINNED, ALL_PRESENT));
     for (host, refusal) in cases {
@@ -902,8 +896,12 @@ fn a_missing_hip_driver_refuses_install_and_start_before_the_store_changes() {
 }
 
 #[test]
-fn vllm_without_a_download_or_an_installed_build_refuses_install() {
+fn vllm_refuses_install_on_a_chip_that_the_list_does_not_cover() {
     let fixture = Fixture::new();
+    fixture
+        .engines
+        .test_vllm_cards(FileList::pinned().unwrap(), &["gfx1030"]);
+    let files = fixture.files();
     let (code, _, details) = refused(fixture.send(
         &linux(ALL_PRESENT),
         ServingEngine::Vllm,
@@ -913,12 +911,102 @@ fn vllm_without_a_download_or_an_installed_build_refuses_install() {
     assert_eq!(code, ErrorCode::Unsupported);
     assert_eq!(
         details,
-        json!({"what": "local_engine", "engine": "vllm", "backend": "rocm", "refusal":"no_package"})
+        json!({"what": "local_engine", "engine": "vllm", "backend": "rocm", "refusal":"unsupported_card"})
     );
     assert_eq!(
         vllm_row(fixture.slot(ServingEngine::Vllm)).refusal,
-        Some(EngineRefusal::NoPackage)
+        Some(EngineRefusal::UnsupportedCard)
     );
+    assert_eq!(fixture.files(), files);
+}
+
+/// The sizes of the pinned files that cards of `chip` take, added up from the lock file itself:
+/// every card's files for no chip.
+fn pinned_sizes(chip: Option<&str>) -> EngineDownload {
+    let lock: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/ci/vllm/wheel-lock.json"
+    ))
+    .unwrap();
+    let taken = |file: &&serde_json::Value| {
+        chip.is_none_or(|chip| {
+            file["chips"]
+                .as_array()
+                .is_none_or(|chips| chips.iter().any(|named| named == chip))
+        })
+    };
+    let files: Vec<_> = lock["wheels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(taken)
+        .chain([&lock["standalone_python"]])
+        .collect();
+    let sum = |key: &str| -> u64 { files.iter().filter_map(|file| file[key].as_u64()).sum() };
+    EngineDownload {
+        download_bytes: sum("bytes"),
+        installed_bytes: sum("installed_bytes"),
+    }
+}
+
+#[test]
+fn an_unknown_chip_is_offered_the_whole_list_and_its_numbers() {
+    let fixture = Fixture::new();
+    fixture
+        .engines
+        .test_vllm_cards(FileList::pinned().unwrap(), &[]);
+    let row = vllm_row(fixture.slot(ServingEngine::Vllm));
+    assert_eq!(row.refusal, None);
+    assert_eq!(row.download, Some(pinned_sizes(None)));
+}
+
+#[test]
+fn a_covered_chip_is_offered_its_own_files() {
+    let fixture = Fixture::new();
+    fixture
+        .engines
+        .test_vllm_cards(FileList::pinned().unwrap(), &["gfx1030", "gfx1100"]);
+    let row = vllm_row(fixture.slot(ServingEngine::Vllm));
+    assert_eq!(row.refusal, None);
+    assert_eq!(row.download, Some(pinned_sizes(Some("gfx1100"))));
+    assert_ne!(row.download, Some(pinned_sizes(None)));
+}
+
+#[test]
+fn a_build_that_is_there_is_not_judged_by_the_list() {
+    let fixture = Fixture::new();
+    fixture
+        .engines
+        .test_vllm_cards(FileList::pinned().unwrap(), &["gfx1030"]);
+    write_inventory(
+        &fixture.platform,
+        vllm_serving::RUNTIME,
+        Some("0.34.0"),
+        None,
+    );
+    let row = vllm_row(fixture.slot(ServingEngine::Vllm));
+    assert_eq!((row.refusal, row.download), (None, None));
+}
+
+#[test]
+fn an_install_that_the_end_of_core_cut_leaves_the_vllm_row_offering_install() {
+    let fixture = Fixture::new();
+    fixture
+        .engines
+        .test_vllm_cards(FileList::pinned().unwrap(), &[]);
+    // What a core that was killed while unpacking leaves; the install's own case kills one.
+    let slot = slot_directory(&fixture.platform, vllm_serving::RUNTIME);
+    for (path, body) in [
+        ("stage/unpacked/python/bin/python3.12", "half"),
+        ("downloads/python.tar.gz", "kept"),
+    ] {
+        let path = slot.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    let row = vllm_row(fixture.slot(ServingEngine::Vllm));
+    assert_eq!(row.install, EngineInstall::NotInstalled);
+    assert_eq!((row.refusal, row.failure), (None, None));
+    assert_eq!(row.download, Some(pinned_sizes(None)));
 }
 
 #[test]
