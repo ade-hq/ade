@@ -314,9 +314,10 @@ const NOT_SIGNED_IN = new Set([
  * start, as the PM's always does, and so does one that lacks a model, which is chosen there.
  * Another's does once no account can start it. Without a plan: the registry has none for its
  * client, or what there is still awaits the sign-in, and the row then stays so. Under a plan the
- * plan's answer decides, and no room now or a failed answer is not «no account»: the row goes back
- * once the plan can start it, but not while `setInUse` says a person is at work in its card.
- * `place`: the row on the screen.
+ * plan's answer decides: it has nobody for the role, whatever the registry holds, since an account
+ * picked outside the plan still starts, or the account it gives awaits its sign-in. No room now or
+ * a failed answer is not «no account»: the row goes back once the plan can start it, but not while
+ * `setInUse` says a person is at work in its card. `place`: the row on the screen.
  */
 export function createListLaunch(
   controls: ProjectTerminalActions,
@@ -347,7 +348,7 @@ export function createListLaunch(
       return account && waits(account);
     }
     const reason = preview.reason ?? "";
-    if (NOBODY.has(reason)) return alone() || none;
+    if (NOBODY.has(reason)) return true;
     return own.length > 0 && none && NOT_SIGNED_IN.has(reason);
   };
   createEffect(

@@ -2865,6 +2865,52 @@ for (const panel of ["closed", "open"] as const)
     },
   );
 
+test(
+  "A waiting role of a plan with nobody asks from the first and starts the account picked in its card",
+  { tag: "@nightly-webkit" },
+  async ({ page }, info) => {
+    const view = await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: {
+          new: { ...preview(null, "start"), reason: "no_eligible_option" },
+          resume: preview(own, "resume"),
+        },
+        // Of the role's client, usable, and not in the plan.
+        accounts: [own, claude],
+        roles: [upperRole],
+        resolves: true,
+      },
+      "agents",
+    );
+    const { row, start } = waitingRow(page, "ru", upperRole);
+    const card = row.locator(".saved-role-start");
+    const choice = card.getByRole("combobox", {
+      name: catalogs.ru.wizard.core.pickAccount,
+      exact: true,
+    });
+    await expect(choice).toBeVisible();
+    await expect(start).toHaveCount(0);
+    await card.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath("ade-809-outside-plan-ru-390.png"),
+    });
+    await choice.click();
+    await card.getByRole("option", { name: claude.label, exact: true }).click();
+    await start.click();
+    await expect.poll(view.changed).toEqual(["agent.start"]);
+    const [started] = await view.changes();
+    expect(started!.args).toMatchObject({
+      role: { key: upperRole.key },
+      account_id: claude.id,
+      client_chosen: true,
+    });
+    expect(started!.args).not.toHaveProperty("expect_account_id");
+  },
+);
+
 for (const width of [390, 1440]) {
   test(`A waiting role pressed as the question of the row above comes starts alone, ${width}`, async ({
     page,
