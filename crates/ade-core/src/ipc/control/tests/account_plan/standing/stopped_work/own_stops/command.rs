@@ -218,7 +218,7 @@ async fn the_return_to_the_first_account_waits_for_a_command_that_costs_nothing(
         let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
-        let reset = now() + 5_000;
+        let reset = far_reset();
         let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
         let current = json!({"id": first["terminal"]["id"], "generation": 2});
         let paid = "UPDATE accounts SET overage = ?1 WHERE id = ?2";
@@ -232,6 +232,7 @@ async fn the_return_to_the_first_account_waits_for_a_command_that_costs_nothing(
             payload["session_id"] = json!(second.session);
             hook(&mut peer, &current, event, payload).await;
         }
+        let reset = reset_comes(&core, reset);
         reset_window(&core, &pair.first, reset).await;
         report_idle(&mut peer, &current, &second).await;
         if overage == "none" {

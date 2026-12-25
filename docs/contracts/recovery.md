@@ -64,6 +64,8 @@ The core chooses after every check of the attempt has passed: authority, session
 
 An episode has up to three launches. One more is kept for one case: the episode of a reset that a move of ADE's own left at a gate stop, when the three were spent on another account before that reset. It waits for the reset and launches then, on an account with room or, with none, where the move put the agent. A launch on an account other than the one left that began before a reading had proven that reset does not use it up: the episode waits for the next reset, with one such launch for each announced one, until its deadline. A later one looks for the line that an earlier one carried: a user message with exactly this text in the session's own record, not older than the `sent` row.
 
+While the client of that account says that nobody is signed in to it (signed out or expired; a sign-in that is only unknown is not that), no reading of it comes and nobody waits for one. The kept launch is made at once, on another account with room. With none, the episode waits with the reason `sign_in` on that account: no time is promised in the record of the stop, the notice or the row, and `waiting_account_id` of `AdapterRole.recovery` names the account. A change of its sign-in wakes the episode, which then goes on as after any other reading, and the record of the stop takes its time again. The episode looks again at the probe delays and after a day ends as failed with `sign_in`. While another account has a known end that is still to come, the day is not counted: the episode lives on to it, and the agent can go on there, with the same reason shown and no time. A launch that fails meanwhile keeps no further one for that account.
+
 | The record | The next launch |
 | --- | --- |
 | holds the line | does not carry it. It was received once. |
@@ -257,13 +259,13 @@ A role whose conversation the person has open in a plain terminal ([adapters I4]
 
 ## What the interface shows
 
-Every place that names a role's state shows, for a stopped agent, what the recovery does in place of the bare state (`ui/src/core/comes-back.ts`). The tab adds a line with the reason and with what the person has to do.
+Every place that names a role's state shows, for a stopped agent, what the recovery does in place of the bare state (`ui/src/core/comes-back.ts`). The tab adds a line with the reason and with what the person has to do. For `sign_in` both name the account («Ждёт входа в аккаунт «{имя}»», «Войдите в аккаунт «{имя}»: «Настройки», «Аккаунты».» / "Waiting for a sign-in to the account “{name}”", "Sign in to the account “{name}”: Settings, Accounts."); where the account is not in the list of accounts, both sentences stand without a name, never with an id.
 
 | Recovery | State | Tone |
 | --- | --- | --- |
 | `starting`, `verifying` | adehq is starting the agent again | as a start |
 | `waiting` under the authority `ade` | adehq will start the agent again, with the time of the next try while it is still to come | amber |
-| `waiting` for `project_paused`, `invalid_pick_policy` or `session_open`, or under a duty role | the reason alone | amber |
+| `waiting` for `project_paused`, `invalid_pick_policy`, `session_open` or `sign_in`, or under a duty role | the reason alone | amber |
 | `idle`, the last episode `failed` | the agent could not be started again | red |
 | `idle`, the last episode `cancelled` with `policy_off`, `authority_changed` or `core_restart` | the bare state; the tab says the reason | as the state |
 
