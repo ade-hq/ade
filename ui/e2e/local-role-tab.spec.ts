@@ -37,7 +37,7 @@ test("@chromium replacing a local role leaves the account's model at its default
     sessions: [],
     consents: [],
     handoverFiles: [],
-    accounts: [{ ...accounts[0], client: agent.client, label: "OpenCode 2" }],
+    accounts: [{ ...accounts[0]!, client: agent.client, label: "OpenCode 2" }],
     roles: [
       {
         ...role,
