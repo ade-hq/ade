@@ -253,6 +253,7 @@ function WaitingRow(props: {
   launch: WaitingLaunch;
   /** It asks for an account before the first start. */
   asks: boolean;
+  onInUse: (inUse: boolean) => void;
   open: boolean;
 }) {
   const nameId = createUniqueId();
@@ -356,6 +357,7 @@ function WaitingRow(props: {
           role={props.role}
           open={props.open}
           launch={launch}
+          onInUse={props.onInUse}
         />
       </Show>
       <Show when={launch.pair()?.model}>
@@ -683,7 +685,7 @@ export function CoreRoster(props: {
               {(item) => {
                 const { controls } = props;
                 let place: HTMLLIElement | undefined;
-                const { launch, asks } = createListLaunch(
+                const { launch, asks, setInUse } = createListLaunch(
                   controls,
                   item,
                   press.hold,
@@ -708,6 +710,7 @@ export function CoreRoster(props: {
                       role={item()}
                       launch={launch}
                       asks={asks()}
+                      onInUse={setInUse}
                       open={props.open}
                     />
                     <WaitingRowQuestion
