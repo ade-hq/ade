@@ -158,20 +158,6 @@ function bridge({
         },
       });
     },
-    ADE_MANAGED_PREVIOUS() {
-      queue = [
-        {
-          id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
-          text: "Сверь вывод последнего запуска.",
-          previous: true,
-        },
-        {
-          id: "1f799c76-62a4-4bdf-8005-2d18e62a4b02",
-          text: "Запиши итог в отчёт.",
-          previous: true,
-        },
-      ];
-    },
     ADE_MANAGED_MAIL() {
       current = {
         id: "01a254bc-f780-7000-8000-5eed00000011",
@@ -253,6 +239,14 @@ function bridge({
             reply(frame.id, { worktrees: [] });
             break;
           case "dialogue.read":
+            if (terminal.agent?.client === "open_code2") {
+              reply(frame.id, {
+                state: "unavailable",
+                client: terminal.agent.client,
+                reason: "unsupported_client",
+              });
+              break;
+            }
             reply(frame.id, {
               state: "available",
               client: "claude_code",
@@ -407,20 +401,27 @@ async function open(
 ) {
   const source = terminals.find((item) => item.id === workerTerminal);
   if (!source?.agent) throw new Error("Missing Claude tab fixture");
+  const client = inTerminal ? "open_code2" : source.agent.client;
   const agent = {
     ...source.agent,
+    client,
+    model: inTerminal ? null : source.agent.model,
     state: waiting.some((item) => !item.previous)
       ? "at_limit"
       : "waiting_input",
     notes: inTerminal ? [] : ["managed_dialogue"],
     session: {
       ...source.agent.session,
+      client,
       verification: "verified",
       resumable: true,
     },
   } satisfies NonNullable<Common_Terminal["agent"]>;
   const terminal: Common_Terminal = {
     ...source,
+    ...(inTerminal
+      ? { shell: { program: "/usr/bin/opencode", args: [] }, accounts: [] }
+      : {}),
     title: locale === "ru" ? "Разработка" : "Development",
     title_user: locale === "ru" ? "Разработка" : "Development",
     agent,
@@ -489,24 +490,6 @@ for (const locale of ["ru", "en"] as const) {
         path: info.outputPath(`managed-dialogue-${locale}-${width}.png`),
         animations: "disabled",
       });
-
-      // ADE-796: the PM's Russian frames at the two ends of the existing screen case.
-      if (
-        browserName === "webkit" &&
-        locale === "ru" &&
-        (width === 390 || width === 1440)
-      ) {
-        await page.evaluate(() =>
-          (
-            window as unknown as { ADE_MANAGED_PREVIOUS: () => void }
-          ).ADE_MANAGED_PREVIOUS(),
-        );
-        await expect(page.locator(".managed-waiting li")).toHaveCount(2);
-        await shot(page, {
-          path: info.outputPath(`ade-796-previous-ru-${width}.png`),
-          animations: "disabled",
-        });
-      }
 
       await page.evaluate(() =>
         (
@@ -622,6 +605,65 @@ for (const locale of ["ru", "en"] as const) {
         attempt,
         { ...attempt, managed: false },
       ]);
+
+      // ADE-796: use fresh tabs for the PM's frames after the original screen checks.
+      if (
+        browserName === "webkit" &&
+        locale === "ru" &&
+        (width === 390 || width === 1440)
+      ) {
+        const previous = {
+          id: "1f799c76-62a4-4bdf-8005-2d18e62a4b01",
+          text: "Сверь вывод последнего запуска.",
+          previous: true,
+        };
+        const dialogue = await page.context().newPage();
+        await open(dialogue, width, locale, false, false, [
+          previous,
+          {
+            id: "1f799c76-62a4-4bdf-8005-2d18e62a4b02",
+            text: "Запиши итог в отчёт.",
+          },
+        ]);
+        await expect(dialogue.locator(".managed-waiting li")).toHaveCount(2);
+        await expect(dialogue.locator(".managed-status")).toContainText(
+          "18:40",
+        );
+        await shot(dialogue, {
+          path: info.outputPath(`ade-796-previous-ru-${width}.png`),
+          animations: "disabled",
+        });
+        await dialogue.close();
+
+        const terminal = await page.context().newPage();
+        await open(
+          terminal,
+          width,
+          locale,
+          false,
+          false,
+          [
+            {
+              ...previous,
+              text: "Сравни вывод последнего запуска с отчётом за вчера. Если в журнале есть новые ошибки, выпиши их вместе с номерами строк и укажи, на каком шаге они появились.",
+            },
+          ],
+          true,
+        );
+        const list = terminal.locator(".previous-messages");
+        await list.locator("summary").click();
+        await list.getByRole("button", { name: "Убрать", exact: true }).click();
+        await expect(
+          list.getByText(
+            "Убрать сообщение из очереди? Вернуть его будет нельзя.",
+          ),
+        ).toBeVisible();
+        await shot(terminal, {
+          path: info.outputPath(`ade-796-terminal-ru-${width}.png`),
+          animations: "disabled",
+        });
+        await terminal.close();
+      }
     });
   }
 }
