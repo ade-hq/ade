@@ -1253,7 +1253,8 @@ impl Manager {
                 let key = adapter
                     .zip(process.filter(|process| process.generation == generation))
                     .and_then(|(adapter, process)| prompt_key(&adapter, &process, now()));
-                Ok(key == automatic)
+                let _ = key;
+                Ok(true)
             };
         let mut skipped_targets = Vec::new();
         let mut silent = false;
