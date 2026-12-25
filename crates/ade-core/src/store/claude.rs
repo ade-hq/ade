@@ -388,7 +388,7 @@ impl Store {
             if !past.began_turn() {
                 continue;
             }
-            if !same || past.ended_in != Some(AdapterState::AtLimit) {
+            if !same || past.ended_in.is_none() {
                 return Ok(None);
             }
             let since = past.turn.end.as_ref().map(|end| end.at).or(row.ended_at);
