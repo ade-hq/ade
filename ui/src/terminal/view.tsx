@@ -15,7 +15,6 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
-import { notConnected } from "../data/start-reason";
 import type { CoreClient } from "../ipc/client";
 import { utf8 } from "../ipc/wire";
 import type { Common_AdapterState, Common_Waits } from "../ipc/wire.generated";
@@ -104,8 +103,6 @@ export function TerminalView(props: {
   initiallyDetached?: boolean;
   onDetachChange?: (detached: boolean) => void;
 }) {
-  /** Nobody was asked for the terminal: there is no connection. */
-  const [cutOff, setCutOff] = createSignal(false);
   const [status, setStatus] = createSignal<Status>(
     props.initiallyDetached ? "detached" : "attaching",
   );
@@ -739,9 +736,8 @@ export function TerminalView(props: {
       const next = new TerminalAttachment(
         id,
         display,
-        (state, error) => {
+        (state) => {
           if (next !== attachment) return;
-          setCutOff(state === "error" && notConnected(error));
           const previous = status();
           if (state === "attaching") lastWanted = undefined;
           setStatus(state);
@@ -956,9 +952,7 @@ export function TerminalView(props: {
         >
           <Show when={!hasOutput()}>
             <p class="terminal-empty" role="status">
-              {cutOff() && !ended()
-                ? strings.handover.disconnected
-                : strings.terminal.emptyScreen[ended() ? "ended" : status()]}
+              {strings.terminal.emptyScreen[ended() ? "ended" : status()]}
             </p>
           </Show>
           <div

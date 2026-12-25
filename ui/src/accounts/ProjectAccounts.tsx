@@ -584,11 +584,7 @@ export function ProjectAccounts(props: {
         )}
       </Show>
       <Show when={!saved() && !loadError()}>
-        <p role="status">
-          {props.core.connection().state === "live"
-            ? text.loading
-            : strings.handover.disconnected}
-        </p>
+        <p role="status">{text.loading}</p>
       </Show>
       <Show when={draft()}>
         <form
