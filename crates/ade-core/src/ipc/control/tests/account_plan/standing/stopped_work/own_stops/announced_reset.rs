@@ -101,32 +101,16 @@ async fn the_try_after_the_announced_reset_can_go_on_in_a_new_session() {
         });
         let share = [(&pair.first, Some(50)), (&pair.second, Some(50))];
         plan(&core, &pair.project, &share, &[], true);
-        // The move waits for its client's answer, so the check runs beside the case.
-        let check = {
-            let (service, project) = (core.service(), pair.project.clone());
-            let runtime = tokio::runtime::Handle::current();
-            std::thread::spawn(move || {
-                let _inside = runtime.enter();
-                service
-                    .pty
-                    .check_gates(&service, GateScope::Project(project));
-            })
-        };
-        wait("the move to the second account", || {
-            (last_launch(&core).session == worker.launch.session
-                && last_launch(&core).pid != worker.launch.pid)
-                .then_some(())
-        })
-        .await;
+        check_gates(&core, &pair.project);
+        // Each read takes one launch off the list, so the move's is read once.
         let moved = last_launch(&core);
-        assert_home(&moved, &pair.second);
+        assert_resume(&moved, &pair.second, &worker.launch);
         let current = json!({"id": worker.terminal["id"], "generation": 2});
         let _peer = verified_claude(&core, &current, &moved, true).await;
         wait("the end of the move", || {
             (move_states(&core, &worker.terminal) == ["done"]).then_some(())
         })
         .await;
-        check.join().unwrap();
         pack_git(&core, true);
         let session = format!("projects/team-fixture/{}.jsonl", worker.launch.session);
         fs::write(pair.first.home.join(session), b"another history\n").unwrap();
