@@ -34,6 +34,8 @@ fn names(options: &Value) -> Vec<&str> {
 
 /// As a reading that brought this refusal leaves the account.
 fn refused(core: &Core, account: &Account, why: &str) {
+    // Adding an account stores no reading; the reason stands beside one.
+    account.reading(core, 20, now() + 3_600_000);
     let set = "UPDATE account_readings SET reading = json_set(reading, '$.failure', ?1) \
                WHERE account_id = ?2";
     let changed = core.db().execute(set, params![why, account.id]);
