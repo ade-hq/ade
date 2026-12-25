@@ -685,9 +685,7 @@ impl Engines {
             .filter(|entry| {
                 self.model_folder(engine, &entry.name)
                     .is_some_and(|folder| match engine {
-                        ServingEngine::Strata => strata_settings(&entry.name, &folder)
-                            .saved_profile()
-                            .is_ok(),
+                        ServingEngine::Strata => folder.is_dir(),
                         ServingEngine::Vllm => ModelMemory::read(&folder).is_ok(),
                     })
             })
