@@ -89,6 +89,14 @@ impl OwnStop {
         let at_limit = started
             .as_ref()
             .is_some_and(|one| one.ended_in == Some(AgentState::AtLimit));
+        eprintln!(
+            "PROBE {} own look at {terminal} gen {} end {:?} moved {moved}: before a move {}, own {}",
+            crate::supervisor::now(),
+            ended.n,
+            ended.end_reason,
+            before.is_some(),
+            started.is_some()
+        );
         let (reason, evidence, gate, until) = match why.binding.gate_stop.clone() {
             _ if by_person => (Reason::StoppedByPerson, ProcessExit, None, None),
             Some(stop) if stop.gate == LimitGateKind::VendorLimit => {
@@ -212,8 +220,24 @@ pub(crate) fn own_stop(
 ) -> Result<(), TaskFault> {
     use TaskWorkerEndedReason as Reason;
     let Some(own) = OwnStop::of(service, store, terminal, moved).map_err(|_| internal())? else {
+        eprintln!(
+            "PROBE {} own_stop of {} (moved {}) finds nothing to tell",
+            crate::supervisor::now(),
+            terminal,
+            moved
+        );
         return Ok(());
     };
+    eprintln!(
+        "PROBE {} own_stop of {} (moved {}): generation {} end {:?} reason {:?} gate {:?}",
+        crate::supervisor::now(),
+        terminal,
+        moved,
+        own.ended.n,
+        own.ended.end_reason,
+        own.reason,
+        own.gate
+    );
     for id in store
         .task_open_for_role(&own.role)
         .map_err(|_| internal())?

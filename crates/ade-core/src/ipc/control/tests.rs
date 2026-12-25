@@ -239,7 +239,14 @@ impl Core {
                                 .fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
                         }
                         Ok(Event::Tick | Event::Resize(_)) => {}
-                        Ok(Event::Eof | Event::Signal(_)) | Err(_) => break,
+                        other @ (Ok(Event::Eof | Event::Signal(_)) | Err(_)) => {
+                            eprintln!(
+                                "PROBE {} the stand-in {} ends: {other:?}",
+                                crate::supervisor::now(),
+                                ctx.pid()
+                            );
+                            break;
+                        }
                     }
                 }
             }),
