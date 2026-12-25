@@ -14,7 +14,7 @@ import {
   RequestLost,
 } from "../ipc/client";
 import { createCoreStore, offersAccounts, offersControl } from "../ipc/store";
-import type { Args, Mutation, RequestOperation, Result } from "../ipc/wire";
+import type { Args, Mutation, Result } from "../ipc/wire";
 import type {
   Common_AdapterRole,
   Common_ControlAvailability,
@@ -660,17 +660,6 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     return client;
   }
 
-  /**
-   * Without a connection the promise refuses, and nothing is thrown at once: a
-   * page asks from its effects, and what they throw takes the whole page down.
-   */
-  async function ask<K extends RequestOperation>(
-    op: K,
-    args: Args<K>,
-  ): Promise<Result<K>> {
-    return live().request(op, args);
-  }
-
   async function perform<K extends Mutation>(
     op: K,
     args: Args<K>,
@@ -741,13 +730,14 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           }).attempt(current()),
       };
     },
-    importPreview: (args) => ask("account.import.preview", args),
-    importConfirm: (args) => ask("account.import.confirm", args),
-    importCancel: (args) => ask("account.import.cancel", args),
-    probeHome: (args) => ask("account.probe_home", args),
-    ownSkills: () => ask("account.own_skills.get", {}),
-    previewOwnSkills: (args) => ask("account.own_skills.preview", args),
-    setOwnSkills: (args) => ask("account.own_skills.set", args),
+    importPreview: (args) => live().request("account.import.preview", args),
+    importConfirm: (args) => live().request("account.import.confirm", args),
+    importCancel: (args) => live().request("account.import.cancel", args),
+    probeHome: (args) => live().request("account.probe_home", args),
+    ownSkills: () => live().request("account.own_skills.get", {}),
+    previewOwnSkills: (args) =>
+      live().request("account.own_skills.preview", args),
+    setOwnSkills: (args) => live().request("account.own_skills.set", args),
     // An account was written, one came or went, or an agent opened or closed.
     ownSkillsRevision: () =>
       [
@@ -759,11 +749,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           .filter(({ state }) => state === "starting" || state === "running")
           .map(({ id }) => id),
       ].join("\n"),
-    restoreProjection: (args) => ask("account.projection.resolve", args),
-    applyProjection: (args) => ask("account.projection.apply", args),
-    generatorOptions: (args) => ask("account.generator.get", args),
-    generatorPreview: (args) => ask("account.generator.preview", args),
-    generatorLayer: (args) => ask("account.generator.layer", args),
+    restoreProjection: (args) =>
+      live().request("account.projection.resolve", args),
+    applyProjection: (args) => live().request("account.projection.apply", args),
+    generatorOptions: (args) => live().request("account.generator.get", args),
+    generatorPreview: (args) =>
+      live().request("account.generator.preview", args),
+    generatorLayer: (args) => live().request("account.generator.layer", args),
     register: (args, track) => perform("account.register", args, track),
     async create(args, track) {
       return (await perform("account.create", args, track)).account;
@@ -822,7 +814,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     async remove(accountId, track) {
       await perform("account.remove", { account_id: accountId }, track);
     },
-    resolve: (args) => ask("account.resolve", args),
+    resolve: (args) => live().request("account.resolve", args),
     passiveModelOptions() {
       const connected = shown();
       if (
@@ -850,9 +842,12 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     planAvailable: () =>
       untrack(shown)?.welcome.features.includes("account_plan") ?? false,
     getPlan: (projectId) =>
-      ask("account.plan.get", projectId ? { project_id: projectId } : {}),
-    savePlan: (args) => ask("account.plan.set", args),
-    previewPlan: (args) => ask("account.plan.preview", args),
+      live().request(
+        "account.plan.get",
+        projectId ? { project_id: projectId } : {},
+      ),
+    savePlan: (args) => live().request("account.plan.set", args),
+    previewPlan: (args) => live().request("account.plan.preview", args),
     pageReads: {
       from: asked,
       getPlan: (project_id) =>
@@ -873,7 +868,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       store.projectAccountChanges().get(projectId),
     lastMoveEnd: (roleId) => store.moveEnds().get(roleId),
     getProject: (projectId) =>
-      ask("account.project.get", { project_id: projectId }),
+      live().request("account.project.get", { project_id: projectId }),
     async setProject(args) {
       return (await live().request("account.project.set", args)).settings;
     },
@@ -881,7 +876,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
 
   const creation: CreationActions = {
     list: () => store.creations(),
-    plan: (args) => ask("project.plan", args),
+    plan: async (args) => live().request("project.plan", args),
     create: async (args, opId) =>
       prepareOperation("project.create", args, opId).attempt(live()),
     chooseAccount: async (args, opId) =>
@@ -1013,9 +1008,9 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       : null;
   };
   const core: CoreActions = {
-    localModels: () => ask("local_models.get", {}),
-    localModelsAction: (args) => ask("local_models.action", args),
-    search: (args) => ask("search.query", args),
+    localModels: () => live().request("local_models.get", {}),
+    localModelsAction: (args) => live().request("local_models.action", args),
+    search: (args) => live().request("search.query", args),
     async mail(projectId, id) {
       const before = nextId(id);
       if (!before) return null;
@@ -1105,7 +1100,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       ).length;
     },
     applyNewRolesPermission: (permission) =>
-      ask("role.apply_permission_default", { permission }),
+      live().request("role.apply_permission_default", { permission }),
     buildCheck() {
       const build = desktop();
       if (build === null || connection().state !== "live") return null;
@@ -1313,7 +1308,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     control: controlState,
     currentClient: core.terminalClient,
     liveRoles,
-    projectCi: (projectId) => ask("project.ci", { project_id: projectId }),
+    projectCi: async (projectId) =>
+      live().request("project.ci", { project_id: projectId }),
     projectCiUpdates: store.projectCiUpdates,
     listProjects: () => whenLive(() => projectList(store.projects())),
     listWorktrees: (projectId) =>
