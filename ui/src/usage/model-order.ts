@@ -25,7 +25,8 @@ export function orderModels<Model extends { name: string }>(
   fit: Readonly<Record<string, ReviewedFit>> | undefined,
 ): ModelOrder<Model> {
   const fits = (model: Model) => {
-    const estimate = fit?.[model.name];
+    const estimate =
+      fit?.[model.name] ?? (fit && { fit: "fits" as const, placements: [] });
     return estimate !== undefined && fitting.has(estimate.fit);
   };
   const first = models.filter(fits);
