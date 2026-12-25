@@ -27,6 +27,7 @@ import { desktopCarrier, restartDesktopCore } from "./ipc/carriers";
 import { CoreClient } from "./ipc/client";
 import { LanUnreachable, PairingPage } from "./lan/PairingPage";
 import { OverviewSourceContext } from "./overview/overview-source";
+import { keepMovedPresses } from "./shell/moved-press";
 import { applyTheme } from "./shell/themes";
 import { leaveRoomForTrafficLights } from "./shell/traffic-lights";
 import { createCoreTeamSource } from "./team/core-team-source";
@@ -35,6 +36,7 @@ import { UsageSourceContext } from "./usage/usage-source";
 import "./styles.css";
 
 applyTheme();
+keepMovedPresses();
 
 if (desktopWindow()?.trafficLights) leaveRoomForTrafficLights();
 
