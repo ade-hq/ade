@@ -4,14 +4,14 @@ use super::{
     same_codex_binding, store_failure,
 };
 use crate::{
-    clients::keeps_running,
+    clients::still_runs,
     ipc::Caller,
     notifications::Typed,
     store::{
-        EndReason, Store,
-        tasks::{TaskMutation, TaskWrite},
+        Change, EndReason, Store,
+        tasks::{Notice, PlainNotice, TaskMutation, TaskRecord, TaskWrite, millis},
     },
-    supervisor::Service,
+    supervisor::{Service, now},
     wire::{
         accounts::AccountClient,
         agents::{
@@ -22,6 +22,7 @@ use crate::{
     },
 };
 use sha2::{Digest, Sha256};
+use std::sync::{MutexGuard, mpsc};
 
 #[derive(Default)]
 pub(super) struct Evidence {
@@ -35,9 +36,80 @@ pub(super) struct Evidence {
     active: bool,
     codex_end: Option<String>,
     codex_session: Option<AdapterSession>,
+    kept: Option<Kept>,
+    #[cfg(test)]
+    before_fence: Option<Box<dyn FnOnce() + Send>>,
+}
+
+/// The stop after a hand-in of a client that reports no end of its turns (tasks.md 2.2). The core
+/// keeps it in memory and stores it only as it carries it out, so that no stop and no dispatch
+/// ever waits for a proof that may not come.
+struct Kept {
+    /// When the hand-in was accepted.
+    at: i64,
+    /// What whoever gave the task out is told, once, if the agent runs on past the bound.
+    untold: Option<PlainNotice>,
+    /// The person did something for the agent since, or had an unsent line in its tab.
+    given_up: bool,
+    /// The server has been asked whether the agent only waits after the end at this time.
+    check: Option<(i64, mpsc::Receiver<std::io::Result<bool>>)>,
+    /// When it may be asked again.
+    check_after: i64,
+}
+
+/// What one look finds of a kept stop.
+struct Look {
+    now: i64,
+    /// When the person last did something for this agent, or it began to wait for them, and
+    /// whether the person has been away long enough.
+    person: i64,
+    quiet: bool,
+    unsent: bool,
+    /// The end of the turn after which the agent stands.
+    over: Option<i64>,
+    /// How long an agent may run on after its hand-in before whoever gave the task out hears it.
+    bound: i64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    Waits,
+    Tells,
+    GivesUp,
+    Stops,
+}
+
+/// `at`: when the hand-in was accepted. The hand-in is a command of its turn, so an end from
+/// before it is another turn's.
+fn next(at: i64, look: &Look) -> Next {
+    if look.person > at || look.unsent {
+        Next::GivesUp
+    } else if look.over.is_some_and(|over| over >= at) {
+        if look.quiet { Next::Stops } else { Next::Waits }
+    } else if look.now.saturating_sub(at) >= look.bound {
+        Next::Tells
+    } else {
+        Next::Waits
+    }
 }
 
 impl Running {
+    fn stop_evidence(&self) -> MutexGuard<'_, Evidence> {
+        self.return_stop.lock().expect("PTY return stop poisoned")
+    }
+
+    /// Whether the core keeps a stop of this generation that it still means to carry out.
+    pub(super) fn keeps_stop(&self) -> bool {
+        let evidence = self.stop_evidence();
+        evidence.armed && evidence.kept.as_ref().is_some_and(|kept| !kept.given_up)
+    }
+
+    /// Whether the agent has handed in and the core, keeping its stop, has not stopped it.
+    pub(super) fn runs_after_hand_in(&self) -> bool {
+        let evidence = self.stop_evidence();
+        evidence.armed && evidence.kept.is_some()
+    }
+
     pub(super) fn return_stop_report(
         &self,
         report: &ReportArgs,
@@ -206,6 +278,21 @@ impl Manager {
         process.agent.as_ref().unwrap().input();
     }
 
+    /// As if this much more time had passed since the hand-in.
+    #[cfg(test)]
+    pub(crate) fn test_hand_in_later(&self, terminal: &str, by: i64) {
+        let process = self.get(terminal).unwrap().running().unwrap();
+        process.stop_evidence().kept.as_mut().unwrap().at -= by;
+    }
+
+    /// Runs `held` once the core has judged that the kept stop is due, before it fences the
+    /// terminal.
+    #[cfg(test)]
+    pub(crate) fn test_hold_kept_stop(&self, terminal: &str, held: impl FnOnce() + Send + 'static) {
+        let process = self.get(terminal).unwrap().running().unwrap();
+        process.return_stop.lock().unwrap().before_fence = Some(Box::new(held));
+    }
+
     #[cfg(test)]
     pub(crate) fn test_retry_return_stop(&self, service: &Service, id: &str) -> bool {
         let session = self.get(id).unwrap();
@@ -243,6 +330,7 @@ impl Manager {
         &self,
         store: &Store,
         caller: &Caller,
+        task: &TaskRecord,
         mutation: &mut TaskMutation,
     ) -> Result<bool> {
         let Caller::Role {
@@ -265,20 +353,6 @@ impl Manager {
         {
             return Ok(false);
         }
-        // Nothing would carry the stop out, and `agent.stop` would answer `pending` for ever. The
-        // agent stays, and whoever gave it the task is told.
-        if !role.client.reports_turn_end() {
-            for notice in &mut mutation.notices {
-                if matches!(
-                    notice.data.event,
-                    TaskNoticeEvent::HandIn | TaskNoticeEvent::Verdict
-                ) {
-                    notice.text.push('\n');
-                    notice.text.push_str(&keeps_running(&role.key, role.client));
-                }
-            }
-            return Ok(false);
-        }
         let Some(process) = self
             .get(terminal_id)
             .and_then(|session| session.running())
@@ -286,6 +360,42 @@ impl Manager {
         else {
             return Ok(false);
         };
+        if !role.client.reports_turn_end() {
+            let untold = mutation
+                .notices
+                .iter()
+                .find(|notice| {
+                    matches!(
+                        notice.data.event,
+                        TaskNoticeEvent::HandIn | TaskNoticeEvent::Verdict
+                    )
+                })
+                .map(|notice| PlainNotice {
+                    project_id: task.summary.project_id.clone(),
+                    task_id: task.summary.id.clone(),
+                    at: 0,
+                    notice: Notice {
+                        to: notice.to.clone(),
+                        text: still_runs(&role.key),
+                        data: notice.data.clone(),
+                        event_index: 0,
+                    },
+                });
+            let mut evidence = process
+                .return_stop
+                .lock()
+                .expect("PTY return stop poisoned");
+            // Armed once the hand-in is committed and answered.
+            evidence.armed = false;
+            evidence.kept = Some(Kept {
+                at: now(),
+                untold,
+                given_up: false,
+                check: None,
+                check_after: 0,
+            });
+            return Ok(true);
+        }
         let observation = process
             .return_stop
             .lock()
@@ -342,7 +452,10 @@ impl Manager {
             return false;
         }
         let clear = (|| {
-            let store = shared.lock().expect("store poisoned");
+            let mut store = shared.lock().expect("store poisoned");
+            if process.runs_after_hand_in() {
+                return self.clear_kept(service, &mut store, session, process);
+            }
             let evidence = process
                 .return_stop
                 .lock()
@@ -397,6 +510,142 @@ impl Manager {
         }
         true
     }
+
+    /// The stop that the core keeps. It is judged and fenced under the store, which a dispatch
+    /// holds from its look at the role to its write, so a dispatch comes whole before it or finds
+    /// a stored stop. The writer's fence does the same for a key.
+    fn clear_kept(
+        &self,
+        service: &Service,
+        store: &mut Store,
+        session: &Session,
+        process: &Running,
+    ) -> Option<bool> {
+        // Read before the person is judged, so that the fence refuses whatever came since.
+        let position = process.writer.owner_input().position;
+        let (at, given_up) = process
+            .stop_evidence()
+            .kept
+            .as_ref()
+            .map(|kept| (kept.at, kept.given_up))?;
+        let adapter = store
+            .claude_generation(&session.id, process.generation)
+            .ok()??;
+        let role = &adapter.binding.role_id;
+        // It has its next task, so nothing is left of this one.
+        if store.task_busy_role(role).ok()?.is_some() {
+            process.stop_evidence().kept = None;
+            return None;
+        }
+        if given_up || store.unfinished_handover(role).ok()?.is_some() {
+            return None;
+        }
+        let time = now();
+        // A request or question that arose after the hand-in is the person's to answer. One from
+        // before it let the hand-in's command run, or stands beside it: its answer is no news, and
+        // the state still shows it for a moment after that answer.
+        let asked = (adapter.binding.state == AdapterState::WaitingApproval)
+            .then(|| millis(&adapter.binding.state_since).ok())
+            .flatten()
+            .unwrap_or_default();
+        // Uncertain means the agent stays.
+        let over = super::mail_wake::stood_since(process, &adapter)
+            .filter(|_| !super::mail_wake::answer_lost(process, at));
+        let bound = service.worker_ended_quiet_ms;
+        let found = next(
+            at,
+            &Look {
+                now: time,
+                person: super::mail_wake::person_did(process).max(asked),
+                quiet: super::mail_wake::person_is_quiet(process, time),
+                unsent: process.writer.line_begun(),
+                over,
+                bound,
+            },
+        );
+        match found {
+            Next::Waits => return None,
+            Next::GivesUp => {
+                process.stop_evidence().kept.as_mut()?.given_up = true;
+                return None;
+            }
+            Next::Tells => {
+                tell_still_runs(service, store, process, time);
+                return None;
+            }
+            Next::Stops => {}
+        }
+        // The server says it too, asked right before, as the wake asks it: a turn can have begun
+        // that the monitor has not heard of yet.
+        if !server_agrees(process, &adapter, over, time) {
+            if time.saturating_sub(at) >= bound {
+                tell_still_runs(service, store, process, time);
+            }
+            return None;
+        }
+        #[cfg(test)]
+        {
+            let held = process.stop_evidence().before_fence.take();
+            if let Some(held) = held {
+                held();
+            }
+        }
+        if !process.writer.stop_after_return(position) {
+            return Some(false);
+        }
+        // From here on it is a pending stop like any other: a dispatch queues for the end of the
+        // generation, and a resume follows.
+        if store
+            .put_return_stop(&session.id, process.generation, position)
+            .is_err()
+        {
+            service.trace("return_stop.write_failed");
+        }
+        Some(true)
+    }
+}
+
+/// Tells whoever gave the task out, once, that the agent runs on.
+fn tell_still_runs(service: &Service, store: &mut Store, process: &Running, at: i64) {
+    let untold = process
+        .stop_evidence()
+        .kept
+        .as_mut()
+        .and_then(|kept| kept.untold.take());
+    let Some(mut notice) = untold else {
+        return;
+    };
+    notice.at = at;
+    if store.apply(&[Change::PutPlainNotice(&notice)]).is_err() {
+        service.trace("return_stop.notice_failed");
+    }
+    crate::tasks::mail::flush(service, store);
+}
+
+/// Whether the server, asked about the end at `over`, says that the agent only waits. It is asked
+/// in the background and a later look takes its answer.
+fn server_agrees(
+    process: &Running,
+    adapter: &crate::claude::Generation,
+    over: Option<i64>,
+    at: i64,
+) -> bool {
+    let mut evidence = process.stop_evidence();
+    let Some(kept) = evidence.kept.as_mut() else {
+        return false;
+    };
+    match kept.check.take() {
+        Some((end, answer)) => match answer.try_recv() {
+            Ok(Ok(true)) if Some(end) == over => return true,
+            Err(mpsc::TryRecvError::Empty) => kept.check = Some((end, answer)),
+            _ => kept.check_after = at.saturating_add(super::mail_wake::LOOK_AGAIN_MS),
+        },
+        None if at >= kept.check_after => {
+            kept.check = over.zip(super::mail_wake::ask_stands(process, adapter));
+        }
+        None => {}
+    }
+    false
 }
 
 #[cfg(test)]
@@ -511,6 +760,38 @@ mod tests {
             });
             assert_eq!(completes, client.reports_turn_end(), "{client:?}");
         }
+    }
+
+    /// tasks.md 2.2, the stop that the core keeps: the hand-in was accepted at 10, and whoever
+    /// gave the task out hears of an agent that runs on 100 later.
+    #[test]
+    fn a_kept_stop_waits_for_the_end_of_the_turn_that_handed_in() {
+        let look = |now, person, over| Look {
+            now,
+            person,
+            quiet: true,
+            unsent: false,
+            over,
+            bound: 100,
+        };
+        assert_eq!(next(10, &look(20, 0, None)), Next::Waits);
+        // The end of an older turn, or an end whose time cannot be.
+        assert_eq!(next(10, &look(20, 0, Some(9))), Next::Waits);
+        assert_eq!(next(10, &look(20, 0, Some(10))), Next::Stops);
+        let busy = Look {
+            quiet: false,
+            ..look(20, 0, Some(12))
+        };
+        assert_eq!(next(10, &busy), Next::Waits);
+        assert_eq!(next(10, &look(20, 11, Some(12))), Next::GivesUp);
+        let draft = Look {
+            unsent: true,
+            ..look(20, 0, Some(12))
+        };
+        assert_eq!(next(10, &draft), Next::GivesUp);
+        assert_eq!(next(10, &look(109, 0, None)), Next::Waits);
+        assert_eq!(next(10, &look(110, 0, None)), Next::Tells);
+        assert_eq!(next(10, &look(110, 0, Some(9))), Next::Tells);
     }
 
     #[test]

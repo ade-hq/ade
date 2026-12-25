@@ -7,7 +7,7 @@ use std::{
 
 use super::{role_profile::relaunch, unknown_cost::MODEL, *};
 use crate::{
-    store::tasks::NewMail,
+    store::{GenerationState, tasks::NewMail},
     wire::{
         agents::AdapterState,
         control::ControlSet,
@@ -17,6 +17,7 @@ use crate::{
 };
 
 mod commands;
+mod hand_in;
 mod start;
 mod unread;
 
@@ -56,6 +57,8 @@ struct Seen {
     waiting: usize,
     /// Its next new session is another one, as a second role's is.
     second: bool,
+    /// It has stopped answering, or has ended.
+    gone: bool,
 }
 
 fn until_the_end(ctx: &ProcCtx) {
@@ -145,6 +148,9 @@ impl Server {
         let mut words = head.split_whitespace();
         let (method, target) = (words.next().unwrap(), words.next().unwrap());
         let route = target.split('?').next().unwrap();
+        if self.0.lock().unwrap().gone {
+            return;
+        }
         if route == "/api/event" {
             let mut seen = self.0.lock().unwrap();
             let connected = json!({"type": "server.connected"});
@@ -361,6 +367,24 @@ impl Lead {
         store.apply(&[Change::PutMail(&letter)]).unwrap();
         drop(store);
         service.mail.waits.changed.notify_waiters();
+    }
+
+    /// Whether the first generation of the tab has not ended.
+    fn runs(&self) -> bool {
+        let shared = self.core.service().store_handle().unwrap();
+        let generation = shared.lock().unwrap().generation(&self.terminal, 1);
+        generation.unwrap().unwrap().state != GenerationState::Ended
+    }
+
+    /// The tab ends by itself.
+    async fn stops(&self) {
+        wait("the tab's end", || (!self.runs()).then_some(())).await;
+    }
+
+    /// The core looks several times and the agent goes on.
+    async fn runs_on(&self) {
+        tokio::time::sleep(LOOKS).await;
+        assert!(self.runs(), "the agent was stopped");
     }
 
     fn later(&self, by: i64) {
