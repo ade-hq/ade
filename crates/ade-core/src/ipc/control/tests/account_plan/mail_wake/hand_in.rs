@@ -351,8 +351,8 @@ async fn a_request_that_went_before_the_hand_in_keeps_no_opencode_worker() {
     lead.stops().await;
 }
 
-/// Event: a message the person sent before the hand-in starts its turn as the one before ends, and
-/// the core has not heard of that start yet.
+/// Event: after the end of the turn another one has begun on the server, and the core has not heard
+/// of that start yet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_the_server_already_runs_again_keeps_an_opencode_worker() {
     if !starts() {

@@ -575,8 +575,8 @@ impl Manager {
             }
             Next::Stops => {}
         }
-        // The server says it too, asked right before, as the wake asks it: a message that waits
-        // in the client starts its turn as the one before ends.
+        // The server says it too, asked right before, as the wake asks it: a turn can have begun
+        // that the monitor has not heard of yet.
         if !server_agrees(process, &adapter, over, time) {
             if time.saturating_sub(at) >= bound {
                 tell_still_runs(service, store, process, time);
