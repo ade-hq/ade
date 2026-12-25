@@ -1,7 +1,7 @@
 use std::{
     ffi::OsStr,
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::Path,
     sync::{
@@ -12,14 +12,17 @@ use std::{
 };
 
 use ade_platform::{
-    GpuMemory,
+    BootId, DiskSpace, GpuMemory, MachineCounters, MachineLoadSource, PlatformError, ProcessSample,
+    ProcessTicks, RecordedTree,
     fake::{self, FakeConfig},
 };
 use serde_json::json;
 
 use super::*;
 use crate::{
-    local_models::Registry, runtime_packages::vllm::MIN_GLIBC, wire::local_models::Placement,
+    local_models::Registry,
+    runtime_packages::{PackagePin, vllm::MIN_GLIBC},
+    wire::local_models::Placement,
 };
 
 const ALL_PRESENT: HostPrerequisites = HostPrerequisites {
@@ -523,6 +526,33 @@ struct Fixture {
     machine: fake::FakeHandle,
     engines: Arc<Engines>,
     runtime: Option<tokio::runtime::Runtime>,
+    /// Lets the servers of `Behaviour::Held` builds answer.
+    release: Arc<AtomicBool>,
+}
+
+/// The fake machine's own readings, and a disk with room, so the package store installs.
+struct RoomyDisk(Arc<dyn MachineLoadSource>);
+
+impl MachineLoadSource for RoomyDisk {
+    fn read(&self, projects_root: &Path) -> Result<MachineCounters, PlatformError> {
+        self.0.read(projects_root)
+    }
+
+    fn read_processes(
+        &self,
+        boot: &BootId,
+        trees: &[RecordedTree],
+        previous: Option<&ProcessTicks>,
+    ) -> Result<ProcessSample, PlatformError> {
+        self.0.read_processes(boot, trees, previous)
+    }
+
+    fn disk_space(&self, _: &Path) -> Result<DiskSpace, PlatformError> {
+        Ok(DiskSpace {
+            available_bytes: 1 << 40,
+            total_bytes: 1 << 40,
+        })
+    }
 }
 
 impl Drop for Fixture {
@@ -544,7 +574,8 @@ impl Fixture {
             tempfile::tempdir_in("/tmp")
         }
         .unwrap();
-        let (platform, machine) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let (mut platform, machine) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        platform.machine_load = Arc::new(RoomyDisk(platform.machine_load.clone()));
         let engines = Arc::new(Engines::new(&platform));
         Self {
             root,
@@ -552,6 +583,7 @@ impl Fixture {
             machine,
             engines,
             runtime: Some(tokio::runtime::Runtime::new().unwrap()),
+            release: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -860,36 +892,45 @@ fn a_placement_that_core_refuses_names_the_given_or_the_saved_one() {
 #[test]
 fn a_model_that_the_adapter_cannot_use_is_an_argument_error_and_changes_nothing() {
     let fixture = Fixture::new();
-    for engine in [ServingEngine::Strata, ServingEngine::Vllm] {
+    for engine in ENGINES {
         fixture
             .engines
             .test_gpu_profile(cpu_row(engine, EngineBackend::Rocm));
     }
+    // A name that the engine does not serve has a folder in the engine's slot, so only its name
+    // refuses it.
+    fixture.model_folder(ServingEngine::Vllm, STRATA_MODEL);
+    fixture.model_folder(ServingEngine::Strata, VLLM_MODEL);
     let files = fixture.files();
-    let model = |pointer: &str, engine: &str| json!({"pointer": pointer, "what": "model", "engine": engine, "backend": "rocm"});
+    let refusal = |pointer: &str, engine: &str| json!({"pointer": pointer, "what": "model", "engine": engine, "backend": "rocm"});
     for (engine, command, details) in [
         // A name that the engine does not serve.
         (
             ServingEngine::Vllm,
             start(STRATA_MODEL, Some(Vec::new())),
-            model("/command/model", "vllm"),
+            refusal("/command/model", "vllm"),
+        ),
+        (
+            ServingEngine::Strata,
+            start(VLLM_MODEL, Some(Vec::new())),
+            refusal("/command/model", "strata"),
         ),
         // A reviewed name without its folder.
         (
             ServingEngine::Vllm,
             start(VLLM_MODEL, Some(Vec::new())),
-            model("/command/model", "vllm"),
+            refusal("/command/model", "vllm"),
         ),
         (
             ServingEngine::Strata,
             start(STRATA_MODEL, Some(Vec::new())),
-            model("/command/model", "strata"),
+            refusal("/command/model", "strata"),
         ),
         // A rollback without a saved profile names no model.
         (
             ServingEngine::Vllm,
             EngineCommand::Rollback,
-            model("/command", "vllm"),
+            refusal("/command", "vllm"),
         ),
     ] {
         let (code, _, found) =
@@ -899,11 +940,23 @@ fn a_model_that_the_adapter_cannot_use_is_an_argument_error_and_changes_nothing(
         untouched(&fixture.slot(engine));
     }
     assert_eq!(fixture.files(), files);
+    // The same reviewed names pass once their folders exist: only the folder refused them.
+    for engine in ENGINES {
+        fixture.model_folder(engine, model(engine));
+        fixture
+            .send(
+                &linux(ALL_PRESENT),
+                engine,
+                EngineBackend::Rocm,
+                start_on_cpu(model(engine)),
+            )
+            .unwrap();
+        fixture.settled(engine);
+    }
 }
 
 #[test]
 fn stop_and_cancel_install_pass_the_refusing_steps_and_reach_the_adapter() {
-    let fixture = Fixture::new();
     // A row that the host refuses (step 2) and a row without GPU evidence (step 3).
     let refusing = linux(HostPrerequisites {
         amdgpu: false,
@@ -913,18 +966,45 @@ fn stop_and_cancel_install_pass_the_refusing_steps_and_reach_the_adapter() {
         (ServingEngine::Vllm, EngineBackend::Rocm),
         (ServingEngine::Strata, EngineBackend::Hip),
     ] {
+        let fixture = Fixture::serving(engine);
+        // Without the test GPU profile the host's own rows answer, and they refuse.
+        let host_rows = || fixture.engines.test_rows.lock().unwrap().clear();
+        let build = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+        fixture.write_builds(engine, Some(&build), None, None);
+
+        // An install whose download stalls halfway, as the row's install holds it.
+        let install = fixture.store_install(engine, "2.0.0", false);
+        wait_until(|| install.progress().downloaded_bytes > 0);
+        fixture.engines.served_activity(engine).install = Some(install.clone());
+        assert_eq!(fixture.slot(engine).install, EngineInstall::Installing);
+        host_rows();
+        assert_eq!(
+            refused(fixture.send(&refusing, engine, backend, start_on_cpu(model(engine)))).0,
+            ErrorCode::Unsupported
+        );
+        fixture
+            .send(&refusing, engine, backend, EngineCommand::CancelInstall)
+            .unwrap();
+        wait_until(|| install.progress().phase == InstallPhase::Cancelled);
+        assert_eq!(
+            fixture.slot(engine).failure,
+            Some(EngineFailure::from(Failure::Cancelled))
+        );
+
+        fixture
+            .engines
+            .test_gpu_profile(cpu_row(engine, EngineBackend::Rocm));
+        let slot = fixture.command(engine, start_on_cpu(model(engine)));
+        assert_eq!(slot.process, EngineProcess::Running);
+        host_rows();
         fixture
             .send(&refusing, engine, backend, EngineCommand::Stop)
             .unwrap();
         let slot = fixture.settled(engine);
         assert_eq!(slot.failure, None);
         assert_eq!(slot.process, EngineProcess::Stopped);
-        let files = fixture.files();
-        fixture
-            .send(&refusing, engine, backend, EngineCommand::CancelInstall)
-            .unwrap();
-        untouched(&fixture.slot(engine));
-        assert_eq!(fixture.files(), files);
+        assert_eq!(slot.model, None);
+        assert_eq!(build.launches(), 1);
     }
 }
 
@@ -1025,6 +1105,8 @@ enum Behaviour {
     Fails,
     /// Runs and never answers.
     Silent,
+    /// Answers as `Ready` does once the fixture's `release` is set, as a server that loads.
+    Held,
 }
 
 /// A fake build in its slot: its entry of the inventory and how many servers it started.
@@ -1096,6 +1178,65 @@ fn serve(ctx: &fake::ProcCtx, listener: Option<&TcpListener>, body: &str) {
             let _ = answer(socket, body);
         }
     }
+}
+
+/// Waits until `release` is set; false once the process is stopped first.
+fn held(ctx: &fake::ProcCtx, release: &AtomicBool) -> bool {
+    while !release.load(Ordering::Acquire) {
+        if ctx.next_event(false, TICK).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// A build archive with the empty program `bin/engine` that the fake builds run.
+fn build_archive() -> Vec<u8> {
+    let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut builder = tar::Builder::new(gzip);
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o755);
+    header.set_size(0);
+    builder
+        .append_data(&mut header, "bin/engine", std::io::empty())
+        .unwrap();
+    let mut gzip = builder.into_inner().unwrap();
+    gzip.flush().unwrap();
+    gzip.finish().unwrap()
+}
+
+/// A loopback download of `archive`. With `whole` false it sends only the first half and then
+/// holds the transfer until the client leaves.
+fn archive_download(archive: Vec<u8>, whole: bool) -> url::Url {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://{}/build.tar.gz", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    std::thread::spawn(move || {
+        let (socket, _) = listener.accept()?;
+        let mut reader = BufReader::new(socket);
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        let mut socket = reader.into_inner();
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            archive.len()
+        )?;
+        if whole {
+            return socket.write_all(&archive);
+        }
+        socket.write_all(&archive[..archive.len() / 2])?;
+        socket.flush()?;
+        // Ends once the client closes the transfer.
+        let _ = socket.read(&mut [0_u8; 1]);
+        Ok::<_, std::io::Error>(())
+    });
+    url
 }
 
 fn strata_runtime(ctx: &fake::ProcCtx) -> std::path::PathBuf {
@@ -1208,14 +1349,17 @@ impl Fixture {
         runnable(&program);
         let launches = Arc::new(AtomicUsize::new(0));
         let counted = launches.clone();
+        let release = self.release.clone();
         self.machine.register_program(
             &program,
             Arc::new(move |ctx: fake::ProcCtx, args: Vec<String>| {
                 counted.fetch_add(1, Ordering::AcqRel);
-                if behaviour == Behaviour::Fails {
+                if behaviour == Behaviour::Fails
+                    || (behaviour == Behaviour::Held && !held(&ctx, &release))
+                {
                     return;
                 }
-                let listener = (behaviour == Behaviour::Ready).then(|| {
+                let listener = matches!(behaviour, Behaviour::Ready | Behaviour::Held).then(|| {
                     let port: u16 = argument(&args, "--port").parse().unwrap();
                     bind_again(port)
                 });
@@ -1289,6 +1433,7 @@ impl Fixture {
         runnable(&python);
         let launches = Arc::new(AtomicUsize::new(0));
         let counted = launches.clone();
+        let release = self.release.clone();
         self.machine.register_program(
             &python,
             Arc::new(move |ctx: fake::ProcCtx, args: Vec<String>| {
@@ -1300,6 +1445,11 @@ impl Fixture {
                 match behaviour {
                     Behaviour::Ready => strata_host(&ctx),
                     Behaviour::Silent => serve(&ctx, None, ""),
+                    Behaviour::Held => {
+                        if held(&ctx, &release) {
+                            strata_host(&ctx);
+                        }
+                    }
                     Behaviour::Fails => {}
                 }
             }),
@@ -1354,6 +1504,33 @@ impl Fixture {
         self.send(&linux(ALL_PRESENT), engine, EngineBackend::Rocm, command)
             .unwrap();
         self.settled(engine)
+    }
+
+    /// An install of a build of `version` into the engine's slot through the package store, from
+    /// a loopback download; with `whole` false the download stalls halfway.
+    fn store_install(&self, engine: ServingEngine, version: &str, whole: bool) -> InstallJob {
+        use sha2::{Digest, Sha256};
+        let archive = build_archive();
+        let pin = PackagePin {
+            runtime: slot_name(engine).into(),
+            version: version.into(),
+            os: host_os(),
+            arch: std::env::consts::ARCH.into(),
+            url: archive_download(archive.clone(), whole),
+            sha256: Sha256::digest(&archive).into(),
+            download_bytes: archive.len() as u64,
+            unpacked_limit: 64 * 1024,
+            executable: "bin/engine".into(),
+        };
+        let runtime = self.runtime.as_ref().unwrap().handle();
+        self.engines.store.install(runtime, pin).unwrap()
+    }
+
+    /// The package folder of the staged build, as its inventory names it.
+    fn staged_directory(&self, engine: ServingEngine) -> u128 {
+        let inventory: serde_json::Value = serde_json::from_slice(&self.inventory(engine)).unwrap();
+        let directory = inventory["staged"]["directory"].as_str().unwrap();
+        uuid::Uuid::parse_str(directory).unwrap().as_u128()
     }
 }
 
@@ -1426,13 +1603,35 @@ fn rollback_reaches_each_adapter_and_makes_the_previous_build_active_once_it_is_
     for engine in ENGINES {
         let fixture = Fixture::serving(engine);
         let active = fixture.build(engine, "2.0.0", 1, Behaviour::Ready);
-        let previous = fixture.build(engine, "1.0.0", 2, Behaviour::Ready);
+        // The previous build answers only once released, so the inventory is read while it loads.
+        let previous = fixture.build(engine, "1.0.0", 2, Behaviour::Held);
         fixture.write_builds(engine, Some(&active), Some(&previous), None);
         let slot = fixture.command(engine, start_on_cpu(model(engine)));
         assert_eq!(slot.process, EngineProcess::Running);
         assert_eq!(slot.version.as_deref(), Some("2.0.0"));
+        let inventory = fixture.inventory(engine);
 
-        let slot = fixture.command(engine, EngineCommand::Rollback);
+        fixture
+            .send(
+                &linux(ALL_PRESENT),
+                engine,
+                EngineBackend::Rocm,
+                EngineCommand::Rollback,
+            )
+            .unwrap();
+        wait_until(|| previous.launches() == 1);
+        assert_eq!(
+            fixture.slot(engine).transition,
+            Some(EngineTransition::RollingBack)
+        );
+        assert_eq!(fixture.inventory(engine), inventory);
+        assert_eq!(
+            fixture.versions(engine),
+            (Some("2.0.0".into()), Some("1.0.0".into()))
+        );
+
+        fixture.release.store(true, Ordering::Release);
+        let slot = fixture.settled(engine);
         assert_eq!(slot.failure, None);
         assert_eq!(slot.process, EngineProcess::Running);
         assert_eq!(slot.model.as_deref(), Some(model(engine)));
@@ -1567,18 +1766,29 @@ fn the_model_folder_stays_as_it_is_through_install_a_new_build_and_rollback() {
         };
         let before = listing();
         let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
-        let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
-        fixture.write_builds(engine, Some(&active), None, Some(&staged));
-        // Strata's install downloads its pinned archives, which a unit test does not reach.
-        if engine == ServingEngine::Vllm {
-            fixture.command(engine, EngineCommand::Install);
+        fixture.write_builds(engine, Some(&active), None, None);
+        let staged = if engine == ServingEngine::Vllm {
+            // The store installs the new build into the slot, as the row's install does; core
+            // pins no vLLM download, and Strata's pinned archives are out of a unit test's reach.
+            let install = fixture.store_install(engine, "2.0.0", true);
+            wait_until(|| !install.running());
+            let progress = install.progress();
+            assert_eq!(progress.phase, InstallPhase::Installed, "{progress:?}");
+            assert_eq!(fixture.versions(engine), (Some("1.0.0".into()), None));
             assert_eq!(listing(), before);
-        }
+            fixture.vllm_build("2.0.0", fixture.staged_directory(engine), Behaviour::Ready)
+        } else {
+            let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+            fixture.write_builds(engine, Some(&active), None, Some(&staged));
+            staged
+        };
         let slot = fixture.command(engine, start_on_cpu(model(engine)));
         assert_eq!(slot.version.as_deref(), Some("2.0.0"));
+        assert_eq!((active.launches(), staged.launches()), (0, 1));
         assert_eq!(listing(), before);
         let slot = fixture.command(engine, EngineCommand::Rollback);
         assert_eq!(slot.version.as_deref(), Some("1.0.0"));
+        assert_eq!(active.launches(), 1);
         assert_eq!(listing(), before);
     }
 }
