@@ -1,7 +1,7 @@
 //! A durable FIFO of complete turns and the Claude stream-JSON transport.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -87,6 +87,9 @@ struct Turn {
     /// Only the window that took this message may recover a lost answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     claim: Option<Uuid>,
+    /// A committed copy wins even if both files still say queued after a crash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved_from: Option<Uuid>,
 }
 
 impl Turn {
@@ -102,6 +105,7 @@ impl Turn {
             from: None,
             withdrawn: false,
             claim: None,
+            moved_from: None,
         }
     }
 
@@ -144,56 +148,18 @@ impl Turn {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(crate) struct Queue(Vec<Turn>, #[serde(skip)] BTreeMap<Uuid, Vec<Turn>>);
+pub(crate) struct Queue(Vec<Turn>, #[serde(skip)] BTreeMap<PathBuf, Vec<Turn>>);
 
-/// A send changes two sessions. Commit both sides with one rename, keeping the
-/// history of each session for attribution and recovery.
-fn session_file(path: &Path) -> Option<(Uuid, PathBuf)> {
-    let id = Uuid::parse_str(path.file_stem()?.to_str()?).ok()?;
-    Some((id, path.with_file_name("queues.json")))
-}
-
-fn legacy_files(directory: &Path) -> io::Result<Vec<(Uuid, PathBuf)>> {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(cause) if cause.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(cause) => return Err(cause),
-    };
-    let mut files = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
-        if path.extension().is_some_and(|ext| ext == "json")
-            && let Some((id, _)) = session_file(&path)
-        {
-            files.push((id, path));
-        }
+fn session_id(path: &Path) -> Option<Uuid> {
+    if path.extension()? != "json" {
+        return None;
     }
-    Ok(files)
+    Uuid::parse_str(path.file_stem()?.to_str()?).ok()
 }
 
 impl Queue {
+    /// Attribution and recovery read only the session they belong to.
     pub(crate) fn load(path: &Path) -> io::Result<Self> {
-        let Some((session, archive)) = session_file(path) else {
-            return Self::read(path);
-        };
-        let mut sessions: BTreeMap<Uuid, Vec<Turn>> = match fs::read(archive) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(cause) if cause.kind() == io::ErrorKind::NotFound => {
-                let mut sessions = BTreeMap::new();
-                for (id, file) in legacy_files(path.parent().unwrap())? {
-                    sessions.insert(id, Self::read(&file)?.0);
-                }
-                sessions
-            }
-            Err(cause) => return Err(cause),
-        };
-        Ok(Self(
-            sessions.remove(&session).unwrap_or_default(),
-            sessions,
-        ))
-    }
-
-    fn read(path: &Path) -> io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(cause) if cause.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
@@ -201,21 +167,63 @@ impl Queue {
         }
     }
 
-    pub(crate) fn save(&self, paths: &dyn Paths, path: &Path) -> Result<(), Failure> {
-        if let Some((session, archive)) = session_file(path) {
-            let mut sessions: BTreeMap<_, _> =
-                self.1.iter().map(|(id, turns)| (*id, turns)).collect();
-            sessions.insert(session, &self.0);
-            let body = serde_json::to_vec(&sessions).map_err(|_| internal())?;
-            crate::lan::records::write_private(paths, &archive, &body).map_err(|_| internal())?;
-            // A crash here leaves only obsolete copies. load always prefers the archive.
-            if let Ok(files) = legacy_files(path.parent().unwrap()) {
-                for (_, file) in files {
-                    let _ = fs::remove_file(file);
+    /// Only a composer or the role's read-only list needs the other queues.
+    /// Keep their waiting rows and withdrawal receipts in memory, never in this file.
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        let mut queue = Self::load(path)?;
+        let Some(directory) = path.parent() else {
+            return Ok(queue);
+        };
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(cause) if cause.kind() == io::ErrorKind::NotFound => return Ok(queue),
+            Err(cause) => return Err(cause),
+        };
+        let mut sources = BTreeSet::new();
+        let mut settled = BTreeSet::new();
+        for entry in entries {
+            let other = entry?.path();
+            if other == path || session_id(&other).is_none() {
+                continue;
+            }
+            let Ok(mut older) = Self::load(&other) else {
+                tracing::warn!("Skipped an unreadable previous managed dialogue queue");
+                continue;
+            };
+            // A later session may open before cleanup, or the source may be resumed.
+            for turn in older.0.iter().filter(|turn| turn.of_person()) {
+                if !turn.waits() {
+                    settled.insert(turn.view.id);
+                }
+                if let Some(source) = turn.moved_from {
+                    sources.insert((source, turn.view.id));
                 }
             }
-            return Ok(());
+            older.0.retain(|turn| turn.waits() || turn.claim.is_some());
+            if !older.0.is_empty() {
+                queue.1.insert(other, older.0);
+            }
         }
+        for turn in &queue.0 {
+            if let Some(source) = turn.moved_from {
+                sources.insert((source, turn.view.id));
+            }
+        }
+        let shadowed = |file: &Path, turn: &Turn| {
+            turn.waits()
+                && (settled.contains(&turn.view.id)
+                    || session_id(file)
+                        .is_some_and(|session| sources.contains(&(session, turn.view.id))))
+        };
+        queue.0.retain(|turn| !shadowed(path, turn));
+        let mut seen: BTreeSet<_> = queue.0.iter().map(|turn| turn.view.id).collect();
+        for (file, turns) in &mut queue.1 {
+            turns.retain(|turn| !shadowed(file, turn) && seen.insert(turn.view.id));
+        }
+        Ok(queue)
+    }
+
+    pub(crate) fn save(&self, paths: &dyn Paths, path: &Path) -> Result<(), Failure> {
         let body = serde_json::to_vec(self).map_err(|_| internal())?;
         crate::lan::records::write_private(paths, path, &body).map_err(|_| internal())
     }
@@ -312,61 +320,69 @@ impl Queue {
         Ok(ManagedWithdrawnTurn { id, text })
     }
 
+    fn previous_file(&self, id: Uuid) -> Result<PathBuf, Failure> {
+        self.1
+            .iter()
+            .find(|(_, turns)| turns.iter().any(|turn| turn.view.id == id))
+            .map(|(path, _)| path.clone())
+            .ok_or_else(|| conflict("turn_changed"))
+    }
+
+    fn remove_cached(&mut self, file: &Path, id: Uuid) {
+        if let Some(turns) = self.1.get_mut(file) {
+            turns.retain(|turn| turn.view.id != id);
+        }
+    }
+
     /// A claim survives another window taking a different message and a change
-    /// of session. A second press on a stale row has a different claim.
+    /// of session. Re-read the source before saving it to preserve its other turns.
     pub(crate) fn take_waiting(
         &mut self,
+        paths: &dyn Paths,
         id: Uuid,
         claim: Uuid,
     ) -> Result<ManagedWithdrawnTurn, Failure> {
-        let turn = self
+        if let Some(turn) = self
+            .0
+            .iter()
+            .find(|turn| turn.view.id == id && turn.claim == Some(claim))
+        {
+            let text = turn.text.clone().ok_or_else(|| conflict("turn_changed"))?;
+            return Ok(ManagedWithdrawnTurn { id, text });
+        }
+        let file = self.previous_file(id)?;
+        let mut source = Self::load(&file).map_err(|_| internal())?;
+        let turn = source
             .0
             .iter_mut()
-            .chain(self.1.values_mut().flatten())
             .find(|turn| turn.view.id == id && (turn.waits() || turn.claim == Some(claim)))
             .ok_or_else(|| conflict("turn_changed"))?;
         let text = turn.text.clone().ok_or_else(|| conflict("turn_changed"))?;
-        turn.finish(State::Interrupted);
-        turn.withdrawn = true;
-        turn.claim = Some(claim);
-        turn.text = Some(text.clone());
+        if turn.claim != Some(claim) {
+            turn.view.state = State::Interrupted;
+            turn.withdrawn = true;
+            turn.claim = Some(claim);
+            let receipt = turn.clone();
+            source.save(paths, &file)?;
+            self.remove_cached(&file, id);
+            // Keep the path for a retry of this claim.
+            self.1.entry(file).or_default().push(receipt);
+        }
         Ok(ManagedWithdrawnTurn { id, text })
     }
 
-    pub(crate) fn forget_waiting(&mut self, id: Uuid) -> Result<(), Failure> {
-        let turn = self
-            .1
-            .values_mut()
-            .flatten()
+    pub(crate) fn forget_waiting(&mut self, paths: &dyn Paths, id: Uuid) -> Result<(), Failure> {
+        let file = self.previous_file(id)?;
+        let mut source = Self::load(&file).map_err(|_| internal())?;
+        let turn = source
+            .0
+            .iter_mut()
             .find(|turn| turn.view.id == id && turn.waits())
             .ok_or_else(|| conflict("turn_changed"))?;
         turn.finish(State::Interrupted);
         turn.withdrawn = true;
-        Ok(())
-    }
-
-    fn send_waiting(&mut self, id: Uuid) -> Result<(), Failure> {
-        if let Some(turn) = self.0.iter().find(|turn| turn.view.id == id) {
-            return if turn.of_person() && !turn.withdrawn {
-                Ok(())
-            } else {
-                Err(conflict("turn_changed"))
-            };
-        }
-        if self.queued() >= QUEUE_LIMIT {
-            return Err(conflict("turn_queue_unavailable"));
-        }
-        let turn = self
-            .1
-            .values_mut()
-            .find_map(|turns| {
-                let at = turns
-                    .iter()
-                    .position(|turn| turn.view.id == id && turn.waits())?;
-                Some(turns.remove(at))
-            })
-            .ok_or_else(|| conflict("turn_changed"))?;
-        self.0.push(turn);
+        source.save(paths, &file)?;
+        self.remove_cached(&file, id);
         Ok(())
     }
 
@@ -838,6 +854,43 @@ impl Runtime {
         Ok(())
     }
 
+    /// The destination is the commit. A lost reply finds the same turn there.
+    fn send_waiting(&mut self, id: Uuid) -> Result<(), Failure> {
+        if let Some(turn) = self.queue.0.iter().find(|turn| turn.view.id == id) {
+            return if turn.of_person() && !turn.withdrawn {
+                Ok(())
+            } else {
+                Err(conflict("turn_changed"))
+            };
+        }
+        if self.queue.queued() >= QUEUE_LIMIT {
+            return Err(conflict("turn_queue_unavailable"));
+        }
+        let file = self.queue.previous_file(id)?;
+        let mut source = Queue::load(&file).map_err(|_| internal())?;
+        let at = source
+            .0
+            .iter()
+            .position(|turn| turn.view.id == id && turn.waits())
+            .ok_or_else(|| conflict("turn_changed"))?;
+        let mut turn = source.0.remove(at);
+        turn.moved_from = Some(session_id(&file).ok_or_else(internal)?);
+        let mut next = self.queue.clone();
+        next.remove_cached(&file, id);
+        next.0.push(turn);
+        self.save(next)?;
+        // Cleanup can fail after the commit. The destination then shadows the old row.
+        let cleanup = if source.0.is_empty() {
+            fs::remove_file(&file).map_err(|_| internal())
+        } else {
+            source.save(self.paths.as_ref(), &file)
+        };
+        if cleanup.is_err() {
+            tracing::warn!("Could not remove the source row after a managed dialogue transfer");
+        }
+        Ok(())
+    }
+
     pub(crate) fn action(
         &mut self,
         action: &DialogueTurnAction,
@@ -927,18 +980,14 @@ impl Runtime {
                 None
             }
             DialogueTurnAction::TakeWaiting { id, claim } => {
-                let mut next = self.queue.clone();
-                withdrawn = Some(next.take_waiting(*id, *claim)?);
-                self.save(next)?;
+                withdrawn = Some(self.queue.take_waiting(self.paths.as_ref(), *id, *claim)?);
                 None
             }
             DialogueTurnAction::SendWaiting { id } => {
                 if !self.transport.ready || self.transport.fault {
                     return Err(conflict("managed_dialogue_offline"));
                 }
-                let mut next = self.queue.clone();
-                next.send_waiting(*id)?;
-                self.save(next)?;
+                self.send_waiting(*id)?;
                 Some(*id)
             }
             DialogueTurnAction::ForgetWaiting { .. } => {

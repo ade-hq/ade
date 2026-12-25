@@ -827,7 +827,7 @@ impl Manager {
                         let session_id = Uuid::parse_str(session).map_err(|_| internal())?;
                         let paths = service.platform.paths.as_ref();
                         let path = queue_path(paths, &row.id, session_id);
-                        let mut queue = Queue::load(&path).map_err(|_| internal())?;
+                        let mut queue = Queue::open(&path).map_err(|_| internal())?;
                         check_profile()?;
                         let transcript = crate::agents::claude::Transcript::find_for(
                             plan.generation.binding.client,
