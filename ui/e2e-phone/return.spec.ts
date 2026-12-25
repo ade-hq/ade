@@ -77,7 +77,7 @@ type Mark = { at: number; what: string; socket?: number };
 // ADE-676, a probe, never merged: a return after the relay's side has closed the
 // socket. Which further sockets of the phone's key live beside the new
 // connection, and whether the terminal goes on being drawn meanwhile.
-const which = process.env.ADE_PROBE_PAGE ?? "?";
+const which = readFileSync(".tmp/probe-page", "utf8");
 
 test("the rounds of a return after the relay closed the socket", async ({
   page,
@@ -116,20 +116,6 @@ test("the rounds of a return after the relay closed the socket", async ({
       if (now !== shown) mark(now ? "line" : "line gone");
       shown = now;
     }).observe(document, { childList: true, subtree: true });
-    new MutationObserver((changes) => {
-      if (
-        changes.some(({ target }) =>
-          (target instanceof Element ? target : target.parentElement)?.closest(
-            ".terminal-screen",
-          ),
-        )
-      )
-        mark("drawn");
-    }).observe(document, {
-      characterData: true,
-      childList: true,
-      subtree: true,
-    });
   });
   await phone(page, request, 100);
   await page.getByRole("tab", { name: "Terminals" }).click();
@@ -144,15 +130,22 @@ test("the rounds of a return after the relay closed the socket", async ({
   await page.keyboard.press("Enter");
   await page.waitForTimeout(3_000);
 
-  const trips = [100, 300, 100, 300, 100, 300, 100, 300, 100, 300];
+  // When the relay's side closes the socket, and the round trip of the new way.
+  const rounds = [100, 300, 100, 300, 100, 300].flatMap((trip) => [
+    { trip, cut: "closed", name: "closed just before" },
+    { trip, cut: "later", name: "closed 40 ms after" },
+  ]);
+  const now = () => page.evaluate(() => performance.now());
+  const starts: number[] = [];
   const returned: number[] = [];
-  for (const trip of trips) {
+  for (const { trip, cut } of rounds) {
+    starts.push(await now());
     await link(request, `round-trip=${String(trip)}`);
     await hide(page);
-    await link(request, "cut=closed");
-    returned.push(await page.evaluate(() => performance.now()));
+    await link(request, `cut=${cut}`);
+    returned.push(await now());
     await show(page);
-    await page.waitForTimeout(7_000);
+    await page.waitForTimeout(6_000);
   }
   const marks = await page.evaluate(
     () => (globalThis as { adeMarks?: Mark[] }).adeMarks ?? [],
@@ -170,46 +163,43 @@ test("the rounds of a return after the relay closed the socket", async ({
       of(socket, "close()") ?? Number.POSITIVE_INFINITY,
       of(socket, "gone") ?? Number.POSITIVE_INFINITY,
     );
-  let late = 0;
+  let redials = 0;
   let beside = 0;
   let silences = 0;
   for (const [round, from] of returned.entries()) {
-    const until = returned[round + 1] ?? end;
-    const inside = marks.filter(({ at }) => at >= from && at < until);
+    const start = starts[round] ?? from;
+    const until = starts[round + 1] ?? end;
+    const inside = marks.filter(({ at }) => at >= start && at < until);
     const up = inside.find(({ what }) => what === "answered hello")?.at;
+    const name = `round ${String(round + 1)} +${String(rounds[round]?.trip)} ${rounds[round]?.name ?? ""}`;
     if (up === undefined) {
-      say(`round ${String(round + 1)}: no new connection`);
+      say(`${name}: no new connection`);
       continue;
     }
-    // iroh hears of the cut before the page is seen again.
-    const sockets = marks.filter(
-      ({ at, what }) => what === "opened" && at > from - 500 && at < until,
-    );
-    const lives = sockets.filter(({ socket }) => ended(socket) > up);
-    late += sockets.filter(({ at }) => at > up).length;
-    beside += Math.max(0, lives.length - 1);
-    const drawn = inside
-      .filter(({ at, what }) => what === "drawn" && at >= up)
+    const sockets = inside.filter(({ what }) => what === "opened");
+    redials += sockets.length - 1;
+    beside += sockets.filter(({ socket }) => ended(socket) > up).length - 1;
+    const heard = inside
+      .filter(({ at, what }) => what === "heard" && at >= up)
       .map(({ at }) => at);
-    const gaps = [...drawn, until]
-      .map((at, index) => ({
-        from: drawn[index - 1] ?? up,
-        long: at - (drawn[index - 1] ?? up),
-      }))
-      .filter(({ long }) => long > 1_000);
-    silences += gaps.length;
+    const gaps = [...heard, until].map((at, index) => ({
+      from: heard[index - 1] ?? up,
+      long: at - (heard[index - 1] ?? up),
+    }));
+    const long = gaps.filter((gap) => gap.long > 700);
+    silences += long.length;
     say(
-      `round ${String(round + 1)} +${String(trips[round])} new up ${seconds(up, from)}; sockets ${sockets
+      `${name}: new up ${seconds(up, from)}; sockets ${sockets
         .map(({ at, socket }) => {
           const over = ended(socket);
-          return `${String(socket)} from ${seconds(at, from)} to ${over < until ? seconds(over, from) : "the next return"}`;
+          return `${String(socket)} from ${((at - from) / 1000).toFixed(2)} to ${over < until ? ((over - from) / 1000).toFixed(2) : "the end"}`;
         })
         .join(
           ", ",
-        )}; terminal still for over 1 s: ${gaps.map((gap) => `${(gap.long / 1000).toFixed(1)} s from ${seconds(gap.from, from)}`).join(", ") || "never"}`,
+        )}; heard ${String(heard.length)}, longest silence ${(Math.max(...gaps.map((gap) => gap.long)) / 1000).toFixed(1)}; over 0.7 s: ${long.map((gap) => `${(gap.long / 1000).toFixed(1)} from ${seconds(gap.from, from)}`).join(", ") || "never"}`,
     );
   }
   say(
-    `IN ALL ${String(returned.length)} returns: ${String(late)} further sockets opened after the new connection was up, ${String(beside)} living beside it, ${String(silences)} times still`,
+    `IN ALL ${String(returned.length)} returns: ${String(redials)} further sockets, ${String(beside)} still held once the new connection was up, ${String(silences)} silences over 0.7 s`,
   );
 });

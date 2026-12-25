@@ -456,6 +456,7 @@ export class CoreClient {
 
   private receive(message: Incoming) {
     if (this.failure) return;
+    mark("heard");
     try {
       const limit = this.negotiated?.limits.max_frame_bytes ?? PREFACE_LIMIT;
       if (typeof message !== "string") {

@@ -40,7 +40,8 @@ mv "$site" .tmp/phone-site-before
 measure() {
   rm -rf "$site"
   cp -r ".tmp/phone-site-$2" "$site"
-  ADE_PROBE_PAGE="$2" node ui/e2e-phone/run.mjs "$fixture" "$1" "$build" "$core" return
+  printf %s "$2" > .tmp/probe-page
+  node ui/e2e-phone/run.mjs "$fixture" "$1" "$build" "$core" return
 }
 measure chromium before
 measure chromium after

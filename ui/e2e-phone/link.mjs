@@ -65,6 +65,18 @@ export async function startLink(relay) {
      * of it, as when a network drops the phone's address. `closed`: both do.
      */
     cut(how) {
+      // The probe: closes what is open now, just after the page is seen again.
+      if (how === "later") {
+        const now = [...pairs];
+        setTimeout(() => {
+          for (const pair of now) {
+            pair.silent = true;
+            pair.near.destroy();
+            pair.far.destroy();
+          }
+        }, 40);
+        return;
+      }
       if (how !== "silent" && how !== "closed")
         throw new Error("Unknown way to cut the link");
       for (const pair of pairs) {
