@@ -987,7 +987,7 @@ export function AgentLimits(props: {
                 )}
               </Show>
             </Show>
-            <Show when={goesOn()}>
+            <Show when={actions() ? undefined : goesOn()}>
               {(line) => <p class="ov-limit-moves">{line()}</p>}
             </Show>
           </div>

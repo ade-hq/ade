@@ -169,7 +169,9 @@ impl LimitTries {
         if !(self.stays && last.at == prompt.at && prompt.may_wait) {
             return last != prompt;
         }
-        let after = AGAIN_MS.get(self.again).filter(|_| self.unanswered);
+        let after = AGAIN_MS
+            .get(self.again)
+            .filter(|_| self.unanswered && at < 0);
         after.is_some_and(|after| {
             at.saturating_sub(prompt.at) >= *after && at.saturating_sub(self.ended_at) >= apart
         })
@@ -206,7 +208,7 @@ pub(super) fn prompt_key(adapter: &Generation, process: &Running, at: i64) -> Op
         }
         if may_wait {
             let writer = &process.writer;
-            if adapter.person_chose_at_limit(writer.typed()) || writer.message_queued() {
+            if adapter.person_chose_at_limit(writer.typed()) && writer.message_queued() {
                 return None;
             }
             adapter.limit_stop.as_ref()?.at
