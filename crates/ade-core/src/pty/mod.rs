@@ -10,6 +10,7 @@ mod launch_state;
 pub(crate) mod lifecycle;
 mod line;
 mod links;
+mod mail_wake;
 
 pub(crate) use lifecycle::client_prompts;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
@@ -21,6 +22,8 @@ pub(crate) use lifecycle::window_close;
 pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
 mod output;
 mod prompt_context;
+mod question;
+pub(crate) use question::AnswerWait;
 mod read;
 mod reflow;
 mod rest;
@@ -155,6 +158,7 @@ struct Running {
     return_stop: Mutex<return_stop::Evidence>,
     turn_processes: turn_processes::TurnProcesses,
     open_wait: Mutex<open_wait::OpenWait>,
+    mail_wake: mail_wake::MailWake,
     /// A limit or a project's share stops this generation once its turn ends (accounts.md 4.4).
     gate_pending: AtomicBool,
 }
@@ -1963,6 +1967,19 @@ pub(crate) mod tests_hook {
         monitor
             .get_or_insert_with(Monitor::alone)
             .finds(permissions, forms);
+    }
+
+    /// The monitor of an OpenCode launch on a stand-in for its private server, for a running tab
+    /// of another client.
+    pub(crate) fn follow_server(
+        manager: &super::Manager,
+        terminal: &str,
+        url: &str,
+        cwd: std::path::PathBuf,
+    ) {
+        let monitor = Monitor::of_standin(url, cwd);
+        let process = running(manager, terminal);
+        *process.opencode.lock().expect("OpenCode monitor poisoned") = Some(monitor);
     }
 
     /// The processes of a running tab, to end them as its program itself would.

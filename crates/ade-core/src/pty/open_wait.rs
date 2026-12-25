@@ -10,8 +10,8 @@ use crate::{
     store::{Store, StoreError},
     supervisor::{Service, now},
     wire::agents::{
-        AdapterNote, AdapterReportSource, AdapterState, AdapterVerification, PromptContextArgs,
-        ReportArgs,
+        AdapterNote, AdapterReportSource, AdapterRole, AdapterState, AdapterVerification,
+        PromptContextArgs, ReportArgs,
     },
 };
 
@@ -55,6 +55,28 @@ fn stands(adapter: &Generation) -> bool {
 fn managed(adapter: &Generation) -> bool {
     let notes = &adapter.binding.notes;
     notes.contains(&AdapterNote::ManagedDialogue)
+}
+
+/// Whether the tab's role is one that `hears`. One that the core stops after its accepted return
+/// has nothing left to hear.
+pub(super) fn still_hears(
+    store: &Store,
+    adapter: &Generation,
+    terminal: &str,
+    hears: impl FnOnce(&AdapterRole) -> bool,
+) -> bool {
+    store
+        .role(&adapter.binding.role_id)
+        .ok()
+        .flatten()
+        .is_some_and(|role| {
+            role.removed_at.is_none()
+                && role.terminal_id.as_deref() == Some(terminal)
+                && hears(&role)
+        })
+        && store
+            .return_stop(terminal, adapter.generation)
+            .is_ok_and(|stop| stop.is_none())
 }
 
 /// Notes at a `Stop` the wait that the core itself has open. The client's list names only the
@@ -117,12 +139,7 @@ impl Manager {
         let process = session
             .running()
             .filter(|process| process.generation == args.generation)?;
-        if self.check_stopping().is_err()
-            || service.window_close_pending()
-            || session.pending_stops.load(Ordering::Acquire) != 0
-            || process.gate_pending.load(Ordering::Acquire)
-            || session.moving().is_some()
-        {
+        if self.about_to_end(service, &session, &process) {
             return None;
         }
         let store = service.store_handle()?;
@@ -167,20 +184,24 @@ impl Manager {
         Some(open_wait::request(unread.unwrap_or_default()))
     }
 
-    /// One that the core stops after its accepted return has nothing left to hear.
+    /// The core is about to stop, to end or to move this generation, also at a ceiling.
+    pub(super) fn about_to_end(
+        &self,
+        service: &Service,
+        session: &Session,
+        process: &Running,
+    ) -> bool {
+        self.check_stopping().is_err()
+            || service.window_close_pending()
+            || session.pending_stops.load(Ordering::Acquire) != 0
+            || process.gate_pending.load(Ordering::Acquire)
+            || session.moving().is_some()
+    }
+
     fn keeps_wait(&self, store: &Store, adapter: &Generation, terminal: &str) -> bool {
-        store
-            .role(&adapter.binding.role_id)
-            .ok()
-            .flatten()
-            .is_some_and(|role| {
-                role.removed_at.is_none()
-                    && role.terminal_id.as_deref() == Some(terminal)
-                    && open_wait::keeps(&role, managed(adapter))
-            })
-            && store
-                .return_stop(terminal, adapter.generation)
-                .is_ok_and(|stop| stop.is_none())
+        still_hears(store, adapter, terminal, |role| {
+            open_wait::keeps(role, managed(adapter))
+        })
     }
 
     /// Looks whether the role stands without its wait, and says whether that has changed. The

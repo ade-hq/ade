@@ -527,7 +527,7 @@
                 "required": ["what", "after_ms"],
                 "properties": {
                   "what": {
-                    "enum": ["repo_queue", "git", "spawn", "resize", "input", "stop", "environment", "turn_end", "confirm", "build"]
+                    "enum": ["repo_queue", "git", "spawn", "resize", "input", "stop", "environment", "turn_end", "confirm", "build", "answer"]
                   },
                   "after_ms": { "type": "integer", "minimum": 0 },
                   "phase": { "type": "string", "maxLength": 64 },
@@ -2376,6 +2376,64 @@
       "type": "object",
       "required": ["prompts"],
       "properties": { "prompts": { "enum": ["asks", "does_not_ask", "reviews", "unknown"] } }
+    },
+    "agent_question_args": {
+      "type": "object",
+      "required": ["terminal_id"],
+      "properties": { "terminal_id": { "$ref": "#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "agent_question_result": {
+      "description": "The question that the tab's wait stands for (core-ipc.md 4.5.16). Null: the tab waits with none, or the core cannot read it.",
+      "type": "object",
+      "required": ["question"],
+      "properties": {
+        "question": { "anyOf": [{ "$ref": "#/$defs/AgentQuestion" }, { "type": "null" }] }
+      }
+    },
+    "AgentQuestion": {
+      "type": "object",
+      "required": ["id", "kind", "text", "cut", "others", "choices"],
+      "properties": {
+        "id": { "description": "The id of the tab's wait.", "type": "string", "minLength": 1, "maxLength": 200 },
+        "kind": { "enum": ["permission", "question"] },
+        "tool": { "description": "What the client calls the thing it asks for. Absent for a question.", "type": "string", "maxLength": 200 },
+        "text": { "type": "string", "maxLength": 16384 },
+        "cut": { "description": "text is only the start.", "type": "boolean" },
+        "others": { "description": "How many more open requests a reject closes.", "type": "integer", "minimum": 0 },
+        "choices": {
+          "description": "Empty: the question is answered in the terminal only.",
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/AgentQuestionChoice" }
+        }
+      }
+    },
+    "AgentQuestionChoice": {
+      "description": "once and reject for a permission, without a label. An option of a question carries the client's label and its explanation.",
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/AgentChoiceId" },
+        "label": { "type": "string", "maxLength": 16384 },
+        "detail": { "type": "string", "maxLength": 16384 }
+      }
+    },
+    "AgentChoiceId": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+    "agent_answer_args": {
+      "description": "id is that of the question, and choice the id of one of its choices.",
+      "type": "object",
+      "required": ["terminal_id", "id", "choice"],
+      "properties": {
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "choice": { "$ref": "#/$defs/AgentChoiceId" }
+      },
+      "additionalProperties": false
+    },
+    "agent_answer_result": {
+      "description": "The client's own server has taken the answer.",
+      "type": "object"
     },
     "SandboxAuthority": {
       "oneOf": [
