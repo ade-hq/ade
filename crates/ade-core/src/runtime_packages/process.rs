@@ -65,6 +65,7 @@ pub struct Supervisor {
     runtime: String,
     readiness_timeout: Duration,
     running: Option<Running>,
+    staged_launch: Option<Uuid>,
     state: ProcessState,
 }
 
@@ -76,6 +77,7 @@ impl Supervisor {
             runtime,
             readiness_timeout: READY_BOUND,
             running: None,
+            staged_launch: None,
             state: ProcessState::Stopped,
         }
     }
@@ -83,6 +85,12 @@ impl Supervisor {
     pub(crate) fn with_readiness_timeout(mut self, timeout: Duration) -> Self {
         self.readiness_timeout = timeout;
         self
+    }
+
+    /// The staged child that actually started, even if the adapter has since restored the
+    /// active build. The caller consumes this once at the end of the command.
+    pub(super) fn take_staged_launch(&mut self) -> Option<Uuid> {
+        self.staged_launch.take()
     }
 
     /// An unrequested root exit, including exit zero, is a crash for a long-running runtime.
@@ -289,7 +297,7 @@ impl Supervisor {
     }
 
     async fn launch<F, Check>(
-        &self,
+        &mut self,
         directory: Option<&Path>,
         which: StartPackage,
         args: Vec<OsString>,
@@ -350,6 +358,9 @@ impl Supervisor {
                 return Err(Failure::Process);
             }
         };
+        if matches!(which, StartPackage::Staged) {
+            self.staged_launch = Some(package.directory);
+        }
         // Own the handle before recording or awaiting readiness. Dropping this future
         // stops the pending child and never publishes the staged package.
         let mut running = Running {

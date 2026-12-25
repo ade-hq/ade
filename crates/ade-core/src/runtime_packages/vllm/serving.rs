@@ -180,6 +180,10 @@ impl VllmServing {
         self.supervisor.status()
     }
 
+    pub(crate) fn take_staged_launch(&mut self) -> Option<Uuid> {
+        self.supervisor.take_staged_launch()
+    }
+
     /// The profile of the last start, or None before the first one.
     pub fn saved_profile(&self) -> Result<Option<SavedProfile>, ServingError> {
         Ok(read_state(&self.store.directory(RUNTIME)?.join(PROFILE))?)

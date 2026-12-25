@@ -1036,12 +1036,18 @@ impl Engines {
 
 /// What the action needs of an adapter besides its launches.
 trait Adapter: Send + 'static {
+    fn take_staged_launch(&mut self) -> Option<uuid::Uuid>;
+
     fn stop_now(&mut self) -> Result<(), EngineFailure>;
     /// Copies what the snapshot shows of the adapter into the activity.
     fn read(&mut self, activity: &mut Activity);
 }
 
 impl Adapter for StrataServing {
+    fn take_staged_launch(&mut self) -> Option<uuid::Uuid> {
+        StrataServing::take_staged_launch(self)
+    }
+
     fn stop_now(&mut self) -> Result<(), EngineFailure> {
         self.stop().map_err(strata_failure)
     }
@@ -1057,6 +1063,10 @@ impl Adapter for StrataServing {
 }
 
 impl Adapter for VllmServing {
+    fn take_staged_launch(&mut self) -> Option<uuid::Uuid> {
+        VllmServing::take_staged_launch(self)
+    }
+
     fn stop_now(&mut self) -> Result<(), EngineFailure> {
         self.stop().map_err(vllm_failure)
     }
@@ -1114,7 +1124,15 @@ impl<A: Adapter> Served<A> {
             current.transition = None;
             current.stop = None;
             let update = current.starting_update.take();
-            current.failed_update = result.is_err() && update.is_some();
+            let launched = adapter.take_staged_launch();
+            current.failed_update = matches!(
+                result,
+                Err(EngineFailure::Runtime(
+                    Failure::Process | Failure::Readiness
+                ))
+            ) && update
+                .as_ref()
+                .is_some_and(|package| Some(package.directory) == launched);
             if current.failed_update {
                 current.rejected = update;
             }

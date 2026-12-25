@@ -1790,6 +1790,43 @@ fn a_pending_gpu_launch_checks_the_memory_of_the_chosen_card_before_spawning() {
 }
 
 #[test]
+fn freeing_card_memory_allows_the_staged_build_to_start_on_the_next_run() {
+    let fixture = Fixture::new();
+    let engine = ServingEngine::Vllm;
+    fixture.pending_gpu(engine);
+    let active = fixture.build(engine, "1.0.0", 1, Behaviour::Ready);
+    let staged = fixture.build(engine, "2.0.0", 2, Behaviour::Ready);
+    fixture.write_builds(engine, Some(&active), None, Some(&staged));
+    let inventory = fixture.inventory(engine);
+    let run = || fixture.gpu_command(engine, start(VLLM_MODEL, None));
+    fixture.engines.test_cards(vec![radeon(Some(GpuMemory {
+        total_bytes: 24 * GIB,
+        available_bytes: GIB,
+    }))]);
+    let refused = run();
+    assert!(matches!(
+        refused.failure,
+        Some(EngineFailure::GpuMemory(
+            GpuMemoryRefusal::GpuMemoryShortage { .. }
+        ))
+    ));
+    assert_eq!(refused.install, EngineInstall::Installed);
+    assert_eq!(refused.version.as_deref(), Some("1.0.0"));
+    assert_eq!((active.launches(), staged.launches()), (0, 0));
+    assert_eq!(fixture.inventory(engine), inventory);
+
+    fixture.engines.test_cards(vec![radeon(Some(GpuMemory {
+        total_bytes: 24 * GIB,
+        available_bytes: 22 * GIB,
+    }))]);
+    let ready = run();
+    assert_eq!(ready.failure, None);
+    assert_eq!(ready.process, EngineProcess::Running);
+    assert_eq!(ready.version.as_deref(), Some("2.0.0"));
+    assert_eq!((active.launches(), staged.launches()), (0, 1));
+}
+
+#[test]
 fn after_a_failed_gpu_update_run_uses_the_active_build_and_a_new_update_can_start() {
     for engine in ENGINES {
         let fixture = Fixture::new();
