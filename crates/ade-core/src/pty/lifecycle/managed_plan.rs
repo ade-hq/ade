@@ -1164,6 +1164,10 @@ fn choose_with(
     let decision = criteria.evaluate(&store, &policy, inputs, None, None)?;
     let mut made = Made::now(&store, &criteria, decision, asked)?;
     if let Some(proven) = &criteria.proven {
+        eprintln!(
+            "835P decision {:?}",
+            serde_json::to_string(&made.decision).ok()
+        );
         proven.unnumbered(&mut made.decision);
     }
     let decision = &made.decision;

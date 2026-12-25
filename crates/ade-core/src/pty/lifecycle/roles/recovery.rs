@@ -1189,6 +1189,10 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             duty::left_proven_by_time(service, &db, episode).map_err(store_failure)?
         };
+        eprintln!(
+            "835P by_time {by_time:?} excluded {excluded:?} {}",
+            exact.resume_supported
+        );
         let mut unanswered = false;
         let mut fetch = managed_package::Fetch::default();
         loop {
@@ -1201,8 +1205,15 @@ impl Manager {
                 exact.location.cwd.as_path(),
                 (excluded.clone(), Some(asked.clone()), by_time.as_deref()),
             ) {
-                Ok(pick) => Arc::new(pick),
+                Ok(pick) => {
+                    eprintln!(
+                        "835P pick {} {:?}",
+                        pick.selected.account_id, pick.selected.session
+                    );
+                    Arc::new(pick)
+                }
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
+                    eprintln!("835P no account {cause:?}");
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &Default::default(), &mut skipped);
                     let free = skipped
@@ -1274,6 +1285,9 @@ impl Manager {
                 } else {
                     Err(not_resumable("different_client"))
                 };
+            if let Err(cause) = &resume {
+                eprintln!("835P resume {cause:?}");
+            }
             let result = match resume {
                 Ok(Carried::Overloaded(until)) => {
                     return Ok(Some(Attempt::overloaded(until, &exact.source)));
@@ -1313,6 +1327,9 @@ impl Manager {
                 }
                 Err(cause) => Err(cause),
             };
+            if let Err(cause) = &result {
+                eprintln!("835P cause {cause:?}");
+            }
             let cause = match result {
                 Ok(result) => {
                     return Ok(Some(Attempt::Started {
