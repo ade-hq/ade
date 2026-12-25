@@ -144,7 +144,6 @@ for (const width of [390, 1440])
         ),
       ).toBe(true);
 
-      await row.click();
       await expect(facts(loose)).toContainText("как у проекта (Обычно)");
       await expect(facts(loose)).toContainText("Черновик");
       await expect(card(loose)).toContainText(
@@ -162,7 +161,6 @@ for (const width of [390, 1440])
       await card(loose).getByRole("button", { name: "Разрешить" }).click();
       await expect(card(loose)).toHaveCount(0);
 
-      await card(strict).locator(".approval-row").click();
       await expect(facts(strict)).toContainText("не выбрана");
       await expect(facts(strict)).toContainText("Тщательно");
       await expect(card(strict)).not.toContainText(warning);
@@ -176,7 +174,6 @@ for (const width of [390, 1440])
       await expect(card(away).locator(".approval-what")).toHaveText(
         "Строгость ветки «payments/refunds»: как у проекта (Черновик)",
       );
-      await card(away).locator(".approval-row").click();
       await expect(facts(away)).toContainText("как у проекта (Черновик)");
       await expect(card(away)).toContainText(warning);
       await shot(card(away), {
@@ -186,7 +183,7 @@ for (const width of [390, 1440])
 
       // A review by the maker of the work stands on the same card.
       await expect(card(sameMaker).locator(".approval-what")).toHaveText(
-        "Проверка F-412 моделью того же производителя",
+        "Проверка F-412 моделью того же поставщика",
       );
       await card(sameMaker).locator(".approval-row").click();
       await expect(facts(sameMaker)).toContainText("Возврат оплаты по карте");

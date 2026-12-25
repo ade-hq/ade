@@ -15,6 +15,7 @@ import {
   createSignal,
   createUniqueId,
   onSettled,
+  untrack,
   useContext,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -44,6 +45,7 @@ import {
   decisionText,
   minutesSince,
   overageConsent,
+  proposalWithdrawn,
   proposedStep,
 } from "./approvals";
 import { ErrorMessage, createAnswerView } from "./parts";
@@ -249,10 +251,13 @@ function ApprovalFacts(props: {
   };
   return (
     <dl class="approval-facts">
-      <Fact label={facts.why}>{approvalWhy(props.approval)}</Fact>
-      <Fact label={facts.requester}>
-        <KeyText text={approvalWho(props.approval)} />
-      </Fact>
+      {/* The row of a proposed step names these three itself. */}
+      <Show when={!proposedStep(props.approval)}>
+        <Fact label={facts.why}>{approvalWhy(props.approval)}</Fact>
+        <Fact label={facts.requester}>
+          <KeyText text={approvalWho(props.approval)} />
+        </Fact>
+      </Show>
       <Show when={terms().set}>
         {(set) => <Fact label={facts.set}>{strings.control.sets[set()]}</Fact>}
       </Show>
@@ -339,7 +344,7 @@ function ApprovalFacts(props: {
           </Fact>
         )}
       </Show>
-      <Show when={subject().branch}>
+      <Show when={!proposedStep(props.approval) && subject().branch}>
         {(branch) => (
           <Fact label={facts.branch}>
             <span class="path" translate="no">
@@ -467,13 +472,21 @@ function ApprovalRow(props: {
   const notice = useNotice();
   const panelId = createUniqueId();
   const hintId = createUniqueId();
-  const [own, setOwn] = createSignal(false);
-  const open = () => props.panels?.isOpen(props.approval.id) ?? own();
+  // A proposed step stands open at once (ADE-694): its warning is read, and
+  // one press answers it.
+  const [own, setOwn] = createSignal(
+    untrack(() => proposedStep(props.approval) !== null),
+  );
+  const open = () =>
+    own() || (props.panels?.isOpen(props.approval.id) ?? false);
   const marked = () => props.panels?.isMarked(props.approval.id) ?? false;
-  const toggle = () =>
-    props.panels
-      ? props.panels.setOpen(props.approval.id, !open())
-      : setOwn((value) => !value);
+  const toggle = () => {
+    const next = !open();
+    if (props.panels) {
+      props.panels.setOpen(props.approval.id, next);
+      if (!next) setOwn(false);
+    } else setOwn(next);
+  };
   const [busy, setBusy] = createSignal(false);
   // The core's error, or a line of this card's own.
   const [error, setError] = createSignal<{ cause: unknown } | string | null>(
@@ -518,7 +531,14 @@ function ApprovalRow(props: {
 
   const decide = (decision: "approve" | "deny") =>
     settle(async () => {
-      await props.actions.decide(props.approval.id, decision);
+      try {
+        await props.actions.decide(props.approval.id, decision);
+      } catch (cause) {
+        const withdrawn = proposalWithdrawn(props.approval, cause);
+        // The row leaves with the request, so its card cannot say this.
+        if (withdrawn) return withdrawn;
+        throw cause;
+      }
       return decision === "approve"
         ? text.approved(what())
         : text.denied(what());

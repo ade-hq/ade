@@ -7257,8 +7257,9 @@ export const en = {
         reviewerMaker: "Reviewed by a model of",
       },
       sameMaker: {
-        what: (key: string) => `Review of ${key} by a model of the same maker`,
-        why: "the strictness asks for a model of another maker, and no account with one is free",
+        what: (key: string) =>
+          `Review of ${key} by a model from the same provider`,
+        why: "the strictness asks for a model from another provider, and no account with one is free",
         words: "Why not wait, as the agent says",
       },
       strictness: {
@@ -7275,6 +7276,9 @@ export const en = {
         none: "not chosen",
         asProject: (step: string) => `as the project (${step})`,
         words: "Your words, as the agent gave them",
+        /** The step of the branch changed while the request waited. */
+        withdrawn: (branch: string) =>
+          `The strictness of the branch “${branch}” is different now, so the request was withdrawn.`,
         loose:
           "In this branch agents do what you named without a question, with money and data too, and data can be lost. adehq does not know which database and which payment keys the work there uses.",
       },
