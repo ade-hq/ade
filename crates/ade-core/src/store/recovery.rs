@@ -474,8 +474,6 @@ impl Store {
         )?)
     }
 
-    /// When the core last restarted this role because it stood after a limit reset. A line in a
-    /// dialogue starts no generation.
     /// Whether this episode has waited for a sign-in, when the record of its stop had no time.
     pub(crate) fn waited_for_sign_in(&self, role: &str, episode: &str) -> Result<bool, StoreError> {
         let waited = read_one(
@@ -489,6 +487,8 @@ impl Store {
         Ok(waited.is_some())
     }
 
+    /// When the core last restarted this role because it stood after a limit reset. A line in a
+    /// dialogue starts no generation.
     fn last_restart(&self, role: &str) -> Result<Option<Millis>, StoreError> {
         read_one(
             &self.connection,
