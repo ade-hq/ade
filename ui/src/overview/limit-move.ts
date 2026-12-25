@@ -11,7 +11,7 @@ export function goesOnLine(
   at: number,
 ): string | undefined {
   const moved = terminal.limit_move;
-  if (!moved || Date.parse(moved.resets_at) <= at) return undefined;
+  if (!moved || Date.parse(moved.resets_at) <= at - 864e5) return undefined;
   const current = terminal.accounts?.find(
     ({ client }) => client === terminal.agent?.client,
   );

@@ -268,7 +268,7 @@ impl Store {
     ) -> Result<Option<AccountLimitMove>, StoreError> {
         let Some(moved) = self.latest_account_move(terminal)?.filter(|moved| {
             moved.state == MoveState::Done
-                && moved.trigger == MoveTrigger::LimitPrompt
+                && moved.trigger == MoveTrigger::Relaunch
                 && moved.to_account_id == account
         }) else {
             return Ok(None);

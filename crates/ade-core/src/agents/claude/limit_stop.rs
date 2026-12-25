@@ -36,7 +36,7 @@ impl LimitStop {
     }
 
     pub(super) fn status_line(&mut self, prompt: Option<&str>, used_up: bool, at: i64) {
-        let own = prompt == Some(self.prompt.as_str());
+        let own = prompt.is_some();
         if !used_up {
             self.read_at = None;
         } else if own {

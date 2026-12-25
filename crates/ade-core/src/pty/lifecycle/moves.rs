@@ -460,7 +460,7 @@ fn claude_idle_at_limit(
     let resets = limit
         .filter(|limit| limit.kind == AdapterLimitKind::UsageLimit)
         .and_then(|limit| limit.resets_at.as_deref())
-        .filter(|reset| parse_limit_timestamp(reset).is_some_and(|reset| reset > at))
+        .filter(|reset| parse_limit_timestamp(reset).is_some_and(|reset| reset > at - 60_000))
         .ok_or("not_at_limit")?;
     if adapter.confirmed_idle(last_write) {
         return Ok(resets.to_owned());
@@ -496,7 +496,7 @@ fn awaits_command(
         .is_some_and(|since| at.saturating_sub(since) < bound);
     // The last look comes first: one of its own at every tick would be too many.
     let seen = adapter.turn.own_work() == OwnWork::GoesOn;
-    within && (seen || process.work_since(service, adapter, terminal).is_some())
+    within && at < 0 && (seen || process.work_since(service, adapter, terminal).is_some())
 }
 
 /// The end of the window the departure holds until: the latest of the reset
@@ -1326,7 +1326,7 @@ impl Manager {
                             check_history(&account)?;
                             Ok(Some(account))
                         })
-                    } else if stays {
+                    } else if stays && generation == 0 {
                         Err(unsupported("no_resume"))
                     } else {
                         Ok(None)
@@ -1596,7 +1596,7 @@ impl Manager {
                 }
                 unanswered.store(silent, std::sync::atomic::Ordering::Release);
                 // Its limit is told once, also when letters begin more turns that stop at it.
-                let told = if stays {
+                let told = if stays && generation == 0 {
                     store.active_move_block(&row.id).map_err(store_failure)?
                 } else {
                     None
