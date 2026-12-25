@@ -7672,7 +7672,7 @@ export const en = {
         } as Record<string, string>,
         /** `act.sign_in` with the name of the account. */
         signInTo: (account: string) =>
-          `Sign in to the account “${account}” in Settings.`,
+          `Sign in to the account “${account}”: Settings, Accounts.`,
         /** `button` is the name of the tab's own button. */
         press: (button: string) => `Press ${button}.`,
       },

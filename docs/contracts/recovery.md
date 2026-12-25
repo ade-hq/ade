@@ -259,7 +259,7 @@ A role whose conversation the person has open in a plain terminal ([adapters I4]
 
 ## What the interface shows
 
-Every place that names a role's state shows, for a stopped agent, what the recovery does in place of the bare state (`ui/src/core/comes-back.ts`). The tab adds a line with the reason and with what the person has to do. For `sign_in` both name the account («Ждёт входа в аккаунт «{имя}»», «Войдите в аккаунт «{имя}» в Настройках.» / "Waiting for a sign-in to the account “{name}”", "Sign in to the account “{name}” in Settings."); where the account is not in the list of accounts, both sentences stand without a name, never with an id.
+Every place that names a role's state shows, for a stopped agent, what the recovery does in place of the bare state (`ui/src/core/comes-back.ts`). The tab adds a line with the reason and with what the person has to do. For `sign_in` both name the account («Ждёт входа в аккаунт «{имя}»», «Войдите в аккаунт «{имя}»: «Настройки», «Аккаунты».» / "Waiting for a sign-in to the account “{name}”", "Sign in to the account “{name}”: Settings, Accounts."); where the account is not in the list of accounts, both sentences stand without a name, never with an id.
 
 | Recovery | State | Tone |
 | --- | --- | --- |

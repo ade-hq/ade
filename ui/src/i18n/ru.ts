@@ -7710,7 +7710,7 @@ export const ru: typeof en = {
         } as Record<string, string>,
         /** `act.sign_in` with the name of the account. */
         signInTo: (account: string) =>
-          `Войдите в аккаунт «${account}» в Настройках.`,
+          `Войдите в аккаунт «${account}»: «Настройки», «Аккаунты».`,
         /** `button` is the name of the tab's own button. */
         press: (button: string) => `Нажмите «${button}».`,
       },
