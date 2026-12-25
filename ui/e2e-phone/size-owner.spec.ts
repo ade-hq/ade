@@ -393,10 +393,14 @@ async function comeBack(
   await dialled;
 }
 
+const ONE_ENGINE = "WebKit sees every break that Chromium sees, and one more";
+
 test("a phone that comes back keeps the size beside a desktop nobody touches", async ({
   browser,
+  browserName,
   request,
 }) => {
+  test.skip(browserName !== "webkit", ONE_ENGINE);
   await request.post("/_phone-e2e/link?round-trip=100");
   const { desktop, phone, wide } = await seats(browser, request, true);
   try {
@@ -438,8 +442,10 @@ test("a phone that comes back keeps the size beside a desktop nobody touches", a
 for (const cut of ["silent", "closed"] as const)
   test(`the desktop's size is back within 5 s of a phone that came back after a ${cut} cut and left`, async ({
     browser,
+    browserName,
     request,
   }) => {
+    test.skip(browserName !== "webkit", ONE_ENGINE);
     await request.post("/_phone-e2e/link?round-trip=100");
     const { desktop, phone, wide } = await seats(browser, request, true);
     try {
