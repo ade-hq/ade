@@ -7,7 +7,10 @@ import { shot } from "./support/core-build";
 import {
   addControlCore,
   ago,
+  agentRole,
   leadRole,
+  roles,
+  singleId,
   teamId,
   workerRole,
 } from "./support/control-core";
@@ -71,6 +74,43 @@ const noSideScroll = (page: Page, width: number) =>
     .evaluate(() => document.documentElement.scrollWidth)
     .then((scroll) => expect(scroll).toBeLessThanOrEqual(width));
 
+/** The page of a project on a core that has these steps. */
+async function open(
+  page: Page,
+  read: Common_strictness_get_result,
+  project = teamId,
+  ofRoles = roles,
+) {
+  await addSteps(page, read, ["main", "test-server"]);
+  const { waiting, approvals } = nothingWaits();
+  await addControlCore(page, {
+    available: true,
+    waiting,
+    approvals,
+    roles: ofRoles,
+    sessions: [],
+    consents: [],
+    ci: { state: "connect_github" },
+  });
+  await page.goto(`/?project=${project}`);
+  const row = page.getByRole("region", { name: "Строгость" });
+  const list = page.getByRole("listbox", { name: "Строгость" });
+  // By its beginning: a description names another step.
+  const option = (name: string) => ({ name: new RegExp(`^${name}`) });
+  return {
+    row,
+    steps: row.getByRole("combobox", { name: "Строгость" }),
+    list,
+    option,
+    step: (name: string) => list.getByRole("option", option(name)),
+    // At the icon: the list's button can stand over the middle of the row.
+    toggle: () =>
+      row
+        .getByRole("button", { name: "Строгость" })
+        .click({ position: { x: 24, y: 24 } }),
+  };
+}
+
 for (const width of [390, 1440])
   test(
     `the strictness of a project and of a branch at ${String(width)}px`,
@@ -88,28 +128,10 @@ for (const width of [390, 1440])
         animations: "disabled" as const,
       });
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await addSteps(page, usual, ["main", "test-server"]);
-      const { waiting, approvals } = nothingWaits();
-      await addControlCore(page, {
-        available: true,
-        waiting,
-        approvals,
-        sessions: [],
-        consents: [],
-        ci: { state: "connect_github" },
-      });
-      await page.goto(`/?project=${teamId}`);
-      const row = page.getByRole("region", { name: "Строгость" });
-      const steps = row.getByRole("combobox", { name: "Строгость" });
-      const list = page.getByRole("listbox", { name: "Строгость" });
-      // By its beginning: a description names another step.
-      const option = (name: string) => ({ name: new RegExp(`^${name}`) });
-      const step = (name: string) => list.getByRole("option", option(name));
-      // At the icon: the list's button can stand over the middle of the row.
-      const toggle = () =>
-        row
-          .getByRole("button", { name: "Строгость" })
-          .click({ position: { x: 24, y: 24 } });
+      const { row, steps, list, option, step, toggle } = await open(
+        page,
+        usual,
+      );
       await expect(steps).toHaveText("Обычно");
       await expect(row).toContainText("так начинает каждый новый проект");
       await page.evaluate(() => document.fonts.ready);
@@ -203,3 +225,62 @@ for (const width of [390, 1440])
       expect((await stepsSet(page)).at(-1)).toEqual({ step: "usual" });
     },
   );
+
+// Event: a person on a small laptop goes from Careful up to Draft by the arrow
+// keys and presses Enter, and the warning stood above the list's visible part.
+test(
+  "in a low window the arrow keys bring the warning with the first step",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 650 });
+    const { steps, list, step } = await open(page, careful);
+    await expect(steps).toHaveText("Тщательно");
+    await page.evaluate(() => document.fonts.ready);
+    await steps.click();
+    await expect.poll(() => onTop(step("Тщательно"))).toBe(true);
+    expect(await onTop(list.getByText(warning))).toBe(false);
+    for (let press = 0; press < 3; press++) await steps.press("ArrowUp");
+    await expect(step("Черновик")).toHaveAttribute("data-active", "");
+    expect(await onTop(list.getByText(warning))).toBe(true);
+    expect(await onTop(step("Черновик"))).toBe(true);
+  },
+);
+
+test(
+  "a project with one agent is told of no reviewer, and who tells its agent",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    // Antigravity brings the one agent nothing before a new start.
+    const { row, steps, list, step, toggle } = await open(
+      page,
+      { ...usual, unread: [agentRole] },
+      singleId,
+      roles.map((role) =>
+        role.id === agentRole ? { ...role, client: "antigravity" } : role,
+      ),
+    );
+    await expect(steps).toHaveText("Обычно");
+    await page.evaluate(() => document.fonts.ready);
+    await steps.click();
+    await expect(step("Быстро")).toContainText(
+      "Агент сам открывает результат.",
+    );
+    await expect(list).not.toContainText("проверка другим агентом");
+    expect(await onTop(list.getByText(warning))).toBe(true);
+    await shot(page, {
+      path: info.outputPath("list-one-agent-390.png"),
+      animations: "disabled",
+    });
+    await steps.press("Escape");
+    await toggle();
+    await expect(row).toContainText(
+      "Агент ещё не знает о смене. Скажите ему сами или запустите его заново.",
+    );
+    await noSideScroll(page, 390);
+    await shot(row, {
+      path: info.outputPath("open-one-agent-390.png"),
+      animations: "disabled",
+    });
+  },
+);

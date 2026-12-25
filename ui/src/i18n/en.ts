@@ -4535,7 +4535,8 @@ export const en = {
       needsMakerAlone: "Needs an account from another provider",
       onlyMaker: (maker: string) => `The project has only ${maker} models now.`,
       soon: "Coming: adehq cannot run two separate reviews yet.",
-      blocked: (step: string, why: string) => `“${step}”: ${why}`,
+      blocked: (step: string, why: string) =>
+        `“${step}” cannot be chosen yet. ${why}`,
       notChosen: "Not chosen",
       notChosenText: "Agents go by the rules of “Merging” in Settings.",
       chosen: (iso: string) => `You chose it ${at(iso)}`,

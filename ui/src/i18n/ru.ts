@@ -4581,7 +4581,8 @@ export const ru: typeof en = {
       needsMakerAlone: "Нужен аккаунт другого поставщика",
       onlyMaker: (maker: string) => `Сейчас в проекте только модели ${maker}.`,
       soon: "Скоро: двух отдельных проверок adehq пока не делает.",
-      blocked: (step: string, why: string) => `«${step}»: ${why}`,
+      blocked: (step: string, why: string) =>
+        `«${step}» пока не выбрать. ${why}`,
       notChosen: "Не выбрано",
       notChosenText: "Агенты работают по правилам «Слияния» в «Настройках».",
       chosen: (iso: string) => `Выбрали вы ${at(iso)}`,

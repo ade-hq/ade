@@ -168,7 +168,11 @@ export function Dropdown<T extends string>(props: {
     const top = list.getBoundingClientRect().top + list.clientTop;
     const bottom = top + list.clientHeight;
     const row = option.getBoundingClientRect();
-    if (row.top < top) list.scrollTop += row.top - top;
+    // The first option of a group brings its heading, which may be a warning.
+    const before = option.previousElementSibling;
+    const first = before?.matches(".dropdown-group-label") ? before : option;
+    const above = first.getBoundingClientRect().top - top;
+    if (above < 0) list.scrollTop += above;
     else if (row.bottom > bottom) list.scrollTop += row.bottom - bottom;
   };
   const moveTo = (index: number) => {

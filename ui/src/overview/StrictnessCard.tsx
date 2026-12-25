@@ -22,6 +22,7 @@ import {
 import type {
   Common_AdapterRole,
   Common_StrictnessPlace,
+  Common_Strictness,
   Common_StrictnessStep,
   Common_strictness_get_result,
 } from "../ipc/wire.generated";
@@ -144,6 +145,13 @@ export function StrictnessCard(props: {
       ? [...own, { branch: name }]
       : own;
   });
+  /** Who chose the project's step, where the closed line does not say it. */
+  const chosenBy = (held: Common_Strictness) => {
+    const read = shown();
+    return read && strictnessSummary(read) !== whoChose(held, true)
+      ? whoChose(held)
+      : undefined;
+  };
   const blocked = () => {
     const read = shown();
     return read && !lostPlaces(read).length ? needsMaker(facts()) : null;
@@ -303,7 +311,7 @@ export function StrictnessCard(props: {
           {(held) => (
             <>
               <p>{describeStep(held().step, facts(), "long")}</p>
-              <Show when={whoChose(held())}>
+              <Show when={chosenBy(held())}>
                 {(who) => <p class="muted">{who()}</p>}
               </Show>
               <Show
