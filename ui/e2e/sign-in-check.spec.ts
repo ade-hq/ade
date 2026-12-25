@@ -781,34 +781,98 @@ test(
   },
 );
 
-for (const change of ["page returns", "home is refused"] as const) {
+test(
+  "the post-exit check ends its wait when the home is refused",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { tab } = await openSignIn(page, "claude_code", {
+      state: "signed_out",
+    });
+    await endSignIn(page, { kind: "unix_code", code: 0 });
+    await expect(tab.getByText(checkingResult, { exact: true })).toBeVisible();
+    await page.evaluate(() => {
+      (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.refuseHome();
+    });
+    await expect(
+      tab.getByText(incompleteResult, { exact: true }),
+    ).toBeVisible();
+    await expect(
+      tab.getByRole("button", { name: "Войти ещё раз" }),
+    ).toBeVisible();
+  },
+);
+
+for (const elapsed of [1_000, 45_001]) {
   test(
-    "the post-exit check ends its wait when the " + change,
+    `the page returns after ${elapsed} ms of a post-exit check`,
     { tag: "@webkit" },
     async ({ page }) => {
-      const { tab } = await openSignIn(page, "claude_code", {
+      await page.clock.install({ time: new Date("2026-12-25T03:00:00.000Z") });
+      const { row, tab } = await openSignIn(page, "claude_code", {
         state: "signed_out",
       });
       await endSignIn(page, { kind: "unix_code", code: 0 });
-      await expect(
-        tab.getByText(checkingResult, { exact: true }),
-      ).toBeVisible();
-      await page.evaluate((change) => {
-        if (change === "page returns") {
-          document.dispatchEvent(new Event("visibilitychange"));
-        } else {
-          (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.refuseHome();
-        }
-      }, change);
-      await expect(
-        tab.getByText(incompleteResult, { exact: true }),
-      ).toBeVisible();
-      await expect(
-        tab.getByRole("button", { name: "Войти ещё раз" }),
-      ).toBeVisible();
+      const checking = tab.getByText(checkingResult, { exact: true });
+      const incomplete = tab.getByText(incompleteResult, { exact: true });
+      await expect(checking).toBeVisible();
+      const away = await page.evaluate(() => {
+        window.dispatchEvent(new Event("blur"));
+        return Date.now();
+      });
+      // A suspended page's wall clock advances before its waiting timer runs.
+      await page.clock.setSystemTime(away + elapsed);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      if (elapsed === 1_000) {
+        await expect(checking).toBeVisible();
+        await expect(incomplete).toHaveCount(0);
+        await reportSignIn(page, { state: "signed_in" });
+        await expect(
+          row.getByText(signedInResult, { exact: true }),
+        ).toBeVisible();
+        await expect(tab).toHaveCount(0);
+      } else {
+        await expect(incomplete).toBeVisible();
+        await expect(checking).toHaveCount(0);
+        await expect(
+          tab.getByRole("button", { name: "Войти ещё раз" }),
+        ).toBeVisible();
+      }
     },
   );
 }
+
+test(
+  "a nonzero exit cannot confirm a sign-in when the preceding state was unknown",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { row, tab } = await openSignIn(page, "claude_code", {
+      state: "unknown",
+      checked_at: null,
+    });
+    await endSignIn(page, { kind: "unix_code", code: 1 });
+    await reportSignIn(page, { state: "signed_in" });
+    await expect(
+      tab.getByText("Вход не завершён. В аккаунте есть действующий вход.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(row.getByText(signedInResult, { exact: true })).toHaveCount(0);
+  },
+);
+
+test(
+  "a positive check can confirm a sign-in after an expired one and a nonzero exit",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { row, tab } = await openSignIn(page, "claude_code", {
+      state: "expired",
+    });
+    await endSignIn(page, { kind: "unix_code", code: 1 });
+    await reportSignIn(page, { state: "signed_in" });
+    await expect(row.getByText(signedInResult, { exact: true })).toBeVisible();
+    await expect(tab).toHaveCount(0);
+  },
+);
 
 test(
   "an unanswered sign-in check updates the installation heading",
