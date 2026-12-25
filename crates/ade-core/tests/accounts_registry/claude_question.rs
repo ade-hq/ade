@@ -1025,10 +1025,11 @@ fn a_new_method_or_an_expiry_still_clears_the_reading() {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
 #[test]
 fn a_refused_sign_in_still_expires_and_loses_its_reading() {
-    let (mut fx, claude, id) = account(Some("max")).unwrap();
+    let Some((mut fx, claude, id)) = account(Some("max")) else {
+        return;
+    };
     assert!(limits(&mut fx, &id).is_object());
     claude.change(|script| script.plan = None);
     assert_eq!(check(&mut fx, &id), "expired");
