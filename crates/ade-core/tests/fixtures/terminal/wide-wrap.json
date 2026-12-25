@@ -375,5 +375,33 @@
         }
       }
     ]
+  },
+  {
+    "name": "the cursor moves to the last column between two wide characters",
+    "size": {
+      "cols": 12,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "你\u001b[1;12H好\r\n",
+        "shows": {
+          "lines": ["你         好"],
+          "screen": ["你", "好", "", ""],
+          "cursor": [2, 0]
+        }
+      },
+      {
+        "size": {
+          "cols": 16,
+          "rows": 4
+        },
+        "shows": {
+          "lines": ["你         好"],
+          "screen": ["你         好", "", "", ""],
+          "cursor": [1, 0]
+        }
+      }
+    ]
   }
 ]
