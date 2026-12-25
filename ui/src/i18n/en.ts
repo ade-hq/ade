@@ -246,6 +246,9 @@ export const en = {
     dismissSummary: "Dismiss summary",
     dismissDialog: "Close",
     closeAnyway: "Close anyway",
+    agentsRunning: "Could not stop the agents. They are still working.",
+    closeLeavingAgents: "Close without stopping the agents",
+    keepOpen: "Keep the window open",
   },
 
   demo: {

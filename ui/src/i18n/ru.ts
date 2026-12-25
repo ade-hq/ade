@@ -247,6 +247,9 @@ export const ru: typeof en = {
     dismissSummary: "Скрыть сводку",
     dismissDialog: "Закрыть",
     closeAnyway: "Закрыть всё равно",
+    agentsRunning: "Не удалось остановить агентов. Они продолжают работать.",
+    closeLeavingAgents: "Закрыть, не останавливая агентов",
+    keepOpen: "Не закрывать окно",
   },
 
   demo: {

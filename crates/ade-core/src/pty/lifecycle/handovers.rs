@@ -301,6 +301,7 @@ struct Flow<'a> {
     pick: Option<Arc<managed_plan::Pick>>,
     recovery: Option<roles::recovery::Admission>,
     source_stop: Option<crate::wire::accounts::AccountGateStop>,
+    _replacing: Option<crate::pty::Replacing>,
     row: HandoverRecord,
 }
 
@@ -536,6 +537,7 @@ impl Manager {
                 pick: Some(args.pick),
                 recovery: args.recovery,
                 source_stop,
+                _replacing: None,
                 row,
             };
             let decision = (flow.pick.as_ref())
@@ -803,6 +805,7 @@ impl Manager {
                 pick: picked,
                 recovery: None,
                 source_stop: None,
+                _replacing: None,
                 row,
             };
             flow.publish(&db)?;
@@ -913,6 +916,7 @@ impl Manager {
                 pick: None,
                 recovery: None,
                 source_stop: None,
+                _replacing: None,
                 row,
             };
             flow.publish(&db)?;
@@ -1231,6 +1235,7 @@ impl Flow<'_> {
                 }
             }
         }
+        self._replacing = self.session.replace_running(self.store);
         self.service.pty.stop_role_process(
             self.service,
             self.store,

@@ -305,6 +305,7 @@ impl Manager {
             limit_until,
             spawned: None,
             stopped_source: false,
+            _replacing: None,
             relaunch: Some(launch),
             automatic: None,
             plan_pick: to.pick,

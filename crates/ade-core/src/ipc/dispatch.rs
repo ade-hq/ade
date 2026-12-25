@@ -544,25 +544,8 @@ impl Service {
             && principal.via == crate::wire::common::AuthScheme::Peer
             && call.features.window_close;
         let (_exclusive, active) = if window_turn {
-            let lock = self.active_requests.clone();
-            let ready = tokio::runtime::Handle::current().block_on(async {
-                tokio::time::timeout(std::time::Duration::from_secs(2), lock.write_owned()).await
-            });
-            let Ok(guard) = ready else {
-                self.finish_call(
-                    connection,
-                    id,
-                    call.trace,
-                    Err(error(
-                        ErrorCode::Conflict,
-                        "The core is busy. Try closing again.",
-                        true,
-                        json!({}),
-                    )),
-                );
-                return;
-            };
-            (Some(guard), None)
+            let turn = tokio::runtime::Handle::current().block_on(self.window_close_turn());
+            (Some(turn), None)
         } else {
             let Ok(guard) = self.active_requests.clone().try_read_owned() else {
                 self.finish_call(

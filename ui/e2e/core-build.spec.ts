@@ -24,6 +24,8 @@ interface FakeDesktop {
   restoreSummary?: Session_RestoreEntry[];
   /** An unsent line keeps the role as the window closes, and nothing reached it. */
   draft?: boolean;
+  /** The core cannot store the stop: it has stopped nothing, and its agents run. */
+  stopRefused?: boolean;
 }
 
 /** Runs in the page before its scripts: the desktop bridge and a core behind it. */
@@ -36,6 +38,7 @@ function fakeDesktop({
   skipFolderTrust,
   restoreSummary,
   draft,
+  stopRefused,
 }: FakeDesktop) {
   const at = "2026-12-09T03:00:00.000Z";
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
@@ -261,6 +264,23 @@ function fakeDesktop({
             ok: true,
             ev,
             result: { projects_root: root },
+          });
+          return null;
+        }
+        if (stopRefused && frame.op === "core.prepare_window_close") {
+          closeCalls.push("prepare");
+          send({
+            t: "res",
+            id: frame.id,
+            ok: false,
+            ev,
+            error: {
+              code: "internal",
+              message: "The operation could not be completed",
+              retryable: false,
+              admitted: false,
+              details: { incident: epoch, agents_running: true },
+            },
           });
           return null;
         }
@@ -703,6 +723,64 @@ for (const { width, height } of [
     ).toBeLessThanOrEqual(width);
     await capture(page, info, `ade-531-window-close-ru-${width}`);
   });
+
+test(
+  "a window that could not stop the agents says that they work and stays open on request",
+  { tag: "@chromium" },
+  async ({ page }, info) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 1,
+      folders,
+      stopRefused: true,
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("./?section=settings&settings=general");
+    await page
+      .getByRole("radio", { name: "Спрашивать каждый раз" })
+      .first()
+      .check();
+    const dialog = page.getByRole("dialog", { name: "При закрытии окна" });
+    const close = async () => {
+      await page.evaluate(() => {
+        (
+          window as unknown as { ADE_FAKE_REQUEST_CLOSE: () => void }
+        ).ADE_FAKE_REQUEST_CLOSE();
+      });
+      await dialog
+        .getByRole("button", { name: "Остановить всех агентов" })
+        .click();
+      await expect(dialog.getByRole("alert")).toHaveText(
+        "Не удалось остановить агентов. Они продолжают работать.",
+      );
+    };
+    const calls = () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { ADE_FAKE_CLOSE_CALLS: string[] })
+            .ADE_FAKE_CLOSE_CALLS,
+      );
+
+    await close();
+    await expect(dialog.getByRole("button")).toHaveText([
+      "Не закрывать окно",
+      "Закрыть, не останавливая агентов",
+    ]);
+    await capture(page, info, "ade-739-agents-go-on-ru-1440");
+    await dialog.getByRole("button", { name: "Не закрывать окно" }).click();
+    await expect(dialog).toBeHidden();
+    expect(await calls()).toEqual(["ack", "prepare", "release"]);
+
+    await close();
+    await dialog
+      .getByRole("button", { name: "Закрыть, не останавливая агентов" })
+      .click();
+    await expect
+      .poll(calls)
+      .toEqual(["ack", "prepare", "release", "ack", "prepare", "keep"]);
+  },
+);
 
 test(
   "Settings reflects the core's screen-reader preference without reloading",

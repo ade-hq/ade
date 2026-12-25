@@ -869,6 +869,7 @@ impl Manager {
                 limit_until: until,
                 spawned: None,
                 stopped_source: at_limit,
+                _replacing: None,
                 relaunch: None,
                 automatic: None,
                 plan_pick: Some(pick),
@@ -1514,6 +1515,10 @@ impl Manager {
         let client = role.client;
         let record = {
             let mut store = store.lock().expect("store poisoned");
+            // The window is closing: the move would stop the agent and get no start.
+            if service.window_close_pending() {
+                return Err(crate::ipc::Fault::ShuttingDown.into_error());
+            }
             // The tab can change while the target is read: look again, now
             // that no other role operation or step can run.
             let current = terminal(&store, &row.id)?;
@@ -1817,6 +1822,7 @@ impl Manager {
             limit_until,
             spawned: None,
             stopped_source: restored,
+            _replacing: None,
             relaunch: None,
             automatic,
             plan_pick,
@@ -1937,6 +1943,7 @@ struct Run {
     /// and no other (accounts.md 5.4).
     spawned: Option<u64>,
     stopped_source: bool,
+    _replacing: Option<crate::pty::Replacing>,
     relaunch: Option<relaunch::Launch>,
     automatic: Option<PromptKey>,
     plan_pick: Option<Arc<managed_plan::Pick>>,
@@ -2345,6 +2352,7 @@ impl Run {
                 .map_err(store_failure)
                 .map_err(Exit::Failed)?;
         }
+        self._replacing = self.session.replace_running(&self.store);
         self.manager()
             .stop_role_generation(
                 &self.service,

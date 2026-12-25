@@ -1,12 +1,18 @@
 //! Persist the deliberate stop before touching a live role.
 
+use std::time::Duration;
+
 use serde_json::json;
+use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard};
 
 use crate::{
     events::ConnectionId,
     ipc::{Receipt, error, internal, object},
     pty::window_close::{active_limit, capture},
-    store::{Change, Completion, OperationProgress, Store, StoreError, window_close::StopState},
+    store::{
+        Change, Completion, OperationProgress, Store, StoreError,
+        window_close::{RestoreRole, StopState},
+    },
     wire::{
         JsonObject,
         common::{CoreState, Error, ErrorCode, Principal},
@@ -21,7 +27,41 @@ use super::{Service, now};
 
 type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 
+/// How long a window close lets the requests under way end by themselves.
+const REQUESTS_END: Duration = Duration::from_secs(2);
+const REQUESTS_LOOK: Duration = Duration::from_millis(20);
+
+/// The turn of one step of a window close: no other step runs beside it, and no request either
+/// when the ones under way ended in time.
+pub(crate) struct CloseTurn {
+    _step: OwnedMutexGuard<()>,
+    _alone: Option<OwnedRwLockWriteGuard<()>>,
+}
+
 impl Service {
+    /// Never refuses. A request can wait a minute for a client or for another agent, and the
+    /// person's word to stop does not wait for that: a start reads `window_close_pending` before
+    /// it commits. The look takes no place in the lock's queue, where it would keep every new
+    /// request out.
+    pub(crate) async fn window_close_turn(&self) -> CloseTurn {
+        let step = self.window_close_step.clone().lock_owned().await;
+        let until = tokio::time::Instant::now() + REQUESTS_END;
+        let alone = loop {
+            if let Ok(alone) = self.active_requests.clone().try_write_owned() {
+                break Some(alone);
+            }
+            if tokio::time::Instant::now() >= until {
+                self.trace("window_close.requests_go_on");
+                break None;
+            }
+            tokio::time::sleep(REQUESTS_LOOK).await;
+        };
+        CloseTurn {
+            _step: step,
+            _alone: alone,
+        }
+    }
+
     pub(crate) fn close_behavior(&self) -> Option<CloseBehavior> {
         let store = self.store_handle()?;
         store.lock().ok()?.close_behavior().ok()
@@ -100,21 +140,34 @@ impl Service {
             if !self.hub.is_open(connection) {
                 return Err(crate::ipc::Fault::ShuttingDown.into_error());
             }
-            let list = capture(&db).map_err(|_| internal())?;
-            let serialized = serde_json::to_string(&list).map_err(|_| internal())?;
-            if let Some(replay) = receipt.admit(
-                &mut db,
-                &progress,
-                &[Change::PutWindowClose { list: &serialized }],
-            )? {
-                return Ok(replay);
-            }
+            let admitted = capture(&self.pty, &db)
+                .map_err(|_| internal())
+                .and_then(|list| {
+                    let serialized = serde_json::to_string(&list).map_err(|_| internal())?;
+                    let changes = [Change::PutWindowClose { list: &serialized }];
+                    Ok((receipt.admit(&mut db, &progress, &changes)?, list))
+                });
+            let list = match admitted {
+                Ok((None, list)) => list,
+                Ok((Some(replay), _)) => return Ok(replay),
+                Err(mut refusal) => {
+                    // Nothing has been stopped, and the window says so before it closes.
+                    if refusal.code == ErrorCode::Internal && self.pty.agents_run(&db) {
+                        refusal.details.insert("agents_running".into(), json!(true));
+                    }
+                    return Err(refusal);
+                }
+            };
             *pending = Some(connection);
             list
         };
         // The wait applies to the group, irrespective of the number of tabs.
         std::thread::scope(|scope| {
-            for entry in &mut list.roles {
+            for entry in list
+                .roles
+                .iter_mut()
+                .filter(|entry| entry.stopped.is_none())
+            {
                 let store = &store;
                 scope.spawn(move || self.pty.stop_for_window_close(self, store, entry));
             }
@@ -162,7 +215,10 @@ impl Service {
             now(),
             &[Change::PutWindowClose { list: &serialized }],
         )
-        .map_err(|_| internal())?;
+        .map_err(|_| Error {
+            admitted: true,
+            ..internal()
+        })?;
         Ok(result)
     }
 
@@ -199,7 +255,7 @@ impl Service {
         }
         // Prepare owns this turn until its asynchronous stops have settled.
         // Recheck after the turn, since an explicit cancel or core stop can win.
-        let turn = self.active_requests.clone().write_owned().await;
+        let turn = self.window_close_turn().await;
         if owns_close() && self.status_data().core.state == CoreState::Ready {
             let service = self.clone();
             let _ = tokio::task::spawn_blocking(move || {
@@ -251,59 +307,43 @@ impl Service {
         };
         let mut summary = Vec::new();
         if cancel || list.committed {
-            for entry in &list.roles {
-                // The task queue owns the next launch for a returned generation.
-                if store
-                    .lock()
-                    .expect("store poisoned")
-                    .return_stop(&entry.terminal_id, entry.generation)?
-                    .is_some()
+            let mut projects: Vec<Vec<(usize, &RestoreRole)>> = Vec::new();
+            for role in list.roles.iter().enumerate() {
+                match projects
+                    .iter_mut()
+                    .find(|roles| roles[0].1.project_id == role.1.project_id)
                 {
-                    continue;
+                    Some(roles) => roles.push(role),
+                    None => projects.push(vec![role]),
                 }
-                let left_running = cancel
-                    && !matches!(
-                        entry.stopped,
-                        Some(StopState::AtRest | StopState::Interrupted)
-                    )
-                    && !store
-                        .lock()
-                        .expect("store poisoned")
-                        .generation(&entry.terminal_id, entry.generation)?
-                        .is_some_and(|generation| {
-                            generation.ended_at.is_some()
-                                && generation.survivors == crate::wire::terminals::Survivors::None
-                        });
-                if left_running && !entry.escape_sent {
-                    continue;
-                }
-                let account_label = if let Some(id) = &entry.account_id {
-                    store
-                        .lock()
-                        .expect("store poisoned")
-                        .account(id)?
-                        .map(|row| row.account.label)
-                } else {
-                    None
-                };
-                let outcome = if left_running {
-                    RestoreOutcome::Interrupted
-                } else {
-                    self.pty
-                        .restore_role_from_close(self, store, entry)
-                        .unwrap_or(RestoreOutcome::Unavailable)
-                };
-                summary.push(RestoreEntry {
-                    role_id: entry.role_id.clone(),
-                    project_id: entry.project_id.clone(),
-                    terminal_id: entry.terminal_id.clone(),
-                    generation: entry.generation,
-                    title: entry.title.clone(),
-                    client: entry.client,
-                    account_label,
-                    outcome,
-                });
             }
+            // A request that still waits for a client can hold its project's agents. The agents of
+            // the other projects do not wait for it.
+            let runtime = &tokio::runtime::Handle::current();
+            let mut restored = std::thread::scope(|scope| {
+                let projects: Vec<_> = projects
+                    .iter()
+                    .map(|roles| {
+                        scope.spawn(move || {
+                            let _entered = runtime.enter();
+                            let mut restored = Vec::new();
+                            for (place, entry) in roles {
+                                if let Some(line) = self.restore_from_close(store, entry, cancel)? {
+                                    restored.push((*place, line));
+                                }
+                            }
+                            Ok::<_, StoreError>(restored)
+                        })
+                    })
+                    .collect();
+                let mut restored = Vec::new();
+                for project in projects {
+                    restored.extend(project.join().expect("window restore panicked")?);
+                }
+                Ok::<_, StoreError>(restored)
+            })?;
+            restored.sort_by_key(|(place, _)| *place);
+            summary.extend(restored.into_iter().map(|(_, line)| line));
         }
         {
             let store = store.lock().expect("store poisoned");
@@ -323,5 +363,67 @@ impl Service {
             self.notifications.window_restored(self, &summary);
         }
         Ok(())
+    }
+
+    /// The agent's line in the summary, or `None` when the close has changed nothing for it.
+    fn restore_from_close(
+        self: &std::sync::Arc<Self>,
+        store: &std::sync::Arc<std::sync::Mutex<Store>>,
+        entry: &RestoreRole,
+        cancel: bool,
+    ) -> std::result::Result<Option<RestoreEntry>, StoreError> {
+        // The task queue owns the next launch for a returned generation.
+        if store
+            .lock()
+            .expect("store poisoned")
+            .return_stop(&entry.terminal_id, entry.generation)?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let left_running = cancel
+            && !matches!(
+                entry.stopped,
+                Some(StopState::AtRest | StopState::Interrupted)
+            )
+            && !store
+                .lock()
+                .expect("store poisoned")
+                .generation(&entry.terminal_id, entry.generation)?
+                .is_some_and(|generation| {
+                    generation.ended_at.is_some()
+                        && generation.survivors == crate::wire::terminals::Survivors::None
+                });
+        if left_running && !entry.escape_sent {
+            return Ok(None);
+        }
+        let account_label = if let Some(id) = &entry.account_id {
+            store
+                .lock()
+                .expect("store poisoned")
+                .account(id)?
+                .map(|row| row.account.label)
+        } else {
+            None
+        };
+        let outcome = if left_running {
+            RestoreOutcome::Interrupted
+        } else {
+            match self.pty.restore_role_from_close(self, store, entry) {
+                Ok(Some(outcome)) => outcome,
+                Ok(None) => return Ok(None),
+                Err(_) => RestoreOutcome::Unavailable,
+            }
+        };
+        Ok(Some(RestoreEntry {
+            role_id: entry.role_id.clone(),
+            project_id: entry.project_id.clone(),
+            terminal_id: entry.terminal_id.clone(),
+            generation: entry.generation,
+            title: entry.title.clone(),
+            client: entry.client,
+            account_label,
+            outcome,
+        }))
     }
 }
