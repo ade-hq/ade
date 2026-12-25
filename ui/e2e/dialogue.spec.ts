@@ -939,7 +939,7 @@ test(
     await open(page, { width: 1440, height: 700, lines: conversation(60) });
     const dialogue = page.getByRole("region", { name: "Диалог" });
     await expect(
-      dialogue.getByText("Готово (59): всё зелёное."),
+      dialogue.getByText("Готово (59): один тест падает, правлю разбор даты."),
     ).toBeInViewport();
     const log = dialogue.getByRole("log");
     const drawn = () =>
