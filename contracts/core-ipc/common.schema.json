@@ -192,7 +192,11 @@
                   "creation_id": { "$ref": "#/$defs/Uuid7" },
                   "step": { "$ref": "#/$defs/ProjectCreationStepName" },
                   "pointer": { "type": "string" },
-                  "reason": { "type": "string", "minLength": 1, "maxLength": 64 }
+                  "reason": { "type": "string", "minLength": 1, "maxLength": 64 },
+                  "what": { "type": "string", "maxLength": 1000 },
+                  "engine": { "$ref": "local_models.schema.json#/$defs/serving_engine" },
+                  "backend": { "$ref": "local_models.schema.json#/$defs/engine_backend" },
+                  "refusal": { "$ref": "local_models.schema.json#/$defs/placement_refusal/properties/code" }
                 }
               }
             }
@@ -580,7 +584,12 @@
               "details": {
                 "$ref": "#/$defs/RelaunchMoveFailureDetails",
                 "required": ["what"],
-                "properties": { "what": { "type": "string", "maxLength": 1000 } }
+                "properties": {
+                  "what": { "type": "string", "maxLength": 1000 },
+                  "engine": { "$ref": "local_models.schema.json#/$defs/serving_engine" },
+                  "backend": { "$ref": "local_models.schema.json#/$defs/engine_backend" },
+                  "refusal": { "$ref": "local_models.schema.json#/$defs/engine_refusal/properties/code" }
+                }
               }
             }
           }
