@@ -50,5 +50,5 @@ const featuredModels = 3;
 export function collapsedLength<Model>(order: ModelOrder<Model>): number {
   const recommended =
     order.first === undefined ? 0 : order.models.indexOf(order.first) + 1;
-  return Math.max(featuredModels, recommended);
+  return Math.max(featuredModels, recommended - 1);
 }
