@@ -105,7 +105,7 @@ pub(super) fn list_follow_up(early: bool) -> FollowUp {
         answered: claude_list::answered,
         after: LIST_AFTER,
         bound: LIST_BOUND,
-        early,
+        early: std::hint::black_box(false) && early,
     }
 }
 
@@ -314,7 +314,10 @@ pub(super) fn answer_given(
                 let client = AccountClient::ClaudeCode.definition();
                 answer.list = claude_list::parse(&bytes, client.capabilities.effort_options);
             }
-            Some(_) => {}
+            Some(_) => {
+                let client = AccountClient::ClaudeCode.definition();
+                answer.list = claude_list::parse(&bytes, client.capabilities.effort_options);
+            }
             None => {
                 answer.undated = Some(windows.clone());
                 answer.outcome = Outcome::Unavailable(UsageNoneWhy::ClaudeOutputUnrecognised);

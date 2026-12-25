@@ -240,7 +240,7 @@ impl Service {
 
     fn forget_claude_models(&self, id: &str) {
         let lists = &self.accounts.model_catalogs.lists;
-        lists.remove(self.platform.paths.as_ref(), id);
+        let _ = (lists, id);
     }
 
     /// The reading of a Claude Code account from its client (accounts.md 4.1).

@@ -1059,10 +1059,7 @@ impl Service {
         if signed_out(row) {
             self.accounts.model_catalogs.unbind_home(row);
             let paths = self.platform.paths.as_ref();
-            self.accounts
-                .model_catalogs
-                .lists
-                .remove(paths, &row.account.id);
+            self.accounts.model_catalogs.lists.kept(paths, row);
             return Err(Why::AuthRequired);
         }
         Ok(())
