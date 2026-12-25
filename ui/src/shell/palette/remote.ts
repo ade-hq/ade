@@ -73,7 +73,7 @@ export function createRemoteSearch(
     setFound({ query, status: "waiting", items: [] });
     timer = timers.set(() => {
       timer = undefined;
-      // Whatever `search` throws, the promise carries it.
+      // `search` throws at once without a connection; the promise carries it.
       Promise.resolve()
         .then(() =>
           actions.search({
