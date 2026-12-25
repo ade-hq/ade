@@ -44,6 +44,8 @@ interface Stop {
   /** Instead of a stop: what looks wrong about an agent that runs. */
   warning?: Common_TaskWorkerWarning;
   state?: AgentState;
+  /** What the tab itself waits with. */
+  waits?: Common_Terminal["waits"];
   role?: Text;
   title?: Text;
 }
@@ -300,6 +302,7 @@ function world(language: Language, list: readonly Stop[] = stops) {
             },
           }
         : {}),
+      ...(stop.waits ? { waits: stop.waits } : {}),
       agent: {
         ...tab.agent!,
         role_id: roleId(n),
@@ -1172,6 +1175,16 @@ const atLimits: Stop[] = [
       en: "the limit has reset, but the agent did not go on",
     },
   },
+  {
+    // adehq started it again after the limit, and it stands.
+    reason: "resumed_idle",
+    record: { evidence: "adapter_state", wait: "resumed_idle:2" },
+    waits: { id: "resumed_idle:2", reason: "resumed_idle", since: stoppedAt },
+    words: {
+      ru: "сессия возобновлена, но агент не продолжил",
+      en: "session resumed, but the agent did not go on",
+    },
+  },
 ];
 
 for (const language of ["ru", "en"] as const)
@@ -1195,7 +1208,7 @@ for (const language of ["ru", "en"] as const)
         ],
       },
       async ({ page }, info) => {
-        const height = width === 390 ? 1900 : 1200;
+        const height = width === 390 ? 2400 : 1500;
         await open(page, language, width, height, "agents", atLimits);
         for (const [n, stop] of atLimits.entries()) {
           const line = rosterLine(page, n);
@@ -1205,15 +1218,23 @@ for (const language of ["ru", "en"] as const)
             .poll(() => tonesSeen(line), stop.words.ru)
             .toEqual([n === 0 ? "warn" : "danger"]);
         }
-        const said = page.locator(".roster-item");
+        const agents = page.locator(".roster-item");
         await expect(
-          said.filter({ hasText: /продолжит сам|goes on by itself/ }),
+          agents.filter({ hasText: /продолжит сам|goes on by itself/ }),
         ).toHaveCount(0);
-        await expect(
-          page.locator(".roster-item", {
-            has: page.locator(`[data-opener="roster:${tabId(1)}"]`),
-          }),
-        ).not.toContainText(/Свободен|Лимит сброшен|Idle|Limit reset/);
+        // Not one of them is free, and only a proof says that a limit has reset.
+        const agent = (n: number) =>
+          agents.filter({
+            has: page.locator(`[data-opener="roster:${tabId(n)}"]`),
+          });
+        for (const n of atLimits.keys())
+          await expect(agent(n)).not.toContainText(/Свободен|\bIdle\b/);
+        await expect(agent(1)).not.toContainText(/Лимит сброшен|Limit reset/);
+        await expect(agent(4)).toContainText(
+          language === "ru"
+            ? "Сессия возобновлена, напишите агенту"
+            : "Session resumed, write to the agent",
+        );
         await expectWholeWords(page.locator(".roster-task-ended"));
         await frame(page, info, `742-roster-${at}`);
 
@@ -1229,7 +1250,11 @@ for (const language of ["ru", "en"] as const)
         await expectInsideCard(page.locator(".board-card .team-badge"));
         await frame(page, info, `742-board-${at}`);
 
-        for (const n of [1, 2]) {
+        for (const [n, name] of [
+          [1, "runs"],
+          [2, "down"],
+          [4, "resumed"],
+        ] as const) {
           await page.goto(
             `/?project=${teamId}&tab=terminals&terminal=${tabId(n)}`,
           );
@@ -1252,7 +1277,7 @@ for (const language of ["ru", "en"] as const)
             }),
           ).toHaveCount(n === 2 ? 1 : 0);
           await note.scrollIntoViewIfNeeded();
-          await frame(page, info, `742-tab-${n === 2 ? "down" : "runs"}-${at}`);
+          await frame(page, info, `742-tab-${name}-${at}`);
         }
       },
     );

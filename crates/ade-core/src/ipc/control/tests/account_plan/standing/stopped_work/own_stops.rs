@@ -3,6 +3,7 @@
 //! account left the plan, and after a move of adehq's own that failed.
 use super::*;
 
+mod after_reset;
 mod command;
 
 const CEILING: &str = "adehq stopped it: its account reached the ceiling that the person set.";
