@@ -7,7 +7,9 @@ import { strings } from "../strings";
 
 export function agentWait(terminal: Common_Terminal): Common_Waits | undefined {
   const { waits } = terminal;
-  return waits?.reason === "move_blocked" ? undefined : waits;
+  return waits?.reason === "move_blocked" || waits?.reason === "unread"
+    ? undefined
+    : waits;
 }
 
 const titles: Record<

@@ -119,7 +119,7 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
     }
     match resumed_idle(store, tab)?.or(wait) {
         Some(wait) => Ok(Some(wait)),
-        None => unread(store, tab),
+        None => unread(store, tab).map(|_| None),
     }
 }
 
